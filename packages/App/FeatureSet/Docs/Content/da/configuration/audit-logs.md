@@ -76,13 +76,13 @@ Et felt, der peger på en anden ressource, f.eks. en monitors status, viser ress
 
 En ressource uden sit eget navn får navn efter det, der navngiver den i OneUptime: en undtagelse efter sin type og begyndelsen af sin meddelelse, med id'er, adresser og alt, der ligner en hemmelighed, maskeret, en kørsel af en runbook efter sin runbook, telefonnummeret på en politik for indgående opkald efter nummeret, og en skabelon eller et domæne efter sit eget navn.
 
-Monitorer, hændelser, alarmer, statussider, SLO'er og mange andre ressourcer har også deres egen side **Auditlogs** i et sammenfoldet afsnit af deres sidemenu, som **Avanceret**. Den viser kun den ressources poster, sammen med posterne for det, der hører til den: et SLO's side viser også dets regler og ejere.
+Monitorer, hændelser, advarsler, statussider, SLO'er og mange andre ressourcer har også deres egen side **Auditlogs** i et sammenfoldet afsnit af deres sidemenu, som **Avanceret**. Den viser kun den ressources poster, sammen med posterne for det, der hører til den: et SLO's side viser også dets regler og ejere.
 
 Et produkts regler har også deres egen side, sidst i det afsnit af menuen, der viser dem: **Auditlogs** i et afsnit **Regler**, som **Hændelser → Regler → Auditlogs**, og **Auditlogs for regler** i et afsnit **Indstillinger**, der rummer ejer- og etiketregler, som **Værter → Indstillinger → Auditlogs for regler**. Den viser alle produktets regler, også slettede. Runbook-regler er én slags regel for advarsler, hændelser og vedligeholdelseshændelser, så deres historik findes under **Runbooks → Indstillinger → Auditlogs for regler**.
 
 ## Hvad registreres
 
-Alt, hvad folk opretter, ændrer eller sletter i et projekt, registreres: monitorer, hændelser, alarmer, statussider, arbejdsgange og deres trin, køer, dashboards, vagtpolitikker, teams og hvem der er med i dem, API-nøgler og alle indstillinger. **Ressourcetype** siger, hvad en post handler om, for eksempel `Monitor`, `Workflow` eller `Queue`.
+Alt, hvad folk opretter, ændrer eller sletter i et projekt, registreres: monitorer, hændelser, advarsler, statussider, arbejdsgange og deres trin, køer, dashboards, vagtpolitikker, teams og hvem der er med i dem, API-nøgler og alle indstillinger. **Ressourcetype** siger, hvad en post handler om, for eksempel `Monitor`, `Workflow` eller `Queue`.
 
 | Registreres ikke | Hvorfor |
 | --- | --- |
@@ -150,6 +150,8 @@ Auditlogning er slået fra fra start og registrerer intet fra før, den blev sl�
 
 :::details En ændring mangler i auditloggen
 Tjek, at ressourcen står under [Hvad registreres](#hvad-registreres), og at ændringen blev foretaget, efter auditlogning blev slået til. En ændring, OneUptime selv foretog, registreres kun med **Gem systemhændelser** slået til.
+
+Når du selvhoster, bliver en post, ClickHouse ikke kunne gemme, beholdt, indtil en masteradministrator prøver den igen: den første side af OneUptime-tilstand i Admin Dashboard siger, hvor mange der er, og tilbyder at prøve dem igen. Se [Når auditlogposter ikke kunne gemmes](/docs/self-hosted/architecture#når-auditlogposter-ikke-kunne-gemmes).
 :::
 
 ## Næste skridt

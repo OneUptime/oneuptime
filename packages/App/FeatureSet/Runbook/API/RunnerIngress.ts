@@ -7,6 +7,20 @@ import RunnerService, {
   Service as RunnerServiceClass,
 } from "Common/Server/Services/RunnerService";
 import RunnerJobService from "Common/Server/Services/RunnerJobService";
+import ExternalMcpServerService from "Common/Server/Services/ExternalMcpServerService";
+import ExternalMcpServer from "Common/Models/DatabaseModels/ExternalMcpServer";
+import ExternalMcpServerAuthType, {
+  readExternalMcpServerAuthType,
+} from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
+import { readExternalMcpServerHeaders } from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
+import {
+  MCP_PROXY_CREDENTIAL_TYPE,
+  McpProxyRequest,
+  McpProxyTransportMode,
+  ValidationResult,
+  validateMcpProxyRequest,
+} from "Common/Types/AI/ExternalMcpServer/McpRunnerProxy";
+import { EXTERNAL_MCP_SERVER_CONNECTION_SELECT } from "Common/Server/Utils/AI/Mcp/ExternalMcpServerConnection";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
 import RunbookExecutionService from "Common/Server/Services/RunbookExecutionService";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
@@ -22,6 +36,12 @@ import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurfac
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotFoundException from "Common/Types/Exception/NotFoundException";
 import ObjectID from "Common/Types/ObjectID";
+import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
+import { RaisedLogLevelService } from "Common/Types/AdminDashboard/RaisedLogLevel";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
+import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
+import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import RunnerJobOrigin, {
   AI_COMMAND_JOB_ORIGINS,
 } from "Common/Types/Runbook/RunnerJobOrigin";
@@ -41,6 +61,7 @@ import Runner from "Common/Models/DatabaseModels/Runner";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import {
   RUNNER_FEATURE_KUBECTL_SCRIPT,
+  RUNNER_FEATURE_MCP_PROXY,
   RUNNER_FEATURE_SSH_HOST_KEY,
   readRunnerFeatures,
 } from "Common/Types/Runbook/RunnerFeatures";
@@ -92,6 +113,12 @@ export default class RunnerIngressAPI {
    */
   public static readonly SSH_HOST_KEY_NEEDS_NEWER_RUNNER: string =
     "This SSH step checks the machine's host key, and this Runner is too old to check one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again.";
+
+  public static readonly MCP_PROXY_NEEDS_NEWER_RUNNER: string =
+    "This external MCP server routes through a Runner proxy, and this Runner is too old to proxy MCP calls, so nothing was sent. Update the Runner to your server's version (pull its image again and restart it), then try again.";
+
+  public static readonly MCP_PROXY_AI_OFF_REFUSAL: string =
+    "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
 
   /*
    * Why a runbook step's job that names a runbook credential is failed:
@@ -355,6 +382,33 @@ export default class RunnerIngressAPI {
           typeof takesCodeFixesRaw === "boolean" ? takesCodeFixesRaw : null,
       });
 
+      /*
+       * A global Runner's warnings and errors since its last answered
+       * heartbeat, for OneUptime Health > Diagnostic Logs (#12827): kept,
+       * never awaited. A project's own Runner's lines belong to its
+       * project, and are never kept.
+       */
+      if (agent.isGlobalRunner) {
+        FleetLogStream.keepSentLines(
+          FleetRole.Runner,
+          body[CHECK_IN_LOG_LINES_FIELD],
+        );
+
+        /*
+         * And it is a running OneUptime process, listed under its host
+         * with its release (#12796): never awaited.
+         */
+        const hostname: unknown = hostInfoValue?.["hostname"];
+
+        if (typeof hostname === "string") {
+          void FleetProcessRegistry.record({
+            role: FleetRole.Runner,
+            hostname: hostname,
+            version: typeof versionRaw === "string" ? versionRaw : null,
+          });
+        }
+      }
+
       return Response.sendJsonObjectResponse(
         req,
         res,
@@ -425,6 +479,12 @@ export default class RunnerIngressAPI {
           canRunCodeFixTasks: !isCodeFixesTurnedOffInOneUptime(agent),
           canRunAiCommands: false,
         },
+        /*
+         * Its log level, while a master admin has raised it in OneUptime
+         * Health > Diagnostic Logs (#12835). A project's own Runner is never
+         * told: its project runs it.
+         */
+        ...RaisedLogLevelStore.answerFor(RaisedLogLevelService.Runner),
       };
     }
 
@@ -734,6 +794,47 @@ export default class RunnerIngressAPI {
           });
 
           return Response.sendJsonObjectResponse(req, res, { job: null });
+        }
+      }
+
+      /*
+       * An McpProxy job proxies a private-VPC HTTP/SSE or allowlisted stdio
+       * external MCP call through this project's own Runner (issue #13206).
+       * Never served to an older Runner that lacks the mcp-proxy feature,
+       * never served to a kubernetes-agent Runner, held to Project.enableAi
+       * (except Test connection), and sign-in secrets are resolved ephemerally
+       * here from the project's own ExternalMcpServer so secrets never sit in
+       * RunnerJob.payload.
+       */
+      if (job.stepType === RunbookStepType.McpProxy) {
+        const preparedMcp: {
+          refusal?: string | undefined;
+          credential?: JSONObject | undefined;
+          secretValues?: Array<string> | undefined;
+        } = await RunnerIngressAPI.prepareMcpProxyClaim({
+          job,
+          projectId: agent.projectId,
+          isAgentRunnerRow,
+          features: readRunnerFeatures(body["features"]),
+        });
+
+        if (preparedMcp.refusal) {
+          await RunnerJobService.submitResult({
+            jobId: job.id!,
+            agentId: agent.id,
+            success: false,
+            errorMessage: preparedMcp.refusal,
+          });
+
+          return Response.sendJsonObjectResponse(req, res, { job: null });
+        }
+
+        if (preparedMcp.credential) {
+          credential = preparedMcp.credential;
+        }
+
+        if (preparedMcp.secretValues && preparedMcp.secretValues.length > 0) {
+          secretValues = preparedMcp.secretValues;
         }
       }
 
@@ -1232,5 +1333,145 @@ export default class RunnerIngressAPI {
     }
 
     return null;
+  }
+
+  /*
+   * Validates and resolves ephemeral claim-time credentials for an McpProxy
+   * job (issue #13206). Enforces feature capability, Project.enableAi kill
+   * switch, server enabled state, and strict project ownership before
+   * resolving sign-in headers from ExternalMcpServer.
+   */
+  public static async prepareMcpProxyClaim(data: {
+    job: RunnerJob;
+    projectId: ObjectID;
+    isAgentRunnerRow: boolean;
+    features: Array<string>;
+  }): Promise<{
+    refusal?: string | undefined;
+    credential?: JSONObject | undefined;
+    secretValues?: Array<string> | undefined;
+  }> {
+    if (data.isAgentRunnerRow) {
+      return {
+        refusal:
+          "An in-cluster Kubernetes agent Runner cannot execute MCP proxy jobs.",
+      };
+    }
+
+    if (!data.features.includes(RUNNER_FEATURE_MCP_PROXY)) {
+      return {
+        refusal: RunnerIngressAPI.MCP_PROXY_NEEDS_NEWER_RUNNER,
+      };
+    }
+
+    const requestCheck: ValidationResult<McpProxyRequest> =
+      validateMcpProxyRequest(data.job.payload);
+
+    if (!requestCheck.ok) {
+      return {
+        refusal: `Invalid MCP proxy request payload: ${requestCheck.error}`,
+      };
+    }
+
+    const request: McpProxyRequest = requestCheck.value;
+
+    if (request.isConnectionTest !== true) {
+      try {
+        if (await AiCommandKillSwitch.isAiOff(data.projectId)) {
+          return { refusal: RunnerIngressAPI.MCP_PROXY_AI_OFF_REFUSAL };
+        }
+      } catch {
+        return {
+          refusal:
+            "OneUptime could not confirm that OneUptime AI is enabled for this project, so the MCP proxy request was not handed to the Runner.",
+        };
+      }
+    }
+
+    if (!ObjectID.isValidUUID(request.serverId)) {
+      return {
+        refusal:
+          "MCP proxy request did not reference a valid External MCP Server ID.",
+      };
+    }
+
+    const server: ExternalMcpServer | null =
+      await ExternalMcpServerService.findOneBy({
+        query: {
+          _id: request.serverId,
+          projectId: data.projectId,
+        },
+        select: EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
+        props: { isRoot: true },
+      });
+
+    if (!server || server.projectId?.toString() !== data.projectId.toString()) {
+      return {
+        refusal:
+          "The External MCP Server for this proxy job was not found in this project.",
+      };
+    }
+
+    if (server.isEnabled === false) {
+      return {
+        refusal:
+          "The External MCP Server is disabled, so this proxy job was not sent to the Runner.",
+      };
+    }
+
+    if (request.transportMode !== McpProxyTransportMode.PrivateHttp) {
+      return {};
+    }
+
+    const authType: ExternalMcpServerAuthType = readExternalMcpServerAuthType(
+      server.authType,
+    );
+    const headers: Record<string, string> = {};
+    const secretValues: Array<string> = [];
+    let oauth: JSONObject | undefined = undefined;
+
+    if (
+      authType === ExternalMcpServerAuthType.BearerToken &&
+      server.bearerToken
+    ) {
+      headers["Authorization"] = `Bearer ${server.bearerToken}`;
+      secretValues.push(server.bearerToken);
+    } else if (authType === ExternalMcpServerAuthType.Headers) {
+      const savedHeaders: Record<string, string> = readExternalMcpServerHeaders(
+        server.headers,
+      );
+
+      for (const [name, value] of Object.entries(savedHeaders)) {
+        headers[name] = value;
+        secretValues.push(value);
+      }
+    } else if (
+      authType === ExternalMcpServerAuthType.OAuthClientCredentials &&
+      server.oauthTokenUrl &&
+      server.oauthClientId &&
+      server.oauthClientSecret
+    ) {
+      oauth = {
+        tokenUrl: server.oauthTokenUrl,
+        clientId: server.oauthClientId,
+        clientSecret: server.oauthClientSecret,
+        ...(server.oauthScope ? { scope: server.oauthScope } : {}),
+        ...(server.oauthAudience ? { audience: server.oauthAudience } : {}),
+      };
+      secretValues.push(server.oauthClientSecret);
+    }
+
+    if (Object.keys(headers).length === 0 && !oauth) {
+      return {};
+    }
+
+    return {
+      credential: {
+        credentialType: MCP_PROXY_CREDENTIAL_TYPE,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        ...(oauth ? { oauth } : {}),
+      },
+      secretValues,
+    };
   }
 }

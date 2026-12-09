@@ -122,6 +122,8 @@ syslog 接收器默认开启。其设置是探测器上的环境变量：
 | `PROBE_SYSLOG_RECEIVER_PORT` | UDP 和 TCP 使用的端口 | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | 所有设备合计每分钟转发的消息数 | `600` |
 
+在 `probe-1`（自托管 OneUptime 用 Docker Compose 运行的探测器）上，请在 `config.env` 中以 `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` 和 `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` 设置前两项，然后运行 `npm start`。它使用服务器自己的网络，没有使用低于 1024 的端口（例如 514）的权限。
+
 超过限制后，探测器仍会转发它读取为网络事件的消息，最多再转发同样多的数量，这样大量例行的行就不会挤掉那条说明链路断开的消息。早于此功能的探测器只有在以 `PROBE_SYSLOG_RECEIVER_ENABLED=true` 启动时才会监听，而且只通过 UDP：请更新它。
 
 ### Cisco IOS、IOS XE 和 NX-OS

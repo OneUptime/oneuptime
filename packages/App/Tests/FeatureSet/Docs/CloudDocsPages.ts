@@ -484,14 +484,26 @@ export const PROSE_LEADS: Readonly<Record<string, Array<string>>> = {
 };
 
 /*
- * The setups the platform pages offer, as the in-app guide names its tabs:
- * the Dashboard draws them in English in every language, so the pages keep
- * them as they are, and a reader's pick follows them from page to page.
+ * The setups the platform pages offer, as the in-app guide names its tabs
+ * in English. The guide draws each in the reader's language, so a
+ * translated page names its tabs, and its comparison table's columns, as
+ * that language's Dashboard draws them ("Sidecar-Collector" in German,
+ * #13145), and a reader's pick follows them from page to page.
  */
 export const SHAPE_TABS: ReadonlyArray<string> = [
   "Sidecar collector",
   "SDK direct",
 ];
+
+/*
+ * The sentences and diagram labels that name the sidecar setup name it as
+ * its tab does too, so a reader told to pick a tab finds one of that name
+ * (#13145). Where a sentence inflects the tab's words, the forms it may
+ * take, in lower case: Russian declines both parts.
+ */
+export const SIDECAR_SETUP_FORMS: Readonly<Record<string, Array<string>>> = {
+  ru: ["коллектора-сайдкара", "коллектором-сайдкаром", "коллекторе-сайдкаре"],
+};
 
 /*
  * The tables of Cloud Resources that hold the product's own resource types

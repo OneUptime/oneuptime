@@ -16,8 +16,10 @@ import {
   AzureMetricToRead,
   classifyAzureMetricFailure,
   getAzureMetricRetryWaitMs,
+  getAzureResourceIdsNamed,
   interleaveAzureMetricCalls,
   isAzureMetricThrottle,
+  isAzureUnresolvedResourceFailure,
   isAzureUnsupportedMetricsRefusal,
   partitionAzureMetricCalls,
   readAzureRetryAfterMs,
@@ -41,8 +43,10 @@ import {
   SERVER_BUSY,
   SERVER_BUSY_CALL,
   armIdOf,
+  couldNotResolve,
   createFakeArm,
   createFakeAzureMonitor,
+  resourceMappingNotFound,
   samplingTypeNotFound,
 } from "./FakeAzureMonitor";
 
@@ -1625,5 +1629,427 @@ describe("the read's limits", () => {
     await expect(
       run.reader.read([requestOf(place({ name: "plan-0" }))]),
     ).rejects.toThrow("401");
+  });
+});
+
+/*
+ * ---- A resource Azure Monitor cannot resolve (#12990) -----------------
+ *
+ * A private endpoint's network interface, among a subscription's network
+ * interfaces of a Region: Azure Monitor answers each metric asked of it
+ * that it could not resolve the resource - and may answer every resource
+ * of its batch so. Synthetic ids throughout.
+ */
+
+const NIC_TYPE: string = "Microsoft.Network/networkInterfaces";
+const NETWORK_INTERFACE: Array<Metric> = [
+  "BytesReceivedRate",
+  "BytesSentRate",
+  "PacketsReceivedRate",
+  "PacketsSentRate",
+].map((name: string): Metric => {
+  return metric(name, "Total", ["Total", "Average", "Minimum", "Maximum"]);
+});
+const ALL_OF_IT: string =
+  "BytesReceivedRate,BytesSentRate,PacketsReceivedRate,PacketsSentRate";
+const ENDPOINT_NIC_NAME: string =
+  "pe-orders-db.nic.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d";
+
+// Three VMs' network interfaces, and a private endpoint's own among them.
+function interfaces(): {
+  all: Array<AzureMetricPlace>;
+  endpoint: AzureMetricPlace;
+} {
+  const all: Array<AzureMetricPlace> = [
+    "vm-web-nic",
+    "vm-api-nic",
+    ENDPOINT_NIC_NAME,
+    "vm-jobs-nic",
+  ].map((name: string): AzureMetricPlace => {
+    return place({ name, type: NIC_TYPE, region: "northcentralus" });
+  });
+
+  return { all, endpoint: all[2]! };
+}
+
+function isOf(at: AzureMetricPlace, resourceId: string): boolean {
+  return resourceId.toLowerCase() === at.armId.toLowerCase();
+}
+
+// How a read's calls went: "batch:<resources>", or "one:<name>".
+function callsOf(fake: FakeAzureMonitor): Array<string> {
+  return fake.calls.map((call: FakeMonitorCall): string => {
+    return call.isBatch
+      ? `batch:${call.resourceIds.length}`
+      : `one:${call.resourceIds[0]!.split("/").pop()}`;
+  });
+}
+
+// Each metric of a network interface not served, as Azure could not resolve it.
+function unresolved(code: string, message: string): Array<unknown> {
+  return NETWORK_INTERFACE.map((item: Metric): unknown => {
+    return {
+      metric: item,
+      kind: CloudMetricNotReadKind.Unsupported,
+      code,
+      message,
+      isUnresolved: true,
+    };
+  });
+}
+
+function readInterfaces(run: Harness): Promise<AzureMetricReadResult<Metric>> {
+  return run.reader.read(
+    interfaces().all.map((at: AzureMetricPlace) => {
+      return requestOf(at, NETWORK_INTERFACE);
+    }),
+  );
+}
+
+describe("Azure Monitor's words for a resource it cannot resolve", () => {
+  test("its batch answer's and a whole call's are, whatever the code; a busy Azure, an unserved metric and a deleted resource are not", () => {
+    const id: string = armIdOf({ type: NIC_TYPE, name: "pe-1.nic.6f1c" });
+
+    for (const failure of [
+      couldNotResolve(id),
+      couldNotResolve(id, "BadRequest"),
+    ]) {
+      expect(
+        isAzureUnresolvedResourceFailure({
+          code: failure.errorCode,
+          message: failure.errorMessage,
+        }),
+      ).toBe(true);
+    }
+
+    expect(
+      isAzureUnresolvedResourceFailure({
+        message: `Failed to find resource mapping for provider: Microsoft.Network, id: ${id}`,
+      }),
+    ).toBe(true);
+
+    for (const failure of [
+      SERVER_BUSY,
+      BAD_REQUEST,
+      samplingTypeNotFound("ByteHitRatio", "Sum"),
+      {
+        errorCode: "ResourceNotFound",
+        errorMessage:
+          "The Resource 'Microsoft.Network/networkInterfaces/vm-old-nic' under resource group 'rg-prod' was not found.",
+      },
+    ]) {
+      expect(
+        isAzureUnresolvedResourceFailure({
+          code: failure.errorCode,
+          message: failure.errorMessage,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("the resources they name are read out of them, in lower case, without the sentence's full stop - a name's own dots kept", () => {
+    const endpoint: string = armIdOf({
+      type: NIC_TYPE,
+      name: ENDPOINT_NIC_NAME,
+    });
+    const other: string = armIdOf({
+      subscriptionId: OTHER_SUBSCRIPTION,
+      type: NIC_TYPE,
+      name: "pe-2-nic",
+    });
+
+    expect(
+      getAzureResourceIdsNamed(couldNotResolve(endpoint).errorMessage),
+    ).toEqual([endpoint.toLowerCase()]);
+    expect(
+      getAzureResourceIdsNamed(
+        `Failed to find resource mapping for provider: Microsoft.Network, id: ${endpoint}`,
+      ),
+    ).toEqual([endpoint.toLowerCase()]);
+    expect(
+      getAzureResourceIdsNamed(
+        `Resources '${endpoint}' and (${other}/) could not be resolved.`,
+      ),
+    ).toEqual([endpoint.toLowerCase(), other.toLowerCase()]);
+    expect(
+      getAzureResourceIdsNamed(
+        "The request includes a resource that could not be resolved.",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("a resource Azure Monitor cannot resolve, in a batch", () => {
+  test("answered so alone: it is not served, as not resolved, and the others of its batch are read in that one call", async () => {
+    const { endpoint } = interfaces();
+    const said: string = couldNotResolve(endpoint.armId).errorMessage;
+    const run: Harness = harness({
+      metricError: (data: { resourceId: string }) => {
+        return isOf(endpoint, data.resourceId)
+          ? couldNotResolve(endpoint.armId)
+          : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(callsOf(run.fake)).toEqual(["batch:4"]);
+    expect(readNames(result)).toEqual([ALL_OF_IT, ALL_OF_IT, "", ALL_OF_IT]);
+    expect(result.reads[2]!.notRead).toEqual(
+      unresolved("ResourceNotFound", said),
+    );
+    // Answered, if with nothing: the resource did not fail.
+    expect(result.reads[2]!.answeredCalls).toBe(1);
+    expect(result.reads[2]!.failure).toBeUndefined();
+    expect(result.batchRefusals).toEqual([]);
+    expect(run.waits).toEqual([]);
+
+    for (const index of [0, 1, 3]) {
+      expect(result.reads[index]!.notRead).toEqual([]);
+    }
+  });
+
+  test("Azure answers every resource of the batch with the one it cannot resolve: that one is not served, and each other is asked on its own and read - nothing lost", async () => {
+    const { endpoint } = interfaces();
+    const said: string = couldNotResolve(endpoint.armId).errorMessage;
+    const run: Harness = harness({
+      metricError: (data: { resourceId: string; call: FakeMonitorCall }) => {
+        if (data.call.isBatch) {
+          return data.call.resourceIds.some((resourceId: string): boolean => {
+            return isOf(endpoint, resourceId);
+          })
+            ? couldNotResolve(endpoint.armId)
+            : null;
+        }
+
+        return isOf(endpoint, data.resourceId)
+          ? couldNotResolve(endpoint.armId)
+          : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    // The one it named is not asked again; each other is, on its own, at once.
+    expect(callsOf(run.fake)).toEqual([
+      "batch:4",
+      "one:vm-web-nic",
+      "one:vm-api-nic",
+      "one:vm-jobs-nic",
+    ]);
+    expect(readNames(result)).toEqual([ALL_OF_IT, ALL_OF_IT, "", ALL_OF_IT]);
+    expect(result.reads[2]!.notRead).toEqual(
+      unresolved("ResourceNotFound", said),
+    );
+
+    for (const index of [0, 1, 3]) {
+      expect(result.reads[index]!.notRead).toEqual([]);
+      expect(result.reads[index]!.series).toHaveLength(4);
+    }
+
+    expect(result.batchRefusals).toEqual([]);
+    expect(run.waits).toEqual([]);
+  });
+
+  test("an error that names no resource: each of the batch is asked on its own, and the one Azure cannot resolve on its own is the one not served", async () => {
+    const { endpoint } = interfaces();
+    const nameless: FakeMetricError = {
+      errorCode: "ResourceNotFound",
+      errorMessage:
+        "The request includes a resource that could not be resolved, so no metrics could be returned.",
+    };
+    const run: Harness = harness({
+      metricError: (data: { resourceId: string; call: FakeMonitorCall }) => {
+        return data.call.isBatch || isOf(endpoint, data.resourceId)
+          ? nameless
+          : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(callsOf(run.fake)).toEqual([
+      "batch:4",
+      "one:vm-web-nic",
+      "one:vm-api-nic",
+      `one:${ENDPOINT_NIC_NAME}`,
+      "one:vm-jobs-nic",
+    ]);
+    expect(readNames(result)).toEqual([ALL_OF_IT, ALL_OF_IT, "", ALL_OF_IT]);
+    expect(result.reads[2]!.notRead).toEqual(
+      unresolved("ResourceNotFound", nameless.errorMessage),
+    );
+  });
+
+  test("it is Azure's words that say so, not the code: another's error coded BadRequest - a code that says a metric is not served - leaves no other resource out for a day", async () => {
+    const { endpoint } = interfaces();
+    const run: Harness = harness({
+      metricError: (data: { resourceId: string; call: FakeMonitorCall }) => {
+        return data.call.isBatch || isOf(endpoint, data.resourceId)
+          ? couldNotResolve(endpoint.armId, "BadRequest")
+          : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(readNames(result)).toEqual([ALL_OF_IT, ALL_OF_IT, "", ALL_OF_IT]);
+    expect(
+      result.reads.flatMap(
+        (read: AzureMetricReadResult<Metric>["reads"][number]) => {
+          return read.notRead.map(
+            (notRead: { isUnresolved?: boolean | undefined }) => {
+              return notRead.isUnresolved;
+            },
+          );
+        },
+      ),
+    ).toEqual([true, true, true, true]);
+  });
+
+  test("with no round left to ask them alone, the others are not read this time - as failed, so the next read asks again - and only the one named is not served", async () => {
+    const { endpoint } = interfaces();
+    const said: string = couldNotResolve(endpoint.armId).errorMessage;
+    const run: Harness = harness({
+      // Busy, then busy again; the last round's batch answers with the one it could not resolve.
+      metricError: (data: { attempt: number; call: FakeMonitorCall }) => {
+        if (data.attempt < AZURE_METRIC_ROUNDS - 1) {
+          return SERVER_BUSY;
+        }
+
+        return data.call.isBatch ? couldNotResolve(endpoint.armId) : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(callsOf(run.fake)).toEqual(["batch:4", "batch:4", "batch:4"]);
+    expect(result.reads[2]!.notRead).toEqual(
+      unresolved("ResourceNotFound", said),
+    );
+
+    for (const index of [0, 1, 3]) {
+      expect(result.reads[index]!.notRead).toEqual(
+        NETWORK_INTERFACE.map((item: Metric): unknown => {
+          return {
+            metric: item,
+            kind: CloudMetricNotReadKind.Failed,
+            code: "ResourceNotFound",
+            message: said,
+          };
+        }),
+      );
+    }
+  });
+
+  test("a whole batch refused for a resource it names ('Failed to find resource mapping'): that one is not served, the others are asked on their own and read, and the type's batches are not refused", async () => {
+    const { endpoint } = interfaces();
+    const run: Harness = harness({
+      callAnswer: (data: { call: FakeMonitorCall }) => {
+        return data.call.isBatch
+          ? resourceMappingNotFound(endpoint.armId)
+          : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(callsOf(run.fake)).toEqual([
+      "batch:4",
+      "one:vm-web-nic",
+      "one:vm-api-nic",
+      "one:vm-jobs-nic",
+    ]);
+    expect(result.batchRefusals).toEqual([]);
+    expect(readNames(result)).toEqual([ALL_OF_IT, ALL_OF_IT, "", ALL_OF_IT]);
+    expect(result.reads[2]!.notRead).toEqual(
+      NETWORK_INTERFACE.map((item: Metric): unknown => {
+        return {
+          metric: item,
+          kind: CloudMetricNotReadKind.Unsupported,
+          code: "404",
+          message: expect.stringContaining(
+            "Failed to find resource mapping for provider: Microsoft.Network",
+          ),
+          isUnresolved: true,
+        };
+      }),
+    );
+    expect(result.reads[2]!.failure).toBeUndefined();
+  });
+
+  test("a whole batch refused as not resolved, naming none of its resources, is a refusal as any other: each asked on its own, the refusal handed back", async () => {
+    const stranger: string = armIdOf({ type: NIC_TYPE, name: "not-asked-nic" });
+    const run: Harness = harness({
+      callAnswer: (data: { call: FakeMonitorCall }) => {
+        return data.call.isBatch ? resourceMappingNotFound(stranger) : null;
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await readInterfaces(run);
+
+    expect(result.batchRefusals).toHaveLength(1);
+    expect(callsOf(run.fake)).toEqual([
+      "batch:4",
+      "one:vm-web-nic",
+      "one:vm-api-nic",
+      `one:${ENDPOINT_NIC_NAME}`,
+      "one:vm-jobs-nic",
+    ]);
+    expect(readNames(result)).toEqual([
+      ALL_OF_IT,
+      ALL_OF_IT,
+      ALL_OF_IT,
+      ALL_OF_IT,
+    ]);
+  });
+});
+
+describe("a resource Azure Monitor cannot resolve, asked on its own", () => {
+  test("its call refused so: not served, as not resolved - not failed, and not asked again in the read", async () => {
+    const { endpoint } = interfaces();
+    const run: Harness = harness({
+      callAnswer: () => {
+        return resourceMappingNotFound(endpoint.armId);
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await run.reader.read([
+      requestOf(endpoint, NETWORK_INTERFACE),
+    ]);
+
+    expect(callsOf(run.fake)).toEqual([`one:${ENDPOINT_NIC_NAME}`]);
+    expect(result.reads[0]!.failure).toBeUndefined();
+    expect(result.reads[0]!.answeredCalls).toBe(0);
+    expect(
+      result.reads[0]!.notRead.map(
+        (notRead: {
+          kind: CloudMetricNotReadKind;
+          isUnresolved?: boolean | undefined;
+        }): string => {
+          return `${notRead.kind}:${notRead.isUnresolved}`;
+        },
+      ),
+    ).toEqual([
+      "unsupported:true",
+      "unsupported:true",
+      "unsupported:true",
+      "unsupported:true",
+    ]);
+    expect(run.waits).toEqual([]);
+  });
+
+  test("its metrics answered so, each: not served, as not resolved, whichever resource the words name", async () => {
+    const { endpoint } = interfaces();
+    const parent: string = armIdOf({
+      type: "Microsoft.Network/privateEndpoints",
+      name: "pe-orders-db",
+    });
+    const run: Harness = harness({
+      metricError: () => {
+        return couldNotResolve(parent);
+      },
+    });
+    const result: AzureMetricReadResult<Metric> = await run.reader.read([
+      requestOf(endpoint, NETWORK_INTERFACE),
+    ]);
+
+    expect(callsOf(run.fake)).toEqual([`one:${ENDPOINT_NIC_NAME}`]);
+    expect(result.reads[0]!.notRead).toEqual(
+      unresolved("ResourceNotFound", couldNotResolve(parent).errorMessage),
+    );
+    expect(result.reads[0]!.answeredCalls).toBe(1);
   });
 });

@@ -190,15 +190,14 @@ describe("a tick", () => {
     );
   });
 
-  test("a failure is logged, not thrown at the queue: the next hour tries again", async () => {
+  test("a failure is logged, and fails the run at the queue: the next hour tries again", async () => {
     const failure: Error = new Error("connection terminated");
 
     mockRun.mockRejectedValue(failure);
 
-    await expect(tick()).resolves.toBeUndefined();
+    await expect(tick()).rejects.toBe(failure);
     expect(mockedLogger.error).toHaveBeenCalledWith(
       "Discovered devices: removing the devices no longer seen failed.",
     );
-    expect(mockedLogger.error).toHaveBeenCalledWith(failure);
   });
 });

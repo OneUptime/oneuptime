@@ -55,15 +55,34 @@ export type ComponentProps = {
   loadingElement?: ReactElement | undefined;
 } & UpsellProps;
 
+/*
+ * Whether the page draws the plugin rather than its upsell: the edition
+ * allows it (or isEligible says so) and the build ships it. A page that
+ * says the upsell somewhere else asks this (the Health landing page, which
+ * says it in a quiet line at its end, #12795).
+ */
+export const isEnterprisePluginShown: (data: {
+  plugin: EnterprisePluginComponent | undefined;
+  isEligible?: boolean | undefined;
+}) => boolean = (data: {
+  plugin: EnterprisePluginComponent | undefined;
+  isEligible?: boolean | undefined;
+}): boolean => {
+  const isEligible: boolean =
+    data.isEligible === undefined ? IS_ENTERPRISE_EDITION : data.isEligible;
+
+  return isEligible && Boolean(data.plugin);
+};
+
 const EnterprisePluginPage: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const isEligible: boolean =
-    props.isEligible === undefined ? IS_ENTERPRISE_EDITION : props.isEligible;
-
   const Plugin: EnterprisePluginComponent | undefined = props.plugin;
 
-  if (!isEligible || !Plugin) {
+  if (
+    !Plugin ||
+    !isEnterprisePluginShown({ plugin: Plugin, isEligible: props.isEligible })
+  ) {
     if (props.renderUpsell) {
       return props.renderUpsell();
     }

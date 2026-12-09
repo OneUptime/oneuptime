@@ -94,7 +94,7 @@ Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in sieb
 | --- | --- |
 | **Übersicht** | **Übersicht**, **Ankündigungen**, **Eigentümer**. |
 | **Ressourcen** | Ein einziger Bildschirm **Ressourcen** – links die Gruppen, rechts die Monitore der gewählten Gruppe. |
-| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. |
+| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. **Monitor-Gruppen-Regeln** – dasselbe für Monitor-Gruppen, jede als eine Zeile hinzugefügt, wenn im Projekt Monitor-Gruppen aktiviert sind. |
 | **Abonnenten** | **Abonnenten** (eine Seite mit einem Tab für jeden Kanal: E-Mail, SMS, Slack, Microsoft Teams und Webhook), **Abonnenten-Einstellungen**, **Benachrichtigungsprotokolle** – was an Abonnenten gesendet wurde. |
 | **Branding** | **Darstellung** (Logo, Titel, Favicon, Links, Fußzeile, Farben, Sprachen sowie benutzerdefiniertes HTML, CSS und JavaScript mit Live-Vorschau), **Benutzerdefinierte Domains**. |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** – die Seite als Code. |
@@ -119,6 +119,7 @@ Die öffentliche Seite ist eine eigene App mit wenigen Routen:
 - `/incidents` und `/incidents/:id` – die Vorfallliste und ein einzelner Vorfall.
 - `/announcements` und `/announcements/:id`.
 - `/scheduled-events` und `/scheduled-events/:id`.
+- `/requests` — der Tab **Anfragen**, in dem Besucher die Formulare ausfüllen, die die Seite anhängt, und ihre gesendeten Anfragen verfolgen. Er erscheint nur, wenn die Seite ein Formular anhängt.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` und `/unsubscribe/:token` – die Links in den Nachrichten, die Abonnenten bekommen.
 - `/rss` – der Feed.

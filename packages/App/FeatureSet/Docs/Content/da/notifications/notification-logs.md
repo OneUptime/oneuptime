@@ -7,7 +7,7 @@ Notifikationslogs viser hver besked, OneUptime har sendt for dit projekt, med é
 - [SMS](#sms): Sender, så Sendt, så Leveret, sådan som operatøren melder det.
 - [Opkald](#opkald): Ringer op, og så hvordan opkaldet endte.
 - [WhatsApp og Telegram](#whatsapp-og-telegram): Hvad hver app melder, efter den har taget imod en besked.
-- [E-mail, push, webhooks og arbejdsområder](#e-mail-push-webhooks-og-arbejdsområder): Succes, eller Fejl og hvorfor.
+- [E-mail, push, webhooks og arbejdsområder](#e-mail-push-webhooks-og-arbejdsområder): Succes, eller Fejl og hvorfor, og om en e-mail blev afvist.
 - [Når en SMS bliver stående på Sendt](#når-en-sms-bliver-stående-på-sendt): Operatører, der aldrig melder tilbage, og meldinger, der aldrig kommer frem.
 :::
 
@@ -23,7 +23,7 @@ Hver status er et mærke, hvis farve viser, hvor beskeden er:
 | Gul | Den nåede telefonen, og ingen svarede, som **Ubesvaret opkald**, eller den gik ud med en advarsel. |
 | Rød | Den nåede ikke personen, som **Ikke leveret**, **Mislykkedes**, **Fejl** eller **For lav saldo**. |
 
-Peg på en status, tryk på den, eller gå til den med Tab-tasten, så siger den, hvad den betyder, og hvad der kommer bagefter. **Vis statusbesked** i rækkens menu viser, hvad udbyderen svarede, som beskedens ID eller hvorfor den mislykkedes. Filteret **Status** på hver fane viser hver status, fanen kan vise, i den rækkefølge en besked går igennem dem.
+Peg på en status, tryk på den, eller gå til den med Tab-tasten, så siger den, hvad den betyder, og hvad der kommer bagefter. **Vis statusbesked** i rækkens menu viser, hvad udbyderen svarede, som beskedens ID eller hvorfor den mislykkedes. Filteret **Status** på hver fane viser hver status, fanen kan vise, i den rækkefølge en besked går igennem dem. Fanerne for SMS, opkald, WhatsApp, Telegram og webhooks kan også vise kolonnen **Forsøg**: hvor mange forsøg det tog at aflevere beskeden. Et forsøg, der aldrig nåede udbyderen, fordi dens navn ikke kunne slås op, eller den afviste forbindelsen, gentages et sekund eller to senere. Et forsøg, der kan have nået den, gentages aldrig, så ingen besked sendes to gange.
 
 Kortet **Hvem fik besked** i oversigten for en hændelse eller en advarsel, resultatet af et testkald og dine **Vagtlogs** viser hver beskeds status på samme måde, i de samme farver: Et opkald, der stadig ringer, står også der som **Ringer op**, aldrig som **Sendt**, en SMS, som operatøren har leveret, står som **Leveret**, og en WhatsApp-besked, der er blevet åbnet, står som **Læst**. Under en besked, der mislykkedes eller ikke blev besvaret, fortæller kortet "Hvem fik besked" og resultatet af et testkald på dit sprog hvorfor: hvad fejlkoden betyder, og hvad der skal gøres, med koden linket til Twilios side, eller hvordan opkaldet sluttede.
 
@@ -99,7 +99,11 @@ Telegram melder intet, efter det har taget imod en besked, så **Sendt** er grø
 
 ## E-mail, push, webhooks og arbejdsområder
 
-Disse faner viser **Succes** eller **Fejl**. **Succes** er den sidste status: Mailserveren har accepteret e-mailen, push-tjenesten notifikationen, webhookens adresse har svaret, at den tog imod anmodningen, eller arbejdsområdet har gjort det, der blev bedt om. OneUptime følger ikke en e-mail, efter mailserveren har accepteret den, og en push-notifikation skifter til **Fejl**, hvis push-tjenesten senere melder, at den ikke blev leveret. **Vis statusbesked** fortæller, hvorfor en besked er **Fejl**, ligesom **Årsag** gør det på fanen **Arbejdsområde**.
+Disse faner viser **Succes** eller **Fejl**, og en e-mail kan sige mere, som beskrevet nedenfor. **Succes** betyder, at mailserveren har accepteret e-mailen, push-tjenesten notifikationen, webhookens adresse har svaret, at den tog imod anmodningen, eller arbejdsområdet har gjort det, der blev bedt om, og en push-notifikation skifter til **Fejl**, hvis push-tjenesten senere melder, at den ikke blev leveret.
+
+Hvor serveren læser sin mailtjenestes afvisninger og spamklager (se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager)), går en e-mail, der er sendt gennem serverens egne indstillinger, videre fra **Succes**: til **Leveret**, så snart modtagerens mailserver tager imod den, til **Afvist**, hvis den server har afvist den for altid, eller til **Markeret som spam**, hvis modtageren har markeret den sådan. Andre steder, og for en e-mail, der er sendt gennem dit projekts egen mailserver, er **Succes** dens sidste status.
+
+**Vis statusbesked** fortæller, hvorfor en besked er **Fejl** eller **Afvist**, ligesom **Årsag** gør det på fanen **Arbejdsområde**.
 
 ## Når en SMS bliver stående på Sendt
 

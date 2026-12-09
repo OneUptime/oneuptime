@@ -32,9 +32,9 @@ Un team è proprietario di una pianificazione quando compare nella pagina **Prop
 | Una barra | Un turno: chi è reperibile, da quando a quando. Una persona ha lo stesso colore in tutte le pianificazioni. |
 | Una barra sbiadita | Un turno passato. |
 | Una barra contrassegnata da **⇄** | Una sostituzione: qualcuno copre un turno. La corsia sottile sottostante nomina la persona il cui turno viene coperto, barrata. |
-| Un blocco ambra tratteggiato | Un buco di copertura: nessuno è reperibile. Un avviso che scala verso quella pianificazione non avvisa nessuno. |
+| Un blocco ambra tratteggiato | Un buco di copertura: nessuno è reperibile. Un avviso che scala verso quella pianificazione non avvisa nessuno. Una pianificazione che copre solo le ore attive dei suoi livelli ha buchi solo dentro quelle ore. |
 | La linea rossa | Adesso. |
-| La riga sotto il nome di una pianificazione | Chi è reperibile adesso, oppure **Nessuno di turno ora**. |
+| La riga sotto il nome di una pianificazione | Chi è reperibile adesso, oppure **Nessuno di turno ora**. Una pianificazione fuori dai suoi [orari di reperibilità](/docs/on-call/schedules#orari-di-reperibilità) indica **Fuori orario**. |
 
 Passa il puntatore su una barra o un buco, o raggiungili con la tastiera, per vederne i dettagli.
 
@@ -53,7 +53,7 @@ Sotto la griglia, **Di turno questa settimana** (**Di turno questo mese** nella 
 
 - **Cerca** trova nomi di pianificazioni, nomi di team e le persone reperibili.
 - Il filtro dei team limita la vista a un team o a **I miei team**; **Pianificazioni in cui sono** mantiene solo le pianificazioni di cui fai parte.
-- Sopra la griglia, fai clic su **senza nessuno di turno ora** o **con buchi di copertura questa settimana** (**con buchi di copertura questo mese** nella vista mensile) per vedere solo quelle pianificazioni. Fai di nuovo clic per vederle tutte.
+- Sopra la griglia, fai clic su **senza nessuno di turno ora** o **con buchi di copertura questa settimana** (**con buchi di copertura questo mese** nella vista mensile) per vedere solo quelle pianificazioni. Fai di nuovo clic per vederle tutte. Una pianificazione fuori orario non rientra in nessuno dei due.
 - Fai clic su una persona sotto la griglia, o su una delle sue barre, per evidenziare tutti i suoi turni. **Rimuovi evidenziazione** annulla l'evidenziazione e **Cancella i filtri** azzera la ricerca e i filtri.
 
 ## Chi vede cosa

@@ -346,6 +346,7 @@ Wenn die öffentlichen Notizen Ihres Projekts genehmigt werden müssen und Sie S
 
 - **Trennen** trennt nur Ihr eigenes Slack-Konto und entfernt damit Ihre Slack-Benachrichtigungsmethode.
 - **OneUptime aus Slack deinstallieren** unter **Projekteinstellungen** > **Arbeitsbereich** > **Slack** trennt das Projekt. OneUptime postet nicht mehr in Slack, und die Menüs **Arbeitsbereich** listen es nicht mehr. Die Benachrichtigungsregeln und Zusammenfassungen bleiben für eine spätere neue Verbindung erhalten.
+- Wenn ein Slack-Administrator OneUptime aus dem Arbeitsbereich deinstalliert oder seinen Zugriff widerruft, wird in OneUptime nichts getrennt. Die Slack-Karte des Projekts zeigt sofort **Funktioniert nicht**, und die Projektinhaber und Projektadministratoren erhalten eine E-Mail. Klicken Sie auf der Karte auf **Erneut verbinden**, um die App erneut zu installieren: Die Benachrichtigungsregeln und Zusammenfassungen bleiben erhalten.
 
 > [!WARNING]
 > Das Deinstallieren trennt auch das eigene Slack-Konto jedes Mitglieds im Projekt und entfernt die Slack-Benachrichtigungsmethoden und die Bereitschaftsregeln, die sie nutzten. Wer in Slack alarmiert wurde, wird über seine anderen Benachrichtigungsmethoden alarmiert, bis er Slack wieder hinzufügt.
@@ -366,6 +367,12 @@ Was OneUptime davon behält — den Namen des Arbeitsbereichs, seine Kanäle, di
 
 :::details Eine Regel postet nichts
 Prüfen Sie die Bedingungen der Regel mit **Regel testen**: Kommt der Test an, haben die Bedingungen der Regel nicht auf das Ereignis gepasst. Kommt er nicht an, sagt **Test fehlgeschlagen**, warum. Laden Sie die OneUptime-App bei einem privaten Kanal zuerst in Slack in den Kanal ein. Jede Nachricht, die OneUptime postet, und jede, die Slack abgelehnt hat, steht unter **Projekteinstellungen** > **Benachrichtigungen** > **Benachrichtigungsprotokolle** auf der Registerkarte **Arbeitsbereich**. Bei einer Nachricht, die Slack abgelehnt hat, sagt **Grund**, warum, und was zu tun ist.
+:::
+
+:::details Die Slack-Karte oder eine Regel zeigt „Funktioniert nicht“
+Die Slack-Karte des Projekts zeigt **Funktioniert nicht**, seit wann und was Slack gesagt hat, wenn Slack jeden Beitrag ablehnt, den OneUptime für das Projekt postet: Die App wurde deinstalliert (`app_uninstalled`), ihr Token wurde widerrufen (`token_revoked`), oder der Arbeitsbereich wurde deaktiviert (`account_inactive`). Die Projektinhaber und Projektadministratoren erhalten jedes Mal, wenn es passiert, eine E-Mail, und **Einrichtungsstatus** führt es auf. Klicken Sie auf der Karte auf **Erneut verbinden**: Die Benachrichtigungsregeln bleiben erhalten und posten wieder, sobald Slack verbunden ist.
+
+Eine Regel, deren Kanal ihre Beiträge ablehnt, zeigt **Funktioniert nicht** auf ihrer Karte und in **Benachrichtigungsregeln**, mit dem Kanal und dem, was Slack gesagt hat: `is_archived`, `channel_not_found` oder `not_in_channel`, oder `team_access_not_granted` für einen Arbeitsbereich Ihrer Organisation, aus dem OneUptime entfernt wurde. Holen Sie den Kanal aus dem Archiv, laden Sie die OneUptime-App erneut in ihn ein, oder wählen Sie in der Regel einen anderen Kanal. Der nächste Beitrag, der dort hinausgeht, hebt das auf, ebenso das Bearbeiten der Regel. Ist Slack ausgelastet (`ratelimited`, `service_unavailable`), wird nichts markiert.
 :::
 
 :::details Jemand fehlt im Kanal einer Regel

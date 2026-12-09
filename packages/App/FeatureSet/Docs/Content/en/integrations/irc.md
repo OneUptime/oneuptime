@@ -107,7 +107,7 @@ To test it without opening an incident, click **Run Workflow** and pick an incid
 - **Mind the 15-line limit.** Each line of **Message Text** is an IRC message of its own, a long line is split to fit, and blank lines are left out. A message is sent as at most 15 IRC lines: a longer one is cut short, and its last line says so. The first four lines go out at once and the rest one a second, the pace IRC clients keep, so 15 lines take about 11 seconds.
 - **Gather bursts into one message.** Each run is a connection of its own, and IRC networks limit how often one address may connect. A burst of runs can be refused with a reason such as `Reconnecting too fast`, and takes **Error** like any other refusal. For a workflow that can fire many times a minute, gather what it has to say into one message, or send it through a server of your own.
 - **Format with IRC's own codes.** IRC has no Markdown, so the text is sent as typed. IRC's formatting codes, such as bold and colours, work.
-- **A server without TLS.** Turn on **Disable TLS** only for a server that doesn't offer TLS: the step then connects on port `6667`, and any password is sent unencrypted. To trust a server's certificate from your own certificate authority, a self-hosted installation sets `NODE_EXTRA_CA_CERTS` instead.
+- **A server without TLS.** Turn on **Disable TLS** only for a server that doesn't offer TLS: the step then connects on port `6667`, and any password is sent unencrypted. To trust a server's certificate from your own certificate authority, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes, instead. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime.
 - **Another nickname.** Messages come from `OneUptime` unless you set **Nickname**. If the nickname is taken, the step adds an underscore or a number.
 
 ## Troubleshooting
@@ -131,7 +131,7 @@ The server refused the message, for the reason the message gives. With **Send Wi
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-The server's certificate is not one OneUptime trusts. A self-hosted installation can trust its own certificate authority with `NODE_EXTRA_CA_CERTS`. Turn on **Disable TLS** only for a server that doesn't offer TLS.
+The server's certificate is not one OneUptime trusts. A self-hosted installation can trust its own certificate authority with `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime. Turn on **Disable TLS** only for a server that doesn't offer TLS.
 :::
 
 ## Next steps

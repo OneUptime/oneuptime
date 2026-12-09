@@ -114,7 +114,7 @@ export const INVENTORY_MENU_ITEMS: ReadonlyArray<InventoryMenuItem> = [
     kind: StorageArrayResourceKind.FileSystem,
     pageKey: PageMap.STORAGE_ARRAY_VIEW_FILE_SYSTEMS,
     title: "File Systems",
-    icon: IconProp.Folder,
+    icon: IconProp.Layers,
     countKey: "fileSystems",
   },
   {
@@ -508,7 +508,7 @@ const StorageArraySideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

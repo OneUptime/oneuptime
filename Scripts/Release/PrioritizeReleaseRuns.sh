@@ -13,8 +13,9 @@
 # (refs/pull/<number>/head and /merge: CodeQL's runs on the pull request name
 # their branch so). Everything else - pushes to main, other pull requests,
 # scheduled runs - is cancelled, and can be re-run once the release is out,
-# except the scheduled scans of what OneUptime has already shipped
-# (KEPT_SCHEDULED_SCANS below). RELEASING.md says when to start and stop this.
+# except the scheduled scans of what OneUptime has already shipped and the
+# stable channel's daily promotion (KEPT_SCHEDULED_SCANS below). RELEASING.md
+# says when to start and stop this.
 #
 # It runs until it is stopped (Ctrl-C, or kill), checking once a minute; with
 # --once it checks once and exits. Each cancel is printed with the run's id,
@@ -71,9 +72,15 @@ is_release_run() {
 # customer, not a check, found nginx's. Their pull request runs are cancelled
 # like any other. Tests/Ops/ImageVulnerabilities.test.js holds the
 # Vulnerability Re-scan's name here to its workflow's.
+#
+# The stable channel's daily promotion (stable-channel.yml, #12895) too: two
+# short jobs that only move what earlier releases published, and cancelled on
+# every day a release is in flight, the stable channel would stay where it is.
+# Tests/Ops/StableChannel.test.js holds its name here to its workflow's.
 KEPT_SCHEDULED_SCANS=(
   "Vulnerability Re-scan"
   "Dependency Audit"
+  "Promote a Release to the Stable Channel"
 )
 
 is_kept_scheduled_scan() {

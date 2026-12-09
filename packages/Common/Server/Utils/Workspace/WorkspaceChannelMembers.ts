@@ -11,6 +11,7 @@ import { ScheduledMaintenanceFeedEventType } from "../../../Models/DatabaseModel
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import WorkspaceProjectAuthToken, {
+  MatrixMiscData,
   MicrosoftTeamsMiscData,
   SlackMiscData,
 } from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -72,6 +73,14 @@ import ProjectMembership from "../TeamMember/ProjectMembership";
 import PendingInviteeProfiles, {
   WithheldProfile,
 } from "../TeamMember/PendingInviteeProfiles";
+import MatrixUtil, {
+  MatrixJoinedMember,
+  MatrixRequestError,
+} from "./Matrix/Matrix";
+import MatrixConnection, {
+  MatrixConnectionData,
+} from "./Matrix/MatrixConnection";
+import MatrixRefusal, { MatrixAnswer } from "./Matrix/MatrixRefusal";
 import MattermostUtil, {
   MattermostChannel,
   MattermostRequestError,
@@ -496,6 +505,14 @@ interface ProjectMattermostConnection {
   >;
 }
 
+// A project's Matrix connection, as this needs it.
+interface ProjectMatrixConnection {
+  authToken: string;
+  botUserId: string;
+  homeserverUrl: string;
+  webClientUrl?: string | undefined;
+}
+
 export default class WorkspaceChannelMembers {
   public static getRecordNoun(recordType: WorkspaceChannelRecordType): string {
     return RECORD_KINDS[recordType].noun;
@@ -550,6 +567,10 @@ export default class WorkspaceChannelMembers {
       channels.filter((channel: NotificationRuleWorkspaceChannel) => {
         return channel.workspaceType === WorkspaceType.Mattermost;
       });
+    const matrixChannels: Array<NotificationRuleWorkspaceChannel> =
+      channels.filter((channel: NotificationRuleWorkspaceChannel) => {
+        return channel.workspaceType === WorkspaceType.Matrix;
+      });
 
     if (slackChannels.length > 0) {
       answer.push(
@@ -575,6 +596,16 @@ export default class WorkspaceChannelMembers {
         ...(await WorkspaceChannelMembers.readMattermostChannels({
           projectId: projectId,
           channels: mattermostChannels,
+          viewerUserId: data.props.userId,
+        })),
+      );
+    }
+
+    if (matrixChannels.length > 0) {
+      answer.push(
+        ...(await WorkspaceChannelMembers.readMatrixChannels({
+          projectId: projectId,
+          channels: matrixChannels,
           viewerUserId: data.props.userId,
         })),
       );
@@ -692,11 +723,17 @@ export default class WorkspaceChannelMembers {
             channel: channel,
             people: people,
           })
-        : await WorkspaceChannelMembers.addToSlackChannel({
-            projectId: projectId,
-            channel: channel,
-            people: people,
-          });
+        : channel.workspaceType === WorkspaceType.Matrix
+          ? await WorkspaceChannelMembers.addToMatrixChannel({
+              projectId: projectId,
+              channel: channel,
+              people: people,
+            })
+          : await WorkspaceChannelMembers.addToSlackChannel({
+              projectId: projectId,
+              channel: channel,
+              people: people,
+            });
 
     const added: Array<ObjectID> = addition.results
       .filter((result: WorkspaceChannelAddResult) => {
@@ -1123,7 +1160,8 @@ export default class WorkspaceChannelMembers {
         !channel.id ||
         (channel.workspaceType !== WorkspaceType.Slack &&
           channel.workspaceType !== WorkspaceType.MicrosoftTeams &&
-          channel.workspaceType !== WorkspaceType.Mattermost)
+          channel.workspaceType !== WorkspaceType.Mattermost &&
+          channel.workspaceType !== WorkspaceType.Matrix)
       ) {
         continue;
       }
@@ -2433,6 +2471,389 @@ export default class WorkspaceChannelMembers {
     }
 
     return known;
+  }
+
+  private static async getMatrixConnection(
+    projectId: ObjectID,
+  ): Promise<ProjectMatrixConnection | null> {
+    const projectAuth: WorkspaceProjectAuthToken | null =
+      await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: projectId,
+        workspaceType: WorkspaceType.Matrix,
+      });
+
+    if (!projectAuth || !projectAuth.authToken) {
+      return null;
+    }
+
+    try {
+      const connection: MatrixConnectionData = MatrixConnection.fromAuthToken(
+        projectAuth.authToken,
+      );
+      const miscData: MatrixMiscData | undefined = projectAuth.miscData as
+        | MatrixMiscData
+        | undefined;
+
+      return {
+        authToken: projectAuth.authToken,
+        botUserId: connection.botUserId,
+        homeserverUrl: connection.homeserverUrl,
+        webClientUrl: connection.webClientUrl || miscData?.webClientUrl,
+      };
+    } catch (err) {
+      logger.error(err);
+      return null;
+    }
+  }
+
+  private static getMatrixChannelUrl(data: {
+    connection: ProjectMatrixConnection;
+    roomId: string;
+  }): string | null {
+    return WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+      roomId: data.roomId,
+      webClientUrl: data.connection.webClientUrl,
+    });
+  }
+
+  private static getMatrixChannelStateOfError(
+    err: unknown,
+  ): WorkspaceChannelState {
+    if (MatrixUtil.isUnauthorizedError(err)) {
+      return WorkspaceChannelState.NotConnected;
+    }
+
+    const answer: MatrixAnswer | null = MatrixRefusal.getAnswer(err);
+
+    if (
+      answer &&
+      (answer.statusCode === 403 ||
+        answer.statusCode === 404 ||
+        answer.errcode === "M_FORBIDDEN" ||
+        answer.errcode === "M_NOT_FOUND")
+    ) {
+      return WorkspaceChannelState.Unreachable;
+    }
+
+    if (!(err instanceof MatrixRequestError)) {
+      logger.error(err);
+    }
+
+    return WorkspaceChannelState.Unavailable;
+  }
+
+  private static async findMatrixAccount(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+  }): Promise<string | null> {
+    const connected: string | null =
+      await WorkspaceNotificationRuleService.getWorkspaceUserIdFromOneUptimeUserId(
+        {
+          projectId: data.projectId,
+          workspaceType: WorkspaceType.Matrix,
+          oneuptimeUserId: data.userId,
+        },
+      );
+
+    return MatrixConnection.isMatrixUserId(connected) ? connected : null;
+  }
+
+  private static async addToMatrixChannel(data: {
+    projectId: ObjectID;
+    channel: NotificationRuleWorkspaceChannel;
+    people: Array<ObjectID>;
+  }): Promise<ChannelAddition> {
+    const connection: ProjectMatrixConnection | null =
+      await WorkspaceChannelMembers.getMatrixConnection(data.projectId);
+
+    if (!connection) {
+      return {
+        channelState: WorkspaceChannelState.NotConnected,
+        results: [],
+        channelUrl: null,
+      };
+    }
+
+    if (!MatrixConnection.isMatrixRoomId(data.channel.id)) {
+      return {
+        channelState: WorkspaceChannelState.Unreachable,
+        results: [],
+        channelUrl: null,
+      };
+    }
+
+    let memberIds: Set<string>;
+
+    try {
+      const members: Array<MatrixJoinedMember> =
+        await MatrixUtil.getRoomMembers({
+          authToken: connection.authToken,
+          roomId: data.channel.id,
+        });
+
+      memberIds = new Set<string>(
+        members.map((member: MatrixJoinedMember): string => {
+          return member.userId;
+        }),
+      );
+    } catch (err) {
+      return {
+        channelState: WorkspaceChannelMembers.getMatrixChannelStateOfError(err),
+        results: [],
+        channelUrl: null,
+      };
+    }
+
+    const answer: WorkspaceChannelAddAnswer =
+      await WorkspaceChannelMembers.addEachPerson({
+        projectId: data.projectId,
+        people: data.people,
+        addPerson: async (person: {
+          userId: ObjectID;
+          email: string;
+        }): Promise<AddAttempt> => {
+          const accountId: string | null =
+            await WorkspaceChannelMembers.findMatrixAccount({
+              projectId: data.projectId,
+              userId: person.userId,
+            });
+
+          if (!accountId) {
+            return { outcome: WorkspaceChannelAddOutcome.NotFound };
+          }
+
+          if (memberIds.has(accountId)) {
+            return { outcome: WorkspaceChannelAddOutcome.AlreadyIn };
+          }
+
+          const attempt: AddAttempt =
+            await WorkspaceChannelMembers.inviteToMatrixChannel({
+              authToken: connection.authToken,
+              roomId: data.channel.id,
+              accountId: accountId,
+            });
+
+          if (attempt.outcome === WorkspaceChannelAddOutcome.Added) {
+            memberIds.add(accountId);
+          }
+
+          return attempt;
+        },
+      });
+
+    return {
+      ...answer,
+      channelUrl: WorkspaceChannelMembers.getMatrixChannelUrl({
+        connection: connection,
+        roomId: data.channel.id,
+      }),
+    };
+  }
+
+  private static async inviteToMatrixChannel(data: {
+    authToken: string;
+    roomId: string;
+    accountId: string;
+  }): Promise<AddAttempt> {
+    try {
+      await MatrixUtil.inviteUserToChannelByChannelId({
+        authToken: data.authToken,
+        channelId: data.roomId,
+        workspaceUserId: data.accountId,
+      });
+
+      return { outcome: WorkspaceChannelAddOutcome.Added };
+    } catch (err) {
+      if (MatrixUtil.isUnauthorizedError(err)) {
+        return { channelState: WorkspaceChannelState.NotConnected };
+      }
+
+      const answer: MatrixAnswer | null = MatrixRefusal.getAnswer(err);
+
+      if (
+        answer &&
+        (answer.statusCode === 404 || answer.errcode === "M_NOT_FOUND")
+      ) {
+        return { channelState: WorkspaceChannelState.Unreachable };
+      }
+
+      if (
+        !answer ||
+        answer.statusCode === 429 ||
+        answer.errcode === "M_LIMIT_EXCEEDED" ||
+        answer.statusCode >= 500
+      ) {
+        return { outcome: WorkspaceChannelAddOutcome.TryAgain };
+      }
+
+      logger.debug(
+        `Matrix refused to invite somebody to a room: ${answer.errcode || answer.statusCode}`,
+      );
+      return { outcome: WorkspaceChannelAddOutcome.Refused };
+    }
+  }
+
+  private static async readMatrixChannels(data: {
+    projectId: ObjectID;
+    channels: Array<NotificationRuleWorkspaceChannel>;
+    viewerUserId: ObjectID | undefined;
+  }): Promise<Array<WorkspaceRecordChannel>> {
+    const connection: ProjectMatrixConnection | null =
+      await WorkspaceChannelMembers.getMatrixConnection(data.projectId);
+
+    if (!connection) {
+      return data.channels.map(
+        (channel: NotificationRuleWorkspaceChannel): WorkspaceRecordChannel => {
+          return WorkspaceChannelMembers.emptyChannel({
+            channel: channel,
+            state: WorkspaceChannelState.NotConnected,
+            url: null,
+          });
+        },
+      );
+    }
+
+    const viewerAccountId: string | null =
+      await WorkspaceChannelMembers.findViewer({
+        viewerUserId: data.viewerUserId,
+        findAccount: (viewer: {
+          userId: ObjectID;
+          email: string;
+        }): Promise<string | null> => {
+          return WorkspaceChannelMembers.findMatrixAccount({
+            projectId: data.projectId,
+            userId: viewer.userId,
+          });
+        },
+      });
+
+    const answer: Array<WorkspaceRecordChannel> = [];
+
+    for (const channel of data.channels) {
+      answer.push(
+        await WorkspaceChannelMembers.readMatrixChannel({
+          projectId: data.projectId,
+          connection: connection,
+          channel: channel,
+          viewerUserId: data.viewerUserId,
+          viewerAccountId: viewerAccountId,
+        }),
+      );
+    }
+
+    return answer;
+  }
+
+  private static async readMatrixChannel(data: {
+    projectId: ObjectID;
+    connection: ProjectMatrixConnection;
+    channel: NotificationRuleWorkspaceChannel;
+    viewerUserId: ObjectID | undefined;
+    viewerAccountId: string | null;
+  }): Promise<WorkspaceRecordChannel> {
+    const url: string | null = WorkspaceChannelMembers.getMatrixChannelUrl({
+      connection: data.connection,
+      roomId: data.channel.id,
+    });
+
+    if (!MatrixConnection.isMatrixRoomId(data.channel.id)) {
+      return WorkspaceChannelMembers.emptyChannel({
+        channel: data.channel,
+        state: WorkspaceChannelState.Unreachable,
+        url: url,
+      });
+    }
+
+    let members: Array<MatrixJoinedMember> = [];
+
+    try {
+      members = await MatrixUtil.getRoomMembers({
+        authToken: data.connection.authToken,
+        roomId: data.channel.id,
+      });
+    } catch (err) {
+      return WorkspaceChannelMembers.emptyChannel({
+        channel: data.channel,
+        state: WorkspaceChannelMembers.getMatrixChannelStateOfError(err),
+        url: url,
+      });
+    }
+
+    let resolvedName: string | null = null;
+
+    if (!data.channel.name || !data.channel.name.trim()) {
+      try {
+        const parsedConnection: MatrixConnectionData =
+          MatrixConnection.fromAuthToken(data.connection.authToken);
+
+        resolvedName = await MatrixUtil.getRoomName({
+          connection: parsedConnection,
+          roomId: data.channel.id,
+        });
+      } catch {
+        // Keep room ID fallback if m.room.name is unavailable.
+      }
+    }
+
+    const accounts: Array<MatrixJoinedMember> = members.filter(
+      (member: MatrixJoinedMember): boolean => {
+        return member.userId !== data.connection.botUserId;
+      },
+    );
+    const accountIds: Array<string> = accounts.map(
+      (account: MatrixJoinedMember): string => {
+        return account.userId;
+      },
+    );
+
+    const people: {
+      listed: Array<WorkspaceChannelPerson>;
+      count: number;
+    } = await WorkspaceChannelMembers.describePeople({
+      projectId: data.projectId,
+      workspaceType: WorkspaceType.Matrix,
+      memberIds: accountIds,
+      getKnownPeople: async (
+        notConnectedIds: Array<string>,
+      ): Promise<Map<string, KnownPerson>> => {
+        const notConnected: Set<string> = new Set<string>(notConnectedIds);
+        const known: Map<string, KnownPerson> = new Map<string, KnownPerson>();
+
+        for (const account of accounts) {
+          if (!notConnected.has(account.userId)) {
+            continue;
+          }
+
+          known.set(account.userId, {
+            name:
+              account.displayName ||
+              MatrixConnection.extractLocalpart(account.userId),
+            isBot: false,
+            isDeactivated: false,
+          });
+        }
+
+        return known;
+      },
+      viewerUserId: data.viewerUserId,
+      viewerAccountId: data.viewerAccountId,
+    });
+
+    return {
+      channelId: data.channel.id,
+      workspaceType: WorkspaceType.Matrix,
+      name: (data.channel.name || resolvedName || data.channel.id).trim(),
+      ...(url ? { url: url } : {}),
+      isPrivate: null,
+      state: WorkspaceChannelState.Members,
+      people: people.listed,
+      peopleCount: people.count,
+      viewer: data.viewerAccountId
+        ? accountIds.includes(data.viewerAccountId)
+          ? WorkspaceChannelViewerStatus.In
+          : WorkspaceChannelViewerStatus.NotIn
+        : WorkspaceChannelViewerStatus.NotFound,
+    };
   }
 
   /*

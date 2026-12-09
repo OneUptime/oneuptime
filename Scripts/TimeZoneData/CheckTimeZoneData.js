@@ -150,6 +150,9 @@ function nodeImagesFromDockerfiles(dockerfileTexts) {
   return [...images].sort();
 }
 
+// What the compose files write in front of an image's name (#12978): empty, as CI runs them.
+const IMAGE_REGISTRY_PREFIX = "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}";
+
 // The image a Compose service runs: "clickhouse" -> its `image:`.
 function composeImage(composeText, service) {
   const lines = String(composeText).split("\n");
@@ -171,7 +174,7 @@ function composeImage(composeText, service) {
     const image = /^\s{4}image:\s*["']?([^\s"']+)/.exec(line);
 
     if (image) {
-      return image[1];
+      return image[1].split(IMAGE_REGISTRY_PREFIX).join("");
     }
   }
 

@@ -39,7 +39,7 @@ Web push notifications continue to use VAPID keys and the Web Push protocol.
 
 ## Self-Hosted Setup
 
-No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push requires `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`.
+No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push needs a VAPID key pair, and OneUptime makes one of its own.
 
 | Variable | Helm value | Default | What it does |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ No Expo credentials are required on the server when using the official mobile ap
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Empty | Relays mobile pushes for other OneUptime servers, with this server's `EXPO_ACCESS_TOKEN`. Empty means off, unless `BILLING_ENABLED` is `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Empty | The public half of the key pair browsers subscribe with. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Empty | The private half, which signs every web push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | A contact address the browser push services can reach you on. |
+| `VAPID_SUBJECT` | `vapid.subject` | Empty | A contact address the browser push services can reach you on: an `https://` address, or `mailto:` and an email address. Empty means `https://` and your `HOST`. |
 
-Generate a VAPID key pair once with `npx web-push generate-vapid-keys`, and keep it: browsers that subscribed with one key pair stop receiving pushes when it changes.
+While both keys are empty, OneUptime makes the pair itself: `npm start` writes one into `config.env`, and anywhere else, as on Kubernetes, OneUptime makes one on its first start and keeps it in its database, with the private key encrypted. To use a pair of your own, set both keys. Keep the pair: browsers that subscribed with one key pair stop receiving pushes when it changes.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ While push is off:
 - A page through a push rule is not sent. The person's on-call log says `Push notification not sent: Push notifications are turned off on this server.`
 - On-call readiness counts push devices as unusable, and the fallback skips them. Someone whose only verified method is a push device shows as not reachable.
 
-To keep reaching people on their phones, add a [custom channel](/docs/self-hosted/custom-notification-channels) for your own app or gateway. Each OneUptime server reads the switch again within 10 seconds of a change. When push is turned back on, devices are registered again from the mobile app the next time it starts, or from the browser.
+To keep reaching people on their phones, add a [custom channel](/docs/self-hosted/custom-notification-channels) for your own app or gateway. Each OneUptime server reads the switch again within 10 seconds of a change. When push is turned back on, devices are registered again from the mobile app the next time it starts, or from the browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Critical On-Call Alerts (Overriding Silent Mode)
 
@@ -242,7 +242,7 @@ Expo accepting a push does not mean it reached the device: Apple or Google can s
 - `DeviceNotRegistered`: the mobile app was removed from the device, or its push token is no longer valid. See the next section.
 - `MessageRateExceeded`: too many notifications were sent to the device in a short time. Later pushes to it are sent as usual.
 - `MessageTooBig`: the notification was larger than push services accept. OneUptime shortens notifications to fit, so this should not happen; please report it if it does.
-- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support.
+- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support. Every push to that kind of phone then fails, so the Admin Dashboard says push is failing too.
 
 When Expo refuses a push outright, the push log gives the reason straight away. Through the push relay this works too: the relay passes on Expo's error code instead of answering with a server error.
 
@@ -258,7 +258,20 @@ If none of this helps, contact us at [hello@oneuptime.com](mailto:hello@oneuptim
 
 ### The Admin Dashboard says push is failing
 
-The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It says since when, and what was answered. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working. Send a test push to check.
+The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It also says so when a delivery receipt says Apple or Google refused the push credentials, although Expo keeps accepting the pushes. It says since when, and what was answered or what to do. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working; after refused credentials, only once a receipt says a push to that kind of phone, iPhone or Android, was delivered, about 15 minutes after it was sent. Send a test push to check.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Next steps
 

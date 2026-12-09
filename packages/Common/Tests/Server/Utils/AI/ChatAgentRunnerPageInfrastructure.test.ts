@@ -998,7 +998,17 @@ describe("an Ask AI turn's commands wait no longer than the turn has left", () =
       }),
     );
 
-    expect(calls).toEqual([{ runDeadlineAtMs: START_MS + 15 * MINUTE_MS }]);
+    /*
+     * The turn's deadline, and the signal that ends the call when its run is
+     * cancelled (#13155): nothing else, as no person approved it.
+     */
+    expect(calls).toHaveLength(1);
+    expect(Object.keys(calls[0] || {}).sort()).toEqual([
+      "runDeadlineAtMs",
+      "signal",
+    ]);
+    expect(calls[0]!.runDeadlineAtMs).toBe(START_MS + 15 * MINUTE_MS);
+    expect(calls[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
   test("a turn resumed after an approval plans by its own new start, as its loop does", async () => {

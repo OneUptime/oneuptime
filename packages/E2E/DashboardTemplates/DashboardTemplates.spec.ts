@@ -50,29 +50,59 @@ const RECOMMENDED: Array<string> = [
   "Metrics Dashboard",
 ];
 
-// Every template the picker lists, by its type, as the catalog orders them.
-const TEMPLATES: Array<{ type: string; name: string }> = [
-  { type: "Monitor", name: "Monitor Dashboard" },
-  { type: "Metrics", name: "Metrics Dashboard" },
-  { type: "Logs", name: "Logs Overview Dashboard" },
-  { type: "Traces", name: "APM & Traces Dashboard" },
-  { type: "Exceptions", name: "Exceptions & Errors Dashboard" },
-  { type: "Rum", name: "Real User Monitoring Dashboard" },
-  { type: "Slo", name: "SLO Dashboard" },
-  { type: "Incident", name: "Incident Dashboard" },
-  { type: "Alert", name: "Alert Dashboard" },
-  { type: "Kubernetes", name: "Kubernetes Dashboard" },
-  { type: "KubernetesCost", name: "Kubernetes Cost Dashboard" },
-  { type: "Host", name: "Hosts Dashboard" },
-  { type: "Proxmox", name: "Proxmox Dashboard" },
-  { type: "VMware", name: "VMware Dashboard" },
-  { type: "XcpNg", name: "XCP-ng Dashboard" },
-  { type: "OpenStack", name: "OpenStack Dashboard" },
-  { type: "Ceph", name: "Ceph Dashboard" },
-  { type: "StorageArray", name: "Storage Array Dashboard" },
-  { type: "DockerSwarm", name: "Docker Swarm Dashboard" },
-  { type: "Network", name: "Network Dashboard" },
+interface CatalogTemplate {
+  type: string;
+  name: string;
+}
+
+// The category select's categories, each with its own templates, as the catalog orders them.
+const CATEGORIES: Array<{ name: string; templates: Array<CatalogTemplate> }> = [
+  {
+    name: "Monitoring & APM",
+    templates: [
+      { type: "Monitor", name: "Monitor Dashboard" },
+      { type: "Metrics", name: "Metrics Dashboard" },
+      // OneUptime's own metrics, after Metrics' (#12833).
+      { type: "OneUptime", name: "OneUptime Dashboard" },
+      { type: "Logs", name: "Logs Overview Dashboard" },
+      { type: "Traces", name: "APM & Traces Dashboard" },
+      { type: "Exceptions", name: "Exceptions & Errors Dashboard" },
+      { type: "Rum", name: "Real User Monitoring Dashboard" },
+      { type: "Slo", name: "SLO Dashboard" },
+    ],
+  },
+  {
+    name: "Incident Response",
+    templates: [
+      { type: "Incident", name: "Incident Dashboard" },
+      { type: "Alert", name: "Alert Dashboard" },
+    ],
+  },
+  {
+    name: "Infrastructure",
+    templates: [
+      { type: "Kubernetes", name: "Kubernetes Dashboard" },
+      { type: "KubernetesCost", name: "Kubernetes Cost Dashboard" },
+      { type: "Host", name: "Hosts Dashboard" },
+      { type: "Proxmox", name: "Proxmox Dashboard" },
+      { type: "VMware", name: "VMware Dashboard" },
+      // XCP-ng's after VMware's (#11093).
+      { type: "XcpNg", name: "XCP-ng Dashboard" },
+      { type: "OpenStack", name: "OpenStack Dashboard" },
+      { type: "Ceph", name: "Ceph Dashboard" },
+      { type: "StorageArray", name: "Storage Array Dashboard" },
+      { type: "DockerSwarm", name: "Docker Swarm Dashboard" },
+      { type: "Network", name: "Network Dashboard" },
+    ],
+  },
 ];
+
+// Every template the picker lists, by its type, as the catalog orders them.
+const TEMPLATES: Array<CatalogTemplate> = CATEGORIES.flatMap(
+  (category: { templates: Array<CatalogTemplate> }): Array<CatalogTemplate> => {
+    return category.templates;
+  },
+);
 
 interface CreatedRecord {
   kind: "dashboard" | "workflow" | "variable";
@@ -641,7 +671,7 @@ test.describe("Create a dashboard", () => {
     await expect(page.getByRole("dialog")).toHaveCount(1);
   });
 
-  test("the category select: each category its own templates, All templates all seventeen under three headings", async ({
+  test("the category select: each category its own templates, All templates all twenty-one under three headings", async ({
     page,
   }: {
     page: Page;
@@ -659,9 +689,23 @@ test.describe("Create a dashboard", () => {
       "All templates",
     ]);
 
-    // Infrastructure's eleven, XCP-ng's after VMware's (#11093).
-    await pickDropdownOption(page, select, "Infrastructure");
-    await expect(templateRows(dialog)).toHaveCount(11);
+    /*
+     * Each category its own templates, named, in the catalog's order:
+     * Monitoring & APM's eight, the OneUptime Dashboard after Metrics'
+     * (#12833); Incident Response's two; Infrastructure's eleven, XCP-ng's
+     * after VMware's (#11093).
+     */
+    for (const category of CATEGORIES) {
+      await pickDropdownOption(page, select, category.name);
+
+      const rows: Locator = templateRows(dialog);
+
+      await expect(rows).toHaveCount(category.templates.length);
+
+      for (const [index, template] of category.templates.entries()) {
+        await expect(rows.nth(index)).toHaveAccessibleName(template.name);
+      }
+    }
 
     await pickDropdownOption(page, select, "All templates");
     await expect(templateRows(dialog)).toHaveCount(TEMPLATES.length);

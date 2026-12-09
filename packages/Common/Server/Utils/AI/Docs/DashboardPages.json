@@ -359,6 +359,23 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Project Settings",
+      "Workspace"
+    ],
+    "keywords": [
+      "connect matrix",
+      "matrix integration",
+      "element",
+      "tchap",
+      "bwmessenger",
+      "chat"
+    ],
+    "path": "/dashboard/:projectId/settings/matrix-integration",
+    "kind": "page"
+  },
+  {
     "title": "Notification Rules",
     "where": [
       "Project Settings",
@@ -1740,6 +1757,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Monitors",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/monitors/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "Monitors",
@@ -2088,6 +2121,22 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/incidents/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "Incidents",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/incidents/workspace-connection-matrix",
     "kind": "page"
   },
   {
@@ -2719,6 +2768,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Alerts",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/alerts/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "All Rules",
     "where": [
       "Alerts",
@@ -3335,6 +3400,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "On-Call",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/on-call-duty/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Custom Fields",
     "where": [
       "On-Call",
@@ -3713,6 +3794,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Scheduled Maintenance",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/scheduled-maintenance-events/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "Scheduled Maintenance",
@@ -3992,6 +4089,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "SLOs",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/slos/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "SLOs",
@@ -4236,6 +4349,8 @@
     "keywords": [
       "ai settings",
       "ai rules",
+      "find error, missing and noisy logs",
+      "fix error, missing and noisy logs with pull requests",
       "find and fix error, missing and noisy logs",
       "log remediation",
       "auto fix"
@@ -4363,6 +4478,8 @@
     "keywords": [
       "ai settings",
       "ai rules",
+      "find metric problems and missing metrics",
+      "improve metrics and add missing ones with pull requests",
       "improve metrics and add missing ones",
       "metrics remediation",
       "auto fix"
@@ -4501,6 +4618,8 @@
     "keywords": [
       "ai settings",
       "ai rules",
+      "find slow and failing operations",
+      "fix slow and failing operations with pull requests",
       "find and fix slow and failing operations",
       "performance remediation",
       "auto fix"
@@ -4571,6 +4690,8 @@
     "keywords": [
       "ai settings",
       "ai rules",
+      "find slow code",
+      "fix slow code with pull requests",
       "find and fix slow code",
       "performance remediation",
       "auto fix"
@@ -4683,6 +4804,8 @@
     "keywords": [
       "ai settings",
       "ai rules",
+      "find new and rising exceptions",
+      "fix new and rising exceptions with pull requests",
       "find and fix new and rising exceptions",
       "exception remediation",
       "auto fix"
@@ -5259,6 +5382,22 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/security-events/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "Security Events",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/security-events/workspace-connection-matrix",
     "kind": "page"
   },
   {
@@ -6005,6 +6144,24 @@
       "Overview"
     ],
     "path": "/dashboard/:projectId/ai/insights",
+    "kind": "page"
+  },
+  {
+    "title": "Autonomy",
+    "where": [
+      "Insights",
+      "Overview"
+    ],
+    "keywords": [
+      "closed loop",
+      "command center",
+      "earned autonomy",
+      "auto merge",
+      "pending approvals",
+      "lessons learned",
+      "self improving"
+    ],
+    "path": "/dashboard/:projectId/ai/insights/autonomy",
     "kind": "page"
   },
   {
@@ -10892,6 +11049,20 @@
       "link my mattermost account"
     ],
     "path": "/dashboard/:projectId/user-settings/mattermost-integration",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "User Settings",
+      "Workspace"
+    ],
+    "keywords": [
+      "link my matrix account",
+      "tchap",
+      "element"
+    ],
+    "path": "/dashboard/:projectId/user-settings/matrix-integration",
     "kind": "page"
   },
   {

@@ -829,8 +829,15 @@ describe("Storage Array dashboard template", () => {
             | undefined
         )?.["filterData"] as Record<string, unknown> | undefined;
 
-        // OpenStack's charts ask for one kind of part, each by its attribute.
-        if (type === DashboardTemplateType.OpenStack) {
+        /*
+         * OpenStack's charts ask for one kind of part, each by its attribute,
+         * and OneUptime's own (#12833) for one status class, state, quantile
+         * or outcome.
+         */
+        if (
+          type === DashboardTemplateType.OpenStack ||
+          type === DashboardTemplateType.OneUptime
+        ) {
           continue;
         }
 

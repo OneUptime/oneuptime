@@ -25,6 +25,8 @@ import ScheduledMaintenanceStateTimelineService from "../Services/ScheduledMaint
 import StatusPageAnnouncementService from "../Services/StatusPageAnnouncementService";
 import StatusPageDomainService from "../Services/StatusPageDomainService";
 import CustomDomainServerReadiness from "../Utils/CustomDomain/CustomDomainServerReadiness";
+import { LARGE_REQUEST_BODY_BYTES } from "../Utils/RequestBodyLimit";
+import { stopReadingRequestBody } from "../Utils/RequestBodyRefusal";
 import StatusPageFooterLinkService from "../Services/StatusPageFooterLinkService";
 import StatusPageGroupService from "../Services/StatusPageGroupService";
 import StatusPageHeaderLinkService from "../Services/StatusPageHeaderLinkService";
@@ -106,6 +108,7 @@ import {
 } from "../../Types/StatusPage/SubscriberRestrictions";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
+import PayloadTooLargeException from "../../Types/Exception/PayloadTooLargeException";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
@@ -154,6 +157,8 @@ import URL from "../../Types/API/URL";
 import SMS from "../../Types/SMS/SMS";
 import SmsService from "../Services/SmsService";
 import ProjectCallSMSConfigService from "../Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import MailService from "../Services/MailService";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import Hostname from "../../Types/API/Hostname";
@@ -205,6 +210,23 @@ import StatusPageOverviewCache, {
   StatusPageUptimeHistoryInputs,
 } from "../Utils/StatusPage/StatusPageOverviewCache";
 import StatusPageReadCache from "../Utils/StatusPage/StatusPageReadCache";
+import StatusPageForms from "../Utils/StatusPage/StatusPageForms";
+import FormAPI from "./FormAPI";
+import FormRateLimit, {
+  FormRateLimitBucket,
+} from "../Middleware/FormRateLimit";
+import resolveClientIp from "../Utils/ClientIp";
+import { PublicFormRequest } from "../../Types/Form/FormFollowUp";
+import {
+  PublicForm,
+  PublicFormSubmissionResult,
+} from "../../Types/Form/FormPublic";
+import {
+  STATUS_PAGE_FORMS_API_PREFIX,
+  STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+  StatusPageFormsListResponse,
+} from "../../Types/StatusPage/StatusPageForms";
+import { FORM_NOT_AVAILABLE_MESSAGE } from "../Services/FormService";
 import StatusPageImageCache, {
   StatusPageImage,
   StatusPageImageFile,
@@ -1730,6 +1752,61 @@ export default class StatusPageAPI extends BaseAPI<
       },
     );
 
+    /*
+     * The address check's bodies (#12976, AddressCheck): a body of 5 MB,
+     * then 50 MB, sent through the proxy in front of OneUptime to the
+     * proof's address under /api, where OneUptime's ingress takes 50 MB,
+     * read and thrown away as it comes, and answered with how many bytes
+     * arrived - so a 413 is the proxy's. Only with a proof made within
+     * minutes (isFreshProof), checked before a byte is read: StartServer
+     * leaves this body unread (RequestBodyLimit, readsBodyAfterAuthentication),
+     * and a body past LARGE_REQUEST_BODY_BYTES is refused once it passes
+     * it. Writes nothing.
+     */
+    this.router.post(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}/custom-domain-readiness/:proof`,
+      async (req: ExpressRequest, res: ExpressResponse) => {
+        const proof: string = (req.params["proof"] as string) || "";
+
+        if (!CustomDomainServerReadiness.isFreshProof(proof)) {
+          stopReadingRequestBody(req, res);
+
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException("Invalid proof."),
+          );
+        }
+
+        const received: number | null =
+          await CustomDomainServerReadiness.countBody(
+            req,
+            LARGE_REQUEST_BODY_BYTES,
+          );
+
+        if (received === null) {
+          stopReadingRequestBody(req, res);
+
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new PayloadTooLargeException(
+              "What was sent is larger than the 50 MB OneUptime takes in one request.",
+            ),
+          );
+        }
+
+        Response.setNoCacheHeaders(res);
+
+        return Response.sendJsonObjectResponse(req, res, {
+          proof: proof,
+          received: received,
+        });
+      },
+    );
+
     // ACME Challenge Validation.
     this.router.get(
       `${new this.entityType()
@@ -2997,6 +3074,318 @@ export default class StatusPageAPI extends BaseAPI<
         } catch (err) {
           // A link refused for its rate limits says when to come back.
           PublicMessageRateLimit.setRetryAfterFor(res, err);
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Forms attached to this status page (StatusPage.forms): list forms &
+     * signed-in requests, read a form, submit a form, and follow up on a
+     * request — all reusing the status page's own access check and
+     * StatusPagePrivateUser session with no second sign-in.
+     */
+    const statusPageFormsBase: string = `${new this.entityType()
+      .getCrudApiPath()
+      ?.toString()}${STATUS_PAGE_FORMS_API_PREFIX}`;
+
+    const formReadLimit: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+    ) => Promise<void> = FormRateLimit.getMiddleware(FormRateLimitBucket.Read);
+
+    const formWriteLimit: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+    ) => Promise<void> = FormRateLimit.getMiddleware(
+      FormRateLimitBucket.Submit,
+    );
+
+    /*
+     * An id in the address that is not an id names nothing, and is refused
+     * before anything is read: a status page's with a sentence that says to
+     * check the link, a form's with the answer every form a visitor may not
+     * use gets.
+     */
+    const parseStatusPageObjectId: (
+      raw: string | undefined,
+      notFoundMessage: string,
+    ) => ObjectID = (
+      raw: string | undefined,
+      notFoundMessage: string,
+    ): ObjectID => {
+      const text: string = (raw || "").trim();
+
+      if (!ObjectID.isValidUUID(text)) {
+        throw new NotFoundException(notFoundMessage);
+      }
+
+      return new ObjectID(text);
+    };
+
+    this.router.get(
+      `${statusPageFormsBase}/:statusPageId`,
+      formReadLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+
+          const result: StatusPageFormsListResponse =
+            await StatusPageForms.listFormsAndRequests({
+              statusPageId: statusPageId,
+              req: req,
+              clientIp: resolveClientIp(req),
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    this.router.get(
+      `${statusPageFormsBase}/:statusPageId/:formId`,
+      formReadLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+
+          const form: PublicForm = await StatusPageForms.getForm({
+            statusPageId: statusPageId,
+            formId: formId,
+            req: req,
+            clientIp: resolveClientIp(req),
+          });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            form as unknown as JSONObject,
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${statusPageFormsBase}/:statusPageId/:formId/submit`,
+      FormAPI.requireJsonBody,
+      formWriteLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+          const clientIp: string | undefined = resolveClientIp(req);
+
+          const result: PublicFormSubmissionResult =
+            await StatusPageForms.submitForm({
+              statusPageId: statusPageId,
+              formId: formId,
+              req: req,
+              request: FormAPI.readSubmissionRequest(req.body),
+              clientIp: clientIp,
+              captchaRemoteIp: clientIp,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
+        } catch (err) {
+          FormRateLimit.setRetryAfterFor(res, err);
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${statusPageFormsBase}/:statusPageId/:formId/follow-up`,
+      FormAPI.requireJsonBody,
+      formReadLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+
+          const request: PublicFormRequest =
+            await StatusPageForms.getFollowUpRequest({
+              statusPageId: statusPageId,
+              formId: formId,
+              req: req,
+              clientIp: resolveClientIp(req),
+              access: FormAPI.readFollowUpAccess(req.body),
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            request as unknown as JSONObject,
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${statusPageFormsBase}/:statusPageId/:formId/follow-up/reply`,
+      FormAPI.requireJsonBody,
+      formWriteLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+          const body: Record<string, unknown> = FormAPI.readFollowUpBody(
+            req.body,
+          );
+
+          const request: PublicFormRequest =
+            await StatusPageForms.replyToFollowUpRequest({
+              statusPageId: statusPageId,
+              formId: formId,
+              req: req,
+              clientIp: resolveClientIp(req),
+              access: FormAPI.readFollowUpAccess(req.body),
+              answers: body["answers"],
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            request as unknown as JSONObject,
+          );
+        } catch (err) {
+          FormRateLimit.setRetryAfterFor(res, err);
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${statusPageFormsBase}/:statusPageId/:formId/follow-up/people`,
+      FormAPI.requireJsonBody,
+      formWriteLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+          const body: Record<string, unknown> = FormAPI.readFollowUpBody(
+            req.body,
+          );
+
+          const request: PublicFormRequest =
+            await StatusPageForms.addFollowUpPerson({
+              statusPageId: statusPageId,
+              formId: formId,
+              req: req,
+              clientIp: resolveClientIp(req),
+              access: FormAPI.readFollowUpAccess(req.body),
+              email: body["email"],
+              name: body["name"],
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            request as unknown as JSONObject,
+          );
+        } catch (err) {
+          PublicMessageRateLimit.setRetryAfterFor(res, err);
+          FormRateLimit.setRetryAfterFor(res, err);
+          next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${statusPageFormsBase}/:statusPageId/:formId/follow-up/stop`,
+      FormAPI.requireJsonBody,
+      formWriteLimit,
+      UserMiddleware.getPublicRouteUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statusPageId: ObjectID = parseStatusPageObjectId(
+            req.params["statusPageId"],
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+          );
+          const formId: ObjectID = parseStatusPageObjectId(
+            req.params["formId"],
+            FORM_NOT_AVAILABLE_MESSAGE,
+          );
+
+          await StatusPageForms.stopFollowingRequest({
+            statusPageId: statusPageId,
+            formId: formId,
+            req: req,
+            clientIp: resolveClientIp(req),
+            access: FormAPI.readFollowUpAccess(req.body),
+          });
+
+          return Response.sendEmptySuccessResponse(req, res);
+        } catch (err) {
           next(err);
         }
       },
@@ -4580,6 +4969,10 @@ export default class StatusPageAPI extends BaseAPI<
             projectId: statusPage.projectId,
             customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
               statusPage.callSmsConfig,
+            ),
+            ...CallAndSmsProviderResolver.toCustomProviderOption(
+              statusPage.callSmsConfig,
+              TwilioMessageKind.SMS,
             ),
             statusPageId: statusPage.id!,
           }).catch((err: Error) => {
@@ -9161,6 +9554,13 @@ export default class StatusPageAPI extends BaseAPI<
       // Modern, Bold, Minimal or Compact: visual layout and design preset.
       visualTheme: true,
       isArchived: true,
+      // Only to decide whether to show the Requests tab; never serialized on master-page.
+      forms: {
+        _id: true,
+        projectId: true,
+        isEnabled: true,
+        requireSignIn: true,
+      },
     };
 
     if (data.allowStatusPageCustomizations) {
@@ -9214,6 +9614,12 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     delete item.name;
+
+    /*
+     * The page's project, to hold its forms to (below):
+     * keepOwnStatusPageImages takes it off the page.
+     */
+    const projectId: ObjectID | undefined = item.projectId;
 
     // Only images of the page's own project, and no project id.
     keepOwnStatusPageImages(item);
@@ -9278,6 +9684,17 @@ export default class StatusPageAPI extends BaseAPI<
       requireSsoForLogin: item.requireSsoForLogin,
       enableMagicLinkLogin: item.enableMagicLinkLogin,
     });
+
+    const hasForms: boolean = await StatusPageForms.hasReachableForms({
+      projectId: projectId,
+      isPublicStatusPage: Boolean(item.isPublicStatusPage),
+      enableMasterPassword: item.enableMasterPassword,
+      hasMasterPassword: Boolean(item.masterPassword),
+      forms: item.forms,
+    });
+
+    // Attached form metadata never leaves /master-page before sign-in.
+    delete item.forms;
 
     item.enableMasterPassword = isStatusPageMasterPasswordRequired({
       isPublicStatusPage: Boolean(item.isPublicStatusPage),
@@ -9350,6 +9767,7 @@ export default class StatusPageAPI extends BaseAPI<
       footerLinks: BaseModel.toJSONArray(footerLinks, StatusPageFooterLink),
       headerLinks: BaseModel.toJSONArray(headerLinks, StatusPageHeaderLink),
       hasEnabledSSO: hasEnabledSSO.toNumber(),
+      hasForms: hasForms,
       allowStatusPageCustomizations: data.allowStatusPageCustomizations,
       ...imageUrls,
     };

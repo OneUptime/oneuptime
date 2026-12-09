@@ -5,7 +5,10 @@ import AIInvestigationEngine, {
 import AIInvestigationQueue from "../../../../../Server/Utils/AI/SRE/InvestigationQueue";
 import InstrumentationTaskTrigger from "../../../../../Server/Utils/AI/SRE/InstrumentationTaskTrigger";
 import { ConfidenceSignal } from "../../../../../Server/Utils/AI/SRE/ConfidenceSignal";
-import { ObservabilityAssistantResult } from "../../../../../Server/Utils/AI/Chat/ObservabilityAssistant";
+import {
+  ObservabilityAssistantExtraTool,
+  ObservabilityAssistantResult,
+} from "../../../../../Server/Utils/AI/Chat/ObservabilityAssistant";
 import AIInsightService from "../../../../../Server/Services/AIInsightService";
 import ProjectService from "../../../../../Server/Services/ProjectService";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
@@ -21,9 +24,23 @@ import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
 import ExceptionAIClassification from "../../../../../Types/AI/ExceptionAIClassification";
 import ObjectID from "../../../../../Types/ObjectID";
 import TelemetryAiRules from "../../../../../Server/Utils/AI/TelemetryAi/TelemetryAiRules";
+import McpInvestigationTools from "../../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
+import McpRunToolkit from "../../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import { decideTelemetryAiWork } from "../../../../../Types/AI/TelemetryAi";
-import { NO_EXTERNAL_MCP_SERVER } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
-import { describe, expect, test, afterEach, beforeEach } from "@jest/globals";
+import {
+  EVERY_EXTERNAL_MCP_SERVER,
+  NO_EXTERNAL_MCP_SERVER,
+} from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
+import { EVERY_CODE_REPOSITORY } from "../../../../../Types/CodeRepository/CodeRepositoryAllowance";
+import {
+  describe,
+  expect,
+  jest,
+  test,
+  afterEach,
+  beforeEach,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import ReadAudienceReader from "../../../../../Server/Utils/ReadAudience/ReadAudienceReader";
 import { readAudienceOf } from "../../../../Helpers/ReadAudienceFixtures";
 
@@ -129,13 +146,13 @@ describe("InsightTriageRunner.executeTriage", () => {
     jest
       .spyOn(AIInsightService, "findOneById")
       .mockRejectedValue(new Error("db down"));
-    const failOrRequeue: jest.SpyInstance = jest
+    const failOrRequeue: SpyInstance<
+      typeof AIInvestigationQueue.failOrRequeue
+    > = jest
       .spyOn(AIInvestigationQueue, "failOrRequeue")
       .mockResolvedValue("requeued");
-    const executeRun: jest.SpyInstance = jest.spyOn(
-      AIInvestigationEngine,
-      "executeRun",
-    );
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest.spyOn(AIInvestigationEngine, "executeRun");
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -156,7 +173,9 @@ describe("InsightTriageRunner.executeTriage", () => {
 
   test("a deleted insight is also a non-permanent context failure", async () => {
     jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(null);
-    const failOrRequeue: jest.SpyInstance = jest
+    const failOrRequeue: SpyInstance<
+      typeof AIInvestigationQueue.failOrRequeue
+    > = jest
       .spyOn(AIInvestigationQueue, "failOrRequeue")
       .mockResolvedValue("requeued");
 
@@ -176,9 +195,10 @@ describe("InsightTriageRunner.executeTriage", () => {
     jest
       .spyOn(AIInsightService, "findOneById")
       .mockResolvedValue(makeInsight());
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -223,16 +243,21 @@ describe("InsightTriageRunner.executeTriage", () => {
     jest
       .spyOn(AIInsightService, "findOneById")
       .mockResolvedValue(makeInsight());
-    const persist: jest.SpyInstance = jest
+    const persist: SpyInstance<typeof AIInsightService.updateOneById> = jest
       .spyOn(AIInsightService, "updateOneById")
       .mockResolvedValue(1);
-    const incidentFeed: jest.SpyInstance = jest
+    const incidentFeed: SpyInstance<
+      typeof IncidentFeedService.createIncidentFeedItem
+    > = jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")
       .mockResolvedValue(undefined);
-    const alertFeed: jest.SpyInstance = jest
-      .spyOn(AlertFeedService, "createAlertFeedItem")
-      .mockResolvedValue(undefined);
-    const instrumentationTrigger: jest.SpyInstance = jest
+    const alertFeed: SpyInstance<typeof AlertFeedService.createAlertFeedItem> =
+      jest
+        .spyOn(AlertFeedService, "createAlertFeedItem")
+        .mockResolvedValue(undefined);
+    const instrumentationTrigger: SpyInstance<
+      typeof InstrumentationTaskTrigger.enqueueForInconclusiveInvestigation
+    > = jest
       .spyOn(InstrumentationTaskTrigger, "enqueueForInconclusiveInvestigation")
       .mockResolvedValue(undefined);
 
@@ -287,13 +312,14 @@ describe("InsightTriageRunner.executeTriage", () => {
     jest
       .spyOn(AIInsightService, "findOneById")
       .mockResolvedValue(makeInsight({ telemetryExceptionId }));
-    const persistInsight: jest.SpyInstance = jest
-      .spyOn(AIInsightService, "updateOneById")
-      .mockResolvedValue(1);
-    const flipStatus: jest.SpyInstance = jest
+    const persistInsight: SpyInstance<typeof AIInsightService.updateOneById> =
+      jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
+    const flipStatus: SpyInstance<typeof AIInsightService.updateOneBy> = jest
       .spyOn(AIInsightService, "updateOneBy")
       .mockResolvedValue(undefined as never);
-    const stampException: jest.SpyInstance = jest
+    const stampException: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
@@ -303,7 +329,7 @@ describe("InsightTriageRunner.executeTriage", () => {
       autoArchiveNonActionableExceptions: false,
     } as unknown as Project);
     const fixAiRunId: ObjectID = ObjectID.generate();
-    const routeFix: jest.SpyInstance = jest
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
       .spyOn(InsightFixRouting, "routeInsightFix")
       .mockResolvedValue({ fixAiRunId });
 
@@ -371,19 +397,18 @@ describe("InsightTriageRunner.executeTriage", () => {
           status: AIInsightStatus.Dismissed,
         }),
       );
-    const persistInsight: jest.SpyInstance = jest
-      .spyOn(AIInsightService, "updateOneById")
-      .mockResolvedValue(1);
-    const flipStatus: jest.SpyInstance = jest
+    const persistInsight: SpyInstance<typeof AIInsightService.updateOneById> =
+      jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
+    const flipStatus: SpyInstance<typeof AIInsightService.updateOneBy> = jest
       .spyOn(AIInsightService, "updateOneBy")
       .mockResolvedValue(undefined as never);
-    const exceptionWrites: jest.SpyInstance = jest
+    const exceptionWrites: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
-    const routeFix: jest.SpyInstance = jest.spyOn(
-      InsightFixRouting,
-      "routeInsightFix",
-    );
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> =
+      jest.spyOn(InsightFixRouting, "routeInsightFix");
 
     driveTriageWithAnalysis(
       "A clear null deref.\n\nClassification: code-fault",
@@ -421,7 +446,9 @@ describe("InsightTriageRunner.executeTriage", () => {
       .spyOn(AIInsightService, "findOneById")
       .mockResolvedValue(makeInsight({ telemetryExceptionId }));
     jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
-    const exceptionWrites: jest.SpyInstance = jest
+    const exceptionWrites: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
@@ -430,10 +457,8 @@ describe("InsightTriageRunner.executeTriage", () => {
       enableInsightFixTasks: true,
       autoArchiveNonActionableExceptions: false,
     } as unknown as Project);
-    const routeFix: jest.SpyInstance = jest.spyOn(
-      InsightFixRouting,
-      "routeInsightFix",
-    );
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> =
+      jest.spyOn(InsightFixRouting, "routeInsightFix");
 
     driveTriageWithAnalysis(
       "The uuid in the URL was garbage user input.\n\nClassification: user-error",
@@ -464,13 +489,13 @@ describe("InsightTriageRunner.executeTriage", () => {
       .spyOn(AIInsightService, "findOneById")
       .mockResolvedValue(makeInsight({ telemetryExceptionId }));
     jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
-    const exceptionWrites: jest.SpyInstance = jest
+    const exceptionWrites: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
-    const routeFix: jest.SpyInstance = jest.spyOn(
-      InsightFixRouting,
-      "routeInsightFix",
-    );
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> =
+      jest.spyOn(InsightFixRouting, "routeInsightFix");
 
     // Opted IN: the group gets archived.
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
@@ -572,13 +597,16 @@ describe("InsightTriageRunner error-class precedence", () => {
     const telemetryExceptionId: ObjectID = ObjectID.generate();
     stubTriage(telemetryExceptionId);
 
-    const auditWrite: jest.SpyInstance = jest
+    const auditWrite: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
     // 1 matched row: the group's source was still 'default'.
-    const promotion: jest.SpyInstance = jest
-      .spyOn(TelemetryExceptionService, "updateOneBy")
-      .mockResolvedValue(1 as never);
+    const promotion: SpyInstance<typeof TelemetryExceptionService.updateOneBy> =
+      jest
+        .spyOn(TelemetryExceptionService, "updateOneBy")
+        .mockResolvedValue(1 as never);
 
     driveTriageWithAnalysis(
       "The caller sent a malformed id.\n\nClassification: user-error",
@@ -629,7 +657,9 @@ describe("InsightTriageRunner error-class precedence", () => {
     const telemetryExceptionId: ObjectID = ObjectID.generate();
     stubTriage(telemetryExceptionId);
 
-    const auditWrite: jest.SpyInstance = jest
+    const auditWrite: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
     // 0 matched rows: source was 'declared' or 'manual'.
@@ -674,7 +704,9 @@ describe("InsightTriageRunner error-class precedence", () => {
       autoArchiveNonActionableExceptions: true,
     } as unknown as Project);
 
-    const exceptionWrites: jest.SpyInstance = jest
+    const exceptionWrites: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
     jest
@@ -714,12 +746,15 @@ describe("InsightTriageRunner error-class precedence", () => {
       autoArchiveNonActionableExceptions: false,
     } as unknown as Project);
 
-    const auditWrite: jest.SpyInstance = jest
+    const auditWrite: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
-    const promotion: jest.SpyInstance = jest
-      .spyOn(TelemetryExceptionService, "updateOneBy")
-      .mockResolvedValue(1 as never);
+    const promotion: SpyInstance<typeof TelemetryExceptionService.updateOneBy> =
+      jest
+        .spyOn(TelemetryExceptionService, "updateOneBy")
+        .mockResolvedValue(1 as never);
 
     driveTriageWithAnalysis("Nothing to attach to.\n\nClassification: unknown");
 
@@ -780,6 +815,7 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     return {
       id: projectId,
       enableAi: true,
+      enableProfileInsights: true,
       enableAutomaticProfileRemediation: true,
     } as unknown as Project;
   }
@@ -790,7 +826,8 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue({
       ...decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
       investigationRepositories: {
@@ -799,9 +836,10 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
       },
       mcpServers: NO_EXTERNAL_MCP_SERVER,
     });
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -834,13 +872,15 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: null,
       }),
     );
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -869,10 +909,10 @@ describe("InsightTriageRunner.executeTriage - slow code", () => {
       });
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue(laneProject());
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
-    const persist: jest.SpyInstance = jest
+    const persist: SpyInstance<typeof AIInsightService.updateOneById> = jest
       .spyOn(AIInsightService, "updateOneById")
       .mockResolvedValue(1);
-    const routeFix: jest.SpyInstance = jest
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
       .spyOn(InsightFixRouting, "routeInsightFix")
       .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
     driveTriageWithAnalysis(
@@ -939,18 +979,21 @@ describe("InsightTriageRunner.executeTriage - Traces' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableTraceInsights: true,
       enableAutomaticTraceRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
     );
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -1016,11 +1059,12 @@ describe("InsightTriageRunner.executeTriage - Traces' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableTraceInsights: true,
       enableAutomaticTraceRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
     jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
-    const routeFix: jest.SpyInstance = jest
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
       .spyOn(InsightFixRouting, "routeInsightFix")
       .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
     driveTriageWithAnalysis(
@@ -1054,13 +1098,17 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     jest.restoreAllMocks();
   });
 
-  function exceptionsProject(isLaneOn: boolean): Project {
+  function exceptionsProject(
+    isInsightsOn: boolean,
+    isFixOn: boolean = isInsightsOn,
+  ): Project {
     return {
       id: projectId,
       enableAi: true,
       enableInsightFixTasks: true,
       autoArchiveNonActionableExceptions: true,
-      enableAutomaticExceptionRemediation: isLaneOn,
+      enableExceptionInsights: isInsightsOn,
+      enableAutomaticExceptionRemediation: isFixOn,
     } as unknown as Project;
   }
 
@@ -1068,7 +1116,8 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     return {
       ...decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
       investigationRepositories: {
@@ -1084,18 +1133,19 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     isLaneOn: boolean;
   }): Promise<{
     request: InvestigationRequest;
-    decide: jest.SpyInstance;
+    decide: SpyInstance<typeof TelemetryAiRules.decideForInsight>;
   }> {
     jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(data.insight);
     jest
       .spyOn(ProjectService, "findOneById")
       .mockResolvedValue(exceptionsProject(data.isLaneOn));
-    const decide: jest.SpyInstance = jest
+    const decide: SpyInstance<typeof TelemetryAiRules.decideForInsight> = jest
       .spyOn(TelemetryAiRules, "decideForInsight")
       .mockResolvedValue(laneWork());
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -1188,10 +1238,12 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
     jest
       .spyOn(TelemetryExceptionService, "updateOneBy")
       .mockResolvedValue(1 as never);
-    const stampException: jest.SpyInstance = jest
+    const stampException: SpyInstance<
+      typeof TelemetryExceptionService.updateOneById
+    > = jest
       .spyOn(TelemetryExceptionService, "updateOneById")
       .mockResolvedValue(undefined as never);
-    const routeFix: jest.SpyInstance = jest
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
       .spyOn(InsightFixRouting, "routeInsightFix")
       .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
     driveTriageWithAnalysis(
@@ -1240,7 +1292,9 @@ describe("InsightTriageRunner.executeTriage - Exceptions' AI section", () => {
       jest
         .spyOn(TelemetryExceptionService, "updateOneBy")
         .mockResolvedValue(1 as never);
-      const exceptionWrites: jest.SpyInstance = jest
+      const exceptionWrites: SpyInstance<
+        typeof TelemetryExceptionService.updateOneById
+      > = jest
         .spyOn(TelemetryExceptionService, "updateOneById")
         .mockResolvedValue(undefined as never);
       driveTriageWithAnalysis(
@@ -1321,18 +1375,21 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
         id: projectId,
         enableAi: true,
+        enableLogInsights: true,
         enableAutomaticLogRemediation: true,
       } as unknown as Project);
       jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
         decideTelemetryAiWork({
           isAiEnabled: true,
-          isLaneOn: true,
+          isInsightsOn: true,
+          isFixOn: true,
           rules: { rulesSetUp: false, matchingRules: [] },
         }),
       );
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined);
 
       await InsightTriageRunner.executeTriage({
         aiRunId,
@@ -1402,13 +1459,15 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
         id: projectId,
         enableAi: true,
+        enableLogInsights: true,
         enableAutomaticLogRemediation: true,
       } as unknown as Project);
       jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
       jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
-      const routeFix: jest.SpyInstance = jest
-        .spyOn(InsightFixRouting, "routeInsightFix")
-        .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
+      const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> =
+        jest
+          .spyOn(InsightFixRouting, "routeInsightFix")
+          .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
       driveTriageWithAnalysis(
         "The client retries a refused card.\n\nClassification: code-fault",
       );
@@ -1455,18 +1514,21 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableMetricInsights: true,
       enableAutomaticMetricRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: { rulesSetUp: false, matchingRules: [] },
       }),
     );
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined);
 
     await InsightTriageRunner.executeTriage({
       aiRunId,
@@ -1580,11 +1642,12 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
       id: projectId,
       enableAi: true,
+      enableMetricInsights: true,
       enableAutomaticMetricRemediation: true,
     } as unknown as Project);
     jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue(null);
     jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
-    const routeFix: jest.SpyInstance = jest
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
       .spyOn(InsightFixRouting, "routeInsightFix")
       .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
     driveTriageWithAnalysis(
@@ -1599,5 +1662,285 @@ describe("InsightTriageRunner.executeTriage - Metrics' findings", () => {
     });
 
     expect(routeFix).not.toHaveBeenCalled();
+  });
+});
+
+describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
+  beforeEach(() => {
+    jest
+      .spyOn(ReadAudienceReader, "forSubject")
+      .mockResolvedValue(readAudienceOf({ projectId }));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("passes additionalInstructions from McpRunToolkit and closes the toolkit on completion and on error", async () => {
+    let closeCalls: number = 0;
+    const fakeToolkit: McpRunToolkit = {
+      buildTools: () => {
+        return [
+          {
+            definition: {
+              name: "list_mcp_tools",
+              description: "list",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+        ];
+      },
+      buildPersonaAddendum: () => {
+        return "# External MCP servers\n- Kubernetes";
+      },
+      close: async (): Promise<void> => {
+        closeCalls += 1;
+      },
+    } as unknown as McpRunToolkit;
+
+    const setupMocks: () => void = (): void => {
+      jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(
+        makeInsight({
+          insightType: AIInsightType.MetricHighCardinality,
+        }),
+      );
+      jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+        id: projectId,
+        enableAi: true,
+        enableMetricInsights: true,
+        enableAutomaticMetricRemediation: true,
+      } as unknown as Project);
+      jest.spyOn(TelemetryAiRules, "decideForInsight").mockResolvedValue({
+        skip: null,
+        investigationRepositories: EVERY_CODE_REPOSITORY,
+        mcpServers: EVERY_EXTERNAL_MCP_SERVER,
+        fix: { mode: "none" },
+      } as never);
+      jest
+        .spyOn(McpInvestigationTools, "forTelemetryProblem")
+        .mockResolvedValue(fakeToolkit);
+    };
+
+    // 1. Success path: additionalInstructions passed and close() called.
+    setupMocks();
+    const captured: { request?: InvestigationRequest | undefined } = {};
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockImplementation(
+        async (data: {
+          aiRunId: ObjectID;
+          projectId: ObjectID;
+          attemptCount: number;
+          request: InvestigationRequest;
+        }): Promise<void> => {
+          captured.request = data.request;
+        },
+      );
+
+    await InsightTriageRunner.executeTriage({
+      aiRunId,
+      projectId,
+      sentinelInsightId,
+      attemptCount: 1,
+    });
+
+    expect(captured.request?.additionalInstructions).toContain(
+      "# External MCP servers\n- Kubernetes",
+    );
+    expect(
+      captured.request?.extraTools?.map(
+        (t: ObservabilityAssistantExtraTool): string => {
+          return t.definition.name;
+        },
+      ),
+    ).toEqual(["list_mcp_tools", "read_tool_output"]);
+    expect(closeCalls).toBe(1);
+
+    // 2. Error path: close() still runs in finally.
+    jest.restoreAllMocks();
+    jest
+      .spyOn(ReadAudienceReader, "forSubject")
+      .mockResolvedValue(readAudienceOf({ projectId }));
+    closeCalls = 0;
+    setupMocks();
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockRejectedValue(new Error("engine failed"));
+
+    await expect(
+      InsightTriageRunner.executeTriage({
+        aiRunId,
+        projectId,
+        sentinelInsightId,
+        attemptCount: 1,
+      }),
+    ).rejects.toThrow("engine failed");
+
+    expect(closeCalls).toBe(1);
+  });
+});
+
+describe("InsightTriageRunner.executeTriage - DeployRegression findings", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("renders deployRegression evidence into triage context and does not re-route through the code-fault verdict gate", async () => {
+    const deployInsight: AIInsight = makeInsight({
+      insightType: AIInsightType.DeployRegression,
+      title: "checkout regressed after deploy 2.4.0",
+      detailMarkdown: "**Deploy regression in checkout**",
+      evidence: {
+        deployRegression: {
+          changeId: "7a1e7c20-0000-4000-8000-000000000004",
+          changeTime: "2026-10-20T10:00:00.000Z",
+          changeTitle: "Deploy checkout 2.4.0",
+          changeType: "deployment",
+          commitSha: "a1b2c3d",
+          reasons: ["p99 latency rose from 220 ms to 1.8 s"],
+          before: {
+            durationMinutes: 30,
+            spanCount: 10000,
+            errorSpanCount: 20,
+            p99Ms: 220,
+            exceptionCount: 4,
+          },
+          after: {
+            durationMinutes: 30,
+            spanCount: 10000,
+            errorSpanCount: 450,
+            p99Ms: 1800,
+            exceptionCount: 112,
+          },
+          newExceptionTypes: [],
+        },
+      },
+    });
+    deployInsight.status = AIInsightStatus.ActionRequired;
+
+    jest
+      .spyOn(AIInsightService, "findOneById")
+      .mockResolvedValue(deployInsight);
+    jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+      id: projectId,
+      enableAi: true,
+      enableInsightFixTasks: true,
+    } as unknown as Project);
+    jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
+    const routeFix: SpyInstance<typeof InsightFixRouting.routeInsightFix> = jest
+      .spyOn(InsightFixRouting, "routeInsightFix")
+      .mockResolvedValue({ fixAiRunId: ObjectID.generate() });
+
+    let capturedSummary: string = "";
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockImplementation(
+        async (data: {
+          aiRunId: ObjectID;
+          projectId: ObjectID;
+          attemptCount: number;
+          request: InvestigationRequest;
+        }): Promise<void> => {
+          capturedSummary = data.request.contextSummary;
+          if (data.request.postAnalysis) {
+            await data.request.postAnalysis({
+              analysisMarkdown:
+                "Deploy 2.4.0 introduced an N+1 query.\n\nClassification: code-fault",
+              confidence: {
+                confident: true,
+                source: "deterministic",
+              } as never,
+              result: {} as never,
+            });
+          }
+        },
+      );
+
+    await InsightTriageRunner.executeTriage({
+      aiRunId,
+      projectId,
+      sentinelInsightId,
+      attemptCount: 1,
+    });
+
+    expect(capturedSummary).toContain("- deployRegression:");
+    expect(capturedSummary).toContain('"changeTitle":"Deploy checkout 2.4.0"');
+    // Already deterministically routed at scan time: triage must not route a duplicate.
+    expect(routeFix).not.toHaveBeenCalled();
+  });
+
+  test("renders privacy-safe LLM quality, tool-loop, and cost regression framing and evidence", async () => {
+    const llmInsight: AIInsight = makeInsight({
+      insightType: AIInsightType.LlmBadAnswerSpike,
+      title: "AI bad-answer rate jumped 4.0x on gpt-4o chat in support-copilot",
+      detailMarkdown: "Refusals jumped from 5% to 20% over the last hour.",
+      evidence: {
+        llmBadAnswer: {
+          serviceId: ObjectID.generate().toString(),
+          serviceName: "support-copilot",
+          model: "gpt-4o",
+          operationName: "chat",
+          windowStartTime: "2026-12-07T14:00:00.000Z",
+          windowEndTime: "2026-12-07T15:00:00.000Z",
+          baselineStartTime: "2026-12-06T14:00:00.000Z",
+          baselineEndTime: "2026-12-07T14:00:00.000Z",
+          recentCallCount: 100,
+          recentBadAnswerCount: 20,
+          recentBadAnswerRatePercent: 20,
+          baselineCallCount: 500,
+          baselineBadAnswerCount: 25,
+          baselineBadAnswerRatePercent: 5,
+          rateMultiplier: 4,
+          rateDeltaPercentagePoints: 15,
+          topIssue: "refused",
+          issueBreakdown: {
+            failed: 0,
+            refused: 18,
+            cutOff: 2,
+            empty: 0,
+            flagged: 0,
+          },
+        },
+      },
+    });
+    llmInsight.status = AIInsightStatus.ActionRequired;
+
+    jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(llmInsight);
+    jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+      id: projectId,
+      enableAi: true,
+      enableInsightFixTasks: false,
+    } as unknown as Project);
+    jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
+
+    let capturedSummary: string = "";
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockImplementation(
+        async (data: {
+          aiRunId: ObjectID;
+          projectId: ObjectID;
+          attemptCount: number;
+          request: InvestigationRequest;
+        }): Promise<void> => {
+          capturedSummary = data.request.contextSummary;
+        },
+      );
+
+    await InsightTriageRunner.executeTriage({
+      aiRunId,
+      projectId,
+      sentinelInsightId,
+      attemptCount: 1,
+    });
+
+    expect(capturedSummary).toContain("- llmBadAnswer:");
+    expect(capturedSummary).toContain('"topIssue":"refused"');
+    expect(capturedSummary).toContain(
+      "never quote raw end-user prompts, completions, or PII",
+    );
   });
 });

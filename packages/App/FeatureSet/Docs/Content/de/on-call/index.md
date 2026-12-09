@@ -90,7 +90,7 @@ Die erste Richtlinie eines Projekts kann das schon beim Anlegen: Lassen Sie **Be
 | **Zeitpläne** | **Bereitschaftspläne**, **Zeitachse der Bereitschaftspläne**, **Benutzerüberschreibungen**: wer jemanden vertritt, solange er abwesend ist, **Feiertagskalender**: Feiertage, einmal hinterlegt für die Ebenen und Arbeitszeiten, die sie auslassen, und **Kalender-Feeds** |
 | **Erweitert** | **Ausführungsprotokolle** und **Archivierte Richtlinien** |
 | **Berichte** | **Bereitschaftszeit des Benutzers**: wie lange jede Person Bereitschaft hatte |
-| **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**: Regeln, die Bereitschaftsereignisse in einem Kanal posten |
+| **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost** und **Matrix**: Regeln, die Bereitschaftsereignisse in einem Kanal posten |
 | **Einstellungen** | **Benutzerdefinierte Felder**, **Beschriftungsregeln** und **Eigentümerregeln** |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten**: Bereitschaft als Code einrichten |
 
@@ -101,7 +101,7 @@ Haben Sie Bereitschaft für eine Richtlinie, zeigt die Glocke oben rechts das an
 ## Fehlerbehebung
 
 :::details Bei einem neuen Vorfall wurde niemand alarmiert
-Öffnen Sie die Seite **Bereitschaftsausführungen** des Vorfalls. Ist sie leer, hatte der Vorfall keine Bereitschaftsrichtlinie: Bei ihm wurde keine gewählt, und keine Bereitschaftsregel hat gepasst. Ein Lauf mit **Ausführung abgeschlossen - niemand benachrichtigt** ist durch jede Eskalationsregel gegangen und hat niemanden gefunden: meist ein Plan, in dem niemand Bereitschaft hat. Siehe [Ausführungsprotokolle](/docs/on-call/policies#ausführungsprotokolle). Ein Lauf mit **Wartet** wartet für eine Bereitschaftsregel mit **Nur während der Arbeitszeiten** auf die Arbeitszeiten und alarmiert niemanden, bis sie beginnen.
+Öffnen Sie die Seite **Bereitschaftsausführungen** des Vorfalls. Ist sie leer, hatte der Vorfall keine Bereitschaftsrichtlinie: Bei ihm wurde keine gewählt, und keine Bereitschaftsregel hat gepasst. Ein Lauf mit **Ausführung abgeschlossen - niemand benachrichtigt** ist durch jede Eskalationsregel gegangen und hat niemanden gefunden: meist ein Plan, in dem niemand Bereitschaft hat. Siehe [Ausführungsprotokolle](/docs/on-call/policies#ausführungsprotokolle). Ein Lauf mit **Wartet** wartet für eine Bereitschaftsregel mit **Nur während der Arbeitszeiten** auf die Arbeitszeiten und alarmiert niemanden, bis sie beginnen. Ein Lauf, der niemanden gefunden hat, während ein Plan bereitschaftsfrei war, wartet stattdessen auf die [Bereitschaftszeiten](/docs/on-call/schedules#bereitschaftszeiten) dieses Plans.
 :::
 
 :::details Jemand wurde auf dem falschen Kanal alarmiert, oder gar nicht

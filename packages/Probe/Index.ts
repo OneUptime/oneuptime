@@ -26,6 +26,7 @@ import {
   PROBE_MONITOR_RETRY_LIMIT,
   PROBE_PRIVATE_NETWORK_MONITOR_POLICY,
   PROBE_PACKET_CAPTURE_SETTINGS,
+  PROBE_HOLD_RESULTS_WHEN_OFFLINE,
   getInvertedMonitorBatchingWarning,
 } from "./Config";
 import AliveJob from "./Jobs/Alive";
@@ -54,10 +55,15 @@ import MetricsAPI from "./API/Metrics";
 import { createIngressApp } from "./API/IncomingRequestIngress";
 import ProbeApiDiagnostics from "./Utils/ProbeApiDiagnostics";
 import ProbeCapabilityCheck from "./Utils/ProbeCapabilityCheck";
+import OnlineCheck from "./Utils/OnlineCheck";
+import ProbeEgress from "./Utils/ProbeEgress";
 import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
 import ProcessTreeMemory from "./Utils/Monitors/SyntheticRuntime/ProcessTreeMemory";
+import SyntheticBrowserTrust, {
+  SyntheticBrowserTrustResult,
+} from "./Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import logger from "Common/Server/Utils/Logger";
 import { describeThreadpoolSizing } from "Common/Server/Utils/LibuvThreadpool";
@@ -91,9 +97,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       }
     }
 
-    // Initialize telemetry
+    /*
+     * Initialize telemetry. A global probe may send its own to the project
+     * that watches OneUptime, while a master admin has that on: its /alive
+     * answer says so (Utils/ProbeSelfMonitoring, #12833).
+     */
     Telemetry.init({
       serviceName: APP_NAME,
+      selfMonitoring: true,
     });
 
     // Initialize profiling (opt-in via ENABLE_PROFILING env var)
@@ -152,6 +163,23 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     for (const warning of PROBE_PACKET_CAPTURE_SETTINGS.warnings) {
       logger.warn(warning);
+    }
+
+    /*
+     * The certificate authorities of your own in NODE_EXTRA_CA_CERTS, for
+     * the synthetic monitors' browsers too, before any check runs (#12974).
+     */
+    const browserTrust: SyntheticBrowserTrustResult =
+      SyntheticBrowserTrust.install();
+    const browserTrustLine: string | null =
+      SyntheticBrowserTrust.describe(browserTrust);
+
+    if (browserTrustLine) {
+      logger.info(browserTrustLine);
+    }
+
+    for (const problem of browserTrust.problems) {
+      logger.warn(problem);
     }
 
     /*
@@ -298,6 +326,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       await ProbeCapabilityCheck.checkPlaywrightReadiness();
       await Register.reportIfOffline();
       ProbeCapabilityCheck.startPeriodicRecheck();
+
+      /*
+       * Whether this probe reaches the internet: asked now and every ten
+       * minutes, so one that loses the access it had says so and holds
+       * the failed checks of public addresses (#12957, Utils/ProbeEgress).
+       */
+      ProbeEgress.start({
+        checkReferenceSites: OnlineCheck.checkWebsiteReferences,
+        holdsResults: PROBE_HOLD_RESULTS_WHEN_OFFLINE,
+      });
     } catch (err) {
       logger.error(ProbeStartupMessages.couldNotConnect);
       logger.error(err);

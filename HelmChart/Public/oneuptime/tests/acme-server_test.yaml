@@ -1,0 +1,235 @@
+# Certificates from another ACME server than Let's Encrypt, and host's name
+# proved over DNS (ssl.acme, #12984). The app and the workers order the
+# certificates, so they read:
+#
+#   - ACME_DIRECTORY_URL and ACME_EAB_KID as values, empty by default (Let's
+#     Encrypt);
+#   - ACME_DNS_PROVIDER and ACME_DNS_ROUTE53_HOSTED_ZONE_ID as values, and
+#     ACME_DNS_ROUTE53_ACCESS_KEY_ID too when the values set it;
+#   - the credentials - the binding's HMAC key, the Cloudflare token, the
+#     Route 53 secret - from <release>-integrations when the values set them,
+#     or from ssl.acme.existingSecret, a key it does not hold left unset.
+#
+# The nginx gateway orders nothing, and reads none of them.
+suite: another ACME server, and DNS-01
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: orders from Let's Encrypt over port 80 by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DIRECTORY_URL
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_PROVIDER
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_EAB_HMAC_KEY
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_CLOUDFLARE_API_TOKEN
+            value: ""
+
+  - it: orders from the directory ssl.acme.directoryUrl names, its binding's HMAC key read from <release>-integrations
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.acme.directoryUrl: " https://ca.example.internal/acme/acme/directory "
+      ssl.acme.externalAccountBinding.keyId: kid-1
+      ssl.acme.externalAccountBinding.hmacKey: hmac-key-1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DIRECTORY_URL
+            value: https://ca.example.internal/acme/acme/directory
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_EAB_KID
+            value: kid-1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_EAB_HMAC_KEY
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ACME_EAB_HMAC_KEY
+
+  - it: keeps the credentials set in the values in <release>-integrations, trimmed
+    templates:
+      - templates/integrations-secret.yaml
+    set:
+      ssl.acme.externalAccountBinding.hmacKey: " hmac-key-1 "
+      ssl.acme.dns01.provider: route53
+      ssl.acme.dns01.cloudflare.apiToken: cloudflare-token-1
+      ssl.acme.dns01.route53.secretAccessKey: route53-secret-1
+    asserts:
+      - equal:
+          path: stringData
+          value:
+            ACME_EAB_HMAC_KEY: hmac-key-1
+            ACME_DNS_CLOUDFLARE_API_TOKEN: cloudflare-token-1
+            ACME_DNS_ROUTE53_SECRET_ACCESS_KEY: route53-secret-1
+
+  - it: proves host's name through Cloudflare, its token read from <release>-integrations
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.acme.dns01.provider: cloudflare
+      ssl.acme.dns01.cloudflare.apiToken: cloudflare-token-1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_PROVIDER
+            value: cloudflare
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_CLOUDFLARE_API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ACME_DNS_CLOUDFLARE_API_TOKEN
+
+  - it: proves host's name through Route 53, with an access key ID as a value and its hosted zone
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.acme.dns01.provider: route53
+      ssl.acme.dns01.route53.accessKeyId: AKIAEXAMPLEEXAMPLE
+      ssl.acme.dns01.route53.secretAccessKey: route53-secret-1
+      ssl.acme.dns01.route53.hostedZoneId: Z0123456789ABC
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_ROUTE53_ACCESS_KEY_ID
+            value: AKIAEXAMPLEEXAMPLE
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_ROUTE53_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: ACME_DNS_ROUTE53_SECRET_ACCESS_KEY
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_ROUTE53_HOSTED_ZONE_ID
+            value: Z0123456789ABC
+
+  - it: reads the credentials from a Secret of yours, each key it does not hold left unset
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.acme.dns01.provider: cloudflare
+      ssl.acme.existingSecret.name: acme-credentials
+      ssl.acme.existingSecret.apiTokenKey: cloudflare
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_CLOUDFLARE_API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: acme-credentials
+                key: cloudflare
+                optional: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_EAB_HMAC_KEY
+            valueFrom:
+              secretKeyRef:
+                name: acme-credentials
+                key: hmacKey
+                optional: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_ROUTE53_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: acme-credentials
+                key: accessKeyId
+                optional: true
+
+  - it: reaches the worker, which orders and renews certificates when it runs on its own
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      ssl.acme.directoryUrl: https://ca.example.internal/acme/acme/directory
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DIRECTORY_URL
+            value: https://ca.example.internal/acme/acme/directory
+
+  - it: gives the nginx gateway none of them
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.acme.directoryUrl: https://ca.example.internal/acme/acme/directory
+      ssl.acme.dns01.provider: cloudflare
+      ssl.acme.dns01.cloudflare.apiToken: cloudflare-token-1
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DIRECTORY_URL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACME_DNS_CLOUDFLARE_API_TOKEN
+          any: true
+
+  - it: refuses a DNS provider it cannot add records with
+    templates:
+      - templates/app.yaml
+    set:
+      ssl.acme.dns01.provider: godaddy
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/ssl/acme/dns01/provider': value must be one of '', 'cloudflare', 'route53', <nil>

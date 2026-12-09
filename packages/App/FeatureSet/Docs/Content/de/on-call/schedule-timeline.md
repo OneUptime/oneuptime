@@ -32,9 +32,9 @@ Ein Team besitzt einen Plan, wenn es auf der Seite **Eigentümer** des Plans ein
 | Ein Balken | Eine Schicht: wer Bereitschaft hat, von wann bis wann. Eine Person hat in jedem Plan dieselbe Farbe. |
 | Ein blasser Balken | Eine Schicht in der Vergangenheit. |
 | Ein mit **⇄** markierter Balken | Eine Vertretung: Jemand übernimmt eine Schicht. Die schmale Spur darunter nennt die Person, deren Schicht übernommen wird, durchgestrichen. |
-| Ein schraffierter gelber Block | Eine Abdeckungslücke: Niemand hat Bereitschaft. Eine Warnung, der an diesen Plan eskaliert, erreicht dann niemanden. |
+| Ein schraffierter gelber Block | Eine Abdeckungslücke: Niemand hat Bereitschaft. Eine Warnung, der an diesen Plan eskaliert, erreicht dann niemanden. Ein Plan, der nur die aktiven Stunden seiner Ebenen abdeckt, hat Lücken nur innerhalb dieser Stunden. |
 | Die rote Linie | Jetzt. |
-| Die Zeile unter dem Namen eines Plans | Wer gerade Bereitschaft hat, oder **Gerade niemand in Bereitschaft**. |
+| Die Zeile unter dem Namen eines Plans | Wer gerade Bereitschaft hat, oder **Gerade niemand in Bereitschaft**. Ein Plan außerhalb seiner [Bereitschaftszeiten](/docs/on-call/schedules#bereitschaftszeiten) zeigt **Bereitschaftsfrei**. |
 
 Fahren Sie mit der Maus über einen Balken oder eine Lücke, oder steuern Sie sie mit der Tastatur an, um die Details zu sehen.
 
@@ -53,7 +53,7 @@ Unter dem Raster listet **In Bereitschaft diese Woche** (**In Bereitschaft diese
 
 - **Suchen** findet Plannamen, Teamnamen und die Personen in Bereitschaft.
 - Der Teamfilter beschränkt die Ansicht auf ein Team oder auf **Meine Teams**; **Zeitpläne, in denen ich bin** zeigt nur die Pläne, in denen Sie eingeteilt sind.
-- Klicken Sie über dem Raster auf **ohne Bereitschaft jetzt** oder **mit Abdeckungslücken diese Woche** (**mit Abdeckungslücken diesen Monat** in der Monatsansicht), um nur diese Pläne zu sehen. Ein erneuter Klick zeigt wieder alle.
+- Klicken Sie über dem Raster auf **ohne Bereitschaft jetzt** oder **mit Abdeckungslücken diese Woche** (**mit Abdeckungslücken diesen Monat** in der Monatsansicht), um nur diese Pläne zu sehen. Ein erneuter Klick zeigt wieder alle. Ein Plan in seiner bereitschaftsfreien Zeit zählt zu keinem von beiden.
 - Klicken Sie unter dem Raster auf eine Person oder auf einen ihrer Balken, um alle ihre Schichten hervorzuheben. **Hervorhebung entfernen** macht das rückgängig, und **Filter löschen** setzt die Suche und die Filter zurück.
 
 ## Wer was sieht

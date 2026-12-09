@@ -10,6 +10,7 @@ En vaktplan bestemmer hvem som har vakt til enhver tid. Folk bytter på i den: h
 - [Lag](#lag): Stable rotasjoner, begrens vakttimene og legg til reservedekning.
 - [Når noen er borte](#når-noen-er-borte): Hopp over noen i rotasjonen til de er tilbake.
 - [Helligdager](#helligdager): Legg inn teamets helligdager én gang, og gi et lag fri på dem.
+- [Vakttider](#vakttider): Angi at en vaktplan bare skal ha noen på vakt i lagenes aktive timer.
 - [API og Terraform](#opprett-vaktplaner-med-api-et-eller-terraform): Opprett vaktplaner og rotasjonene deres som kode.
 :::
 
@@ -132,6 +133,21 @@ På hver helligdag, fra dagen begynner til den slutter på vaktplanens klokke, h
 
 Et lag med vakt mandag til fredag fra 08:00 til 16:00 i Europe/Copenhagen, som har fri på helligdagene i en kalender med 25. desember, har for eksempel ingen på vakt fredag 25. desember 2026, og har vakt igjen fra 08:00 mandag 28. desember. En vaktregel som bare tilkaller i arbeidstiden, kan utelate de samme helligdagene: se [Varselregler og innstillinger](/docs/alerts/settings) og [Hendelsesinnstillinger og automatisering](/docs/incidents/settings).
 
+## Vakttider
+
+En vaktplan dekker døgnet rundt med mindre noe annet er angitt: All tid der ingen har vakt i den, er et hull i dekningen. For et team som bare har vakt i kontortiden, og der lagene er aktive mandag til fredag fra 08:00 til 16:00, blir dermed hver kveld og hver helg et hull.
+
+For å bare ha noen på vakt i lagenes aktive timer åpner du **Oversikt** for vaktplanen og slår på **Bare i lagenes aktive timer** på kortet **Vakttider**. Innstillingen lagres så snart du slår den om, og den er av for alle vaktplaner til du slår den på. Vaktplanens vakttider er da timene der minst ett av lagene er aktivt: hvert lags **Aktive timer**, fra laget starter, uten lagets **Helligdager**. Utenfor dem er det utenfor vakttid, og ingen skal ha vakt:
+
+- Den endelige vaktplanen viser **Utenfor vakttid** og til når, i stedet for et hull, og teller bare vakttidene når den sier hvor mye som er dekket.
+- **Tidslinje for vaktplaner** tegner ikke noe hull utenfor vakttidene, og viser **Utenfor vakttid** under navnet på vaktplanen.
+- Listen **Vaktplaner** og vaktpolicyene som varsler via vaktplanen, viser også **Utenfor vakttid**, og oppsettets helse teller den ikke som en vaktplan uten noen på vakt.
+- Et hull innenfor vakttidene er fortsatt et hull, og det varsles om som før.
+
+Ingen varsling går tapt på grunn av tid utenfor vakttid. Når en varsling går gjennom alle eskaleringsreglene uten å nå noen mens en vaktplan som reglene varsler via, er utenfor vakttid, venter kjøringen som **Venter**, sier når varslingen starter, og varsler igjen fra den første eskaleringsregelen når vakttiden til vaktplanen begynner. Blir hendelsen eller varselet bekreftet eller løst først, avsluttes kjøringen uten å varsle. En testvarsling venter ikke: Den viser hva en varsling ville gjort nå.
+
+Vakttider som ikke begynner igjen innen 62 dager, er ikke tid utenfor vakttid: Har ingen vakt da, er det et hull. Så lenge en vaktplan dekker døgnet rundt, sier den endelige vaktplanen og siden **Lag** når hullene ligger utenfor lagenes aktive timer, med en lenke til bryteren.
+
 ## Opprett vaktplaner med API-et eller Terraform
 
 Vaktplaner er ressursen `/api/on-call-duty-policy-schedule`; lagene deres og personene i dem er ressursene `/api/on-call-duty-schedule-layer` og `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Vaktplaner er ressursen `/api/on-call-duty-policy-schedule`; lagene deres og per
 - En vaktplan som opprettes uten dem, har ingen lag, som før; Terraforms ressurs for vaktplaner sender dem ikke.
 - Et lag som opprettes uten `rotation`, overleverer hver uke, og et lag uten `restrictionTimes` har vakt døgnet rundt, slik et nytt lag i dashbordet begynner.
 - Helligdagskalendere er ressursen `/api/holiday-calendar`, og helligdagene deres ressursen `/api/holiday`: `startsOn` og `endsOn` for en helligdag er datoer som `2026-12-25`, og `calendarUrl` for en kalender, iCal-lenken, kan skrives, men leses aldri tilbake. `holidayCalendarId` for et lag er kalenderen med helligdagene det har fri på; `null` gir det vakt på helligdager igjen.
+- `coversOnlyActiveHours` for en vaktplan, `false` med mindre den settes, er `true` når noen bare skal ha vakt i lagenes aktive timer. `rosterOffHoursUntil` er skrivebeskyttet: Mens vaktplanen er utenfor vakttid, er det når vakttiden begynner.
 - `restrictionTimes` for et lag, de aktive timene, angir typen under `restrictionType`: `None` (vakt døgnet rundt), `Daily` eller `Weekly`. `restictionType`, den eldre stavemåten uten den andre "r"-en, leses også, og hvert svar har typen under begge, så en klient eller en Terraform-konfigurasjon skrevet med en av dem fortsatt virker; laget lagres med `restrictionType`. `restictionType` i svar er foreldet: svar har det til den første hovedversjonen som utgis 1. juni 2027 eller senere, og skrivinger vil alltid lese det. Skriv `restrictionType`.
 - Et `Weekly`-tidsrom, `{"startDay", "startTime", "endDay", "endTime"}`, har vakt de dagene det nevner: `startTime` og `endTime` må falle på `startDay` og `endDay` i vaktplanens tidssone. Et tidsrom der tiden faller på en annen dag, avvises med en `400` som nevner tidsrommet, dagen tiden faller på, og et tidspunkt på den nevnte dagen som kan sendes i stedet. En dag som utelates, er dagen tiden faller på. Et tidsrom som sendes tilbake nøyaktig slik laget har det, vurderes ikke på nytt, så en klient som leser et lag og skriver det tilbake, avvises ikke av den grunn. I en vaktplan uten tidssone, der tidene leses i serverens, avvises et tidspunkt bare når det ikke faller på dagen sin i noen tidssone.
 - En oppgradering av OneUptime flytter hvert lagret tidsrom der tidene faller på andre dager enn dem det nevner, og ikke på de dagene i noen tidssone, over til dagene det nevner, på samme klokkeslett, og finner på nytt ut hvem som har vakt. Et tidsrom der tidene faller på dagene sine i en annen tidssone, slik de kan for et tidsrom som er satt i en annen sone eller lagret før vaktplanens tidssone ble endret, blir stående uendret, så det varsler som før, og merkes med **Aktive timer å sjekke**.

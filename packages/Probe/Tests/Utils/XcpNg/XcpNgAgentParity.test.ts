@@ -28,7 +28,7 @@ import { describe, expect, it } from "@jest/globals";
  * The probe reads the very scrapes #10995 recorded from a stand-in Xen
  * Orchestra, and what it builds is held equal - resource for resource,
  * metric for metric, datapoint for datapoint, attribute for attribute,
- * value for value - to what the agent's real collector (0.165.0, with the
+ * value for value - to what the agent's real collector (0.166.0, with the
  * shipped config) sent OneUptime for them. The only differences are the
  * ones the agent stamps and a probe must not: oneuptime.agent.version, and
  * xen_orchestra.name (the server stamps it, from the connection) - and the

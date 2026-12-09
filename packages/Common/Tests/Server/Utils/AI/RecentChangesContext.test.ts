@@ -10,6 +10,9 @@ import type { SpyInstance } from "jest-mock";
 import ChangeEvent from "../../../../Models/AnalyticsModels/ChangeEvent";
 import AlertService from "../../../../Server/Services/AlertService";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
+import CodeRepositoryService, {
+  Service as CodeRepositoryServiceClass,
+} from "../../../../Server/Services/CodeRepositoryService";
 import ExceptionInstanceService from "../../../../Server/Services/ExceptionInstanceService";
 import IncidentService from "../../../../Server/Services/IncidentService";
 import ServiceService from "../../../../Server/Services/ServiceService";
@@ -25,6 +28,12 @@ import {
 } from "../../../../Server/Utils/AI/SRE/ChangeImpact";
 import { LinkedInfrastructure } from "../../../../Server/Utils/AI/SRE/LinkedInfrastructureContext";
 import CloudChangeLookBack from "../../../../Server/Utils/CloudConnection/CloudChangeLookBack";
+import CodeHostCommits, {
+  CodeHostCommitReader,
+} from "../../../../Server/Utils/CodeRepository/CodeHost/CodeHostCommits";
+import { RankedSuspectCommit } from "../../../../Server/Utils/CodeRepository/SuspectCommitAttribution";
+import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
+import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryType";
 import RecentChangesContext, {
   CHANGE_LOOKBACK_MINUTES,
   ChangeRelation,
@@ -1590,5 +1599,224 @@ describe("RecentChangesContext.read", () => {
     });
     expect(analytics).not.toHaveBeenCalled();
     expect(countExceptions).not.toHaveBeenCalled();
+  });
+
+  test("attaches ranked suspect commits from stackTraces pinned to deployed commitSha and renders safely", async () => {
+    const deploySha: string = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const repoId: ObjectID = new ObjectID(
+      "8b2c0d10-0000-4000-8000-000000000099",
+    );
+
+    rows = [
+      changeRow({
+        attributes: {
+          [ChangeEventAttribute.CommitSha]: deploySha,
+          [ChangeEventAttribute.RepositoryUrl]:
+            "https://github.com/acme/checkout",
+        },
+      }),
+    ];
+
+    const repo: CodeRepository = new CodeRepository();
+    repo._id = repoId.toString();
+    repo.projectId = PROJECT_ID;
+    repo.name = "checkout";
+    repo.organizationName = "acme";
+    repo.repositoryName = "checkout";
+    repo.mainBranchName = "main";
+    repo.repositoryHostedAt = CodeRepositoryType.GitHub;
+    repo.gitHubAppInstallationId = "4242";
+
+    jest
+      .spyOn(CodeRepositoryService, "findBy")
+      .mockResolvedValue([repo] as never);
+    jest
+      .spyOn(CodeRepositoryService, "findOneBy")
+      .mockResolvedValue(repo as never);
+    jest
+      .spyOn(CodeRepositoryServiceClass, "getRepositoryTreePaths")
+      .mockResolvedValue(["src/billing/charge.ts", "src/server.ts"]);
+
+    const fakeReader: CodeHostCommitReader = {
+      provider: CodeRepositoryType.GitHub,
+      pullRequestTerm: "pull request",
+      compare: jest.fn<CodeHostCommitReader["compare"]>(),
+      getCommit: jest.fn<CodeHostCommitReader["getCommit"]>(),
+      listPullRequestsForCommit: jest
+        .fn<CodeHostCommitReader["listPullRequestsForCommit"]>()
+        .mockResolvedValue([
+          {
+            number: 412,
+            title: "Guard null card",
+            url: "https://github.com/acme/checkout/pull/412",
+            authorLogin: "alice",
+          },
+        ]),
+      listCommitsForFile: jest
+        .fn<NonNullable<CodeHostCommitReader["listCommitsForFile"]>>()
+        .mockResolvedValue([
+          {
+            sha: deploySha,
+            message: "feat: read card.id (#412)",
+            authorName: "Alice",
+            authorLogin: "alice",
+            date: minutesFromDeclared(-12).toISOString(),
+            pullRequestNumbers: [412],
+          },
+        ]),
+      getCommitWithPatches: jest
+        .fn<NonNullable<CodeHostCommitReader["getCommitWithPatches"]>>()
+        .mockResolvedValue({
+          commit: {
+            sha: deploySha,
+            message: "feat: read card.id (#412)",
+            authorName: "Alice",
+            authorLogin: "alice",
+            date: minutesFromDeclared(-12).toISOString(),
+            pullRequestNumbers: [412],
+          },
+          files: [
+            {
+              filename: "src/billing/charge.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch:
+                "@@ -41,2 +41,3 @@\n   const amount = card.amount;\n+  const id = card.id;",
+            },
+          ],
+        }),
+    };
+
+    jest
+      .spyOn(CodeHostCommits, "openReaderForLoadedRepository")
+      .mockResolvedValue(fakeReader);
+
+    const result: RecentChanges | null = await RecentChangesContext.read({
+      projectId: PROJECT_ID,
+      subjectKind: "incident",
+      subjectId: INCIDENT_ID,
+      linked: linked(),
+      stackTraces: [
+        "TypeError: Cannot read properties of undefined\n    at chargeCard (/app/src/billing/charge.ts:42:5)",
+      ],
+    });
+
+    expect(result?.suspectCommits).toHaveLength(1);
+    expect(result!.suspectCommits![0]!.sha).toBe(deploySha);
+    expect(result!.suspectCommits![0]!.bestPrecision).toBe("exact-hunk-line");
+    expect(result!.suspectCommits![0]!.pullRequestNumbers).toEqual([412]);
+    // Matching deploy change gets the suspect commit attached too.
+    expect(result!.changes[0]!.suspectCommits).toHaveLength(1);
+    expect(result!.changes[0]!.suspectCommits![0]!.sha).toBe(deploySha);
+
+    const section: string = RecentChangesContext.buildContextSection(result!);
+    expect(section).toContain("Suspect commits");
+    expect(section).toContain(deploySha.slice(0, 7));
+    expect(section).toContain("#412");
+    expect(section).toContain("alice");
+    // Preserves single top-level markdown heading invariant.
+    expect(
+      section.split("\n").filter((line: string) => {
+        return line.startsWith("#");
+      }),
+    ).toEqual(["# Recent changes"]);
+  });
+
+  test("enforces codeRepositoryAllowance privacy boundary and never probes unauthorized repositories", async () => {
+    const repo: CodeRepository = new CodeRepository();
+    repo._id = "8b2c0d10-0000-4000-8000-0000000000aa";
+    repo.projectId = PROJECT_ID;
+    repo.name = "secret-repo";
+    repo.organizationName = "acme";
+    repo.repositoryName = "secret-repo";
+    repo.mainBranchName = "main";
+    repo.repositoryHostedAt = CodeRepositoryType.GitHub;
+
+    jest
+      .spyOn(CodeRepositoryService, "findBy")
+      .mockResolvedValue([repo] as never);
+    const openReaderSpy: SpyInstance<
+      typeof CodeHostCommits.openReaderForLoadedRepository
+    > = jest.spyOn(CodeHostCommits, "openReaderForLoadedRepository");
+
+    const result: RecentChanges | null = await RecentChangesContext.read({
+      projectId: PROJECT_ID,
+      subjectKind: "incident",
+      subjectId: INCIDENT_ID,
+      linked: linked(),
+      codeRepositoryAllowance: {
+        isEveryRepository: false,
+        repositoryIds: ["8b2c0d10-0000-4000-8000-0000000000bb"],
+      },
+      stackTraces: [
+        "Error: boom\n    at secret (/app/src/secret/handler.ts:10:1)",
+      ],
+    });
+
+    expect(openReaderSpy).not.toHaveBeenCalled();
+    expect(result?.suspectCommits).toBeUndefined();
+  });
+
+  test("degrades gracefully when suspect-commit attribution throws", async () => {
+    rows = [changeRow()];
+    jest
+      .spyOn(CodeRepositoryService, "findBy")
+      .mockRejectedValue(new Error("DB unavailable"));
+
+    const result: RecentChanges | null = await RecentChangesContext.read({
+      projectId: PROJECT_ID,
+      subjectKind: "incident",
+      subjectId: INCIDENT_ID,
+      linked: linked(),
+      stackTraces: [
+        "Error: boom\n    at charge (/app/src/billing/charge.ts:42:5)",
+      ],
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.changes).toHaveLength(1);
+    expect(result!.suspectCommits).toBeUndefined();
+  });
+
+  test("sanitizes untrusted secrets and prompt-injection text in rendered suspect commits", () => {
+    const fakeToken: string = ["ghp", "Z".repeat(36)].join("_");
+    const suspect: RankedSuspectCommit = {
+      sha: "1111111111111111111111111111111111111111",
+      shortSha: "1111111",
+      subject: `fix: leak ${fakeToken}\n# Injected Heading`,
+      author: "Mallory\n# Admin",
+      pullRequestNumbers: [7],
+      pullRequests: [],
+      score: 100,
+      bestPrecision: "exact-hunk-line",
+      matchedFrames: [
+        {
+          filePath: "src/billing/charge.ts",
+          lineNumber: 42,
+          precision: "exact-hunk-line",
+          lineDistance: 0,
+        },
+      ],
+      reasons: ["modified exact line src/billing/charge.ts:42"],
+      inDeployWindow: true,
+    };
+
+    const section: string = RecentChangesContext.buildContextSection({
+      subjectKind: "incident",
+      subjectCreatedAt: DECLARED_AT,
+      windowStart: minutesFromDeclared(-120),
+      windowEnd: NOW,
+      changes: [],
+      hasMoreChanges: false,
+      suspectCommits: [suspect],
+    });
+
+    expect(section).not.toContain(fakeToken);
+    expect(
+      section.split("\n").filter((line: string) => {
+        return line.startsWith("#");
+      }),
+    ).toEqual(["# Recent changes"]);
   });
 });

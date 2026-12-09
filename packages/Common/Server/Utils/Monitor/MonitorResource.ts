@@ -125,6 +125,7 @@ import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceV
 import Probe, {
   ProbeConnectionStatus,
 } from "../../../Models/DatabaseModels/Probe";
+import ProbeAgreementStore from "../Probe/ProbeAgreementStore";
 import MonitorProbeLastResults, {
   MonitorProbeOfResult,
   MonitorProbesOfResult,
@@ -1331,6 +1332,25 @@ export default class MonitorResourceUtil {
           }
 
           probeName = reportingProbe.probeName || undefined;
+
+          /*
+           * Whether this probe failed a check another probe passed (#12957,
+           * ProbeAgreementStore): counted in the background, once the probe
+           * is found to be the monitor's own, for a monitor more than one
+           * enabled probe checks. A trap is no check.
+           */
+          if (!isSnmpTrapEvent && typeof probeResult.isOnline === "boolean") {
+            ProbeAgreementStore.recordInBackground({
+              probeId: resultProbeId,
+              monitorId: monitor.id!.toString(),
+              isOnline: probeResult.isOnline,
+              monitorProbeCount: probesOfResult.probes.filter(
+                (probe: MonitorProbeOfResult): boolean => {
+                  return probe.isEnabled;
+                },
+              ).length,
+            });
+          }
 
           /*
            * The probes as checkProbeAgreement reads them: the reporting

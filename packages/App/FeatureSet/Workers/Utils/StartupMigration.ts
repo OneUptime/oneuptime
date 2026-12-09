@@ -1,21 +1,30 @@
 import StartupMigrations from "../StartupMigrations/Index";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
+import MigrationProgressLog, {
+  boundedLockWaitDescriber,
+  MigrationKind,
+} from "Common/Server/Utils/Database/MigrationProgressLog";
+import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import {
+  clearMigrationFailures,
+  MigrationFailureType,
+  recordMigrationFailure,
+} from "Common/Server/Utils/Database/MigrationFailureLog";
 import PostgresDatabase, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
 
 /*
- * Deterministic 64-bit Postgres session advisory lock ID (`0x6f6e657500000002`,
- * "oneu" namespace + runner #2) that serializes startup migrations across
- * concurrent worker boots. Distinct from DATA_MIGRATION_ADVISORY_LOCK_ID so
- * startup migrations and data migrations never contend on the same lock.
+ * Deterministic 64-bit Postgres session advisory lock ID
+ * (`0x6f6e64e2_94998002`: pg_locks lists it with classid 1869505762 and
+ * objid 2493087746) that serializes startup migrations across concurrent
+ * worker boots. Distinct from DATA_MIGRATION_ADVISORY_LOCK_ID and
+ * SCHEMA_MIGRATION_ADVISORY_LOCK_ID (...001 and ...003) so the three never
+ * contend on the same lock.
  */
 export const STARTUP_MIGRATION_ADVISORY_LOCK_ID: string = "8029466109966647298";
-
-const STARTUP_MIGRATION_LOCK_NAME: string =
-  "oneuptime:startup-migration-runner";
 
 const STARTUP_MIGRATION_LOCK_TIMEOUT_MS: number = 2 * 60 * 1000;
 
@@ -34,25 +43,42 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
     return;
   }
 
+  /*
+   * Each migration says when it starts, every 30 seconds while it runs
+   * longer, and when it is done, at every LOG_LEVEL but OFF (#12884).
+   */
+  const progress: MigrationProgressLog = new MigrationProgressLog({
+    kind: MigrationKind.Startup,
+    total: StartupMigrations.length,
+    describeWait: boundedLockWaitDescriber(PostgresLockTimeoutMs),
+  });
+
   try {
     await withPostgresAdvisoryLock(
       dataSource,
       {
         lockId: STARTUP_MIGRATION_ADVISORY_LOCK_ID,
-        lockName: STARTUP_MIGRATION_LOCK_NAME,
+        lock: "the startup migration lock",
+        work: "the startup migrations",
         acquireTimeoutMs: STARTUP_MIGRATION_LOCK_TIMEOUT_MS,
       },
       async (): Promise<void> => {
         for (const migration of StartupMigrations) {
           try {
-            logger.debug("Running Startup Migration: " + migration.name, {
-              service: "workers",
-            });
+            await progress.track(
+              {
+                name: migration.name,
+                index: StartupMigrations.indexOf(migration) + 1,
+              },
+              (): Promise<void> => {
+                return migration.migrate();
+              },
+            );
 
-            await migration.migrate();
-
-            logger.debug("Startup Migration Complete: " + migration.name, {
-              service: "workers",
+            // It ran: a failure an earlier start recorded is over (#12891).
+            await clearMigrationFailures(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
             });
           } catch (err) {
             /*
@@ -63,6 +89,16 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
               service: "workers",
             });
             logger.error(err, { service: "workers" });
+
+            /*
+             * And kept, until a later start runs it, for the Migrations page
+             * and OneUptime Health: what it applies did not apply (#12891).
+             */
+            await recordMigrationFailure(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
+              error: err,
+            });
           }
         }
       },

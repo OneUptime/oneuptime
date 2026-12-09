@@ -47,14 +47,16 @@ Questa pagina spiega cosa include ogni edizione, come eseguire la Enterprise Edi
 | Liste di IP consentiti per pagine di stato, dashboard pubbliche e moduli | No | Sì | Piano Scale e superiori |
 | Controlli di accesso delle pagine di stato: per quanto tempo i lettori di una pagina di stato privata restano connessi, e chi può iscriversi | No | Sì | Piano Scale e superiori |
 | Nascondere «Powered by OneUptime» sulle pagine di stato | No | Sì | Piano Scale e superiori |
-| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, log dell'istanza, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
+| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
 | **Query Console** dell'amministrazione | No | Sì | Non disponibile |
 | Avvisi sullo stato di salute di PostgreSQL e Valkey (Redis) | No | Sì | Non applicabile |
 | [Backup](/docs/installation/backups) di PostgreSQL e ClickHouse su uno storage di vostra proprietà, secondo una pianificazione, con ripristino | No | Sì | Non applicabile |
 | [Canali di notifica personalizzati](/docs/self-hosted/custom-notification-channels): avvisare le persone tramite un vostro servizio, come l'app della vostra azienda | No | Sì | Non applicabile |
 | [Durata della sessione](/docs/self-hosted/session-length): per quanto tempo le persone restano connesse, e per quanto tempo senza usare OneUptime | No | Sì | Non applicabile |
+| [Aiuto e supporto](/docs/self-hosted/help-and-support): indirizza e-mail di supporto, chat, collegamenti di aiuto, feedback, inviti per l'app mobile e messaggi di accesso al tuo team | No | Sì | Non applicabile |
 | Vista della capacità di ClickHouse, avvisi sulla capacità e pulizia automatica del disco | Sì | Sì | Non applicabile |
-| Stato delle migrazioni, pacchetto di supporto e sonde globali nel pannello amministratore | Sì | Sì | Non applicabile |
+| Integrità di OneUptime: ciò che richiede attenzione, la capacità con avvisi via email, le notifiche di interruzione e il log di integrità | Sì | Sì | Non applicabile |
+| Stato delle migrazioni, pacchetto di supporto, log di diagnostica, sonde globali, attese di lock di PostgreSQL, perché i job in background non sono riusciti, cosa ha richiesto attenzione e quando, e cosa è cambiato sul server, nell'Admin Dashboard | Sì | Sì | Non applicabile |
 | Gestione della licenza Enterprise, dei posti e delle istanze | No | Sì | Non applicabile |
 
 Il single sign-on comprende «Require SSO to sign in» per i progetti, le pagine di stato private e l'intera istanza, in entrambe le edizioni.
@@ -147,6 +149,45 @@ L'installazione verifica il token da sé, con le chiavi di firma di OneUptime in
 > [!IMPORTANT]
 > **L'attivazione offline richiede una release che si fidi della chiave di firma delle licenze di OneUptime.** Se la vostra release non include ancora quella chiave, l'attivazione fallisce con «this build does not trust the key that signed this token». In tal caso attivate online, oppure aggiornate a una release che includa la chiave.
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### Cosa invia la sincronizzazione giornaliera della licenza
 
 Un'installazione attivata online invia a OneUptime un rapporto al giorno. Contiene:
@@ -197,6 +238,7 @@ Cosa si ferma quando una licenza scade:
 - **Le pagine di stato mostrano di nuovo Powered by OneUptime.** Una pagina che nasconde la riga la mostra finché non viene attivata una licenza. L'impostazione viene conservata.
 - **I backup pianificati si fermano.** Non viene creato alcun nuovo backup. I backup già creati restano nella loro destinazione, e potete ancora ripristinarli ed eliminarli.
 - **I canali personalizzati si fermano.** Nessun avviso né notifica viene inviato a un canale personalizzato, e nessuno viene offerto nelle regole di reperibilità. I canali e le regole che li usano vengono conservati, e potete ancora eliminare un canale.
+- **Aiuto e supporto torna ai valori predefiniti di OneUptime.** Ogni collegamento e messaggio mostra il valore predefinito di OneUptime finché non viene attivata una licenza. Le impostazioni salvate vengono mantenute.
 
 Cosa **non** si ferma:
 
@@ -223,6 +265,7 @@ La vostra configurazione resta nel database. Tornare all'immagine Enterprise rip
 - **Le pagine di stato mostrano di nuovo Powered by OneUptime.** L'impostazione resta nel database e nasconde di nuovo la riga quando ritornate.
 - **I ruoli personalizzati, le liste di IP consentiti e i controlli di accesso delle pagine di stato continuano ad applicarsi.** Le relative impostazioni mostrano un invito all'aggiornamento, con ciò che è ancora impostato e un pulsante per rimuoverlo.
 - **Le durate della sessione smettono di applicarsi.** Ogni accesso dura come nella Community Edition. Le durate restano nel database e tornano ad applicarsi quando tornate indietro.
+- **Aiuto e supporto torna ai valori predefiniti di OneUptime.** Le impostazioni salvate restano nel database e si riapplicano quando torni indietro.
 - **Le pagine delle impostazioni enterprise mostrano un invito all'aggiornamento.** Tramite l'API potete ancora leggere ed eliminare la configurazione enterprise e reimpostare un token bearer SCIM, ma non creare né modificare nient'altro. La registrazione di audit non può essere attivata.
 - **Le dashboard Health enterprise, la Query Console e gli avvisi sullo stato di salute di PostgreSQL e Valkey si fermano.** Il monitoraggio della capacità e la pulizia di ClickHouse, lo stato delle migrazioni e il pacchetto di supporto continuano a funzionare.
 

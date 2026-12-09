@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
 import ProxmoxResourceService from "Common/Server/Services/ProxmoxResourceService";
@@ -103,7 +104,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 RunCron(
   "Proxmox:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await ProxmoxClusterService.markDisconnectedClusters();
@@ -111,6 +116,7 @@ RunCron(
         logger.error(
           `Proxmox:CleanupStaleResources: markDisconnectedClusters failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -166,6 +172,7 @@ RunCron(
             logger.error(
               `Proxmox:CleanupStaleResources: stale inventory delete failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -188,6 +195,7 @@ RunCron(
       logger.error(
         `Proxmox:CleanupStaleResources cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

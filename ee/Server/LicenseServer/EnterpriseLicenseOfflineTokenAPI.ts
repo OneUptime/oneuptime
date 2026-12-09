@@ -1,4 +1,5 @@
 import EnterpriseLicense from "Common/Models/DatabaseModels/EnterpriseLicense";
+import { EnterpriseLicenseEnvironment } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import EnterpriseLicenseService from "Common/Server/Services/EnterpriseLicenseService";
@@ -45,6 +46,7 @@ export interface OfflineLicenseTokenResponse {
   licenseId: string;
   instanceId: string;
   expiresAt: string;
+  environment?: EnterpriseLicenseEnvironment | undefined;
 }
 
 export default class EnterpriseLicenseOfflineTokenAPI {
@@ -64,6 +66,9 @@ export default class EnterpriseLicenseOfflineTokenAPI {
               instanceId: (req.body as Record<string, unknown> | undefined)?.[
                 "instanceId"
               ],
+              environment: (req.body as Record<string, unknown> | undefined)?.[
+                "environment"
+              ],
             });
 
           return Response.sendJsonObjectResponse(req, res, {
@@ -72,6 +77,7 @@ export default class EnterpriseLicenseOfflineTokenAPI {
             licenseId: body.licenseId,
             instanceId: body.instanceId,
             expiresAt: body.expiresAt,
+            ...(body.environment ? { environment: body.environment } : {}),
           });
         } catch (err) {
           next(err);
@@ -102,9 +108,32 @@ export default class EnterpriseLicenseOfflineTokenAPI {
     return instanceId;
   }
 
+  public static parseEnvironment(
+    value: unknown,
+  ): EnterpriseLicenseEnvironment | undefined {
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+
+    if (typeof value === "string") {
+      const normalized: string = value.trim().toLowerCase();
+      if (normalized === "") {
+        return undefined;
+      }
+      if (normalized === "production" || normalized === "non-production") {
+        return normalized;
+      }
+    }
+
+    throw new BadDataException(
+      'The environment option must be "production" or "non-production" when specified.',
+    );
+  }
+
   public static async issueToken(data: {
     licenseId: unknown;
     instanceId: unknown;
+    environment?: unknown;
   }): Promise<OfflineLicenseTokenResponse> {
     if (!IsBillingEnabled) {
       throw new BadDataException(
@@ -115,6 +144,8 @@ export default class EnterpriseLicenseOfflineTokenAPI {
     const instanceId: string = EnterpriseLicenseOfflineTokenAPI.parseInstanceId(
       data.instanceId,
     );
+    const environment: EnterpriseLicenseEnvironment | undefined =
+      EnterpriseLicenseOfflineTokenAPI.parseEnvironment(data.environment);
 
     const signingState: LicenseSigningState = LicenseSigner.getState();
 
@@ -155,11 +186,12 @@ export default class EnterpriseLicenseOfflineTokenAPI {
     const token: string = LicenseSigner.signOfflineToken({
       subject: EnterpriseLicenseAPI.getTokenSubject(license),
       instanceId,
+      environment,
     });
 
     // Never the token itself: it is a portable license.
     logger.info(
-      `Enterprise license server: issued an offline license token for license ${licenseId.toString()} bound to instance ${instanceId}.`,
+      `Enterprise license server: issued an offline license token for license ${licenseId.toString()} bound to instance ${instanceId}${environment ? ` (${environment})` : ""}.`,
     );
 
     return {
@@ -168,6 +200,7 @@ export default class EnterpriseLicenseOfflineTokenAPI {
       licenseId: licenseId.toString(),
       instanceId,
       expiresAt: (license.expiresAt as Date).toISOString(),
+      ...(environment ? { environment } : {}),
     };
   }
 }

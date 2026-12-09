@@ -15,7 +15,7 @@ import ObjectID from "Common/Types/ObjectID";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
 import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
-import { Tab } from "Common/UI/Components/Tabs/Tab";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -176,7 +176,7 @@ const OnCallRulesTabs: FunctionComponent<ComponentProps> = (
        * defined, and the docs page.
        */}
       <div
-        className="mb-4 text-sm text-gray-500"
+        className="mb-3 text-sm leading-relaxed text-gray-500"
         data-testid={ON_CALL_RULES_INTRO_TEST_ID}
       >
         <TranslatedSentence
@@ -196,6 +196,8 @@ const OnCallRulesTabs: FunctionComponent<ComponentProps> = (
       </div>
       <Tabs
         label="On-Call Rules"
+        variant={TabsVariant.Underline}
+        wrap={true}
         tabs={tabs}
         initialTabName={getOnCallRuleKindDefinition(requestedKind).tabName}
         onTabChange={(tab: Tab): void => {

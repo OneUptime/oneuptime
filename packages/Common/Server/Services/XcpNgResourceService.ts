@@ -1,6 +1,7 @@
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/XcpNgResource";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import { parseNumberEnvVar } from "../Utils/EnvParse";
 import ObjectID from "../../Types/ObjectID";
 import {
   truncateLongText,
@@ -551,13 +552,11 @@ export class Service extends DatabaseService<Model> {
    * 5).
    */
   public getStaleThresholdDate(poolLastSeenAt?: Date | undefined): Date {
-    const configured: number = Number(
-      process.env["XCP_NG_INVENTORY_STALE_MINUTES"],
+    const minutes: number = parseNumberEnvVar(
+      "XCP_NG_INVENTORY_STALE_MINUTES",
+      XCP_NG_INVENTORY_STALE_MINUTES,
+      { min: 5 },
     );
-    const minutes: number =
-      Number.isFinite(configured) && configured >= 5
-        ? configured
-        : XCP_NG_INVENTORY_STALE_MINUTES;
     const anchor: Date =
       poolLastSeenAt && !isNaN(poolLastSeenAt.getTime())
         ? poolLastSeenAt

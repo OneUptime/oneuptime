@@ -22,7 +22,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *      lastSeenAt minus the stale threshold — anchored, not wall-clock —
  *      and a cluster with no lastSeenAt yet falls back to the clock;
  *   4. one cluster's prune failure is logged and the loop continues;
- *   5. the handler never throws, whatever fails underneath it;
+ *   5. a step that fails is logged and the other steps still run, and
+ *      a run whose scan fails is logged and ends as failed (#12930);
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers;
  *   7. the Proxmox VE native-push exception — a Node row the native push
@@ -777,10 +778,10 @@ describe("resilience", () => {
     );
   });
 
-  test("a failing connected-cluster scan is logged and never thrown", async () => {
+  test("a failing connected-cluster scan is logged, and fails the run", async () => {
     clusterService.findBy.mockRejectedValue(new Error("postgres down"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining(`${JOB_NAME} cron failed`),
@@ -791,17 +792,17 @@ describe("resilience", () => {
     expect(resourceService.deleteStaleForCluster).not.toHaveBeenCalled();
   });
 
-  test("a non-Error rejection from the connected-cluster scan is stringified too", async () => {
+  test("a non-Error rejection from the connected-cluster scan is stringified too, and fails the run", async () => {
     clusterService.findBy.mockRejectedValue("connection refused");
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toBe("connection refused");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("connection refused"),
     );
   });
 
-  test("a throwing threshold helper is caught by the outer guard and never thrown", async () => {
+  test("a throwing threshold helper is caught by the outer guard, logged, and fails the run", async () => {
     clusterService.findBy.mockResolvedValue([
       makeCluster({ id: CLUSTER_A_ID, lastSeenAt: NOW }),
     ]);
@@ -809,7 +810,7 @@ describe("resilience", () => {
       throw new Error("bad env");
     });
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("bad env");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cron failed"),
@@ -820,7 +821,7 @@ describe("resilience", () => {
     expect(resourceService.deleteStaleForCluster).not.toHaveBeenCalled();
   });
 
-  test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
+  test("a failing disconnect sweep AND a failing prune together are both logged, and the other steps still run", async () => {
     clusterService.markDisconnectedClusters.mockRejectedValue(
       new Error("redis exploded"),
     );
@@ -836,20 +837,20 @@ describe("resilience", () => {
     expect(mockedLogger.error).toHaveBeenCalledTimes(2);
   });
 
-  test("everything failing at once still resolves", async () => {
+  test("everything failing at once is logged, and fails the run", async () => {
     clusterService.markDisconnectedClusters.mockRejectedValue(
       new Error("redis exploded"),
     );
     clusterService.findBy.mockRejectedValue(new Error("postgres down"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     expect(mockedLogger.error).toHaveBeenCalledTimes(2);
   });
 
   test("a tick that fails is isolated — the next tick starts clean", async () => {
     clusterService.findBy.mockRejectedValueOnce(new Error("postgres down"));
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     clusterService.findBy.mockResolvedValue([
       makeCluster({ id: CLUSTER_A_ID, lastSeenAt: NOW }),

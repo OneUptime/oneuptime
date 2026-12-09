@@ -31,6 +31,10 @@ const RELEASE = "oneuptime";
 // Each row of the page's table about a tier, by its setting, and the Deployment that tier runs.
 const TIERS = [
   { setting: "worker", deployment: `${RELEASE}-worker` },
+  {
+    setting: "criticalWorker",
+    deployment: `${RELEASE}-critical-worker`,
+  },
   { setting: "telemetryWriter", deployment: `${RELEASE}-telemetry-writer` },
   { setting: "ingest", deployment: `${RELEASE}-ingest` },
 ];

@@ -1,10 +1,11 @@
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import InstanceHealthLog, {
+  InstanceHealthLogEventType,
   InstanceHealthLogStatus,
 } from "Common/Models/DatabaseModels/InstanceHealthLog";
-import User from "Common/Models/DatabaseModels/User";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import MailService from "Common/Server/Services/MailService";
-import UserService from "Common/Server/Services/UserService";
 import CreateBy from "Common/Server/Types/Database/CreateBy";
 import {
   buildClickhousePruningPlan,
@@ -12,12 +13,11 @@ import {
   ClickhousePartitionCandidate,
   ClickhousePruningPlan,
   dropClickhousePartition,
+  getClickhouseDiskSnapshots,
   getClickhousePartitionReclaimState,
   getClickhousePrunablePartitions,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import OneUptimeDate from "Common/Types/Date";
-import Email from "Common/Types/Email";
-import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import ObjectID from "Common/Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -61,7 +61,6 @@ jest.mock("Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity", () => {
 import {
   ClickhouseCapacitySettings,
   evaluateClickhouseCapacity,
-  evaluateNotification,
   evaluatePruning,
   runEvaluateClickhouseCapacityWithLock,
 } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateClickhouseCapacity";
@@ -92,8 +91,6 @@ const disk: ClickhouseDiskSnapshot = {
 };
 
 const settings: ClickhouseCapacitySettings = {
-  notificationEnabled: true,
-  notificationThresholdPercent: 80,
   pruningEnabled: true,
   pruningThresholdPercent: 90,
   pruningTargetPercent: 80,
@@ -161,100 +158,58 @@ describe("EvaluateClickhouseCapacity", () => {
     jest.restoreAllMocks();
   });
 
-  test("persists a crossing before emailing eligible master admins", async () => {
-    const admin: User = new User();
-    admin.id = new ObjectID("master-admin");
-    admin.email = new Email("admin@example.com");
-
-    const createSpy: jest.SpyInstance = jest
-      .spyOn(InstanceHealthLogService, "create")
-      .mockImplementation(
-        async (
-          createBy: CreateBy<InstanceHealthLog>,
-        ): Promise<InstanceHealthLog> => {
-          createBy.data.id = new ObjectID("notification-log");
-          return createBy.data;
-        },
-      );
-    const userSpy: jest.SpyInstance = jest
-      .spyOn(UserService, "findBy")
-      .mockResolvedValue([admin] as never);
-    const mailSpy: jest.SpyInstance = jest
-      .spyOn(MailService, "sendMail")
-      .mockResolvedValue({
-        isSuccess: (): boolean => {
-          return true;
-        },
-      } as never);
+  /*
+   * Telling the master admins that the disk is filling is the capacity
+   * check's (EvaluateInstanceCapacity, #12783): this job only prunes, so
+   * with pruning off it reads no disk, keeps no notification stream and
+   * emails nobody.
+   */
+  test("with pruning off it reads no disk, writes no log and emails nobody", async () => {
+    const config: GlobalConfig = new GlobalConfig();
+    config.clickhouseDataPruningEnabled = false;
     jest
-      .spyOn(InstanceHealthLogService, "updateOneById")
-      .mockResolvedValue(undefined as never);
-
-    await evaluateNotification({
-      settings,
-      latestLog: null,
-      capacityPercent: 85,
-      worstDisk: disk,
-    });
-
-    expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(createSpy.mock.calls[0]?.[0].data.status).toBe(
-      InstanceHealthLogStatus.Running,
-    );
-    expect(userSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: {
-          isMasterAdmin: true,
-          isDisabled: false,
-          isBlocked: false,
-        },
-        select: {
-          _id: true,
-          email: true,
-        },
-      }),
-    );
-    expect(mailSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        templateType: EmailTemplateType.ClickhouseCapacityWarning,
-        vars: expect.objectContaining({
-          capacityUsed: "85.00% used",
-          notificationThreshold: "80%",
-          clickhouseHost: "clickhouse-1",
-          shard: "1",
-          disk: "default (/var/lib/clickhouse/)",
-          badgeType: "warning",
-        }),
-      }),
-      expect.objectContaining({
-        userId: admin.id,
-      }),
-    );
-    expect(createSpy.mock.invocationCallOrder[0]).toBeLessThan(
-      mailSpy.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  test("does not send a duplicate while a notification is active", async () => {
+      .spyOn(GlobalConfigService, "findOneById")
+      .mockResolvedValue(config as never);
+    const findLogSpy: jest.SpyInstance = jest
+      .spyOn(InstanceHealthLogService, "findOneBy")
+      .mockResolvedValue(null as never);
     const createSpy: jest.SpyInstance = jest.spyOn(
       InstanceHealthLogService,
       "create",
     );
-    const userSpy: jest.SpyInstance = jest.spyOn(UserService, "findBy");
     const mailSpy: jest.SpyInstance = jest.spyOn(MailService, "sendMail");
+    const disksMock: jest.MockedFunction<typeof getClickhouseDiskSnapshots> =
+      getClickhouseDiskSnapshots as jest.MockedFunction<
+        typeof getClickhouseDiskSnapshots
+      >;
+    disksMock.mockReset();
 
-    await evaluateNotification({
-      settings,
-      latestLog: makeLog({
-        status: InstanceHealthLogStatus.NotificationActive,
-      }),
-      capacityPercent: 85,
-      worstDisk: disk,
-    });
+    await evaluateClickhouseCapacity();
 
+    expect(disksMock).not.toHaveBeenCalled();
     expect(createSpy).not.toHaveBeenCalled();
-    expect(userSpy).not.toHaveBeenCalled();
     expect(mailSpy).not.toHaveBeenCalled();
+    expect(findLogSpy).toHaveBeenCalledTimes(1);
+    expect(findLogSpy.mock.calls[0]?.[0].query).toEqual({
+      eventType: InstanceHealthLogEventType.ClickHouseDataPruning,
+    });
+  });
+
+  test("never keeps the disk's notification stream or sends email", () => {
+    const source: string = fs
+      .readFileSync(
+        nodePath.join(
+          __dirname,
+          "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateClickhouseCapacity.ts",
+        ),
+        "utf8",
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+    expect(source).not.toContain("ClickHouseCapacityNotification");
+    expect(source).not.toContain("clickhouseCapacityNotification");
+    expect(source).not.toContain("MailService");
   });
 
   test("continues pruning from the trigger down to the target", async () => {
@@ -771,10 +726,10 @@ describe("EvaluateClickhouseCapacity", () => {
 });
 
 /*
- * ClickHouse capacity alerts and automatic pruning are Community Edition
- * features: a full ClickHouse disk stops telemetry ingestion on every edition,
- * so the job must run without the enterprise module and without a license.
- * (Both halves stay opt-in through the global config toggles.)
+ * Automatic pruning is a Community Edition feature: a full ClickHouse disk
+ * stops telemetry ingestion on every edition, so the job must run without
+ * the enterprise module and without a license. (Pruning stays opt-in
+ * through its global config toggle.)
  */
 describe("EvaluateClickhouseCapacity on every edition", () => {
   let leaseSpy: jest.SpyInstance;

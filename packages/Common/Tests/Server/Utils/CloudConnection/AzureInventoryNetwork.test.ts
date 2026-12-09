@@ -16,6 +16,7 @@ import {
   networkSecurityGroupRules,
 } from "../../../../Server/Utils/CloudConnection/Azure/AzureInventory";
 import {
+  CloudConnectionPullState,
   CloudConnectionSettings,
   CloudInventoryItem,
   CloudInventoryResult,
@@ -1046,5 +1047,78 @@ describe("the networks whose subnets were not all listed", () => {
     ).toBe(
       "7 virtual networks have more than 2000 subnets (vnet-a 2500, vnet-b 2500, vnet-c 2500, vnet-d 2500, vnet-e 2500 and 2 more): the first 2000 of each are listed, the most Resource Graph lists of one network.",
     );
+  });
+});
+
+describe("a private endpoint's own network interface, listed (#12990)", () => {
+  const ENDPOINT: string = `${RG}/providers/Microsoft.Network/privateEndpoints/pe-orders-db`;
+  const ENDPOINT_NIC_NAME: string =
+    "pe-orders-db.nic.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d";
+  const ENDPOINT_NIC: string = `${RG}/providers/Microsoft.Network/networkInterfaces/${ENDPOINT_NIC_NAME}`;
+  const all: Array<JSONObject> = rows();
+  const main: Array<JSONObject> = all.filter((entry: JSONObject) => {
+    return entry["type"] !== "microsoft.network/virtualnetworks/subnets";
+  });
+  const subnets: Array<JSONObject> = all.filter((entry: JSONObject) => {
+    return entry["type"] === "microsoft.network/virtualnetworks/subnets";
+  });
+  const endpointRows: Array<JSONObject> = [
+    row({
+      id: ENDPOINT,
+      name: "pe-orders-db",
+      type: "microsoft.network/privateendpoints",
+      subnetId: DATA,
+    }),
+    row({
+      id: ENDPOINT_NIC,
+      name: ENDPOINT_NIC_NAME,
+      type: "microsoft.network/networkinterfaces",
+      privateEndpointId: ENDPOINT,
+      ipConfigurations: [{ properties: { subnet: { id: DATA } } }],
+    }),
+  ];
+
+  async function list(
+    listed: Array<JSONObject>,
+    state: CloudConnectionPullState,
+  ): Promise<CloudInventoryResult> {
+    return await connector.readInventory(settings(), {
+      transport: createFakeGraph({ main: listed, subnets }).transport,
+      now: () => {
+        return new Date("2026-11-17T12:07:00Z");
+      },
+      sleep: async () => {},
+      state,
+      connectionId: "33333333-3333-4333-8333-333333333333",
+      budget: new CloudReadBudget({ maxRequests: 100, maxDurationMs: 60000 }),
+    });
+  }
+
+  test("is attached to its private endpoint, a resource of the account, and kept as one Azure Monitor keeps no metrics of - a VM's interface is not", async () => {
+    const state: CloudConnectionPullState = {};
+    const result: CloudInventoryResult = await list(
+      [...main, ...endpointRows],
+      state,
+    );
+    const nic: CloudInventoryItem = itemOf(result.items, ENDPOINT_NIC_NAME);
+
+    expect(nic.relationships).toContainEqual({
+      kind: CloudRelationshipKind.AttachedTo,
+      target: ENDPOINT,
+      targetType: "Microsoft.Network/privateEndpoints",
+    });
+    expect(state.azureResourcesWithoutMetrics).toEqual([
+      ENDPOINT_NIC.toLowerCase(),
+    ]);
+    expect(state.azureResourcesWithoutMetrics).not.toContain(NIC.toLowerCase());
+  });
+
+  test("a listing in full that no longer finds it lets the reads ask about it again", async () => {
+    const state: CloudConnectionPullState = {};
+
+    await list([...main, ...endpointRows], state);
+    await list(main, state);
+
+    expect(state.azureResourcesWithoutMetrics).toEqual([]);
   });
 });

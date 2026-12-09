@@ -153,7 +153,7 @@ const CloudAccountSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
       </SideMenuSection>
 

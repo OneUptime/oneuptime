@@ -169,7 +169,7 @@ L'IA a d'abord besoin de trois choses : un fournisseur LLM, un dépôt connecté
 
 ## Trouver et corriger les exceptions nouvelles ou en hausse avec l'IA
 
-Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nouvelles, de celles qui se produisent soudain bien plus souvent et des services dont les exceptions n'ont aucune stack trace, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour celles qu'il peut corriger. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nouvelles, de celles qui se produisent soudain bien plus souvent et des services dont les exceptions n'ont aucune stack trace, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour celles qu'il peut corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI n'en ouvre une de lui-même que pour une exception levée dans votr
 
 ### L'activer
 
-**Exceptions → IA → Paramètres** contient l'interrupteur **Trouver et corriger les exceptions nouvelles ou en hausse**, activé pour les nouveaux projets. Tant qu'il est désactivé, les exceptions nouvelles ou en hausse restent l'affaire des analyses IA, comme avant : voir [AI SRE](/docs/ai/ai-sre#analyses-détection-proactive). Avec **Activer l'IA** désactivé, elles sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
+**Exceptions → IA → Paramètres** contient deux interrupteurs : **Trouver les exceptions nouvelles ou en hausse**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger les exceptions nouvelles ou en hausse avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Tant que **Trouver les exceptions nouvelles ou en hausse** est désactivé, les exceptions nouvelles ou en hausse restent l'affaire des analyses IA, comme avant : voir [AI SRE](/docs/ai/ai-sre#analyses-détection-proactive). Avec **Activer l'IA** désactivé, elles sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
 OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque exception qu'il trouve et ouvre une pull request pour chacune de celles qu'il peut corriger. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine immédiatement chaque exception qu'il trouve et ouvre une pull request pour chacune de celles qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |

@@ -117,7 +117,7 @@ Beperk het tot bepaalde services met de keuzelijst naast de tijdkiezer.
 
 ## Trage en falende bewerkingen vinden en oplossen met AI
 
-Elk uur doorzoekt OneUptime de traces van het afgelopen uur van elke service op bewerkingen die traag zijn, die mislukken of waarvan de traces niet zeggen waarom, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elk uur doorzoekt OneUptime de traces van het afgelopen uur van elke service op bewerkingen die traag zijn, die mislukken of waarvan de traces niet zeggen waarom, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 Een bewerking zijn de spans met dezelfde naam in een service, zoals `GET /orders`. OneUptime leest een service zodra die in het afgelopen uur minstens 100 spans heeft verstuurd, en legt drie soorten bevindingen vast:
 
@@ -131,13 +131,13 @@ OneUptime AI opent de pull request voor een falende bewerking pas zelf als het d
 
 ### Inschakelen
 
-**Traces → AI → Instellingen** bevat de schakelaar **Trage en falende bewerkingen vinden en oplossen**, die voor nieuwe projecten aan staat. Staat **AI inschakelen** uit, dan worden trage en falende bewerkingen nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
+**Traces → AI → Instellingen** bevat twee schakelaars: **Trage en falende bewerkingen vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Trage en falende bewerkingen oplossen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden trage en falende bewerkingen nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
 OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elk probleem dat het in uw traces vindt meteen en opent een pull request voor elk probleem dat het kan oplossen. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elk probleem in uw traces meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |

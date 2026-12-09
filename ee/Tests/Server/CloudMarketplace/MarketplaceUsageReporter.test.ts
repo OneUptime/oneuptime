@@ -13,7 +13,9 @@ import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
 import RecordActorType from "Common/Types/Database/RecordActor";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
-import Semaphore from "Common/Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+} from "Common/Server/Infrastructure/Semaphore";
 import MarketplaceChargeService, {
   ClaimedMarketplaceCharge,
 } from "Common/Server/Services/MarketplaceChargeService";
@@ -37,7 +39,10 @@ import MarketplaceAdapter, {
 } from "../../../Server/CloudMarketplace/MarketplaceAdapter";
 import MarketplaceAdapters from "../../../Server/CloudMarketplace/MarketplaceAdapters";
 import MarketplaceUsageCalculator from "../../../Server/CloudMarketplace/MarketplaceUsageCalculator";
-import MarketplaceUsageReporter from "../../../Server/CloudMarketplace/MarketplaceUsageReporter";
+import MarketplaceUsageReporter, {
+  MarketplaceUsageRunResult,
+} from "../../../Server/CloudMarketplace/MarketplaceUsageReporter";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { JOB_ROTATION_CURSOR_NAMESPACE } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
@@ -72,6 +77,7 @@ jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
     default: { lock: jest.fn(), release: jest.fn() },
+    SemaphoreLockTimeoutError: class extends Error {},
   };
 });
 
@@ -1254,10 +1260,37 @@ describe("MarketplaceUsageReporter", () => {
   });
 
   it("leaves a purchase alone while another report for it holds the lock", async () => {
-    mocked(Semaphore.lock).mockRejectedValue(new Error("lock is held"));
+    mocked(Semaphore.lock).mockRejectedValue(
+      new SemaphoreLockTimeoutError("lock is held"),
+    );
 
     await MarketplaceUsageReporter.reportForPurchase(purchase);
 
+    expect(
+      MarketplaceSubscriptionService.findPurchaseById,
+    ).not.toHaveBeenCalled();
+    expect(adapter.reportUsage).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Valkey not reached is not another report holding the lock (#13242): the
+   * purchase's usage was not reported, and the run that counts it fails.
+   */
+  it("fails the purchase's report when Valkey could not be asked for its lock", async () => {
+    mocked(Semaphore.lock).mockRejectedValue(
+      new Error("Redis client is not connected"),
+    );
+
+    const failure: unknown = await MarketplaceUsageReporter.reportForPurchase(
+      purchase,
+    ).catch((error: unknown) => {
+      return error;
+    });
+
+    expect(failure).toBeInstanceOf(RunLockUnavailableError);
+    expect((failure as Error).message).toBe(
+      `could not take the report lock of purchase ${purchase.id!.toString()} in Valkey, so its usage was not reported: Redis client is not connected`,
+    );
     expect(
       MarketplaceSubscriptionService.findPurchaseById,
     ).not.toHaveBeenCalled();
@@ -1312,18 +1345,63 @@ describe("MarketplaceUsageReporter", () => {
       },
     );
 
+    const failed: Error = new Error("one purchase failed");
     const reportForPurchase: jest.SpyInstance = jest
       .spyOn(MarketplaceUsageReporter, "reportForPurchase")
-      .mockRejectedValueOnce(new Error("one purchase failed"))
+      .mockRejectedValueOnce(failed)
       .mockResolvedValue(undefined);
 
-    await MarketplaceUsageReporter.reportAll();
+    const run: MarketplaceUsageRunResult =
+      await MarketplaceUsageReporter.reportAll();
 
     expect(
       reportForPurchase.mock.calls.map((call: Array<unknown>) => {
         return (call[0] as MarketplaceSubscription).id!.toString();
       }),
     ).toEqual([billing.id!.toString(), endedWithWaitingReport.id!.toString()]);
+    // The run is told of the purchase that failed (#13242).
+    expect(run).toEqual({ started: 2, failed: 1, firstError: failed });
+  });
+
+  /*
+   * A run while Valkey is down reports nothing: every purchase's lock
+   * fails. The run is told so, and ends as failed; it used to end as one
+   * that went fine (#13242). A lock another report holds is still skipped
+   * quietly: that report bills the purchase.
+   */
+  describe("a run whose purchases' locks could not be taken", () => {
+    beforeEach(() => {
+      mocked(MarketplaceSubscriptionService.findBy).mockResolvedValue([
+        purchase,
+      ]);
+      jest.spyOn(logger, "error").mockImplementation((): void => {});
+    });
+
+    it("counts each purchase as failed when Valkey could not be asked", async () => {
+      mocked(Semaphore.lock).mockRejectedValue(
+        new Error("Redis client is not connected"),
+      );
+
+      const run: MarketplaceUsageRunResult =
+        await MarketplaceUsageReporter.reportAll();
+
+      expect(run.started).toBe(1);
+      expect(run.failed).toBe(1);
+      expect(run.firstError).toBeInstanceOf(RunLockUnavailableError);
+      expect(adapter.reportUsage).not.toHaveBeenCalled();
+    });
+
+    it("counts nothing as failed while another report holds a purchase's lock", async () => {
+      mocked(Semaphore.lock).mockRejectedValue(
+        new SemaphoreLockTimeoutError("lock is held"),
+      );
+
+      const run: MarketplaceUsageRunResult =
+        await MarketplaceUsageReporter.reportAll();
+
+      expect(run).toEqual({ started: 1, failed: 0, firstError: undefined });
+      expect(adapter.reportUsage).not.toHaveBeenCalled();
+    });
   });
 
   /*

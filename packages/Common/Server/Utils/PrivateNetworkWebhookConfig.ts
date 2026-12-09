@@ -1,4 +1,5 @@
 import net from "net";
+import { parseBooleanEnvVar } from "./EnvParse";
 
 /*
  * Instance-level configuration for the private-network webhook exception.
@@ -114,9 +115,15 @@ export default class PrivateNetworkWebhookConfig {
    * cannot be exercised deterministically from a test that needs both
    * policies. In a running deployment the env is fixed at boot, so this is
    * behaviourally identical.
+   *
+   * Only the exact string "true" turns it on: a near-miss in a security
+   * switch fails closed. TRUE, 1 or yes keep it off, and are said once in the
+   * log and on the Health page, so the operator learns why (#12876).
    */
   public static isPrivateNetworkAllowed(): boolean {
-    return process.env[ALLOW_PRIVATE_NETWORK_ENV_VAR] === "true";
+    return parseBooleanEnvVar(ALLOW_PRIVATE_NETWORK_ENV_VAR, false, {
+      isExact: true,
+    });
   }
 
   public static getRawAllowlist(): string {

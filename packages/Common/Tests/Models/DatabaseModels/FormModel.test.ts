@@ -7,6 +7,7 @@ import FormSubmission from "../../../Models/DatabaseModels/FormSubmission";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Project from "../../../Models/DatabaseModels/Project";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
+import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import User from "../../../Models/DatabaseModels/User";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
@@ -205,6 +206,8 @@ const FORM_COLUMNS: Array<string> = [
   "successMessage",
   // Whether its submitters can follow what they sent (Types/Form/FormFollowUp).
   "enableFollowUps",
+  // Whether signed-in visitors can see all requests submitted to this form.
+  "allowSignedInVisitorsToSeeAllRequests",
   "ipWhitelist",
   // Its branding (AddFormBranding1797700000000).
   "logoFile",
@@ -230,6 +233,7 @@ const FORM_SETTINGS_COLUMNS: Array<string> = [
   "targetSettings",
   "successMessage",
   "enableFollowUps",
+  "allowSignedInVisitorsToSeeAllRequests",
   "ipWhitelist",
   "logoFile",
   "logoFileId",
@@ -258,6 +262,9 @@ const SUBMISSION_COLUMNS: Array<string> = [
   "alertId",
   "scheduledMaintenance",
   "scheduledMaintenanceId",
+  // The status page a submission came through, when submitted from one.
+  "statusPage",
+  "statusPageId",
 ];
 
 function propsWith(permission: Permission): DatabaseCommonInteractionProps {
@@ -1330,7 +1337,7 @@ describe("FormSubmission columns", () => {
     );
   });
 
-  test("the project, form, incident, alert and event ids are indexed", () => {
+  test("the project, form, incident, alert, event and status page ids are indexed", () => {
     expect(indexedColumns(FormSubmission)).toEqual(
       [
         "alertId",
@@ -1338,6 +1345,7 @@ describe("FormSubmission columns", () => {
         "incidentId",
         "projectId",
         "scheduledMaintenanceId",
+        "statusPageId",
       ].sort(),
     );
   });
@@ -1409,6 +1417,13 @@ describe("FormSubmission columns", () => {
       relation: "scheduledMaintenance",
       idColumn: "scheduledMaintenanceId",
       modelType: ScheduledMaintenance,
+      onDelete: "SET NULL",
+      nullable: true,
+    },
+    {
+      relation: "statusPage",
+      idColumn: "statusPageId",
+      modelType: StatusPage,
       onDelete: "SET NULL",
       nullable: true,
     },

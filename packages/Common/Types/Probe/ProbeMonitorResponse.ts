@@ -22,6 +22,7 @@ import NetworkPathTrace from "../Monitor/NetworkMonitor/NetworkPathTrace";
 import PortMonitorTimings from "../Monitor/PortMonitor/PortMonitorTimings";
 import ObjectID from "../ObjectID";
 import Port from "../Port";
+import PingFallback from "./PingFallback";
 import ProbeAttempt from "./ProbeAttempt";
 import RequestFailedDetails from "./RequestFailedDetails";
 
@@ -75,6 +76,12 @@ export default interface ProbeMonitorResponse {
    * IP literals. Also present when Ping/IP checks use the Port fallback.
    */
   portTimings?: PortMonitorTimings | undefined;
+  /*
+   * Set on a Ping or IP check made with a TCP connection to port 80
+   * because the probe cannot send ICMP pings, saying why (#12955).
+   * Absent when the check was a ping.
+   */
+  pingFallback?: PingFallback | undefined;
   dnsResponse?: DnsMonitorResponse | undefined;
   domainResponse?: DomainMonitorResponse | undefined;
   dnssecResponse?: DnssecMonitorResponse | undefined;

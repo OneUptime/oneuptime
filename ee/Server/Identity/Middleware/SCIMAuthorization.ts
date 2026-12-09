@@ -34,6 +34,9 @@ import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCo
 import Query from "Common/Server/Types/Database/Query";
 import Select from "Common/Server/Types/Database/Select";
 import PresentedKey from "Common/Server/Utils/PresentedKey/PresentedKey";
+import RehashOnUse, {
+  RehashedCredential,
+} from "Common/Server/Utils/EncryptionSecretRotation/RehashOnUse";
 import ProjectSCIM from "Common/Models/DatabaseModels/ProjectSCIM";
 import StatusPageSCIM from "Common/Models/DatabaseModels/StatusPageSCIM";
 import { PlanCutoffCredential } from "Common/Types/Billing/PlanCutoffCredentials";
@@ -358,6 +361,7 @@ export default class SCIMMiddleware {
         props: DatabaseCommonInteractionProps;
       }) => Promise<T | null>;
       mayHoldPresentedKeysAsWritten: () => Promise<boolean>;
+      getModel: () => { tableName: string | null };
     };
     scimId: string;
     accessToken: ScimAccessTokenClaims | null;
@@ -380,15 +384,56 @@ export default class SCIMMiddleware {
       return await find({} as Query<T>);
     }
 
+    const currentHash: string = PresentedKey.toStoredHash(data.bearerToken);
+
     const byHash: T | null = await find({
-      bearerToken: new HashedString(
-        PresentedKey.toStoredHash(data.bearerToken),
-        true,
-      ),
+      bearerToken: new HashedString(currentHash, true),
     } as Query<T>);
 
+    /*
+     * Where the token's hash is kept, for a rotation of ENCRYPTION_SECRET
+     * (#12875): presented and found, it is off the list of tokens still to
+     * hash again with the current secret.
+     */
+    const credential: RehashedCredential = {
+      tableName: data.service.getModel().tableName || "",
+      columnName: "bearerToken",
+      recordId: data.scimId,
+    };
+
+    if (byHash) {
+      await RehashOnUse.markPresented(credential);
+      return byHash;
+    }
+
+    /*
+     * While ENCRYPTION_SECRET is rotated: a token hashed with the previous
+     * secret - hashed again with the current one, now.
+     */
+    const previousSecret: ObjectID | null = RehashOnUse.getPreviousSecret();
+
+    if (previousSecret && !PresentedKey.isStoredHash(data.bearerToken)) {
+      const previousHash: string = PresentedKey.toStoredHashUnder(
+        data.bearerToken,
+        previousSecret,
+      );
+
+      const byPreviousHash: T | null = await find({
+        bearerToken: new HashedString(previousHash, true),
+      } as Query<T>);
+
+      if (byPreviousHash) {
+        await RehashOnUse.replaceHash({
+          ...credential,
+          previousHash,
+          currentHash,
+        });
+
+        return byPreviousHash;
+      }
+    }
+
     if (
-      byHash ||
       PresentedKey.isStoredHash(data.bearerToken) ||
       !(await data.service.mayHoldPresentedKeysAsWritten())
     ) {

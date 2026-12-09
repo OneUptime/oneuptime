@@ -386,7 +386,8 @@ describe("recovering from a previous in-cluster Runner that holds more than the 
       "runner_offline",
     );
 
-    expect(gap.title).toBe("The previous in-cluster Runner signed off");
+    // Disconnected, and silent for half an hour: offline (#12963).
+    expect(gap.title).toBe("The previous in-cluster Runner is offline");
     expect(gap.nextStep.startsWith(UPGRADE_STEP)).toBe(true);
     expect(gap.nextStep).toContain(AI_AGENT_INSTALL_COMMAND);
     expect(gap.nextStep).not.toContain("unassign");

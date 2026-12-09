@@ -320,14 +320,17 @@ describeWithCompose(
 describe("the Docker Compose guide, in every language", () => {
   const languages = fs.readdirSync(DOCS_ROOT).sort();
 
-  // The paragraph after the low-RAM overlay's command, digits made Latin.
+  /*
+   * The paragraph after the low-RAM overlay's command, digits made Latin:
+   * npm start, after the config.env lines that turn the overlay on (#12848).
+   */
   function paragraphAfterCommand(language) {
     const text = fs.readFileSync(
       path.join(DOCS_ROOT, language, "installation", "docker-compose.md"),
       "utf8",
     );
     const command =
-      "COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start\n```\n\n";
+      "ONEUPTIME_COMPOSE_OVERLAY=low-ram\nSERVER_PRODUCTS=monitoring-and-status-pages\n```\n\n```bash\nnpm start\n```\n\n";
     const at = text.indexOf(command);
 
     expect(at).toBeGreaterThan(-1);

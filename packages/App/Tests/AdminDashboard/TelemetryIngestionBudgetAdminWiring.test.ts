@@ -172,14 +172,15 @@ describe("the Admin Dashboard's ingestion budget pages", () => {
   test("are routed, each to its own page", () => {
     const app: string = compact(read("App.tsx"));
 
+    // Each page loads when it is first opened (App.tsx's lazy pages).
     expect(app).toContain(
       compact(
-        'import SettingsIngestionBudgets from "./Pages/Settings/IngestionBudgets/Index";',
+        'const SettingsIngestionBudgets: LazyPage = lazy(() => { return import("./Pages/Settings/IngestionBudgets/Index"); });',
       ),
     );
     expect(app).toContain(
       compact(
-        'import ProjectIngestionBudgets from "./Pages/Projects/View/IngestionBudgets";',
+        'const ProjectIngestionBudgets: LazyPage = lazy(() => { return import("./Pages/Projects/View/IngestionBudgets"); });',
       ),
     );
 

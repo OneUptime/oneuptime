@@ -168,16 +168,16 @@ describe("what the jobs run", () => {
     );
   });
 
-  test("a sweep that fails is logged, and the job does not throw: the next run tries again", async () => {
+  test("a sweep that fails is logged, and fails the job: the next run tries again", async () => {
     mockFailStaleCaptures.mockRejectedValue(new Error("db down") as never);
     mockDeleteExpiredCaptures.mockRejectedValue(new Error("db down") as never);
 
-    await expect(
-      JobDictionary.getJobFunction(STALE_JOB)(),
-    ).resolves.toBeUndefined();
-    await expect(
-      JobDictionary.getJobFunction(RETENTION_JOB)(),
-    ).resolves.toBeUndefined();
+    await expect(JobDictionary.getJobFunction(STALE_JOB)()).rejects.toThrow(
+      "db down",
+    );
+    await expect(JobDictionary.getJobFunction(RETENTION_JOB)()).rejects.toThrow(
+      "db down",
+    );
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       "PacketCapture: the stale capture sweep failed.",

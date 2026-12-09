@@ -978,13 +978,15 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 每分钟转发的 Trap 数量，超出部分会被丢弃。 | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 探测器的 SNMPv3 引擎 ID，十六进制（5 到 32 个八位组）。只有在要保留此探测器所替换的接收器的引擎 ID 时才设置。 | 由探测器的 ID 派生 |
 
-如果探测器运行在 Docker 中，请发布 UDP 端口，让 Trap 能够到达它：
+使用主机网络时（[自定义探测器](/docs/probe/custom-probe)页面上的每种部署方式都使用它），探测器在主机自己的地址上接收 Trap。不使用主机网络时，请发布该 UDP 端口，让 Trap 能够到达探测器：
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 在 Docker 之外，低于 1024 的端口需要提升的权限：以该权限运行探测器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 设为高于 1024 的端口，并把设备的 Trap 发送到那里。绑定失败会被记录到日志中，且从不影响轮询。
+
+`probe-1` 是自托管 OneUptime 用 Docker Compose 运行的探测器，它使用服务器自己的网络，并且没有使用 162 端口的权限。请在 `config.env` 中设置 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，运行 `npm start`，并把设备的 Trap 发送到 1162 端口。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 会关闭它的 Trap 接收器。
 
 然后把设备的 Trap 目标指向探测器；例如在 Cisco IOS 上：
 

@@ -169,7 +169,7 @@ AI behöver tre saker först: en LLM-leverantör, ett anslutet förråd (på Git
 
 ## Hitta och åtgärda nya och ökande undantag med AI
 
-Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request för vart och ett den kan åtgärda. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request för vart och ett den kan åtgärda när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI öppnar bara själv en för ett undantag som kastats i din egen kod
 
 ### Slå på det
 
-**Undantag → AI → Inställningar** har reglaget **Hitta och åtgärda nya och ökande undantag**, som är på för nya projekt. Så länge det är av hör nya och ökande undantag som förut till AI-insikter: se [AI SRE](/docs/ai/ai-sre#insikter-proaktiv-upptäckt). När **Aktivera AI** är av hittas de fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Undantag → AI → Inställningar** har två reglage: **Hitta nya och ökande undantag**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda nya och ökande undantag med pull requests**, av tills du slår på det. Så länge **Hitta nya och ökande undantag** är av hör nya och ökande undantag som förut till AI-insikter: se [AI SRE](/docs/ai/ai-sre#insikter-proaktiv-upptäckt). När **Aktivera AI** är av hittas de fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI direkt varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

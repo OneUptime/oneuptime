@@ -6,6 +6,9 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
   SchemaMigrationLockTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import SchemaMigrationRunnerLock, {
+  SchemaMigrationTurn,
+} from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import logger from "../../../../Server/Utils/Logger";
 import Sleep from "../../../../Types/Sleep";
 import {
@@ -485,6 +488,62 @@ describe("SchemaMigrationRunner", () => {
       expect(h.sleeps).toEqual([1000, 2000, 1000, 2000]);
     });
 
+    /*
+     * The backup an upgrade takes first (#12908) is had in this process's
+     * turn, once migrations are pending, before the first one runs; what
+     * it throws stops the run with nothing applied.
+     */
+    test("has what goes before the migrations done first, with the pending ones", async () => {
+      h.pending.push(["A1", "B2"], []);
+      const order: Array<string> = [];
+      const beforeApplying: Mock<
+        (pending: Array<string> | null) => Promise<void>
+      > = jest.fn(async () => {
+        order.push("backup");
+      });
+      h.runMigrations.mockImplementation(async () => {
+        order.push("migrate");
+        return [migration("A1"), migration("B2")];
+      });
+
+      await expect(
+        SchemaMigrationRunner.applyPendingMigrations(h.dataSource, POLICY, {
+          beforeApplying,
+        }),
+      ).resolves.toEqual(["A1", "B2"]);
+      expect(beforeApplying).toHaveBeenCalledWith(["A1", "B2"]);
+      expect(order).toEqual(["backup", "migrate"]);
+    });
+
+    test("with nothing pending, nothing goes before them", async () => {
+      h.pending.push([]);
+      const beforeApplying: Mock<
+        (pending: Array<string> | null) => Promise<void>
+      > = jest.fn(async () => {
+        return undefined;
+      });
+
+      await SchemaMigrationRunner.applyPendingMigrations(h.dataSource, POLICY, {
+        beforeApplying,
+      });
+
+      expect(beforeApplying).not.toHaveBeenCalled();
+    });
+
+    test("what goes before them failing applies none", async () => {
+      h.pending.push(["A1"]);
+      const failure: Error = new Error("the backup failed");
+
+      await expect(
+        SchemaMigrationRunner.applyPendingMigrations(h.dataSource, POLICY, {
+          beforeApplying: async () => {
+            throw failure;
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(h.runMigrations).not.toHaveBeenCalled();
+    });
+
     test("the pending list failing to load never skips the run", async () => {
       h.pending.push(null);
       h.runMigrations.mockResolvedValueOnce([migration("M1")]);
@@ -559,6 +618,14 @@ describe("SchemaMigrationRunner", () => {
       load = jest
         .spyOn(SchemaMigrationList, "loadClasses")
         .mockResolvedValue(CODE_MIGRATIONS);
+      // Taking turns is SchemaMigrationRunnerLock's own suite's (#12890): here the turn is this process's at once.
+      jest
+        .spyOn(SchemaMigrationRunnerLock, "applyInTurn")
+        .mockImplementation(
+          async (turn: SchemaMigrationTurn): Promise<Array<string>> => {
+            return await turn.apply();
+          },
+        );
     });
 
     test("opens it with the bound, applies, and closes it - also when applying fails", async () => {

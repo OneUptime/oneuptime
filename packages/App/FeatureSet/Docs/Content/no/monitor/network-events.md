@@ -122,6 +122,8 @@ Syslog-mottakeren er slått på som standard. Innstillingene er miljøvariabler 
 | `PROBE_SYSLOG_RECEIVER_PORT` | Porten, for UDP og TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Videresendte meldinger per minutt, på tvers av alle enheter | `600` |
 
+På `probe-1`, sonden en selvhostet OneUptime kjører med Docker Compose, setter du de to første i `config.env` som `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` og `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, og kjører deretter `npm start`. Den bruker serverens eget nettverk og har ingen rettigheter til en port under 1024, som 514.
+
 Over grensen videresender sonden fortsatt meldingene den leser som nettverkshendelser, opptil like mange til, slik at en flom av rutinelinjer ikke kan fortrenge den ene som sier at en lenke gikk ned. En sonde som er eldre enn denne funksjonen, lytter bare når den startes med `PROBE_SYSLOG_RECEIVER_ENABLED=true`, og bare over UDP: oppdater den.
 
 ### Cisco IOS, IOS XE og NX-OS

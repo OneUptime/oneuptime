@@ -1,7 +1,6 @@
 import ExternalMcpServer from "../../../../Models/DatabaseModels/ExternalMcpServer";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import {
-  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
   MAX_EXTERNAL_MCP_ARGUMENTS_CHARS,
   MAX_EXTERNAL_MCP_TOOL_DESCRIPTION_CHARS,
   MAX_EXTERNAL_MCP_TOOL_SCHEMA_CHARS,
@@ -43,6 +42,7 @@ import { ToolCallOutcome } from "../Toolbox/Index";
 import { ToolArgs } from "../Toolbox/ToolTypes";
 import ExternalMcpServerCheck from "./ExternalMcpServerCheck";
 import ExternalMcpServerConnection from "./ExternalMcpServerConnection";
+import { resolveExternalMcpToolCallTimeoutMs } from "./ExternalMcpTimeouts";
 import {
   McpServerHandshake,
   McpToolCallResultJson,
@@ -65,8 +65,8 @@ import { AI_TOOLKIT_CITATIONS } from "../../../../Types/AI/AIReadTableWords";
 import { citationSentence, ToolCitation } from "../Toolbox/ReadTableWords";
 /*
  * THE RUN-SCOPED TOOLS THAT LET OneUptime AI USE THE PROJECT'S EXTERNAL MCP
- * SERVERS - for one investigation, one fix, or one turn of Ask AI or of an
- * incident's or alert's conversation.
+ * SERVERS - for one investigation, one fix, one runbook AI step, or one turn
+ * of Ask AI or of an incident's or alert's conversation.
  *
  * Two tools, whatever the servers offer:
  *
@@ -80,9 +80,9 @@ import { citationSentence, ToolCitation } from "../Toolbox/ReadTableWords";
  *     once the person approves the call on a card (issue #10879).
  *
  * An answer posted to Slack or Microsoft Teams (purpose "chatApp", issue
- * #11082) has the two, for the person who asked, and only the tools that
- * read: a chat app shows no card to approve anything else on, so it never
- * has the third.
+ * #11082) and a runbook AI step (purpose "runbook", issue #13147) have the
+ * two, and only the tools that read: neither has an approval card for
+ * individual MCP calls, so neither has the third.
  *
  * Two tools rather than one per server tool, because servers offer dozens
  * of tools (Azure's and GitHub's, a hundred and more) and every tool
@@ -185,14 +185,16 @@ export interface McpChangeHandler {
  * What the run is: an investigation (reads only, nobody to ask), a fix (a
  * change goes to its change handler), a chat in the Dashboard - Ask AI or
  * an incident's or alert's conversation (a change asks the person on a
- * card) - or an answer posted to Slack or Microsoft Teams (reads only for
- * the person who asked: a chat app shows no card, issue #11082).
+ * card), an answer posted to Slack or Microsoft Teams (reads only for
+ * the person who asked: a chat app shows no card, issue #11082), or a
+ * runbook AI step (reads only, no per-call approval UI, issue #13147).
  */
 export type McpRunPurpose =
   | "investigation"
   | "remediation"
   | "chat"
-  | "chatApp";
+  | "chatApp"
+  | "runbook";
 
 // The chat app an answer is posted to, as its prompt names it.
 export interface McpRunChatApp {
@@ -408,6 +410,11 @@ export default class McpRunToolkit {
     return this.options.purpose === "chatApp";
   }
 
+  // A runbook AI step (issue #13147): autonomous step, reads only.
+  private isRunbook(): boolean {
+    return this.options.purpose === "runbook";
+  }
+
   /*
    * A run for a person asking - in the Dashboard or in a chat app - whose
    * permissions decide what it may do through the servers.
@@ -418,10 +425,15 @@ export default class McpRunToolkit {
 
   /*
    * A run that uses only the tools that read, with nobody to ask about any
-   * other: an investigation, and an answer posted to a chat app.
+   * other: an investigation, an answer posted to a chat app, and a runbook
+   * AI step.
    */
   private usesOnlyReadOnlyTools(): boolean {
-    return this.options.purpose === "investigation" || this.isChatApp();
+    return (
+      this.options.purpose === "investigation" ||
+      this.isChatApp() ||
+      this.isRunbook()
+    );
   }
 
   private getChatAppName(): string {
@@ -458,7 +470,9 @@ export default class McpRunToolkit {
         ? "This project's admins connected these MCP servers outside OneUptime, and you can use their tools for the person asking:"
         : this.isChatApp()
           ? `This project's admins connected these MCP servers outside OneUptime, and you can read with their tools for the person asking in ${this.getChatAppName()}:`
-          : `You can also use the tools of these MCP servers outside OneUptime, set up by this project's admins:`,
+          : this.isRunbook()
+            ? "This project's admins connected these MCP servers outside OneUptime, and you can read with their tools during this runbook step:"
+            : `You can also use the tools of these MCP servers outside OneUptime, set up by this project's admins:`,
     );
 
     for (const state of this.states) {
@@ -475,6 +489,8 @@ export default class McpRunToolkit {
       lines.push(...this.buildChatRules());
     } else if (this.isChatApp()) {
       lines.push(...this.buildChatAppRules());
+    } else if (this.isRunbook()) {
+      lines.push(...this.buildRunbookRules());
     } else {
       lines.push(
         `Call ${LIST_MCP_TOOLS_TOOL_NAME} to see a server's tools and their arguments, then ${CALL_MCP_TOOL_TOOL_NAME} to use one. Use them when they can answer what OneUptime's own data cannot - the cloud resources, deployments or services behind the signal.`,
@@ -542,6 +558,19 @@ export default class McpRunToolkit {
       `Call ${LIST_MCP_TOOLS_TOOL_NAME} to see a server's tools that read - each one's name, what it does and its arguments - and answer any question about them from what it returns: never say you cannot see a server's tools before you have listed them. Then call ${CALL_MCP_TOOL_TOOL_NAME} to use one. When the person names a server and a tool, use that tool.`,
       `You are answering in ${app}, where OneUptime AI only reads: use only the tools ${LIST_MCP_TOOLS_TOOL_NAME} shows, the ones marked [reads only]. Any other may change something, and is used only from ${this.describeWhereToApprove()}: when the person asks for one, say so in one sentence, and never say it ran.`,
       `Your answer is posted where everyone in the ${app} conversation reads it: use a server's tools only for what the person asked, and never repeat a password, a token, a key or anyone's personal data a tool returns.`,
+    ];
+  }
+
+  /*
+   * What a runbook AI step may do with the servers' tools (issue #13147):
+   * read only, with no per-call approval card. A tool that may change
+   * something (or whose server says nothing about it, unless marked
+   * read-only by a Project Admin) is never sent.
+   */
+  private buildRunbookRules(): Array<string> {
+    return [
+      `Call ${LIST_MCP_TOOLS_TOOL_NAME} to see a server's tools that read - each one's name, what it does and its arguments - and answer any question about them from what it returns: never say you cannot see a server's tools before you have listed them. Then call ${CALL_MCP_TOOL_TOOL_NAME} to use one.`,
+      `This is a runbook AI step, where OneUptime AI only reads: use only the tools ${LIST_MCP_TOOLS_TOOL_NAME} shows, the ones marked [reads only]. Any other tool may change something (its server marks it so, or does not say that it only reads) and cannot be run here. If the instructions ask for one, say so plainly and never claim it ran — a Project Admin can mark a read-only tool on the server's Tools card, or a responder can run changes via Ask AI (with approval) or a subsequent runbook step.`,
     ];
   }
 
@@ -631,13 +660,14 @@ export default class McpRunToolkit {
     return {
       definition: {
         name: CALL_MCP_TOOL_TOOL_NAME,
-        description: this.isForPerson()
-          ? `Call one tool marked [reads only] of one of the project's external MCP servers (${this.getServerLabels().join(
-              ", ",
-            )}). Pass the server's name, the tool's name exactly as ${LIST_MCP_TOOLS_TOOL_NAME} gives it, and its arguments as a JSON object that follows the tool's schema.`
-          : `Call one tool of one of the project's external MCP servers (${this.getServerLabels().join(
-              ", ",
-            )}). Pass the server's name, the tool's name exactly as ${LIST_MCP_TOOLS_TOOL_NAME} gives it, and its arguments as a JSON object that follows the tool's schema.`,
+        description:
+          this.isForPerson() || this.isRunbook()
+            ? `Call one tool marked [reads only] of one of the project's external MCP servers (${this.getServerLabels().join(
+                ", ",
+              )}). Pass the server's name, the tool's name exactly as ${LIST_MCP_TOOLS_TOOL_NAME} gives it, and its arguments as a JSON object that follows the tool's schema.`
+            : `Call one tool of one of the project's external MCP servers (${this.getServerLabels().join(
+                ", ",
+              )}). Pass the server's name, the tool's name exactly as ${LIST_MCP_TOOLS_TOOL_NAME} gives it, and its arguments as a JSON object that follows the tool's schema.`,
         inputSchema: this.buildCallInputSchema(),
       },
       execute: async (
@@ -770,7 +800,9 @@ export default class McpRunToolkit {
         lines.push(
           this.isChatApp()
             ? `(${hidden} more ${hidden === 1 ? "tool" : "tools"} may change something: they are used only from ${this.describeWhereToApprove()}.)`
-            : `(${hidden} more ${hidden === 1 ? "tool" : "tools"} may change something, and cannot be used while investigating.)`,
+            : this.isRunbook()
+              ? `(${hidden} more ${hidden === 1 ? "tool" : "tools"} may change something, and cannot be used in a runbook AI step.)`
+              : `(${hidden} more ${hidden === 1 ? "tool" : "tools"} may change something, and cannot be used while investigating.)`,
           "(A tool counts as one that only reads when its server marks it read-only (readOnlyHint), or when a Project Admin marked it read-only and its server has not changed it since; any other may change something.)",
         );
       }
@@ -1038,6 +1070,15 @@ export default class McpRunToolkit {
         );
       }
 
+      if (this.isRunbook()) {
+        return this.failure(
+          state.statuses.get(tool.name) ===
+            ExternalMcpToolReadOnlyStatus.MarkLapsed
+            ? `Refused: ${tool.name} on ${state.label} was marked read-only by a Project Admin, but its server has changed it since, so it may change something, and a runbook AI step only reads. Nothing was sent. Use a tool marked [reads only].`
+            : `Refused: ${tool.name} on ${state.label} may change something, and a runbook AI step only reads. Nothing was sent. Use a tool marked [reads only].`,
+        );
+      }
+
       if (
         this.options.purpose === "investigation" ||
         !this.options.changeHandler
@@ -1119,7 +1160,8 @@ export default class McpRunToolkit {
       result = await connection.callTool({
         name: tool.name,
         arguments: request.arguments,
-        timeoutMs: this.getCallTimeoutMs(data.call),
+        timeoutMs: this.getCallTimeoutMs(state, data.call),
+        ...(data.call?.signal ? { signal: data.call.signal } : {}),
       });
     } catch (error) {
       const message: string = this.describeError(state, error);
@@ -1443,12 +1485,19 @@ export default class McpRunToolkit {
   }
 
   /*
-   * How long one call may take: the call time limit, and never past the
-   * run's deadline - the one the toolkit was built with, or the one the
-   * loop hands the call (an Ask AI turn's clock starts again when it
+   * How long one call may take: the server's configured tool call timeout (or
+   * the deployment's EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS default), and never
+   * past the run's deadline - the one the toolkit was built with, or the one
+   * the loop hands the call (an Ask AI turn's clock starts again when it
    * resumes) - whichever is earlier.
    */
-  private getCallTimeoutMs(call?: ExtraToolCall | undefined): number {
+  private getCallTimeoutMs(
+    state: ServerState,
+    call?: ExtraToolCall | undefined,
+  ): number {
+    const baseTimeoutMs: number = resolveExternalMcpToolCallTimeoutMs({
+      serverTimeoutInSeconds: state.server.toolCallTimeoutInSeconds,
+    });
     const deadlines: Array<number> = [
       this.options.runDeadlineAtMs,
       call?.runDeadlineAtMs,
@@ -1457,15 +1506,12 @@ export default class McpRunToolkit {
     });
 
     if (deadlines.length === 0) {
-      return EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS;
+      return baseTimeoutMs;
     }
 
     return Math.max(
       1000,
-      Math.min(
-        EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
-        Math.min(...deadlines) - Date.now(),
-      ),
+      Math.min(baseTimeoutMs, Math.min(...deadlines) - Date.now()),
     );
   }
 
@@ -1549,9 +1595,15 @@ export default class McpRunToolkit {
 
   // Where only the tools that read are used, as the list says it.
   private describeWhereOnlyReads(): string {
-    return this.isChatApp()
-      ? `in an answer in ${this.getChatAppName()}`
-      : "while investigating";
+    if (this.isChatApp()) {
+      return `in an answer in ${this.getChatAppName()}`;
+    }
+
+    if (this.isRunbook()) {
+      return "in a runbook AI step";
+    }
+
+    return "while investigating";
   }
 
   /*

@@ -161,11 +161,17 @@ describe("AppRole.isFeatureSetEnabled", () => {
     }
 
     expect(Object.keys(APP_ROLE_FEATURE_SETS).sort()).toEqual([
+      "critical-worker",
       "ingest",
       "status-page",
       "telemetry-writer",
       "worker",
     ]);
+  });
+
+  test("the critical worker starts Workers alone, for the critical queues' consumers (#12914)", () => {
+    expect(enabledFor({ APP_ROLE: "critical-worker" })).toEqual(["workers"]);
+    expect(enabledFor({ APP_ROLE: " Critical-Worker " })).toEqual(["workers"]);
   });
 });
 
@@ -211,7 +217,35 @@ describe("what a process that runs the jobs without a feature set installs itsel
         role,
         reader: false,
       });
+      expect({ role, runbook: AppRole.needsRunbookHooks(settings) }).toEqual({
+        role,
+        runbook: false,
+      });
     }
+  });
+
+  test("the critical worker installs Runbook's hooks too: its jobs create incidents, which start runbooks (#12914)", () => {
+    const critical: AppRoleSettings = AppRole.read({
+      APP_ROLE: "critical-worker",
+    });
+
+    expect(AppRole.needsRunbookHooks(critical)).toBe(true);
+    expect(AppRole.needsNotificationHooks(critical)).toBe(true);
+  });
+
+  test("a process that starts the Runbook feature set has its hooks from it", () => {
+    for (const env of [
+      {},
+      { APP_ROLE: "all" },
+      { APP_ROLE: "worker" },
+      { ENABLED_FEATURES: "workers,runbook" },
+    ]) {
+      expect(AppRole.needsRunbookHooks(AppRole.read(env))).toBe(false);
+    }
+
+    expect(
+      AppRole.needsRunbookHooks(AppRole.read({ ENABLED_FEATURES: "workers" })),
+    ).toBe(true);
   });
 });
 
@@ -239,8 +273,13 @@ describe("AppRole.isClickhouseConnectNonFatal", () => {
     ).toBe(true);
   });
 
-  test("the worker, the telemetry writer and all need it, as they did", () => {
-    for (const role of ["worker", "telemetry-writer", "all"]) {
+  test("the worker, the critical worker, the telemetry writer and all need it, as they did", () => {
+    for (const role of [
+      "worker",
+      "critical-worker",
+      "telemetry-writer",
+      "all",
+    ]) {
       expect({
         role,
         nonFatal: AppRole.isClickhouseConnectNonFatal(

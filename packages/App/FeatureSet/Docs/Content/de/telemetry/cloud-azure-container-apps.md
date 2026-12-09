@@ -44,7 +44,7 @@ Der Umgebungsschlüssel ist `azure_container_apps|<subscription id>|eastus`.
 
 ## Wählen, wie die Telemetrie die App verlässt
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar-Collector |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Zusätzlicher Container | Keiner | `otel-collector` in der App, teilt sich CPU und Arbeitsspeicher des Replikats |
 | Setzt die Attribute | Das SDK und `OTEL_RESOURCE_ATTRIBUTES` an der App | Der Collector, für alles, was durchläuft |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 Das `OTEL_EXPORTER_OTLP_HEADERS` des SDK will den ganzen `name=value`-Header, daher enthält das Secret ihn.
-@tab Sidecar collector
+@tab Sidecar-Collector
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ Stattdessen im Portal:
 1. Öffnen Sie **Application → Containers → Edit and deploy**, wählen Sie auf dem Tab **Container** Ihren Container und klicken Sie auf **Edit**.
 2. Fügen Sie unter **Environment variables** jede Variable oben mit der Quelle **Manual entry** hinzu, und `OTEL_EXPORTER_OTLP_HEADERS` mit der Quelle **Reference a secret**, die auf `oneuptime-otlp-headers` zeigt.
 3. Klicken Sie auf **Save**.
-@tab Sidecar collector
+@tab Sidecar-Collector
 Ein Sidecar läuft im selben Replikat und sieht daher dieselben `CONTAINER_APP_NAME` und `CONTAINER_APP_REPLICA_NAME`. Sein `azurecontainerapps`-Detektor macht daraus `cloud.provider`, `cloud.platform`, `service.name` und `azure.container_app.instance.id`, und sein `env`-Detektor liest `cloud.region` und `cloud.account.id` aus `OTEL_RESOURCE_ATTRIBUTES` in der eigenen Umgebung des Collectors. Die Anwendung exportiert nur an `http://localhost:4318`.
 
 Exportieren Sie die Definition der App, fügen Sie den Collector zu `template.containers` hinzu und wenden Sie sie an:
@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **Selbst gehostet:** Verwenden Sie `YOUR-ONEUPTIME-HOST:443`. Ein selbst gehostetes OneUptime nimmt OTLP/gRPC nur über TLS an: siehe [OTLP über gRPC](/docs/telemetry/open-telemetry#otlp-über-grpc).
+- **Selbst gehostet:** Verwenden Sie `YOUR-ONEUPTIME-HOST:443`, wenn Ihr OneUptime HTTPS selbst bereitstellt, oder `YOUR-ONEUPTIME-HOST:4317` mit `--insecure true`, wo es OTLP/gRPC ohne TLS annimmt: siehe [OTLP über gRPC](/docs/telemetry/open-telemetry#otlp-über-grpc).
 - **Die Apps setzen die Attribute weiterhin.** Der Agent setzt seine eigenen `OTEL_EXPORTER_OTLP_ENDPOINT` und `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` in jede App, also lassen Sie diese beiden an der App weg und behalten `OTEL_SERVICE_NAME` und `OTEL_RESOURCE_ATTRIBUTES`. Der Agent leitet weiter, was die Apps senden, daher kommen `cloud.*` und die Replikat-ID weiterhin von jeder App.
 - **Ihr `OTEL_RESOURCE_ATTRIBUTES` gewinnt.** Der Agent setzt `OTEL_RESOURCE_ATTRIBUTES` ebenfalls, und ein an der App gesetzter Wert ersetzt ihn: Nehmen Sie den Namen der Container App und die Replikat-ID in Ihren auf, oder setzen Sie sie im Code.
 

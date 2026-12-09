@@ -12,7 +12,7 @@ A change to a Postgres model needs a schema migration in [`packages/Common/Serve
    npm run generate-postgres-migration
    ```
 
-   TypeORM compares the models with the local database and writes a `<number>-MigrationName.ts` with what it takes to make them match.
+   TypeORM compares the models with the local database and writes a `<number>-MigrationName.ts` with what it takes to make them match. It leaves out the drop of a column that comes off a model, which the release before still uses, and records it for a later major version ([The release before keeps working](#the-release-before-keeps-working)).
 
 2. **Name and number it.** Rename the file and the class to say what the migration does, numbered after the last migration in `Index.ts`: `1809110968240-AddServerSetupChoices.ts`, holding `AddServerSetupChoices1809110968240`.
 
@@ -24,7 +24,21 @@ A change to a Postgres model needs a schema migration in [`packages/Common/Serve
    npm run check-postgres-schema-drift
    ```
 
-   It applies every registered migration to the database, then generates a migration from the result. Anything it can still generate is drift - a model change with no migration, or a migration that is not registered - and it prints the missing statements. It reads `config.env`, so locally it needs no arguments. CI's "Postgres Schema Drift" workflow runs the same check against an empty database and fails on any drift.
+   It applies every registered migration to the database, then generates a migration from the result. Anything it can still generate is drift - a model change with no migration, or a migration that is not registered - and it prints the missing statements. It reads `config.env`, so locally it needs no arguments. CI's "Postgres Schema Drift" workflow runs the same check against an empty database and fails on any drift. The drops left for a later major version are not drift: the check accepts what [`Scripts/Postgres/DeferredDrops.json`](../../Scripts/Postgres/DeferredDrops.json) lists, and fails on a drop it lists that the schema no longer has to make.
+
+### The release before keeps working
+
+The release before a migration runs on the schema the migration leaves. During a Helm rollout its pods keep serving until the new ones replace them, and after a rollback (`helm rollback`) it runs there until a backup is restored. TypeORM's inserts name every column of a model, and its reads every column they select. So when a column the release before still maps is gone or renamed, its writes to that table fail ("column ... does not exist") until the column is back. 14.0.85 dropped four `Project` columns in the release that stopped using them, so the release before could not create a project. A migration expands, and a later major version contracts:
+
+- **A release that stops using a column keeps it**, nullable or with a default. Take it off the model and run `npm run generate-postgres-migration`. The generator leaves out the drop, with the drops of the column's indexes and foreign keys. A `NOT NULL` column with no default becomes nullable instead, since this release's inserts leave it out. The drop goes into [`Scripts/Postgres/DeferredDrops.json`](../../Scripts/Postgres/DeferredDrops.json), unused since the release after `VERSION`. Commit that file with the model.
+- **A later major version drops it.** Any release of the major version before may upgrade straight to a new one, and runs on its schema during the rollout. So a migration of 20.x drops only what nothing has used since 19.0.0, or since a release of 18.x. Once `VERSION` is at that major version, `npm run generate-postgres-migration -- --contract` writes the drops whose time has come, with a `// contract: unused since <release>` comment, and takes them off the file.
+- **A renamed column is a new one.** The release that adds it writes both, and a later major version drops the old one. The generator writes no rename: where TypeORM would write one, it adds the new column and leaves the old one. If the new column takes over from the old one, copy the values over in the same migration.
+- **A changed type is a new column too**, unless the release before reads and writes the new type as it did the old one: a `character varying` made no shorter, `text`, or a `uuid` made `text`. Change those in place (`ALTER COLUMN ... TYPE`), at the cost [Rewrites and scans](#rewrites-and-scans-of-existing-tables) gives. TypeORM writes a change of type or length as a drop and an add, which also empties the column: rewrite it.
+- **A table** stays when its model goes ([Dropping a table](#dropping-a-table)).
+
+[`SchemaMigrationContracts`](../../Tests/Ops/SchemaMigrationContracts.test.js) fails a new migration whose `up()` drops or renames a column or table, recreates a column, or changes a column's type in a way the release before cannot read or write, on a table it does not create. A `// contract: unused since <release>` comment lets the drops through when that release is the first of the major version before the one `VERSION` names, or older. The migrations numbered up to `1809189510000` shipped before the rule, so it does not check them.
+
+Each release is held to it as a whole too: `test-previous-release-on-new-schema` ([`release.yml`](../../.github/workflows/release.yml)) runs the release before's smoke specs on a database the release has migrated, and the release is not tagged until they pass ([RELEASING.md](../../RELEASING.md#when-the-release-run-fails)).
 
 ### Indexes and foreign keys on existing tables
 
@@ -77,7 +91,9 @@ A deliberate exception goes in the test's `ALLOWED` list. Each entry gives the m
 
 ### Dropping a table
 
-A table that goes takes its foreign keys with it, and a key's triggers live on the table it references too. So `DROP TABLE` takes ACCESS EXCLUSIVE on every table its keys point at, `"User"` and `"Project"` included, until its migration commits. Drop such tables in an ordinary migration, all of them in one statement (`DROP TABLE IF EXISTS "A", "B"`), with nothing else in it: SchemaMigrationRunner bounds the wait for those locks and tries again in the gaps, and the migration holds them only for the instant the drop takes. The generator writes no drop for an entity that is gone, so write it by hand, with a `down()` that makes the tables again as the last migrations left them, and remove the models, so the drift check finds nothing to make again. A data migration that still reads the tables runs after it: make it work without them, or show it has nothing left to do. [`1809182470000-DropGreenlockTables`](../../packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809182470000-DropGreenlockTables.ts) does all of this, and its Postgres test shows the bounded wait behind a reader of `"User"`.
+The release that stops using a table takes its model away and leaves the table, which the release before still reads and writes. The generator writes no drop for an entity that is gone, so nothing else is needed then. A later major version drops the table, as it drops a column ([The release before keeps working](#the-release-before-keeps-working)).
+
+A table that goes takes its foreign keys with it, and a key's triggers live on the table it references too. So `DROP TABLE` takes ACCESS EXCLUSIVE on every table its keys point at, `"User"` and `"Project"` included, until its migration commits. Drop such tables in an ordinary migration, all of them in one statement (`DROP TABLE IF EXISTS "A", "B"`), with nothing else in it: SchemaMigrationRunner bounds the wait for those locks and tries again in the gaps, and the migration holds them only for the instant the drop takes. Write that drop by hand, with a `// contract: unused since <release>` comment and a `down()` that makes the tables again as the last migrations left them. A data migration that still reads the tables runs after it: make it work without them, or show it has nothing left to do. [`1809182470000-DropGreenlockTables`](../../packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1809182470000-DropGreenlockTables.ts) does all of this, and its Postgres test shows the bounded wait behind a reader of `"User"`.
 
 ### Storage parameters
 

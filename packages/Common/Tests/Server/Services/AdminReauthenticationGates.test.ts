@@ -39,6 +39,7 @@ import EmailChangeConfirmation from "../../../Server/Utils/EmailChange/EmailChan
 import GlobalSsoProviderChanges from "../../../Server/Utils/GlobalSsoProviderChanges";
 import IdentityProviderSignOutCheck from "../../../Server/Utils/IdentityProviderSignOutCheck";
 import logger from "../../../Server/Utils/Logger";
+import MasterAdminTwoFactorRequirement from "../../../Server/Utils/MasterAdminTwoFactorRequirement";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Reauthentication from "../../../Server/Utils/Reauthentication/Reauthentication";
 import SsoManagedSignIn from "../../../Server/Utils/SsoManagedSignIn";
@@ -1250,5 +1251,222 @@ describe("the server's email settings (Admin Dashboard > Settings > Emails)", ()
         settingsUpdate({ smtpHost: "mail.example.com" }, { isRoot: true }),
       ),
     ).resolves.toBeDefined();
+  });
+});
+
+/*
+ * TWO-FACTOR AUTHENTICATION REQUIRED OF EVERY MASTER ADMIN (Admin Dashboard
+ * > Settings > Authentication, #13125). Turning it off takes the second step
+ * out of the sign-in of every master admin whose own is off, so it waits
+ * until the master admin's session confirms it's them, as no longer
+ * requiring it of one person does (set-two-factor-auth-required). Turning
+ * it on only adds a step, and asks nothing. Once saved, what the database
+ * holds decides: required, every master admin it covers who has no second
+ * step on is signed out, but in the session that saved it; either way the
+ * server's log says who did it.
+ */
+describe("two-factor authentication required of every master admin (Admin Dashboard > Settings > Authentication, #13125)", () => {
+  const switchUpdate: (
+    value: unknown,
+    props: DatabaseCommonInteractionProps,
+  ) => UpdateBy<GlobalConfig> = (
+    value: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): UpdateBy<GlobalConfig> => {
+    return {
+      query: { _id: ObjectID.getZeroObjectID().toString() },
+      data: { requireTwoFactorAuthForMasterAdmins: value },
+      props: props,
+      limit: 1,
+      skip: 0,
+    } as unknown as UpdateBy<GlobalConfig>;
+  };
+
+  test("turned off: refused until the master admin's own session confirms, through inside the window, refused after it", async () => {
+    expectRefusal(
+      await refusalOf(
+        globalConfigHooks.onBeforeUpdate(switchUpdate(false, masterAdmin())),
+      ),
+      ReauthenticationPurpose.AdminChange,
+    );
+
+    await confirm();
+
+    await expect(
+      globalConfigHooks.onBeforeUpdate(switchUpdate(false, masterAdmin())),
+    ).resolves.toBeDefined();
+
+    minutesPass(REAUTHENTICATION_WINDOW_IN_MINUTES + 1);
+
+    expectRefusal(
+      await refusalOf(
+        globalConfigHooks.onBeforeUpdate(switchUpdate(false, masterAdmin())),
+      ),
+      ReauthenticationPurpose.AdminChange,
+    );
+  });
+
+  test.each([
+    ["cleared", null],
+    ["the text false", "false"],
+    ["the number 0", 0],
+    ["the text true", "true"],
+  ] as Array<[string, unknown]>)(
+    "a value that is not true - %s - is asked as off is: nothing that could read as off goes through unasked",
+    async (_name: string, value: unknown) => {
+      expectRefusal(
+        await refusalOf(
+          globalConfigHooks.onBeforeUpdate(switchUpdate(value, masterAdmin())),
+        ),
+        ReauthenticationPurpose.AdminChange,
+      );
+    },
+  );
+
+  test("turned on, it asks nothing: adding a step must be possible at once", async () => {
+    const assertConfirmed: SpyInstance<
+      typeof Reauthentication.assertConfirmed
+    > = jest.spyOn(Reauthentication, "assertConfirmed");
+
+    await expect(
+      globalConfigHooks.onBeforeUpdate(switchUpdate(true, masterAdmin())),
+    ).resolves.toBeDefined();
+    expect(assertConfirmed).not.toHaveBeenCalled();
+  });
+
+  test("the master API key cannot turn it off: refused, with what to do, as nobody can confirm", async () => {
+    expectNoSessionRefusal(
+      await refusalOf(
+        globalConfigHooks.onBeforeUpdate(switchUpdate(false, masterApiKey())),
+      ),
+      ReauthenticationPurpose.AdminChange,
+    );
+  });
+
+  test("the master API key can still turn it on", async () => {
+    await expect(
+      globalConfigHooks.onBeforeUpdate(switchUpdate(true, masterApiKey())),
+    ).resolves.toBeDefined();
+  });
+
+  test("OneUptime's own write is not asked", async () => {
+    await expect(
+      globalConfigHooks.onBeforeUpdate(switchUpdate(false, { isRoot: true })),
+    ).resolves.toBeDefined();
+  });
+
+  describe("once saved", () => {
+    let endSessions: SpyInstance<
+      typeof MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt
+    >;
+    let saved: SpyInstance<
+      typeof GlobalConfigService.getRequireTwoFactorAuthForMasterAdmins
+    >;
+    let info: SpyInstance<typeof logger.info>;
+    let error: SpyInstance<typeof logger.error>;
+
+    const save: (
+      data: Record<string, unknown>,
+      props: DatabaseCommonInteractionProps,
+    ) => Promise<OnUpdate<GlobalConfig>> = (
+      data: Record<string, unknown>,
+      props: DatabaseCommonInteractionProps,
+    ): Promise<OnUpdate<GlobalConfig>> => {
+      return globalConfigHooks.onUpdateSuccess(
+        {
+          updateBy: {
+            query: { _id: ObjectID.getZeroObjectID().toString() },
+            data: data,
+            props: props,
+            limit: 1,
+            skip: 0,
+          } as unknown as UpdateBy<GlobalConfig>,
+          carryForward: null,
+        },
+        [ObjectID.getZeroObjectID()],
+      );
+    };
+
+    beforeEach(() => {
+      endSessions = jest
+        .spyOn(
+          MasterAdminTwoFactorRequirement,
+          "endSessionsOfMasterAdminsWithoutIt",
+        )
+        .mockResolvedValue(2);
+      saved = jest
+        .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+        .mockResolvedValue(true);
+      info = jest.spyOn(logger, "info").mockImplementation(() => {});
+      error = jest.spyOn(logger, "error").mockImplementation(() => {});
+    });
+
+    test("required: every master admin it covers without a second step is signed out, but the session that saved it, and who did it is recorded", async () => {
+      await save({ requireTwoFactorAuthForMasterAdmins: true }, masterAdmin());
+
+      expect(endSessions).toHaveBeenCalledTimes(1);
+      expect(endSessions).toHaveBeenCalledWith({
+        exceptSessionId: REAUTH_SESSION_ID,
+      });
+      expect(info).toHaveBeenCalledWith(
+        `Two-factor authentication is required of master admins, saved by master admin ${REAUTH_USER_ID.toString()}. Master admins without it signed out: 2.`,
+      );
+    });
+
+    test("what the database holds decides, whatever the write carried: text it reads as on signs them out", async () => {
+      await save(
+        { requireTwoFactorAuthForMasterAdmins: "true" },
+        masterAdmin(),
+      );
+
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(endSessions).toHaveBeenCalledTimes(1);
+    });
+
+    test("not required: nobody is signed out, and who did it is recorded", async () => {
+      saved.mockResolvedValue(false);
+
+      await save({ requireTwoFactorAuthForMasterAdmins: false }, masterAdmin());
+
+      expect(endSessions).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledWith(
+        `Two-factor authentication is not required of master admins, saved by master admin ${REAUTH_USER_ID.toString()}.`,
+      );
+    });
+
+    test("turned on by the master API key, which has no session to keep: every session of theirs ends", async () => {
+      await save({ requireTwoFactorAuthForMasterAdmins: true }, masterApiKey());
+
+      expect(endSessions).toHaveBeenCalledWith({ exceptSessionId: undefined });
+      expect(info).toHaveBeenCalledWith(
+        'Two-factor authentication is required of master admins, saved by the API key "Master API Key". Master admins without it signed out: 2.',
+      );
+    });
+
+    test("sessions that cannot be ended are logged, and the save stands: their sign-ins ask all the same", async () => {
+      endSessions.mockRejectedValue(new Error("connection refused"));
+
+      await expect(
+        save({ requireTwoFactorAuthForMasterAdmins: true }, masterAdmin()),
+      ).resolves.toBeDefined();
+      expect(error).toHaveBeenCalled();
+    });
+
+    test("a save that cannot be read back is logged, signs nobody out, and stands", async () => {
+      saved.mockRejectedValue(new Error("connection refused"));
+
+      await expect(
+        save({ requireTwoFactorAuthForMasterAdmins: true }, masterAdmin()),
+      ).resolves.toBeDefined();
+      expect(endSessions).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalled();
+    });
+
+    test("a write that does not touch it reads nothing, and signs nobody out", async () => {
+      await save({ isMasterApiKeyEnabled: false }, masterAdmin());
+
+      expect(saved).not.toHaveBeenCalled();
+      expect(endSessions).not.toHaveBeenCalled();
+    });
   });
 });

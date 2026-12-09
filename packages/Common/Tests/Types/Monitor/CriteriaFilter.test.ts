@@ -187,6 +187,7 @@ describe("CriteriaFilterUtil", () => {
       CheckOn.IsNotAValidCertificate,
       CheckOn.IsSelfSignedCertificate,
       CheckOn.IsRevokedCertificate,
+      CheckOn.SupportsPostQuantumKeyExchange,
     ])(
       "returns false for the rest of the certificate checkOn group %s",
       (checkOn: CheckOn) => {

@@ -65,15 +65,15 @@ const getPermissionTitle: (permission: Permission) => string = (
   );
 };
 
-describe("the Telegram setup guide's end-to-end test", () => {
-  const steps: Array<string> = getSteps("3. Test end-to-end");
+describe("the Telegram setup guide's project enablement steps", () => {
+  const steps: Array<string> = getSteps("3. Enable Telegram in projects");
 
-  test("is four steps, numbered in order", () => {
+  test("is three steps, numbered in order", () => {
     expect(
       steps.map((step: string): string => {
         return step.split(".")[0]!;
       }),
-    ).toEqual(["1", "2", "3", "4"]);
+    ).toEqual(["1", "2", "3"]);
   });
 
   test("has the project switch on before anyone is asked to link an account", () => {
@@ -84,8 +84,8 @@ describe("the Telegram setup guide's end-to-end test", () => {
       return step.includes("User Settings → Notification Methods → Telegram");
     });
 
-    expect(switchStep).toBe(1);
-    expect(linkStep).toBe(2);
+    expect(switchStep).toBe(0);
+    expect(linkStep).toBe(1);
     expect(switchStep).toBeLessThan(linkStep);
   });
 
@@ -113,19 +113,19 @@ describe("the Telegram setup guide's end-to-end test", () => {
   });
 
   test("tells users where their own Telegram toggles are, not the project's page", () => {
-    expect(steps[3]).toContain(
+    expect(steps[2]).toContain(
       "users can toggle Telegram in **User Settings → Notification Settings**",
     );
   });
 });
 
 describe("the rest of the guide", () => {
-  test("carries this installation's webhook address, in the command and under its heading", () => {
-    expect(guide).toContain(`    "url": "${WEBHOOK_URL}",`);
+  test("carries this installation's webhook address under its heading without dumping a curl wall", () => {
     expect(guide).toContain(`### Webhook endpoint\n- \`${WEBHOOK_URL}\``);
+    expect(guide).not.toContain("curl -X POST");
   });
 
-  test("keeps its four sections in order", () => {
+  test("keeps its sections in order, matching the 60-second setup flow", () => {
     const headings: Array<string> = guide
       .split("\n")
       .filter((line: string): boolean => {
@@ -133,15 +133,20 @@ describe("the rest of the guide", () => {
       });
 
     expect(headings).toEqual([
-      "### What you'll need",
-      "### 1. Create a bot and grab its token",
-      "### 2. Choose how Telegram reaches OneUptime",
-      "### 3. Test end-to-end",
+      "### 1. Create a bot and connect it",
+      "### 2. Send a test message",
+      "### 3. Enable Telegram in projects",
+      "### 4. How Telegram reaches OneUptime",
       "### Webhook endpoint",
     ]);
   });
 
-  test("is what the settings page shows, with the webhook the API answers on", () => {
+  test("does not refer to a form above the guide", () => {
+    expect(guide.toLowerCase()).not.toContain("field above");
+    expect(guide.toLowerCase()).not.toContain("form above");
+  });
+
+  test("is what the settings page shows in its Setup Guide modal, with the webhook the API answers on", () => {
     const page: string = fs.readFileSync(
       path.join(
         __dirname,
@@ -170,8 +175,8 @@ describe("the rest of the guide", () => {
     expect(page).toContain(
       "readingDirection={getReadingDirection(translator.language)}",
     );
-    // One guide: the page no longer keeps a copy of its own.
-    expect(page).not.toContain("### 3. Test end-to-end");
+    // One guide: the page no longer keeps a duplicate copy inline.
+    expect(page).not.toContain("### 3. Enable Telegram in projects");
   });
 });
 
@@ -180,7 +185,7 @@ describe("the rest of the guide", () => {
  * nothing in - links Telegram accounts by polling Telegram for the bot's
  * messages (Common/Server/Utils/TelegramUpdatePolling). The guide offers it
  * first, because it needs nothing but outbound HTTPS, and calls the switch
- * what the form calls it.
+ * what the More settings toggle calls it.
  */
 describe("the guide's two ways for messages to reach OneUptime", () => {
   const POLL_SWITCH: string = "Poll Telegram for Messages";
@@ -206,20 +211,17 @@ describe("the guide's two ways for messages to reach OneUptime", () => {
 
   const section: string =
     guide.split("\n### ").find((candidate: string): boolean => {
-      return candidate.startsWith("2. Choose how Telegram reaches OneUptime");
+      return candidate.startsWith("4. How Telegram reaches OneUptime");
     }) || "";
 
-  test("offers polling before the webhook command", () => {
+  test("offers polling before the optional webhook section", () => {
     const polling: number = section.indexOf(
-      "#### Poll Telegram for messages (works behind a VPN or firewall)",
+      "#### Poll Telegram for Messages (recommended)",
     );
-    const webhook: number = section.indexOf(
-      "#### Webhook (Telegram calls this server)",
-    );
+    const webhook: number = section.indexOf("#### Webhook (optional)");
 
     expect(polling).toBeGreaterThan(-1);
     expect(webhook).toBeGreaterThan(polling);
-    expect(section.indexOf("setWebhook")).toBeGreaterThan(webhook);
   });
 
   test("says polling needs nothing to reach the server, and no webhook secret", () => {
@@ -228,7 +230,7 @@ describe("the guide's two ways for messages to reach OneUptime", () => {
       section.indexOf("#### Webhook"),
     );
 
-    expect(polling).toContain(`Turn on **${POLL_SWITCH}** in the form above`);
+    expect(polling).toContain(`Leave **${POLL_SWITCH}** on`);
     expect(polling).toContain("over outbound HTTPS");
     expect(polling).toContain("nothing has to reach this server");
     expect(polling).toContain("no webhook secret");
@@ -236,22 +238,21 @@ describe("the guide's two ways for messages to reach OneUptime", () => {
     expect(polling).toContain("OneUptime removes it");
   });
 
-  test("keeps the webhook secret and the command to the webhook way", () => {
+  test("points webhook users to More settings and one-click Register Webhook", () => {
     const webhook: string = section.substring(section.indexOf("#### Webhook"));
 
-    expect(webhook).toContain(`Leave **${POLL_SWITCH}** off`);
-    expect(webhook).toContain("**Webhook Secret Token**");
-    expect(webhook).toContain(`"secret_token": "<SECRET>"`);
+    expect(webhook).toContain("**More settings**");
+    expect(webhook).toContain(`turn **${POLL_SWITCH}** off`);
+    expect(webhook).toContain("**Register Webhook**");
   });
 
-  test("names the switch the way the form titles it", () => {
+  test("names the switch the way the settings page titles it and keeps webhook controls hidden while polling", () => {
     expect(settingsPage).toContain(`title: "${POLL_SWITCH}",`);
-    expect(settingsPage).toContain("telegramPollForUpdates: true,");
-    expect(settingsPage).toContain("FormFieldSchemaType.Toggle");
-  });
-
-  test("hides the webhook secret while polling, in the form and on the card", () => {
-    expect(settingsPage).toContain("return !values.telegramPollForUpdates;");
-    expect(settingsPage).toContain("return !item.telegramPollForUpdates;");
+    expect(settingsPage).toContain(
+      'nextData["telegramPollForUpdates"] = true;',
+    );
+    expect(settingsPage).toContain("enablePolling: true,");
+    expect(settingsPage).toContain('data-testid="telegram-webhook-panel"');
+    expect(settingsPage).toContain('dataTestId="telegram-toggle-manual-curl"');
   });
 });

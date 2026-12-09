@@ -40,6 +40,11 @@ import { useEffect, useState } from "react";
  * the Admin Dashboard is mounted once for the whole visit, so it read the
  * answer once: email saved and a test email delivered, it still said
  * "Email is not set up" until a reload.
+ *
+ * And every 5 minutes while anything draws it (#12790), as often as the
+ * Workers check OneUptime Health: a page left open all day shows a banner
+ * once something needs fixing, and loses it once it is fixed, without a
+ * reload.
  */
 
 export const useServerCanSendEmail: () => boolean | null = ():
@@ -74,11 +79,16 @@ export const useServerCanSendEmail: () => boolean | null = ():
 export type ServerSendingStatusClearedListener = () => void;
 
 export default class ServerSendingStatusLoader {
+  // How long a page keeps what it read while something draws it (#12790).
+  public static readonly READ_AGAIN_EVERY_MS: number = 5 * 60 * 1000;
+
   private static pending: Promise<ServerSendingStatusAnswer | null> | null =
     null;
 
   private static listeners: Set<ServerSendingStatusClearedListener> =
     new Set<ServerSendingStatusClearedListener>();
+
+  private static readAgainTimer: ReturnType<typeof setInterval> | null = null;
 
   // Whether this reader may be told: a master admin, the only one who can fix it.
   public static isShownToReader(): boolean {
@@ -132,15 +142,45 @@ export default class ServerSendingStatusLoader {
     }
   }
 
-  // Calls the listener on every clear() until the returned function is called.
+  /*
+   * Calls the listener on every clear() until the returned function is
+   * called, and every READ_AGAIN_EVERY_MS meanwhile (#12790).
+   */
   public static onCleared(
     listener: ServerSendingStatusClearedListener,
   ): () => void {
     this.listeners.add(listener);
 
+    if (!this.readAgainTimer) {
+      this.readAgainTimer = setInterval((): void => {
+        this.readAgain();
+      }, this.READ_AGAIN_EVERY_MS);
+    }
+
     return (): void => {
       this.listeners.delete(listener);
+
+      if (this.listeners.size === 0 && this.readAgainTimer) {
+        clearInterval(this.readAgainTimer);
+        this.readAgainTimer = null;
+      }
     };
+  }
+
+  /*
+   * Forgets the sending status alone, and tells whoever draws it to read
+   * it again: one request, which they share.
+   */
+  public static readAgain(): void {
+    this.pending = null;
+
+    for (const listener of Array.from(this.listeners)) {
+      try {
+        listener();
+      } catch {
+        // One reader that fails costs the others nothing.
+      }
+    }
   }
 
   private static async fetch(): Promise<ServerSendingStatusAnswer | null> {

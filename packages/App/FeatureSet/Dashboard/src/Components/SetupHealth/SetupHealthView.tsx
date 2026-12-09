@@ -40,6 +40,7 @@ import {
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Card from "Common/UI/Components/Card/Card";
+import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
 import ErrorSentence, {
   ErrorInSentence,
 } from "Common/UI/Components/ErrorMessage/ErrorSentence";
@@ -238,6 +239,12 @@ const FindingRow: FunctionComponent<{
           <FindingSentence finding={props.finding} />
         </p>
         <RelatedRecords records={props.finding.related} />
+        {/* What Twilio or a mail server said, for whoever may read it (#12937). */}
+        <OtherSystemDetails
+          details={props.finding.details}
+          className="mt-2"
+          dataTestId="setup-health-details"
+        />
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <SetupHealthQuickFixButton
             finding={props.finding}

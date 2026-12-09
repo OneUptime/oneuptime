@@ -1,6 +1,9 @@
 import RemediationVerifier from "../../../../Server/Utils/AutoRemediation/RemediationVerifier";
 import CommandPlanExecutor from "../../../../Server/Utils/AutoRemediation/CommandPlanExecutor";
 import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
+import GitOpsLastingFixTrigger, {
+  GitOpsLastingFixOutcomeKind,
+} from "../../../../Server/Utils/AI/Remediation/GitOpsLastingFixTrigger";
 import AutoRemediationRuleEngineService from "../../../../Server/Services/AutoRemediationRuleEngineService";
 import AutoRemediationSuggestionService from "../../../../Server/Services/AutoRemediationSuggestionService";
 import IncidentFeedService from "../../../../Server/Services/IncidentFeedService";
@@ -156,6 +159,9 @@ let cas: SpyInstance<
 let check: SpyInstance<typeof GitOpsInspector.checkRevertWatchOnCluster>;
 let recordChecks: SpyInstance<typeof CommandPlanExecutor.recordRevertChecks>;
 let rollback: SpyInstance<typeof CommandPlanExecutor.executeRollback>;
+let triggerPutBack: SpyInstance<
+  typeof GitOpsLastingFixTrigger.triggerForPutBack
+>;
 
 function mockMonitorsOperational(isOperational: boolean): void {
   jest.spyOn(IncidentService, "findOneById").mockResolvedValue({
@@ -245,6 +251,12 @@ beforeEach(() => {
   jest
     .spyOn(AutoRemediationRuleEngineService, "startFollowUpClusterRemediation")
     .mockResolvedValue(undefined as never);
+  triggerPutBack = jest
+    .spyOn(GitOpsLastingFixTrigger, "triggerForPutBack")
+    .mockResolvedValue({
+      kind: GitOpsLastingFixOutcomeKind.Enqueued,
+      taskId: "99999999-9999-4999-8999-999999999999",
+    });
 });
 
 afterEach(() => {
@@ -287,6 +299,48 @@ describe("a fix put back on the cluster", () => {
     expect(recorded.get(1)?.lastCheckedAt).toBeDefined();
 
     // The rollback arm still runs: it skips what was already put back.
+    expect(rollback).toHaveBeenCalledTimes(1);
+    // Winning the verification CAS triggers the lasting GitOps PR lookup.
+    expect(triggerPutBack).toHaveBeenCalledTimes(1);
+    expect(triggerPutBack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suggestion: expect.objectContaining({ id: SUGGESTION_ID }),
+        command: expect.objectContaining({
+          sequence: 1,
+          command: COMMAND,
+          gitOps: ARGO,
+        }),
+        watch: expect.objectContaining({
+          putBackFields: ["spec.replicas"],
+          putBackAt: expect.any(String),
+        }),
+      }),
+    );
+  });
+
+  it("does not trigger lasting GitOps PR when verification CAS loses the race", async () => {
+    cas.mockResolvedValue(0 as never);
+    mockPending(pending({ gitOps: ARGO, revertWatch: watch() }));
+    mockMonitorsOperational(true);
+    check.mockResolvedValue(["spec.replicas"]);
+
+    await RemediationVerifier.verifyPendingRemediations();
+
+    expect(triggerPutBack).not.toHaveBeenCalled();
+    expect(rollback).not.toHaveBeenCalled();
+  });
+
+  it("still rolls back and finishes verification if lasting GitOps trigger throws", async () => {
+    triggerPutBack.mockRejectedValue(new Error("trigger boom"));
+    mockPending(pending({ gitOps: ARGO, revertWatch: watch() }));
+    mockMonitorsOperational(true);
+    check.mockResolvedValue(["spec.replicas"]);
+
+    await RemediationVerifier.verifyPendingRemediations();
+
+    expect(writtenVerification()?.status).toBe(
+      AutoRemediationVerificationStatus.Failed,
+    );
     expect(rollback).toHaveBeenCalledTimes(1);
   });
 

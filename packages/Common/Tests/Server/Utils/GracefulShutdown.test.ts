@@ -9,9 +9,12 @@ import {
 import { SpyInstance } from "jest-mock";
 import timers from "timers";
 import GracefulShutdown, {
+  SHUTDOWN_FINAL_MARGIN_MS,
+  SHUTDOWN_TIER_RESERVE_MS,
   ShutdownCallback,
   ShutdownPriority,
 } from "../../../Server/Utils/GracefulShutdown";
+import logger from "../../../Server/Utils/Logger";
 
 /*
  * The single owner of SIGTERM / SIGINT and of process.exit.
@@ -665,6 +668,100 @@ describe("GracefulShutdown", () => {
       http.release();
       await shuttingDown;
     });
+
+    /*
+     * #12922: after an uncaught exception the process shuts itself down,
+     * finishing and flushing what it can within a shorter deadline than
+     * the platform's, and exits 1 so it is restarted.
+     */
+    test("a shutdown after an uncaught exception exits 1 once its handlers are done", async () => {
+      const flushed: Array<string> = [];
+
+      GracefulShutdown.registerHandler(
+        "telemetry",
+        ShutdownPriority.Telemetry,
+        (): void => {
+          flushed.push("telemetry");
+        },
+      );
+
+      jest.mocked(logger.info).mockClear();
+
+      await GracefulShutdown.shutdown("uncaughtException", {
+        overallTimeoutMs: 10_000,
+        exitCode: 1,
+      });
+
+      expect(flushed).toEqual(["telemetry"]);
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logger.info).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /^GracefulShutdown: all handlers complete in \d+\.\d s\. Exiting with code 1\.$/,
+        ),
+      );
+    });
+
+    test("its shorter deadline force-exits 1, and a longer one asked for does not extend the platform's", async () => {
+      resetCoordinator({ perHandlerTimeoutMs: 5_000, overallTimeoutMs: 5_000 });
+      jest.mocked(logger.error).mockClear();
+
+      const http: Deferred = deferred();
+
+      GracefulShutdown.registerHandler(
+        "http",
+        ShutdownPriority.HttpServer,
+        (): Promise<void> => {
+          return http.promise;
+        },
+      );
+
+      const shuttingDown: Promise<void> = GracefulShutdown.shutdown(
+        "uncaughtException",
+        { overallTimeoutMs: 20, exitCode: 1 },
+      );
+
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 60);
+      });
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        "GracefulShutdown: exceeded 20ms overall deadline. Forcing exit. Still running: http.",
+      );
+
+      http.release();
+      await shuttingDown;
+
+      resetCoordinator({ perHandlerTimeoutMs: 5_000, overallTimeoutMs: 20 });
+      jest.mocked(logger.error).mockClear();
+
+      const slow: Deferred = deferred();
+
+      GracefulShutdown.registerHandler(
+        "http",
+        ShutdownPriority.HttpServer,
+        (): Promise<void> => {
+          return slow.promise;
+        },
+      );
+
+      const second: Promise<void> = GracefulShutdown.shutdown(
+        "uncaughtException",
+        { overallTimeoutMs: 10_000, exitCode: 1 },
+      );
+
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 60);
+      });
+
+      expect(logger.error).toHaveBeenCalledWith(
+        "GracefulShutdown: exceeded 20ms overall deadline. Forcing exit. Still running: http.",
+      );
+
+      slow.release();
+      await second;
+    });
   });
 
   describe("ShutdownPriority", () => {
@@ -777,6 +874,288 @@ describe("GracefulShutdown", () => {
 
       expect(GracefulShutdown.getPerHandlerTimeoutMs()).toBe(15_000);
       expect(GracefulShutdown.getOverallTimeoutMs()).toBe(45_000);
+    });
+  });
+
+  /*
+   * #12921: a Helm worker pod has 90 seconds "so in-flight BullMQ jobs
+   * complete", but worker.close() was given 15 and the process exited by
+   * 45, so a longer job was left to run again once its lock ran out. The
+   * chart and Compose now set the overall deadline from the time they give
+   * the process; the Workers tier may use all of it but what the tiers after
+   * it are kept, and the shutdown's last line says what it abandoned.
+   */
+  describe("a shutdown sized to the time the platform gives it", () => {
+    const errorLines: () => Array<string> = (): Array<string> => {
+      return jest
+        .mocked(logger.error)
+        .mock.calls.map((call: Array<unknown>) => {
+          return String(call[0]);
+        });
+    };
+
+    const infoLines: () => Array<string> = (): Array<string> => {
+      return jest.mocked(logger.info).mock.calls.map((call: Array<unknown>) => {
+        return String(call[0]);
+      });
+    };
+
+    beforeEach(() => {
+      jest.mocked(logger.error).mockClear();
+      jest.mocked(logger.info).mockClear();
+    });
+
+    test("the tiers after Workers are kept 8 seconds in all, and the last line half a second", () => {
+      const keptAfterWorkers: number = Object.entries(SHUTDOWN_TIER_RESERVE_MS)
+        .filter(([tier]: [string, number]) => {
+          return Number(tier) > ShutdownPriority.Workers;
+        })
+        .reduce((sum: number, [, ms]: [string, number]) => {
+          return sum + ms;
+        }, 0);
+
+      expect(keptAfterWorkers).toBe(8_000);
+      expect(SHUTDOWN_FINAL_MARGIN_MS).toBe(500);
+    });
+
+    test("a worker pod given 90 seconds (an 85-second deadline) gives its queue workers 76 seconds: a 60-second job finishes", () => {
+      resetCoordinator({
+        perHandlerTimeoutMs: 15_000,
+        overallTimeoutMs: 85_000,
+      });
+      const startedAt: number = 1_000_000;
+
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.Workers,
+          now: startedAt + 200,
+          deadlineAt: startedAt + 85_000,
+        }),
+      ).toBe(76_300);
+    });
+
+    test("every other tier keeps the per-handler timeout, and leaves the tiers after it their time", () => {
+      resetCoordinator({
+        perHandlerTimeoutMs: 15_000,
+        overallTimeoutMs: 45_000,
+      });
+      const deadlineAt: number = 1_045_000;
+
+      // Far from the deadline: the per-handler timeout.
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.HttpServer,
+          now: 1_000_000,
+          deadlineAt,
+        }),
+      ).toBe(15_000);
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.Buffers,
+          now: 1_000_000,
+          deadlineAt,
+        }),
+      ).toBe(15_000);
+
+      // 7 seconds before it: Buffers may not take what DataStores and Telemetry are kept.
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.Buffers,
+          now: deadlineAt - 7_000,
+          deadlineAt,
+        }),
+      ).toBe(7_000 - 1_000 - 2_000 - 500);
+
+      // The last tier ends half a second before the deadline.
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.Telemetry,
+          now: deadlineAt - 3_000,
+          deadlineAt,
+        }),
+      ).toBe(2_500);
+    });
+
+    test("however near the deadline, a handler is given a second, or the per-handler timeout when shorter", () => {
+      resetCoordinator({
+        perHandlerTimeoutMs: 15_000,
+        overallTimeoutMs: 45_000,
+      });
+
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.Workers,
+          now: 2_000_000,
+          deadlineAt: 2_000_100,
+        }),
+      ).toBe(1_000);
+
+      resetCoordinator({ perHandlerTimeoutMs: 300, overallTimeoutMs: 45_000 });
+
+      expect(
+        GracefulShutdown.getHandlerBudgetMs({
+          priority: ShutdownPriority.DataStores,
+          now: 2_000_000,
+          deadlineAt: 2_000_100,
+        }),
+      ).toBe(300);
+    });
+
+    test("a queue worker still finishing its job past the per-handler timeout is waited for, and the shutdown says all handlers complete", async () => {
+      // 8.8 s: the queue workers may run about 300 ms, the per-handler timeout is 20 ms.
+      resetCoordinator({ perHandlerTimeoutMs: 20, overallTimeoutMs: 8_800 });
+
+      const drained: Array<string> = [];
+
+      GracefulShutdown.registerHandler(
+        "QueueWorker:Workflow",
+        ShutdownPriority.Workers,
+        async (): Promise<void> => {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 100);
+          });
+          drained.push("job finished");
+        },
+      );
+      GracefulShutdown.registerHandler(
+        "postgres",
+        ShutdownPriority.DataStores,
+        (): void => {
+          drained.push("postgres");
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(drained).toEqual(["job finished", "postgres"]);
+      expect(errorLines()).toEqual([]);
+      expect(infoLines()).toContainEqual(
+        expect.stringMatching(
+          /^GracefulShutdown: all handlers complete in \d+\.\d s\. Exiting cleanly\.$/,
+        ),
+      );
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    });
+
+    test("a handler of another tier is still held to the per-handler timeout", async () => {
+      resetCoordinator({ perHandlerTimeoutMs: 20, overallTimeoutMs: 8_800 });
+
+      GracefulShutdown.registerHandler(
+        "slow-buffer",
+        ShutdownPriority.Buffers,
+        (): Promise<void> => {
+          return new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 200);
+          });
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(errorLines()).toEqual([
+        expect.stringMatching(
+          /^GracefulShutdown: shutdown in \d+\.\d s; abandoned slow-buffer after 0\.0 s\. Exiting\.$/,
+        ),
+      ]);
+    });
+
+    test("when it stops waiting for a queue worker, the last line is an ERROR naming the jobs left running", async () => {
+      resetCoordinator({ perHandlerTimeoutMs: 20, overallTimeoutMs: 8_700 });
+
+      GracefulShutdown.registerHandler(
+        "QueueWorker:Workflow",
+        ShutdownPriority.Workers,
+        (): Promise<void> => {
+          // A job that will not finish in time.
+          return new Promise<void>(() => {});
+        },
+        {
+          describeUnfinished: (): Array<string> => {
+            return ["Workflow/execute-workflow (job 7f3c2a1b, 61 s in)"];
+          },
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(errorLines()).toEqual([
+        expect.stringMatching(
+          /^GracefulShutdown: shutdown in \d+\.\d s; abandoned QueueWorker:Workflow after 0\.\d s, still running: Workflow\/execute-workflow \(job 7f3c2a1b, 61 s in\)\. Exiting\.$/,
+        ),
+      ]);
+      expect(infoLines()).not.toContainEqual(
+        expect.stringContaining("all handlers complete"),
+      );
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    });
+
+    test("work a handler cut short itself, and a handler that failed, are in the last line too", async () => {
+      GracefulShutdown.registerHandler(
+        "HttpServer",
+        ShutdownPriority.HttpServer,
+        (): void => {
+          GracefulShutdown.noteAbandoned(
+            "1 HTTP request(s) still running after 5 s: POST /api/incident",
+          );
+        },
+      );
+      GracefulShutdown.registerHandler(
+        "postgres",
+        ShutdownPriority.DataStores,
+        (): void => {
+          throw new Error("pool already closed");
+        },
+      );
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(errorLines()).toContainEqual(
+        expect.stringMatching(
+          /^GracefulShutdown: shutdown in \d+\.\d s; abandoned 1 HTTP request\(s\) still running after 5 s: POST \/api\/incident; failed: postgres\. Exiting\.$/,
+        ),
+      );
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    });
+
+    test("work noted outside a shutdown is not kept for the next one", async () => {
+      GracefulShutdown.noteAbandoned("a request");
+
+      await GracefulShutdown.shutdown("SIGTERM");
+
+      expect(errorLines()).toEqual([]);
+    });
+
+    test("the deadline's forced exit says what was still running", async () => {
+      resetCoordinator({ perHandlerTimeoutMs: 5_000, overallTimeoutMs: 20 });
+
+      const job: Deferred = deferred();
+
+      GracefulShutdown.registerHandler(
+        "QueueWorker:Worker",
+        ShutdownPriority.Workers,
+        (): Promise<void> => {
+          return job.promise;
+        },
+        {
+          describeUnfinished: (): Array<string> => {
+            return ["Worker/send-email (job 12, 3 s in)"];
+          },
+        },
+      );
+
+      const shuttingDown: Promise<void> = GracefulShutdown.shutdown("SIGTERM");
+
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 60);
+      });
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(errorLines()).toContain(
+        "GracefulShutdown: exceeded 20ms overall deadline. Forcing exit. Still running: QueueWorker:Worker, with Worker/send-email (job 12, 3 s in).",
+      );
+
+      job.release();
+      await shuttingDown;
     });
   });
 });

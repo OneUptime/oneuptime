@@ -13,6 +13,24 @@ export type WorkerJobFunction = (
   deadline?: JobDeadline,
 ) => Promise<void>;
 
+/*
+ * A scheduled job, as RunCron registers it (#12929): what OneUptime Health
+ * lists, with the record of its runs (ScheduledJobRuns).
+ */
+export interface ScheduledJobRegistration {
+  jobName: string;
+  // Its schedule, a cron expression, as RunCron was given it.
+  schedule: string;
+  queueName: string;
+  // On-call paging, escalations, heartbeat checks (Cron's CRITICAL_CRON_JOB_NAMES).
+  isCritical: boolean;
+  /*
+   * The job that runs it when it has work (CronOptions.dispatchedBy), as
+   * it has no schedule of its own; null for a job with one.
+   */
+  dispatchedBy: string | null;
+}
+
 export default class JobDictionary {
   private static dictionary: Dictionary<WorkerJobFunction> = {};
 
@@ -24,6 +42,16 @@ export default class JobDictionary {
    * a schedule an earlier release registered (runWorkerJob).
    */
   private static dispatched: Set<string> = new Set<string>();
+
+  /*
+   * Every scheduled job RunCron registered, in every process that loads
+   * the jobs, whether it works the queues or not: the server that answers
+   * OneUptime Health lists them.
+   */
+  private static scheduled: Map<string, ScheduledJobRegistration> = new Map<
+    string,
+    ScheduledJobRegistration
+  >();
 
   public static getJobFunction(name: string): WorkerJobFunction {
     if (this.dictionary[name]) {
@@ -55,6 +83,19 @@ export default class JobDictionary {
   // Whether a dispatcher runs `name`, which has no schedule of its own.
   public static isDispatched(name: string): boolean {
     return this.dispatched.has(name);
+  }
+
+  public static setScheduled(registration: ScheduledJobRegistration): void {
+    this.scheduled.set(registration.jobName, { ...registration });
+  }
+
+  // Every scheduled job registered in this process, in the order they registered.
+  public static getScheduledJobs(): Array<ScheduledJobRegistration> {
+    return Array.from(this.scheduled.values()).map(
+      (registration: ScheduledJobRegistration): ScheduledJobRegistration => {
+        return { ...registration };
+      },
+    );
   }
 
   public static getTimeoutInMs(name: string): number {

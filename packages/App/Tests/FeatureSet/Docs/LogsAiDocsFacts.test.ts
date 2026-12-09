@@ -410,16 +410,19 @@ describe("the Logs Explorer page's section on finding and fixing error, missing 
     );
   });
 
-  it("names the switch as the Settings page draws it, on for new projects", () => {
+  it("names both switches as the Settings page draws them: read-only insights on by default, pull requests opt-in", () => {
     const switches: ReadonlyArray<{ column: string; title: string }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
 
-    expect(switches).toHaveLength(1);
+    expect(switches).toHaveLength(2);
     expect(switches[0]!.column).toBe(
-      TELEMETRY_AI_LANES[TelemetryAiLane.Log].switchColumn,
+      TELEMETRY_AI_LANES[TelemetryAiLane.Log].insightsSwitchColumn,
+    );
+    expect(switches[1]!.column).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Log].fixSwitchColumn,
     );
     expect(section).toContain(
-      `holds the switch **${switches[0]!.title}**, on for new projects`,
+      `holds two switches: **${switches[0]!.title}**, on by default for every project (read-only; changes no code), and **${switches[1]!.title}**, off until you turn it on.`,
     );
 
     const projectService: string = readSource(
@@ -429,7 +432,7 @@ describe("the Logs Explorer page's section on finding and fixing error, missing 
       projectService.indexOf("NEW_PROJECT_AI_DEFAULT_COLUMNS"),
     );
 
-    expect(defaults).toContain('"enableAutomaticLogRemediation"');
+    expect(defaults).not.toContain('"enableAutomaticLogRemediation"');
   });
 
   it("gives the paths of Logs' AI tab as its side menu draws it", () => {
@@ -536,26 +539,27 @@ describe("the Logs Explorer page's section on finding and fixing error, missing 
     );
   });
 
-  it("says a pull request needs a repository connected in Code, as the switch's note says", () => {
+  it("says a pull request needs a repository connected in Code, as the fix switch's note says", () => {
     const switches: ReadonlyArray<{ note?: string | undefined }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Log];
 
-    expect(switches[0]!.note).toBe("Needs a repository connected in Code.");
+    expect(switches[0]!.note).toBeUndefined();
+    expect(switches[1]!.note).toBe("Needs a repository connected in Code.");
     expect(section).toContain(
       "OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent)",
     );
     expect(section).not.toContain("GitHub");
   });
 
-  it("says a pull request opens for each problem OneUptime AI can fix, as the settings page says it", () => {
+  it("says a pull request opens for each problem OneUptime AI can fix while fixing is on, as the settings page says it", () => {
     const copy: { advancedDefaultsSummary: string } =
       TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Log];
 
     expect(copy.advancedDefaultsSummary).toBe(
-      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix.",
+      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     expect(section).toContain(
-      "With no rule, OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix.",
+      "With no rule, OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
     );
   });
 

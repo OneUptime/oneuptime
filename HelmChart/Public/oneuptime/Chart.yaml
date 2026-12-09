@@ -74,9 +74,12 @@ dependencies:
 - name: cloudnative-pg
   version: "0.28.2"
   repository: "https://cloudnative-pg.github.io/charts"
-  condition: postgresOperator.cnpg.enabled
+  # postgresOperator.cnpg.enabled decides when it is set; values.yaml leaves
+  # it unset, so it falls through to highAvailability, which installs the
+  # operator for a new install's databases (as keda.install above does).
+  condition: postgresOperator.cnpg.enabled,highAvailability
 - name: altinity-clickhouse-operator
   version: "0.27.1"
   repository: "https://helm.altinity.com/"
-  condition: clickhouseOperator.altinity.enabled
+  condition: clickhouseOperator.altinity.enabled,highAvailability
 

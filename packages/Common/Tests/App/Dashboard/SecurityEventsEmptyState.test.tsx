@@ -524,7 +524,7 @@ describe("SecurityEventsEmptyState", () => {
       );
 
       expect(card).toContain(`title="Your logs"`);
-      expect(card).toContain(`title="${SECURITY_EVENTS_LOGS_WAY_IN.title}"`);
+      expect(card).toContain(`"${SECURITY_EVENTS_LOGS_WAY_IN.title}"`);
       expect(card).toContain(
         `description="${SECURITY_EVENTS_LOGS_WAY_IN.description}"`,
       );

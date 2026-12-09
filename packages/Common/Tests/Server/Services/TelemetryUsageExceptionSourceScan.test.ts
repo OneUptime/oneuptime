@@ -160,17 +160,20 @@ describe("a usage scan by an exception source", () => {
     await service.getDaysWithRows({
       projectId: PROJECT_ID,
       timestampColumnName: "time",
-      startDate: START,
-      endDate: END,
+      days: [START],
       attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
     });
 
-    // Its first parameter is the day's column, so the filter's come later.
+    /*
+     * The statement's first parameter is the value it reads, and the day's
+     * read names its own column first, so the filter's come later - last
+     * in the day's read, before its LIMIT.
+     */
     expect(captured.query).toContain(
-      " AND attributes[{p8:String}] = {p9:String} GROUP BY day ORDER BY day",
+      " AND attributes[{p9:String}] = {p10:String} LIMIT 1)",
     );
-    expect(captured.params!["p8"]).toBe(EXCEPTION_SOURCE_ATTRIBUTE);
-    expect(captured.params!["p9"]).toBe(ExceptionSource.Log);
+    expect(captured.params!["p9"]).toBe(EXCEPTION_SOURCE_ATTRIBUTE);
+    expect(captured.params!["p10"]).toBe(ExceptionSource.Log);
   });
 
   test("a key or a value is never SQL: an odd one travels as a parameter", async () => {
@@ -219,8 +222,7 @@ describe("a usage scan by an exception source", () => {
       service.getDaysWithRows({
         projectId: PROJECT_ID,
         timestampColumnName: "time",
-        startDate: START,
-        endDate: END,
+        days: [START],
         attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
       }),
     ).rejects.toThrow(

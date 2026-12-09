@@ -340,6 +340,11 @@ describe("CloudChangeDryRun.dryRunSuggestion", () => {
       status: AiRemediationDryRunStatus.Failed,
       summary: OLD_AGENT_DRY_RUN_SUMMARY,
     });
+    // The release this OneUptime runs, never the newest image (#13276).
+    expect(OLD_AGENT_DRY_RUN_SUMMARY).toContain(
+      "Start it again on the release this OneUptime runs (Change, on the account's AI agent page)",
+    );
+    expect(OLD_AGENT_DRY_RUN_SUMMARY).not.toContain("newest");
   });
 
   it("a dry run the chokepoint refuses (Enable AI, fixes, the agent, the inventory) could not finish, with why", async () => {

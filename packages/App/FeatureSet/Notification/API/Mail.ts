@@ -74,8 +74,13 @@ export const sendMailOfRequestBody: (
       ? new ObjectID(body["projectId"] as string)
       : undefined,
     emailServer: mailServer,
-    userOnCallLogTimelineId:
-      (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
+    /*
+     * Posted as text, as every id here is: read as an id, which the email's
+     * row keeps too (EmailLog.userOnCallLogTimelineId, #13086).
+     */
+    userOnCallLogTimelineId: body["userOnCallLogTimelineId"]
+      ? new ObjectID(body["userOnCallLogTimelineId"].toString())
+      : undefined,
     incidentId: body["incidentId"]
       ? new ObjectID(body["incidentId"].toString())
       : undefined,

@@ -9,6 +9,9 @@ import CodeHostAccess, {
   CodeHostConnectionSummary,
   CodeHostReader,
 } from "./CodeHost/CodeHostAccess";
+import { CodeHostHttpError } from "./CodeHost/CodeHostHttp";
+import CodeHostText from "./CodeHost/CodeHostText";
+import { CodeHostFileContent } from "./CodeHost/CodeHostTypes";
 import {
   matchPathInTree,
   normalizeCandidatePath,
@@ -65,8 +68,19 @@ export interface SourceLink {
   repositoryName: string;
   // The file's path in the repository.
   path: string;
-  // The file (and line) on its host, on the repository's main branch.
+  // The file (and line) on its host, on the resolved ref (commitSha or main branch).
   url: string;
+  // Set when a commitSha-pinned lookup was requested: the ref actually read.
+  ref?: string | undefined;
+  // True when the tree was read at the requested commitSha rather than mainBranchName.
+  isCommitPinned?: boolean | undefined;
+}
+
+export interface SourceFileContentResult extends CodeHostFileContent {
+  // The git ref actually read (validated commitSha or fallback mainBranchName).
+  ref: string;
+  // True when read from the requested commitSha rather than fallback mainBranchName.
+  isCommitPinned: boolean;
 }
 
 export interface LocatableRepository {
@@ -103,12 +117,20 @@ export const MAX_FRAMES_LOCATED: number = 50;
 export default class SourceLocator {
   /*
    * Each frame's file in the repositories, given their trees: pure apart
-   * from the injected tree read, so it is tested on fixtures.
+   * from the injected tree read, so it is tested on fixtures. When a
+   * deployed `commitSha` is supplied, each repository's tree is fetched at
+   * that commit first and automatically falls back to `mainBranchName` if
+   * the commit is invalid or unavailable, recording which ref was actually
+   * read on every returned SourceLink.
    */
   public static async matchFrames(data: {
     frames: Array<SourceFrame>;
     repositories: Array<LocatableRepository>;
-    getTreePaths: (repository: LocatableRepository) => Promise<Array<string>>;
+    getTreePaths: (
+      repository: LocatableRepository,
+      ref?: string,
+    ) => Promise<Array<string>>;
+    commitSha?: string | null | undefined;
   }): Promise<Array<SourceLink>> {
     const frames: Array<SourceFrame> = data.frames.slice(0, MAX_FRAMES_LOCATED);
 
@@ -126,19 +148,64 @@ export default class SourceLocator {
       return [];
     }
 
+    const hasCommitRequest: boolean = data.commitSha !== undefined;
+    const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+      data.commitSha,
+    );
+
     const trees: Array<{
       repository: LocatableRepository;
       treePaths: Array<string>;
+      ref: string;
+      isCommitPinned: boolean;
     }> = [];
 
     for (const repository of data.repositories.slice(
       0,
       MAX_REPOSITORIES_PROBED,
     )) {
+      const fallbackBranch: string = repository.mainBranchName || "main";
+
+      if (validatedSha) {
+        try {
+          trees.push({
+            repository,
+            treePaths: await data.getTreePaths(repository, validatedSha),
+            ref: validatedSha,
+            isCommitPinned: true,
+          });
+          continue;
+        } catch (error) {
+          logger.debug(error);
+
+          if (
+            error instanceof CodeHostHttpError &&
+            error.isCredentialRefusal()
+          ) {
+            continue;
+          }
+
+          try {
+            trees.push({
+              repository,
+              treePaths: await data.getTreePaths(repository, fallbackBranch),
+              ref: fallbackBranch,
+              isCommitPinned: false,
+            });
+          } catch (fallbackError) {
+            logger.debug(fallbackError);
+          }
+
+          continue;
+        }
+      }
+
       try {
         trees.push({
           repository,
           treePaths: await data.getTreePaths(repository),
+          ref: fallbackBranch,
+          isCommitPinned: false,
         });
       } catch (error) {
         // A repository whose tree cannot be read is skipped; the rest still count.
@@ -155,6 +222,8 @@ export default class SourceLocator {
         segments: number;
         isStrong: boolean;
         isUniqueBasename: boolean;
+        ref: string;
+        isCommitPinned: boolean;
       }> = [];
 
       for (const tree of trees) {
@@ -173,6 +242,8 @@ export default class SourceLocator {
           segments: match.matchedSegmentCount,
           isStrong: match.isStrongMatch,
           isUniqueBasename: match.isUniqueBasename,
+          ref: tree.ref,
+          isCommitPinned: tree.isCommitPinned,
         });
       }
 
@@ -217,7 +288,14 @@ export default class SourceLocator {
           winner.repository,
           winner.treePath,
           lineNumber,
+          winner.isCommitPinned ? winner.ref : undefined,
         ),
+        ...(hasCommitRequest
+          ? {
+              ref: winner.ref,
+              isCommitPinned: winner.isCommitPinned,
+            }
+          : {}),
       });
     }
 
@@ -225,14 +303,18 @@ export default class SourceLocator {
   }
 
   /*
-   * The file on its host, on the repository's main branch, at its line:
-   * GitHub's, GitLab's, Forgejo's, Gitea's or Azure DevOps' page for it.
+   * The file on its host, on the pinned commitSha (when valid) or the
+   * repository's main branch, at its line: GitHub's, GitLab's, Forgejo's,
+   * Gitea's or Azure DevOps' page for it.
    */
   public static getFileUrl(
     repository: LocatableRepository,
     path: string,
     lineNumber: number,
+    commitSha?: string | null | undefined,
   ): string {
+    const validatedSha: string | null =
+      CodeHostText.normalizeCommitSha(commitSha);
     const type: CodeRepositoryType = CodeHost.readType(
       repository.repositoryHostedAt,
     );
@@ -243,6 +325,7 @@ export default class SourceLocator {
           type,
           webUrl: repository.repositoryUrl,
           branchName: repository.mainBranchName || "main",
+          ...(validatedSha ? { commitSha: validatedSha } : {}),
           path,
           lineNumber,
         }) || ""
@@ -264,11 +347,11 @@ export default class SourceLocator {
       })
       .join("/");
 
-    const branch: string = encodeURIComponent(
-      repository.mainBranchName || "main",
+    const ref: string = encodeURIComponent(
+      validatedSha || repository.mainBranchName || "main",
     );
 
-    return `${base}/blob/${branch}/${encodedPath}${lineNumber > 0 ? `#L${lineNumber}` : ""}`;
+    return `${base}/blob/${ref}/${encodedPath}${lineNumber > 0 ? `#L${lineNumber}` : ""}`;
   }
 
   /*
@@ -426,11 +509,20 @@ export default class SourceLocator {
 
   /*
    * A locatable repository's tree: GitHub's through the installation, any
-   * other host's through its reader (both cached).
+   * other host's through its reader (both cached). When `ref` is a commit SHA
+   * distinct from `mainBranchName`, reads that commit without silent fallback
+   * so `matchFrames` can track whether the lookup was pinned or fell back.
    */
   public static async getTreePaths(
     repository: LocatableRepositoryWithTree,
+    ref?: string | undefined,
   ): Promise<Array<string>> {
+    const fallbackBranch: string = repository.mainBranchName || "main";
+    const commitSha: string | null =
+      ref && ref !== fallbackBranch
+        ? CodeHostText.normalizeCommitSha(ref)
+        : null;
+
     if (
       CodeHost.readType(repository.repositoryHostedAt) ===
       CodeRepositoryType.GitHub
@@ -439,7 +531,8 @@ export default class SourceLocator {
         installationId: repository.gitHubAppInstallationId || "",
         organizationName: repository.organizationName,
         repositoryName: repository.repositoryName,
-        branchName: repository.mainBranchName,
+        branchName: ref && !commitSha ? ref : fallbackBranch,
+        ...(commitSha ? { commitSha, fallbackToBranch: false } : {}),
       });
     }
 
@@ -454,7 +547,85 @@ export default class SourceLocator {
       return [];
     }
 
-    return await reader.getTreePaths(repository.mainBranchName);
+    if (commitSha) {
+      return await reader.getTreePaths(fallbackBranch, {
+        commitSha,
+        fallbackToBranch: false,
+      });
+    }
+
+    return await reader.getTreePaths(ref || fallbackBranch);
+  }
+
+  /*
+   * Reads one file of a locatable repository at a deployed `commitSha` when
+   * provided and valid, falling back cleanly to `mainBranchName` if the
+   * commit/file is unavailable, and recording which ref was actually read.
+   */
+  public static async getFileContent(data: {
+    repository: LocatableRepositoryWithTree;
+    filePath: string;
+    commitSha?: string | null | undefined;
+  }): Promise<SourceFileContentResult | null> {
+    const fallbackBranch: string = data.repository.mainBranchName || "main";
+    const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+      data.commitSha,
+    );
+
+    if (
+      CodeHost.readType(data.repository.repositoryHostedAt) ===
+      CodeRepositoryType.GitHub
+    ) {
+      const file: CodeHostFileContent | null = await GitHubUtil.getFileContent({
+        installationId: data.repository.gitHubAppInstallationId || "",
+        organizationName: data.repository.organizationName,
+        repositoryName: data.repository.repositoryName,
+        branchName: fallbackBranch,
+        filePath: data.filePath,
+        ...(data.commitSha !== undefined
+          ? { commitSha: validatedSha || "", fallbackToBranch: true }
+          : {}),
+      });
+
+      if (!file) {
+        return null;
+      }
+
+      return {
+        ...file,
+        ref: file.ref || fallbackBranch,
+        isCommitPinned: Boolean(file.isCommitPinned),
+      };
+    }
+
+    const reader: CodeHostReader | null = data.repository.projectId
+      ? await CodeHostAccess.getReader({
+          projectId: new ObjectID(data.repository.projectId),
+          repositoryId: new ObjectID(data.repository.id),
+        })
+      : null;
+
+    if (!reader || !reader.canReadCode) {
+      return null;
+    }
+
+    const file: CodeHostFileContent | null = await reader.getFileContent({
+      filePath: data.filePath,
+      branchName: fallbackBranch,
+      ...(data.commitSha !== undefined
+        ? { commitSha: validatedSha || "", fallbackToBranch: true }
+        : {}),
+    });
+
+    if (!file) {
+      return null;
+    }
+
+    return {
+      ...file,
+      ref: file.ref || fallbackBranch,
+      isCommitPinned: Boolean(file.isCommitPinned),
+    };
   }
 
   /*
@@ -466,6 +637,7 @@ export default class SourceLocator {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
     frames: Array<SourceFrame>;
+    commitSha?: string | null | undefined;
   }): Promise<Array<SourceLink>> {
     // As many as matchFrames probes.
     const repositories: Array<LocatableRepositoryWithTree> =
@@ -478,11 +650,14 @@ export default class SourceLocator {
     return await SourceLocator.matchFrames({
       frames: data.frames,
       repositories,
+      ...(data.commitSha !== undefined ? { commitSha: data.commitSha } : {}),
       getTreePaths: (
         repository: LocatableRepository,
+        ref?: string,
       ): Promise<Array<string>> => {
         return SourceLocator.getTreePaths(
           repository as LocatableRepositoryWithTree,
+          ref,
         );
       },
     });

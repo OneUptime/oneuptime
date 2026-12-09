@@ -16,6 +16,7 @@ import {
 } from "../../Components/ToolImport/ToolImportOffer";
 import PageComponentProps from "../PageComponentProps";
 import OneUptimeDate from "Common/Types/Date";
+import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
@@ -293,6 +294,8 @@ const OnCallDutyPage: FunctionComponent<
          */
         selectMoreFields={{
           rosterNextStartAt: true,
+          // Nobody on call because the schedule is in its off hours (#12654).
+          rosterOffHoursUntil: true,
           nextUserOnRoster: {
             _id: true,
             name: true,
@@ -321,6 +324,44 @@ const OnCallDutyPage: FunctionComponent<
             getElement: (item: OnCallDutySchedule): ReactElement => {
               if (item.currentUserOnRoster) {
                 return <UserElement user={item.currentUserOnRoster} />;
+              }
+
+              /*
+               * Off hours (#12654): a schedule that covers only its layers'
+               * active hours, outside them. Nobody is meant to be on call,
+               * so it is a plain fact, not a warning - with when the hours
+               * begin again.
+               */
+              const offHoursUntil: Date | null =
+                ScheduleOnCallHours.getRosterOffHoursUntil(
+                  item.rosterOffHoursUntil,
+                  OneUptimeDate.getCurrentDate(),
+                );
+
+              if (offHoursUntil) {
+                return (
+                  <div
+                    className="flex flex-col gap-0.5"
+                    data-testid="schedule-off-hours-now"
+                  >
+                    <Pill
+                      text="Off hours"
+                      tone={PillTone.Neutral}
+                      icon={IconProp.Moon}
+                      className="w-fit"
+                    />
+                    <span className="text-xs text-gray-500">
+                      {translator.translateTemplate(
+                        "On-call hours begin {{date}}",
+                        {
+                          date: OneUptimeDate.getDateAsLocalFormattedString(
+                            offHoursUntil,
+                          ),
+                        },
+                      )}
+                    </span>
+                  </div>
+                );
               }
 
               return (

@@ -7,7 +7,7 @@ Les journaux de notification listent chaque message que OneUptime a envoyé pour
 - [SMS](#sms): Envoi en cours, puis Envoyé, puis Livrés, selon ce que l'opérateur signale.
 - [Appels](#appels): Appel en cours, puis la façon dont l'appel s'est terminé.
 - [WhatsApp et Telegram](#whatsapp-et-telegram): Ce que chaque application signale après avoir pris un message.
-- [E-mail, push, webhooks et espaces de travail](#e-mail-push-webhooks-et-espaces-de-travail): Succès, ou Erreur et pourquoi.
+- [E-mail, push, webhooks et espaces de travail](#e-mail-push-webhooks-et-espaces-de-travail): Succès, ou Erreur et pourquoi, et si un e-mail a rebondi.
 - [Quand un SMS reste Envoyé](#quand-un-sms-reste-envoyé): Les opérateurs qui ne répondent jamais, et les rapports qui n'arrivent jamais.
 :::
 
@@ -23,7 +23,7 @@ Chaque statut est une pastille dont la couleur indique où en est le message :
 | Jaune | Il a atteint le téléphone et personne n'a répondu, comme **Appel manqué**, ou il est parti avec un avertissement. |
 | Rouge | Il n'a pas atteint la personne, comme **Non livré**, **Échec**, **Erreur** ou **Solde insuffisant**. |
 
-Pointez un statut, touchez-le ou atteignez-le avec la touche Tab : il indique ce qu'il signifie et ce qui vient ensuite. **Voir le message de statut**, dans le menu de la ligne, montre ce que le fournisseur a répondu, comme l'identifiant du message ou la raison de son échec. Le filtre **Statut** de chaque onglet liste tous les statuts que l'onglet peut afficher, dans l'ordre où un message les traverse.
+Pointez un statut, touchez-le ou atteignez-le avec la touche Tab : il indique ce qu'il signifie et ce qui vient ensuite. **Voir le message de statut**, dans le menu de la ligne, montre ce que le fournisseur a répondu, comme l'identifiant du message ou la raison de son échec. Le filtre **Statut** de chaque onglet liste tous les statuts que l'onglet peut afficher, dans l'ordre où un message les traverse. Les onglets SMS, appels, WhatsApp, Telegram et webhooks peuvent aussi afficher une colonne **Tentatives** : combien de tentatives il a fallu pour transmettre le message. Une tentative qui n'a jamais atteint le fournisseur, parce que son nom n'a pas été résolu ou qu'il a refusé la connexion, est refaite une seconde ou deux plus tard. Une tentative qui a pu l'atteindre n'est jamais refaite : aucun message n'est donc envoyé deux fois.
 
 La carte **Qui a été prévenu**, dans la vue d'ensemble d'un incident ou d'une alerte, le résultat d'un appel de test et vos **Journaux d'astreinte** affichent le statut de chaque message de la même façon, dans les mêmes couleurs : un appel qui sonne encore y apparaît aussi comme **Appel en cours**, jamais comme **Envoyé**, un SMS que son opérateur a livré apparaît comme **Livrés**, et un message WhatsApp qui a été ouvert apparaît comme **Lu**. Sous un message qui a échoué ou auquel personne n'a répondu, la carte « Qui a été prévenu » et le résultat d'un appel de test disent pourquoi dans votre langue : ce que signifie son code d'erreur et que faire, avec le code lié à la page de Twilio, ou comment l'appel s'est terminé.
 
@@ -99,7 +99,11 @@ Telegram ne signale plus rien après avoir pris un message, donc le statut **Env
 
 ## E-mail, push, webhooks et espaces de travail
 
-Ces onglets indiquent **Succès** ou **Erreur**. **Succès** est le dernier statut : le serveur de messagerie a accepté l'e-mail, le service push a accepté la notification, l'adresse du webhook a répondu qu'elle avait pris la requête, ou l'espace de travail a fait ce qui était demandé. OneUptime ne suit plus un e-mail une fois que le serveur de messagerie l'a accepté, et une notification push passe à **Erreur** si le service push signale plus tard qu'elle n'a pas été livrée. **Voir le message de statut** indique pourquoi un message est en **Erreur**, comme **Motif** sur l'onglet **Espace de travail**.
+Ces onglets indiquent **Succès** ou **Erreur**, et un e-mail peut en dire plus, comme ci-dessous. **Succès** signifie que le serveur de messagerie a accepté l'e-mail, que le service push a accepté la notification, que l'adresse du webhook a répondu qu'elle avait pris la requête, ou que l'espace de travail a fait ce qui était demandé ; une notification push passe à **Erreur** si le service push signale plus tard qu'elle n'a pas été livrée.
+
+Là où le serveur lit les rebonds et les plaintes pour spam de son service de messagerie (voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam)), un e-mail envoyé par les propres paramètres du serveur va au-delà de **Succès** : vers **Livrés** une fois que le serveur de messagerie du destinataire le prend, vers **Rebondi** si ce serveur l'a refusé définitivement, ou vers **Marqué comme spam** si le destinataire l'a signalé ainsi. Ailleurs, et pour un e-mail envoyé par le propre serveur de messagerie de votre projet, **Succès** est son dernier statut.
+
+**Voir le message de statut** indique pourquoi un message est en **Erreur** ou **Rebondi**, comme **Motif** sur l'onglet **Espace de travail**.
 
 ## Quand un SMS reste Envoyé
 

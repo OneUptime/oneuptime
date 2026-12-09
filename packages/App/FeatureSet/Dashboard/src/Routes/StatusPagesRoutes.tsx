@@ -20,6 +20,7 @@ import StatusPagesViewAnnouncement from "../Pages/StatusPages/View/Announcements
 import StatusPagesArchived from "../Pages/StatusPages/Archived";
 import StatusPagesViewGroups from "../Pages/StatusPages/View/Groups";
 import StatusPagesViewMonitorRules from "../Pages/StatusPages/View/MonitorRules";
+import StatusPagesViewMonitorGroupRules from "../Pages/StatusPages/View/MonitorGroupRules";
 import StatusPageViewSubscriberSettings from "../Pages/StatusPages/View/SubscriberSettings";
 import StatusPageViewCustomFields from "../Pages/StatusPages/View/CustomFields";
 import StatusPageViewOwners from "../Pages/StatusPages/View/Owners";
@@ -71,6 +72,7 @@ import StatusPageRulesAuditLogs from "../Pages/StatusPages/Settings/StatusPageRu
 import StatusPageLabelRule from "Common/Models/DatabaseModels/StatusPageLabelRule";
 import StatusPageOwnerRule from "Common/Models/DatabaseModels/StatusPageOwnerRule";
 import StatusPageMonitorRule from "Common/Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "Common/Models/DatabaseModels/StatusPageMonitorGroupRule";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageAnnouncement from "Common/Models/DatabaseModels/StatusPageAnnouncement";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
@@ -804,6 +806,37 @@ const StatusPagesRoutes: FunctionComponent<ComponentProps> = (
                 RouteMap[PageMap.STATUS_PAGE_VIEW_MONITOR_RULE_VIEW] as Route
               }
               ruleViewModelType={StatusPageMonitorRule}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES,
+          )}
+          element={
+            <StatusPagesViewMonitorGroupRules
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW,
+            2,
+          )}
+          element={
+            <StatusPagesViewMonitorGroupRules
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW
+                ] as Route
+              }
+              ruleViewModelType={StatusPageMonitorGroupRule}
             />
           }
         />

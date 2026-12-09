@@ -188,6 +188,8 @@ describe("every list a write may name records in", () => {
     ["RunbookRule", "runbooks"],
     ["MonitorSecret", "monitors"],
     ["StatusPageSubscriber", "statusPageResources"],
+    // The forms a status page shows (#13478), by its editor's read of forms.
+    ["StatusPage", "forms"],
   ])(
     "%s.%s is held to the read of what it lists",
     (table: string, column: string) => {
@@ -393,6 +395,22 @@ const CREDENTIAL_SETTINGS: Record<string, string> = {
   CodeRepositoryConnection:
     "A Git server's access token or password (GitLab, Forgejo, Gitea, any Git server): a code repository that names one is read, cloned and pushed to with it, and its pull requests opened.",
 };
+
+/*
+ * Records read as a whole table that hold no credentials, but that a write
+ * names only when its caller may read their table all the same
+ * (RelationListPermission.getTablesNamedOnlyByTheirReaders): more roles may
+ * write the record that names one than may read them, and what that record
+ * does with one is more than show its name. Each with why, and the lists
+ * and references that name it. May grow only for a reason given.
+ */
+const NAMED_ONLY_BY_TABLE_READERS: Record<string, string> = {
+  Form: "A status page names the forms it shows (#13478), and its Status Page Admin and Member tiers may write that list though they may read no form. A form a status page names takes requests from the page's visitors - and, when it asks its visitors to sign in, from whoever may sign in to the page - each one an incident, an alert or a maintenance event that may page someone, which is why building a form is kept from a domain's member tier. So a status page names only forms its editor may read, as the Dashboard's picker offers them.",
+};
+
+const NAMED_ONLY_BY_TABLE_READERS_NAMED_IN: Array<[string, string, string]> = [
+  ["StatusPage", "forms", "Form"],
+];
 
 // The references to them, each held to the read of the table it names.
 const CREDENTIAL_REFERENCES: Array<[string, string, string]> = [
@@ -747,6 +765,66 @@ describe("a setting that holds credentials is named only by a caller who may rea
 
     expect(Array.from(namedWithoutRead).sort()).toEqual(
       Object.keys(SECRETS_NAMED_WITHOUT_A_READ).sort(),
+    );
+  });
+});
+
+describe("a record that holds no credentials is named only by a caller who may read it, for the reason given", () => {
+  test("the records held so are the ones pinned here, each for the reason given", () => {
+    expect(
+      [...RelationListPermission.getTablesNamedOnlyByTheirReaders()].sort(),
+    ).toEqual(Object.keys(NAMED_ONLY_BY_TABLE_READERS).sort());
+
+    for (const reason of Object.values(NAMED_ONLY_BY_TABLE_READERS)) {
+      expect(reason.length).toBeGreaterThan(40);
+    }
+  });
+
+  test.each(Object.keys(NAMED_ONLY_BY_TABLE_READERS))(
+    "%s is read as a whole table and held to that table's read, and is no setting that holds credentials",
+    (table: string) => {
+      const modelType: ModelType = modelNamed(table);
+
+      expect(RelationListPermission.isReadPerRecord(modelType)).toBe(false);
+      expect(RelationListPermission.isHeldToTableRead(modelType)).toBe(true);
+      expect(RelationListPermission.isNamedOnlyWhenRead(modelType)).toBe(true);
+      expect(RelationListPermission.isCredentialSetting(modelType)).toBe(false);
+      expect(
+        RelationListPermission.getCredentialSettingsTables(),
+      ).not.toContain(table);
+    },
+  );
+
+  test("every list and reference a write may name one of them in is held to the read, and pinned", () => {
+    const found: Array<string> = [];
+
+    for (const list of WRITABLE_LISTS) {
+      const table: string = new list.listedModelType().tableName || "";
+
+      if (NAMED_ONLY_BY_TABLE_READERS[table]) {
+        expect([list.name, isChecked(list)]).toEqual([list.name, true]);
+        found.push(`${list.name} -> ${table}`);
+      }
+    }
+
+    for (const reference of WRITABLE_REFERENCES) {
+      const table: string = new reference.referencedModelType().tableName || "";
+
+      if (NAMED_ONLY_BY_TABLE_READERS[table]) {
+        expect([reference.name, isReferenceChecked(reference)]).toEqual([
+          reference.name,
+          true,
+        ]);
+        found.push(`${reference.name} -> ${table}`);
+      }
+    }
+
+    expect(found.sort()).toEqual(
+      NAMED_ONLY_BY_TABLE_READERS_NAMED_IN.map(
+        ([table, column, named]: [string, string, string]): string => {
+          return `${table}.${column} -> ${named}`;
+        },
+      ).sort(),
     );
   });
 });

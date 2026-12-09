@@ -311,10 +311,11 @@ describe("the button on every message about a record is named as the Dashboard n
       return message.carriesButton;
     }),
   )(
-    "$record: Slack's, Microsoft Teams' and Mattermost's buttons read 📞 Execute On-Call Policy, with the action id they always had",
+    "$record: Slack's, Microsoft Teams', Mattermost's and Matrix's buttons read 📞 Execute On-Call Policy, with the action id they always had",
     async (message: RecordMessage) => {
       const sent: Array<MessageBlocksByWorkspaceType> = await message.build();
 
+      // Matrix too, since #13453: every workspace type is sent the message.
       expect(
         sent.map((byType: MessageBlocksByWorkspaceType): WorkspaceType => {
           return byType.workspaceType;
@@ -323,6 +324,7 @@ describe("the button on every message about a record is named as the Dashboard n
         WorkspaceType.Slack,
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Mattermost,
+        WorkspaceType.Matrix,
       ]);
 
       for (const byType of sent) {

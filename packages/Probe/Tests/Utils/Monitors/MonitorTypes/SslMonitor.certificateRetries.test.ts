@@ -317,6 +317,28 @@ describe("SSL monitor attempt budgets over real TLS connections", () => {
   test.each([0, 1, 3])(
     "revalidates an invalid certificate for retry %s",
     async (retry: number) => {
+      /*
+       * What asking this server whether it takes a post-quantum key exchange
+       * (#13473) opens on its own: a handshake offering every ML-KEM hybrid
+       * group this runtime's OpenSSL has, then one naming the group the
+       * server takes. None on a runtime without them.
+       */
+      const postQuantum: Pick<
+        SslResponse,
+        "supportsPostQuantumKeyExchange" | "postQuantumKeyExchangeGroup"
+      > = await SSLMonitor.probePostQuantumKeyExchange({
+        host: "127.0.0.1",
+        port: flakyPort,
+        tlsProtocol: "TLSv1.3",
+        timeoutInMs: 1000,
+      });
+      const postQuantumConnections: number = flakyConnections;
+      flakyConnections = 0;
+
+      if (SSLMonitor.getSupportedPqcGroups().length > 0) {
+        expect(postQuantumConnections).toBeGreaterThan(0);
+      }
+
       const response: SslResponse | null = await SSLMonitor.ping(
         URL.fromString("https://127.0.0.1:" + flakyPort),
         {
@@ -332,8 +354,20 @@ describe("SSL monitor attempt budgets over real TLS connections", () => {
         "DEPTH_ZERO_SELF_SIGNED_CERT",
       );
       expect(response?.totalAttempts).toBe(retry + 1);
-      // Each attempt validates strictly, then reads details without trusting them.
-      expect(flakyConnections).toBe(2 * (retry + 1));
+      expect(response?.tlsProtocol).toBe("TLSv1.3");
+      /*
+       * Each attempt validates strictly, then reads details without trusting
+       * them. The post-quantum question is the check's, not the attempt's:
+       * it is asked once, for the result the check keeps, however many times
+       * the certificate is revalidated.
+       */
+      expect(flakyConnections).toBe(2 * (retry + 1) + postQuantumConnections);
+      expect(response?.supportsPostQuantumKeyExchange).toBe(
+        postQuantum.supportsPostQuantumKeyExchange,
+      );
+      expect(response?.postQuantumKeyExchangeGroup).toBe(
+        postQuantum.postQuantumKeyExchangeGroup,
+      );
       expect(
         response?.probeAttempts?.every((attempt: ProbeAttempt) => {
           return Boolean(attempt.failureCause);

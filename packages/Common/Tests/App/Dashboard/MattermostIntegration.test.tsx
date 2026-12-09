@@ -47,6 +47,11 @@ interface MockState {
   connectedTeams: Record<string, unknown>;
   // After a refresh (?refresh=true), when the server lists something else.
   connectedTeamsAfterRefresh?: Record<string, unknown> | undefined;
+  /*
+   * Since when Mattermost refuses OneUptime's posts, and what it said
+   * (#13055). Nothing, as a connection that works.
+   */
+  broken: { since: Date; reason: string } | null;
 }
 
 const mockState: MockState = {
@@ -56,6 +61,7 @@ const mockState: MockState = {
   teams: [],
   refusals: {},
   connectedTeams: {},
+  broken: null,
 };
 
 const mockPosts: Array<{ route: string; data: unknown; query: string }> = [];
@@ -245,6 +251,8 @@ jest.mock("../../../UI/Utils/API/API", () => {
 
         if (route === "/mattermost/connect") {
           mockState.isProjectConnected = true;
+          // Connecting again forgets what Mattermost refused (refreshAuthToken).
+          mockState.broken = null;
           return new HTTPResponse(
             200,
             { teamDisplayName: "Engineering", botUsername: "oneuptime" },
@@ -296,6 +304,12 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
                         return "project-auth-token-id";
                       },
                     },
+                    ...(mockState.broken
+                      ? {
+                          brokenSince: mockState.broken.since,
+                          brokenReason: mockState.broken.reason,
+                        }
+                      : {}),
                     miscData: {
                       serverUrl: "https://chat.example.com",
                       teamId: "t".repeat(26),
@@ -338,7 +352,9 @@ import MattermostIntegration, {
   MATTERMOST_DOCS_ROUTE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Mattermost/MattermostIntegration";
 import ConnectedWorkspaces from "../../../../App/FeatureSet/Dashboard/src/Utils/Workspace/ConnectedWorkspaces";
+import { WORKSPACE_BROKEN_STATUS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceBrokenStatus";
 import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import OneUptimeDate from "../../../Types/Date";
 import WorkspaceUserAuthToken from "../../../Models/DatabaseModels/WorkspaceUserAuthToken";
 import { ConnectStartPage } from "../../../Types/Workspace/ConnectCallback";
 
@@ -455,6 +471,7 @@ beforeEach(() => {
   mockState.refusals = {};
   mockState.connectedTeams = connectedTeams([ENGINEERING_TEAM], ENGINEERING_ID);
   mockState.connectedTeamsAfterRefresh = undefined;
+  mockState.broken = null;
   mockTeamRequests.length = 0;
   mockPosts.length = 0;
   mockQueryParams = {};
@@ -621,6 +638,140 @@ describe("Project Settings > Mattermost, not connected yet", () => {
       await screen.findByText("Mattermost did not accept the access token."),
     ).toBeInTheDocument();
     expect(screen.getByText("Server address")).toBeInTheDocument();
+  });
+});
+
+/*
+ * #13055: the bot's access token revoked, or the bot deactivated - the
+ * posts write it down, and the project's card says so, as Slack's and
+ * Microsoft Teams' do: Not working, since when, in Mattermost's words,
+ * with Connect Again as its one main action, beside its ⋯. Connecting
+ * again, with a new token, clears it.
+ */
+describe("a Mattermost connection that refuses OneUptime's posts", () => {
+  const SINCE: Date = new Date("2026-12-04T09:12:00.000Z");
+  const REVOKED: string = "401 api.context.session_expired.app_error";
+
+  beforeEach(() => {
+    mockState.isProjectConnected = true;
+    mockState.broken = { since: SINCE, reason: REVOKED };
+  });
+
+  function statusIn(testId: string): HTMLElement {
+    return within(screen.getByTestId(testId)).getByTestId(
+      WORKSPACE_BROKEN_STATUS_TEST_ID,
+    );
+  }
+
+  async function connectAgainWithNewToken(): Promise<void> {
+    await click("Connect Again");
+
+    // The server is known: only the bot's new token is asked for.
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "https://chat.example.com",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("https://chat.example.com");
+
+    await type(
+      document.querySelector("input[type='password']") as HTMLElement,
+      "zyxwvutsrqponmlkjihgfedcba",
+    );
+
+    await click("Connect");
+  }
+
+  test("Not working, since when and what Mattermost said, and Connect Again beside the ⋯", async () => {
+    await renderPage("project");
+
+    expect(cardIn("mattermost-project-connection")).toEqual({
+      title: "OneUptime is connected to the Engineering team in Mattermost",
+      description:
+        "It posts as @oneuptime on https://chat.example.com: what your notification rules send, a channel for each incident with its people added. Each member connects their own Mattermost account to act as themselves.",
+      buttons: ["Connect Again"],
+    });
+    expect(statusIn("mattermost-project-connection").textContent).toContain(
+      "Not working",
+    );
+    expect(
+      within(statusIn("mattermost-project-connection")).getByTestId(
+        `${WORKSPACE_BROKEN_STATUS_TEST_ID}-since`,
+      ).textContent,
+    ).toBe(
+      `Not working since ${OneUptimeDate.getDateAsLocalShortDateTimeString(SINCE)}: Mattermost said ${REVOKED}`,
+    );
+    expect(statusIn("mattermost-project-connection").textContent).toContain(
+      "Mattermost refuses OneUptime's posts, so the messages your notification rules post there don't arrive. Connect Mattermost again: your notification rules are kept, and post again once it is connected.",
+    );
+  });
+
+  test("Connect Again asks for the bot's new token, and connecting again clears it", async () => {
+    await renderPage("project");
+
+    await connectAgainWithNewToken();
+
+    await waitFor(() => {
+      expect(
+        mockPosts.map((post: { route: string }) => {
+          return post.route;
+        }),
+      ).toEqual(["/mattermost/teams", "/mattermost/connect"]);
+    });
+    expect(mockPosts[1]!.data).toEqual({
+      serverUrl: "https://chat.example.com",
+      accessToken: "zyxwvutsrqponmlkjihgfedcba",
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    });
+    expect(cardIn("mattermost-project-connection").buttons).toEqual([]);
+  });
+
+  test("a bot in several teams: connecting again has the project's default team chosen already", async () => {
+    mockState.teams = [
+      { id: "t".repeat(26), name: "engineering", displayName: "Engineering" },
+      { id: "o".repeat(26), name: "support", displayName: "Support" },
+    ];
+
+    await renderPage("project");
+
+    await connectAgainWithNewToken();
+
+    expect(await screen.findByText("Choose a team")).toBeInTheDocument();
+
+    await click("Connect");
+
+    await waitFor(() => {
+      expect(
+        mockPosts.map((post: { route: string }) => {
+          return post.route;
+        }),
+      ).toEqual(["/mattermost/teams", "/mattermost/connect"]);
+    });
+    expect(mockPosts[1]!.data).toEqual({
+      serverUrl: "https://chat.example.com",
+      accessToken: "zyxwvutsrqponmlkjihgfedcba",
+      teamId: "t".repeat(26),
+    });
+  });
+
+  test("a connection that works says nothing of the kind", async () => {
+    mockState.broken = null;
+
+    await renderPage("project");
+
+    expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    expect(cardIn("mattermost-project-connection").buttons).toEqual([]);
+  });
+
+  test("on User Settings, where no project card is drawn, nothing of it", async () => {
+    await renderPage("user");
+
+    expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect Again" })).toBeNull();
   });
 });
 

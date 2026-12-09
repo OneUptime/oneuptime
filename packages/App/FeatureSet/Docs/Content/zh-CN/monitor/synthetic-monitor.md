@@ -40,7 +40,7 @@ sequenceDiagram
 
 ## 开始之前
 
-- 一个能访问你的 Web 应用的 **探测器**。对于你网络内部的应用，请使用[自定义探测器](/docs/probe/custom-probe)。探测器的 Docker 镜像包含 Chromium 和 Firefox；在 Docker 之外运行的探测器需要自行安装它们。
+- 一个能访问你的 Web 应用的 **探测器**。对于你网络内部的应用，请使用开启了私有网络设置的[自定义探测器](/docs/probe/custom-probe)：合成监视器的浏览器及其 HTTP 请求只有在运营者允许了私有地址的探测器上才能访问私有地址，并且永远无法访问环回、链路本地或云元数据地址。探测器的 Docker 镜像包含 Chromium 和 Firefox；在 Docker 之外运行的探测器需要自行安装它们。
 - 旅程需要的所有密码和令牌，都应保存为 [监控密钥](/docs/monitor/monitor-secrets)。
 
 ## 创建合成监视器
@@ -269,7 +269,7 @@ return {
 | `https` | 仅限客户端的 `http` 外观层的 HTTPS 版本。 |
 | `Buffer`、`setTimeout`、`setInterval` | 以及它们对应的 `clear` 函数。 |
 
-脚本在浏览器 Worker 中运行，而不是在 Node.js 中，并且无法打开自己的网络连接：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都被阻止。HTTP 请求请使用 `axios`。
+脚本在浏览器 Worker 中运行，而不是在 Node.js 中，并且无法打开自己的网络连接：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都被阻止。HTTP 请求请使用 `axios`。浏览器加载的一切内容和脚本的每个 HTTP 请求都经过探测器，探测器对它们执行其私有网络策略，也就是 API 和网站监视器所遵循的同一策略。被它拒绝的导航会失败，并以拒绝原因作为脚本的错误，运行日志中也会记下这次拒绝。
 
 ## 限制
 

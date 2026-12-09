@@ -177,7 +177,8 @@ function repository(id: string): LocatableRepositoryWithTree {
 // No rule: OneUptime AI may open the pull request in any repository.
 const ANYWHERE: TelemetryAiWork = decideTelemetryAiWork({
   isAiEnabled: true,
-  isLaneOn: true,
+  isInsightsOn: true,
+  isFixOn: true,
   rules: { rulesSetUp: false, matchingRules: [] },
 });
 

@@ -1,5 +1,7 @@
 import { EVERY_DAY } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MonitorService from "Common/Server/Services/MonitorService";
 import MonitorStatusTimelineReconciler, {
@@ -36,7 +38,14 @@ const MONITORS_NAMED_IN_LOG: number = 100;
 RunCron(
   "Monitor:KeepCurrentStateConsistent",
   { schedule: EVERY_DAY, runOnStartup: true },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    /*
+     * The repair, then the restore: a failure in one does not keep the
+     * other from running, and the run ends as failed (#12930).
+     */
     try {
       const result: RepairStaleOpenRowsResult =
         await MonitorStatusTimelineReconciler.repairStaleOpenRows({});
@@ -66,6 +75,12 @@ RunCron(
         );
       }
 
+      report.partial({
+        failed: result.failedMonitorIds.length,
+        done: result.monitorsWithStaleRows - result.failedMonitorIds.length,
+        what: "monitors with stale open status timeline rows",
+      });
+
       /*
        * Now that each repaired monitor has exactly one open row, its current status can be
        * resolved unambiguously. Monitors that failed to reconcile are intentionally skipped -
@@ -86,6 +101,9 @@ RunCron(
           return !failedMonitorIdSet.has(monitorId.toString());
         });
 
+      let refreshesFailed: number = 0;
+      let firstRefreshError: unknown = undefined;
+
       for (const monitorId of monitorIdsSafeToRefresh) {
         try {
           await MonitorService.refreshMonitorCurrentStatus(monitorId);
@@ -94,12 +112,25 @@ RunCron(
             `Error in Monitor:KeepCurrentStateConsistent job while refreshing current status for monitor ${monitorId.toString()}`,
           );
           logger.error(err);
+
+          if (refreshesFailed === 0) {
+            firstRefreshError = err;
+          }
+
+          refreshesFailed += 1;
           continue;
         }
       }
+
+      report.partial({
+        failed: refreshesFailed,
+        done: monitorIdsSafeToRefresh.length - refreshesFailed,
+        what: "current status refreshes",
+        error: firstRefreshError,
+      });
     } catch (err) {
       logger.error("Error in Monitor:KeepCurrentStateConsistent job");
-      logger.error(err);
+      report.failed(err);
     }
 
     /*
@@ -134,7 +165,7 @@ RunCron(
       logger.error(
         "Error in Monitor:KeepCurrentStateConsistent job while restoring the status of monitors with no status timeline",
       );
-      logger.error(err);
+      report.failed(err);
     }
   },
 );

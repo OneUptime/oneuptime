@@ -26,7 +26,7 @@ While the whole server requires single sign-on (`ssorequired=1`), it checks that
 
 The instance-wide providers come from the fixture's answer to `GET /identity/sign-in-methods`, which every Accounts page reads first.
 
-The sign-up page also asks `POST /identity/first-account` before it draws its form. The fixture answers that this self-hosted server has accounts, unless `firstaccount=1`: then the page's line under its title says the account made there becomes the server's admin, and the spec checks that line in every language at every width, and that the page offers no way to sign in.
+The sign-up page also asks `POST /identity/first-account` before it draws its form. The fixture answers that this self-hosted server has accounts, unless `firstaccount=1`. Then only the sign-up link the install printed, which holds the server's setup token (`setup=<token>`, #12837), draws the form: the page's line under its title says the account made there becomes the server's admin, and the spec checks that line in every language at every width, and that the page offers no way to sign in, nor Microsoft's sign-up. Opened without the link, the page draws no form and says where the link is; the spec checks its words, and that they stay inside the page on a 320 px phone in every language.
 
 ## A security key set up while signing in
 

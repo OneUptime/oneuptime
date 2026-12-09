@@ -152,7 +152,7 @@ const SOURCE_STRINGS: Array<SourceString> = [
 
   // Incidents > Settings > Linked Alerts
   {
-    text: "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+    text: "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
     sources: [SETTINGS_PAGE],
   },
   {
@@ -171,6 +171,14 @@ const SOURCE_STRINGS: Array<SourceString> = [
     text: "Resolving the incident resolves its linked alerts, unless an alert is linked to another open incident.",
     sources: [SETTINGS_PAGE],
   },
+  {
+    text: "Resolve Incident When All Linked Alerts Are Resolved",
+    sources: [SETTINGS_PAGE],
+  },
+  {
+    text: "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.",
+    sources: [SETTINGS_PAGE],
+  },
 ];
 
 /*
@@ -186,15 +194,21 @@ const ALREADY_LINKED_MESSAGE: string =
  * create form ("Link New Alert" / "Link New Incident" as its title) gave way
  * to the link dialog, the acknowledge switch's description was reworded
  * because alert reminders stop on acknowledge only when the reminder rule
- * says so, and the settings card stopped saying the switches are off by
- * default when they became on for new projects. Left behind, they would be
- * orphans no page looks up.
+ * says so, the settings card stopped saying the switches are off by
+ * default when they became on for new projects, and the auto-resolve
+ * switch's description was cut to what the switch does and why it is off
+ * (ShortDescriptionsGuard: a switch's description is at most 150
+ * characters). The card's "Both are on for new projects" went when the
+ * auto-resolve switch, off by default, made three (#13441). Left behind,
+ * they would be orphans no page looks up.
  */
 const RETIRED_KEYS: Array<string> = [
   "Link New Alert",
   "Link New Incident",
   "When the incident is acknowledged, acknowledge every alert linked to it. This stops those alerts' on-call escalations and reminders. Alerts linked to an incident that is already acknowledged are acknowledged as they are linked.",
   "Choose whether the alerts linked to an incident follow it when the incident is acknowledged or resolved. Both are off by default. Alerts are never moved back to an earlier state, and reopening an incident does not reopen its alerts.",
+  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
 ];
 
 interface FeedLabel {
@@ -240,6 +254,9 @@ const REUSED_KEYS: Array<string> = [
   "Incident #",
   "Title",
   "Current State",
+  "Severity",
+  "Monitor",
+  "Alert Created",
   "Linked At",
   "View Alert",
   "View Incident",
@@ -379,7 +396,7 @@ function neighboursOf(
 describe("Linking alerts to incidents: Dashboard translations", () => {
   test("the lists are well formed", () => {
     expect(new Set<string>(NEW_KEYS).size).toBe(NEW_KEYS.length);
-    expect(NEW_KEYS.length).toBe(35);
+    expect(NEW_KEYS.length).toBe(37);
 
     for (const key of [...REUSED_KEYS, ...RETIRED_KEYS]) {
       expect(NEW_KEYS).not.toContain(key);

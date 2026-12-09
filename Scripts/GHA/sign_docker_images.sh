@@ -97,6 +97,7 @@ IMAGES=(
 	probe
 	resource-ai-agent
 	runner
+	sip-voice-gateway
 	test
 	test-server
 )

@@ -3,6 +3,7 @@ import {
   getStorageTableName,
   onClusterClause,
 } from "../AnalyticsDatabase/ClusterConfig";
+import { matchUserKeys } from "../SessionReplay/UserKeyMatch";
 import { RumSessionErasureRequestType } from "../../../Models/DatabaseModels/RumSessionErasureRequest";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
@@ -62,6 +63,13 @@ export interface ProductAnalyticsErasureSubject {
   rumApplicationId?: ObjectID | undefined;
   /* The user's key (ByIdentifiedUserKey) or the application's id (ByRumApplication). */
   targetValue?: string | undefined;
+  /*
+   * ByIdentifiedUserKey only: the user's other keys, which the job found
+   * them under beside the request's own - the one an earlier
+   * ENCRYPTION_SECRET made, on the rows from before a rotation (#13027).
+   * Their rows are erased as the request key's are.
+   */
+  otherUserKeys?: Array<string> | undefined;
   startDate?: Date | undefined;
   endDate?: Date | undefined;
   /*
@@ -148,6 +156,33 @@ function chunk(values: Array<string>, size: number): Array<Array<string>> {
   }
 
   return chunks;
+}
+
+/*
+ * A user's keys: the request's own first, then the others the job found
+ * them under (#13027), each once. Throws on a request without a key of its
+ * own, as the job's lookups do: `identifiedUserKey = ''` is every session
+ * in which nobody signed in.
+ */
+function userKeysOf(
+  requestKey: string | undefined,
+  otherUserKeys: Array<string> | undefined,
+): Array<string> {
+  const ownKey: string = (requestKey || "").trim();
+
+  if (!ownKey) {
+    throw new Error("ByIdentifiedUserKey erasure request has no user key");
+  }
+
+  const keys: Set<string> = new Set<string>([ownKey]);
+
+  for (const key of otherUserKeys || []) {
+    if (key.trim()) {
+      keys.add(key.trim());
+    }
+  }
+
+  return Array.from(keys);
 }
 
 function distinctSessionIds(
@@ -305,11 +340,11 @@ export function buildProductAnalyticsErasureFilters(
       return bySessionIds(subject);
 
     case RumSessionErasureRequestType.ByIdentifiedUserKey: {
-      const userKey: string = (subject.targetValue || "").trim();
-
-      if (!userKey) {
-        throw new Error("ByIdentifiedUserKey erasure request has no user key");
-      }
+      // Every key of the user's: their rows from before a rotation carry another (#13027).
+      const userKeys: Array<string> = userKeysOf(
+        subject.targetValue,
+        subject.otherUserKeys,
+      );
 
       /*
        * More of the user's sessions remain: only the ones found go now,
@@ -321,11 +356,12 @@ export function buildProductAnalyticsErasureFilters(
 
       const months: Statement = scopedTo(subject);
 
-      months.append(
-        SQL` AND personKey = ${{
-          type: TableColumnType.Text,
-          value: `${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX}${userKey}`,
-        }}`,
+      months.append(" AND personKey").append(
+        matchUserKeys(
+          userKeys.map((userKey: string): string => {
+            return `${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX}${userKey}`;
+          }),
+        ),
       );
 
       /*
@@ -334,12 +370,7 @@ export function buildProductAnalyticsErasureFilters(
        */
       const events: Statement = scopedTo(subject);
 
-      events.append(
-        SQL` AND identifiedUserKey = ${{
-          type: TableColumnType.Text,
-          value: userKey,
-        }}`,
-      );
+      events.append(" AND identifiedUserKey").append(matchUserKeys(userKeys));
 
       return [
         ...bySessionIds(subject),
@@ -434,12 +465,14 @@ export function buildProductAnalyticsErasureFilters(
  * events (every session): the job asks both.
  *
  * An empty key is refused, not looked up: `identifiedUserKey = ''` is every
- * session in which nobody signed in.
+ * session in which nobody signed in. With otherUserKeys, the sessions that
+ * named the user under any of their keys (#13027).
  */
 export function buildProductAnalyticsUserSessionLookup(data: {
   databaseName: string;
   projectId: ObjectID;
   identifiedUserKey: string;
+  otherUserKeys?: Array<string> | undefined;
   rumApplicationId?: ObjectID | undefined;
   limit: number;
   tableName?:
@@ -447,11 +480,10 @@ export function buildProductAnalyticsUserSessionLookup(data: {
     | AnalyticsTableName.RumProductAnalyticsEvent
     | undefined;
 }): Statement {
-  const identifiedUserKey: string = data.identifiedUserKey.trim();
-
-  if (!identifiedUserKey) {
-    throw new Error("ByIdentifiedUserKey erasure request has no user key");
-  }
+  const userKeys: Array<string> = userKeysOf(
+    data.identifiedUserKey,
+    data.otherUserKeys,
+  );
 
   const statement: Statement = SQL`SELECT DISTINCT sessionId AS paSessionId FROM ${data.databaseName}.${data.tableName || AnalyticsTableName.RumProductAnalyticsSession} WHERE `;
 
@@ -461,15 +493,15 @@ export function buildProductAnalyticsUserSessionLookup(data: {
     statement.append(applicationClause(data.rumApplicationId.toString()));
   }
 
-  statement.append(
-    SQL` AND identifiedUserKey = ${{
-      type: TableColumnType.Text,
-      value: identifiedUserKey,
-    }} LIMIT ${{
-      type: TableColumnType.Number,
-      value: data.limit,
-    }}`,
-  );
+  statement
+    .append(" AND identifiedUserKey")
+    .append(matchUserKeys(userKeys))
+    .append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: data.limit,
+      }}`,
+    );
 
   return statement;
 }

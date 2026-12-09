@@ -2,6 +2,7 @@ import { DELETED_BY_USER_ID_COLUMN } from "../../../../Server/Infrastructure/Pos
 import { RecordActorUtil } from "../../../../Types/Database/RecordActor";
 import { AddFixProductionCheck1804950000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1804950000000-AddFixProductionCheck";
 import { AddExternalMcpServers1805000000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1805000000000-AddExternalMcpServers";
+import { AddExternalMcpServerToolCallTimeout1809189530000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189530000-AddExternalMcpServerToolCallTimeout";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import AutoRemediationRule from "../../../../Models/DatabaseModels/AutoRemediationRule";
 import AutoRemediationSuggestion from "../../../../Models/DatabaseModels/AutoRemediationSuggestion";
@@ -22,6 +23,10 @@ import { describe, expect, test } from "@jest/globals";
  * default, so Postgres adds it without rewriting the table. No existing row
  * is read or written. Statements are recorded against a fake QueryRunner;
  * the schema drift check runs the migration on Postgres against the models.
+ *
+ * Later migrations add columns to "ExternalMcpServer" (the time limit of a
+ * tool call): together with the table they must give exactly the columns
+ * the model stores.
  */
 
 const MIGRATION_NAME: string = "AddExternalMcpServers1805000000000";
@@ -37,7 +42,23 @@ const DROP_INDEX: RegExp = /^DROP INDEX "public"\."([A-Za-z0-9_]+)"$/;
 
 type MigrationClass = new () => MigrationInterface;
 
-async function record(direction: "up" | "down"): Promise<Array<string>> {
+// Every later migration that adds a column to "ExternalMcpServer", oldest first.
+const COLUMN_MIGRATIONS: Array<MigrationClass> = [
+  // How long one tool call may take on a server (#13148).
+  AddExternalMcpServerToolCallTimeout1809189530000,
+];
+
+const MIGRATIONS_FOLDER: string = path.join(
+  __dirname,
+  "../../../../Server/Infrastructure/Postgres/SchemaMigrations",
+);
+
+const ADDED_COLUMN: RegExp = /^ALTER TABLE "ExternalMcpServer" ADD "([^"]+)"/;
+
+async function record(
+  direction: "up" | "down",
+  migration: MigrationInterface = new AddExternalMcpServers1805000000000(),
+): Promise<Array<string>> {
   const steps: Array<string> = [];
   const runner: QueryRunner = {
     isTransactionActive: true,
@@ -45,8 +66,6 @@ async function record(direction: "up" | "down"): Promise<Array<string>> {
       steps.push(sql);
     },
   } as unknown as QueryRunner;
-  const migration: AddExternalMcpServers1805000000000 =
-    new AddExternalMcpServers1805000000000();
 
   if (direction === "up") {
     await migration.up(runner);
@@ -94,6 +113,25 @@ function columnsCreated(statement: string): Array<string> {
     .sort();
 }
 
+// The columns the later migrations add to the servers' table.
+async function addedColumnsOf(
+  migrations: Array<MigrationClass>,
+): Promise<Array<string>> {
+  const columns: Array<string> = [];
+
+  for (const migration of migrations) {
+    for (const statement of await record("up", new migration())) {
+      const match: RegExpMatchArray | null = statement.match(ADDED_COLUMN);
+
+      if (match) {
+        columns.push(match[1]!);
+      }
+    }
+  }
+
+  return columns;
+}
+
 describe("the External MCP Servers migration", () => {
   test("names itself after its timestamp", () => {
     expect(new AddExternalMcpServers1805000000000().name).toBe(MIGRATION_NAME);
@@ -137,7 +175,7 @@ describe("the External MCP Servers migration", () => {
     ).toEqual(["1805000000000-AddExternalMcpServers.ts"]);
   });
 
-  test("creates the servers' table with every column the model stores", async () => {
+  test("creates the servers' table, with the columns later migrations add, with every column the model stores", async () => {
     const server: ExternalMcpServer = new ExternalMcpServer();
     /*
      * Relations are stored as their ids; the header names are worked out
@@ -157,8 +195,35 @@ describe("the External MCP Servers migration", () => {
       .sort();
 
     expect(
-      columnsCreated(createStatement(await record("up"), "ExternalMcpServer")),
+      [
+        ...columnsCreated(
+          createStatement(await record("up"), "ExternalMcpServer"),
+        ),
+        ...(await addedColumnsOf(COLUMN_MIGRATIONS)),
+      ].sort(),
     ).toEqual(stored);
+  });
+
+  test("every migration file that adds a column to the servers' table is listed here, oldest first", () => {
+    const migrationFile: RegExp = /^\d{13}-.+\.ts$/;
+    const addsAColumn: RegExp = /ALTER TABLE "ExternalMcpServer" ADD "/;
+    const files: Array<string> = fs
+      .readdirSync(MIGRATIONS_FOLDER)
+      .filter((file: string): boolean => {
+        return (
+          migrationFile.test(file) &&
+          addsAColumn.test(
+            fs.readFileSync(path.join(MIGRATIONS_FOLDER, file), "utf8"),
+          )
+        );
+      })
+      .sort();
+
+    expect(
+      files.map((file: string): number => {
+        return parseInt(file.slice(0, 13), 10);
+      }),
+    ).toEqual(COLUMN_MIGRATIONS.map(timestampOf));
   });
 
   test("creates the two tables the rules name their servers in, keyed on both sides", async () => {

@@ -22,7 +22,9 @@ import { DataSource } from "typeorm";
  *   - the Helm chart's gateway Service under Kubernetes' default
  *     externalTrafficPolicy: everyone is the node they came through, and
  *     behind a load balancer that ends the connection itself, the load
- *     balancer.
+ *     balancer - unless it sends the PROXY protocol and the gateway reads
+ *     it (nginx.proxyProtocol, or INGRESS_PROXY_PROTOCOL on Docker
+ *     Compose, #12980).
  *
  * Only the operator can change any of these, so OneUptime says so on the
  * Admin Dashboard's Health page. What gives it away is where people sign in

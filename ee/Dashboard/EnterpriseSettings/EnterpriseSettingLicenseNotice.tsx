@@ -46,7 +46,8 @@ export type EnterpriseSettingFeature =
   | LicensedFeature.StatusPageBranding
   | LicensedFeature.StatusPageAccessControls
   | LicensedFeature.CustomNotificationChannels
-  | LicensedFeature.SessionLength;
+  | LicensedFeature.SessionLength
+  | LicensedFeature.HelpAndSupport;
 
 interface FeatureSentences {
   readOnlyTitle: string;
@@ -139,6 +140,20 @@ const FEATURE_SENTENCES: Record<EnterpriseSettingFeature, FeatureSentences> = {
     ),
     afterTheLapse: translationKey(
       "Every status page shows Powered by OneUptime, whatever this switch says. The switch is kept, and the line is hidden again as soon as a license is activated.",
+    ),
+  },
+  [LicensedFeature.HelpAndSupport]: {
+    readOnlyTitle: translationKey(
+      "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.",
+    ),
+    notIncludedTitle: translationKey(
+      "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.",
+    ),
+    graceTitle: translationKey(
+      "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.",
+    ),
+    afterTheLapse: translationKey(
+      "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.",
     ),
   },
 };

@@ -2,6 +2,9 @@
 
 Dirigez l'aide que propose OneUptime vers votre propre équipe : l'adresse de support, le chat et la page d'aide que voient les personnes, la destination de **Donner votre avis**, ce que l'authentification unique dit à quelqu'un qui a besoin d'une invitation, et les incitations à obtenir l'app mobile. Chaque élément peut rester sur la valeur de OneUptime, pointer vers une adresse ou un lien à vous, ou être masqué.
 
+> [!NOTE]
+> La personnalisation d'Aide et support fait partie de [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). L'édition Community ne comporte pas de page **Aide et support**, et chaque emplacement utilise les valeurs par défaut de OneUptime.
+
 :::cards
 - [Changer où mène l'aide](#changer-où-mène-laide) : Une seule page dans le Admin Dashboard.
 - [Ce que change chaque paramètre](#ce-que-change-chaque-paramètre) : Chaque emplacement, sa valeur par défaut et ses choix.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Chaque valeur est vérifiée comme la page la vérifie. Une valeur qui serait refusée, comme un lien `javascript:`, est écartée, et la page et le journal du serveur en donnent la raison. Les autres sont tout de même définies.
 - Laissez une valeur vide pour garder la valeur par défaut de OneUptime. `true` et `false` fonctionnent aussi pour les deux interrupteurs.
 - La page signale chaque paramètre venu de votre configuration, jusqu'à ce que vous le modifiiez.
+
+## Sans licence
+
+Après la période d'essai ou le délai de grâce, sans licence valide ou avec une licence qui n'inclut pas ces paramètres, ils ne peuvent pas être modifiés et chaque emplacement revient aux valeurs par défaut de OneUptime. Vos paramètres enregistrés sont conservés et s'appliquent de nouveau dès qu'une licence est activée. Sur l'image Community Edition, les valeurs par défaut de OneUptime s'appliquent toujours : les valeurs enregistrées restent dans la base de données et s'appliquent de nouveau lorsque vous revenez en arrière.
 
 ## Étapes suivantes
 

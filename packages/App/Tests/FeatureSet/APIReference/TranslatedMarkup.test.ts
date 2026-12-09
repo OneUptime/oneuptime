@@ -621,10 +621,21 @@ describe("the templates", () => {
       `<dd class="w-full flex-none text-sm text-ink-muted mt-1"><%= t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>`,
     );
 
+    /*
+     * Every description that holds markup: the logs entry's commands, and
+     * since then the doctor's (POST /doctor) and the findings history's
+     * (#12786).
+     */
     expect(markupDrawnEscaped(before, LOCALES)).toEqual(
-      LOCALES.map(([code]: [string, Map<string, string>]): string => {
-        return `main/master-admin-apis.ejs:1 pages.masterAdminApis.logsDesc (${code})`;
-      }),
+      ["logsDesc", "doctorDesc", "findingsHistoryDesc"].flatMap(
+        (key: string): Array<string> => {
+          return LOCALES.map(
+            ([code]: [string, Map<string, string>]): string => {
+              return `main/master-admin-apis.ejs:1 pages.masterAdminApis.${key} (${code})`;
+            },
+          );
+        },
+      ),
     );
 
     const raw: Array<TranslatedDraw> = translatedDraws(

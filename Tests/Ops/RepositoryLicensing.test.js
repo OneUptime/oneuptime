@@ -885,7 +885,15 @@ describe("ee/README.md", () => {
       "ALLOW_BILLING_WITHOUT_ENTERPRISE",
     ]) {
       expect(readme).toContain(`\`${variable}`);
-      expect(environmentConfig).toContain(`process.env["${variable}"]`);
+      // Read as it is, or by one of the shared parsers (#12876).
+      expect({
+        variable,
+        read:
+          environmentConfig.includes(`process.env["${variable}"]`) ||
+          new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+            environmentConfig,
+          ),
+      }).toEqual({ variable, read: true });
     }
 
     for (const setting of ["`auto`", "`community`", "`enterprise`"]) {

@@ -1,3 +1,5 @@
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
+import IsolatedText from "../IsolatedText/IsolatedText";
 import Link from "../Link/Link";
 import ErrorReference from "./ErrorReference";
 import WhereToLookWords from "./WhereToLookWords";
@@ -6,13 +8,18 @@ import NewVersion, {
   NewVersionAudience,
 } from "../../Utils/NewVersion/NewVersion";
 import {
+  getDiagnosticLogsUrlForReference,
   getOneUptimeHealthUrl,
   isOnOneUptimeHealth,
 } from "../../Utils/OneUptimeHealthLink";
 import { Translator } from "../../Utils/TranslateTemplate";
 import User from "../../Utils/User";
+import { getPageServerInstallKind } from "../../Utils/ServerInstallKind";
 import useTranslator from "../../Utils/UseTranslator";
-import { joinSentences } from "../../Utils/SentenceSeparator";
+import {
+  getSentenceSeparator,
+  joinSentences,
+} from "../../Utils/SentenceSeparator";
 import {
   getExplanationWords,
   readUnexplainedError,
@@ -29,7 +36,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * failed - the reference to give to whoever can look into it, with a copy
  * button. A master admin of a self-hosted server also reads where to look;
  * on a gateway's error, so does anyone on a self-hosted server, since who
- * installed it may not be signed in yet (#1741).
+ * installed it may not be signed in yet (#1741). A failure the server did
+ * explain, in words of its own, is drawn the same way with its reference
+ * (#12828): its words are why it failed.
  *
  * The shared places an error is drawn - a form's alert, a list that did not
  * load, the Error dialogs, the page that did not load - draw a message with
@@ -95,6 +104,7 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     isCloud: BILLING_ENABLED,
     isMasterAdmin: isMasterAdmin,
     isVisitor: isVisitor,
+    installKind: getPageServerInstallKind(),
   });
 
   /*
@@ -106,8 +116,24 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
     !isVisitor &&
     isMasterAdmin &&
     (error.kind === UnexplainedErrorKind.ServerWithReference ||
+      error.kind === UnexplainedErrorKind.ServerMessageWithReference ||
       error.kind === UnexplainedErrorKind.Server) &&
     !isOnOneUptimeHealth();
+
+  /*
+   * The lines every OneUptime process logged for this request, in
+   * OneUptime Health > Diagnostic Logs (#12827), which every edition has
+   * (#12830). On OneUptime Health too, whose own requests fail with a
+   * reference.
+   */
+  const logLinesReference: string | null =
+    !BILLING_ENABLED &&
+    !isVisitor &&
+    isMasterAdmin &&
+    error.kind === UnexplainedErrorKind.ServerWithReference &&
+    error.reference
+      ? error.reference
+      : null;
 
   return (
     <span className="block" data-testid="error-explanation">
@@ -124,7 +150,20 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
          * Run together as the reader's script writes two sentences: no
          * space after Japanese's or Chinese's full stop.
          */}
-        {joinSentences([say(words.why), say(words.next)])}
+        {error.kind === UnexplainedErrorKind.ServerMessageWithReference ? (
+          /*
+           * The server's own words (#12828), set apart and read the way
+           * they are written, as ErrorMessageText draws a message: its
+           * English on a Persian page keeps its full stop at its end.
+           */
+          <>
+            <IsolatedText text={say(words.why)} />
+            {getSentenceSeparator(say(words.why))}
+            {say(words.next)}
+          </>
+        ) : (
+          joinSentences([say(words.why), say(words.next)])
+        )}
       </span>
       {/*
        * On a line of its own, placed as the lines above it are: centred
@@ -134,10 +173,29 @@ const ErrorExplanation: FunctionComponent<ComponentProps> = (
       {words.whereToLook && (
         <span className="mt-2 block" data-testid="error-where-to-look">
           {/* The command in it drawn as a command, with a copy button (#7539). */}
-          <WhereToLookWords text={say(words.whereToLook)} />
-          {showHealthLink && (
+          <WhereToLookWords
+            text={say(words.whereToLook)}
+            reference={error.reference}
+          />
+          {logLinesReference && (
             <>
               {" "}
+              <Link
+                className="underline"
+                to={getDiagnosticLogsUrlForReference(logLinesReference)}
+                dataTestId="error-open-log-lines"
+              >
+                {say(UnexplainedErrorWords.openMatchingLogLines)}
+              </Link>
+            </>
+          )}
+          {showHealthLink && (
+            <>
+              {/*
+               * Two links, two actions: set apart, so they never read as
+               * one sentence. The separator brings the spaces around it.
+               */}
+              {logLinesReference ? <InlineSeparator /> : " "}
               <Link
                 className="underline"
                 to={getOneUptimeHealthUrl()}

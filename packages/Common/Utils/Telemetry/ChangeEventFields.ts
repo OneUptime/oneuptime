@@ -73,6 +73,8 @@ export enum ChangeEventSource {
   CloudHealth = "cloud-health",
   // What an OpenStack cloud's notifications, or a probe's read of Nova, said happened.
   OpenStack = "openstack",
+  // A GitHub deployment_status or release webhook.
+  GitHub = "github",
 }
 
 // The attribute keys OneUptime writes on the change events it records.
@@ -124,6 +126,15 @@ export const ChangeEventAttribute: {
   readonly AppPlatformAppId: string;
   readonly AppPlatformRevision: string;
   readonly PreviousRevision: string;
+  readonly IsRollback: string;
+  readonly PreviousCommitSha: string;
+  readonly ReleaseTag: string;
+  readonly ReleaseUrl: string;
+  readonly CommitCount: string;
+  readonly GitHubDeploymentId: string;
+  readonly GitHubDeploymentState: string;
+  readonly GitHubReleaseId: string;
+  readonly GitHubDeliveryId: string;
 } = {
   Source: "oneuptime.change.source",
   Status: "oneuptime.change.status",
@@ -220,6 +231,15 @@ export const ChangeEventAttribute: {
   AppPlatformAppId: "oneuptime.app_platform.app_id",
   AppPlatformRevision: "oneuptime.app_platform.revision",
   PreviousRevision: "oneuptime.change.previous_revision",
+  IsRollback: "oneuptime.change.is_rollback",
+  PreviousCommitSha: "oneuptime.change.previous_commit_sha",
+  ReleaseTag: "oneuptime.release.tag",
+  ReleaseUrl: "oneuptime.release.url",
+  CommitCount: "oneuptime.release.commit_count",
+  GitHubDeploymentId: "oneuptime.github.deployment_id",
+  GitHubDeploymentState: "oneuptime.github.deployment_state",
+  GitHubReleaseId: "oneuptime.github.release_id",
+  GitHubDeliveryId: "oneuptime.github.delivery_id",
 };
 
 /*
@@ -351,6 +371,15 @@ export interface ChangeEventFields {
   appPlatformAppId?: string | undefined;
   appPlatformRevision?: string | undefined;
   previousRevision?: string | undefined;
+  isRollback?: string | undefined;
+  previousCommitSha?: string | undefined;
+  releaseTag?: string | undefined;
+  releaseUrl?: string | undefined;
+  commitCount?: string | undefined;
+  gitHubDeploymentId?: string | undefined;
+  gitHubDeploymentState?: string | undefined;
+  gitHubReleaseId?: string | undefined;
+  gitHubDeliveryId?: string | undefined;
 }
 
 function firstValue(
@@ -426,6 +455,15 @@ export function readChangeEventFields(
     appPlatformAppId: read(ChangeEventAttribute.AppPlatformAppId),
     appPlatformRevision: read(ChangeEventAttribute.AppPlatformRevision),
     previousRevision: read(ChangeEventAttribute.PreviousRevision),
+    isRollback: read(ChangeEventAttribute.IsRollback),
+    previousCommitSha: read(ChangeEventAttribute.PreviousCommitSha),
+    releaseTag: read(ChangeEventAttribute.ReleaseTag),
+    releaseUrl: read(ChangeEventAttribute.ReleaseUrl),
+    commitCount: read(ChangeEventAttribute.CommitCount),
+    gitHubDeploymentId: read(ChangeEventAttribute.GitHubDeploymentId),
+    gitHubDeploymentState: read(ChangeEventAttribute.GitHubDeploymentState),
+    gitHubReleaseId: read(ChangeEventAttribute.GitHubReleaseId),
+    gitHubDeliveryId: read(ChangeEventAttribute.GitHubDeliveryId),
   };
 
   for (const key of Object.keys(fields) as Array<keyof ChangeEventFields>) {
@@ -563,6 +601,8 @@ export function describeChangeEventSource(source: string): string {
       return "the cloud provider's health events";
     case ChangeEventSource.OpenStack:
       return "the OpenStack cloud's own notifications";
+    case ChangeEventSource.GitHub:
+      return "a GitHub webhook";
     default:
       return source;
   }

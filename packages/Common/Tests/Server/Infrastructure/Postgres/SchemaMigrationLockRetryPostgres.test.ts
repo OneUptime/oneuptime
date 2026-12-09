@@ -1,11 +1,21 @@
 import OnlineDdl, {
   OnlineDdlLimits,
 } from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
+import SchemaMigrationRunnerLock, {
+  SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID,
+  SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+  SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID,
+  SchemaMigrationRunnerLockPolicy,
+} from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
   SchemaMigrationLockTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
-import logger from "../../../../Server/Utils/Logger";
+import {
+  PostgresAdvisoryLockOptions,
+  withPostgresAdvisoryLock,
+} from "../../../../Server/Utils/Database/PostgresAdvisoryLock";
+import logger, { OPERATOR_NOTICE } from "../../../../Server/Utils/Logger";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   afterAll,
@@ -18,7 +28,12 @@ import {
   test,
 } from "@jest/globals";
 import { Client } from "pg";
-import { DataSourceOptions, MigrationInterface, QueryRunner } from "typeorm";
+import {
+  DataSource,
+  DataSourceOptions,
+  MigrationInterface,
+  QueryRunner,
+} from "typeorm";
 
 /*
  * Schema migrations against a busy table, on a real Postgres.
@@ -54,6 +69,9 @@ import { DataSourceOptions, MigrationInterface, QueryRunner } from "typeorm";
  * CI runs it in .github/workflows/postgres-schema-drift.yaml. Everything it
  * creates lives in a uniquely named schema that is dropped afterwards; it
  * needs no migrated tables.
+ *
+ * The last part holds the data migrations' lock as the data and startup
+ * migrations take it (withPostgresAdvisoryLock, #13032).
  */
 // describe.skip's type is the one both branches share.
 const describePostgres: typeof describe.skip =
@@ -336,6 +354,71 @@ describePostgres("Schema migrations on a busy table, against Postgres", () => {
     await reads.stop();
 
     expect(reads.failures[0]).toContain("lock timeout");
+  });
+
+  test("a migration waiting for its lock says whose, and once applied how long it took, at LOG_LEVEL=ERROR (#12884)", async () => {
+    const said: Array<{ message: string; attributes: unknown }> = [];
+    jest
+      .spyOn(logger, "info")
+      .mockImplementation((message: unknown, attributes?: unknown) => {
+        said.push({ message: String(message), attributes: attributes });
+      });
+    const holder: Client = await holdOpen("Hot");
+    const holderPid: number = (
+      await holder.query("SELECT pg_backend_pid() AS pid")
+    ).rows[0].pid;
+    // The app's pool, in production; here a connection of the test's own.
+    const observer: DataSource = {
+      isInitialized: true,
+      query: async (sql: string, parameters?: Array<unknown>) => {
+        return (await admin.query(sql, parameters)).rows;
+      },
+    } as unknown as DataSource;
+    const waitingFor: string = `waiting for a lock held by pid ${holderPid} (`;
+
+    const run: Promise<Array<string>> =
+      SchemaMigrationRunner.runPendingMigrations(
+        options([ADD_COLUMN]),
+        { ...POLICY, lockTimeoutInMs: 0 },
+        { observer: observer, heartbeatIntervalInMs: 200 },
+      );
+
+    await until(() => {
+      return said.some((line: { message: string }) => {
+        return line.message.includes(waitingFor);
+      });
+    });
+    await holder.query("COMMIT");
+    await holder.end();
+
+    await expect(run).resolves.toEqual(["AddIsArchivedToHot1799000000001"]);
+
+    const messages: Array<string> = said.map((line: { message: string }) => {
+      return line.message;
+    });
+    const heartbeat: string = messages.find((message: string) => {
+      return message.includes(waitingFor);
+    })!;
+
+    expect(messages).toContain(
+      "Applying schema migration AddIsArchivedToHot1799000000001 (1 of 1).",
+    );
+    expect(heartbeat).toMatch(
+      /^Still applying schema migration AddIsArchivedToHot1799000000001 \(1 of 1\), \d+(ms|s) so far: waiting for a lock held by pid \d+ \(.*idle in transaction, in a transaction open \d+(ms|s)\)\.$/,
+    );
+    const applied: RegExp =
+      /^Applied schema migration AddIsArchivedToHot1799000000001 \(1 of 1\) in \d+(ms|s)\.$/;
+    expect(
+      messages.some((message: string) => {
+        return applied.test(message);
+      }),
+    ).toBe(true);
+    // Each said at every LOG_LEVEL but OFF.
+    for (const line of said) {
+      if (line.message.includes("schema migration")) {
+        expect(line.attributes).toBe(OPERATOR_NOTICE);
+      }
+    }
   });
 
   test("bounded, the migration steps aside: the app's reads never fail, and it is applied once the holder is gone", async () => {
@@ -673,3 +756,478 @@ describePostgres("Schema migrations on a busy table, against Postgres", () => {
     });
   });
 });
+
+/*
+ * Processes that apply the schema migrations when they start take turns at
+ * them (#12890), on a real Postgres.
+ *
+ * Replicas of docker compose, or of the Helm chart with migrate.enabled:
+ * false, start together and each apply the migrations. They used to run them
+ * at once: both read a migration as pending and ran it, and the one whose
+ * CREATE TABLE lost failed ("already exists"; almost no migration says IF NOT
+ * EXISTS). Here:
+ *
+ *  - two runners started together apply each migration once, and neither
+ *    fails;
+ *  - a runner that finds the lock held waits, names the session holding it,
+ *    and once it has the lock finds nothing left to apply;
+ *  - the lock outlives the idle_session_timeout the app's connections carry
+ *    while the migrations run on their own connection;
+ *  - a holder whose session ends - its process crashed - hands it on.
+ */
+describePostgres(
+  "Runners started together take turns at the schema migrations, against Postgres (#12890)",
+  () => {
+    const schema: string = `schema_migration_turns_${ObjectID.generate()
+      .toString()
+      .replace(/-/g, "")}`;
+    let admin: Client;
+    let install: number = 0;
+    let said: Array<string>;
+
+    // For the lock alone: a try every 100 ms, a word every second.
+    const LOCK_POLICY: SchemaMigrationRunnerLockPolicy = {
+      waitTimeoutInMs: 20_000,
+      pollIntervalInMs: 100,
+      logIntervalInMs: 1000,
+    };
+
+    /* The options of one install: its migrations, recorded in its table. */
+    function options(
+      migrationsTable: string,
+      migrations: Array<MigrationClass>,
+      startupOptions: string = "",
+    ): DataSourceOptions {
+      return {
+        type: "postgres",
+        host: CONNECTION.host,
+        port: CONNECTION.port,
+        username: CONNECTION.user,
+        password: CONNECTION.password,
+        database: CONNECTION.database,
+        schema,
+        entities: [],
+        synchronize: false,
+        migrations,
+        migrationsTableName: migrationsTable,
+        migrationsTransactionMode: "each",
+        migrationsRun: true,
+        extra: {
+          options: `-c search_path=${schema} ${startupOptions}`.trim(),
+          statement_timeout: 30_000,
+          query_timeout: 35_000,
+        },
+      } as DataSourceOptions;
+    }
+
+    /* A migration creating a table as OneUptime's do: no IF NOT EXISTS. */
+    function createTable(table: string, timestamp: number): MigrationClass {
+      return migration(
+        `Create${table}${timestamp}`,
+        async (queryRunner: QueryRunner) => {
+          await queryRunner.query(
+            `CREATE TABLE "${table}" ("_id" serial PRIMARY KEY)`,
+          );
+          // Long enough for the other runner to read it as pending.
+          await queryRunner.query("SELECT pg_sleep(0.2)");
+        },
+      );
+    }
+
+    async function recorded(migrationsTable: string): Promise<Array<string>> {
+      const rows: Array<{ name: string }> = (
+        await admin.query(
+          `SELECT name FROM "${schema}"."${migrationsTable}" ORDER BY id`,
+        )
+      ).rows;
+      return rows.map((row: { name: string }) => {
+        return row.name;
+      });
+    }
+
+    /* The sessions holding the schema migration lock, as pg_locks lists it. */
+    async function lockHolders(): Promise<
+      Array<{ pid: number; classid: string; objid: string }>
+    > {
+      return (
+        await admin.query(
+          `SELECT pid, classid::bigint::text AS classid, objid::bigint::text AS objid
+             FROM pg_locks
+            WHERE locktype = 'advisory' AND granted AND objsubid = 1
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = $1 AND objid = $2`,
+          [
+            SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID,
+            SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID,
+          ],
+        )
+      ).rows;
+    }
+
+    beforeAll(async () => {
+      admin = new Client(CONNECTION);
+      await admin.connect();
+      await admin.query(`CREATE SCHEMA "${schema}"`);
+    });
+
+    afterAll(async () => {
+      if (admin) {
+        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await admin.end();
+      }
+    });
+
+    beforeEach(() => {
+      install++;
+      said = [];
+      for (const level of ["debug", "warn", "error"] as const) {
+        jest.spyOn(logger, level).mockImplementation(() => {
+          return undefined as never;
+        });
+      }
+      jest.spyOn(logger, "info").mockImplementation((message: unknown) => {
+        said.push(String(message));
+        return undefined as never;
+      });
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("two runners started together against an empty schema apply each migration once, and neither fails", async () => {
+      const migrationsTable: string = `migrations_turns_${install}`;
+      const migrations: Array<MigrationClass> = [
+        createTable(`First${install}`, 1799100000001),
+        createTable(`Second${install}`, 1799100000002),
+        createTable(`Third${install}`, 1799100000003),
+      ];
+      const names: Array<string> = migrations.map(
+        (migrationClass: MigrationClass) => {
+          return new migrationClass().name as string;
+        },
+      );
+
+      const runs: Array<Array<string>> = await Promise.all([
+        SchemaMigrationRunner.runPendingMigrations(
+          options(migrationsTable, migrations),
+          POLICY,
+        ),
+        SchemaMigrationRunner.runPendingMigrations(
+          options(migrationsTable, migrations),
+          POLICY,
+        ),
+      ]);
+
+      // One applied them all in its turn; the other found none left.
+      expect(
+        runs.sort((a: Array<string>, b: Array<string>) => {
+          return b.length - a.length;
+        }),
+      ).toEqual([names, []]);
+      expect(await recorded(migrationsTable)).toEqual(names);
+      // And the lock is free again.
+      expect(await lockHolders()).toEqual([]);
+    });
+
+    test("a runner that finds the lock held waits, names the session holding it, and once it has it finds nothing left to apply", async () => {
+      const migrationsTable: string = `migrations_turns_${install}`;
+      const table: string = `Waited${install}`;
+      const migrationClass: MigrationClass = createTable(table, 1799100000004);
+      const name: string = new migrationClass().name as string;
+
+      // Another process, applying the migrations.
+      const holder: Client = new Client(CONNECTION);
+      await holder.connect();
+
+      try {
+        await holder.query("SELECT pg_advisory_lock($1::bigint)", [
+          SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+        ]);
+        const holderPid: number = (
+          await holder.query("SELECT pg_backend_pid() AS pid")
+        ).rows[0].pid;
+
+        // pg_locks lists it as the timeout error says.
+        expect(await lockHolders()).toEqual([
+          {
+            pid: holderPid,
+            classid: String(SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID),
+            objid: String(SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID),
+          },
+        ]);
+
+        const run: Promise<Array<string>> =
+          SchemaMigrationRunner.runPendingMigrations(
+            options(migrationsTable, [migrationClass]),
+            POLICY,
+          );
+
+        await until(() => {
+          return said.some((message: string) => {
+            return message.startsWith(
+              "Waiting for another OneUptime process to finish the schema migrations",
+            );
+          });
+        });
+        expect(said[0]).toContain(`Postgres session ${holderPid}`);
+
+        // The other process applies the migration, as TypeORM records it.
+        await admin.query(
+          `CREATE TABLE "${schema}"."${table}" ("_id" serial PRIMARY KEY)`,
+        );
+        await admin.query(
+          `CREATE TABLE "${schema}"."${migrationsTable}" ("id" SERIAL NOT NULL PRIMARY KEY, "timestamp" bigint NOT NULL, "name" character varying NOT NULL)`,
+        );
+        await admin.query(
+          `INSERT INTO "${schema}"."${migrationsTable}" ("timestamp", "name") VALUES ($1, $2)`,
+          [1799100000004, name],
+        );
+        await holder.query("SELECT pg_advisory_unlock($1::bigint)", [
+          SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+        ]);
+
+        expect(await run).toEqual([]);
+        expect(said[said.length - 1]).toMatch(
+          /^Another OneUptime process applied the schema migrations while this one waited \d+ s for its turn: none is pending now\.$/,
+        );
+        expect(await recorded(migrationsTable)).toEqual([name]);
+      } finally {
+        await holder.end();
+      }
+    });
+
+    test("the lock outlives the idle_session_timeout the app's connections carry, while the migrations run on their own connection", async () => {
+      // DATABASE_IDLE_SESSION_TIMEOUT_MS, 5 minutes, scaled down to 1 s.
+      const lockOptions: DataSourceOptions = options(
+        `migrations_turns_${install}`,
+        [],
+        "-c idle_session_timeout=1000",
+      );
+
+      await SchemaMigrationRunnerLock.whileHeld(
+        lockOptions,
+        async () => {
+          await new Promise((resolve: (value: unknown) => void) => {
+            setTimeout(resolve, 2500);
+          });
+          // Still held, by the session that took it.
+          expect((await lockHolders()).length).toBe(1);
+        },
+        LOCK_POLICY,
+      );
+
+      // Given up in its session: nothing to warn of.
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(await lockHolders()).toEqual([]);
+    });
+
+    test("a holder whose session ends - its process crashed - hands the lock on", async () => {
+      const lockOptions: DataSourceOptions = options(
+        `migrations_turns_${install}`,
+        [],
+      );
+      let carryOn: () => void = () => {
+        return undefined;
+      };
+      let holding: boolean = false;
+
+      const first: Promise<void> = SchemaMigrationRunnerLock.whileHeld(
+        lockOptions,
+        async () => {
+          holding = true;
+          await new Promise<void>((resolve: () => void) => {
+            carryOn = resolve;
+          });
+        },
+        LOCK_POLICY,
+      );
+
+      await until(() => {
+        return holding;
+      });
+      const holders: Array<{ pid: number }> = await lockHolders();
+      expect(holders.length).toBe(1);
+
+      // The process is gone: Postgres ends its session.
+      await admin.query("SELECT pg_terminate_backend($1)", [holders[0]!.pid]);
+
+      const waitedInMs: number = await SchemaMigrationRunnerLock.whileHeld(
+        lockOptions,
+        async (waited: number) => {
+          return waited;
+        },
+        LOCK_POLICY,
+      );
+      expect(waitedInMs).toBeLessThan(LOCK_POLICY.waitTimeoutInMs);
+
+      carryOn();
+      await first;
+      expect(await lockHolders()).toEqual([]);
+    });
+  },
+);
+
+/*
+ * #13032. The data and startup migrations take their turns as the schema
+ * migrations do. Their lock sat on a connection of the app's pool, which
+ * Postgres ends after 5 idle minutes (DATABASE_IDLE_SESSION_TIMEOUT_MS), and
+ * a long run of migrations lost it to the next process; and a process that
+ * found it held waited in pg_advisory_lock, which the pool's lock_timeout
+ * cancelled every 3 s, each time with an error in Postgres's log.
+ */
+describePostgres(
+  "The data migrations take their turns under a lock that holds, against Postgres (#13032)",
+  () => {
+    // As pg_locks lists the data migrations' key, 0x6f6e64e2_94998001.
+    const DATA_MIGRATION_LOCK_CLASS_ID: number = 0x6f6e64e2;
+    const DATA_MIGRATION_LOCK_OBJ_ID: number = 0x94998001;
+
+    // A try every 100 ms, a word every second.
+    const DATA_MIGRATION_LOCK: PostgresAdvisoryLockOptions = {
+      lockId: "8029466109966647297",
+      lock: "the data migration lock",
+      work: "the data migrations",
+      acquireTimeoutMs: 20_000,
+      pollIntervalMs: 100,
+      logIntervalMs: 1000,
+    };
+
+    let admin: Client;
+    let app: DataSource;
+    let said: Array<string>;
+
+    /* The sessions holding the lock, or waiting in Postgres for it. */
+    async function lockSessions(granted: boolean): Promise<Array<number>> {
+      return (
+        await admin.query(
+          `SELECT pid FROM pg_locks
+            WHERE locktype = 'advisory' AND granted = $3 AND objsubid = 1
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = $1 AND objid = $2`,
+          [DATA_MIGRATION_LOCK_CLASS_ID, DATA_MIGRATION_LOCK_OBJ_ID, granted],
+        )
+      ).rows.map((row: { pid: number }) => {
+        return row.pid;
+      });
+    }
+
+    beforeAll(async () => {
+      admin = new Client(CONNECTION);
+      await admin.connect();
+
+      /*
+       * The app's connection, as PostgresDatabase.getDataSource() has it:
+       * its idle_session_timeout of 5 minutes scaled down to 1 s, its
+       * lock_timeout of 3 s to 300 ms.
+       */
+      app = new DataSource({
+        type: "postgres",
+        host: CONNECTION.host,
+        port: CONNECTION.port,
+        username: CONNECTION.user,
+        password: CONNECTION.password,
+        database: CONNECTION.database,
+        entities: [],
+        synchronize: false,
+        extra: {
+          options: "-c idle_session_timeout=1000 -c lock_timeout=300",
+        },
+      } as DataSourceOptions);
+      await app.initialize();
+    });
+
+    afterAll(async () => {
+      if (app?.isInitialized) {
+        await app.destroy();
+      }
+      if (admin) {
+        await admin.end();
+      }
+    });
+
+    beforeEach(() => {
+      said = [];
+      for (const level of ["debug", "warn", "error"] as const) {
+        jest.spyOn(logger, level).mockImplementation(() => {
+          return undefined as never;
+        });
+      }
+      jest.spyOn(logger, "info").mockImplementation((message: unknown) => {
+        said.push(String(message));
+        return undefined as never;
+      });
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("the lock outlives the idle_session_timeout of the app's connections, while the migrations run", async () => {
+      await withPostgresAdvisoryLock(app, DATA_MIGRATION_LOCK, async () => {
+        await new Promise((resolve: (value: unknown) => void) => {
+          setTimeout(resolve, 2500);
+        });
+        // Still held, by the session that took it.
+        expect((await lockSessions(true)).length).toBe(1);
+      });
+
+      // Given up in its session: nothing to warn of.
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(await lockSessions(true)).toEqual([]);
+    });
+
+    test("a process that finds it held tries it rather than wait in Postgres, says whose it is, and takes its turn once it is free", async () => {
+      // Another process, running the data migrations.
+      const holder: Client = new Client(CONNECTION);
+      await holder.connect();
+
+      try {
+        await holder.query("SELECT pg_advisory_lock($1::bigint)", [
+          DATA_MIGRATION_LOCK.lockId,
+        ]);
+        const holderPid: number = (
+          await holder.query("SELECT pg_backend_pid() AS pid")
+        ).rows[0].pid;
+
+        let ran: boolean = false;
+        const turn: Promise<void> = withPostgresAdvisoryLock(
+          app,
+          DATA_MIGRATION_LOCK,
+          async () => {
+            ran = true;
+          },
+        );
+
+        await until(() => {
+          return said.some((message: string) => {
+            return message.startsWith(
+              "Waiting for another OneUptime process to finish the data migrations",
+            );
+          });
+        });
+        expect(said[0]).toContain(`Postgres session ${holderPid}`);
+
+        // Past several of the app's lock timeouts, no session waits in Postgres for it.
+        for (let sample: number = 0; sample < 10; sample++) {
+          expect(await lockSessions(false)).toEqual([]);
+          await new Promise((resolve: (value: unknown) => void) => {
+            setTimeout(resolve, 100);
+          });
+        }
+        expect(ran).toBe(false);
+
+        await holder.query("SELECT pg_advisory_unlock($1::bigint)", [
+          DATA_MIGRATION_LOCK.lockId,
+        ]);
+        await turn;
+
+        expect(ran).toBe(true);
+        expect(await lockSessions(true)).toEqual([]);
+      } finally {
+        await holder.end();
+      }
+    });
+  },
+);

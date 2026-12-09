@@ -64,6 +64,14 @@ enum EnterpriseFeature {
    * can always be removed. Only the Enterprise module enforces them.
    */
   SessionLength = "session-length",
+  /*
+   * Where the server sends its people for help: custom support address, chat
+   * link, help link, Request Demo, GitHub link, Give feedback, mobile app
+   * download link and sign-in invitation message (Admin Dashboard > Settings
+   * > Help and Support, Types/HelpAndSupport/HelpAndSupport.ts). Its runtime:
+   * while it is not active, every place uses OneUptime's defaults.
+   */
+  HelpAndSupport = "help-and-support",
 }
 
 export const ALL_ENTERPRISE_FEATURES: ReadonlyArray<EnterpriseFeature> =

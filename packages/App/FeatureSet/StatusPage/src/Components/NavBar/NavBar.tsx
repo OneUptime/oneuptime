@@ -30,6 +30,7 @@ export interface ComponentProps {
   showAnnouncementsOnStatusPage: boolean;
   showScheduledMaintenanceEventsOnStatusPage: boolean;
   showSubscriberPageOnStatusPage: boolean;
+  hasForms?: boolean | undefined;
 }
 
 interface NavItem {
@@ -141,6 +142,16 @@ const DashboardNavbar: FunctionComponent<ComponentProps> = (
           PageMap.SCHEDULED_EVENT_LIST,
           PageMap.PREVIEW_SCHEDULED_EVENT_LIST,
         ),
+        matchPrefix: true,
+      });
+    }
+
+    if (props.hasForms) {
+      addNavItem({
+        id: "requests-nav-bar-item",
+        title: t("nav.requests"),
+        icon: IconProp.ClipboardDocumentCheck,
+        route: getRoute(PageMap.REQUESTS, PageMap.PREVIEW_REQUESTS),
         matchPrefix: true,
       });
     }

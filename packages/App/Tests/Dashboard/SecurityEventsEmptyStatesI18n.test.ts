@@ -61,10 +61,12 @@ const COMPONENT_STRINGS: Array<string> = [
   "Read the setup guide",
   // SecurityEventConnectionsEmptyState
   "No security event connections yet",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.",
   "Add connection",
   "Pick a product to connect",
   "Supported products",
+  "Filter by category",
+  "All",
   "What you'll need",
   "A read-only credential",
   "A service principal, API client or API token with permission to list the product's alerts, findings or log events.",
@@ -74,6 +76,8 @@ const COMPONENT_STRINGS: Array<string> = [
    * SecurityEventProviderTile. Its button reads CONNECT_PROVIDER, one
    * sentence with the product in it ("Connect {{provider}}", 81ec8bd1666).
    */
+  "Scheduled polling",
+  "Sends alerts",
   "Setup guide",
   "(opens in a new tab)",
 ];
@@ -149,10 +153,14 @@ const RETIRED_OCSF_DESCRIPTION: string =
 const RETIRED_CONNECTIONS_DESCRIPTION: string =
   "Connect a SIEM, EDR / XDR, cloud security or identity product and OneUptime polls it on a schedule, importing each new alert, finding or log event as an OCSF security event.";
 
+const RETIRED_CONNECTIONS_OCSF_DESCRIPTION: string =
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.";
+
 const RETIRED_STRINGS: Array<string> = [
   RETIRED_EVENTS_DESCRIPTION,
   RETIRED_OCSF_DESCRIPTION,
   RETIRED_CONNECTIONS_DESCRIPTION,
+  RETIRED_CONNECTIONS_OCSF_DESCRIPTION,
   // The grey requirements box that sat above the docs cards.
   "Before you connect",
   // The heading of the eight heavy EmptyStateGuideLinks docs cards.

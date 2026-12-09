@@ -17,6 +17,7 @@ flowchart TB
 - **Label Rules** and **Owner Rules**, for every resource that has them: monitors, incidents, incident episodes, alerts, alert episodes, maintenance events, status pages, services, hosts, Kubernetes clusters, Docker hosts, Docker Swarm clusters, Podman hosts, Proxmox clusters, OpenStack clouds, VMware vCenters, XCP-ng pools, Ceph clusters, storage arrays, databases, data stores, tables, pipelines, queues, IoT fleets, serverless functions, cloud resources, RUM applications, dashboards, on-call policies, on-call schedules, incoming call policies, workflows, runbooks, network devices and SLOs.
 - **Privacy Rules**, for incidents, alerts, incident episodes and alert episodes.
 - **Monitor Rules** on a status page. These already re-sync the page whenever a rule is saved; running one re-syncs it on demand.
+- **Monitor Group Rules** on a status page, where the project has monitor groups turned on. Like monitor rules, they re-sync the page whenever a rule is saved; running one re-syncs it on demand.
 - **Monitor Rules** on an SLO. These already re-sync the SLO whenever a rule is saved; running one re-syncs the SLO's monitors on demand. See [Monitors and Monitor Rules](/docs/slo/monitor-rules).
 
 Rules that take an action rather than describe a resource — **On-Call Rules**, **Runbook Rules**, **AI rules** and **Grouping Rules** — cannot be run against existing records. Running them would page people, execute runbooks, start fixes or reorganize episodes for incidents that are already over.

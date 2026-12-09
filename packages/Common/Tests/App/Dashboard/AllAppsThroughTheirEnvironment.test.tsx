@@ -151,7 +151,7 @@ const ACCOUNTS: Array<{ provider: string; accountId: string }> = [
   { provider: "aws", accountId: BIG_ACCOUNT },
   { provider: "aws", accountId: "210987654321" },
   { provider: "gcp", accountId: "shop-prod" },
-  { provider: "azure", accountId: "d6252cc9-f01c-428b-924d-9896199f9a13" },
+  { provider: "azure", accountId: "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57" },
 ];
 const PLATFORM_BY_PROVIDER: Record<string, string> = {
   aws: "aws_ecs",
@@ -757,7 +757,7 @@ describe("the Cloud Account chip, over 12,437 environments", () => {
     ).toEqual([
       BIG_ACCOUNT,
       "210987654321",
-      "d6252cc9-f01c-428b-924d-9896199f9a13",
+      "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57",
       "shop-prod",
     ]);
   });

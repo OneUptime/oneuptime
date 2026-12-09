@@ -39,7 +39,7 @@ Web Push-aviseringar använder fortfarande VAPID-nycklar och Web Push-protokolle
 
 ## Egeninstallerad konfiguration
 
-Med den officiella mobilappen och standardreläet behöver servern inga inloggningsuppgifter för Expo. För direkt leverans via Expo konfigurerar du `EXPO_ACCESS_TOKEN` med inloggningsuppgifter som passar din apps Expo-projekt. Web Push kräver `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` och `VAPID_SUBJECT`.
+Med den officiella mobilappen och standardreläet behöver servern inga inloggningsuppgifter för Expo. För direkt leverans via Expo konfigurerar du `EXPO_ACCESS_TOKEN` med inloggningsuppgifter som passar din apps Expo-projekt. Web Push kräver ett VAPID-nyckelpar, och OneUptime skapar ett eget.
 
 | Variabel | Helm-värde | Standard | Vad den gör |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Med den officiella mobilappen och standardreläet behöver servern inga inloggni
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Tom | Vidarebefordrar mobila pushar åt andra OneUptime-servrar, med den här serverns `EXPO_ACCESS_TOKEN`. Tom betyder av, om inte `BILLING_ENABLED` är `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Tom | Den publika halvan av nyckelparet som webbläsare prenumererar med. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Tom | Den privata halvan, som signerar varje Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | En kontaktadress där webbläsarnas push-tjänster kan nå dig. |
+| `VAPID_SUBJECT` | `vapid.subject` | Tom | En kontaktadress där webbläsarnas push-tjänster kan nå dig: en `https://`-adress, eller `mailto:` och en e-postadress. Tom betyder `https://` och din `HOST`. |
 
-Generera ett VAPID-nyckelpar en gång med `npx web-push generate-vapid-keys`, och behåll det: webbläsare som prenumererade med ett nyckelpar slutar ta emot pushar när det ändras.
+Så länge båda nycklarna är tomma skapar OneUptime nyckelparet själv: `npm start` skriver ett i `config.env`, och överallt annars, som på Kubernetes, skapar OneUptime ett vid sin första start och sparar det i sin databas, med den privata nyckeln krypterad. Vill du använda ett eget nyckelpar anger du båda nycklarna. Behåll nyckelparet: webbläsare som prenumererade med ett nyckelpar slutar ta emot pushar när det ändras.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ Så länge push är avstängt:
 - Ett larm via en push-regel skickas inte. Personens jourlogg säger `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen räknar push-enheter som oanvändbara, och reservlösningen hoppar över dem. Den vars enda verifierade metod är en push-enhet visas som onåbar.
 
-För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren.
+För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Kritiska jourlarm (åsidosätter tyst läge)
 
@@ -242,7 +242,7 @@ Att Expo tar emot en push betyder inte att den nådde enheten: Apple eller Googl
 - `DeviceNotRegistered`: mobilappen har tagits bort från enheten, eller dess push-token är inte längre giltig. Se nästa avsnitt.
 - `MessageRateExceeded`: för många aviseringar skickades till enheten på kort tid. Senare pushar till den skickas som vanligt.
 - `MessageTooBig`: aviseringen var större än push-tjänsterna accepterar. OneUptime kortar aviseringar så att de får plats, så detta bör inte hända; rapportera det om det gör det.
-- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support.
+- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support. Varje push till den sortens telefon misslyckas då, så Admin Dashboard säger också att push misslyckas.
 
 När Expo avvisar en push direkt anger push-loggen orsaken med en gång. Via push-reläet fungerar det också: reläet skickar vidare Expos felkod i stället för att svara med ett serverfel.
 
@@ -258,7 +258,20 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 
 ### Admin Dashboard säger att push misslyckas
 
-Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står sedan när, och vad som svarades. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande. Skicka en test-push för att kontrollera.
+Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står också där när ett leveranskvitto säger att Apple eller Google avvisade push-inloggningsuppgifterna, trots att Expo fortsätter att ta emot pusharna. Det står sedan när, och vad som svarades eller vad du ska göra. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande; efter avvisade inloggningsuppgifter först när ett kvitto säger att en push till den sortens telefon, iPhone eller Android, levererades, ungefär 15 minuter efter att den skickades. Skicka en test-push för att kontrollera.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Nästa steg
 

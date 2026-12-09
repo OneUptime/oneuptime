@@ -2,6 +2,7 @@ import AutoRemediationApprovalSource from "../../Types/AutoRemediation/AutoRemed
 import AutoRemediationExecutionMode from "../../Types/AutoRemediation/AutoRemediationExecutionMode";
 import AutoRemediationSuggestionStatus from "../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import AutoRemediationVerificationStatus from "../../Types/AutoRemediation/AutoRemediationVerificationStatus";
+import { CompensatingRollbackStatus } from "../../Types/AutoRemediation/CompensatingAction";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
@@ -371,6 +372,72 @@ export class Service extends DatabaseService<Model> {
       .andWhere('"verificationStatus" = :fromVerificationStatus', {
         fromVerificationStatus: data.fromVerificationStatus,
       })
+      .andWhere('"deletedAt" IS NULL');
+
+    const result: UpdateResult = await queryBuilder.execute();
+
+    return result.affected || 0;
+  }
+
+  /*
+   * Single-shot atomic CAS claim for an MCP compensating rollback: one
+   * conditional UPDATE guarded on verificationStatus = Failed and
+   * mcpToolCallPlan.compensatingRollback.status being unset or NotAttempted,
+   * so concurrent verifier sweeps or worker replicas can NEVER execute
+   * compensating MCP undo calls twice for the same suggestion.
+   */
+  @CaptureSpan()
+  public async attemptMcpCompensatingRollbackClaim(data: {
+    suggestionId: ObjectID;
+    updatedMcpToolCallPlan: JSONObject;
+  }): Promise<number> {
+    const queryBuilder: UpdateQueryBuilder<Model> = this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set({
+        mcpToolCallPlan: data.updatedMcpToolCallPlan,
+      } as unknown as QueryDeepPartialEntity<Model>)
+      .where('"_id" = :id', { id: data.suggestionId.toString() })
+      .andWhere('"verificationStatus" = :verificationStatus', {
+        verificationStatus: AutoRemediationVerificationStatus.Failed,
+      })
+      .andWhere(
+        `(("mcpToolCallPlan" -> 'compensatingRollback' ->> 'status') IS NULL OR ("mcpToolCallPlan" -> 'compensatingRollback' ->> 'status') = :notAttempted)`,
+        { notAttempted: CompensatingRollbackStatus.NotAttempted },
+      )
+      .andWhere('"deletedAt" IS NULL');
+
+    const result: UpdateResult = await queryBuilder.execute();
+
+    return result.affected || 0;
+  }
+
+  /*
+   * Single-shot atomic CAS claim for a Runbook compensating rollback: one
+   * conditional UPDATE guarded on verificationStatus = Failed and
+   * runbookTrackRecord.compensatingRollback.rollbackStatus being unset or
+   * NotAttempted, so concurrent verifier sweeps can NEVER double-launch a
+   * rollback runbook for the same suggestion.
+   */
+  @CaptureSpan()
+  public async attemptRunbookCompensatingRollbackClaim(data: {
+    suggestionId: ObjectID;
+    updatedRunbookTrackRecord: JSONObject;
+  }): Promise<number> {
+    const queryBuilder: UpdateQueryBuilder<Model> = this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set({
+        runbookTrackRecord: data.updatedRunbookTrackRecord,
+      } as unknown as QueryDeepPartialEntity<Model>)
+      .where('"_id" = :id', { id: data.suggestionId.toString() })
+      .andWhere('"verificationStatus" = :verificationStatus', {
+        verificationStatus: AutoRemediationVerificationStatus.Failed,
+      })
+      .andWhere(
+        `(("runbookTrackRecord" -> 'compensatingRollback' ->> 'rollbackStatus') IS NULL OR ("runbookTrackRecord" -> 'compensatingRollback' ->> 'rollbackStatus') = :notAttempted)`,
+        { notAttempted: CompensatingRollbackStatus.NotAttempted },
+      )
       .andWhere('"deletedAt" IS NULL');
 
     const result: UpdateResult = await queryBuilder.execute();

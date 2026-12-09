@@ -26,6 +26,9 @@ import SMTPAuthenticationType from "../../Types/Email/SMTPAuthenticationType";
 import BadDataException from "../../Types/Exception/BadDataException";
 import URL from "../../Types/API/URL";
 import Model from "../../Models/DatabaseModels/ProjectSmtpConfig";
+import PartialEntity from "../../Types/Database/PartialEntity";
+import ObjectID from "../../Types/ObjectID";
+import logger from "../Utils/Logger";
 
 /*
  * The columns of a config that sign in to its mail account: the SMTP
@@ -38,6 +41,39 @@ export const PROJECT_SMTP_CONFIG_CREDENTIAL_COLUMNS: ReadonlyArray<string> = [
   "amazonSesSecretAccessKey",
   "sendgridApiKey",
   "mailgunApiKey",
+  "postmarkServerToken",
+  "resendApiKey",
+];
+
+/*
+ * The columns a config's email goes out with: its server, how it signs in,
+ * its provider's settings and who it sends as. Saved, a config starts
+ * again at untested (#12937). Its name, description and the name it sends
+ * under never stop an email.
+ */
+export const PROJECT_SMTP_CONFIG_SENDING_COLUMNS: ReadonlyArray<string> = [
+  "username",
+  "password",
+  "hostname",
+  "port",
+  "fromEmail",
+  "secure",
+  "transportType",
+  "authType",
+  "clientId",
+  "clientSecret",
+  "tokenUrl",
+  "scope",
+  "oauthProviderType",
+  "amazonSesAccessKeyId",
+  "amazonSesSecretAccessKey",
+  "amazonSesRegion",
+  "amazonSesAuthenticationType",
+  "amazonSesRoleArn",
+  "sendgridApiKey",
+  "mailgunApiKey",
+  "mailgunDomain",
+  "mailgunRegion",
   "postmarkServerToken",
   "resendApiKey",
 ];
@@ -110,6 +146,53 @@ export class Service extends DatabaseService<Model> {
     );
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * The configs an update saved their server, sign-in or sender on start
+   * again at untested (PROJECT_SMTP_CONFIG_SENDING_COLUMNS, #12937): what
+   * their sends taught was learned with the settings before, and their
+   * owners are told again if they still fail. A passive write, in one
+   * statement a config, after the update itself has passed every check.
+   */
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const data: Record<string, unknown> = onUpdate.updateBy.data as Record<
+      string,
+      unknown
+    >;
+
+    if (
+      !PROJECT_SMTP_CONFIG_SENDING_COLUMNS.some((column: string): boolean => {
+        return data[column] !== undefined;
+      })
+    ) {
+      return onUpdate;
+    }
+
+    try {
+      for (const id of updatedItemIds) {
+        await this.updateColumnsByIdWithoutHooks({
+          id: id,
+          data: {
+            sendingHealth: null,
+            failingNoticeSentToOwners: false,
+          } as unknown as PartialEntity<Model>,
+          skipUpdateDateColumn: true,
+        });
+      }
+    } catch (err) {
+      // Saved all the same: the next email through it says how it does.
+      logger.warn(
+        "Could not start a saved SMTP config again at untested after its settings were saved.",
+      );
+      logger.warn(err);
+    }
+
+    return onUpdate;
   }
 
   // A new config's Amazon SES sign-in, checked as it is written (applyAmazonSesAuthenticationRules).

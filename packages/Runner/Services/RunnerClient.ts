@@ -4,6 +4,10 @@ import RunnerIdentity from "../Utils/RunnerIdentity";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import { JSONObject } from "Common/Types/JSON";
+import {
+  RaisedLogLevel,
+  readRaisedLogLevelFromAnswer,
+} from "Common/Types/AdminDashboard/RaisedLogLevel";
 import { RUNNER_FEATURES } from "Common/Types/Runbook/RunnerFeatures";
 import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
@@ -15,7 +19,8 @@ export type ClaimedJobStepType =
   | "JavaScript"
   | "SSH"
   | "Kubernetes"
-  | "Kubectl";
+  | "Kubectl"
+  | "McpProxy";
 
 export interface ClaimedJob {
   jobId: string;
@@ -234,6 +239,11 @@ export interface HeartbeatResult {
    * Absent from a server that predates global Runners.
    */
   isGlobalRunner?: boolean | undefined;
+  /*
+   * The log level a master admin raised for the global Runner for a while
+   * (#12835), or null: LOG_LEVEL. A project's own Runner is never told one.
+   */
+  raisedLogLevel?: RaisedLogLevel | null | undefined;
 }
 
 export default class AgentClient {
@@ -246,6 +256,12 @@ export default class AgentClient {
      * ignores it.
      */
     takesCodeFixes?: boolean | undefined;
+    /*
+     * A global Runner's warnings and errors since its last heartbeat the
+     * server answered, as CheckInLogLineSender.read gives them (#12827).
+     * A server that predates them ignores them.
+     */
+    logLines?: JSONObject | undefined;
   }): Promise<HeartbeatResult> {
     const res: AxiosResponse = await http.post(
       "/heartbeat",
@@ -255,6 +271,7 @@ export default class AgentClient {
         ...(typeof data.takesCodeFixes === "boolean"
           ? { takesCodeFixes: data.takesCodeFixes }
           : {}),
+        ...(data.logLines || {}),
       }),
     );
     if (res.status >= 200 && res.status < 300) {
@@ -265,6 +282,9 @@ export default class AgentClient {
       const isGlobalRunner: unknown = (res.data as JSONObject)?.[
         "isGlobalRunner"
       ];
+
+      const raisedLogLevel: RaisedLogLevel | null =
+        readRaisedLogLevelFromAnswer(res.data);
 
       return {
         ok: true,
@@ -279,6 +299,7 @@ export default class AgentClient {
             }
           : {}),
         ...(typeof isGlobalRunner === "boolean" ? { isGlobalRunner } : {}),
+        ...(raisedLogLevel ? { raisedLogLevel } : {}),
       };
     }
     logger.error(

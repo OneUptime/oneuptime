@@ -2,13 +2,23 @@ import Database from "../../../Server/Infrastructure/PostgresDatabase";
 import DatabaseDataSourceOptions from "../../../Server/Infrastructure/Postgres/DataSourceOptions";
 import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
+  SchemaMigrationRunOptions,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import PreUpgradeBackup, {
+  PreUpgradeBackupError,
+  PreUpgradeBackupOutcome,
+} from "../../../Server/Infrastructure/Postgres/PreUpgradeBackup";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "../../../Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import * as MigrationFailureLog from "../../../Server/Utils/Database/MigrationFailureLog";
+import MigrationRunRecorder from "../../../Server/Utils/Database/MigrationRunRecorder";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
 import Sleep from "../../../Types/Sleep";
@@ -56,7 +66,13 @@ import {
  *  - a migration that could not get its locks fails the boot at once - the
  *    runner has already spent its retry window, and three more rounds of it
  *    would only hold the deploy longer - and is recorded for the admin page;
- *  - any other failure keeps the reconnect retries it always had.
+ *  - any other failure keeps the reconnect retries it always had;
+ *  - the migrations that ran are recorded on the pool, as one change for
+ *    OneUptime Health's History (#12800), and a record that cannot be
+ *    written never fails the boot;
+ *  - a runtime pod then waits for its release's ClickHouse schema, which the
+ *    migrate Job syncs right after the schema migrations, within what is
+ *    left of the same timeout (#12891).
  */
 
 const OPTIONS: DataSourceOptions = {
@@ -82,6 +98,7 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
   let record: SpyInstance<
     (options: DataSourceOptions, error: unknown) => Promise<void>
   >;
+  let clickhouseWait: SpyInstance<typeof ClickhouseSchemaSyncWait.waitForSync>;
 
   function useOptions(migrationsRun: boolean): DataSourceOptions {
     const options: DataSourceOptions = {
@@ -132,6 +149,12 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     sleep = jest.spyOn(Sleep, "sleep").mockImplementation(async () => {
       return undefined;
     });
+    // Its own suite pins it (ClickhouseSchemaSyncWait.test.ts).
+    clickhouseWait = jest
+      .spyOn(ClickhouseSchemaSyncWait, "waitForSync")
+      .mockImplementation(async () => {
+        return undefined;
+      });
     record = jest
       .spyOn(MigrationFailureLog, "recordSchemaMigrationFailureBestEffort")
       .mockImplementation(async () => {
@@ -154,8 +177,73 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     const dataSource: DataSource = await Database.connect();
 
     expect(events).toEqual(["initialize", "migrate"]);
-    expect(runner).toHaveBeenCalledWith(options);
+    /*
+     * The pool watches the migrations' heartbeat for lock waits (#12884),
+     * and the run's row is written through it (#12883); the backup an
+     * upgrade takes first is had before the first migration (#12908).
+     */
+    expect(runner).toHaveBeenCalledWith(options, SCHEMA_MIGRATION_LOCK_POLICY, {
+      observer: dataSource,
+      recorder: MigrationRunRecorder,
+      beforeApplying: expect.any(Function),
+    });
     expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("before the first migration, the backup an upgrade takes is had through the pool (#12908)", async () => {
+    useOptions(true);
+    const take: SpyInstance<typeof PreUpgradeBackup.takeBeforeMigrating> = jest
+      .spyOn(PreUpgradeBackup, "takeBeforeMigrating")
+      .mockImplementation(async () => {
+        events.push("backup");
+        return {
+          outcome: PreUpgradeBackupOutcome.Taken,
+          backupRunId: "run-1",
+        };
+      });
+    runner.mockImplementation(
+      async (
+        _options: DataSourceOptions,
+        _policy?: unknown,
+        runOptions?: SchemaMigrationRunOptions,
+      ) => {
+        await runOptions!.beforeApplying!(["AddFoo1809273000000"]);
+        events.push("migrate");
+        return ["AddFoo1809273000000"];
+      },
+    );
+
+    const dataSource: DataSource = await Database.connect();
+
+    expect(events).toEqual(["initialize", "backup", "migrate"]);
+    expect(take).toHaveBeenCalledWith({
+      database: dataSource,
+      pendingMigrations: ["AddFoo1809273000000"],
+      options: {
+        recorder: MigrationRunRecorder,
+        recorderDataSource: dataSource,
+      },
+    });
+  });
+
+  test("a backup before the upgrade that did not succeed fails the boot at once, and is no failed migration (#12908)", async () => {
+    const options: DataSourceOptions = useOptions(true);
+    const failure: PreUpgradeBackupError = new PreUpgradeBackupError(
+      "No migration ran: the backup an upgrade takes before its migrations did not succeed, as it failed: the bucket is gone.",
+    );
+    runner.mockImplementation(async () => {
+      events.push("migrate");
+      throw failure;
+    });
+
+    await expect(Database.connect()).rejects.toBe(failure);
+
+    // Not retried: a second round would queue a second backup.
+    expect(events).toEqual(["initialize", "migrate", "destroy"]);
+    expect(sleep).not.toHaveBeenCalled();
+    // The failure log records nothing for it (MigrationFailureLog.test.ts).
+    expect(record).toHaveBeenCalledWith(options, failure);
+    expect(Database.getDataSource()).toBeNull();
   });
 
   test("initialize() itself never runs them, on the app pool", async () => {
@@ -185,6 +273,44 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     expect(wait).toHaveBeenCalledTimes(1);
     expect(wait.mock.calls[0]![0]).toBe(dataSource);
     expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("a runtime pod then waits for its release's ClickHouse schema, on its pool, within what is left of the same timeout (#12891)", async () => {
+    useOptions(false);
+    let now: number = Date.parse("2026-12-04T12:00:00.000Z");
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return now;
+    });
+    // The schema migrations took four minutes to arrive.
+    wait.mockImplementation(async () => {
+      events.push("wait");
+      now += 4 * 60 * 1000;
+    });
+    clickhouseWait.mockImplementation(async () => {
+      events.push("clickhouse-wait");
+    });
+
+    const dataSource: DataSource = await Database.connect();
+
+    expect(events).toEqual(["initialize", "wait", "clickhouse-wait"]);
+    expect(clickhouseWait).toHaveBeenCalledTimes(1);
+    expect(clickhouseWait.mock.calls[0]![0]).toBe(dataSource);
+    expect(clickhouseWait.mock.calls[0]![1]).toEqual({
+      ...SCHEMA_MIGRATION_WAIT_POLICY,
+      timeoutInMs: Math.max(
+        0,
+        SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs - 4 * 60 * 1000,
+      ),
+    });
+    expect(Database.getDataSource()).toBe(dataSource);
+  });
+
+  test("a process that runs the migrations syncs ClickHouse itself, so never waits for it", async () => {
+    useOptions(true);
+
+    await Database.connect();
+
+    expect(clickhouseWait).not.toHaveBeenCalled();
   });
 
   test("a runtime pod is not connected while it waits, so it has not started", async () => {
@@ -316,6 +442,28 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     expect(Database.getDataSource()).toBeNull();
   });
 
+  test("a process that waited its whole turn while another applied them fails the boot at once (#12890)", async () => {
+    const options: DataSourceOptions = useOptions(true);
+    const failure: SchemaMigrationRunnerLockTimeoutError =
+      new SchemaMigrationRunnerLockTimeoutError({
+        waitedInMs: 900_000,
+        holder: "Postgres session 4711 from 10.0.3.7",
+      });
+    runner.mockImplementation(async () => {
+      events.push("migrate");
+      throw failure;
+    });
+
+    await expect(Database.connect()).rejects.toBe(failure);
+
+    // Not retried: that would wait 4 x 15 min for the same process.
+    expect(events).toEqual(["initialize", "migrate", "destroy"]);
+    expect(sleep).not.toHaveBeenCalled();
+    // The failure log records nothing for it (MigrationFailureLog.test.ts).
+    expect(record).toHaveBeenCalledWith(options, failure);
+    expect(Database.getDataSource()).toBeNull();
+  });
+
   test("any other failure keeps the three reconnect attempts it always had", async () => {
     useOptions(true);
     const failure: Error = new Error("Connection terminated unexpectedly");
@@ -362,5 +510,71 @@ describe("PostgresDatabase.connect() and the schema migrations", () => {
     destroy.mockRejectedValue(new Error("pool already ended"));
 
     await expect(Database.connect()).rejects.toBe(failure);
+  });
+
+  describe("what changed on the server (#12800)", () => {
+    let queries: Array<{ sql: string; parameters: Array<unknown> }>;
+
+    beforeEach(() => {
+      queries = [];
+      jest
+        .spyOn(DataSource.prototype, "query")
+        .mockImplementation(
+          async (sql: string, parameters?: Array<unknown>) => {
+            // The session check after connect is another test's.
+            if (!sql.includes(`"InstanceChangeEvent"`)) {
+              return [];
+            }
+
+            queries.push({ sql, parameters: parameters || [] });
+            events.push("record");
+            return [{ _id: "x" }];
+          },
+        );
+    });
+
+    test("the migrations that ran are recorded on the pool once they are applied, as one change", async () => {
+      useOptions(true);
+      runner.mockImplementation(async () => {
+        events.push("migrate");
+        return ["AddA1809210010000", "AddB1809210020000"];
+      });
+
+      await Database.connect();
+
+      expect(events).toEqual(["initialize", "migrate", "record"]);
+      expect(queries).toHaveLength(1);
+      expect(queries[0]!.sql).toContain(`INSERT INTO "InstanceChangeEvent"`);
+      expect(queries[0]!.parameters[1]).toBe("migrations-ran");
+      expect(queries[0]!.parameters[5]).toBe(
+        "2 schema migrations ran: AddA1809210010000, AddB1809210020000.",
+      );
+    });
+
+    test("none ran, or a pod that waits for them: nothing is recorded", async () => {
+      useOptions(true);
+      await Database.connect();
+
+      (Database as unknown as { dataSource: DataSource | null }).dataSource =
+        null;
+      useOptions(false);
+      await Database.connect();
+
+      expect(queries).toEqual([]);
+    });
+
+    test("a record that cannot be written never fails the boot", async () => {
+      useOptions(true);
+      runner.mockResolvedValue(["AddA1809210010000"]);
+      jest
+        .spyOn(DataSource.prototype, "query")
+        .mockRejectedValue(new Error("relation does not exist"));
+
+      const dataSource: DataSource = await Database.connect();
+
+      expect(Database.getDataSource()).toBe(dataSource);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+    });
   });
 });

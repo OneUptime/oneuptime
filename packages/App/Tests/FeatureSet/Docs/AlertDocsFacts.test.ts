@@ -58,6 +58,10 @@ import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { STATE_LISTS, StateListType } from "Common/Utils/StateOrder";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
 import ComponentMetadata from "Common/Types/Workflow/Component";
 import { describe, expect, it } from "@jest/globals";
@@ -110,6 +114,10 @@ const BOLD: RegExp = /\*\*([^*\n]+)\*\*/g;
 
 // A table column's title in the Dashboard's source: `title: "Severity",`.
 const COLUMN_TITLE: RegExp = /title: "([^"\n]+)",/g;
+
+// A field of a grouping rule form's Group By step, by its title: the step's switches.
+const GROUP_BY_SWITCH_TITLE: RegExp =
+  /title: "([^"\n]+)",\n\s*stepId: "group-by",/g;
 
 function boldNames(markdown: string): Array<string> {
   return Array.from(markdown.matchAll(BOLD)).map(
@@ -1848,7 +1856,13 @@ describe("who hears about an alert", () => {
   });
 
   it("finds the Alerts tab on both of a person's pages", () => {
-    expect(settingsPage).toContain('name: "Alerts",');
+    // The tab takes its name from the list links into the page share (#13163).
+    expect(settingsPage.replace(/\s+/g, "")).toContain(
+      "name:NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Alerts],children:renderSections(alerts),",
+    );
+    expect(
+      NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Alerts],
+    ).toBe("Alerts");
     expect(
       readDashboardSource("Components/NotificationRule/OnCallRuleKinds.ts"),
     ).toContain('tabName: "Alerts",');
@@ -2200,7 +2214,7 @@ describe("alert episodes and grouping rules", () => {
   );
   const KIND: GroupingRuleKind = GroupingRuleKind.Alert;
 
-  it("lists the five templates with their names and time windows, in the order they are offered", () => {
+  it("lists the six templates with their names and time windows, in the order they are offered", () => {
     const rows: Array<Array<string>> = tableRows(
       section(page, "### Start from a template"),
     ).map(tableCells);
@@ -2271,8 +2285,9 @@ describe("alert episodes and grouping rules", () => {
     );
   });
 
-  it("names the Custom step's six switches as the form draws them, and the step after it", () => {
+  it("names the Custom step's seven switches as the form draws them, and the step after it", () => {
     const own: string = section(page, "### Create your own");
+    // The form draws them in this order; #13428 added Group By Affected Resource after the others.
     const switches: Array<string> = [
       "Group By Monitor",
       "Group By Alert Severity",
@@ -2280,6 +2295,7 @@ describe("alert episodes and grouping rules", () => {
       "Group By Alert Labels",
       "Group By Monitor Labels",
       "Group By Connected Services",
+      "Group By Affected Resource",
     ];
 
     expect(rulesPage).toContain(
@@ -2290,8 +2306,17 @@ describe("alert episodes and grouping rules", () => {
       expect(rulesPage).toContain(`title: "${title}",`);
     }
 
+    // Every switch of the Group By step, and no other, in the form's order.
+    expect(
+      Array.from(rulesPage.matchAll(GROUP_BY_SWITCH_TITLE)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      ),
+    ).toEqual(switches);
+
     expect(own).toContain(
-      `adds a **Group By** step with six switches: ${switches
+      `adds a **Group By** step with seven switches: ${switches
         .slice(0, -1)
         .map((title: string): string => {
           return `**${title}**`;

@@ -9,7 +9,7 @@ import OpenTelemetryAPI, {
 } from "@opentelemetry/api";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
-import { DisableTelemetry } from "../../EnvironmentConfig";
+import SelfMonitoringState from "./SelfMonitoringState";
 import { withAlwaysSample } from "./TraceSampling";
 
 /*
@@ -124,7 +124,10 @@ function CaptureSpan(data?: {
        * decorated methods sit on ingest hot paths that run millions of
        * times per minute, so this must be a plain method call there.
        */
-      if (DisableTelemetry || !Telemetry.isSpanExportEnabled()) {
+      if (
+        SelfMonitoringState.isTelemetryDisabled() ||
+        !Telemetry.isSpanExportEnabled()
+      ) {
         return originalMethod.apply(this, args);
       }
 

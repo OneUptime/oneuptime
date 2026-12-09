@@ -2,6 +2,10 @@ import ShiftReminderLeadChips from "./ShiftReminderLeadChips";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
+import NotificationSettingsTab, {
+  NOTIFICATION_SETTINGS_SHIFT_REMINDERS_ANCHOR,
+  getNotificationSettingsTabQuery,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import Link from "Common/UI/Components/Link/Link";
@@ -30,8 +34,13 @@ const ShiftRemindersCard: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { translateString } = useTranslateValue();
 
-  const notificationSettingsRoute: Route = RouteUtil.populateRouteParams(
+  const notificationSettingsBaseRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS] as Route,
+  ).addQueryParams(
+    getNotificationSettingsTabQuery(NotificationSettingsTab.OnCall),
+  );
+  const notificationSettingsRoute: Route = new Route(
+    `${notificationSettingsBaseRoute.toString()}#${NOTIFICATION_SETTINGS_SHIFT_REMINDERS_ANCHOR}`,
   );
 
   return (

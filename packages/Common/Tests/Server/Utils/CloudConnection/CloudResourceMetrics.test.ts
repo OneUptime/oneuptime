@@ -2167,6 +2167,46 @@ describe("how an Azure resource's metrics were collected (#10291)", () => {
 
     expect(await collect()).toBeNull();
   });
+
+  test("one the inventory found Azure Monitor keeps no metrics of - a private endpoint's network interface (#12990): nothing to say, as its reads never ask", async () => {
+    resource = resourceRow();
+    connection = connectionRow({
+      lastPullResult: readSummary("success"),
+      pullState: {
+        azureResourcesWithoutMetrics: [SITE.toLowerCase()],
+        // What an earlier read kept of it says nothing now.
+        azureMetricStatus: {
+          [SITE.toLowerCase()]: {
+            metrics: {
+              bytesreceivedrate: {
+                name: "BytesReceivedRate",
+                kind: CloudMetricNotReadKind.Unsupported,
+                error:
+                  "The request includes a resource that could not be resolved, so no metrics could be returned.",
+                since: EARLIER_TODAY,
+                at: EARLIER_TODAY,
+                until: TOMORROW,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    expect(await collect()).toBeNull();
+
+    // Another resource's is no reason to say nothing of this one.
+    connection = connectionRow({
+      lastPullResult: readSummary("success"),
+      pullState: {
+        azureResourcesWithoutMetrics: [
+          "/subscriptions/other/resourcegroups/rg/providers/microsoft.network/networkinterfaces/pe-nic",
+        ],
+      },
+    });
+
+    expect((await collect())?.state).toBe(CloudMetricCollectionState.Collected);
+  });
 });
 
 describe("the read of when each name last reported", () => {

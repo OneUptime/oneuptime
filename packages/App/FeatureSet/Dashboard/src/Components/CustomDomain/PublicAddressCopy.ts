@@ -85,6 +85,8 @@ export const LIVE_CUSTOM_DOMAIN_STATES: ReadonlyArray<CustomDomainState> = [
   CustomDomainState.CertificateIssued,
   CustomDomainState.RenewalFailed,
   CustomDomainState.UsesUploadedCertificate,
+  // Still valid: it is renewed before it expires (#12972).
+  CustomDomainState.UploadedCertificateExpiring,
   CustomDomainState.VerifiedWithoutFreeCertificate,
 ];
 
@@ -399,6 +401,8 @@ export const PUBLIC_ADDRESS_TEST_IDS: {
   text: string;
   notLive: string;
   reason: string;
+  certificateError: string;
+  renewalWarning: string;
   dnsSetup: string;
   loading: string;
   error: string;
@@ -411,6 +415,8 @@ export const PUBLIC_ADDRESS_TEST_IDS: {
   text: "public-address-text",
   notLive: "public-address-not-live",
   reason: "public-address-reason",
+  certificateError: "public-address-certificate-error",
+  renewalWarning: "public-address-renewal-warning",
   dnsSetup: "public-address-dns-setup",
   loading: "public-addresses-loading",
   error: "public-addresses-error",

@@ -783,3 +783,59 @@ describe("when a token last registered (noteTokenRegistered, getTokenRegisteredA
     expect(redis.calls).toEqual([]);
   });
 });
+
+/*
+ * The kind of phone a push went to is kept with its receipt, for what the
+ * receipt says of the server's pushes on that kind (#12936): Apple's push
+ * credentials and Google's fail apart.
+ */
+describe("the kind of phone a receipt's push went to (#12936)", () => {
+  test.each(["ios", "android"])(
+    "%s is read back as it was written, written last",
+    (deviceType: string) => {
+      const kept: PendingExpoPushReceipt = receipt({
+        isOnCallPage: true,
+        isDeliveryCounted: true,
+        deviceType: deviceType,
+      });
+
+      const member: string = ExpoPushReceiptQueue.serialize(kept);
+
+      expect(ExpoPushReceiptQueue.parse(member)).toEqual(kept);
+      expect(
+        Object.keys(JSON.parse(member) as Record<string, unknown>),
+      ).toEqual([
+        "receiptId",
+        "deviceToken",
+        "via",
+        "sentAt",
+        "attempts",
+        "isOnCallPage",
+        "isDeliveryCounted",
+        "deviceType",
+      ]);
+    },
+  );
+
+  test("none: the member is as it always was", () => {
+    expect(
+      ExpoPushReceiptQueue.serialize(receipt({ deviceType: undefined })),
+    ).toBe(ExpoPushReceiptQueue.serialize(receipt()));
+  });
+
+  test.each([
+    ["a browser's", "web"],
+    ["another word", "phone"],
+    ["a number", 1],
+    ["null", null],
+  ])(
+    "%s is no kind of phone, and the receipt is still read",
+    (_name: string, deviceType: unknown) => {
+      expect(
+        ExpoPushReceiptQueue.parse(
+          JSON.stringify({ ...receipt(), deviceType: deviceType }),
+        ),
+      ).toEqual(receipt());
+    },
+  );
+});

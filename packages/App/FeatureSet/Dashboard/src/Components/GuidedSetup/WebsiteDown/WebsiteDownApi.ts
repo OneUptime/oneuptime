@@ -467,6 +467,8 @@ export default class WebsiteDownApi {
             shouldAutoEnableProbeOnNewMonitors: Boolean(
               probe.shouldAutoEnableProbeOnNewMonitors,
             ),
+            connectionStatus: probe.connectionStatus,
+            lastAlive: probe.lastAlive,
           };
         }),
         doNotAddGlobalProbesByDefaultOnNewMonitors:

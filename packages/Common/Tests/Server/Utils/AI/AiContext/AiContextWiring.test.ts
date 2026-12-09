@@ -123,6 +123,8 @@ const LEAVES_OUT_AI_CONTEXT: Record<string, string> = {
   "API/LlmProviderAPI.ts": "a provider's test call says only hello",
   "Types/Workflow/Components/AI/GenerateText.ts":
     "a workflow's prompt is written by the person who builds it",
+  "Utils/AI/AgenticStepRunner.ts":
+    "runs the AI steps of workflows and runbooks, whose prompts the people who build them write (#13296): it adds to their system prompt only how to call its read-only tools and the JSON to answer in",
   "Utils/AI/AlertAIContextBuilder.ts":
     "an alert's note draft rewrites the alert's own record",
   "Utils/AI/ScheduledMaintenanceAIContextBuilder.ts":

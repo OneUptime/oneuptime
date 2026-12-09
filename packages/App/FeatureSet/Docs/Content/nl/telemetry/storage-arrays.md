@@ -229,7 +229,7 @@ Open **Producten → Infrastructuur → Opslagarrays → Alle opslagarrays**. Na
 
 ## Dell PowerStore
 
-De agent leest een PowerStore-cluster via de PowerStore Metrics Exporter van Dell, release `powerstore-metrics-exporter_v1.0.3`. Dell publiceert die als binary, niet als image, dus bouwt de dienst `powerstore-exporter` bij de eerste start het door Dell gedocumenteerde image uit `powerstore-exporter.Dockerfile` en controleert daarbij de SHA-256 van de binary; die build heeft één keer `quay.io` en `github.com` nodig.
+De agent leest een PowerStore-cluster via de PowerStore Metrics Exporter van Dell, release `powerstore-metrics-exporter_v1.0.3`. Dell publiceert die als binary, niet als image, dus bouwt de dienst `powerstore-exporter` bij de eerste start het door Dell gedocumenteerde image uit `powerstore-exporter.Dockerfile` en controleert daarbij de SHA-256 van de binary; die build heeft één keer `public.ecr.aws` en `github.com` nodig.
 
 De exporter van Dell meldt zich aan met een gebruikersnaam en wachtwoord, want PowerStore heeft geen API-tokens. Voeg in PowerStore Manager onder _Settings → Users_ een lokale gebruiker toe die alleen voor de agent is, met de rol **Storage Operator**: de exporter leest de prestaties uit het bulkmetriekarchief van vijf minuten van PowerStore, dat hij zelf inschakelt en dat PowerStoreOS 4.1 en nieuwer vereisen, en volgens de README van Dell kan de rol Operator het niet inschakelen. Op een oudere PowerStoreOS volstaat de alleen-lezen rol **Operator** met `POWERSTORE_BULK_METRICS=false`. Alleen de exporter leest het wachtwoord, uit `.env`.
 

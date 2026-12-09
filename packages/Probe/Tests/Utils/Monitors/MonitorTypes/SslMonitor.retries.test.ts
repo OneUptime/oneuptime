@@ -47,7 +47,9 @@ import SSLMonitor, {
  * checks once, 2 checks up to three times. Only ping()'s own outer retry is
  * under test here - getSslMonitorResponse is stubbed, so getCertificate's
  * internal connect retry never runs - and the one-second sleep between
- * attempts is mocked out.
+ * attempts is mocked out. So is the post-quantum probe, which ping() runs
+ * once per check, for the result it keeps, when that result read a
+ * certificate.
  */
 
 const target: URL = URL.fromString("https://ssl-retry.example:8443/");
@@ -72,6 +74,8 @@ function attemptNumbers(response: SslResponse | null): Array<number> {
 let checkSpy = jest.spyOn(SSLMonitor, "getSslMonitorResponse");
 // eslint-disable-next-line @typescript-eslint/typedef
 let sleepSpy = jest.spyOn(Sleep, "sleep");
+// eslint-disable-next-line @typescript-eslint/typedef
+let postQuantumSpy = jest.spyOn(SSLMonitor, "probePostQuantumKeyExchange");
 
 beforeEach(() => {
   checkSpy = jest
@@ -80,6 +84,9 @@ beforeEach(() => {
       return { ...connectionFailure };
     });
   sleepSpy = jest.spyOn(Sleep, "sleep").mockResolvedValue(undefined);
+  postQuantumSpy = jest
+    .spyOn(SSLMonitor, "probePostQuantumKeyExchange")
+    .mockResolvedValue({});
 });
 
 afterEach(() => {
@@ -113,6 +120,8 @@ describe("SSLMonitor.ping retries on a persistent connection failure", () => {
     expect(response?.totalAttempts).toBe(3);
     expect(attemptNumbers(response)).toEqual([1, 2, 3]);
     expect(sleepSpy).toHaveBeenCalledTimes(2);
+    // No certificate was read, so the server is not asked about anything else.
+    expect(postQuantumSpy).not.toHaveBeenCalled();
   });
 
   test("no retry option keeps the five-attempt default", async () => {
@@ -243,8 +252,16 @@ describe.each(FAILURE_CASES)(
             "ssl-retry.example",
             8443,
             1234,
+            { probePostQuantumKeyExchange: false },
           );
         }
+        /*
+         * Once for the whole check, however many attempts it took, and only
+         * when the result it keeps read a certificate.
+         */
+        expect(postQuantumSpy).toHaveBeenCalledTimes(
+          failure.response.isOnline ? 1 : 0,
+        );
       },
     );
 
@@ -274,6 +291,11 @@ describe.each(FAILURE_CASES)(
       );
       expect(response?.probeAttempts?.[1]?.failureCause).toBeUndefined();
       expect(sleepSpy).toHaveBeenCalledTimes(1);
+      // Once, after the attempt whose result the check keeps.
+      expect(postQuantumSpy).toHaveBeenCalledTimes(1);
+      expect(postQuantumSpy.mock.invocationCallOrder[0]).toBeGreaterThan(
+        checkSpy.mock.invocationCallOrder[1] as number,
+      );
     });
   },
 );
@@ -292,6 +314,7 @@ test("a valid certificate succeeds without spending the retry budget", async () 
   expect(checkSpy).toHaveBeenCalledTimes(1);
   expect(response?.totalAttempts).toBe(1);
   expect(sleepSpy).not.toHaveBeenCalled();
+  expect(postQuantumSpy).toHaveBeenCalledTimes(1);
 });
 
 describe("SSLMonitor.ping when every attempt timed out", () => {

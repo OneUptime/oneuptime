@@ -95,11 +95,12 @@ afterEach(() => {
 });
 
 describe("reading the answer", () => {
-  test("WORKSPACE_TYPES is Slack, then Microsoft Teams, then Mattermost: the order every list uses", () => {
+  test("WORKSPACE_TYPES is Slack, then Microsoft Teams, then Mattermost, then Matrix: the order every list uses", () => {
     expect(WORKSPACE_TYPES).toEqual([
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
   });
 
@@ -170,6 +171,7 @@ describe("reading the answer", () => {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
     expect(
       getOfferedWorkspaces({ connected: null, isFresh: false, error: null }),

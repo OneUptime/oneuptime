@@ -1,5 +1,9 @@
 import CallProviderFactory from "../Providers/CallProviderFactory";
-import { getProjectTwilioConfig } from "../Utils/TwilioConfigHelper";
+import {
+  getProjectResolvedCallProviderConfig,
+  getProjectTwilioConfig,
+} from "../Utils/TwilioConfigHelper";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import { HttpProtocol, Host } from "Common/Server/EnvironmentConfig";
 import {
   AvailablePhoneNumber,
@@ -51,6 +55,31 @@ import ServerProductRoutes from "Common/Server/Utils/ServerProducts/ServerProduc
 import ProductKey from "Common/Types/Product/ProductKey";
 
 const router: ExpressRouter = Express.getRouter();
+
+async function resolveProjectPhoneNumberProvider(
+  projectCallSMSConfigId: ObjectID,
+): Promise<ICallProvider | null> {
+  if (typeof getProjectResolvedCallProviderConfig === "function") {
+    const resolved: ResolvedCallAndSmsProviderConfig | null =
+      await getProjectResolvedCallProviderConfig(projectCallSMSConfigId);
+
+    if (!resolved) {
+      return null;
+    }
+
+    return CallProviderFactory.getProviderForResolvedConfig(resolved);
+  }
+
+  const customTwilioConfig: TwilioConfig | null = await getProjectTwilioConfig(
+    projectCallSMSConfigId,
+  );
+
+  if (!customTwilioConfig) {
+    return null;
+  }
+
+  return CallProviderFactory.getProviderWithConfig(customTwilioConfig);
+}
 
 /*
  * Who may use each route: the roles of the incoming call policy the numbers
@@ -430,15 +459,11 @@ router.post(
         throw new BadDataException("Project not found");
       }
 
-      // Get project Twilio config
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(projectCallSMSConfigId);
-      if (!customTwilioConfig) {
+      const provider: ICallProvider | null =
+        await resolveProjectPhoneNumberProvider(projectCallSMSConfigId);
+      if (!provider) {
         throw new BadDataException("Project Call/SMS Config not found");
       }
-
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
       const searchOptions: {
         countryCode: string;
@@ -545,15 +570,11 @@ router.post(
         throw new BadDataException("Project not found");
       }
 
-      // Get project Twilio config
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(projectCallSMSConfigId);
-      if (!customTwilioConfig) {
+      const provider: ICallProvider | null =
+        await resolveProjectPhoneNumberProvider(projectCallSMSConfigId);
+      if (!provider) {
         throw new BadDataException("Project Call/SMS Config not found");
       }
-
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
       const numbers: OwnedPhoneNumber[] = await provider.listOwnedNumbers();
 
@@ -713,15 +734,13 @@ router.post(
         callProviderPhoneNumberId: phoneNumberId,
       });
 
-      // Get project Twilio config
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(incomingCallPolicy.projectCallSMSConfigId);
-      if (!customTwilioConfig) {
+      const provider: ICallProvider | null =
+        await resolveProjectPhoneNumberProvider(
+          incomingCallPolicy.projectCallSMSConfigId,
+        );
+      if (!provider) {
         throw new BadDataException("Project Call/SMS Config not found");
       }
-
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
       /*
        * Construct webhook URL - single endpoint for all phone numbers
@@ -898,15 +917,13 @@ router.post(
       const writeProps: DatabaseCommonInteractionProps =
         await getWritePropsFor(req);
 
-      // Get project Twilio config
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(incomingCallPolicy.projectCallSMSConfigId);
-      if (!customTwilioConfig) {
+      const provider: ICallProvider | null =
+        await resolveProjectPhoneNumberProvider(
+          incomingCallPolicy.projectCallSMSConfigId,
+        );
+      if (!provider) {
         throw new BadDataException("Project Call/SMS Config not found");
       }
-
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
       /*
        * Construct webhook URL - single endpoint for all phone numbers
@@ -1169,14 +1186,11 @@ async function releasePhoneNumberHandler(
 
     await assertConfigBelongsToProject(projectCallSMSConfigId, projectId);
 
-    const customTwilioConfig: TwilioConfig | null =
-      await getProjectTwilioConfig(projectCallSMSConfigId);
-    if (!customTwilioConfig) {
+    const provider: ICallProvider | null =
+      await resolveProjectPhoneNumberProvider(projectCallSMSConfigId);
+    if (!provider) {
       throw new BadDataException("Project Call/SMS Config not found");
     }
-
-    const provider: ICallProvider =
-      CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
     // Who releases the number: read before it is released.
     const writeProps: DatabaseCommonInteractionProps =
@@ -1277,19 +1291,16 @@ router.post(
         );
       }
 
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(projectCallSMSConfigId);
+      const provider: ICallProvider | null =
+        await resolveProjectPhoneNumberProvider(projectCallSMSConfigId);
 
-      if (!customTwilioConfig) {
+      if (!provider) {
         /*
          * Config is already gone; we cannot build a provider to release the
          * number. Nothing more to do here — treat as success.
          */
         return Response.sendJsonObjectResponse(req, res, { success: true });
       }
-
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
 
       // releaseNumber is idempotent (already-gone is treated as success).
       await provider.releaseNumber(callProviderPhoneNumberId);

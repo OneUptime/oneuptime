@@ -3,6 +3,8 @@ import { CarriedLogo } from "Common/Server/Utils/Mail/EmailCarriedLogos";
 import StatusPageCarriedLogo from "Common/Server/Utils/StatusPage/StatusPageCarriedLogo";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import ProjectSendingStatus from "Common/Server/Utils/ProjectSending/ProjectSendingStatus";
+import WorkspaceAppHealthStatus from "Common/Server/Utils/Workspace/WorkspaceAppHealthStatus";
 import ServerEmailLogWriter from "Common/Server/Utils/ServerSending/ServerEmailLogWriter";
 
 /*
@@ -44,6 +46,21 @@ export default class NotificationProcessHooks {
      * can send - to its admins in the product, and on the sign-in pages.
      */
     ServerSendingStatus.startRecordingOutcomes();
+
+    /*
+     * And how the SMS, calls and emails sent through a project's own Twilio
+     * config or mail server go, on that config, for its owners
+     * (ProjectSendingStatus, #12937): the server's status never counts them.
+     */
+    ProjectSendingStatus.startRecordingOutcomes();
+
+    /*
+     * How the Slack and Microsoft Teams apps the server runs with fare -
+     * Slack's requests refused for their signature, Microsoft Entra ID
+     * refusing the Teams bot's sign-in - for its master admins, in OneUptime
+     * Health (WorkspaceAppHealthStatus, #12944).
+     */
+    WorkspaceAppHealthStatus.startRecordingOutcomes();
 
     /*
      * The server's own email log (#6878): the emails it sends through its

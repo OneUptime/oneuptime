@@ -1052,9 +1052,14 @@ describe("the unlinked Advanced Options page", () => {
       "<PageRoute path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH} element={ <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS} searchParams={{ [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]: StatusPageSharingReportsTab.Embedded, }} /> } />",
     );
 
+    /*
+     * The URL's own segment, not a longer name that holds it: the Matrix
+     * integration's "matrix-advanced-options" section (#13453) names no URL.
+     */
+    const urlSegment: RegExp = /(^|[^\w-])advanced-options(?![\w-])/;
     const naming: Array<string> = listSources(DASHBOARD_SRC)
       .filter((file: string): boolean => {
-        return readSource(file).includes("advanced-options");
+        return urlSegment.test(readSource(file));
       })
       .map(relative);
 

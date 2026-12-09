@@ -9,7 +9,7 @@ import {
 /*
  * What the Security Events pages' tests ask of a Dashboard locale: its
  * entries, and whether a sentence is said in the language - translated, or
- * one that reads the same as the English there ("Matrix" in German), as
+ * one that reads the same as the English there ("MITRE ATT&CK" in German), as
  * the locale's i18n/Progress file or the global SameAsEnglish list says.
  */
 

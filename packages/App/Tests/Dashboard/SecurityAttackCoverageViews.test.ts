@@ -44,6 +44,9 @@ import {
 } from "../../FeatureSet/Dashboard/src/Components/SecurityEvents/AttackCoverageCopy";
 import { TRANSLATED_LOCALES } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleFiles";
 import { isSaidInLocale, readDashboardLocale } from "./SecurityLocaleSentences";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "Common/Types/Workspace/WorkspaceType";
 
 /*
  * Security Events > ATT&CK Coverage opens on the tactics: a row per tactic
@@ -454,6 +457,22 @@ describe("the page's words", () => {
       expect(ATTACK_COVERAGE_VIEW_LABELS[view]).toBeTruthy();
       expect(ATTACK_COVERAGE_DESCRIPTIONS[view]).toBeTruthy();
     }
+  });
+
+  /*
+   * A locale words a key once, for every place that looks it up. The bare
+   * "Matrix" is the Matrix chat integration's entry in the settings menus,
+   * which every language keeps as written: while this toggle said
+   * "Matrix", its translations - Matriz, Matrice, マトリクス, 矩阵 - named
+   * the integration in fourteen languages.
+   */
+  test("call the matrix the ATT&CK matrix, never the bare Matrix that names the chat integration", () => {
+    expect(ATTACK_COVERAGE_VIEW_LABELS[AttackCoverageView.Matrix]).toBe(
+      "ATT&CK matrix",
+    );
+    expect(Object.values(ATTACK_COVERAGE_VIEW_LABELS)).not.toContain(
+      getWorkspaceTypeDisplayName(WorkspaceType.Matrix),
+    );
   });
 
   test("the address keeps the matrix, and anything else opens on the tactics", () => {

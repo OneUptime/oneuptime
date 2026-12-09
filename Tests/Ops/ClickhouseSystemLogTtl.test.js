@@ -482,7 +482,10 @@ describe("docker-compose.base.yml clickhouse service", () => {
   test("the mounted host file actually exists (docker would silently create a directory otherwise)", () => {
     const volumes = composeDocument.services.clickhouse.volumes;
     const mount = volumes.find((volume) => {
-      return volume.endsWith(`:${DROP_IN_CONTAINER_PATH}`);
+      return (
+        typeof volume === "string" &&
+        volume.endsWith(`:${DROP_IN_CONTAINER_PATH}`)
+      );
     });
     expect(mount).toBeDefined();
 
@@ -508,9 +511,13 @@ describe("docker-compose.base.yml clickhouse service", () => {
   test("mounts every Clickhouse/config.d file the repo ships", () => {
     const volumes = composeDocument.services.clickhouse.volumes;
     const mountedTargets = new Set(
-      volumes.map((volume) => {
-        return volume.split(":")[1];
-      }),
+      volumes
+        .map((volume) => {
+          return typeof volume === "string"
+            ? volume.split(":")[1]
+            : volume.target;
+        })
+        .filter(Boolean),
     );
 
     const shippedFiles = fs

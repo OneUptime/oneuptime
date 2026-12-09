@@ -39,7 +39,7 @@ OneUptime 모바일 앱은 백엔드에 Expo Push 토큰을 등록합니다. 백
 
 ## 자체 호스팅 설정
 
-공식 모바일 앱과 기본 릴레이를 사용하면 서버에 Expo 자격 증명이 필요 없습니다. Expo로 직접 배달하려면 앱의 Expo 프로젝트에 맞는 자격 증명으로 `EXPO_ACCESS_TOKEN`을 구성하세요. Web Push에는 `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`가 필요합니다.
+공식 모바일 앱과 기본 릴레이를 사용하면 서버에 Expo 자격 증명이 필요 없습니다. Expo로 직접 배달하려면 앱의 Expo 프로젝트에 맞는 자격 증명으로 `EXPO_ACCESS_TOKEN`을 구성하세요. Web Push에는 VAPID 키 쌍이 필요하며, OneUptime이 자체 키 쌍을 만듭니다.
 
 | 변수 | Helm 값 | 기본값 | 하는 일 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ OneUptime 모바일 앱은 백엔드에 Expo Push 토큰을 등록합니다. 백
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 비어 있음 | 이 서버의 `EXPO_ACCESS_TOKEN`으로 다른 OneUptime 서버의 모바일 푸시를 릴레이합니다. 비어 있으면 `BILLING_ENABLED`가 `true`일 때만 켜집니다. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 비어 있음 | 브라우저가 구독할 때 쓰는 키 쌍의 공개 키. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 비어 있음 | 모든 웹 푸시에 서명하는 비공개 키. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 브라우저 푸시 서비스가 연락할 수 있는 연락처 주소. |
+| `VAPID_SUBJECT` | `vapid.subject` | 비어 있음 | 브라우저 푸시 서비스가 연락할 수 있는 연락처 주소. `https://` 주소, 또는 `mailto:`와 이메일 주소입니다. 비어 있으면 `https://`와 `HOST`입니다. |
 
-VAPID 키 쌍은 `npx web-push generate-vapid-keys`로 한 번만 생성하고 보관하세요. 한 키 쌍으로 구독한 브라우저는 키 쌍이 바뀌면 푸시를 받지 못합니다.
+두 키가 모두 비어 있는 동안에는 OneUptime이 키 쌍을 직접 만듭니다. `npm start`는 키 쌍을 `config.env`에 기록하고, Kubernetes 등 그 밖의 환경에서는 OneUptime이 처음 시작할 때 키 쌍을 만들어 개인 키를 암호화한 채 데이터베이스에 보관합니다. 직접 만든 키 쌍을 쓰려면 두 키를 모두 설정하세요. 키 쌍은 보관하세요. 한 키 쌍으로 구독한 브라우저는 키 쌍이 바뀌면 푸시를 받지 못합니다.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ Expo, 푸시 릴레이 또는 브라우저의 푸시 서비스를 통해 네트�
 - 푸시 규칙을 통한 호출은 전송되지 않습니다. 해당 사용자의 온콜 로그에는 `Push notification not sent: Push notifications are turned off on this server.`라고 기록됩니다.
 - 온콜 준비 상태는 푸시 기기를 사용할 수 없는 것으로 계산하고, 대체 전송도 이를 건너뜁니다. 인증된 방법이 푸시 기기뿐인 사람은 연결 불가로 표시됩니다.
 
-휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다.
+휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 중요 온콜 경고(무음 모드 무시)
 
@@ -242,7 +242,7 @@ Expo가 푸시를 받아들였다고 해서 기기에 도달한 것은 아닙니
 - `DeviceNotRegistered`: 모바일 앱이 기기에서 삭제되었거나, 그 푸시 토큰이 더 이상 유효하지 않습니다. 다음 섹션을 참고하세요.
 - `MessageRateExceeded`: 짧은 시간에 너무 많은 알림이 기기로 보내졌습니다. 이후의 푸시는 평소처럼 보내집니다.
 - `MessageTooBig`: 알림이 푸시 서비스가 받아들이는 크기보다 컸습니다. OneUptime은 알림을 맞게 줄이므로 이런 일은 없어야 하며, 발생하면 알려 주세요.
-- `InvalidCredentials` 또는 `MismatchSenderId`: 푸시를 보낸 Expo 프로젝트의 푸시 자격 증명이 유효하지 않습니다. `EXPO_ACCESS_TOKEN`을 쓴다면 Expo 프로젝트의 푸시 자격 증명을 확인하고, 기본 릴레이를 쓴다면 OneUptime 지원팀에 문의하세요.
+- `InvalidCredentials` 또는 `MismatchSenderId`: 푸시를 보낸 Expo 프로젝트의 푸시 자격 증명이 유효하지 않습니다. `EXPO_ACCESS_TOKEN`을 쓴다면 Expo 프로젝트의 푸시 자격 증명을 확인하고, 기본 릴레이를 쓴다면 OneUptime 지원팀에 문의하세요. 이때는 그 종류의 휴대폰으로 가는 모든 푸시가 실패하므로 Admin Dashboard에도 푸시가 실패한다고 표시됩니다.
 
 Expo가 푸시를 즉시 거부하면 푸시 로그에 바로 이유가 표시됩니다. 푸시 릴레이를 거쳐도 마찬가지입니다. 릴레이는 서버 오류로 응답하지 않고 Expo의 오류 코드를 그대로 전달합니다.
 
@@ -258,7 +258,20 @@ Expo는 모바일 앱이 기기에서 삭제되었거나 기기의 푸시 토큰
 
 ### Admin Dashboard에 푸시가 실패한다고 표시됨
 
-서버 자체 푸시 알림이 더 이상 나가지 않으면 Admin Dashboard에 푸시가 실패한다고 표시됩니다. 푸시 릴레이, Expo Push 또는 Web Push가 거부했거나 연결할 수 없었던 경우입니다. 언제부터인지, 어떤 응답이었는지도 표시됩니다. 삭제된 앱으로 보낸 푸시처럼 기기 한 대만 거부한 푸시는 세지 않습니다. 푸시가 다시 나가면 정상 작동으로 표시됩니다. 확인하려면 테스트 푸시를 보내세요.
+서버 자체 푸시 알림이 더 이상 나가지 않으면 Admin Dashboard에 푸시가 실패한다고 표시됩니다. 푸시 릴레이, Expo Push 또는 Web Push가 거부했거나 연결할 수 없었던 경우입니다. Expo는 계속 푸시를 받아들이지만 배달 수신 확인에서 Apple이나 Google이 푸시 자격 증명을 거부했다고 알려 줄 때도 그렇게 표시됩니다. 언제부터인지, 어떤 응답이었는지 또는 무엇을 해야 하는지도 표시됩니다. 삭제된 앱으로 보낸 푸시처럼 기기 한 대만 거부한 푸시는 세지 않습니다. 푸시가 다시 나가면 정상 작동으로 표시됩니다. 단, 자격 증명이 거부된 뒤에는 그 종류의 휴대폰(iPhone 또는 Android)으로 보낸 푸시가 배달되었다고 수신 확인이 알려 줄 때, 즉 보낸 지 약 15분 뒤에야 정상 작동으로 표시됩니다. 확인하려면 테스트 푸시를 보내세요.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## 다음 단계
 

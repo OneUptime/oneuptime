@@ -555,7 +555,13 @@ describe("KubernetesClusterAiAccessService.getStatusForClusterModel", () => {
       expect(boundClusterCountSpy).not.toHaveBeenCalled();
     });
 
-    it("still reports the sign-off once the last heartbeat has also aged out", async () => {
+    /*
+     * Once its last heartbeat is older than the alive window, Workers
+     * Runner:UpdateLiveStatus writes Disconnected on a Runner that stopped
+     * heartbeating too (#12963): Disconnected and stale is what a crashed
+     * Runner reads, so it is offline, never "signed off".
+     */
+    it("reads offline, not signed off, once the last heartbeat has also aged out", async () => {
       jest.spyOn(RunnerService, "findOneBy").mockResolvedValue(
         fakeRunner({
           lastAlive: OneUptimeDate.getSomeMinutesAgo(30),
@@ -569,9 +575,9 @@ describe("KubernetesClusterAiAccessService.getStatusForClusterModel", () => {
           gates: READY_GATES,
         });
 
-      // Signed off AND stale: the sign-off is the more precise explanation.
+      expect(gapCodes(status)).toEqual(["runner_offline"]);
       expect(status.gaps[0]?.title).toBe(
-        "The previous in-cluster Runner signed off",
+        "The previous in-cluster Runner is offline",
       );
       expect(status.runner?.isOnline).toBe(false);
     });

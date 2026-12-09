@@ -198,7 +198,7 @@ describe("Video Calls docs - the page", () => {
     expect(readPage()).toMatch(/^# Video Calls\n/);
   });
 
-  test("is listed under Workspace Connections, after Slack, Microsoft Teams and Mattermost", () => {
+  test("is listed under Workspace Connections, after Slack, Microsoft Teams, Mattermost and Matrix", () => {
     const links: Array<NavLink> = workspaceConnectionsGroup().links;
     const titles: Array<string> = links.map((link: NavLink): string => {
       return link.title;
@@ -208,6 +208,7 @@ describe("Video Calls docs - the page", () => {
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
       NAV_LINK_TITLE,
     ]);
     expect(

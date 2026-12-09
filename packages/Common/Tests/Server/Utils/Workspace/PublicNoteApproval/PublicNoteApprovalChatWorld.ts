@@ -115,6 +115,7 @@ export const WORKSPACES: Record<WorkspaceType, string> = {
   [WorkspaceType.Slack]: "T0TEAM",
   [WorkspaceType.MicrosoftTeams]: "tenant-xyz",
   [WorkspaceType.Mattermost]: "t".repeat(26),
+  [WorkspaceType.Matrix]: "https://matrix.internal.gov",
 };
 
 export const CHATS: Array<WorkspaceType> = [
@@ -465,6 +466,12 @@ export function sentTo(
       workspaceProjectId: WORKSPACES[WorkspaceType.Mattermost],
       channelId: `${short}${"c".repeat(26 - short.length)}`,
       messageId: `${short}${"p".repeat(26 - short.length)}`,
+    },
+    [WorkspaceType.Matrix]: {
+      workspaceType: WorkspaceType.Matrix,
+      workspaceProjectId: WORKSPACES[WorkspaceType.Matrix],
+      channelId: `!dm_${short}:matrix.internal.gov`,
+      messageId: `$evt_${short}`,
     },
   };
 

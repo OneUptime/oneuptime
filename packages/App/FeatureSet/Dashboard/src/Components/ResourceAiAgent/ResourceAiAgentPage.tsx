@@ -164,7 +164,7 @@ import {
   ResourceAiAgentSummary,
   ResourceAiRemediationMode,
 } from "Common/Types/ResourceAiAgent/ResourceAiAccess";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
@@ -954,7 +954,11 @@ function WriteAccessInstructions(props: {
 }): ReactElement {
   const translator: Translator = useTranslator();
   const commands: ResourceAiAgentWriteAccessCommands =
-    getResourceAiAgentWriteAccessCommands(props.descriptor.resourceType);
+    getResourceAiAgentWriteAccessCommands(
+      props.descriptor.resourceType,
+      // install.sh starts the agent of the release this OneUptime runs (#13276).
+      AppVersion,
+    );
 
   return (
     <AiAccessActionPanel
@@ -1617,6 +1621,8 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
           resourceId: modelId.toString(),
           identity,
           oneuptimeUrl: getConfiguredOneUptimeUrl(),
+          // The agent runs the release this OneUptime runs (#13276).
+          serverVersion: AppVersion,
         })
       : null;
 
@@ -2174,6 +2180,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
               resourceType: descriptor.resourceType,
               choice,
               doesAgentReportSettings: Boolean(agent?.posture?.aiSettings),
+              serverVersion: AppVersion,
             });
           }}
           onClose={() => {

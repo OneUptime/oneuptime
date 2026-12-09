@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import SetupGuideCard, {
   SetupGuideFrameProps,
   SetupGuideRenderContext,
@@ -44,6 +45,8 @@ const DockerDocumentationCard: FunctionComponent<ComponentProps> = (
           apiKey: context.apiKey,
           method: resolveDockerInstallMethod(context.option),
           hostName: props.hostName,
+          // The AI agent runs the release this OneUptime runs (#13276).
+          serverVersion: AppVersion,
         });
       }}
       translations={DOCKER_DOCUMENTATION_TRANSLATIONS}

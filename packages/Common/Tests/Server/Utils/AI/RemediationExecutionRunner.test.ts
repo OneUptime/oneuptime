@@ -68,8 +68,18 @@ import AIAgentRunLimitsHelper, {
 import RunnerJobStatus from "../../../../Types/Runbook/RunnerJobStatus";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
-import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
+import McpInvestigationTools from "../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
+import McpRunToolkit from "../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import ReadAudienceReader from "../../../../Server/Utils/ReadAudience/ReadAudienceReader";
 import { readAudienceOf } from "../../../Helpers/ReadAudienceFixtures";
 
@@ -345,9 +355,13 @@ async function run(): Promise<void> {
 }
 
 describe("RemediationExecutionRunner.executeRemediation", () => {
-  let runCas: jest.SpyInstance;
-  let suggestionCas: jest.SpyInstance;
-  let incidentFeed: jest.SpyInstance;
+  let runCas: SpyInstance<typeof AIRunService.attemptStatusTransition>;
+  let suggestionCas: SpyInstance<
+    typeof AutoRemediationSuggestionService.attemptStatusTransition
+  >;
+  let incidentFeed: SpyInstance<
+    typeof IncidentFeedService.createIncidentFeedItem
+  >;
 
   beforeEach(() => {
     runCas = jest
@@ -382,9 +396,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
       jest
         .spyOn(AutoRemediationSuggestionService, "findOneById")
         .mockResolvedValue(null);
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -407,9 +422,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
       mockSuggestion({
         projectId: new ObjectID("99999999-9999-4999-8999-999999999999"),
       });
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -431,9 +447,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
       mockSuggestion({
         suggestionType: AutoRemediationSuggestionType.Runbook,
       });
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -452,9 +469,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
       mockSuggestion({
         status: AutoRemediationSuggestionStatus.Suggested,
       });
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -501,10 +519,11 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
           aiRunId: new ObjectID("99999999-9999-4999-8999-999999999990"),
           ...overrides,
         });
-        const executeRun: jest.SpyInstance = jest
-          .spyOn(AIInvestigationEngine, "executeRun")
-          .mockResolvedValue(undefined as never);
-        const mcpRun: jest.SpyInstance = jest
+        const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+          jest
+            .spyOn(AIInvestigationEngine, "executeRun")
+            .mockResolvedValue(undefined as never);
+        const mcpRun: SpyInstance<typeof McpRemediationRunner.executeRun> = jest
           .spyOn(McpRemediationRunner, "executeRun")
           .mockResolvedValue(undefined as never);
 
@@ -550,9 +569,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
   describe("interrupted execution (persisted side effects from an earlier attempt)", () => {
     it("settles AutoExecuted with a verification window and never re-runs the agent", async () => {
       mockSuggestion({ commandPlan: interruptedPlanJson() });
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -612,13 +632,13 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
     it("settles NoneApplicable when AI was disabled for the project, before the rule is read", async () => {
       mockSuggestion();
       mockProject({ enableAi: false });
-      const ruleRead: jest.SpyInstance = jest.spyOn(
-        AutoRemediationRuleService,
-        "findOneById",
-      );
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const ruleRead: SpyInstance<
+        typeof AutoRemediationRuleService.findOneById
+      > = jest.spyOn(AutoRemediationRuleService, "findOneById");
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -635,9 +655,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
     it("settles NoneApplicable when the project row is gone — the gate fails closed", async () => {
       mockSuggestion();
       jest.spyOn(ProjectService, "findOneById").mockResolvedValue(null);
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -647,10 +668,8 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
 
     it("asks the project for Enable AI alone, then - past the gate - for its limits per run", async () => {
       mockHappyPathLoads();
-      const projectRead: jest.SpyInstance = jest.spyOn(
-        ProjectService,
-        "findOneById",
-      );
+      const projectRead: SpyInstance<typeof ProjectService.findOneById> =
+        jest.spyOn(ProjectService, "findOneById");
       captureRequest();
 
       await run();
@@ -680,10 +699,8 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
     it("a round the gate settles never reads the limits", async () => {
       mockHappyPathLoads();
       mockProject({ enableAi: false });
-      const projectRead: jest.SpyInstance = jest.spyOn(
-        ProjectService,
-        "findOneById",
-      );
+      const projectRead: SpyInstance<typeof ProjectService.findOneById> =
+        jest.spyOn(ProjectService, "findOneById");
 
       await run();
 
@@ -765,13 +782,14 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
 
     it("gives a RULE round its signal's remediation-ready cluster with Enable AI on — kubectl needs no other project switch", async () => {
       mockHappyPathLoads();
-      const subjectStatuses: jest.SpyInstance = jest
+      const subjectStatuses: SpyInstance<
+        typeof KubernetesClusterAiAccessService.getStatusesForSubject
+      > = jest
         .spyOn(KubernetesClusterAiAccessService, "getStatusesForSubject")
         .mockResolvedValue([clusterStatus()]);
-      const ruleRead: jest.SpyInstance = jest.spyOn(
-        AutoRemediationRuleService,
-        "findOneById",
-      );
+      const ruleRead: SpyInstance<
+        typeof AutoRemediationRuleService.findOneById
+      > = jest.spyOn(AutoRemediationRuleService, "findOneById");
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -793,17 +811,16 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
     it("stops a row that names a rule AND a cluster when Enable AI is off, before either is read — every round passes the same gate", async () => {
       mockSuggestion({ kubernetesClusterId: CLUSTER_ID });
       mockProject({ enableAi: false });
-      const clusterStatusRead: jest.SpyInstance = jest.spyOn(
-        KubernetesClusterAiAccessService,
-        "getStatusForCluster",
-      );
-      const ruleRead: jest.SpyInstance = jest.spyOn(
-        AutoRemediationRuleService,
-        "findOneById",
-      );
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const clusterStatusRead: SpyInstance<
+        typeof KubernetesClusterAiAccessService.getStatusForCluster
+      > = jest.spyOn(KubernetesClusterAiAccessService, "getStatusForCluster");
+      const ruleRead: SpyInstance<
+        typeof AutoRemediationRuleService.findOneById
+      > = jest.spyOn(AutoRemediationRuleService, "findOneById");
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -835,9 +852,10 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
 
   describe("rule gates re-checked at execution time", () => {
     async function expectNoneApplicableWithoutEngine(): Promise<void> {
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -971,7 +989,9 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
         executionMode: AutoRemediationExecutionMode.FullAuto,
         commandAllowlist: [],
       });
-      const countBy: jest.SpyInstance = jest
+      const countBy: SpyInstance<
+        typeof AutoRemediationSuggestionService.countBy
+      > = jest
         .spyOn(AutoRemediationSuggestionService, "countBy")
         .mockResolvedValue(new PositiveNumber(0));
       const request: { get: () => InvestigationRequest } = captureRequest();
@@ -1222,7 +1242,9 @@ describe("RemediationExecutionRunner.executeRemediation", () => {
         title: "Disk almost full on db-1",
         alertNumber: 7,
       } as unknown as Alert);
-      const alertFeed: jest.SpyInstance = jest
+      const alertFeed: SpyInstance<
+        typeof AlertFeedService.createAlertFeedItem
+      > = jest
         .spyOn(AlertFeedService, "createAlertFeedItem")
         .mockResolvedValue(undefined as never);
 
@@ -1348,7 +1370,10 @@ function kubectlProposal(): JSONObject {
 async function deadlinePlannedForRunKubectl(
   request: InvestigationRequest,
 ): Promise<number | undefined> {
-  const plan: jest.SpyInstance = jest.spyOn(KubectlWaitBudget, "plan");
+  const plan: SpyInstance<typeof KubectlWaitBudget.plan> = jest.spyOn(
+    KubectlWaitBudget,
+    "plan",
+  );
   jest.spyOn(KubectlJobRunner, "run").mockResolvedValue({
     jobId: ObjectID.generate().toString(),
     succeeded: true,
@@ -1375,11 +1400,17 @@ async function deadlinePlannedForRunKubectl(
 }
 
 describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () => {
-  let suggestionCas: jest.SpyInstance;
-  let suggestionUpdate: jest.SpyInstance;
-  let incidentFeed: jest.SpyInstance;
-  let countBy: jest.SpyInstance;
-  let jobFindBy: jest.SpyInstance;
+  let suggestionCas: SpyInstance<
+    typeof AutoRemediationSuggestionService.attemptStatusTransition
+  >;
+  let suggestionUpdate: SpyInstance<
+    typeof AutoRemediationSuggestionService.updateOneById
+  >;
+  let incidentFeed: SpyInstance<
+    typeof IncidentFeedService.createIncidentFeedItem
+  >;
+  let countBy: SpyInstance<typeof AutoRemediationSuggestionService.countBy>;
+  let jobFindBy: SpyInstance<typeof RunnerJobService.findBy>;
 
   /*
    * The suggestion row as the database holds it. The mock below honours
@@ -1409,7 +1440,7 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
   function mockSuggestionHonouringSelect(
     row: Record<string, unknown>,
     stripFromSelect: Array<string> = [],
-  ): jest.SpyInstance {
+  ): SpyInstance<typeof AutoRemediationSuggestionService.findOneById> {
     return jest
       .spyOn(AutoRemediationSuggestionService, "findOneById")
       .mockImplementation(
@@ -1477,8 +1508,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
   });
 
   it("runs a BypassApproval round FullAuto end-to-end: the row's executionMode is selected and honoured", async () => {
-    const findOneById: jest.SpyInstance =
-      mockSuggestionHonouringSelect(clusterRow());
+    const findOneById: SpyInstance<
+      typeof AutoRemediationSuggestionService.findOneById
+    > = mockSuggestionHonouringSelect(clusterRow());
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -1837,9 +1869,10 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
         ],
       }),
     );
-    const executeRun: jest.SpyInstance = jest
-      .spyOn(AIInvestigationEngine, "executeRun")
-      .mockResolvedValue(undefined as never);
+    const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+      jest
+        .spyOn(AIInvestigationEngine, "executeRun")
+        .mockResolvedValue(undefined as never);
 
     await run();
 
@@ -2133,7 +2166,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
    * What an unattended round's inline kubectl needs from the services: the
    * cluster's live page (clusterStatus above), a breaker slot, and a job.
    */
-  function mockInlineKubectl(): jest.SpyInstance {
+  function mockInlineKubectl(): SpyInstance<
+    typeof RunnerJobService.enqueueAiKubectlCommand
+  > {
     jest
       .spyOn(Semaphore, "lock")
       .mockResolvedValue({} as unknown as SemaphoreMutex);
@@ -2223,7 +2258,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
     it("ends by PROPOSING the refused change for one-click approval: Suggested with that command, the row no longer unattended, the workspace pinged", async () => {
       mockSuggestionHonouringSelect(clusterRow());
-      const enqueue: jest.SpyInstance = mockInlineKubectl();
+      const enqueue: SpyInstance<
+        typeof RunnerJobService.enqueueAiKubectlCommand
+      > = mockInlineKubectl();
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -2340,7 +2377,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
     it("negative control: a round that ALSO ran a safe change settles AutoExecuted for verification — the riskier one stays in the recommendations", async () => {
       mockSuggestionHonouringSelect(clusterRow());
-      const enqueue: jest.SpyInstance = mockInlineKubectl();
+      const enqueue: SpyInstance<
+        typeof RunnerJobService.enqueueAiKubectlCommand
+      > = mockInlineKubectl();
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -2422,7 +2461,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       atSettle: () => void,
     ): Promise<void> {
       mockSuggestionHonouringSelect(clusterRow());
-      const enqueue: jest.SpyInstance = mockInlineKubectl();
+      const enqueue: SpyInstance<
+        typeof RunnerJobService.enqueueAiKubectlCommand
+      > = mockInlineKubectl();
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -2627,7 +2668,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   it("a BypassApproval round executes the riskier fix inline and settles AutoExecuted, with no approval card", async () => {
     mockSuggestionHonouringSelect(clusterRow());
-    const enqueue: jest.SpyInstance = mockInlineKubectl();
+    const enqueue: SpyInstance<
+      typeof RunnerJobService.enqueueAiKubectlCommand
+    > = mockInlineKubectl();
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -2648,7 +2691,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   it("a round that only sent a READ through the execute tool changed nothing: refused, settles NoneApplicable — never AutoExecuted, never verified", async () => {
     mockSuggestionHonouringSelect(clusterRow());
-    const enqueue: jest.SpyInstance = mockInlineKubectl();
+    const enqueue: SpyInstance<
+      typeof RunnerJobService.enqueueAiKubectlCommand
+    > = mockInlineKubectl();
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -2975,9 +3020,10 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
         mockSuggestionHonouringSelect(clusterRow());
         const statusRead: jest.SpyInstance =
           KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance;
-        const executeRun: jest.SpyInstance = jest
-          .spyOn(AIInvestigationEngine, "executeRun")
-          .mockResolvedValue(undefined as never);
+        const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+          jest
+            .spyOn(AIInvestigationEngine, "executeRun")
+            .mockResolvedValue(undefined as never);
 
         await run();
 
@@ -3052,9 +3098,10 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
           ],
         }),
       );
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -3093,10 +3140,8 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       mockSuggestionHonouringSelect(
         clusterRow({ kubernetesClusterId: undefined }),
       );
-      const projectRead: jest.SpyInstance = jest.spyOn(
-        ProjectService,
-        "findOneById",
-      );
+      const projectRead: SpyInstance<typeof ProjectService.findOneById> =
+        jest.spyOn(ProjectService, "findOneById");
       jest
         .spyOn(AIInvestigationEngine, "executeRun")
         .mockResolvedValue(undefined as never);
@@ -3118,13 +3163,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       mockSuggestionHonouringSelect(
         clusterRow({ kubernetesClusterId: undefined }),
       );
-      const ruleLookup: jest.SpyInstance = jest.spyOn(
-        AutoRemediationRuleService,
-        "findOneById",
-      );
-      const executeRun: jest.SpyInstance = jest
-        .spyOn(AIInvestigationEngine, "executeRun")
-        .mockResolvedValue(undefined as never);
+      const ruleLookup: SpyInstance<
+        typeof AutoRemediationRuleService.findOneById
+      > = jest.spyOn(AutoRemediationRuleService, "findOneById");
+      const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
+        jest
+          .spyOn(AIInvestigationEngine, "executeRun")
+          .mockResolvedValue(undefined as never);
 
       await run();
 
@@ -3170,8 +3215,10 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 const JOB_ID_FOR_CONTEXT: string = "12121212-1212-4212-8212-121212121212";
 
 describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and the cluster breaker", () => {
-  let jobFindBy: jest.SpyInstance;
-  let suggestionFindBy: jest.SpyInstance;
+  let jobFindBy: SpyInstance<typeof RunnerJobService.findBy>;
+  let suggestionFindBy: SpyInstance<
+    typeof AutoRemediationSuggestionService.findBy
+  >;
 
   beforeEach(() => {
     jest
@@ -3443,10 +3490,9 @@ describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and
 
   it("does not change a cluster whose own round is still working on this same signal: kept readable, not a command target, and the model is told why", async () => {
     suggestionFindBy.mockImplementation(roundsOnCluster([clusterRound()]));
-    const enqueue: jest.SpyInstance = jest.spyOn(
-      RunnerJobService,
-      "enqueueAiKubectlCommand",
-    );
+    const enqueue: SpyInstance<
+      typeof RunnerJobService.enqueueAiKubectlCommand
+    > = jest.spyOn(RunnerJobService, "enqueueAiKubectlCommand");
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -3629,5 +3675,113 @@ describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and
     expect(suggestionFindBy).not.toHaveBeenCalled();
     const targets: ToolCallOutcome = await listedTargets(request.get());
     expect(targets.result?.rowCount).toBe(1);
+  });
+});
+
+describe("RemediationExecutionRunner: external MCP read-only tools during diagnosis", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("wires rule-scoped read-only MCP tools, deduplicates read_tool_output, and closes the toolkit on completion and error", async () => {
+    let closeCalls: number = 0;
+    const fakeToolkit: McpRunToolkit = {
+      buildTools: () => {
+        return [
+          {
+            definition: {
+              name: "list_mcp_tools",
+              description: "list",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+          {
+            definition: {
+              name: "call_mcp_tool",
+              description: "call",
+              inputSchema: { type: "object", properties: {} },
+            },
+            execute: async () => {
+              return { success: true, textForLlm: "ok" };
+            },
+          },
+        ];
+      },
+      buildPersonaAddendum: () => {
+        return "# External MCP servers\n- Kubernetes";
+      },
+      close: async (): Promise<void> => {
+        closeCalls += 1;
+      },
+    } as unknown as McpRunToolkit;
+
+    mockHappyPathLoads();
+    const forRuleCalls: Array<
+      Parameters<typeof McpInvestigationTools.forRemediationRule>[0]
+    > = [];
+    jest
+      .spyOn(McpInvestigationTools, "forRemediationRule")
+      .mockImplementation(
+        async (
+          data: Parameters<typeof McpInvestigationTools.forRemediationRule>[0],
+        ): Promise<McpRunToolkit | null> => {
+          forRuleCalls.push(data);
+          return fakeToolkit;
+        },
+      );
+    const request: { get: () => InvestigationRequest } = captureRequest();
+
+    await RemediationExecutionRunner.executeRemediation({
+      aiRunId: RUN_ID,
+      projectId: PROJECT_ID,
+      suggestionId: SUGGESTION_ID,
+      attemptCount: 1,
+    });
+
+    expect(forRuleCalls).toEqual([
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        runDeadlineAtMs: expect.any(Number),
+      }),
+    ]);
+    expect(request.get().additionalInstructions).toBe(
+      "# External MCP servers\n- Kubernetes",
+    );
+
+    const toolNames: Array<string> = (request.get().extraTools || []).map(
+      (t: ObservabilityAssistantExtraTool): string => {
+        return t.definition.name;
+      },
+    );
+    expect(toolNames).toContain("list_mcp_tools");
+    expect(toolNames).toContain("call_mcp_tool");
+    expect(
+      toolNames.filter((n: string): boolean => {
+        return n === "read_tool_output";
+      }),
+    ).toHaveLength(1);
+    expect(closeCalls).toBe(1);
+
+    // Error path: close() still runs in finally.
+    closeCalls = 0;
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockRejectedValue(new Error("engine failed"));
+
+    await expect(
+      RemediationExecutionRunner.executeRemediation({
+        aiRunId: RUN_ID,
+        projectId: PROJECT_ID,
+        suggestionId: SUGGESTION_ID,
+        attemptCount: 1,
+      }),
+    ).rejects.toThrow("engine failed");
+
+    expect(closeCalls).toBe(1);
   });
 });

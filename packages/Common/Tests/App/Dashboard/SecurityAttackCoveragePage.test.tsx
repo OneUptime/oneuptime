@@ -390,7 +390,7 @@ describe("the matrix", () => {
 
     const matrixOption: HTMLElement = within(
       screen.getByTestId("attack-coverage-view"),
-    ).getByRole("radio", { name: "Matrix" });
+    ).getByRole("radio", { name: "ATT&CK matrix" });
 
     await act(async () => {
       fireEvent.click(matrixOption);

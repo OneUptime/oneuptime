@@ -5,8 +5,13 @@ import TelemetryQueueLossWatch, {
   QueueEpochInValkey,
   QueueEpochStore,
   QueueLook,
+  QueuedJobsClient,
+  QueuedJobsPipeline,
   TelemetryQueueLossWatch as Watch,
+  readJobsWaitingByQueue,
 } from "../../../../Server/Utils/Telemetry/TelemetryQueueLossWatch";
+import { QueueName } from "../../../../Server/Infrastructure/Queue";
+import { LostQueueJobs } from "../../../../Types/Telemetry/TelemetryIngestLossReason";
 import TelemetryIngestLoss, {
   TelemetryIngestLossReason,
 } from "../../../../Server/Utils/Telemetry/TelemetryIngestLoss";
@@ -139,6 +144,7 @@ class FakeBacklog {
 interface RecordedLoss {
   receivedAt: Date;
   reason: TelemetryIngestLossReason;
+  lostQueues?: LostQueueJobs | undefined;
 }
 
 let epochsMade: number;
@@ -738,6 +744,202 @@ describe("a queue that came back empty, from the watch to the verdicts", () => {
 
     expect(plan.evaluate).toBe(false);
     expect(plan.deferredBecause).toBe(ReceivingGapReason.NotReceiving);
+  });
+});
+
+/*
+ * #12773: every queue lives in the queue's Valkey, so a loss of it takes the
+ * notifications not yet sent and the workflow runs too. Each look counts
+ * the jobs waiting in each queue, and a loss names the queues that held any
+ * at the last look.
+ */
+describe("TelemetryQueueLossWatch: the queues a loss took jobs from", () => {
+  let queued: LostQueueJobs | null;
+  let countFailure: Error | null;
+  let counted: Watch;
+
+  beforeEach(() => {
+    queued = { WorkerNotifications: 42, Workflow: 3 };
+    countFailure = null;
+    counted = new Watch({
+      store: valkey.store(),
+      readOldestUnstored: backlog.read,
+      readQueuedJobs: async (): Promise<LostQueueJobs | null> => {
+        if (countFailure) {
+          throw countFailure;
+        }
+
+        return queued;
+      },
+      recordLoss: (loss: RecordedLoss): void => {
+        recorded.push(loss);
+      },
+      newEpoch: (): string => {
+        epochsMade++;
+        return `epoch-${epochsMade}`;
+      },
+    });
+  });
+
+  test("a loss names the queues that held jobs at the last look, with how many", async () => {
+    await counted.check(at(0));
+
+    expect(counted.getLastLook()?.queuedJobs).toEqual({
+      WorkerNotifications: 42,
+      Workflow: 3,
+    });
+
+    // What waits by the time Valkey is back is not what was lost.
+    queued = { WorkerNotifications: 1 };
+    valkey.loseEverything();
+
+    expect(await counted.check(at(HEARTBEAT))).toBe(QueueLook.Lost);
+    expect(recorded).toEqual([
+      {
+        receivedAt: at(-QUEUE_LOSS_ALLOWANCE_MS),
+        reason: TelemetryIngestLossReason.QueueLost,
+        lostQueues: { WorkerNotifications: 42, Workflow: 3 },
+      },
+    ]);
+  });
+
+  test("the look that finds a loss does not carry its count forward: it may be of the queues before it", async () => {
+    await counted.check(at(0));
+    valkey.loseEverything();
+    await counted.check(at(HEARTBEAT));
+
+    expect(counted.getLastLook()?.queuedJobs).toBeUndefined();
+
+    valkey.loseEverything();
+    await counted.check(at(2 * HEARTBEAT));
+
+    expect(recorded[1]).not.toHaveProperty("lostQueues");
+  });
+
+  test("a look that found no job waiting names none", async () => {
+    queued = null;
+    await counted.check(at(0));
+    valkey.loseEverything();
+    await counted.check(at(HEARTBEAT));
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).not.toHaveProperty("lostQueues");
+  });
+
+  test("a count that fails never fails the look: the loss is still seen, without names", async () => {
+    countFailure = new Error(
+      "READONLY You can't write against a read only replica.",
+    );
+
+    expect(await counted.check(at(0))).toBe(QueueLook.First);
+
+    valkey.loseEverything();
+
+    expect(await counted.check(at(HEARTBEAT))).toBe(QueueLook.Lost);
+    expect(recorded).toEqual([
+      {
+        receivedAt: at(-QUEUE_LOSS_ALLOWANCE_MS),
+        reason: TelemetryIngestLossReason.QueueLost,
+      },
+    ]);
+  });
+});
+
+// A pipeline of the queue's connection: answers each key from `answers`.
+class FakeQueuedJobsPipeline implements QueuedJobsPipeline {
+  public commands: Array<[string, string]> = [];
+  public execs: number = 0;
+  public answers: Record<string, number | Error>;
+  public answersNothing: boolean = false;
+
+  public constructor(answers: Record<string, number | Error>) {
+    this.answers = answers;
+  }
+
+  public llen(key: string): QueuedJobsPipeline {
+    this.commands.push(["llen", key]);
+    return this;
+  }
+
+  public zcard(key: string): QueuedJobsPipeline {
+    this.commands.push(["zcard", key]);
+    return this;
+  }
+
+  public async exec(): Promise<Array<[Error | null, unknown]> | null> {
+    this.execs++;
+
+    if (this.answersNothing) {
+      return null;
+    }
+
+    return this.commands.map(
+      ([, key]: [string, string]): [Error | null, unknown] => {
+        const answer: number | Error | undefined = this.answers[key];
+
+        return answer instanceof Error ? [answer, null] : [null, answer ?? 0];
+      },
+    );
+  }
+}
+
+describe("readJobsWaitingByQueue: the jobs waiting in each queue, in one round trip", () => {
+  test("counts the wait and paused lists, the jobs with a priority, and the delayed set less each schedule's next run", async () => {
+    const pipeline: FakeQueuedJobsPipeline = new FakeQueuedJobsPipeline({
+      "bull:WorkerNotifications:wait": 30,
+      "bull:WorkerNotifications:paused": 0,
+      "bull:WorkerNotifications:prioritized": 2,
+      "bull:WorkerNotifications:delayed": 15,
+      "bull:WorkerNotifications:repeat": 5,
+      "bull:Workflow:paused": 3,
+      // Nothing but each schedule's next run, which comes back by itself.
+      "bull:Worker:delayed": 127,
+      "bull:Worker:repeat": 127,
+      // Read mid-promotion: never below none.
+      "bull:WorkerCritical:delayed": 10,
+      "bull:WorkerCritical:repeat": 12,
+    });
+
+    expect(
+      await readJobsWaitingByQueue({
+        pipeline: (): QueuedJobsPipeline => {
+          return pipeline;
+        },
+      }),
+    ).toEqual({ WorkerNotifications: 42, Workflow: 3 });
+
+    // Every queue, five reads each, sent at once.
+    expect(pipeline.execs).toBe(1);
+    expect(pipeline.commands).toHaveLength(Object.values(QueueName).length * 5);
+    expect(pipeline.commands.slice(0, 5)).toEqual([
+      ["llen", `bull:${Object.values(QueueName)[0]}:wait`],
+      ["llen", `bull:${Object.values(QueueName)[0]}:paused`],
+      ["zcard", `bull:${Object.values(QueueName)[0]}:prioritized`],
+      ["zcard", `bull:${Object.values(QueueName)[0]}:delayed`],
+      ["zcard", `bull:${Object.values(QueueName)[0]}:repeat`],
+    ]);
+  });
+
+  test("a queue whose counts could not be read is left out, and none waiting is null", async () => {
+    const pipeline: FakeQueuedJobsPipeline = new FakeQueuedJobsPipeline({
+      "bull:Telemetry:wait": new Error("WRONGTYPE"),
+      "bull:Telemetry:delayed": 9,
+      "bull:Runbook:wait": 2,
+    });
+    const client: QueuedJobsClient = {
+      pipeline: (): QueuedJobsPipeline => {
+        return pipeline;
+      },
+    };
+
+    expect(await readJobsWaitingByQueue(client)).toEqual({ Runbook: 2 });
+
+    pipeline.answers = {};
+    pipeline.commands = [];
+    expect(await readJobsWaitingByQueue(client)).toBeNull();
+
+    pipeline.answersNothing = true;
+    expect(await readJobsWaitingByQueue(client)).toBeNull();
   });
 });
 

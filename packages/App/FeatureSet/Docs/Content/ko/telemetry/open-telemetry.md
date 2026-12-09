@@ -373,7 +373,7 @@ HTTP에서는 신호마다 엔드포인트 아래에 자체 경로가 있습니�
 
 OneUptime은 웹 앱과 같은 호스트의 포트 443에서 TLS로 OTLP/gRPC를 제공합니다. `OTEL_EXPORTER_OTLP_PROTOCOL`을 `grpc`로, `OTEL_EXPORTER_OTLP_ENDPOINT`를 `https://oneuptime.com:443`으로 설정하고 같은 `x-oneuptime-token` 헤더를 보내세요. Collector에서는 `endpoint: oneuptime.com:443`과 같은 `headers`를 지정한 `otlp` 익스포터를 사용합니다.
 
-자체 호스팅 환경에서는 gRPC가 HTTPS로만 OneUptime에 도달합니다. 암호화되지 않은 HTTP(h2c) 연결은 거부됩니다. 인스턴스를 일반 HTTP로 제공한다면 OTLP/HTTP를 사용하세요.
+자체 호스팅 설치는 직접 HTTPS를 제공할 때 포트 443에서 TLS로, 그리고 OpenTelemetry 기본값인 포트 4317에서 TLS 없이 OTLP/gRPC를 받습니다. `OTEL_EXPORTER_OTLP_ENDPOINT`를 `http://your-oneuptime-host:4317`로 설정하거나(`http://`가 TLS를 끕니다), 컬렉터의 `otlp` 익스포터에서 `tls.insecure: true`를 설정하세요. 포트 443에서는 암호화되지 않은 HTTP(h2c) 연결이 거부됩니다. Docker Compose에서는 `ONEUPTIME_OTLP_GRPC_PORT`가 포트 4317을 게시하며([gRPC로 OTLP 보내기](/docs/installation/docker-compose#grpc로-otlp-보내기) 참고), Kubernetes에서는 Helm 차트의 `nginx.ports.otlpGrpc`가 게시합니다.
 
 키 설정 중 두 가지는 OTLP/HTTP에만 적용됩니다. **분당 요청 한도**와 **고정된 서비스 이름**입니다. gRPC로 보낸 데이터는 보낼 때의 `service.name`을 그대로 유지하며, 한도에도 집계되지 않습니다.
 
@@ -390,7 +390,7 @@ OneUptime은 데이터가 대기열에 들어가는 즉시 내보내기에 응�
 | `415` | — | 지원하지 않는 `Content-Encoding`입니다. | `gzip`, `deflate`, `zstd` 중 하나를 쓰거나 압축하지 마세요. |
 | `422` | `PERMISSION_DENIED` | 키가 비활성화되었거나, 허용된 출처 밖에서 사용된 브라우저 키입니다. | 키를 다시 활성화하거나 서버 키로 보내세요. |
 | `429` | `RESOURCE_EXHAUSTED` | 키의 **분당 요청 한도**에 도달했습니다. | 처음에는 아무것도 하지 않아도 됩니다. 익스포터가 `Retry-After` 시간 뒤에 다시 시도합니다. 계속 발생하면 한도를 높이세요. |
-| `503` | `UNAVAILABLE` | OneUptime이 시작 중이거나 수집 대기열을 사용할 수 없습니다. | 없음. OTLP 익스포터가 `503`을 스스로 다시 시도합니다. |
+| `503` | `UNAVAILABLE` | OneUptime이 시작 중이거나 수집 대기열을 사용할 수 없습니다. | 없음. OTLP 익스포터가 `Retry-After` 시간(5초)이 지난 뒤 `503`을 스스로 다시 시도합니다. |
 
 `401`, `402`, `413`, `415`, `422`는 OTLP 익스포터에게 영구적인 오류입니다. 익스포터는 다시 시도하지 않고 배치를 버린 뒤 오류를 로그에 남깁니다.
 

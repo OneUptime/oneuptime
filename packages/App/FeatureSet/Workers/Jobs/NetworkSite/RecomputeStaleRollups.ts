@@ -1,9 +1,11 @@
 import RunCron from "../../Utils/Cron";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import OneUptimeDate from "Common/Types/Date";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
@@ -103,10 +105,19 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
-      logger.debug(
-        `NetworkSite:RecomputeStaleRollups - Could not acquire the sweep lock; a sweep is already in flight (or Redis is unavailable). Skipping this tick: ${err}`,
-      );
-      return;
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          "NetworkSite:RecomputeStaleRollups - a sweep is already in flight. Skipping this tick.",
+        );
+        return;
+      }
+
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: "NetworkSite:RecomputeStaleRollups",
+        lock: "the sweep lock",
+        error: err,
+      });
     }
 
     try {

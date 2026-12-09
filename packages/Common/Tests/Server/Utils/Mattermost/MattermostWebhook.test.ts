@@ -591,11 +591,11 @@ describe("the words a failed connection is reported in", () => {
     ],
     [
       "DEPTH_ZERO_SELF_SIGNED_CERT",
-      "The Mattermost server's TLS certificate is not trusted (DEPTH_ZERO_SELF_SIGNED_CERT). A self-hosted install can trust its own certificate authority with NODE_EXTRA_CA_CERTS.",
+      "The Mattermost server's TLS certificate is not trusted (DEPTH_ZERO_SELF_SIGNED_CERT). A self-hosted install can trust its own certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     ],
     [
       "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-      "The Mattermost server's TLS certificate is not trusted (UNABLE_TO_VERIFY_LEAF_SIGNATURE). A self-hosted install can trust its own certificate authority with NODE_EXTRA_CA_CERTS.",
+      "The Mattermost server's TLS certificate is not trusted (UNABLE_TO_VERIFY_LEAF_SIGNATURE). A self-hosted install can trust its own certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     ],
     [
       "EPROTO",

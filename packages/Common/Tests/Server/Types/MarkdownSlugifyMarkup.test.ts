@@ -88,7 +88,9 @@ describe("slugify reads a heading's text, not its markup", () => {
     /*
      * The docs renderer escapes raw HTML an author types (convertToHTML's
      * renderer.html), so a tag typed in a heading is text on the page and
-     * its name stays in the anchor - as slugifyMarkdownHeading reads it.
+     * its name stays in the anchor - as slugifyMarkdownHeading reads it. It
+     * shows nothing of a comment (#12879), so the anchor leaves one out,
+     * but not one in a code span or after a backslash, which is text.
      */
     for (const heading of [
       "`oneuptime <resource> list`",
@@ -101,6 +103,20 @@ describe("slugify reads a heading's text, not its markup", () => {
       "Setup<br>Linux",
       "API <sup>beta</sup>",
       "Retry <!-- b > c --> Policy",
+      "Setup <!-- <strong>draft</strong> --> Steps",
+      "Retry <!-- a --> and <!-- b --> Policy",
+      "[Retry <!-- b --> policy](/docs/x) guide",
+      "**Retry <!-- b --> policy**",
+      "`Retry <!-- b --> Policy`",
+      "``Retry `<!-- b -->` Policy``",
+      "Retry ``<!-- b --> Policy",
+      "``Retry` <!-- b --> Policy`",
+      "Retry \\<!-- b --> Policy",
+      "Retry \\\\<!-- b --> Policy",
+      "Retry <!--> b --> Policy",
+      "Retry <!---> b --> Policy",
+      "Retry <!----> Policy",
+      "Retry <!-- b Policy",
     ]) {
       const html: string = await Markdown.convertToHTML(
         `## ${heading}`,
@@ -111,6 +127,43 @@ describe("slugify reads a heading's text, not its markup", () => {
       expect(id).not.toBeNull();
       expect(slugifyMarkdownHeading(heading)).toBe(id![1]);
     }
+  });
+
+  test("a heading's HTML comment is not part of its text or its anchor (#12879)", async () => {
+    /*
+     * The docs renderer shows nothing of a comment (#12879), in a heading
+     * too, so the page's anchor leaves it out. slugifyMarkdownHeading read
+     * it as escaped text, and gave links an anchor the page does not have.
+     */
+    const html: string = await Markdown.convertToHTML(
+      "## Retry <!-- b > c --> Policy",
+      MarkdownContentType.Docs,
+    );
+    const text: RegExpMatchArray | null = html.match(
+      /<span class="docs-heading__text">([^<]*)<\/span>/,
+    );
+
+    expect(html).toContain('<h2 id="retry-policy"');
+    expect(text).not.toBeNull();
+    expect(text![1]!.replace(/\s+/g, " ")).toBe("Retry Policy");
+    expect(slugifyMarkdownHeading("Retry <!-- b > c --> Policy")).toBe(
+      "retry-policy",
+    );
+    expect(
+      slugifyMarkdownHeading("Setup <!-- <strong>draft</strong> --> Steps"),
+    ).toBe("setup-steps");
+  });
+
+  test("a comment in a code span, after a backslash or never closed is text, in the anchor as on the page", () => {
+    expect(slugifyMarkdownHeading("`Retry <!-- b --> Policy`")).toBe(
+      "retry-b-policy",
+    );
+    expect(slugifyMarkdownHeading("Retry \\<!-- b --> Policy")).toBe(
+      "retry-b-policy",
+    );
+    expect(slugifyMarkdownHeading("Retry <!-- b Policy")).toBe(
+      "retry-b-policy",
+    );
   });
 });
 

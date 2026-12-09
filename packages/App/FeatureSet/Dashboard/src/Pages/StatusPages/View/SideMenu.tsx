@@ -114,6 +114,26 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Filter}
         />
+
+        {/*
+         * Monitor group rules (#13167) add monitor groups the way monitor
+         * rules add monitors, so they are listed only where the project
+         * has monitor groups turned on, as every monitor group page is.
+         */}
+        {project?.isFeatureFlagMonitorGroupsEnabled ? (
+          <SideMenuItem
+            link={{
+              title: "Monitor Group Rules",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.Squares}
+          />
+        ) : (
+          <></>
+        )}
       </SideMenuSection>
 
       {/*

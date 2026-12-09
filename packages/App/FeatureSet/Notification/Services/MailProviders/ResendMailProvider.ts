@@ -9,6 +9,7 @@ import FileAttachments, { ResendFileAttachment } from "./FileAttachments";
 import InlineImageRefusal from "./InlineImageRefusal";
 import formatMailbox, { toOneLine } from "./MailboxAddress";
 import MailProvider, { MailProviderSendOptions } from "./MailProvider";
+import MailProviderMessageId from "./MailProviderMessageId";
 import EmailMessage from "Common/Types/Email/EmailMessage";
 import {
   getCcAddresses,
@@ -117,7 +118,7 @@ export default class ResendMailProvider implements MailProvider {
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const apiKey: string = emailServer.apiKey?.trim() || "";
 
     if (!apiKey) {
@@ -135,6 +136,9 @@ export default class ResendMailProvider implements MailProvider {
 
     // One key for every try of this email.
     const idempotencyKey: string = randomUUID();
+
+    // Resend's id for the email, which its webhooks name it by (#12950).
+    let messageId: string | null = null;
 
     await HttpMailApi.withSendSlot(
       HttpMailApi.getSlotKey({
@@ -166,6 +170,10 @@ export default class ResendMailProvider implements MailProvider {
               logger.debug(
                 `Resend accepted the email (HTTP ${answer.status}).`,
               );
+              messageId = MailProviderMessageId.fromJsonAnswer(
+                answer.bodyText,
+                "id",
+              );
               return;
             }
 
@@ -178,6 +186,8 @@ export default class ResendMailProvider implements MailProvider {
         });
       },
     );
+
+    return messageId;
   }
 
   public static readError(answer: MailApiAnswer): ResendError {

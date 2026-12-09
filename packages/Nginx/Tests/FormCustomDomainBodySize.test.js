@@ -40,6 +40,7 @@ const {
   readTemplate,
   resolveLocation,
   stripComments,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 
 const { describe } = test;
@@ -167,7 +168,8 @@ function serverLabel(serverBlock) {
  * plain-HTTP one and the TLS one.
  */
 function readServers(source) {
-  const serverBlocks = getServerBlocks(source);
+  // The OTLP over gRPC port's server takes no form (#12977).
+  const serverBlocks = getServerBlocks(withoutOtlpGrpcPort(source));
 
   const primary = serverBlocks.find((block) => {
     return getDirectives(block.body, "server_name").some((directive) => {

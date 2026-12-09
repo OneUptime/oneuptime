@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-代理程式透過 Dell 的 PowerStore Metrics Exporter（版本 `powerstore-metrics-exporter_v1.0.3`）讀取 PowerStore 叢集。Dell 將它以二進位檔而非映像檔的形式發布，因此 `powerstore-exporter` 服務在第一次啟動時會依 `powerstore-exporter.Dockerfile` 建置 Dell 文件中描述的映像檔，並驗證二進位檔的 SHA-256；這次建置需要存取一次 `quay.io` 和 `github.com`。
+代理程式透過 Dell 的 PowerStore Metrics Exporter（版本 `powerstore-metrics-exporter_v1.0.3`）讀取 PowerStore 叢集。Dell 將它以二進位檔而非映像檔的形式發布，因此 `powerstore-exporter` 服務在第一次啟動時會依 `powerstore-exporter.Dockerfile` 建置 Dell 文件中描述的映像檔，並驗證二進位檔的 SHA-256；這次建置需要存取一次 `public.ecr.aws` 和 `github.com`。
 
 PowerStore 沒有 API 權杖，因此 Dell 的匯出器以使用者名稱和密碼登入。在 PowerStore Manager 的 _Settings → Users_ 下，新增一個僅供代理程式使用的本機使用者，角色為 **Storage Operator**：匯出器從 PowerStore 的五分鐘大量指標封存讀取效能資料，此封存由匯出器自行開啟，PowerStoreOS 4.1 及更新版本需要它，而根據 Dell 的 README，Operator 角色無法開啟它。在較舊的 PowerStoreOS 上，唯讀的 **Operator** 角色搭配 `POWERSTORE_BULK_METRICS=false` 就足夠。只有匯出器會從 `.env` 讀取密碼。
 

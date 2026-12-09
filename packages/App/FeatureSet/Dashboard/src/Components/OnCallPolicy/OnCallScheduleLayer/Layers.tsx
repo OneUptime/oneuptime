@@ -11,7 +11,8 @@ import {
   withDaysShown,
 } from "./LayerConfigForm";
 import { formatWindowSpan } from "./LayerSummary";
-import LayersPreview from "./LayersPreview";
+import LayersPreview, { hasGapsOutsideActiveHours } from "./LayersPreview";
+import OnCallHoursSuggestion from "./OnCallHoursSuggestion";
 import LayersSaveBar, {
   LAYERS_CONFLICT_NOT_SAVED,
   LayersSaveStatus,
@@ -94,9 +95,13 @@ import ScheduleLayersSaveUtil, {
   ScheduleLayersState,
 } from "Common/Types/OnCallDutyPolicy/ScheduleLayersSave";
 import ScheduleShiftUtil, {
+  OnCallShift,
   ScheduleCoverageState,
   ScheduleCoverageStatus,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
+import ScheduleOnCallHours, {
+  OnCallHoursWindow,
+} from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
@@ -150,6 +155,8 @@ export interface ComponentProps {
 // The layers and their people as one read gives them.
 interface LoadedLayers {
   timezone: string | undefined;
+  // The schedule covers only its layers' active hours (#12654).
+  coversOnlyActiveHours: boolean;
   // In priority order, the highest first.
   layers: Array<OnCallDutyPolicyScheduleLayer>;
   // By layer id, each in turn order.
@@ -240,6 +247,13 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [scheduleTimezone, setScheduleTimezone] = React.useState<
     string | undefined
   >(undefined);
+
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654), set
+   * by the switch on its Overview: its coverage is then read against them.
+   */
+  const [coversOnlyActiveHours, setCoversOnlyActiveHours] =
+    React.useState<boolean>(false);
 
   // The first read of the layers failed: the page says so instead of the layers.
   const [error, setError] = React.useState<string>("");
@@ -421,6 +435,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           id: props.onCallDutyPolicyScheduleId,
           select: {
             timezone: true,
+            coversOnlyActiveHours: true,
           },
         });
 
@@ -493,6 +508,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
       return {
         timezone: schedule?.timezone?.toString() || undefined,
+        coversOnlyActiveHours: schedule?.coversOnlyActiveHours === true,
         layers: sortInPriorityOrder(layersResult.data),
         layerUsers: groupedUsers,
       };
@@ -504,6 +520,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   ): void => {
     setSavedScheduleTimezone(loaded.timezone);
     setScheduleTimezone(loaded.timezone);
+    setCoversOnlyActiveHours(loaded.coversOnlyActiveHours);
     setSavedLayers(loaded.layers);
     setSavedLayerUsers(loaded.layerUsers);
     setLayerOrder(loaded.layers.map(getLayerId));
@@ -1652,6 +1669,8 @@ const Layers: FunctionComponent<ComponentProps> = (
   const coverageSummary: {
     coverage: ScheduleCoverageState;
     windowLabel: string;
+    // Some of its gaps are outside its layers' active hours (#12654).
+    hasGapsOutsideActiveHours: boolean;
   } = useMemo(() => {
     const now: Date = OneUptimeDate.getCurrentDate();
     const windowEnd: Date = getCoverageWindowEnd(now);
@@ -1685,29 +1704,60 @@ const Layers: FunctionComponent<ComponentProps> = (
       0,
     );
 
+    const shifts: Array<OnCallShift> = ScheduleShiftUtil.groupEventsIntoShifts(
+      ScheduleResolution.resolve({
+        calendarStartDate: now,
+        calendarEndDate: windowEnd,
+        layers: layerProps,
+        overrides: overrideResolution.records,
+        currentOnCallDutyPolicyId:
+          overrideResolution.policyContextId || undefined,
+      }).events,
+    );
+
+    /*
+     * The active hours of the layers as the page has them (#12654): what a
+     * schedule that covers only them is read against, so a change to a
+     * layer's hours shows here before it is saved.
+     */
+    const activeHours: Array<OnCallHoursWindow> =
+      ScheduleOnCallHours.getWindows({
+        layers: layerProps,
+        from: now,
+        until: ScheduleOnCallHours.getReadUntil(now, windowEnd),
+      });
+
+    const coverage: ScheduleCoverageState = ScheduleShiftUtil.getCoverageState({
+      layerCount: keptLayers.length,
+      assignedUserCount,
+      shifts,
+      now,
+      windowEnd,
+      onCallHours: coversOnlyActiveHours ? activeHours : null,
+    });
+
     return {
-      coverage: ScheduleShiftUtil.getCoverageState({
-        layerCount: keptLayers.length,
-        assignedUserCount,
-        shifts: ScheduleShiftUtil.groupEventsIntoShifts(
-          ScheduleResolution.resolve({
-            calendarStartDate: now,
-            calendarEndDate: windowEnd,
-            layers: layerProps,
-            overrides: overrideResolution.records,
-            currentOnCallDutyPolicyId:
-              overrideResolution.policyContextId || undefined,
-          }).events,
-        ),
-        now,
-        windowEnd,
-      }),
+      coverage,
       windowLabel: formatWindowSpan(now, windowEnd),
+      hasGapsOutsideActiveHours:
+        !coversOnlyActiveHours &&
+        hasGapsOutsideActiveHours({
+          coverage,
+          againstActiveHours: ScheduleShiftUtil.getCoverageState({
+            layerCount: keptLayers.length,
+            assignedUserCount,
+            shifts,
+            now,
+            windowEnd,
+            onCallHours: activeHours,
+          }),
+        }),
     };
   }, [
     keptLayers,
     keptLayerUsers,
     scheduleTimezone,
+    coversOnlyActiveHours,
     overrideResolution.records,
     overrideResolution.policyContextId,
     holidayCalendars.holidaysByCalendar,
@@ -1731,9 +1781,12 @@ const Layers: FunctionComponent<ComponentProps> = (
     /*
      * Nothing to say when every moment of the window has someone on call — the
      * banner exists to surface gaps, so silence here is the "all good" state.
+     * So is off hours (#12654): nobody is meant to be on call now, and
+     * nobody missing inside the hours means nothing to act on.
      */
     if (
-      coverage.status === ScheduleCoverageStatus.Covered &&
+      (coverage.status === ScheduleCoverageStatus.Covered ||
+        coverage.status === ScheduleCoverageStatus.OffHours) &&
       coverage.gaps.length === 0
     ) {
       return null;
@@ -1742,7 +1795,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     const percent: number = Math.round(coverage.coverageRatio * 100);
 
     let message: ReactElement = (
-      <span>
+      <div>
         <span className="font-semibold">
           {translator.translatePlural(
             {
@@ -1753,11 +1806,22 @@ const Layers: FunctionComponent<ComponentProps> = (
             { window: windowLabel },
           )}
         </span>{" "}
-        {translator.translateTemplate(
-          "Someone is on call for {{percent}}% of that window. During the rest, alerts routed to this schedule will notify no one. See the final schedule below for exactly when.",
-          { percent: percent >= 100 ? 99 : percent },
-        )}
-      </span>
+        {coverage.isReadAgainstOnCallHours
+          ? translator.translateTemplate(
+              "Someone is on call for {{percent}}% of the on-call hours in that window. During the rest of them, alerts routed to this schedule will notify no one. See the final schedule below for exactly when.",
+              { percent: percent >= 100 ? 99 : percent },
+            )
+          : translator.translateTemplate(
+              "Someone is on call for {{percent}}% of that window. During the rest, alerts routed to this schedule will notify no one. See the final schedule below for exactly when.",
+              { percent: percent >= 100 ? 99 : percent },
+            )}
+        {coverageSummary.hasGapsOutsideActiveHours ? (
+          <OnCallHoursSuggestion
+            scheduleId={props.onCallDutyPolicyScheduleId}
+            className="mt-1.5 text-xs text-amber-800"
+          />
+        ) : null}
+      </div>
     );
 
     if (coverage.status === ScheduleCoverageStatus.NoUsers) {
@@ -2218,6 +2282,7 @@ const Layers: FunctionComponent<ComponentProps> = (
             holidaysByCalendar={holidayCalendars.holidaysByCalendar}
             onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
             overridesRefreshKey={overrideRefreshKey}
+            coversOnlyActiveHours={coversOnlyActiveHours}
           />
         </Card>
       </div>

@@ -242,9 +242,9 @@ describe("the English upgrade note on the bundled Runner", () => {
       "the pull request opens with its verification shown as skipped",
     );
 
-    // The global Runner that took its work runs none either: being global decides.
+    // The global Runner that took its work runs none on the host: only a verified container/microVM sandbox allows commands.
     expect(source("packages/Runner/Config.ts")).toContain(
-      "export function runsProjectAuthoredCommands(): boolean {\n  return !GlobalRunnerMode.isActive();\n}",
+      "export function runsProjectAuthoredCommands(): boolean {\n  return !GlobalRunnerMode.isActive() || isVerifiedCodeFixSandboxActive();\n}",
     );
 
     const verification: string = source(

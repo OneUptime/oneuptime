@@ -47,14 +47,16 @@ flowchart TB
 | स्थिति पृष्ठ, सार्वजनिक डैशबोर्ड और फ़ॉर्म के लिए IP अनुमति सूचियाँ | नहीं | हाँ | Scale प्लान और उससे ऊपर |
 | स्थिति पृष्ठ के एक्सेस नियंत्रण: किसी निजी स्थिति पृष्ठ के पाठक कितनी देर साइन इन रहते हैं, और कौन सदस्यता ले सकता है | नहीं | हाँ | Scale प्लान और उससे ऊपर |
 | स्थिति पृष्ठ पर "Powered by OneUptime" छिपाना | नहीं | हाँ | Scale प्लान और उससे ऊपर |
-| एडमिन के **Health** डैशबोर्ड: इंस्टेंस का अवलोकन, बैकग्राउंड क्यू, इंस्टेंस लॉग, PostgreSQL, Valkey, ClickHouse क्लस्टर, डायग्नोस्टिक लॉग और टेलीमेट्री इनजेशन | नहीं | हाँ | लागू नहीं |
+| एडमिन के **Health** डैशबोर्ड: इंस्टेंस का अवलोकन, बैकग्राउंड क्यू, PostgreSQL, Valkey, ClickHouse क्लस्टर, डायग्नोस्टिक लॉग और टेलीमेट्री इनजेशन | नहीं | हाँ | लागू नहीं |
 | एडमिन का **Query Console** | नहीं | हाँ | उपलब्ध नहीं |
 | PostgreSQL और Valkey (Redis) स्वास्थ्य अलर्ट | नहीं | हाँ | लागू नहीं |
 | आपके अपने स्टोरेज में शेड्यूल पर PostgreSQL और ClickHouse का [बैकअप](/docs/installation/backups), रीस्टोर के साथ | नहीं | हाँ | लागू नहीं |
 | [कस्टम सूचना चैनल](/docs/self-hosted/custom-notification-channels): अपनी खुद की सेवा (जैसे अपनी कंपनी का ऐप) के ज़रिए लोगों को पेज करना | नहीं | हाँ | लागू नहीं |
 | [सत्र की अवधि](/docs/self-hosted/session-length): लोग कितनी देर तक साइन इन रहते हैं, और OneUptime का उपयोग किए बिना कितनी देर तक | नहीं | हाँ | लागू नहीं |
+| [सहायता और समर्थन](/docs/self-hosted/help-and-support): सहायता ईमेल, चैट, सहायता लिंक, फ़ीडबैक, मोबाइल ऐप संकेत और साइन-इन संदेश अपनी टीम की ओर भेजें | नहीं | हाँ | लागू नहीं |
 | ClickHouse क्षमता दृश्य, क्षमता अलर्ट और डिस्क की स्वचालित सफ़ाई | हाँ | हाँ | लागू नहीं |
-| एडमिन डैशबोर्ड में माइग्रेशन स्थिति, सपोर्ट बंडल और ग्लोबल प्रोब | हाँ | हाँ | लागू नहीं |
+| OneUptime स्वास्थ्य: किन चीज़ों पर ध्यान देने की ज़रूरत है, ईमेल अलर्ट के साथ क्षमता, आउटेज सूचनाएँ और स्वास्थ्य लॉग | हाँ | हाँ | लागू नहीं |
+| Admin Dashboard में माइग्रेशन स्थिति, सपोर्ट बंडल, डायग्नोस्टिक लॉग, ग्लोबल प्रोब, PostgreSQL लॉक प्रतीक्षाएँ, बैकग्राउंड जॉब क्यों विफल हुए, किस चीज़ पर कब ध्यान देने की ज़रूरत थी, और सर्वर पर क्या बदला | हाँ | हाँ | लागू नहीं |
 | Enterprise लाइसेंस, सीट और इंस्टेंस प्रबंधन | नहीं | हाँ | लागू नहीं |
 
 सिंगल साइन-ऑन में दोनों संस्करणों में प्रोजेक्ट, निजी स्थिति पृष्ठ और पूरे इंस्टेंस के लिए "Require SSO to sign in" शामिल है।
@@ -147,6 +149,45 @@ AWS Marketplace, Microsoft Marketplace या Google Cloud Marketplace पर �
 > [!IMPORTANT]
 > **ऑफ़लाइन सक्रियण के लिए ऐसी रिलीज़ चाहिए जो OneUptime की लाइसेंस हस्ताक्षर कुंजी पर भरोसा करती हो।** अगर आपकी रिलीज़ में वह कुंजी अभी नहीं है, तो सक्रियण "this build does not trust the key that signed this token" के साथ विफल होता है। ऐसे में ऑनलाइन सक्रिय करें, या उस रिलीज़ पर अपग्रेड करें जिसमें कुंजी शामिल है।
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### रोज़ाना लाइसेंस सिंक क्या भेजता है
 
 ऑनलाइन सक्रिय किया गया इंस्टॉल दिन में एक बार OneUptime को एक रिपोर्ट भेजता है। इसमें होता है:
@@ -197,6 +238,7 @@ stateDiagram-v2
 - **स्थिति पृष्ठ फिर से Powered by OneUptime दिखाते हैं।** जो पेज यह पंक्ति छिपाता है, वह लाइसेंस सक्रिय होने तक उसे दिखाता है। सेटिंग बनी रहती है।
 - **शेड्यूल किए गए बैकअप रुक जाते हैं।** कोई नया बैकअप नहीं बनता। पहले से बने बैकअप अपने गंतव्य पर रहते हैं, और आप उन्हें अब भी रीस्टोर कर सकते हैं और मिटा सकते हैं।
 - **कस्टम चैनल रुक जाते हैं।** किसी कस्टम चैनल पर कोई पेज या सूचना नहीं भेजी जाती, और ऑन-कॉल नियमों में कोई चैनल पेश नहीं किया जाता। चैनल और उनका इस्तेमाल करने वाले नियम रखे जाते हैं, और आप अब भी कोई चैनल मिटा सकते हैं।
+- **सहायता और समर्थन OneUptime के डिफ़ॉल्ट पर लौट जाता है।** लाइसेंस सक्रिय होने तक हर लिंक और संदेश OneUptime का डिफ़ॉल्ट दिखाता है। आपकी सहेजी गई सेटिंग्स सुरक्षित रहती हैं।
 
 क्या **नहीं** रुकता:
 
@@ -223,6 +265,7 @@ stateDiagram-v2
 - **स्थिति पृष्ठ फिर से Powered by OneUptime दिखाते हैं।** सेटिंग डेटाबेस में बनी रहती है और वापस लौटने पर पंक्ति को फिर से छिपा देती है।
 - **कस्टम भूमिकाएँ, IP अनुमति सूचियाँ और स्थिति पृष्ठ के एक्सेस नियंत्रण लागू रहते हैं।** उनकी सेटिंग्स अपग्रेड का संकेत दिखाती हैं, साथ में जो अब भी सेट है वह और उसे हटाने का बटन।
 - **सत्र की अवधि लागू नहीं रहती।** हर साइन इन उतनी ही देर चलता है जितना Community Edition में। अवधि डेटाबेस में बनी रहती है और वापस बदलने पर फिर से लागू होती है।
+- **सहायता और समर्थन OneUptime के डिफ़ॉल्ट पर लौट जाता है।** आपकी सहेजी गई सेटिंग्स डेटाबेस में रहती हैं और वापस स्विच करने पर फिर से लागू हो जाती हैं।
 - **एंटरप्राइज़ सेटिंग पेज अपग्रेड का संकेत दिखाते हैं।** API के ज़रिए आप अब भी एंटरप्राइज़ कॉन्फ़िगरेशन पढ़ और हटा सकते हैं और SCIM बियरर टोकन रीसेट कर सकते हैं, लेकिन और कुछ बना या बदल नहीं सकते। ऑडिट लॉगिंग चालू नहीं की जा सकती।
 - **एंटरप्राइज़ स्वास्थ्य डैशबोर्ड, Query Console, और PostgreSQL और Valkey स्वास्थ्य अलर्ट रुक जाते हैं।** ClickHouse क्षमता मॉनिटरिंग और सफ़ाई, माइग्रेशन स्थिति और सपोर्ट बंडल काम करते रहते हैं।
 

@@ -430,6 +430,17 @@ describe("user settings > notification settings", () => {
         eventType:
           NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
       },
+      // #12963: told once each time a Runner goes offline, and once when it is back.
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Runner status changed",
+        description:
+          "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.",
+        eventType:
+          NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
+      },
       {
         card: "Monitors",
         cardDescription: "Notify me about monitors I own.",

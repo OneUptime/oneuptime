@@ -67,6 +67,20 @@ import CallAndSmsProviders, {
   CALL_AND_SMS_GATEWAY_URL_TITLE,
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import {
+  extractProviderOutboundUrls,
+  validateProviderConfiguration,
+} from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import {
+  extractProviderBucket,
+  mergeKeyedProviderConfig,
+  mergeKeyedProviderSecrets,
+  stringifyProviderSecretsJSON,
+} from "../../Types/CallAndSMS/ProviderSecretMerge";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import SSRFProtection from "../Utils/SSRFProtection";
 import URL from "../../Types/API/URL";
 import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngestionBudgetSettings";
@@ -117,10 +131,13 @@ import OneUptimeDate from "../../Types/Date";
 import crypto from "crypto";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import MasterAdminTwoFactorRequirement from "../Utils/MasterAdminTwoFactorRequirement";
 import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
 } from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
+import InstanceChangeRecorder from "../Utils/InstanceHealth/InstanceChangeRecorder";
+import Select from "../Types/Database/Select";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -276,11 +293,23 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
   "latestReleaseVersion",
   "latestReleasePublishedAt",
   "latestReleaseCheckedAt",
+  "latestReleaseChannel",
+  "newerReleases",
   "securityAdvisories",
   "securityAdvisoriesCheckedAt",
   "securityAdvisoriesEmailed",
   "updateCheckLastAttemptAt",
   "updateCheckLastFailure",
+];
+
+/*
+ * The version the database is migrated to (Utils/Database/
+ * MigratedVersion), written as the data migrations finish. The migrate Job
+ * compares the next upgrade with it: through the CRUD API a master admin
+ * could let an upgrade skip major versions, or refuse one that skips none.
+ */
+export const ROOT_ONLY_MIGRATED_VERSION_COLUMNS: ReadonlyArray<keyof Model> = [
+  "lastMigratedVersion",
 ];
 
 /*
@@ -318,6 +347,18 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * What the scheduled doctor last reported from the host and the cluster
+ * (Types/InstallationHealth/HostChecks, #12820), written only from the
+ * route the doctors call with the server's cluster key (POST
+ * /api/admin/health/host-checks). Through the CRUD API a master admin's
+ * session - or one stolen from them - could clear what the cluster said
+ * of a pod that keeps crashing, or say all is well where it is not.
+ */
+export const ROOT_ONLY_HOST_CHECKS_COLUMNS: ReadonlyArray<keyof Model> = [
+  "hostChecks",
+];
+
+/*
  * What the server-alerts job last told the master admins (#6879, Types/
  * ServerSending/ServerAlerts), written by that job only. Through the CRUD
  * API a master admin could mark the server's email as told failing when
@@ -326,6 +367,29 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
   "serverAlertState",
 ];
+
+/*
+ * Where those alerts go beside the master admins (#12789, Types/
+ * ServerSending/ServerAlertDestinations), written by the Outage
+ * Notifications card's routes as OneUptime itself, once they checked each
+ * destination: through the CRUD API a master admin's session could point
+ * the server's alerts, and the keys they carry, at any address unchecked.
+ */
+export const ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["serverAlertDestinations"];
+
+/*
+ * What the server remembers of its Slack and Microsoft Teams apps (#12944,
+ * Types/Workspace/WorkspaceAppHealth): written as Slack's requests are
+ * verified, as the Teams bot signs in and by the daily check, all as
+ * OneUptime itself (WorkspaceAppHealthStatus). Through the CRUD API a master
+ * admin could say an expired client secret works, and take away the finding
+ * that says it does not.
+ */
+export const ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["slackAppHealth", "microsoftTeamsAppHealth"];
 
 /*
  * The products switched off for every project (Types/Product/
@@ -341,11 +405,12 @@ export const ROOT_ONLY_SERVER_PRODUCTS_COLUMNS: ReadonlyArray<keyof Model> = [
 
 /*
  * Where the server sends its people for help (Types/HelpAndSupport/
- * HelpAndSupport, #10864-#10866), written only through Admin Dashboard >
- * Settings > Help and Support's own route (HelpAndSupportServerSettings),
- * which accepts only https, http and mailto links, valid addresses and plain
- * text. Through the CRUD API a master admin could store a javascript: link
- * every person's Help menu would hold.
+ * HelpAndSupport, #10864-#10866). The enterprise module writes and reads it
+ * as root behind its own checks (ee/Server/HelpAndSupport), accepting only
+ * https, http and mailto links, valid addresses and plain text. The generic
+ * CRUD API neither writes it (assertHelpAndSupportWrittenByRootOnly) nor
+ * reads it back (onBeforeFind drops it), so a master admin cannot bypass
+ * validation or edition checks through the CRUD API.
  */
 export const ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS: ReadonlyArray<keyof Model> = [
   "helpAndSupport",
@@ -354,6 +419,23 @@ export const ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS: ReadonlyArray<keyof Model> = [
 // What a write of the help and support settings through the API is told.
 export const HELP_AND_SUPPORT_WRITTEN_HERE_MESSAGE: string =
   "Where this server sends people for help is changed on Admin Dashboard > Settings > Help and Support, which checks every link and address, and cannot be written here.";
+
+/*
+ * Whether this OneUptime sends its own telemetry to a project of its own
+ * (Types/SelfMonitoring/SelfMonitoring, #12833), written only through Admin
+ * Dashboard > Settings > Monitor This OneUptime's own route
+ * (SelfMonitoringSetup), which makes the project, its ingestion key,
+ * dashboard and monitors, and records who turned it on or off. Through the
+ * CRUD API a master admin could have every OneUptime service send to
+ * another project's key, or say someone else turned it on.
+ */
+export const ROOT_ONLY_SELF_MONITORING_COLUMNS: ReadonlyArray<keyof Model> = [
+  "selfMonitoring",
+];
+
+// What a write of the self-monitoring settings through the API is told.
+export const SELF_MONITORING_WRITTEN_HERE_MESSAGE: string =
+  "Whether this OneUptime monitors itself is changed on Admin Dashboard > Settings > Monitor This OneUptime, which sets up its project, and cannot be written here.";
 
 /*
  * The server's master API key (#7901): the SHA-256 of the key, never the
@@ -516,6 +598,27 @@ export class Service extends DatabaseService<Model> {
   public forgetMagicLinkLoginTurnedOff(): void {
     this.magicLinkLoginTurnedOffGeneration++;
     this.magicLinkLoginTurnedOffCache.clear();
+  }
+
+  /*
+   * Whether a master admin has made two-factor authentication a condition
+   * of signing in as a master admin (GlobalConfig.
+   * requireTwoFactorAuthForMasterAdmins, Types/Accounts/
+   * MasterAdminTwoFactorRequirement). Read afresh on every ask, with nothing
+   * kept: it is asked only of a master admin's sign-in, or confirmation,
+   * whose own two-factor authentication is off, and turned on it holds on
+   * every server at once. Throws when it cannot be read: such a sign-in is
+   * refused rather than take a failed read for "not required".
+   */
+  @CaptureSpan()
+  public async getRequireTwoFactorAuthForMasterAdmins(): Promise<boolean> {
+    const config: Model | null = await this.findOneBy({
+      query: {},
+      select: { requireTwoFactorAuthForMasterAdmins: true },
+      props: { isRoot: true },
+    });
+
+    return config?.requireTwoFactorAuthForMasterAdmins === true;
   }
 
   /*
@@ -1516,6 +1619,128 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * NO LONGER REQUIRING TWO-FACTOR AUTHENTICATION OF MASTER ADMINS WAITS
+   * UNTIL THE MASTER ADMIN'S SESSION CONFIRMS IT'S THEM (#13125,
+   * Utils/Reauthentication), as no longer requiring it of one user does
+   * (UserAPI's set-two-factor-auth-required): it takes the second step out
+   * of every master admin's sign-in whose own is off, so whoever held a
+   * master admin's session, without their password and second step, could
+   * open the server to a stolen password. So a write that turns it off
+   * (requireTwoFactorAuthForMasterAdmins: anything but true) is refused
+   * until the session has confirmed, and goes through once it has: the
+   * Admin Dashboard asks and sends it again. Turning it on only adds a
+   * step, and asks nothing. OneUptime's own writes (props.isRoot) are not
+   * asked.
+   */
+  public async assertMasterAdminTwoFactorTurnOffIsConfirmed(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (
+      updateBy.props.isRoot ||
+      !Service.turnsMasterAdminTwoFactorRequirementOff(updateBy.data)
+    ) {
+      return;
+    }
+
+    await Reauthentication.assertConfirmed(
+      updateBy.props,
+      ReauthenticationPurpose.AdminChange,
+    );
+  }
+
+  /*
+   * Whether a write turns two-factor authentication for master admins off:
+   * it writes requireTwoFactorAuthForMasterAdmins, as anything but true. A
+   * value that is not a boolean counts as off, so a write that would read
+   * as off is never let through unasked.
+   */
+  public static turnsMasterAdminTwoFactorRequirementOff(
+    data: unknown,
+  ): boolean {
+    const value: unknown = (
+      data as Record<string, unknown> | null | undefined
+    )?.["requireTwoFactorAuthForMasterAdmins"];
+
+    return value !== undefined && value !== true;
+  }
+
+  /*
+   * Two-factor authentication for master admins, once a write of it is
+   * saved (#13125), read back as the database holds it - what every sign-in
+   * reads, whatever value the write carried. Required - turned on, or saved
+   * on again - every master admin it covers whose own two-factor
+   * authentication is off is signed out, but in the session that saved it,
+   * as Require Two Factor Auth signs one person out: no master admin's
+   * session stays signed in with a password alone. Their next sign-in asks
+   * for their second step, or has them set one up. Recorded for whoever
+   * runs the server, required or not, with who did it. Never fails the
+   * write, which is saved: what could not be read back or ended is logged,
+   * and while it is required every such sign-in asks all the same.
+   */
+  private async applyMasterAdminTwoFactorRequirementChange(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (
+      (updateBy.data as { requireTwoFactorAuthForMasterAdmins?: unknown })
+        .requireTwoFactorAuthForMasterAdmins === undefined
+    ) {
+      return;
+    }
+
+    const by: string = Service.getMasterAdminTwoFactorChangedBy(updateBy.props);
+
+    try {
+      if (!(await this.getRequireTwoFactorAuthForMasterAdmins())) {
+        logger.info(
+          `Two-factor authentication is not required of master admins, saved by ${by}.`,
+        );
+        return;
+      }
+
+      const signedOut: number =
+        await MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt(
+          { exceptSessionId: updateBy.props.sessionId },
+        );
+
+      logger.info(
+        `Two-factor authentication is required of master admins, saved by ${by}. Master admins without it signed out: ${signedOut}.`,
+      );
+    } catch (err) {
+      logger.error(
+        `Two-factor authentication for master admins was saved by ${by}, but it could not be read back, or the sessions of master admins without it could not be ended. While it is required, each of them is asked for it at their next sign-in.`,
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * Who saved two-factor authentication for master admins, as the server's
+   * log names them: a master admin's session, an API key by its name - the
+   * master API key - or OneUptime itself.
+   */
+  private static getMasterAdminTwoFactorChangedBy(
+    props: DatabaseCommonInteractionProps,
+  ): string {
+    if (props.isRoot) {
+      return "OneUptime";
+    }
+
+    if (props.sessionId && props.userId) {
+      return `master admin ${props.userId.toString()}`;
+    }
+
+    if (props.apiKeyName) {
+      return `the API key "${props.apiKeyName}"`;
+    }
+
+    if (props.userId) {
+      return `user ${props.userId.toString()}`;
+    }
+
+    return "a request with no user";
+  }
+
+  /*
    * Refuses any write to ROOT_ONLY_LICENSE_COLUMNS that does not come from
    * OneUptime itself. An explicit null counts as a write: clearing the license
    * token is as much a forgery as setting one.
@@ -1606,6 +1831,37 @@ export class Service extends DatabaseService<Model> {
 
     throw new NotAuthorizedException(
       `${writtenColumns.join(", ")} can only be changed by OneUptime's daily update check.`,
+    );
+  }
+
+  /*
+   * Refuses any write to ROOT_ONLY_MIGRATED_VERSION_COLUMNS that does not
+   * come from OneUptime itself. An explicit null counts as a write: it lets
+   * the next upgrade through unchecked.
+   */
+  public assertMigratedVersionWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_MIGRATED_VERSION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "The version this database is migrated to (lastMigratedVersion) is written by OneUptime as its migrations complete, and cannot be changed.",
     );
   }
 
@@ -1702,6 +1958,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the scheduled doctor's reports by anyone but
+   * OneUptime itself (ROOT_ONLY_HOST_CHECKS_COLUMNS): only the doctors say
+   * what they saw, with the server's cluster key. An explicit null counts
+   * as a write.
+   */
+  public assertHostChecksWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_HOST_CHECKS_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Only the scheduled doctor writes hostChecks, so it cannot be changed here.",
+    );
+  }
+
+  /*
    * Refuses a write of what the server-alerts job last told by anyone but
    * OneUptime itself (ROOT_ONLY_SERVER_ALERT_COLUMNS). An explicit null
    * counts as a write.
@@ -1729,6 +2017,70 @@ export class Service extends DatabaseService<Model> {
 
     throw new NotAuthorizedException(
       "OneUptime writes serverAlertState as it tells master admins, so it cannot be changed.",
+    );
+  }
+
+  /*
+   * Refuses a write of the alert destinations by anyone but OneUptime
+   * itself (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS): they are added
+   * and removed on the Outage Notifications card. An explicit null counts
+   * as a write.
+   */
+  public assertServerAlertDestinationsWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Alert destinations are added and removed on the Outage Notifications card, so they cannot be changed here.",
+    );
+  }
+
+  /*
+   * Refuses a write of what the server remembers of its Slack and Microsoft
+   * Teams apps by anyone but OneUptime itself
+   * (ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS). An explicit null counts as a
+   * write.
+   */
+  public assertWorkspaceAppHealthWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "OneUptime writes slackAppHealth and microsoftTeamsAppHealth as Slack and Microsoft Teams are used, so they cannot be changed.",
     );
   }
 
@@ -1791,6 +2143,35 @@ export class Service extends DatabaseService<Model> {
     }
 
     throw new NotAuthorizedException(HELP_AND_SUPPORT_WRITTEN_HERE_MESSAGE);
+  }
+
+  /*
+   * Refuses a write of the self-monitoring settings by anyone but OneUptime
+   * itself (ROOT_ONLY_SELF_MONITORING_COLUMNS). An explicit null counts as a
+   * write: it turns self-monitoring off, and forgets the project it made.
+   */
+  public assertSelfMonitoringWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SELF_MONITORING_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(SELF_MONITORING_WRITTEN_HERE_MESSAGE);
   }
 
   /*
@@ -1991,6 +2372,22 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Writes whether this OneUptime monitors itself, as Monitor This
+   * OneUptime set it up (SelfMonitoringSetup): one statement, no hooks. The
+   * App's services read it within a minute (SelfMonitoringWatcher).
+   */
+  public async writeSelfMonitoring(settings: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["selfMonitoring"] = settings;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+    });
+  }
+
+  /*
    * Seeds where the server sends its people for help from its configuration
    * (HelpAndSupportSeeding, #10938), checked as the page checks it: written
    * only while nothing is saved yet, in one statement that holds to it
@@ -2040,6 +2437,23 @@ export class Service extends DatabaseService<Model> {
     const data: PartialEntity<Model> = {};
 
     (data as Record<string, unknown>)["backupScriptLastRun"] = run;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * Writes what the scheduled doctor last reported (HostChecksState): one
+   * statement, no hooks, updatedAt kept - what the host and the cluster
+   * said, not a change of the server's settings.
+   */
+  public async writeHostChecks(state: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["hostChecks"] = state;
 
     await this.updateColumnsByIdWithoutHooks({
       id: ObjectID.getZeroObjectID(),
@@ -2136,6 +2550,7 @@ export class Service extends DatabaseService<Model> {
 
       for (const column of [
         ...ROOT_ONLY_BRANDING_COLUMNS,
+        ...ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS,
         ...ROOT_ONLY_MASTER_API_KEY_COLUMNS,
       ]) {
         delete copy[column as string];
@@ -2458,6 +2873,334 @@ export class Service extends DatabaseService<Model> {
     Service.completeCallAndSmsGateway(data, data);
   }
 
+  private assertIndependentSmsAndCallProvidersValid(
+    data: CreateBy<Model>["data"] | UpdateBy<Model>["data"],
+  ): void {
+    const record: Record<string, unknown> = data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    const smsError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(record["smsProvider"], {
+        fieldTitle: "SMS Provider",
+        channel: TwilioMessageKind.SMS,
+      });
+
+    if (smsError) {
+      throw new BadDataException(smsError);
+    }
+
+    const callError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(record["callProvider"], {
+        fieldTitle: "Call Provider",
+        channel: TwilioMessageKind.Call,
+      });
+
+    if (callError) {
+      throw new BadDataException(callError);
+    }
+  }
+
+  private static touchesIndependentSmsOrCallProvider(
+    data: Record<string, unknown>,
+  ): boolean {
+    return (
+      data["smsProvider"] !== undefined ||
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined ||
+      data["callProvider"] !== undefined ||
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    );
+  }
+
+  private static async validateAndNormalizeGlobalChannelProvider(data: {
+    channel: TwilioMessageKind;
+    provider: CallAndSmsProviderType | null;
+    existingConfig: unknown;
+    existingSecrets: unknown;
+    incomingConfig: unknown;
+    incomingSecrets: unknown;
+  }): Promise<{
+    nextConfig?: JSONObject | null | undefined;
+    nextSecrets?: string | null | undefined;
+  }> {
+    const provider: CallAndSmsProviderType | null = data.provider;
+    let nextConfig: JSONObject | null | undefined = undefined;
+    let nextSecrets: string | null | undefined = undefined;
+
+    if (data.incomingConfig !== undefined) {
+      nextConfig = mergeKeyedProviderConfig(
+        data.existingConfig,
+        data.incomingConfig,
+        provider || undefined,
+      );
+    }
+
+    if (data.incomingSecrets !== undefined) {
+      const mergedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+        data.existingSecrets,
+        data.incomingSecrets,
+        provider || undefined,
+      );
+      nextSecrets = stringifyProviderSecretsJSON(mergedSecretsObj);
+    }
+
+    if (
+      provider &&
+      provider !== CallAndSmsProviderType.Twilio &&
+      (data.incomingConfig !== undefined || data.incomingSecrets !== undefined)
+    ) {
+      const effectiveConfigRaw: unknown =
+        nextConfig !== undefined ? nextConfig : data.existingConfig;
+      const effectiveSecretsRaw: unknown =
+        nextSecrets !== undefined ? nextSecrets : data.existingSecrets;
+
+      const bucketConfig: JSONObject = extractProviderBucket(
+        effectiveConfigRaw,
+        provider,
+      );
+      const bucketSecrets: JSONObject = extractProviderBucket(
+        effectiveSecretsRaw,
+        provider,
+      );
+
+      if (
+        (provider === CallAndSmsProviderType.AwsEndUserMessaging ||
+          provider === CallAndSmsProviderType.AmazonSns) &&
+        bucketConfig["authenticationType"] === "Server IAM Role"
+      ) {
+        if (bucketConfig["accessKeyId"] !== undefined) {
+          delete bucketConfig["accessKeyId"];
+          nextConfig = mergeKeyedProviderConfig(
+            effectiveConfigRaw,
+            { [provider]: bucketConfig },
+            provider,
+          );
+        }
+
+        if (bucketSecrets["secretAccessKey"] !== undefined) {
+          delete bucketSecrets["secretAccessKey"];
+          const updatedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+            effectiveSecretsRaw,
+            { [provider]: { secretAccessKey: null } },
+            provider,
+          );
+          nextSecrets = stringifyProviderSecretsJSON(updatedSecretsObj);
+        }
+      }
+
+      if (
+        provider === CallAndSmsProviderType.Gateway &&
+        typeof bucketConfig["url"] === "string" &&
+        bucketConfig["url"].trim() &&
+        (!bucketSecrets["secret"] ||
+          (typeof bucketSecrets["secret"] === "string" &&
+            !bucketSecrets["secret"].trim()))
+      ) {
+        const generated: string = Service.generateCallAndSmsGatewaySecret();
+        const updatedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+          effectiveSecretsRaw,
+          { [provider]: { secret: generated } },
+          provider,
+        );
+        nextSecrets = stringifyProviderSecretsJSON(updatedSecretsObj);
+      }
+
+      const structuralError: string | null = validateProviderConfiguration({
+        providerType: provider,
+        config: bucketConfig,
+        secrets: bucketSecrets,
+        scope: "global",
+        kind: data.channel,
+        requireCredentials: false,
+      });
+
+      if (structuralError) {
+        throw new BadDataException(structuralError);
+      }
+
+      const urls: Array<string> = extractProviderOutboundUrls(
+        provider,
+        bucketConfig,
+      );
+
+      for (const url of urls) {
+        await SSRFProtection.validateWebhookTargetIsSafe(url, {
+          allowPrivateNetworkTargets: true,
+        });
+      }
+    }
+
+    return { nextConfig, nextSecrets };
+  }
+
+  private async prepareIndependentSmsAndCallProviders(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!Service.touchesIndependentSmsOrCallProvider(data)) {
+      return;
+    }
+
+    const rows: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        smsProvider: true,
+        callProvider: true,
+        smsProviderConfig: true,
+        smsProviderSecrets: true,
+        callProviderConfig: true,
+        callProviderSecrets: true,
+      },
+    );
+
+    const existing: Model | undefined = rows[0];
+
+    const effectiveSmsProvider: CallAndSmsProviderType | null =
+      data["smsProvider"] !== undefined
+        ? CallAndSmsProviderTypes.isProviderType(data["smsProvider"])
+          ? data["smsProvider"]
+          : null
+        : existing?.smsProvider || null;
+
+    const effectiveCallProvider: CallAndSmsProviderType | null =
+      data["callProvider"] !== undefined
+        ? CallAndSmsProviderTypes.isProviderType(data["callProvider"])
+          ? data["callProvider"]
+          : null
+        : existing?.callProvider || null;
+
+    if (
+      data["smsProvider"] !== undefined ||
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined
+    ) {
+      const smsRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.SMS,
+        provider: effectiveSmsProvider,
+        existingConfig: existing?.smsProviderConfig,
+        existingSecrets: existing?.smsProviderSecrets,
+        incomingConfig: data["smsProviderConfig"],
+        incomingSecrets: data["smsProviderSecrets"],
+      });
+
+      if (smsRes.nextConfig !== undefined) {
+        data["smsProviderConfig"] = smsRes.nextConfig;
+      }
+
+      if (smsRes.nextSecrets !== undefined) {
+        data["smsProviderSecrets"] = smsRes.nextSecrets;
+      }
+    }
+
+    if (
+      data["callProvider"] !== undefined ||
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    ) {
+      const callRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.Call,
+        provider: effectiveCallProvider,
+        existingConfig: existing?.callProviderConfig,
+        existingSecrets: existing?.callProviderSecrets,
+        incomingConfig: data["callProviderConfig"],
+        incomingSecrets: data["callProviderSecrets"],
+      });
+
+      if (callRes.nextConfig !== undefined) {
+        data["callProviderConfig"] = callRes.nextConfig;
+      }
+
+      if (callRes.nextSecrets !== undefined) {
+        data["callProviderSecrets"] = callRes.nextSecrets;
+      }
+    }
+  }
+
+  private async prepareIndependentSmsAndCallProvidersForCreate(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!Service.touchesIndependentSmsOrCallProvider(data)) {
+      return;
+    }
+
+    const smsProvider: CallAndSmsProviderType | null =
+      CallAndSmsProviderTypes.isProviderType(data["smsProvider"])
+        ? data["smsProvider"]
+        : null;
+    const callProvider: CallAndSmsProviderType | null =
+      CallAndSmsProviderTypes.isProviderType(data["callProvider"])
+        ? data["callProvider"]
+        : null;
+
+    if (
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined
+    ) {
+      const smsRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.SMS,
+        provider: smsProvider,
+        existingConfig: undefined,
+        existingSecrets: undefined,
+        incomingConfig: data["smsProviderConfig"],
+        incomingSecrets: data["smsProviderSecrets"],
+      });
+
+      if (smsRes.nextConfig !== undefined) {
+        data["smsProviderConfig"] = smsRes.nextConfig;
+      }
+
+      if (smsRes.nextSecrets !== undefined) {
+        data["smsProviderSecrets"] = smsRes.nextSecrets;
+      }
+    }
+
+    if (
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    ) {
+      const callRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.Call,
+        provider: callProvider,
+        existingConfig: undefined,
+        existingSecrets: undefined,
+        incomingConfig: data["callProviderConfig"],
+        incomingSecrets: data["callProviderSecrets"],
+      });
+
+      if (callRes.nextConfig !== undefined) {
+        data["callProviderConfig"] = callRes.nextConfig;
+      }
+
+      if (callRes.nextSecrets !== undefined) {
+        data["callProviderSecrets"] = callRes.nextSecrets;
+      }
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeFind(
     findBy: FindBy<Model>,
@@ -2478,15 +3221,26 @@ export class Service extends DatabaseService<Model> {
       createBy.data,
       createBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(createBy.data, createBy.props);
     this.assertSendingHealthWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       createBy.data,
       createBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertHostChecksWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(createBy.data, createBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(createBy.data, createBy.props);
     this.assertTwilioAccountNotSetByEnvironment(createBy.data, createBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(
@@ -2508,6 +3262,7 @@ export class Service extends DatabaseService<Model> {
     this.assertProjectCallVoicesAreOffered(createBy.data);
     this.assertUnverifiedAdminPhoneNotificationsOffered(createBy.data);
     this.assertCallAndSmsProviderIsValid(createBy.data);
+    this.assertIndependentSmsAndCallProvidersValid(createBy.data);
     Service.assertSessionLengthsAreValid(createBy.data);
     Service.applyTelemetryIngestionBudgetRules(
       createBy.data as unknown as Record<string, unknown>,
@@ -2523,6 +3278,7 @@ export class Service extends DatabaseService<Model> {
       createBy.data as unknown as Record<string, unknown>,
     );
     await this.prepareCallAndSmsGatewayForCreate(createBy);
+    await this.prepareIndependentSmsAndCallProvidersForCreate(createBy);
 
     return {
       createBy,
@@ -2540,15 +3296,26 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertSendingHealthWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       updateBy.data,
       updateBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertHostChecksWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertTwilioAccountNotSetByEnvironment(updateBy.data, updateBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(
@@ -2565,6 +3332,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    await this.assertMasterAdminTwoFactorTurnOffIsConfirmed(updateBy);
     this.assertTwilioSmsNumbersAreValid(updateBy.data);
     this.assertTwilioUseIsValid(updateBy.data);
     this.assertTwilioCallVoiceIsValid(updateBy.data);
@@ -2572,6 +3340,7 @@ export class Service extends DatabaseService<Model> {
     this.assertUnverifiedAdminPhoneNotificationsOffered(updateBy.data);
     await this.assertTwilioNumbersKeptForUse(updateBy);
     this.assertCallAndSmsProviderIsValid(updateBy.data);
+    this.assertIndependentSmsAndCallProvidersValid(updateBy.data);
     Service.assertSessionLengthsAreValid(updateBy.data);
     Service.applyTelemetryIngestionBudgetRules(
       updateBy.data as unknown as Record<string, unknown>,
@@ -2585,6 +3354,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data as unknown as Record<string, unknown>,
     );
     await this.prepareCallAndSmsGateway(updateBy);
+    await this.prepareIndependentSmsAndCallProviders(updateBy);
 
     if (updateBy.data.telegramWebhookSecretToken !== undefined) {
       const secret: unknown = updateBy.data.telegramWebhookSecretToken;
@@ -2766,6 +3536,20 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    /*
+     * The settings a master admin saves, as they are before the save, so
+     * OneUptime Health records the names of those it changes and who
+     * changed them, never their values (#12800).
+     */
+    await InstanceChangeRecorder.rememberSettingsBefore({
+      save: updateBy,
+      read: async (select: Select<Model>): Promise<Model | null> => {
+        return (
+          (await this.findRowsAndHoldUpdateToThem(updateBy, select))[0] || null
+        );
+      },
+    });
+
     await SsoRequirementChanges.beforeServerUpdate({ updateBy });
 
     // What the rule is now, so turning it off is told only when it was on.
@@ -2799,7 +3583,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: Array<ObjectID>,
+    updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     await SsoRequirementChanges.afterUpdate(onUpdate.updateBy);
 
@@ -2875,6 +3659,8 @@ export class Service extends DatabaseService<Model> {
     ) {
       this.forgetMagicLinkLoginTurnedOff();
     }
+
+    await this.applyMasterAdminTwoFactorRequirementChange(onUpdate.updateBy);
 
     if (
       (
@@ -2959,6 +3745,23 @@ export class Service extends DatabaseService<Model> {
         logger.warn(err);
       }
     }
+
+    // The settings a master admin changed, by name, for OneUptime Health (#12800).
+    await InstanceChangeRecorder.recordSettingsSaved({
+      save: onUpdate.updateBy,
+      writtenRowIds: updatedItemIds,
+      read: async (
+        rowId: ObjectID,
+        select: Select<Model>,
+      ): Promise<Model | null> => {
+        return await this.findOneById({
+          id: rowId,
+          select: select,
+          props: { isRoot: true },
+          useReadReplica: false,
+        });
+      },
+    });
 
     return onUpdate;
   }

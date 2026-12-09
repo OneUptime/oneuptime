@@ -4,7 +4,7 @@
  *
  * opentelemetry-collector-contrib, and the collector's own OTLP HTTP
  * exporter, renamed these components to snake_case and keep each old type as
- * a deprecated alias: collector 0.165.0, the chart's pin, warns about one on
+ * a deprecated alias: collector 0.166.0, the chart's pin, warns about one on
  * every start, and a later release drops it and refuses the config. A
  * collector before a rename knows only the old type and refuses a whole
  * config that names the new one ("unknown type"). So the chart writes each

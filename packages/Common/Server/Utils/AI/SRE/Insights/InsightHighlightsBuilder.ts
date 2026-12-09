@@ -6,6 +6,9 @@ import {
   AIInsightHighlightService,
   AIInsightHighlights,
 } from "../../../../../Types/AI/AIInsightHighlights";
+import ImpactPriorityScorer, {
+  ImpactPriorityEntityKind,
+} from "../../../../../Utils/AI/ImpactPriorityScorer";
 
 /*
  * The pure half of what the AI Insights inbox leads with
@@ -28,6 +31,9 @@ export interface InsightHighlightsRow {
   lastSeenAt?: Date | undefined;
   // What triage concluded, already plain text (InvestigationReportSummary).
   triageSummary?: string | undefined;
+  // Unified 0–100 impact priority score when already evaluated.
+  impactScore?: number | undefined;
+  impactExplanation?: string | undefined;
 }
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
@@ -56,6 +62,7 @@ export default class InsightHighlightsBuilder {
     row: InsightHighlightsRow,
   ): AIInsightHighlightFinding {
     const triageSummary: string = (row.triageSummary || "").trim();
+    const impactExplanation: string = (row.impactExplanation || "").trim();
 
     return {
       id: row.id,
@@ -71,26 +78,84 @@ export default class InsightHighlightsBuilder {
         : {}),
       ...(row.lastSeenAt ? { lastSeenAt: row.lastSeenAt.toISOString() } : {}),
       ...(triageSummary ? { triageSummary } : {}),
+      ...(typeof row.impactScore === "number" &&
+      Number.isFinite(row.impactScore)
+        ? { impactScore: row.impactScore }
+        : {}),
+      ...(impactExplanation ? { impactExplanation } : {}),
     };
   }
 
   /*
-   * The finding to look at first: the most severe, then the most recently
-   * seen, then the one seen most often.
+   * Order inbox rows by business & user impact priority when any row carries
+   * an impactScore, falling back deterministically to severity, recency,
+   * detection count, and id.
    */
-  public static getTopFinding(
+  public static rankRows(
     rows: Array<InsightHighlightsRow>,
-  ): InsightHighlightsRow | undefined {
+  ): Array<InsightHighlightsRow> {
+    const hasImpactScores: boolean = rows.some(
+      (row: InsightHighlightsRow): boolean => {
+        return (
+          typeof row.impactScore === "number" &&
+          Number.isFinite(row.impactScore)
+        );
+      },
+    );
+
+    if (!hasImpactScores) {
+      return [...rows].sort(
+        (a: InsightHighlightsRow, b: InsightHighlightsRow): number => {
+          return (
+            getSeverityRank(a.severity) - getSeverityRank(b.severity) ||
+            getTime(b.lastSeenAt) - getTime(a.lastSeenAt) ||
+            (b.occurrenceCount || 0) - (a.occurrenceCount || 0) ||
+            a.id.localeCompare(b.id)
+          );
+        },
+      );
+    }
+
+    const scoreFor: (row: InsightHighlightsRow) => number = (
+      row: InsightHighlightsRow,
+    ): number => {
+      if (
+        typeof row.impactScore === "number" &&
+        Number.isFinite(row.impactScore)
+      ) {
+        return row.impactScore;
+      }
+
+      return ImpactPriorityScorer.score({
+        entityKind: ImpactPriorityEntityKind.Insight,
+        id: row.id,
+        title: row.title,
+        signals: { severity: row.severity },
+      }).score;
+    };
+
     return [...rows].sort(
       (a: InsightHighlightsRow, b: InsightHighlightsRow): number => {
         return (
+          scoreFor(b) - scoreFor(a) ||
           getSeverityRank(a.severity) - getSeverityRank(b.severity) ||
           getTime(b.lastSeenAt) - getTime(a.lastSeenAt) ||
           (b.occurrenceCount || 0) - (a.occurrenceCount || 0) ||
           a.id.localeCompare(b.id)
         );
       },
-    )[0];
+    );
+  }
+
+  /*
+   * The finding to look at first: highest impact priority (when scored),
+   * then the most severe, then the most recently seen, then the one seen
+   * most often.
+   */
+  public static getTopFinding(
+    rows: Array<InsightHighlightsRow>,
+  ): InsightHighlightsRow | undefined {
+    return this.rankRows(rows)[0];
   }
 
   /*

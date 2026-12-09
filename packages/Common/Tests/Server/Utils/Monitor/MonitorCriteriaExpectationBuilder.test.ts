@@ -6,6 +6,11 @@ import {
   FilterType,
   NoDataPolicy,
 } from "../../../../Types/Monitor/CriteriaFilter";
+import {
+  EvaluationSentence,
+  englishOfEvaluationSentence,
+  isEvaluationSentence,
+} from "../../../../Types/Monitor/EvaluationSentence";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import { describe, expect, test } from "@jest/globals";
 
@@ -87,6 +92,74 @@ describe("MonitorCriteriaExpectationBuilder", () => {
 
       expect(description).toBe("Response Body Contains healthy");
     });
+
+    test("handles missing or blank checkOn with any combination of filterType and value (issue #13008)", () => {
+      const emptyFilter: CriteriaFilter = {
+        checkOn: undefined as unknown as CheckOn,
+        filterType: undefined,
+        value: undefined,
+      };
+      const emptySentence: EvaluationSentence =
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+          emptyFilter,
+        );
+
+      expect(isEvaluationSentence(emptySentence)).toBe(true);
+      expect(
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescription(
+          emptyFilter,
+        ),
+      ).toBe("");
+
+      const conditionAndValue: CriteriaFilter = {
+        checkOn: undefined as unknown as CheckOn,
+        filterType: FilterType.GreaterThan,
+        value: 500,
+      };
+      const conditionAndValueSentence: EvaluationSentence =
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+          conditionAndValue,
+        );
+
+      expect(isEvaluationSentence(conditionAndValueSentence)).toBe(true);
+      expect(englishOfEvaluationSentence(conditionAndValueSentence)).toBe(
+        "Greater Than 500",
+      );
+
+      const conditionOnly: CriteriaFilter = {
+        checkOn: null as unknown as CheckOn,
+        filterType: FilterType.IsEmpty,
+        value: undefined,
+      };
+      const conditionOnlySentence: EvaluationSentence =
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+          conditionOnly,
+        );
+
+      expect(isEvaluationSentence(conditionOnlySentence)).toBe(true);
+      expect(englishOfEvaluationSentence(conditionOnlySentence)).toBe(
+        "Is Empty",
+      );
+
+      const valueOnly: CriteriaFilter = {
+        checkOn: "   " as unknown as CheckOn,
+        filterType: undefined,
+        value: 200,
+      };
+      const valueOnlySentence: EvaluationSentence =
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+          valueOnly,
+        );
+
+      expect(isEvaluationSentence(valueOnlySentence)).toBe(true);
+      expect(englishOfEvaluationSentence(valueOnlySentence)).toBe("200");
+
+      expect(
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescription(
+          undefined as unknown as CriteriaFilter,
+        ),
+      ).toBe("");
+    });
   });
 
   describe("describeCriteriaExpectation", () => {
@@ -94,6 +167,16 @@ describe("MonitorCriteriaExpectationBuilder", () => {
       expect(
         MonitorCriteriaExpectationBuilder.describeCriteriaExpectation(
           makeFilter({ filterType: undefined, value: 5 }),
+        ),
+      ).toBeNull();
+      expect(
+        MonitorCriteriaExpectationBuilder.describeCriteriaExpectation(
+          undefined as unknown as CriteriaFilter,
+        ),
+      ).toBeNull();
+      expect(
+        MonitorCriteriaExpectationBuilder.describeCriteriaExpectation(
+          makeFilter({ filterType: 123 as unknown as FilterType }),
         ),
       ).toBeNull();
     });
@@ -239,6 +322,11 @@ describe("MonitorCriteriaExpectationBuilder", () => {
       expect(
         MonitorCriteriaExpectationBuilder.getEvaluationWindowDescription(
           makeFilter({ filterType: FilterType.GreaterThan, value: 5 }),
+        ),
+      ).toBeNull();
+      expect(
+        MonitorCriteriaExpectationBuilder.getEvaluationWindowDescription(
+          undefined as unknown as CriteriaFilter,
         ),
       ).toBeNull();
     });

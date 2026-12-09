@@ -18,6 +18,7 @@ import UserSettingsOnCallRules from "../Pages/UserSettings/OnCallRules";
 
 import UserSettingsMicrosoftTeamsIntegration from "../Pages/UserSettings/MicrosoftTeamsIntegration";
 import UserSettingsMattermostIntegration from "../Pages/UserSettings/MattermostIntegration";
+import UserSettingsMatrixIntegration from "../Pages/UserSettings/MatrixIntegration";
 
 import UserSettingsNotificationLogs from "../Pages/UserSettings/OnCallLogs";
 import UserSettingsNotificationLogsTimeline from "../Pages/UserSettings/OnCallLogsTimeline";
@@ -228,6 +229,21 @@ const UserSettingsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            UserSettingsRoutePath[PageMap.USER_SETTINGS_MATRIX_INTEGRATION] ||
+            ""
+          }
+          element={
+            <UserSettingsMatrixIntegration
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.USER_SETTINGS_MATRIX_INTEGRATION] as Route
               }
             />
           }

@@ -185,7 +185,7 @@ describe("the scheduled run", () => {
     );
   });
 
-  test("never throws: a failed run is logged, and the next one tries again", async () => {
+  test("a failed run is logged, and fails its job: the next one tries again", async () => {
     const error: jest.SpyInstance = jest
       .spyOn(logger, "error")
       .mockImplementation((): void => {
@@ -193,7 +193,7 @@ describe("the scheduled run", () => {
       });
     endSessions.mockRejectedValue(new Error("Postgres is down") as never);
 
-    await expect(scheduledRun()()).resolves.toBeUndefined();
+    await expect(scheduledRun()()).rejects.toThrow("Postgres is down");
     expect(error).toHaveBeenCalledWith(
       "AuditLog:EndSessionsThatRanOut: the run failed:",
     );

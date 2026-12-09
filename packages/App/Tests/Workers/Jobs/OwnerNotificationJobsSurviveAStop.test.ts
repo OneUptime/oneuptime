@@ -721,6 +721,17 @@ jest.mock("Common/Server/Services/IncidentReminderRuleService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/IncidentVideoCallService", () => {
+  return {
+    __esModule: true,
+    default: {
+      getCallsForIncident: jest.fn(async () => {
+        return [];
+      }),
+    },
+  };
+});
+
 jest.mock("Common/Server/Services/AlertReminderRuleService", () => {
   return {
     __esModule: true,
@@ -783,6 +794,14 @@ jest.mock(
   "Common/Server/Utils/AffectedResources/LinkedAffectedResources",
   () => {
     return {
+      /*
+       * The module's other exports as they are: the monitor evaluation the
+       * jobs' imports load (MonitorResourceContext) reads
+       * LinkedAffectedResourceType as it loads.
+       */
+      ...(jest.requireActual(
+        "Common/Server/Utils/AffectedResources/LinkedAffectedResources",
+      ) as Record<string, unknown>),
       __esModule: true,
       default: {
         readForIncident: jest.fn(async () => {

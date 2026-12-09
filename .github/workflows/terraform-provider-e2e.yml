@@ -466,7 +466,7 @@ jobs:
       # on (/, /dashboard, /admin/env.js, /public-dashboard, /accounts,
       # /status-page, /status, /status/ready) are served by `app` through nginx,
       # so the readiness gate below still means exactly what it did before.
-      # (`/` proxies to `home` only when BILLING_ENABLED=true; config.env
+      # (`/` proxies to `home` only when BILLING_ENABLED=true; Docker Compose
       # defaults it to false, which is what this job runs with.)
       #
       # The two commands are chained with && and not written on two lines.

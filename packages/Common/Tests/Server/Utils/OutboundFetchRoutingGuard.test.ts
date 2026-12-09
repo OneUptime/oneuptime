@@ -70,6 +70,8 @@ const ROUTED_FETCHERS: Record<string, string> = {
     "a book's EPUB, for the marketing site's in-page reader",
   "packages/Common/Server/Utils/Workspace/MicrosoftTeams/BotFrameworkOpenIdMetadata.ts":
     "the Bot Framework's OpenID metadata and signing keys, which the Teams bot checks every message from Teams with",
+  "packages/Common/Server/Utils/Greenlock/Dns01/AcmeDnsProvider.ts":
+    "Cloudflare's and Amazon Route 53's APIs, which add and remove the TXT record that proves HOST's name (#12984)",
 };
 
 // Clients that send HTTP requests of their own, past OutboundFetch.

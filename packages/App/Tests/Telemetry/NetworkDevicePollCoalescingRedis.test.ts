@@ -94,7 +94,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 
 const processWalk: jest.Mock =
   processNetworkDeviceWalkFromQueue as unknown as jest.Mock;
@@ -237,7 +237,7 @@ function startWorker(): BullWorker {
       }
     },
     { concurrency: 1 },
-  );
+  )!;
 
   workers.push(worker);
 

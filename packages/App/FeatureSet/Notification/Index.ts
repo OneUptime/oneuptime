@@ -2,6 +2,7 @@ import BroadcastEmailAPI from "./API/BroadcastEmail";
 import CallAPI from "./API/Call";
 // API
 import MailAPI from "./API/Mail";
+import EmailEventsAPI from "./API/EmailEvents";
 import SmsAPI from "./API/SMS";
 import WhatsAppAPI from "./API/WhatsApp";
 import TelegramAPI from "./API/Telegram";
@@ -22,6 +23,7 @@ import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import SubscriberNotificationPreview from "Common/Types/StatusPage/SubscriberNotificationPreview";
 import { SERVER_TEST_SEND_ROUTE } from "Common/Types/ServerSetup/ServerTestSend";
 import { SERVER_AWS_IDENTITY_ROUTE } from "Common/Types/Email/ServerAwsIdentity";
+import { EMAIL_EVENTS_ROUTE } from "Common/Types/Email/EmailEvents";
 import "ejs";
 
 const NotificationFeatureSet: FeatureSet = {
@@ -37,6 +39,15 @@ const NotificationFeatureSet: FeatureSet = {
      */
     NotificationProcessHooks.start();
 
+    /*
+     * The server's mail service's bounces, spam complaints and deliveries
+     * (#12950): signed by the mail service, so no sign-in. Before /email,
+     * whose routes take a cluster key.
+     */
+    app.use(
+      [`/${APP_NAME}${EMAIL_EVENTS_ROUTE}`, EMAIL_EVENTS_ROUTE],
+      EmailEventsAPI,
+    );
     app.use([`/${APP_NAME}/email`, "/email"], MailAPI);
     app.use([`/${APP_NAME}/sms`, "/sms"], SmsAPI);
     app.use([`/${APP_NAME}/whatsapp`, "/whatsapp"], WhatsAppAPI);

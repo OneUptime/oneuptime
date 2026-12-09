@@ -94,7 +94,7 @@ Once a status page is open, its own left side menu is grouped into seven section
 | --- | --- |
 | **Overview** | **Overview**, **Announcements**, **Owners**. |
 | **Resources** | A single **Resources** screen — groups on the left, the selected group's monitors on the right. |
-| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. |
+| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. **Monitor Group Rules** — the same for monitor groups, each added as one row, where the project has monitor groups turned on. |
 | **Subscribers** | **Subscribers** (one page, with a tab for each channel: Email, SMS, Slack, Microsoft Teams and Webhook), **Subscriber Settings**, **Notification Logs** — what was sent to subscribers. |
 | **Branding** | **Appearance** (logo, title, favicon, links, footer, colors, languages and custom HTML, CSS & JavaScript with a live preview), **Custom Domains**. |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI Assistants** — the page as code. |
@@ -119,6 +119,7 @@ The public page is its own app, with a small set of routes:
 - `/incidents` and `/incidents/:id` — the incident list and a single incident.
 - `/announcements` and `/announcements/:id`.
 - `/scheduled-events` and `/scheduled-events/:id`.
+- `/requests` — the **Requests** tab, where visitors fill in the forms the page attaches and follow up on the requests they sent. It shows only when the page attaches a form.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` and `/unsubscribe/:token` — the links in the messages subscribers get.
 - `/rss` — the feed.

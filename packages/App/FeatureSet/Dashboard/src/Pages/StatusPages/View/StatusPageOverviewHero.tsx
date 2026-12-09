@@ -1,5 +1,6 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import { CustomDomainState } from "../../../Components/CustomDomain/CustomDomainCopy";
 import {
   getCustomDomainInstallation,
   STATUS_PAGE_CUSTOM_DOMAINS,
@@ -38,6 +39,7 @@ import {
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import { CustomDomainCertificate } from "Common/Types/CustomDomain/CustomDomainCertificates";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { StatusPageAccess } from "Common/Types/StatusPage/StatusPageAccess";
@@ -143,8 +145,102 @@ export function computeStatusPageAggregateStatus(data: {
   };
 }
 
+export type StatusPageDomainTileTone = "neutral" | "warning" | "danger";
+
+export interface StatusPageDomainTileDisplay {
+  headline: string;
+  isHeadlineTranslated: boolean;
+  subtextKey: string;
+  tone: StatusPageDomainTileTone;
+  icon: IconProp;
+}
+
+/*
+ * Summarises the status page's custom domains for the Overview hero tile:
+ * surfaces expired or failing SSL certificates honestly instead of calling
+ * them "Verified custom domain" or "DNS verification pending".
+ */
+export function getStatusPageDomainTileDisplay(data: {
+  liveCustomDomain?: PublicAddress<StatusPageDomain> | undefined;
+  pendingCustomDomain?: PublicAddress<StatusPageDomain> | undefined;
+  hasCnameRecord: boolean;
+}): StatusPageDomainTileDisplay {
+  const { liveCustomDomain, pendingCustomDomain, hasCnameRecord } = data;
+
+  if (liveCustomDomain) {
+    if (liveCustomDomain.state === CustomDomainState.RenewalFailed) {
+      return {
+        headline: liveCustomDomain.host,
+        isHeadlineTranslated: false,
+        subtextKey: translationKey("SSL renewal failing"),
+        tone: "warning",
+        icon: IconProp.Alert,
+      };
+    }
+
+    return {
+      headline: liveCustomDomain.host,
+      isHeadlineTranslated: false,
+      subtextKey: translationKey("Verified custom domain"),
+      tone: "neutral",
+      icon: IconProp.Globe,
+    };
+  }
+
+  if (pendingCustomDomain) {
+    if (pendingCustomDomain.state === CustomDomainState.CertificateExpired) {
+      return {
+        headline: pendingCustomDomain.host,
+        isHeadlineTranslated: false,
+        subtextKey: translationKey("SSL certificate expired"),
+        tone: "danger",
+        icon: IconProp.CircleClose,
+      };
+    }
+
+    if (pendingCustomDomain.state === CustomDomainState.CertificateFailed) {
+      return {
+        headline: pendingCustomDomain.host,
+        isHeadlineTranslated: false,
+        subtextKey: translationKey("SSL certificate failed"),
+        tone: "danger",
+        icon: IconProp.CircleClose,
+      };
+    }
+
+    if (pendingCustomDomain.state === CustomDomainState.IssuingCertificate) {
+      return {
+        headline: pendingCustomDomain.host,
+        isHeadlineTranslated: false,
+        subtextKey: translationKey("Issuing SSL certificate"),
+        tone: "neutral",
+        icon: IconProp.Clock,
+      };
+    }
+
+    return {
+      headline: pendingCustomDomain.host,
+      isHeadlineTranslated: false,
+      subtextKey: translationKey("DNS verification pending"),
+      tone: "warning",
+      icon: IconProp.Globe,
+    };
+  }
+
+  return {
+    headline: translationKey("Default URL"),
+    isHeadlineTranslated: true,
+    subtextKey: hasCnameRecord
+      ? translationKey("Attach a custom domain")
+      : translationKey("OneUptime hosted address"),
+    tone: "neutral",
+    icon: IconProp.Globe,
+  };
+}
+
 export interface ComponentProps {
   statusPageId: ObjectID;
+  domainCertificates?: ReadonlyMap<string, CustomDomainCertificate> | undefined;
 }
 
 interface HeroSnapshot {
@@ -350,10 +446,17 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
     useMemo(() => {
       return getPublicAddresses<StatusPageDomain>({
         domains: snapshot?.domains || [],
+        getCertificate: props.domainCertificates
+          ? (domain: StatusPageDomain): CustomDomainCertificate | undefined => {
+              return domain.id
+                ? props.domainCertificates?.get(domain.id.toString())
+                : undefined;
+            }
+          : undefined,
         oneUptimeUrl,
         installation: getCustomDomainInstallation(),
       });
-    }, [snapshot?.domains, oneUptimeUrl]);
+    }, [snapshot?.domains, props.domainCertificates, oneUptimeUrl]);
 
   const liveCustomDomain: PublicAddress<StatusPageDomain> | undefined =
     useMemo(() => {
@@ -478,21 +581,41 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
             )
           : translator.translateText("All monitored resources healthy") || "";
 
-  const customDomainHeadline: string = liveCustomDomain
-    ? liveCustomDomain.host
-    : pendingCustomDomain
-      ? pendingCustomDomain.host
-      : translator.translateText("Default URL") || "";
+  const domainTile: StatusPageDomainTileDisplay = useMemo(() => {
+    return getStatusPageDomainTileDisplay({
+      liveCustomDomain,
+      pendingCustomDomain,
+      hasCnameRecord: Boolean(STATUS_PAGE_CUSTOM_DOMAINS.getCnameRecord()),
+    });
+  }, [liveCustomDomain, pendingCustomDomain]);
 
-  const customDomainSubtext: string = liveCustomDomain
-    ? translator.translateText("Verified custom domain") || ""
-    : pendingCustomDomain
-      ? translator.translateText("DNS verification pending") || ""
-      : translator.translateText(
-          STATUS_PAGE_CUSTOM_DOMAINS.getCnameRecord()
-            ? "Attach a custom domain"
-            : "OneUptime hosted address",
-        ) || "";
+  const customDomainHeadline: string = domainTile.isHeadlineTranslated
+    ? translator.translateText(domainTile.headline) || ""
+    : domainTile.headline;
+
+  const customDomainSubtext: string =
+    translator.translateText(domainTile.subtextKey) || "";
+
+  const domainTileButtonClass: string =
+    domainTile.tone === "danger"
+      ? "flex items-start gap-3 rounded-lg border border-red-200 bg-red-50/50 px-3.5 py-3 text-start transition-colors hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      : domainTile.tone === "warning"
+        ? "flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/50 px-3.5 py-3 text-start transition-colors hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        : "flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-3 text-start transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+  const domainTileIconBoxClass: string =
+    domainTile.tone === "danger"
+      ? "mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-md bg-white text-red-600 ring-1 ring-inset ring-red-200"
+      : domainTile.tone === "warning"
+        ? "mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-md bg-white text-amber-600 ring-1 ring-inset ring-amber-200"
+        : "mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-md bg-white text-gray-600 ring-1 ring-inset ring-gray-200";
+
+  const domainTileSubtextClass: string =
+    domainTile.tone === "danger"
+      ? "mt-0.5 truncate text-xs font-medium text-red-700"
+      : domainTile.tone === "warning"
+        ? "mt-0.5 truncate text-xs font-medium text-amber-700"
+        : "mt-0.5 truncate text-xs text-gray-500";
 
   return (
     <div
@@ -663,13 +786,14 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
           <button
             type="button"
             data-testid={STATUS_PAGE_OVERVIEW_DOMAIN_TILE_TEST_ID}
+            data-domain-tone={domainTile.tone}
             onClick={() => {
               Navigation.navigate(domainsRoute);
             }}
-            className="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50/50 px-3.5 py-3 text-start transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className={domainTileButtonClass}
           >
-            <div className="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-md bg-white text-gray-600 ring-1 ring-inset ring-gray-200">
-              <Icon icon={IconProp.Globe} className="h-4 w-4" />
+            <div className={domainTileIconBoxClass}>
+              <Icon icon={domainTile.icon} className="h-4 w-4" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-medium text-gray-500">
@@ -685,7 +809,7 @@ const StatusPageOverviewHero: FunctionComponent<ComponentProps> = (
                   customDomainHeadline
                 )}
               </div>
-              <div className="mt-0.5 truncate text-xs text-gray-500">
+              <div className={domainTileSubtextClass}>
                 {customDomainSubtext}
               </div>
             </div>

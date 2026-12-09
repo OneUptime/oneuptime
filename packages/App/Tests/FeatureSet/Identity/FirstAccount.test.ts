@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -21,7 +22,8 @@ import {
  * A new install's sign-in page asked for an email and a password nobody had,
  * and the first visitor had to find "Register" for themselves. While a
  * self-hosted server has no user and no project (the state in which the
- * next signup becomes its admin) and lets people sign up:
+ * next signup becomes its admin, with the server's setup link, #12837),
+ * whether or not its sign-up is turned off:
  *
  *   - its sign-in page (/accounts, /accounts/login) sends the browser on to
  *     /accounts/register, keeping the query, never stored;
@@ -96,8 +98,10 @@ import {
   REGISTER_PAGE_PATH,
   SIGN_IN_PAGE_PATHS,
   forgetFirstAccountForTests,
+  isFirstAdminSignUp,
   isSignInPagePath,
   isWaitingForFirstAccount,
+  mayProviderSignInCreateAccount,
   sendToRegisterBeforeFirstAccount,
 } from "../../../FeatureSet/Identity/Utils/FirstAccount";
 
@@ -270,16 +274,21 @@ describe("once the server has an account", () => {
   });
 });
 
-describe("when there is nowhere to send anyone", () => {
-  test("a server that does not let people sign up keeps its sign-in page", async () => {
+describe("a server whose sign-up is turned off (DISABLE_SIGNUP)", () => {
+  test("still waits for its first account, which only its setup link creates (#12837)", async () => {
     mockState.signupDisabled = true;
 
-    expect((await request("GET", "/accounts/login")).status).toBe(200);
+    const reply: Reply = await request("GET", "/accounts/login");
+
+    expect(reply.status).toBe(302);
+    expect(reply.location).toBe(REGISTER_PAGE_PATH);
     expect(JSON.parse((await request("POST", "/first-account")).body)).toEqual({
-      isAwaitingFirstAccount: false,
+      isAwaitingFirstAccount: true,
     });
   });
+});
 
+describe("when there is nowhere to send anyone", () => {
   test("a read that fails draws the usual sign-in page", async () => {
     mockState.fails = true;
 
@@ -304,10 +313,6 @@ describe("isWaitingForFirstAccount", () => {
         asked.push("accounts");
         return true;
       },
-      isSignupDisabled: async (): Promise<boolean> => {
-        asked.push("signup");
-        return false;
-      },
       ...overrides,
     };
   };
@@ -321,13 +326,157 @@ describe("isWaitingForFirstAccount", () => {
     expect(cloud.asked).toEqual([]);
   });
 
-  test("a self-hosted server with no account that lets people sign up is waiting", async () => {
+  test("a self-hosted server with no account is waiting, whatever its sign-up switch says", async () => {
     const selfHosted: FirstAccountSources & { asked: Array<string> } = sources(
       {},
     );
 
     await expect(isWaitingForFirstAccount(selfHosted)).resolves.toBe(true);
-    expect(selfHosted.asked).toEqual(["accounts", "signup"]);
+    expect(selfHosted.asked).toEqual(["accounts"]);
+  });
+});
+
+describe("isFirstAdminSignUp: the setup link, past a sign-up switch that is off (#12837)", () => {
+  const SETUP_TOKEN: string = "the-servers-setup-token";
+
+  const sources: (
+    awaiting: boolean,
+    isBillingEnabled?: boolean,
+  ) => FirstAccountSources & { asked: Array<string> } = (
+    awaiting: boolean,
+    isBillingEnabled: boolean = false,
+  ): FirstAccountSources & { asked: Array<string> } => {
+    const asked: Array<string> = [];
+    return {
+      asked,
+      isBillingEnabled,
+      isAwaitingFirstAccount: async (): Promise<boolean> => {
+        asked.push("accounts");
+        return awaiting;
+      },
+    };
+  };
+
+  let tokenBefore: string | undefined;
+
+  beforeEach(() => {
+    tokenBefore = process.env["ONEUPTIME_SETUP_TOKEN"];
+    process.env["ONEUPTIME_SETUP_TOKEN"] = SETUP_TOKEN;
+  });
+
+  afterEach(() => {
+    if (tokenBefore === undefined) {
+      delete process.env["ONEUPTIME_SETUP_TOKEN"];
+    } else {
+      process.env["ONEUPTIME_SETUP_TOKEN"] = tokenBefore;
+    }
+  });
+
+  test("the server's token, while it waits for its first account", async () => {
+    await expect(isFirstAdminSignUp(SETUP_TOKEN, sources(true))).resolves.toBe(
+      true,
+    );
+  });
+
+  test("never once the server has an account: the switch decides again", async () => {
+    const withAccount: FirstAccountSources & { asked: Array<string> } =
+      sources(false);
+
+    await expect(isFirstAdminSignUp(SETUP_TOKEN, withAccount)).resolves.toBe(
+      false,
+    );
+    // Asked each time: it lets a sign-up past the switch.
+    await isFirstAdminSignUp(SETUP_TOKEN, withAccount);
+    expect(withAccount.asked).toEqual(["accounts", "accounts"]);
+  });
+
+  test("never without the token, or with another, and the database is not asked", async () => {
+    const waiting: FirstAccountSources & { asked: Array<string> } =
+      sources(true);
+
+    await expect(isFirstAdminSignUp(undefined, waiting)).resolves.toBe(false);
+    await expect(isFirstAdminSignUp("a-guess", waiting)).resolves.toBe(false);
+    expect(waiting.asked).toEqual([]);
+  });
+
+  test("never on OneUptime Cloud", async () => {
+    await expect(
+      isFirstAdminSignUp(SETUP_TOKEN, sources(true, true)),
+    ).resolves.toBe(false);
+  });
+});
+
+describe("mayProviderSignInCreateAccount: Google and Microsoft, before the first account (#12837)", () => {
+  test("creates no account while a self-hosted server waits for its first one", async () => {
+    await expect(
+      mayProviderSignInCreateAccount({
+        isBillingEnabled: false,
+        isAwaitingFirstAccount: async (): Promise<boolean> => {
+          return true;
+        },
+      }),
+    ).resolves.toBe(false);
+  });
+
+  test("creates them as before once the server has an account", async () => {
+    await expect(
+      mayProviderSignInCreateAccount({
+        isBillingEnabled: false,
+        isAwaitingFirstAccount: async (): Promise<boolean> => {
+          return false;
+        },
+      }),
+    ).resolves.toBe(true);
+  });
+
+  test("OneUptime Cloud is never asked", async () => {
+    let asked: boolean = false;
+
+    await expect(
+      mayProviderSignInCreateAccount({
+        isBillingEnabled: true,
+        isAwaitingFirstAccount: async (): Promise<boolean> => {
+          asked = true;
+          return true;
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(asked).toBe(false);
+  });
+
+  test("a read that fails creates nothing: it is not taken as no", async () => {
+    await expect(
+      mayProviderSignInCreateAccount({
+        isBillingEnabled: false,
+        isAwaitingFirstAccount: async (): Promise<boolean> => {
+          throw new Error("database down");
+        },
+      }),
+    ).rejects.toThrow("database down");
+  });
+
+  test("ProviderSignIn asks before it creates an account, after the sign-up switch", () => {
+    const source: string = fs.readFileSync(
+      path.join(
+        REPO_PACKAGES,
+        "App/FeatureSet/Identity/Utils/ProviderSignIn.ts",
+      ),
+      "utf8",
+    );
+    const switchAt: number = source.indexOf(
+      "await DatabaseConfig.shouldDisableSignup()",
+    );
+    const askedAt: number = source.indexOf(
+      "await mayProviderSignInCreateAccount()",
+    );
+    const createdAt: number = source.indexOf("UserService.createByEmail(");
+
+    expect(switchAt).toBeGreaterThan(-1);
+    expect(askedAt).toBeGreaterThan(switchAt);
+    expect(createdAt).toBeGreaterThan(askedAt);
+    expect(source).toContain(
+      "getFirstAdminProviderSignInMessage(provider.name)",
+    );
   });
 });
 

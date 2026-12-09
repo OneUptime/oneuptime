@@ -26,6 +26,12 @@
  *   firstaccount=1                       the self-hosted server has no account yet
  *                                        (POST /identity/first-account says so; the
  *                                        sign-up page waits for that answer)
+ *   setup=<token>                        the sign-up page was opened from the link
+ *                                        the install printed, with the server's
+ *                                        setup token (#12837): read by the page
+ *                                        itself. With firstaccount=1, only then is
+ *                                        its form drawn; without it, the page says
+ *                                        where that link is
  *   folded=1                             the sign-in page as a first visit draws it:
  *                                        "More ways to sign in" folded (#9023). It is
  *                                        open otherwise, as a browser that left it

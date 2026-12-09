@@ -204,6 +204,21 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/submit`": PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up`": PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/reply`":
+        PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/people`":
+        PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/stop`":
+        PUBLIC_PAGE,
+      /*
+       * #12976: the address check's bodies, sent to HOST through the proxy
+       * in front of OneUptime and counted, never kept: what it reads is how
+       * a request arrives, which is not a product's.
+       */
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/custom-domain-readiness/:proof`":
+        OUTSIDE,
     },
   },
   /*
@@ -979,6 +994,40 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       DECLARED_CODE_CHANGES_PATH: READ,
     },
   },
+  // Unified Approval Inbox (#13219): consolidates reads and engine-scoped decisions across all approval engines.
+  "packages/Common/Server/API/UnifiedApprovalAPI.ts": {
+    products: [
+      ProductKey.Incidents,
+      ProductKey.Alerts,
+      ProductKey.Runbooks,
+      ProductKey.SecurityEvents,
+      ProductKey.ScheduledMaintenance,
+      ProductKey.AIChat,
+      ProductKey.Workflows,
+    ],
+    leftAlone: {
+      UNIFIED_APPROVAL_LIST_PATH: READ,
+      UNIFIED_APPROVAL_DECIDE_PATH:
+        "Refused inside UnifiedApprovalService once the target engine and record are resolved (RemediationFixProducts for AutoRemediation, ServerProducts.assertProductIsOn for RunbookStep, SecurityPlaybook, PublicNote, AskAi, and Workflow).",
+    },
+  },
+  // Closed-Loop Command Center & Earned Autonomy Overview (#13223): summary reads; autonomy changes require AI Insights and Code on.
+  "packages/Common/Server/API/ClosedLoopOverviewAPI.ts": {
+    products: [ProductKey.AIInsights, ProductKey.Code],
+    leftAlone: {
+      CLOSED_LOOP_OVERVIEW_SUMMARY_PATH: READ,
+    },
+  },
+  // Canary gate endpoints for Argo Rollouts, Flagger, and CI/CD (#13216): read-only statistical telemetry evaluation.
+  "packages/Common/Server/API/CanaryGateAPI.ts": {
+    products: [ProductKey.Services],
+    leftAlone: {
+      CANARY_GATE_EVALUATE_PATH:
+        "It only reads: evaluates canary vs baseline telemetry to answer promote, hold, or abort.",
+      CANARY_GATE_FLAGGER_PATH:
+        "It only reads: Flagger webhook canary gate that evaluates canary telemetry and answers HTTP 200 or failure status.",
+    },
+  },
   "packages/Common/Server/API/IncidentAlertAiActivityAPI.ts": {
     products: [ProductKey.Incidents, ProductKey.Alerts],
     leftAlone: {
@@ -1038,11 +1087,33 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       '"/code-fix-run/logs/:runId"': READ,
     },
   },
+  // Regressed fix actions: open a Git revert PR or queue a Round-2 code fix (#13180).
+  "packages/Common/Server/API/AIAgentTaskPullRequestAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {},
+  },
   "packages/Common/Server/API/GitHubAPI.ts": {
     products: [ProductKey.Code],
     leftAlone: {
       '"/github/webhook"':
         "GitHub calls it, with its App's events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+    },
+  },
+  "packages/Common/Server/API/CodeHostWebhookAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {
+      '"/gitlab/webhook"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitlab/webhook/:codeRepositoryId"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook/:codeRepositoryId"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook/:codeRepositoryId"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
     },
   },
   // A rule's table is its product's: any product's rule can be run.
@@ -1463,14 +1534,48 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       {
         /*
          * #9762: clearing the sign-in settings of everyone the server's SSO
-         * requirement covers. #10864-#10866: where the server sends its
-         * people for help (Settings > Help and Support).
+         * requirement covers. (Help and Support moved to ee/Server/HelpAndSupport.)
+         * #12787: Send Test, on the Emails page's Outage Notifications card.
+         * #12789: its alert destinations - add one, remove one, and Send
+         * Test to one.
          */
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 8,
-        "packages/Common/Server/API/ProbeAPI.ts": 1,
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 11,
+        /*
+         * #12952: Move Monitors, a master admin's move of every monitor of
+         * one global probe to another, beside the global probes' list.
+         * #12954: Add to Existing Monitors, a master admin's adding of one
+         * global probe to the monitors made before it, beside it.
+         */
+        "packages/Common/Server/API/ProbeAPI.ts": 3,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
-        "packages/App/API/AdminHealth.ts": 3,
+        /*
+         * #12778: a master admin running the Network check from the Health
+         * page. #12933: a master admin retrying or discarding a queue's
+         * failed jobs from it. #12797: the support bundle asked on the
+         * server itself, with the cluster key alone, by npm run doctor --
+         * --bundle and ./diagnose.sh --bundle - it only reads, of no one
+         * product. #12802: a master admin running a finding's fix (turning
+         * on ClickHouse pruning, a test email, retrying failed jobs, the
+         * pending migrations, killing a mutation, ending a blocking
+         * process). #12820: what the scheduled doctor saw on the server or
+         * in the cluster, posted with the cluster key alone by npm run
+         * doctor -- --report and the chart's doctor CronJob - the server's
+         * own health, of no one product. #12976: `npm run doctor` and
+         * diagnose.sh running the address check, with the cluster key.
+         */
+        "packages/App/API/AdminHealth.ts": 10,
+        /*
+         * #12835: a master admin raising one kind of service's log level
+         * for a while, and ending the raise early (OneUptime Health >
+         * Diagnostic Logs): the server's own logging, of no one product.
+         */
+        "packages/App/API/AdminLogLevel.ts": 2,
+        /*
+         * #12833: Monitor This OneUptime, a master admin turning on or off
+         * the project that watches this OneUptime (Settings).
+         */
+        "packages/App/API/AdminSelfMonitoring.ts": 1,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers
@@ -1478,7 +1583,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * as, for a master admin - so it reads, and is no decision here.
          */
         "packages/App/FeatureSet/Notification/API/ServerTestSend.ts": 4,
-        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 1,
+        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 2,
       },
     ),
     ...decided(
@@ -1504,12 +1609,23 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * call policy's routes: what already runs keeps running while On-Call
          * is switched off.
          */
-        "packages/App/FeatureSet/Notification/API/Call.ts": 4,
-        "packages/App/FeatureSet/Notification/API/SMS.ts": 3,
+        "packages/App/FeatureSet/Notification/API/Call.ts": 11,
+        "packages/App/FeatureSet/Notification/API/SMS.ts": 9,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
+        /*
+         * #12950: the server's mail service posts its bounces, spam
+         * complaints and deliveries, signed by it, for every product's email.
+         */
+        "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
-        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
-        "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,
+        /*
+         * #13268 and #13173: the Admin Dashboard's set-up of the server's own
+         * WhatsApp and Telegram - connect, check the connection or the bot,
+         * the webhook, the templates - for a master admin only, as its test
+         * send is: how every product's messages go, of no one product.
+         */
+        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 7,
+        "packages/App/FeatureSet/Notification/API/Telegram.ts": 7,
         "packages/App/FeatureSet/Notification/API/PushRelay.ts": 2,
         /*
          * #7378: SMTPConfig.ts also registers GET /aws-role-setup - what a
@@ -1528,6 +1644,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/SlackAPI.ts": 7,
         "packages/Common/Server/API/MicrosoftTeamsAPI.ts": 5,
         "packages/Common/Server/API/MattermostAPI.ts": 7,
+        "packages/Common/Server/API/MatrixAPI.ts": 5,
         "packages/Common/Server/API/WorkspaceAskToConnectAPI.ts": 1,
         "packages/Common/Server/API/WorkspaceNotificationRuleAPI.ts": 1,
         "packages/Common/Server/API/WorkspaceNotificationSummaryAPI.ts": 1,
@@ -1554,6 +1671,19 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       "An MCP client's tools: each tool of a product that is off is left out (Toolbox), and every write they make, as the person, is refused where every write is (ProductWriteRefusal).",
       {
         "packages/App/FeatureSet/MCP/Handlers/RouteHandler.ts": 2,
+      },
+    ),
+    /*
+     * Two routes, not the four #13362 counted: a file's routes are the
+     * writes it registers (VERBS), and the GETs of its event stream and of
+     * its list of webhooks read. Nor are they an MCP client's tools, which
+     * the decision above is about: no tool is offered or refused through
+     * them.
+     */
+    ...decided(
+      "An MCP client's subscription to its project's agent events (#13343) - a fix regressed or verified, a pull request's checks failed, a deploy regressed, a code fault found - registered or deleted with its key: where the events of several products go, kept in the cache, of no one product, and never a record of one.",
+      {
+        "packages/App/FeatureSet/MCP/Handlers/McpEventsRouteHandler.ts": 2,
       },
     ),
     ...decided(

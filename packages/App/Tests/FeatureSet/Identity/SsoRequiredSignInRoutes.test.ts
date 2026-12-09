@@ -95,6 +95,14 @@ jest.mock("Common/Server/Services/GlobalConfigService", () => {
       getRequireSsoForLogin: (...args: Array<unknown>): unknown => {
         return getRequireSsoForLogin(...args);
       },
+      /*
+       * Two-factor authentication is not required of every master admin
+       * here (#13125): a master admin's sign-in reads it. Driven in
+       * SignInMatrixSsoAndTwoFactor.test.ts.
+       */
+      getRequireTwoFactorAuthForMasterAdmins: (): Promise<boolean> => {
+        return Promise.resolve(false);
+      },
     },
   };
 });

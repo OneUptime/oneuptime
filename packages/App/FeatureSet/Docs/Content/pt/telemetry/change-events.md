@@ -36,6 +36,7 @@ Você não precisa enviar nada para que estas alterações sejam registradas. O 
 | Uma alteração na nuvem | O log de atividades de uma conta de nuvem conectada registra uma alteração: AWS CloudTrail, o log de atividades do Azure ou o log de auditoria Admin Activity do Google Cloud | `cloud` |
 | Um evento do provedor | O provedor de nuvem publica um evento de integridade sobre a conta: AWS Health, Azure Service Health ou Resource Health, ou Google Cloud Service Health | `cloud-health` |
 | Uma alteração no OpenStack | As notificações da própria nuvem OpenStack dizem o que aconteceu com uma das partes dela, ou a leitura do Nova feita por uma sonda: veja [Eventos de ciclo de vida](/docs/telemetry/openstack#eventos-de-ciclo-de-vida) | `openstack` |
+| Um deploy ou uma release do GitHub | Um repositório conectado pelo GitHub App informa que um deploy deu certo, falhou ou foi desativado, ou que uma release foi publicada | `github` |
 
 - **A primeira versão que um serviço reporta é a linha de base dele, não um deploy.** Um serviço que roda há meses não recebe um deploy no momento em que o OneUptime começa a receber a telemetria dele.
 - **Um rollback para uma versão vista nos últimos 30 dias não é registrado,** porque essa versão não é nova. Um rollback que a OneUptime AI executa é registrado como uma correção.

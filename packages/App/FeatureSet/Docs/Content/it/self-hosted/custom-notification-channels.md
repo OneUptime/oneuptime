@@ -187,9 +187,32 @@ Una richiesta conta come consegnata quando il tuo servizio risponde con uno stat
 
 L'esito di ogni tentativo compare nel log di reperibilità della persona, con il nome del canale e lo stato con cui ha risposto il tuo servizio, mai l'URL. Un avviso non consegnato non ferma la policy di reperibilità: se nessuno conferma, viene escalato come di consueto. Tieni una regola e-mail o SMS più avanti nelle tue regole se il tuo servizio è l'unico modo per raggiungere le persone.
 
+### Quando un canale smette di consegnare
+
+Nella pagina **Canali personalizzati**, lo **Stato** di ogni canale indica come vanno i suoi avvisi. **In errore** indica da quando non vengono consegnati, e perché: lo stato con cui ha risposto il tuo servizio, come HTTP 503, oppure che non ha risposto in tempo, ha rifiutato la connessione, ha un nome host che non viene trovato o un certificato TLS che OneUptime rifiuta. **Funziona** indica quando un avviso è stato consegnato l'ultima volta, e **Non testato** che nessun avviso o test è ancora passato per il canale. Non indica mai l'URL.
+
+Finché un canale attivo è in errore, Integrità di OneUptime nell'Admin Dashboard lo elenca, come qualcosa da correggere quando avvisa tutti. Gli amministratori principali vengono avvisati dalle loro [Notifiche di interruzione](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano), e ancora una volta quando i canali tornano a consegnare.
+
+Il prossimo avviso o **Invia test** che va a buon fine lo cancella. Salvare un altro URL o un altro segreto di firma riporta il canale a **Non testato**.
+
 ## Richieste di test
 
 **Invia test**, nella pagina dell'Admin Dashboard o nei metodi di notifica di una persona, invia una richiesta con `event` impostato a `test`, la persona che l'ha premuto come `user`, e `notificationId`, `record` e `actions` impostati a `null`. Usalo per provare il tuo servizio prima che arrivi un avviso vero.
+
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
+For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
 
 ## Senza licenza
 

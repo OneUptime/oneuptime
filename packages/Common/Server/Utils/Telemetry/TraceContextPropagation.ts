@@ -21,6 +21,7 @@ import Telemetry from "../Telemetry";
 import AppMetrics from "./AppMetrics";
 import { isIngestRequestPath } from "../IngestRequestPath";
 import TraceSampling, { withRootSampleRatio } from "./TraceSampling";
+import { isSelfTelemetryRequest } from "./SelfTelemetryRequest";
 
 /*
  * W3C trace-context propagation across OneUptime's own processes.
@@ -252,11 +253,18 @@ export default class TraceContextPropagation {
      * Telemetry ingest is most of the requests, all alike: a trace one starts
      * is kept at the ingest ratio (TraceSampling), not the traces ratio. One
      * that continues a caller's trace is kept as the caller's is.
+     *
+     * OneUptime's own telemetry, sent to the project that watches it
+     * (#12833), is never traced: the trace would be sent too, as another
+     * request. Its span is still made, unkept, so that nothing the request
+     * does is traced either - the job it queues included.
      */
     if (isIngestRequestPath(req.path || "/")) {
       parentContext = withRootSampleRatio(
         parentContext,
-        TraceSampling.getIngestTracesSampleRatio(),
+        isSelfTelemetryRequest(req.headers)
+          ? 0
+          : TraceSampling.getIngestTracesSampleRatio(),
       );
     }
 

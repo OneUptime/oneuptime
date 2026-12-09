@@ -9,6 +9,7 @@ import FileAttachments, { PostmarkFileAttachment } from "./FileAttachments";
 import InlineImageRefusal from "./InlineImageRefusal";
 import formatMailbox, { toOneLine } from "./MailboxAddress";
 import MailProvider, { MailProviderSendOptions } from "./MailProvider";
+import MailProviderMessageId from "./MailProviderMessageId";
 import EmailMessage from "Common/Types/Email/EmailMessage";
 import {
   getCcAddresses,
@@ -110,7 +111,7 @@ export default class PostmarkMailProvider implements MailProvider {
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const serverToken: string = emailServer.apiKey?.trim() || "";
 
     if (!serverToken) {
@@ -127,6 +128,9 @@ export default class PostmarkMailProvider implements MailProvider {
         inlineImages: inlineImages,
       }),
     );
+
+    // Postmark's MessageID, which its webhooks name the email by (#12950).
+    let messageId: string | null = null;
 
     await HttpMailApi.withSendSlot(
       HttpMailApi.getSlotKey({
@@ -164,6 +168,10 @@ export default class PostmarkMailProvider implements MailProvider {
               logger.debug(
                 `Postmark accepted the email (HTTP ${answer.status}).`,
               );
+              messageId = MailProviderMessageId.fromJsonAnswer(
+                answer.bodyText,
+                "MessageID",
+              );
               return;
             }
 
@@ -177,6 +185,8 @@ export default class PostmarkMailProvider implements MailProvider {
         });
       },
     );
+
+    return messageId;
   }
 
   public static readError(answer: MailApiAnswer): PostmarkError {

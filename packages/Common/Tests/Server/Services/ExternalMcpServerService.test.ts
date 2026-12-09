@@ -337,6 +337,44 @@ describe("ExternalMcpServerService.onBeforeUpdate", () => {
     expect(findRows).not.toHaveBeenCalled();
   });
 
+  test("toolCallTimeoutInSeconds is normalized and checked even when connection settings are untouched", async () => {
+    const validString: OnUpdate<ExternalMcpServer> =
+      await service.onBeforeUpdate(
+        updateBy({ toolCallTimeoutInSeconds: " 900 " as unknown as number }),
+      );
+    expect(
+      (validString.updateBy.data as JSONObject)["toolCallTimeoutInSeconds"],
+    ).toBe(900);
+    expect(findRows).not.toHaveBeenCalled();
+
+    const cleared: OnUpdate<ExternalMcpServer> = await service.onBeforeUpdate(
+      updateBy({ toolCallTimeoutInSeconds: "" as unknown as number }),
+    );
+    expect(
+      (cleared.updateBy.data as JSONObject)["toolCallTimeoutInSeconds"],
+    ).toBeNull();
+
+    expect(
+      await refusal(
+        service.onBeforeUpdate(updateBy({ toolCallTimeoutInSeconds: 0 })),
+      ),
+    ).toContain("whole number of seconds from 1 to 3600");
+
+    expect(
+      await refusal(
+        service.onBeforeUpdate(updateBy({ toolCallTimeoutInSeconds: 3601 })),
+      ),
+    ).toContain("whole number of seconds from 1 to 3600");
+
+    expect(
+      await refusal(
+        service.onBeforeUpdate(
+          updateBy({ toolCallTimeoutInSeconds: "1e2" as unknown as number }),
+        ),
+      ),
+    ).toContain("whole number of seconds from 1 to 3600");
+  });
+
   test("a new address is checked against the server as it will be", async () => {
     expect(
       await refusal(service.onBeforeUpdate(updateBy({ url: "nope" }))),

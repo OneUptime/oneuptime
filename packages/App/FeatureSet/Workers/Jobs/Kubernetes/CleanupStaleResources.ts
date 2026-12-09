@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import KubernetesClusterService from "Common/Server/Services/KubernetesClusterService";
 import KubernetesResourceService from "Common/Server/Services/KubernetesResourceService";
@@ -37,7 +38,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 RunCron(
   "Kubernetes:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await KubernetesClusterService.markDisconnectedClusters();
@@ -45,6 +50,7 @@ RunCron(
         logger.error(
           `CleanupStaleResources: markDisconnectedClusters failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -104,6 +110,7 @@ RunCron(
             logger.error(
               `CleanupStaleResources: deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
 
           try {
@@ -117,6 +124,7 @@ RunCron(
             logger.error(
               `CleanupStaleResources: container deleteStaleForCluster failed for cluster ${cluster._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -139,6 +147,7 @@ RunCron(
       logger.error(
         `CleanupStaleResources cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

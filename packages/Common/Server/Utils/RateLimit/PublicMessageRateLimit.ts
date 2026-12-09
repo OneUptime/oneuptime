@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import { ExpressRequest, ExpressResponse } from "../Express";
 import logger from "../Logger";
+import { parseIntEnvVar } from "../../EnvironmentConfig";
 import resolveTrustedClientIp, { ClientIpRequestLike } from "../ClientIp";
 import ClientRateLimitCounter, {
   ClientRateLimitCounterSpec,
@@ -359,24 +360,15 @@ export class PublicMessageNotNowException extends ServiceUnavailableException {
   }
 }
 
+/*
+ * PUBLIC_MESSAGE_RATE_LIMIT_<name>: a whole number of at least 1, or the
+ * default, said in the log and on the Health page (#12876).
+ */
 const parsePositiveIntFromEnv: (name: string, fallback: number) => number = (
   name: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined =
-    process.env[`PUBLIC_MESSAGE_RATE_LIMIT_${name}`];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(`PUBLIC_MESSAGE_RATE_LIMIT_${name}`, fallback);
 };
 
 /*

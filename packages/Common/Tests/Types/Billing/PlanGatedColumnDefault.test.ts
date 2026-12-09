@@ -249,6 +249,64 @@ describe("a switch with no declared default (no plan-gated column has one today)
   });
 });
 
+describe("a list of related records (a status page's forms, #13478)", () => {
+  const forms: TableColumnMetadata = new StatusPage().getTableColumnMetadata(
+    "forms",
+  );
+
+  test("is a list of related records with no declared default", () => {
+    expect(forms.type).toBe(TableColumnType.EntityArray);
+    expect(forms.defaultValue).toBeUndefined();
+  });
+
+  test("none attached is its default: the empty list the dashboard writes when the last one goes, and null", () => {
+    expect(isPlanGatedColumnDefault(forms, [])).toBe(true);
+    expect(isPlanGatedColumnDefault(forms, null)).toBe(true);
+  });
+
+  test("a list that attaches anything is not, nor a value that is no list", () => {
+    for (const value of [
+      ["6c6c6c6c-0000-4000-8000-000000000001"],
+      [{ _id: "6c6c6c6c-0000-4000-8000-000000000001" }],
+      [null],
+      [""],
+      "",
+      {},
+      false,
+    ]) {
+      expect([value, isPlanGatedColumnDefault(forms, value)]).toEqual([
+        value,
+        false,
+      ]);
+    }
+  });
+
+  test("the empty list is nothing only for a list of related records: in a JSON or text column it is a value", () => {
+    for (const metadata of [
+      new Service().getTableColumnMetadata("telemetryRetentionConfig"),
+      new StatusPage().getTableColumnMetadata("ipWhitelist"),
+      column({ type: TableColumnType.JSON }),
+      column({ type: TableColumnType.Boolean }),
+    ]) {
+      expect([metadata.type, isPlanGatedColumnDefault(metadata, [])]).toEqual([
+        metadata.type,
+        false,
+      ]);
+    }
+  });
+
+  test("read back, none attached leaves the feature off, and one attached leaves it on", () => {
+    expect(isPlanGatedColumnOff(forms, [])).toBe(true);
+    expect(isPlanGatedColumnOff(forms, null)).toBe(true);
+    expect(isPlanGatedColumnOff(forms, undefined)).toBe(true);
+    expect(
+      isPlanGatedColumnOff(forms, [
+        { _id: "6c6c6c6c-0000-4000-8000-000000000001" },
+      ]),
+    ).toBe(false);
+  });
+});
+
 describe("JSON defaults (no plan-gated column has one today)", () => {
   const jsonColumn: TableColumnMetadata = column({
     type: TableColumnType.JSON,

@@ -34,7 +34,9 @@ import logger from "Common/Server/Utils/Logger";
  *  - Scheduled executions. Those are queued but not yet picked up, and with 25
  *    concurrent slots against steps that may now run for an hour each, a
  *    healthy backlog can legitimately sit Scheduled for a long time. Failing
- *    on age would kill runs that were about to start.
+ *    on age would kill runs that were about to start. One whose queue job
+ *    was lost is queued again, or failed, by Runbook:RequeueLostScheduledRuns,
+ *    which looks for its job first (#12934).
  *  - WaitingForManualStep executions. Waiting on a human is intended to be
  *    unbounded.
  */

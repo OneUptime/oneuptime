@@ -402,6 +402,7 @@ describe("Alerts > Rules > Incident Rules", () => {
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
     expect(listedNames(moreFields())).toEqual([
       "Show on Status Pages",
+      "Group Matching Alerts Into One Open Incident",
       "Description",
     ]);
   });
@@ -509,6 +510,7 @@ describe("editing an alert incident rule", () => {
     // A switch set off is named, with its value, on the folded line.
     expect(listedNames(moreFields())).toEqual([
       "Show on Status Pages: Off",
+      "Group Matching Alerts Into One Open Incident",
       "Description",
     ]);
   });

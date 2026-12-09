@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-एजेंट Dell के PowerStore Metrics Exporter, रिलीज़ `powerstore-metrics-exporter_v1.0.3`, के ज़रिए PowerStore क्लस्टर पढ़ता है। Dell इसे इमेज नहीं, बाइनरी के रूप में प्रकाशित करता है, इसलिए `powerstore-exporter` सेवा पहली बार शुरू होने पर `powerstore-exporter.Dockerfile` से Dell की दस्तावेज़ित इमेज बनाती है और बाइनरी का SHA-256 जाँचती है; उस बिल्ड को एक बार `quay.io` और `github.com` चाहिए।
+एजेंट Dell के PowerStore Metrics Exporter, रिलीज़ `powerstore-metrics-exporter_v1.0.3`, के ज़रिए PowerStore क्लस्टर पढ़ता है। Dell इसे इमेज नहीं, बाइनरी के रूप में प्रकाशित करता है, इसलिए `powerstore-exporter` सेवा पहली बार शुरू होने पर `powerstore-exporter.Dockerfile` से Dell की दस्तावेज़ित इमेज बनाती है और बाइनरी का SHA-256 जाँचती है; उस बिल्ड को एक बार `public.ecr.aws` और `github.com` चाहिए।
 
 PowerStore में API टोकन नहीं होते, इसलिए Dell का एक्सपोर्टर उपयोगकर्ता नाम और पासवर्ड से लॉग इन करता है। PowerStore Manager में _Settings → Users_ के अंतर्गत केवल एजेंट के लिए एक लोकल उपयोगकर्ता जोड़ें, **Storage Operator** भूमिका के साथ: एक्सपोर्टर प्रदर्शन PowerStore के पाँच मिनट के बल्क मेट्रिक्स आर्काइव से पढ़ता है, जिसे वह खुद चालू करता है और जो PowerStoreOS 4.1 और बाद के संस्करणों में ज़रूरी है, और Dell का README कहता है कि Operator भूमिका इसे चालू नहीं कर सकती। पुराने PowerStoreOS पर, `POWERSTORE_BULK_METRICS=false` के साथ केवल-पढ़ने वाली **Operator** भूमिका काफ़ी है। पासवर्ड केवल एक्सपोर्टर `.env` से पढ़ता है।
 

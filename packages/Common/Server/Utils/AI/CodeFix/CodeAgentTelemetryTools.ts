@@ -18,6 +18,9 @@ import {
   sanitizeExceptionMessage,
   sanitizeStackTrace,
 } from "../../Telemetry/ExceptionSanitizer";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import RecentChangesContext, {
   ChangeRelevance,
   groupRecordedChanges,
@@ -754,13 +757,99 @@ const FindProductionExceptionsTool: CodeAgentTelemetryTool = {
         }
       }
 
+      if (terms.length > 0) {
+        const sourceMappedServices: Array<ObjectID> =
+          await ExceptionStackFrameEnricher.getServicesWithSourceMaps({
+            projectId: scope.projectId,
+            serviceIds: serviceObjectIds(services),
+          });
+
+        if (sourceMappedServices.length > 0) {
+          const mappedGroups: Array<TelemetryException> =
+            await TelemetryExceptionService.findBy({
+              query: {
+                projectId: scope.projectId,
+                primaryEntityId: QueryHelper.any(sourceMappedServices),
+                lastSeenAt: QueryHelper.greaterThanEqualTo(since),
+              } as never,
+              select: select as never,
+              sort: { occuranceCount: SortOrder.Descending },
+              limit: MAX_EXCEPTION_GROUPS_PER_TERM,
+              skip: 0,
+              props: getTelemetryToolContext(scope).props,
+            }).catch((): Array<TelemetryException> => {
+              return [];
+            });
+
+          for (const group of mappedGroups) {
+            if (group._id) {
+              groupsById.set(group._id.toString(), group);
+            }
+          }
+        }
+      }
+
+      const candidateGroups: Array<TelemetryException> = Array.from(
+        groupsById.values(),
+      );
+      const enrichableIndexes: Array<number> = [];
+
+      for (let i: number = 0; i < candidateGroups.length; i++) {
+        const group: TelemetryException = candidateGroups[i]!;
+
+        if (
+          group.primaryEntityId &&
+          group.stackTrace &&
+          (group.lastSeenInRelease || group.firstSeenInRelease)
+        ) {
+          enrichableIndexes.push(i);
+        }
+      }
+
+      const enrichedByIndex: Map<number, EnrichedExceptionStackTrace> = new Map<
+        number,
+        EnrichedExceptionStackTrace
+      >();
+
+      if (enrichableIndexes.length > 0) {
+        const batchResults: Array<EnrichedExceptionStackTrace> =
+          await ExceptionStackFrameEnricher.enrichBatch(
+            enrichableIndexes.map((idx: number) => {
+              const group: TelemetryException = candidateGroups[idx]!;
+              return {
+                projectId: scope.projectId,
+                serviceId: group.primaryEntityId || null,
+                serviceVersion: group.lastSeenInRelease || null,
+                fallbackServiceVersion: group.firstSeenInRelease || null,
+                stackTrace: group.stackTrace || null,
+                includeSnippets: false,
+              };
+            }),
+          );
+
+        for (let i: number = 0; i < enrichableIndexes.length; i++) {
+          const result: EnrichedExceptionStackTrace | undefined =
+            batchResults[i];
+          if (result && result.resolvedCount > 0) {
+            enrichedByIndex.set(enrichableIndexes[i]!, result);
+          }
+        }
+      }
+
       const matched: Array<{
         group: TelemetryException;
         frames: Array<string>;
       }> = [];
 
-      for (const group of groupsById.values()) {
-        const stackTrace: string = sanitizeStackTrace(group.stackTrace || "");
+      for (let i: number = 0; i < candidateGroups.length; i++) {
+        const group: TelemetryException = candidateGroups[i]!;
+        const enriched: EnrichedExceptionStackTrace | undefined =
+          enrichedByIndex.get(i);
+        const stackTrace: string = sanitizeStackTrace(
+          enriched && enriched.resolvedCount > 0
+            ? enriched.enrichedStackTrace
+            : group.stackTrace || "",
+        );
 
         if (paths.length > 0 || functionName) {
           const frames: Array<MatchedFrame> = findMatchingFrames({

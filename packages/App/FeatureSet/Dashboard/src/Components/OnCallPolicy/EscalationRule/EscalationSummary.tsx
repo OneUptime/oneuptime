@@ -16,6 +16,7 @@ import {
   NO_ONE_NEXT_IN_CHIP_LABEL,
   NO_ONE_NEXT_TOOLTIP,
 } from "./EscalationRuleReadiness";
+import { SCHEDULE_OFF_HOURS_TOOLTIP } from "../ScheduleOffHours";
 import {
   ReadinessIndex,
   UserReadinessWire,
@@ -55,6 +56,13 @@ export interface EscalationResponder {
    * drawn in amber rather than identically to a healthy responder.
    */
   isUncovered?: boolean | undefined;
+  /*
+   * Schedule responders only: true when nobody is on call because the
+   * schedule is in its off hours (#12654) - nobody is meant to be, and a
+   * page that reaches nobody waits until its on-call hours begin. Drawn as
+   * a healthy responder is, with "off hours" beside the name.
+   */
+  isOffHours?: boolean | undefined;
   /*
    * Schedule responders only: true when the level pages the next person in
    * the schedule's rotation - the backup after whoever is on call - rather
@@ -326,9 +334,11 @@ const EscalationSummary: FunctionComponent<ComponentProps> = (
                     ? translator.translateText(
                         "No one is currently on call in this schedule.",
                       )
-                    : responder.isNobodyNext
-                      ? translator.translateText(NO_ONE_NEXT_TOOLTIP)
-                      : undefined
+                    : responder.isOffHours
+                      ? translator.translateText(SCHEDULE_OFF_HOURS_TOOLTIP)
+                      : responder.isNobodyNext
+                        ? translator.translateText(NO_ONE_NEXT_TOOLTIP)
+                        : undefined
                 }
                 className={`inline-flex max-w-full items-start gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
                   isWarning
@@ -379,6 +389,19 @@ const EscalationSummary: FunctionComponent<ComponentProps> = (
                       {" "}
                       <span className="whitespace-nowrap font-semibold">
                         {translator.translateText("no one on call")}
+                      </span>
+                    </>
+                  ) : (
+                    <></>
+                  )}
+                  {!responder.isUncovered && responder.isOffHours ? (
+                    <>
+                      {" "}
+                      <span
+                        data-testid="escalation-summary-off-hours"
+                        className="whitespace-nowrap font-normal text-gray-500"
+                      >
+                        {translator.translateText("off hours")}
                       </span>
                     </>
                   ) : (

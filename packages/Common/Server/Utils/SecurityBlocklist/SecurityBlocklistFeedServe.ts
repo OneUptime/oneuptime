@@ -320,11 +320,18 @@ export default class SecurityBlocklistFeedServe {
     }
 
     const match: SecurityBlocklistFeedSecretMatch | null =
-      SecurityBlocklistFeedService.matchSecret({
-        feed,
-        presented: credentials.secret,
-        now: request.now,
-      });
+      await SecurityBlocklistFeedService.matchSecretAcrossEncryptionSecretRotation(
+        {
+          feed,
+          presented: credentials.secret,
+          now: request.now,
+          match: SecurityBlocklistFeedService.matchSecret({
+            feed,
+            presented: credentials.secret,
+            now: request.now,
+          }),
+        },
+      );
 
     if (!match) {
       return isPathRoute ? { status: 404 } : { status: 401 };

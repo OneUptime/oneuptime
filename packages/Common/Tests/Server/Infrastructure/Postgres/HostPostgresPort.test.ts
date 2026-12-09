@@ -105,17 +105,30 @@ describe("the migration generator reads it", () => {
     expect(source).not.toContain('"5400"');
   });
 
-  test("config.example.env leaves DATABASE_MIGRATIONS_PORT empty, so a new config.env follows DATABASE_PUBLISHED_PORT", () => {
-    const lines: Array<string> = fs
-      .readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8")
-      .split("\n");
+  /*
+   * config.example.env leaves the settings for developing and testing
+   * OneUptime to config.cloud.example.env (#12851), which has it empty.
+   */
+  test("a new config.env has no DATABASE_MIGRATIONS_PORT, so it follows DATABASE_PUBLISHED_PORT", () => {
+    const migrationPortLinesOf: (file: string) => Array<string> = (
+      file: string,
+    ): Array<string> => {
+      return fs
+        .readFileSync(path.join(REPO_ROOT, file), "utf8")
+        .split("\n")
+        .filter((line: string) => {
+          return line.startsWith("DATABASE_MIGRATIONS_PORT=");
+        });
+    };
 
-    expect(lines).toContain("DATABASE_MIGRATIONS_PORT=");
-    expect(lines).toContain("DATABASE_PUBLISHED_PORT=5400");
     expect(
-      lines.filter((line: string) => {
-        return line.startsWith("DATABASE_MIGRATIONS_PORT=");
-      }),
-    ).toEqual(["DATABASE_MIGRATIONS_PORT="]);
+      fs
+        .readFileSync(path.join(REPO_ROOT, "config.example.env"), "utf8")
+        .split("\n"),
+    ).toContain("DATABASE_PUBLISHED_PORT=5400");
+    expect(migrationPortLinesOf("config.example.env")).toEqual([]);
+    expect(migrationPortLinesOf("config.cloud.example.env")).toEqual([
+      "DATABASE_MIGRATIONS_PORT=",
+    ]);
   });
 });

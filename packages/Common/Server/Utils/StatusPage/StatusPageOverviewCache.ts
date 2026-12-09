@@ -335,6 +335,7 @@ export const STATUS_PAGE_CONFIGURATION_TABLES: ReadonlyArray<string> = [
   "StatusPageGroup",
   "StatusPageResource",
   "StatusPageMonitorRule",
+  "StatusPageMonitorGroupRule",
   "StatusPageHeaderLink",
   "StatusPageFooterLink",
   "StatusPageSSO",
@@ -370,6 +371,7 @@ export const SHOWN_RECORD_TABLES: ReadonlyArray<string> = [
   "Monitor",
   "MonitorGroup",
   "MonitorGroupResource",
+  "Form",
 ];
 
 /*
@@ -1099,6 +1101,15 @@ export default class StatusPageOverviewCache {
         ([column, value]: [string, unknown]): boolean => {
           return value !== undefined && !unshown.includes(column);
         },
+      );
+    }
+
+    if (tableName === "Form") {
+      return (
+        (row["isEnabled"] !== undefined && row["isEnabled"] !== true) ||
+        (row["requireSignIn"] !== undefined &&
+          row["requireSignIn"] !== false &&
+          row["requireSignIn"] !== null)
       );
     }
 

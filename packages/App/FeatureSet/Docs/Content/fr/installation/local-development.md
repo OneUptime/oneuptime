@@ -66,7 +66,7 @@ La commande demande votre mot de passe sudo, puis construit les images et démar
 
 ### Ouvrir OneUptime
 
-Ouvrez `http://localhost` et inscrivez-vous. Le premier compte devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à l'adresse `http://localhost/admin`.
+Ouvrez le lien d'inscription que l'App écrit dans son journal au démarrage, sur la ligne qui commence par `Create the admin account at`, et inscrivez-vous. Seul un lien qui contient le jeton de configuration de `config.env` peut créer le premier compte. Le premier compte devient l'administrateur principal, qui peut ouvrir l'Admin Dashboard à l'adresse `http://localhost/admin`.
 :::
 
 ## Travailler sur le code

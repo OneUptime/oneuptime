@@ -47,7 +47,7 @@ describe("ee/'s error lines are drawn in a red that can be read", () => {
     expect(enterpriseFiles.length).toBeGreaterThan(50);
     expect(enterpriseFiles).toEqual(
       expect.arrayContaining([
-        "ee/AdminDashboard/Health/DiagnosticLogs.tsx",
+        "ee/AdminDashboard/Health/BackgroundQueues.tsx",
         "ee/Dashboard/TeamCompliance/ComplianceRulesCard.tsx",
       ]),
     );
@@ -69,8 +69,17 @@ describe("ee/'s error lines are drawn in a red that can be read", () => {
     expect(unexplained).toEqual([]);
   });
 
+  /*
+   * ee/'s own: core's twin holds the lines left in core, such as the
+   * diagnostics log panel, which moved there with the diagnostic logs
+   * (#12830).
+   */
   test("every line left on a dark ground is still drawn there, and still light", () => {
-    for (const entry of ERROR_LINES_ON_A_DARK_GROUND) {
+    for (const entry of ERROR_LINES_ON_A_DARK_GROUND.filter(
+      (candidate: ErrorLineOnADarkGround): boolean => {
+        return candidate.file.startsWith("ee/");
+      },
+    )) {
       expect([
         entry.file,
         findings.some((finding: FieldErrorColorFinding): boolean => {

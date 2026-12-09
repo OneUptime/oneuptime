@@ -31,6 +31,7 @@ import ServerException from "../../../Types/Exception/ServerException";
 import TimeoutException from "../../../Types/Exception/TimeoutException";
 import TooManyRequestsException from "../../../Types/Exception/TooManyRequestsException";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 import {
   BodyServer,
   SentRequest,
@@ -121,14 +122,19 @@ const counted: () => Counted = (): Counted => {
 
   return {
     error: calls("error").length,
+    // Each line's message, after the time, level and reference it starts with.
     warn: calls("warn").map((call: Array<unknown>): string => {
-      return String(call[0]);
+      return messageOfPrintedLine(call[0]);
     }),
     info: calls("info").length,
     // A refusal's line: the Exception, as the logger copies it to redact it.
     debugRefusals: calls("debug").filter((call: Array<unknown>): boolean => {
       const line: string =
-        call[0] instanceof Error ? call[0].message : JSON.stringify(call[0]);
+        call[0] instanceof Error
+          ? call[0].message
+          : typeof call[0] === "string"
+            ? messageOfPrintedLine(call[0])
+            : JSON.stringify(call[0]);
 
       return REFUSAL_WORDS.some((words: string): boolean => {
         return Boolean(line) && line.includes(words);

@@ -8,6 +8,7 @@ import Express, {
 } from "../Utils/Express";
 import GracefulShutdown from "../Utils/GracefulShutdown";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
+import ProcessLiveness from "../Utils/ProcessLiveness";
 import Response from "../Utils/Response";
 import Telemetry, { TelemetryCounter } from "../Utils/Telemetry";
 import Exception from "../../Types/Exception/Exception";
@@ -45,6 +46,9 @@ export interface StatusAPIOptions {
    * down for up to five minutes after the datastore is back. The clients
    * reconnect on their own, so a pod that lost a datastore needs no restart,
    * and readiness keeps traffic away from it in the meantime.
+   *
+   * StatusAPI fails liveness itself for a state of the process that only a
+   * restart ends (ProcessLiveness).
    */
   liveCheck: () => Promise<void>;
   globalCacheCheck?: (() => Promise<void>) | undefined;
@@ -424,6 +428,17 @@ export default class StatusAPI {
     res: ExpressResponse,
   ): Promise<void> {
     try {
+      /*
+       * A state of the process itself that only a restart ends: an exit
+       * after an uncaught exception that did not end it, a queue worker
+       * that stopped taking jobs (ProcessLiveness, #12922). Never a datastore.
+       */
+      const whyNotLive: string | null = ProcessLiveness.whyNotLive();
+
+      if (whyNotLive) {
+        throw new ServerException(`Server is not live: ${whyNotLive}.`);
+      }
+
       // Cached for HEALTH_CHECK_CACHE_TTL_MS — see runCachedCheck for rationale.
       await this.runCachedCheck("live", options.liveCheck);
       logger.debug("Live check: ok", getLogAttributesFromRequest(req as any));

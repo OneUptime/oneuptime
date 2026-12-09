@@ -12,6 +12,7 @@ import DeclaredCodeChangeLine from "./DeclaredCodeChangeLine";
 import {
   DECLARED_CODE_LASTING_NOTE,
   DECLARED_CODE_NOT_LASTING_NOTE,
+  canAskForDeclaredCodeChange,
 } from "./DeclaredCodeChangeWords";
 import OpenStackReachNote from "./OpenStackReachNote";
 import {
@@ -770,6 +771,19 @@ export const RemediationCommandPlanList: FunctionComponent<{
 
               <CommandGitOpsNote command={command} />
 
+              {command.stepType === RunbookStepType.Kubectl &&
+              props.suggestionId &&
+              canAskForDeclaredCodeChange(command) ? (
+                <DeclaredCodeChangeLine
+                  suggestionId={props.suggestionId}
+                  command={command}
+                  showsWhy={false}
+                  suggestionStatus={props.suggestionStatus}
+                />
+              ) : (
+                <></>
+              )}
+
               <CloudCommandNote
                 command={command}
                 suggestionId={props.suggestionId}
@@ -869,7 +883,10 @@ export const RemediationCommandRunList: FunctionComponent<{
 
               <CommandPutBackNote command={command} />
 
-              {command.managedAsCode && props.suggestionId ? (
+              {(command.managedAsCode ||
+                (command.stepType === RunbookStepType.Kubectl &&
+                  canAskForDeclaredCodeChange(command))) &&
+              props.suggestionId ? (
                 <DeclaredCodeChangeLine
                   suggestionId={props.suggestionId}
                   command={command}

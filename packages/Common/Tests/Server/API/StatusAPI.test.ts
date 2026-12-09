@@ -6,11 +6,13 @@ import Redis from "../../../Server/Infrastructure/Redis";
 import InfrastructureStatus from "../../../Server/Infrastructure/Status";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
+import ProcessLiveness from "../../../Server/Utils/ProcessLiveness";
 import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "../../../Types/JSON";
 import Sleep from "../../../Types/Sleep";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -655,6 +657,63 @@ describe("StatusAPI probes when a datastore is down", () => {
           });
         });
       }
+    });
+  });
+
+  /*
+   * #12922: liveness could not fail at all, so a process an uncaught
+   * exception left broken was never restarted. It fails now for a state of
+   * the process that only a restart ends - and still never for a datastore.
+   */
+  describe("what fails liveness (#12922)", () => {
+    afterEach(() => {
+      ProcessLiveness.reset();
+    });
+
+    test("with PostgreSQL, Valkey and ClickHouse all down, liveness still answers 200", async () => {
+      pings.postgres.mockResolvedValue(false);
+      pings.valkey.mockResolvedValue(false);
+      pings.clickhouse.mockResolvedValue(false);
+
+      expect((await get(port, "/status/ready")).status).toBe(500);
+      expect(await get(port, "/status/live")).toEqual({
+        status: 200,
+        body: { status: "ok" },
+      });
+    });
+
+    test("a process still running past the exit after an uncaught exception fails it, saying why, through a warm cache", async () => {
+      expect(await get(port, "/status/live")).toEqual({
+        status: 200,
+        body: { status: "ok" },
+      });
+
+      ProcessLiveness.markFatal(
+        "the process did not exit within 15 s of an uncaught exception",
+      );
+
+      expect(await get(port, "/status/live")).toEqual({
+        status: 500,
+        body: {
+          message:
+            "Server is not live: the process did not exit within 15 s of an uncaught exception.",
+        },
+      });
+    });
+
+    test("a queue worker that stopped taking jobs fails it, naming the queue", async () => {
+      ProcessLiveness.queueLoopStopped(
+        {},
+        "the queue worker for Telemetry stopped taking jobs: Connection is closed",
+      );
+
+      expect(await get(port, "/status/live")).toEqual({
+        status: 500,
+        body: {
+          message:
+            "Server is not live: the queue worker for Telemetry stopped taking jobs: Connection is closed.",
+        },
+      });
     });
   });
 });

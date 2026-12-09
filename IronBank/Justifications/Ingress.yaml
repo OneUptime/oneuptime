@@ -328,3 +328,87 @@
     which moves npm's bundled dependencies to the newest versions npm
     accepts, already carries the newest tar it can. Remove this entry once
     an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140118
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140119
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140229
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-144291
+  package: glob
+  justification: >-
+    Not exploitable here. GHSA-c6wh-w8c3-cv3g drops an absolute ignore
+    pattern when the root or cwd of a glob walk contains braces, which
+    matters only when that path comes from someone else. The 10.5.0 copy's
+    only caller here is TypeORM's directory loader, which OneUptime does not
+    reach: its data source passes classes, not path strings. The 13.0.7 copy
+    is npm's own (/usr/local/lib/node_modules/npm/node_modules/glob), copied
+    from the release with Node.js, and the image never runs npm: since
+    18.1.0 run.sh starts the certificate sidecar's start script itself,
+    which execs node. OneUptime's code does not import glob. The first
+    patched release, 14.0.6, is outside the ranges both copies' dependents
+    declare (TypeORM 0.3's ^10.5.0, and ^13.0.6 in npm 12.2.3, its newest
+    release, checked on 2026-12-08).
+- id: CVE-2026-126837
+  package: mongodb
+  justification: >-
+    Not exploitable here. GHSA-qmhq-mh7j-xr7c lets the SRV records of a
+    mongodb+srv:// address name hosts outside that address's domain, which
+    matters only when the driver connects to such an address. This 6.21.0
+    copy is Common's (/usr/src/Common/node_modules/mongodb), carried in the
+    release because Common's Data Observability checks a project's MongoDB
+    data stores with it. The ingress never opens a MongoDB connection: its
+    certificate sidecar only reads certificates from PostgreSQL. The first
+    fixed release, 7.8.0, is outside the range TypeORM 0.3.31, the newest
+    0.3.x, asks for (^5.8.0 || ^6.0.0, checked on 2026-12-09); OneUptime
+    excepts it in Scripts/Security/npm-audit-exceptions.json until it can
+    take driver 7. Remove this entry once a release Iron Bank pins takes
+    mongodb 7.8.0 or later.
+- id: CVE-2026-119179
+  package: mongodb
+  justification: >-
+    Not exploitable here, and fixed in the next release Iron Bank pins.
+    GHSA-77w5-j825-v4qm can hand one operation the reply meant for another
+    after a timeout, on a connection the driver opened. This 6.21.0 copy is
+    Common's (/usr/src/Common/node_modules/mongodb), carried in the release
+    because Common's Data Observability checks a project's MongoDB data
+    stores with it; the ingress never opens a MongoDB connection, as its
+    certificate sidecar only reads certificates from PostgreSQL. OneUptime
+    18.5.0 takes mongodb 6.22.0, the fixed release. Remove this entry once a
+    release Iron Bank pins carries it.

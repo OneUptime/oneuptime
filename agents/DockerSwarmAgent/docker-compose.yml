@@ -6,7 +6,7 @@ services:
     # image — the agent is entirely defined by the config below, which
     # install.sh downloads next to this file, so nothing needs baking into a
     # custom image. Bump this pin and otel-collector-config.yaml together.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: oneuptime-docker-swarm-agent
     user: "0:0"
     volumes:
@@ -56,12 +56,13 @@ services:
       # log looked at for new lines once a second, not five times, #12455;
       # 0.165.4: the collector's container memory limit and GOMEMLIMIT,
       # #12456; 0.165.5: each log line's level read with less CPU, the
-      # readers that search the whole line run once each, #12463).
+      # readers that search the whole line run once each, #12463; and
+      # collector 0.166.0 itself, #10655).
       # OneUptime shows a sign beside an agent that reports less. Raise it
       # with any change to this file, the collector config or
       # inventory-snapshot.sh, and set it back to the collector's version
       # when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.165.5}
+      - APP_VERSION=${APP_VERSION:-0.166.0}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an
@@ -98,7 +99,7 @@ services:
   # logs oneuptime-docker-swarm-agent-config-check`, rather than leaving the
   # agent to restart forever. It runs once and exits.
   oneuptime-docker-swarm-agent-config-check:
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: oneuptime-docker-swarm-agent-config-check
     command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
     volumes:

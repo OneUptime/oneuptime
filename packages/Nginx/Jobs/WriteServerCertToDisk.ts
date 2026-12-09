@@ -13,11 +13,22 @@ import AtomicCertificateWriter, {
 } from "../Utils/AtomicCertificateWriter";
 import CertificateSync, { CertificateJob } from "../Utils/CertificateSync";
 import NginxConfigurator from "../Utils/NginxConfigurator";
+import {
+  HostCertificateFinding,
+  HostCertificateRead,
+  fixOf,
+  readInIngress,
+  settingsOf,
+  whereOf,
+} from "../HostCertificate";
 
 const JOB_NAME: string = "CoreSSL:WritePrimaryHostCertificateToDisk";
 const SERVER_CERTS_DIRECTORY: string = "/etc/nginx/certs/ServerCerts";
 
 export default class WriteServerCertToDiskJob {
+  // What was last said about your own certificate, until it can be served.
+  private static ownCertificateProblem: string | null = null;
+
   public static init(): void {
     BasicCron({
       jobName: JOB_NAME,
@@ -40,6 +51,17 @@ export default class WriteServerCertToDiskJob {
    * nothing to wait for when either is not the case.
    */
   public static async writePrimaryHostCertificate(): Promise<boolean> {
+    /*
+     * Your own certificate for HOST (SSL_CERTIFICATE_FILE and
+     * SSL_CERTIFICATE_KEY_FILE, #12971), from its files rather than from
+     * PostgreSQL, as CertificateFetch.js copies it: never the one Let's
+     * Encrypt issued then.
+     */
+    if (settingsOf(process.env)) {
+      await WriteServerCertToDiskJob.writeOwnCertificate();
+      return true;
+    }
+
     if (!ProvisionSsl) {
       logger.debug(`${JOB_NAME}: SSL provisioning disabled; skipping write.`);
       return true;
@@ -158,5 +180,78 @@ export default class WriteServerCertToDiskJob {
     }
 
     return true;
+  }
+
+  /*
+   * Copies your own certificate for HOST into ServerCerts, and reloads
+   * nginx when it changed (HostCertificate.js). A pair that cannot be
+   * served is not copied, and is said once, until what is wrong with it
+   * changes: nginx keeps serving what it has.
+   */
+  public static async writeOwnCertificate(): Promise<void> {
+    const read: HostCertificateRead | null = readInIngress({
+      env: process.env,
+    });
+
+    if (!read) {
+      return;
+    }
+
+    if (!read.certificatePem || !read.keyPem) {
+      const problem: string = read.findings
+        .filter((entry: HostCertificateFinding): boolean => {
+          return entry.level !== "ok";
+        })
+        .map((entry: HostCertificateFinding): string => {
+          const fix: string = fixOf(entry.id, whereOf(process.env));
+
+          return fix ? `${entry.message} ${fix}` : entry.message;
+        })
+        .join(" ");
+
+      if (problem !== WriteServerCertToDiskJob.ownCertificateProblem) {
+        WriteServerCertToDiskJob.ownCertificateProblem = problem;
+        logger.error(
+          `${JOB_NAME}: Not serving your own certificate for HOST: ${problem} Until it can be served, HOST keeps the certificate it has, and the files are read again every minute.`,
+        );
+      }
+
+      return;
+    }
+
+    WriteServerCertToDiskJob.ownCertificateProblem = null;
+
+    await LocalFile.makeDirectory(SERVER_CERTS_DIRECTORY);
+
+    const wroteCertificate: boolean =
+      await AtomicCertificateWriter.writeFileIfChanged({
+        filePath: `${SERVER_CERTS_DIRECTORY}/${read.hostname}.crt`,
+        content: read.certificatePem,
+        isPrivateKey: false,
+      });
+    const wroteKey: boolean = await AtomicCertificateWriter.writeFileIfChanged({
+      filePath: `${SERVER_CERTS_DIRECTORY}/${read.hostname}.key`,
+      content: read.keyPem,
+      isPrivateKey: true,
+    });
+    const changed: boolean = wroteCertificate || wroteKey;
+
+    if (changed) {
+      for (const entry of read.findings) {
+        logger.info(`${JOB_NAME}: ${entry.message}`);
+      }
+    }
+
+    try {
+      await NginxConfigurator.ensurePrimarySslConfigured({
+        hostname: read.hostname,
+        forceReload: changed,
+      });
+    } catch (err) {
+      logger.error(
+        `${JOB_NAME}: failed to reload nginx for your own certificate of ${read.hostname}.`,
+      );
+      logger.error(err);
+    }
   }
 }

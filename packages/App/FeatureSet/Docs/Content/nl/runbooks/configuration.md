@@ -91,6 +91,8 @@ Runbook-uitvoeringen lopen op de BullMQ-wachtrij `Runbook`. Elk Worker-proces dr
 
 Wanneer een handmatige stap via de API wordt afgevinkt, wordt de uitvoering opnieuw in de wachtrij gezet om bij de volgende stap verder te gaan. Ze wacht als `Scheduled` tot een Worker haar weer oppakt, en een uitvoering in de wachtrij mislukt nooit door het wachten.
 
+De taak van een uitvoering in de wachtrij kan verloren gaan voordat een Worker haar oppakt: Valkey is opnieuw gestart zonder zijn gegevens te bewaren, of de taak is mislukt voordat de uitvoering als Actief werd gemarkeerd. Elke vijf minuten zoekt OneUptime de taak van elke uitvoering die vijf minuten of langer heeft gewacht. Is de taak weg, dan wordt de uitvoering opnieuw in de wachtrij gezet, zodat ze binnen tien minuten start, en haar pagina zegt wanneer. Een uitvoering waarvan de taak opnieuw verloren gaat nadat ze al drie keer opnieuw in de wachtrij is gezet, of die tegen die tijd een dag had gewacht, mislukt met de reden, zodat ze het schema van haar runbook niet langer ophoudt. Een uitvoering waarvan de taak nog in de wachtrij staat, blijft met rust gelaten, hoe lang ze ook wacht.
+
 ## Beveiligingsnotities
 
 - **JavaScript, Bash, SSH en kubectl** lopen op een Runner-host die u beheert, niet op de OneUptime Worker. JavaScript loopt in een eigen `isolated-vm`-isolaat met 128 MB geheugen en zonder toegang tot het bestandssysteem of de processen van de Runner; het kan HTTP-verzoeken doen met `axios`, maar verzoeken naar privénetwerken en loopback- en link-local-adressen worden geweigerd. Bash loopt via `bash -c`, met een time-out die op de Runner wordt afgedwongen. Een JavaScript-stap die er geen kiest, loopt op de standaard-Runner van het project of, als er geen is ingesteld, op een globale Runner.

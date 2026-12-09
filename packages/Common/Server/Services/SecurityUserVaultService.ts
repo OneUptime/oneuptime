@@ -522,6 +522,12 @@ export class SecurityUserVaultService extends AnalyticsDatabaseService<SecurityU
   ): ReturnType<VaultService["getDaysWithRows"]> {
     return this.refuse();
   }
+
+  public override async getProjectIdsWithRows(
+    _data: Parameters<VaultService["getProjectIdsWithRows"]>[0],
+  ): ReturnType<VaultService["getProjectIdsWithRows"]> {
+    return this.refuse();
+  }
 }
 
 export default new SecurityUserVaultService();

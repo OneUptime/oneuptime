@@ -3,6 +3,10 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitPolicy,
   SchemaMigrationWaitTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import MigrationWaitStatus, {
+  MigrationWait,
+  MigrationWaitPhase,
+} from "../../../../Server/Utils/Database/MigrationWaitStatus";
 import logger from "../../../../Server/Utils/Logger";
 import Sleep from "../../../../Types/Sleep";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
@@ -59,6 +63,8 @@ interface Harness {
   /* When each read happened, in ms after the wait began. */
   readAt: Array<number>;
   sleeps: Array<number>;
+  /* What /status/ready read during each pause (MigrationWaitStatus, #13078). */
+  waits: Array<MigrationWait | null>;
   infos: Array<string>;
   warnings: Array<string>;
 }
@@ -69,6 +75,7 @@ function harness(known: Array<string> = KNOWN): Harness {
   const reads: Array<Array<string> | Error> = [];
   const readAt: Array<number> = [];
   const sleeps: Array<number> = [];
+  const waits: Array<MigrationWait | null> = [];
   const infos: Array<string> = [];
   const warnings: Array<string> = [];
 
@@ -76,6 +83,14 @@ function harness(known: Array<string> = KNOWN): Harness {
     return now.value;
   });
   jest.spyOn(Sleep, "sleep").mockImplementation(async (ms: number) => {
+    const wait: MigrationWait | null = MigrationWaitStatus.get();
+
+    // As it was then: the wait goes on updating its record.
+    waits.push(
+      wait
+        ? { ...wait, pending: wait.pending ? [...wait.pending] : null }
+        : null,
+    );
     sleeps.push(ms);
     now.value += ms;
   });
@@ -106,6 +121,7 @@ function harness(known: Array<string> = KNOWN): Harness {
     reads,
     readAt,
     sleeps,
+    waits,
     infos,
     warnings,
   };
@@ -140,6 +156,7 @@ async function timeoutOf(
 
 describe("SchemaMigrationWait", () => {
   afterEach(() => {
+    MigrationWaitStatus.reset();
     jest.restoreAllMocks();
   });
 
@@ -381,6 +398,109 @@ describe("SchemaMigrationWait", () => {
       // 13 failed reads, warned about at 0, 20 and 40 s.
       expect(h.readAt).toHaveLength(13);
       expect(h.warnings).toHaveLength(3);
+    });
+  });
+
+  /*
+   * #13078: the wait runs inside the PostgreSQL connect, and PostgreSQL
+   * answers meanwhile. /status/ready (BootStatus) says what it waits for
+   * from this record, not that it connects to PostgreSQL.
+   */
+  describe("what it records for /status/ready while it waits", () => {
+    const SINCE: Date = new Date(1_000_000);
+
+    test("the migrations it waits for, as each read finds them, and since when; nothing once they are applied", async () => {
+      const h: Harness = harness();
+      h.reads.push([ARCHIVE, ONLINE_INDEX], [ONLINE_INDEX], []);
+
+      await SchemaMigrationWait.waitForPendingMigrations(h.dataSource, POLICY);
+
+      expect(h.waits).toEqual([
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: [ARCHIVE, ONLINE_INDEX],
+          since: SINCE,
+        },
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: [ONLINE_INDEX],
+          since: SINCE,
+        },
+      ]);
+      expect(MigrationWaitStatus.get()).toBeNull();
+    });
+
+    test("a read that fails: why, with the list the read before it found, or none", async () => {
+      const h: Harness = harness();
+      h.reads.push(
+        new Error("Connection terminated unexpectedly"),
+        [ARCHIVE],
+        new Error("Connection terminated unexpectedly"),
+        [ARCHIVE],
+        [],
+      );
+
+      await SchemaMigrationWait.waitForPendingMigrations(h.dataSource, POLICY);
+
+      expect(h.waits).toEqual([
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: null,
+          readError: "Connection terminated unexpectedly",
+          since: SINCE,
+        },
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: [ARCHIVE],
+          since: SINCE,
+        },
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: [ARCHIVE],
+          readError: "Connection terminated unexpectedly",
+          since: SINCE,
+        },
+        {
+          phase: MigrationWaitPhase.SchemaMigrations,
+          pending: [ARCHIVE],
+          since: SINCE,
+        },
+      ]);
+      expect(MigrationWaitStatus.get()).toBeNull();
+    });
+
+    test("nothing once it gives up, and nothing at all on an up-to-date schema or with DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0", async () => {
+      const timedOut: Harness = harness();
+      timedOut.reads.push([ARCHIVE]);
+
+      await timeoutOf(
+        SchemaMigrationWait.waitForPendingMigrations(
+          timedOut.dataSource,
+          POLICY,
+        ),
+      );
+
+      expect(timedOut.waits).toHaveLength(12);
+      expect(MigrationWaitStatus.get()).toBeNull();
+
+      jest.restoreAllMocks();
+
+      for (const [reads, policy] of [
+        [[], POLICY],
+        [[ARCHIVE], { ...POLICY, timeoutInMs: 0 }],
+      ] as Array<[Array<string>, SchemaMigrationWaitPolicy]>) {
+        const h: Harness = harness();
+        h.reads.push(reads);
+
+        await SchemaMigrationWait.waitForPendingMigrations(
+          h.dataSource,
+          policy,
+        );
+
+        expect(h.waits).toEqual([]);
+        expect(MigrationWaitStatus.get()).toBeNull();
+        jest.restoreAllMocks();
+      }
     });
   });
 

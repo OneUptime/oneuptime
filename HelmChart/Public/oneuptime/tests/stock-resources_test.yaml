@@ -286,33 +286,18 @@ tests:
             limits:
               memory: 4Gi
 
-  - it: gives each wait-for-postgres container the migrate Job's wait resources, which set them all
+  - it: gives the migrate Job's wait-for-postgres container the wait resources set for it
     set:
       migrate.waitForPostgres.resources:
         requests:
           cpu: 20m
           memory: 32Mi
     asserts:
-      - template: templates/app.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+      - template: templates/migrate-job.yaml
         equal:
           path: spec.template.spec.initContainers[0].name
           value: wait-for-postgres
-      - template: templates/app.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        equal:
-          path: spec.template.spec.initContainers[0].resources.requests
-          value:
-            cpu: 20m
-            memory: 32Mi
-      - template: templates/nginx.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+      - template: templates/migrate-job.yaml
         equal:
           path: spec.template.spec.initContainers[0].resources.requests
           value:

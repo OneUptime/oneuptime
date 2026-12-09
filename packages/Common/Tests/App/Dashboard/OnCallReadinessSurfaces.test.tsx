@@ -4530,3 +4530,99 @@ describe("a number an admin added, paged before it is verified", () => {
     ).toBeNull();
   });
 });
+
+describe("a method whose last pages were not delivered (#12946)", () => {
+  const NOT_DELIVERED_USER_ID: string = "99999999-9999-4999-8999-999999999999";
+
+  const NOT_DELIVERED_REASON: string = `The last 3 SMS to ${MASKED_PHONE} were not delivered (Twilio error 30003: The phone is off or out of reach).`;
+
+  // Her email still reaches her, and she has a rule for every severity.
+  const NOT_DELIVERED_USER: JSONObject = {
+    userId: NOT_DELIVERED_USER_ID,
+    userName: "Nora Notdelivered",
+    userEmail: "nora.notdelivered@example.com",
+    status: "PartiallyReady",
+    methods: [
+      VERIFIED_EMAIL_METHOD,
+      { ...VERIFIED_SMS_METHOD, isUndelivered: true },
+    ],
+    coverage: fullCoverage(true),
+    reasons: [NOT_DELIVERED_REASON],
+    reachedVia: ["Direct"],
+    teams: [],
+  };
+
+  test("the table's Status says Not delivered, and the coverage modal marks the number, with why", async () => {
+    respondWith(summaryJson([NOT_DELIVERED_USER]));
+
+    await renderProjectPage();
+    await screen.findByText("Nora Notdelivered");
+
+    expect(
+      within(tableRowFor("Nora Notdelivered")).getByText("Not delivered"),
+    ).toBeInTheDocument();
+
+    openCoverage("Nora Notdelivered");
+
+    const mark: HTMLElement = await screen.findByTestId(
+      "readiness-method-not-delivered",
+    );
+    const line: string = mark.closest("li")?.textContent || "";
+
+    expect(line).toContain(MASKED_PHONE);
+    expect(line).toContain("Not delivered");
+    expect(line).not.toContain("Verified");
+    expect(screen.getByText(NOT_DELIVERED_REASON)).toBeInTheDocument();
+    // Her email is verified, as before.
+    expect(
+      (await screen.findByText(MASKED_EMAIL)).closest("li")?.textContent,
+    ).toContain("Verified");
+  });
+
+  test("the policy's card does not list it among the methods that reach her, and her own row sends her to her methods", async () => {
+    localStorage.setItem("user_id", SIGNED_IN_USER_ID);
+
+    respondWith(
+      summaryJson([{ ...NOT_DELIVERED_USER, userId: SIGNED_IN_USER_ID }]),
+    );
+
+    await renderPolicyCard();
+    await screen.findByText("Nora Notdelivered");
+
+    const row: HTMLElement = cardRowFor("Nora Notdelivered");
+
+    expect(
+      within(row)
+        .getAllByTestId("readiness-method-identifier")
+        .map((identifier: HTMLElement): string | null => {
+          return identifier.textContent;
+        }),
+    ).toEqual([MASKED_EMAIL]);
+    expect(row.textContent).toContain(NOT_DELIVERED_REASON);
+    expect(
+      screen.getByRole("button", { name: "Check your methods" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add the missing rules" }),
+    ).toBeNull();
+  });
+
+  test("another person's mail draft says what became of their pages, and links their methods", async () => {
+    respondWith(summaryJson([NOT_DELIVERED_USER]));
+
+    await renderPolicyCard();
+    await screen.findByText("Nora Notdelivered");
+
+    const href: string = decodeURIComponent(
+      cardRowFor("Nora Notdelivered")
+        .querySelector('a[href^="mailto:"]')
+        ?.getAttribute("href") || "",
+    );
+
+    expect(href).toContain(
+      "the last pages sent to you on SMS were not delivered. Pages still reach you on email.",
+    );
+    expect(href).toContain("/user-settings/notification-methods");
+    expect(href).not.toContain("on-call-rules");
+  });
+});

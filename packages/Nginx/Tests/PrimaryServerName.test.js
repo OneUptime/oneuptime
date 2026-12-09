@@ -47,8 +47,11 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
   readNginxConf,
   readTemplate,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -333,10 +336,14 @@ function renderModelled(host, listens, overrides = {}) {
     ...ingressListenEnvironment(listens),
     ...primaryServerNameEnvironment(host),
     ...primaryHttp2Environment(),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
     ...overrides,
   };
   // The script's own removals, for the settings left unset here.
-  const source = template
+  const source = withoutProxyProtocol(withoutOtlpGrpcPort(template))
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
       /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,

@@ -237,10 +237,12 @@ const workspaceSection: (pages: {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
 }) => PageSearchSection = (pages: {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
 }): PageSearchSection => {
   return {
     title: "Workspace",
@@ -262,6 +264,18 @@ const workspaceSection: (pages: {
         title: "Mattermost",
         icon: IconProp.Mattermost,
         keywords: ["mattermost channel", "mattermost notifications"],
+      },
+      {
+        page: pages.matrix,
+        title: "Matrix",
+        icon: IconProp.Matrix,
+        keywords: [
+          "matrix room",
+          "matrix notifications",
+          "element",
+          "tchap",
+          "bwmessenger",
+        ],
       },
     ],
   };
@@ -570,6 +584,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             keywords: ["connect mattermost", "mattermost integration", "chat"],
           },
           {
+            page: PageMap.SETTINGS_MATRIX_INTEGRATION,
+            title: "Matrix",
+            icon: IconProp.Matrix,
+            keywords: [
+              "connect matrix",
+              "matrix integration",
+              "element",
+              "tchap",
+              "bwmessenger",
+              "chat",
+            ],
+          },
+          {
             page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
             title: "Notification Rules",
             icon: IconProp.Bell,
@@ -605,7 +632,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS,
             title: "Ingestion Keys",
-            icon: IconProp.Terminal,
+            icon: IconProp.Key,
             keywords: [
               // Its name before it became Ingestion Keys (#6817).
               "telemetry ingestion keys",
@@ -618,7 +645,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_TELEMETRY_SETTINGS,
             title: "Data Retention",
-            icon: IconProp.Settings,
+            icon: IconProp.Archive,
             keywords: [
               "retention",
               "telemetry settings",
@@ -682,7 +709,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
              * page keeps, still finds it.
              */
             title: "Notification Channels",
-            icon: IconProp.Settings,
+            icon: IconProp.AdjustmentHorizontal,
             keywords: [
               "sms",
               "phone call",
@@ -943,7 +970,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_APIKEYS,
             title: "API Keys",
-            icon: IconProp.Terminal,
+            icon: IconProp.Key,
             keywords: [
               "api token",
               "access token",
@@ -1264,6 +1291,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.MONITORS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1398,6 +1426,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1665,6 +1694,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.ALERTS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1975,6 +2005,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         microsoftTeams:
           PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Settings",
@@ -2105,6 +2136,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost:
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix:
+          PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -2212,6 +2245,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.SLOS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX,
       }),
       ...resourceSettingsSections({
         ownerRules: PageMap.SLOS_SETTINGS_OWNER_RULES,
@@ -2301,6 +2335,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find error, missing and noisy logs",
+            "fix error, missing and noisy logs with pull requests",
             "find and fix error, missing and noisy logs",
             "log remediation",
             "auto fix",
@@ -2384,6 +2420,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find metric problems and missing metrics",
+            "improve metrics and add missing ones with pull requests",
             "improve metrics and add missing ones",
             "metrics remediation",
             "auto fix",
@@ -2421,7 +2459,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.TRACES_SETTINGS_PIPELINES,
             title: "Pipelines",
-            icon: IconProp.Activity,
+            icon: IconProp.Waterfall,
             keywords: ["trace pipelines", "span processors"],
           },
           {
@@ -2466,6 +2504,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find slow and failing operations",
+            "fix slow and failing operations with pull requests",
             "find and fix slow and failing operations",
             "performance remediation",
             "auto fix",
@@ -2519,6 +2559,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find slow code",
+            "fix slow code with pull requests",
             "find and fix slow code",
             "performance remediation",
             "auto fix",
@@ -2590,6 +2632,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find new and rising exceptions",
+            "fix new and rising exceptions with pull requests",
             "find and fix new and rising exceptions",
             "exception remediation",
             "auto fix",
@@ -3007,6 +3051,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         microsoftTeams:
           PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Connections",
@@ -3534,6 +3579,20 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             page: PageMap.AI_INSIGHTS,
             title: "Insights",
             icon: IconProp.LightBulb,
+          },
+          {
+            page: PageMap.AI_INSIGHTS_CLOSED_LOOP,
+            title: "Autonomy",
+            icon: IconProp.ShieldCheck,
+            keywords: [
+              "closed loop",
+              "command center",
+              "earned autonomy",
+              "auto merge",
+              "pending approvals",
+              "lessons learned",
+              "self improving",
+            ],
           },
           {
             page: PageMap.AI_INSIGHTS_SETTINGS,
@@ -4173,7 +4232,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_REPORTS,
             title: "Reports",
-            icon: IconProp.Report,
+            icon: IconProp.DocumentChartBar,
             keywords: [
               "cost reports",
               "cloud cost reports",
@@ -4237,7 +4296,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_FORECAST,
             title: "Forecast",
-            icon: IconProp.ChartBar,
+            icon: IconProp.ArrowTrendingUp,
             keywords: [
               "cost forecast",
               "spend forecast",
@@ -4596,7 +4655,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_TOPOLOGY,
             title: "Device Topology",
-            icon: IconProp.Graph,
+            icon: IconProp.FlowDiagram,
             keywords: ["lldp", "cdp", "neighbors"],
           },
           {
@@ -4636,7 +4695,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_LINKS,
             title: "Device Links",
-            icon: IconProp.Link,
+            icon: IconProp.Share,
             keywords: ["cables"],
           },
         ],
@@ -5153,6 +5212,12 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             title: "Mattermost",
             icon: IconProp.Mattermost,
             keywords: ["link my mattermost account"],
+          },
+          {
+            page: PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
+            title: "Matrix",
+            icon: IconProp.Matrix,
+            keywords: ["link my matrix account", "tchap", "element"],
           },
         ],
       },

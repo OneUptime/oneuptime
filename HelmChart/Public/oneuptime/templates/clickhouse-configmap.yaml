@@ -1,4 +1,4 @@
-{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) }}
+{{- if include "oneuptime.clickhouse.standalone" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -44,5 +44,11 @@ data:
   tiered-storage.xml: |
     <?xml version="1.0"?>
 {{ include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" .Values.clickhouse.tieredStorage "ValuePrefix" "clickhouse.tieredStorage") | trim | indent 4 }}
+{{- end }}
+{{- $trustedCa := include "oneuptime.trustedCa.source" $ | fromYaml }}
+{{- if $trustedCa.name }}
+  trusted-ca.xml: |
+    <?xml version="1.0"?>
+{{ include "oneuptime.trustedCa.clickhouseXml" $ | indent 4 }}
 {{- end }}
 {{- end }}

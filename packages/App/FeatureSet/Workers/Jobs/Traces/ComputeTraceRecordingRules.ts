@@ -143,6 +143,7 @@ RunCron(
       logger.error(
         `Traces:ComputeRecordingRules cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

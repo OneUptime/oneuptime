@@ -148,7 +148,7 @@ Hver platformside har disse trin med den clouds egne kommandoer og konsolskærme
 ### Sæt cloud-attributterne på din telemetri
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 En ekstra container i opgaven, instansen eller replikaen. Applikationen eksporterer til `localhost:4318`, og collectorens processor `resourcedetection` stempler `cloud.*` på alt, der passerer igennem. Collectoren har tokenet, og på ECS sender den også CPU og hukommelse pr. opgave:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ Applikationens SDK eksporterer direkte til OneUptime. Slå platformens ressource
 ### Eksportér OTLP til OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

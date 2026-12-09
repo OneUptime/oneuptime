@@ -55,6 +55,9 @@ const SMS_WRITTEN_ELSEWHERE: Record<string, string> = {
   // An XCP-ng API token about to expire (#11316): its notice's words, likewise.
   "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiry.ts":
     "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiryNotice.ts",
+  // A Runner gone offline, or back (#12963): its notice's words, likewise.
+  "packages/App/FeatureSet/Workers/Jobs/Runner/UpdateLiveStatus.ts":
+    "packages/Common/Server/Utils/Runner/RunnerConnectionNotification.ts",
 };
 
 // The service that sends them, which defines sendUserNotification.

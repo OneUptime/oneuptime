@@ -140,7 +140,8 @@ describe("Deploys and Changes, on a connected cloud account", () => {
           return `\`${source}\``;
         }),
     );
-    expect(rows.slice(-3, -1)).toEqual([
+    // The cloud's two rows, before OpenStack's and GitHub's (#13306).
+    expect(rows.slice(-4, -2)).toEqual([
       [
         "A cloud change",
         "A connected cloud account's activity log records a change: AWS CloudTrail, the Azure Activity Log or Google Cloud's Admin Activity audit log",

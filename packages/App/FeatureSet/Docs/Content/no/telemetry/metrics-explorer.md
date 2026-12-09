@@ -119,7 +119,7 @@ Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **
 
 ## Forbedre målinger og legg til de som mangler med KI
 
-Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter for i timen, hver med minst 1 000 av dem, og registrerer fire typer funn:
 
@@ -134,13 +134,13 @@ Et funn lagrer aldri verdiene til et attributt: bare attributtets navn, hvor man
 
 ### Slå det på
 
-**Målinger → KI → Innstillinger** har bryteren **Forbedre målinger og legg til de som mangler**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
+**Målinger → KI → Innstillinger** har to brytere: **Finn målingsproblemer og manglende målinger**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Forbedre målinger og legg til de som mangler med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
 OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem den finner i målingene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i målingene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

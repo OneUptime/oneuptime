@@ -595,6 +595,7 @@ describe("every AI insight route refuses an insight it cannot find with its code
     ["/ai-insight/reopen", {}],
     ["/ai-insight/triage-run", {}],
     ["/ai-insight/triage-try-again", {}],
+    ["/ai-insight/deploy-regression-revert", {}],
   ];
 
   let tryAgain: SpyInstance<typeof InsightTriage.tryAgain>;

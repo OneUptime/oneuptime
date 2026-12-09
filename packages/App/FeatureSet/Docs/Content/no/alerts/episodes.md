@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Regelens betingelser** avgjør hvilke varsler den gjelder for. En regel uten betingelser gjelder for hvert nytt varsel.
-- **Grupperingsnøkkelen** avgjør hvilke varsler som deler en episode: de med samme monitor, samme alvorlighetsgrad, samme tittel, de på tjenester som kaller hverandre på tjenestekartet, eller den kombinasjonen regelen grupperer etter. En regel som ikke grupperer etter noe, legger hvert varsel den samsvarer med, i én episode.
+- **Grupperingsnøkkelen** avgjør hvilke varsler som deler en episode: de med samme monitor, samme berørte ressurs, samme alvorlighetsgrad, samme tittel, de på tjenester som kaller hverandre på tjenestekartet, eller den kombinasjonen regelen grupperer etter. En regel som ikke grupperer etter noe, legger hvert varsel den samsvarer med, i én episode.
 - **Tidsvinduet** avgjør hvor lenge en episode fortsetter å ta imot varsler. Når det er slått på, blir et varsel bare med hvis det kommer innenfor vinduet etter episodens siste varsel. Når det er slått av, fortsetter samsvarende varsler å bli med til episoden er løst.
 - **Vent på flere varsler** avgjør når en ny episode åpnes. Når det er slått av, som en ny regel starter med, åpner det første samsvarende varselet en. Når det er slått på, venter et varsel alene til så mange samsvarende varsler fra gruppen som du har satt, pågår, og da åpnes én episode med alle sammen. Se [Åpne en episode bare for flere varsler](#åpne-en-episode-bare-for-flere-varsler).
 
@@ -41,11 +41,12 @@ Gå til **Varsler → Regler → Grupperingsregler**. Seksjonen **Regler** i sid
 
 ### Start fra en mal
 
-Et prosjekt uten grupperingsregler ser fem ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
+Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
 
 | Mal                                           | Grupperer                                                                     | Tidsvindu   |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
 | **Grupper varsler fra samme monitor**      | Én episode per monitor                                                        | 30 minutter |
+| **Grupper varsler på den samme berørte ressursen** | Én episode per berørt ressurs, også på tvers av monitorer | 30 minutter |
 | **Grupper varsler som skjer samtidig**        | Én felles episode, uansett monitor                                            | 10 minutter |
 | **Grupper varsler på tilkoblede tjenester** | Én episode for tjenester som kaller hverandre på tjenestekartet | 30 minutter |
 | **Grupper varsler etter alvorlighetsgrad**    | Én episode per alvorlighetsgrad                                               | 30 minutter |
@@ -56,7 +57,7 @@ Et prosjekt uten grupperingsregler ser fem ferdige regler i stedet for en tom li
 :::steps
 #### Svar på hvordan det skal grupperes
 
-Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupperingsregel for varsler** på kortet når du har regler. På trinnet **Gruppering** stiller **Grupper varsler etter** ett spørsmål: **Monitor**, **Alt samlet**, **Tilkoblede tjenester**, **Alvorlighetsgrad**, **Tittel** eller **Egendefinert**. **Navn** følger svaret ditt til du skriver ditt eget.
+Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupperingsregel for varsler** på kortet når du har regler. På trinnet **Gruppering** stiller **Grupper varsler etter** ett spørsmål: **Monitor**, **Berørt ressurs**, **Alt samlet**, **Tilkoblede tjenester**, **Alvorlighetsgrad**, **Tittel** eller **Egendefinert**. **Navn** følger svaret ditt til du skriver ditt eget.
 
 #### Angi tidsvinduet
 
@@ -64,7 +65,7 @@ Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupp
 
 #### Kombiner felt, for Egendefinert
 
-**Egendefinert** legger til et trinn **Grupper etter** med seks brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter** og **Grupper etter tilkoblede tjenester**. Etiketter grupperer etter det nøyaktige settet sitt.
+**Egendefinert** legger til et trinn **Grupper etter** med sju brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester** og **Grupper etter berørt ressurs**. Etiketter grupperer etter det nøyaktige settet sitt.
 
 #### Avgrens den
 

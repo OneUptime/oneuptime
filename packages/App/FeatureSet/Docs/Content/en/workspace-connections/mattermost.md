@@ -169,6 +169,8 @@ Every button OneUptime posts carries a signature, checked when it is pressed, fo
 | What you see | What to do |
 | --- | --- |
 | **Mattermost did not accept the access token** | Copy the bot's token again. Mattermost shows it only once: create a new one under **Integrations** > **Bot Accounts** if you need to. |
+| The project's Mattermost card says **Not working** | Mattermost refuses every post OneUptime makes for the project: the bot's access token was revoked, or the bot account was deactivated (`401`). The card says since when and what Mattermost said, the Project Owners and Project Admins are emailed once each time it happens, and **Setup Health** lists it. Create a new access token for the bot under **Integrations** > **Bot Accounts**, then press **Connect Again** on the card and paste it: the notification rules are kept, and post again once Mattermost is connected. |
+| A rule says **Not working** | Mattermost refuses its posts to its channel: the channel was archived or deleted, it is private and the bot is not in it, or the bot was taken out of its team. The rule says it on its card and in **Notification Rules**, with what Mattermost said. Unarchive the channel, add the bot to it or to its team, or pick another channel on the rule. The next post that goes out there clears it, and so does editing the rule. Mattermost being busy (`429`, `503`) marks nothing. |
 | **The bot account is not a member of any team** | Add the bot to your team in Mattermost, then connect again. |
 | A team you added the bot to is not on the **Mattermost teams** card | Click **Refresh** on the card. |
 | **OneUptime's bot is not a member of this Mattermost team** | You chose a team the bot has left. Add the bot to it in Mattermost, then click **Refresh**. |

@@ -985,13 +985,42 @@ export const runUnspelled: (
 ): UnspelledSummary => {
   const english: LocaleTree = readEnglish(context).tree;
   const listed: Array<string> = readNotSpelledWhole(context.trackingDirectory);
+  const codeDirectories: ReadonlyArray<string> =
+    context.codeDirectories || CODE_DIRECTORIES;
   const report: UnspelledReport = getUnspelledReport({
     repositoryRoot: context.repositoryRoot,
     english: english,
     sourceRoots: context.sourceRoots,
-    codeDirectories: context.codeDirectories || CODE_DIRECTORIES,
+    codeDirectories: codeDirectories,
     listed: listed,
   });
+
+  /*
+   * A code directory this checkout does not have - ee/ in a sparse or a
+   * Community-only copy - is read as code that spells nothing: every
+   * sentence only its code spells would be reported, and --remove would
+   * take them out of en.json and every locale. So neither runs without it.
+   */
+  const missingDirectories: Array<string> = codeDirectories.filter(
+    (directory: string): boolean => {
+      const fullPath: string = path.join(context.repositoryRoot, directory);
+
+      return !fs.existsSync(fullPath) || !fs.statSync(fullPath).isDirectory();
+    },
+  );
+
+  if (missingDirectories.length > 0) {
+    context.write(
+      `${missingDirectories.join(", ")} ${missingDirectories.length === 1 ? "is" : "are"} not in this checkout, so the sentences only ${missingDirectories.length === 1 ? "its" : "their"} code spells would read as spelled by no code${options?.remove ? ". Nothing was removed" : ""}. Run i18n:unspelled where ${codeDirectories.join(" and ")} are all checked out.\n`,
+    );
+
+    return {
+      report: report,
+      removed: [],
+      delisted: [],
+      exitCode: 1,
+    };
+  }
   const unlisted: Array<UnspelledSentence> = report.unspelled.filter(
     (entry: UnspelledSentence): boolean => {
       return !entry.isListed;

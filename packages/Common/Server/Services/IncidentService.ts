@@ -5837,6 +5837,43 @@ export class Service extends ProjectReferencesService<Model> {
     return markdown;
   }
 
+  @CaptureSpan()
+  public async startVideoCallsIfOngoing(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    /*
+     * Whether the incident is resolved, when the caller has read it already
+     * (an update's other steps share one read: onUpdateSuccess). Read here
+     * otherwise.
+     */
+    isResolved?: (() => Promise<boolean>) | undefined;
+  }): Promise<void> {
+    try {
+      const isResolved: boolean = data.isResolved
+        ? await data.isResolved()
+        : await this.isIncidentResolved({
+            incidentId: data.incidentId,
+          });
+
+      if (isResolved) {
+        return;
+      }
+
+      await VideoCallRuleExecutor.startCallsForIncident({
+        projectId: data.projectId,
+        incidentId: data.incidentId,
+      });
+    } catch (videoCallError: unknown) {
+      logger.error(
+        `Starting video calls failed in IncidentService.onUpdateSuccess: ${videoCallError}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
   /*
    * The incident's "Incident Created" entry, posted to its Slack, Microsoft
    * Teams and Mattermost channels as the message that announces it - ahead
@@ -6999,7 +7036,19 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
         "Incident Severity",
       );
 
-    if (updatedIncidentStateId && onUpdate.updateBy.props.tenantId) {
+    /*
+     * Whether the update's state is recorded on each incident's timeline
+     * (changeIncidentState, just below). A move to a state that is not
+     * resolved starts the video calls of the workspace rules that then
+     * match (IncidentStateTimelineService.startVideoCallsOnStateTransition),
+     * so the update leaves starting them to it (startVideoCallsIfOngoing,
+     * below).
+     */
+    const isStateRecordedByUpdate: boolean = Boolean(
+      updatedIncidentStateId && onUpdate.updateBy.props.tenantId,
+    );
+
+    if (updatedIncidentStateId && isStateRecordedByUpdate) {
       for (const itemId of updatedItemIds) {
         await this.changeIncidentState({
           projectId: onUpdate.updateBy.props.tenantId as ObjectID,
@@ -7613,6 +7662,24 @@ ${incidentSeverity.name}
         const carryForward: UpdateCarryForward | undefined =
           onUpdate.carryForward;
 
+        /*
+         * Whether the incident is resolved, as the update left it: read
+         * once, by the first step below that asks - the edit of its
+         * monitors, the start of its video calls - and the same answer
+         * handed to the other.
+         */
+        let resolvedAfterUpdate: Promise<boolean> | undefined = undefined;
+        const isResolvedAfterUpdate: () => Promise<boolean> =
+          (): Promise<boolean> => {
+            if (!resolvedAfterUpdate) {
+              resolvedAfterUpdate = this.isIncidentResolved({
+                incidentId: incidentId,
+              });
+            }
+
+            return resolvedAfterUpdate;
+          };
+
         // Whether the edit of its monitors worked them out again already.
         let isMonitorPauseWorkedOut: boolean = false;
 
@@ -7752,6 +7819,7 @@ ${incidentSeverity.name}
               incidentNumberDisplay: incidentNumberDisplay,
               carryForward: incidentCarryForward,
               props: onUpdate.updateBy.props,
+              isResolvedAfterUpdate: isResolvedAfterUpdate,
             });
           }
         }
@@ -7852,6 +7920,32 @@ ${incidentSeverity.name}
                 incidentId: incidentId?.toString(),
               } as LogAttributes,
             );
+          }
+
+          /*
+           * Raised to Critical or re-labelled/re-titled/linked to a monitor:
+           * start any video call whose workspace notification rule now matches
+           * while the incident is still open, asked with the read of its
+           * state the edit of its monitors made, when it made one. Existing
+           * calls are deduplicated by VideoCallRuleExecutor.hasCallFor.
+           *
+           * An update whose state is recorded on the timeline leaves this to
+           * the state change, which starts them unless the incident is
+           * resolved (IncidentStateTimelineService
+           * .startVideoCallsOnStateTransition): starting them here as well
+           * read the state once more, and raced that start, each reading the
+           * calls the incident had before either made one, to a second
+           * meeting. One that writes the state the incident is in already
+           * moves nothing, and so starts nothing: the dashboard changes the
+           * state on its own, and Terraform sends only what changed, so only
+           * an API call or a workflow sends a state with another change.
+           */
+          if (projectId && !isStateRecordedByUpdate) {
+            void this.startVideoCallsIfOngoing({
+              projectId: projectId,
+              incidentId: incidentId,
+              isResolved: isResolvedAfterUpdate,
+            });
           }
         }
 
@@ -8041,6 +8135,11 @@ ${incidentSeverity.name}
     incidentNumberDisplay: string;
     carryForward: UpdateCarryForward[string];
     props: DatabaseCommonInteractionProps;
+    /*
+     * Whether the incident is resolved after the write, read once for the
+     * whole update (onUpdateSuccess). Read here when not given.
+     */
+    isResolvedAfterUpdate?: (() => Promise<boolean>) | undefined;
   }): Promise<boolean> {
     const carryForward: UpdateCarryForward[string] = data.carryForward;
 
@@ -8068,7 +8167,11 @@ ${incidentSeverity.name}
      * incident as well counts as resolved: changing the state restored the
      * monitors it holds, the added ones included.
      */
-    if (await this.isIncidentResolved({ incidentId: data.incidentId })) {
+    const isResolvedAfterUpdate: boolean = data.isResolvedAfterUpdate
+      ? await data.isResolvedAfterUpdate()
+      : await this.isIncidentResolved({ incidentId: data.incidentId });
+
+    if (isResolvedAfterUpdate) {
       return false;
     }
 

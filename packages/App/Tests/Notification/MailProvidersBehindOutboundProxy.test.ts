@@ -108,14 +108,15 @@ interface Provider {
   name: string;
   // Where it sends, over https.
   host: string;
-  send: (options: MailProviderSendOptions) => Promise<void>;
+  // What it answers: the id the mail service gave the email (#12950).
+  send: (options: MailProviderSendOptions) => Promise<string | null>;
 }
 
 const PROVIDERS: Array<Provider> = [
   {
     name: "Resend",
     host: "api.resend.com",
-    send: (options: MailProviderSendOptions): Promise<void> => {
+    send: (options: MailProviderSendOptions): Promise<string | null> => {
       return new ResendMailProvider().send(
         mail(),
         {
@@ -132,7 +133,7 @@ const PROVIDERS: Array<Provider> = [
   {
     name: "Postmark",
     host: "api.postmarkapp.com",
-    send: (options: MailProviderSendOptions): Promise<void> => {
+    send: (options: MailProviderSendOptions): Promise<string | null> => {
       return new PostmarkMailProvider().send(
         mail(),
         {
@@ -149,7 +150,7 @@ const PROVIDERS: Array<Provider> = [
   {
     name: "Mailgun",
     host: "api.mailgun.net",
-    send: (options: MailProviderSendOptions): Promise<void> => {
+    send: (options: MailProviderSendOptions): Promise<string | null> => {
       return new MailgunMailProvider().send(
         mail(),
         {
@@ -169,7 +170,7 @@ const PROVIDERS: Array<Provider> = [
   {
     name: "Amazon SES",
     host: "email.eu-west-1.amazonaws.com",
-    send: (options: MailProviderSendOptions): Promise<void> => {
+    send: (options: MailProviderSendOptions): Promise<string | null> => {
       return new AmazonSesMailProvider().send(
         mail(),
         {
@@ -189,7 +190,7 @@ const PROVIDERS: Array<Provider> = [
   {
     name: "Microsoft Graph",
     host: "graph.microsoft.com",
-    send: (options: MailProviderSendOptions): Promise<void> => {
+    send: (options: MailProviderSendOptions): Promise<string | null> => {
       // Its access token is the OAuth client's (routed by #10442), not here.
       jest
         .spyOn(SMTPOAuthService, "getAccessToken")

@@ -115,6 +115,9 @@ export interface ICallProvider {
     greetingLanguage?: string | null,
   ): string;
 
+  // Content-Type returned by voice response generation (defaults to "text/xml").
+  getResponseContentType?(): "text/xml" | "application/json";
+
   // Webhook parsing
   parseIncomingCallWebhook(request: WebhookRequest): IncomingCallData;
   parseDialStatusWebhook(request: WebhookRequest): DialStatusData;

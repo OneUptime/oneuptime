@@ -106,6 +106,7 @@ Telegram limita lo rápido que envía un bot, sobre todo a un grupo. Una ráfaga
 ## Próximos pasos
 
 :::cards
+- [Integración con Telegram](/docs/self-hosted/telegram-integration): Conecta un bot de Telegram en un servidor autoalojado para alertas personales de guardia.
 - [Componentes de flujo de trabajo](/docs/workflows/components#telegram): Cada ajuste del paso y qué significan sus salidas.
 - [Discord](/docs/integrations/discord): La misma idea, en un canal de Discord.
 - [Ejecuciones de flujo de trabajo](/docs/workflows/runs-and-logs): Lee qué hizo cada ejecución del flujo de trabajo.

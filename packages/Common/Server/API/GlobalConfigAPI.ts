@@ -13,7 +13,13 @@ import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
 import CallAndSmsGatewayTest, {
   CallAndSmsGatewayTestResult,
 } from "../Utils/CallAndSmsGatewayTest";
-import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
+import ServerSendingStatus, {
+  ServerExtendedChannelHealthStatus,
+} from "../Utils/ServerSending/ServerSendingStatus";
+import {
+  ServerMessagingChannelStatus,
+  ServerMessagingChannelStatusAnswer,
+} from "../../Types/ServerSending/ServerMessagingChannelStatus";
 import ServerEmailLogReader from "../Utils/ServerSending/ServerEmailLogReader";
 import { ServerEmailLogAnswer } from "../../Types/Email/ServerEmailLog";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../Utils/ServerSending/ServerChannelSetup";
@@ -32,6 +38,27 @@ import ServerEmailEnvironment, {
 } from "../../Types/Email/ServerEmailEnvironment";
 import { ServerSendingStatusAnswer } from "../../Types/ServerSending/ServerSendingStatus";
 import ServerSetupChecklist from "../Utils/ServerSetup/ServerSetupChecklist";
+import ServerAlertReachReader from "../Utils/ServerAlerts/ServerAlertReachReader";
+import ServerAlertTest from "../Utils/ServerAlerts/ServerAlertTest";
+import ServerAlertToldReader from "../Utils/ServerAlerts/ServerAlertToldReader";
+import { ServerAlertReach } from "../../Types/ServerSending/ServerAlertReach";
+import {
+  SERVER_ALERTS_ROUTE,
+  SERVER_ALERTS_TEST_ROUTE,
+  ServerAlertsAnswer,
+  ServerAlertTestAnswer,
+  ServerAlertToldRow,
+} from "../../Types/ServerSending/ServerAlertsAnswer";
+import {
+  SERVER_ALERT_DESTINATIONS_REMOVE_ROUTE,
+  SERVER_ALERT_DESTINATIONS_ROUTE,
+  SERVER_ALERT_DESTINATIONS_TEST_ROUTE,
+  ServerAlertDestination,
+  ServerAlertDestinationTestResult,
+} from "../../Types/ServerSending/ServerAlertDestinations";
+import ServerAlertLinks from "../Utils/ServerAlerts/ServerAlertLinks";
+import UserService from "../Services/UserService";
+import User from "../../Models/DatabaseModels/User";
 import ServerSetupChecklistUtil, {
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
@@ -53,11 +80,16 @@ import Select from "../Types/Database/Select";
 import {
   AppVersion,
   DisableUpdateCheck,
+  Host,
   IsBillingEnabled,
+  UpdateChannel,
 } from "../EnvironmentConfig";
 import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
 import SecurityAdvisoryMatcher from "../../Utils/SecurityAdvisoryMatcher";
 import UpdateStatusUtil from "../../Types/UpdateCheck/UpdateStatus";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+} from "../../Types/UpdateCheck/ReleaseChannel";
 import EnterpriseLicenseInstanceSummary from "../../Types/EnterpriseLicense/EnterpriseLicenseInstanceSummary";
 import EnterpriseMarketplaceBillingUtil, {
   EnterpriseMarketplaceBillingState,
@@ -92,24 +124,6 @@ import {
   readResolvedRecordRetentionMaximumInDays,
 } from "../../Types/Retention/ResolvedRecordRetention";
 import { RESOLVED_RECORD_RETENTION_PROJECTS_REACHED_ROUTE } from "../../Types/Retention/ResolvedRecordRetentionAnswers";
-import CommonAPI from "./CommonAPI";
-import HelpAndSupportServerSettings from "../Utils/HelpAndSupport/HelpAndSupportServerSettings";
-import HelpAndSupportSeeding from "../Utils/HelpAndSupport/HelpAndSupportSeeding";
-import { readSeededItems } from "../../Types/HelpAndSupport/HelpAndSupportSeed";
-import {
-  HELP_AND_SUPPORT_LINKS_ITEMS,
-  HELP_AND_SUPPORT_LINKS_ROUTE,
-  HELP_AND_SUPPORT_SETTINGS_ROUTE,
-  HelpItemChange,
-  readHelpAndSupportSettings,
-  readHelpItemChange,
-  toHelpAndSupportJSON,
-} from "../../Types/HelpAndSupport/HelpAndSupport";
-import {
-  HelpAndSupportAnswer,
-  toHelpAndSupportAnswerJSON,
-} from "../../Types/HelpAndSupport/HelpAndSupportAnswer";
-import ProductBrandingUtil from "../../Types/Branding/ProductBranding";
 
 /*
  * Who is asking for the license state, which decides how much of it they get.
@@ -150,6 +164,7 @@ export const LICENSE_RESPONSE_CONFIG_SELECT: Select<GlobalConfig> = {
   latestReleaseVersion: true,
   latestReleasePublishedAt: true,
   latestReleaseCheckedAt: true,
+  latestReleaseChannel: true,
 };
 
 // Everything buildUpdateStatusResponse reads off the GlobalConfig row.
@@ -157,10 +172,12 @@ export const UPDATE_STATUS_CONFIG_SELECT: Select<GlobalConfig> = {
   latestReleaseVersion: true,
   latestReleasePublishedAt: true,
   latestReleaseCheckedAt: true,
+  latestReleaseChannel: true,
   securityAdvisories: true,
   securityAdvisoriesCheckedAt: true,
   updateCheckLastAttemptAt: true,
   updateCheckLastFailure: true,
+  newerReleases: true,
 };
 
 export default class GlobalConfigAPI extends BaseAPI<
@@ -207,7 +224,10 @@ export default class GlobalConfigAPI extends BaseAPI<
      * email, SMS, calls and push notifications (ServerSendingStatus): each
      * channel's state, since when it fails and why, what its settings are
      * missing, and whether the server's global probes report. The banner in
-     * the Dashboard and the Admin Dashboard reads it.
+     * the Dashboard and the Admin Dashboard reads it. With what OneUptime
+     * Health's latest check found (#12790): how many things to fix and to
+     * watch, and the first to fix, for the banner, the navigation's count
+     * and where /admin lands.
      *
      * Master admins only: why a mail server refuses mail, and that a server
      * is not finished, are its admins' business. Anybody else reads only
@@ -220,6 +240,63 @@ export default class GlobalConfigAPI extends BaseAPI<
         try {
           const answer: ServerSendingStatusAnswer =
             await ServerSendingStatus.getAnswer();
+          const { readInstallationHealthCounts } = await import(
+            "../Utils/InstanceHealth/InstallationHealthCounts"
+          );
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(
+              JSON.stringify({
+                ...answer,
+                health: await readInstallationHealthCounts(),
+              }),
+            ) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/messaging-channel-status - where the server's
+     * WhatsApp and Telegram stand (#12951): each channel's state, when a
+     * message last went out, since when it fails and what was last
+     * answered - what Admin Health says, for the channel's own settings
+     * page (Types/ServerSending/ServerMessagingChannelStatus). Master
+     * admins only, as /sending-status.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/messaging-channel-status`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const statuses: Array<ServerExtendedChannelHealthStatus> =
+            await ServerSendingStatus.getExtendedChannelStatuses();
+
+          const answer: ServerMessagingChannelStatusAnswer = {
+            channels: statuses.map(
+              (
+                status: ServerExtendedChannelHealthStatus,
+              ): ServerMessagingChannelStatus => {
+                return {
+                  channel: status.channel,
+                  state: status.state,
+                  lastWorkedAt: status.lastWorkedAt,
+                  failingSince: status.failingSince,
+                  lastFailure: status.lastFailure,
+                  // The last check of its credentials (#12949).
+                  credentialsCheckedAt: status.credentialsCheckedAt || null,
+                  credentialsUnchecked: status.credentialsUnchecked || null,
+                  isCredentialsRefused: status.isCredentialsRefused === true,
+                };
+              },
+            ),
+          };
 
           return Response.sendJsonObjectResponse(
             req,
@@ -532,6 +609,200 @@ export default class GlobalConfigAPI extends BaseAPI<
     );
 
     /*
+     * GET /global-config/server-alerts - whom Outage Notifications reach now
+     * (#12787, ServerAlertReachReader): the Emails page's Outage
+     * Notifications card says how many devices push reaches, and when
+     * nobody would be told that the server's email stopped. Master admins
+     * only. A reach that could not be read answers null, never "nobody".
+     * And what each subject last told, and where it goes now (#12788,
+     * ServerAlertToldReader), null when it could not be read.
+     */
+    this.router.get(
+      SERVER_ALERTS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          let reach: ServerAlertReach | null = null;
+
+          try {
+            reach = await ServerAlertReachReader.read();
+          } catch (err) {
+            logger.warn("Could not read whom outage notifications reach.");
+            logger.warn(err);
+          }
+
+          // What each subject last told, and where it goes now (#12788).
+          let told: Array<ServerAlertToldRow> | null = null;
+
+          try {
+            told = await ServerAlertToldReader.read();
+          } catch (err) {
+            logger.warn("Could not read what outage notifications told.");
+            logger.warn(err);
+          }
+
+          const answer: ServerAlertsAnswer = { reach: reach, told: told };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/server-alerts/test - the Outage Notifications
+     * card's Send Test (#12787, ServerAlertTest): a test through every way
+     * master admins chose, answering for each whether it took it and what
+     * the provider said. The master admins' own email is tried on the
+     * admin who pressed it alone. A signed-in master admin only.
+     */
+    this.router.post(
+      SERVER_ALERTS_TEST_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+          const user: User | null = userId
+            ? await UserService.findOneById({
+                id: userId,
+                select: { email: true },
+                props: { isRoot: true },
+              })
+            : null;
+
+          const answer: ServerAlertTestAnswer = {
+            results: await ServerAlertTest.send({
+              requesterEmail: user?.email || null,
+            }),
+          };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * The Outage Notifications card's alert destinations (#12789,
+     * ServerAlertDestinationStore): GET the rows - never a secret, a key,
+     * or more of an address than a log keeps - POST { destination } to add
+     * one once it is checked, POST .../remove { id } to remove one, and
+     * POST .../test { id } to send one a test, answering whether it took
+     * it and what was said when not. A signed-in master admin only. The
+     * senders are read when asked for: they bring Slack's and Teams' SDKs.
+     */
+    this.router.get(
+      SERVER_ALERT_DESTINATIONS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.read(),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.add(
+              (req.body as JSONObject | undefined)?.["destination"],
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_REMOVE_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const { default: ServerAlertDestinationStore } = await import(
+            "../Utils/ServerAlerts/ServerAlertDestinationStore"
+          );
+
+          return await GlobalConfigAPI.sendServerAlertDestinations(
+            req,
+            res,
+            await ServerAlertDestinationStore.remove(
+              GlobalConfigAPI.readDestinationId(req),
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      SERVER_ALERT_DESTINATIONS_TEST_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const [
+            { default: ServerAlertDestinationStore },
+            { default: ServerAlertDestinationSender },
+          ] = await Promise.all([
+            import("../Utils/ServerAlerts/ServerAlertDestinationStore"),
+            import("../Utils/ServerAlerts/ServerAlertDestinationSender"),
+          ]);
+
+          const destination: ServerAlertDestination =
+            await ServerAlertDestinationStore.find(
+              GlobalConfigAPI.readDestinationId(req),
+            );
+
+          const result: ServerAlertDestinationTestResult =
+            await ServerAlertDestinationSender.sendTest({
+              destination: destination,
+              server: Host || "OneUptime",
+              links: ServerAlertLinks.getDestinationLinks(),
+              now: new Date(),
+            });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            took: result.took,
+            said: result.said,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
      * GET /global-config/server-products - Admin Dashboard > Settings >
      * Products (#6815): what is off on this server and why, the preset the
      * switches match, and where they come from (Types/Product/
@@ -589,111 +860,6 @@ export default class GlobalConfigAPI extends BaseAPI<
             req,
             res,
             toServerProductsAnswerJSON(await ServerProducts.getAnswer()),
-          );
-        } catch (err) {
-          return next(err);
-        }
-      },
-    );
-
-    /*
-     * GET /global-config/help-and-support/links - where this server sends
-     * its people for help, as a signed-in person sees it (Types/
-     * HelpAndSupport, #10864-#10866): each place's choice, and the link or
-     * address of the server's own. env.js carries every choice, but holds
-     * back a chat link - often an invitation into the server's own workspace
-     * - and the mobile app's page: anybody can read env.js, and only
-     * signed-in people read this. A signed-in person, never an API key.
-     */
-    this.router.get(
-      HELP_AND_SUPPORT_LINKS_ROUTE,
-      UserMiddleware.getUserMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          CommonAPI.assertAuthenticatedUser(
-            await CommonAPI.getDatabaseCommonInteractionProps(req),
-            "Sign in to OneUptime as yourself to see where to get help.",
-          );
-
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(
-            req,
-            res,
-            toHelpAndSupportJSON(
-              await HelpAndSupportServerSettings.getSettings(),
-              HELP_AND_SUPPORT_LINKS_ITEMS,
-            ),
-          );
-        } catch (err) {
-          return next(err);
-        }
-      },
-    );
-
-    /*
-     * GET /global-config/help-and-support - Admin Dashboard > Settings >
-     * Help and Support (#10864-#10866): every place that offers help, on
-     * OneUptime's default, the server's own address or link, or hidden, and
-     * what the page needs to say what each default does (Types/
-     * HelpAndSupport/HelpAndSupportAnswer). Read fresh, not from the copy
-     * pages are served from. Master admins, or the server's master API key
-     * (read-only), as Settings > Products.
-     */
-    this.router.get(
-      HELP_AND_SUPPORT_SETTINGS_ROUTE,
-      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(
-            req,
-            res,
-            toHelpAndSupportAnswerJSON(
-              await GlobalConfigAPI.getHelpAndSupportAnswer(),
-            ),
-          );
-        } catch (err) {
-          return next(err);
-        }
-      },
-    );
-
-    /*
-     * POST /global-config/help-and-support - a master admin changing one
-     * place ({ item, choice, value }): back to OneUptime's default, to an
-     * address or link of the server's own, to the server's own words, or
-     * hidden. Every value is checked here, whatever the page checked:
-     * links take https, http and mailto only, an address must be one valid
-     * address, and the sign-in screen's message is plain text
-     * (readHelpItemChange). Answers the page as it now stands.
-     */
-    this.router.post(
-      HELP_AND_SUPPORT_SETTINGS_ROUTE,
-      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
-      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        try {
-          const change: HelpItemChange | string = readHelpItemChange(req.body);
-
-          if (typeof change === "string") {
-            throw new BadDataException(change);
-          }
-
-          await HelpAndSupportServerSettings.save(change);
-
-          logger.info(
-            `A master admin set where this server sends people for help: ${change.item} is now ${change.setting.choice}.`,
-          );
-
-          Response.setNoCacheHeaders(res);
-
-          return Response.sendJsonObjectResponse(
-            req,
-            res,
-            toHelpAndSupportAnswerJSON(
-              await GlobalConfigAPI.getHelpAndSupportAnswer(),
-            ),
           );
         } catch (err) {
           return next(err);
@@ -1077,42 +1243,6 @@ export default class GlobalConfigAPI extends BaseAPI<
   }
 
   /*
-   * What Admin Dashboard > Settings > Help and Support is told: the settings
-   * as they are stored, read fresh, and what its defaults and its choices
-   * do on this server.
-   */
-  public static async getHelpAndSupportAnswer(): Promise<HelpAndSupportAnswer> {
-    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
-      id: ObjectID.getZeroObjectID(),
-      select: {
-        helpAndSupport: true,
-        adminNotificationEmail: true,
-        // Whether the server can send email: read, never sent on.
-        ...SERVER_CHANNEL_SETUP_SELECT,
-        serverSendingHealth: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    return {
-      settings: readHelpAndSupportSettings(config?.helpAndSupport),
-      isOneUptimeCloud: IsBillingEnabled,
-      adminNotificationEmail: config?.adminNotificationEmail
-        ? config.adminNotificationEmail.toString()
-        : null,
-      canSendEmail: ServerSendingStatus.canSendEmailPubliclyFrom(config),
-      isProductRenamed: ProductBrandingUtil.isRenamed(
-        EnterpriseEdition.getProductBranding(),
-      ),
-      // What came from the server's configuration, and what it set that was refused (#10938).
-      seededItems: readSeededItems(config?.helpAndSupport),
-      seedProblems: HelpAndSupportSeeding.getProblems(),
-    };
-  }
-
-  /*
    * The signed-in person asking, from their session, or null (the master API
    * key, which is nobody): whose "Hide" the checklist reads, and who made a
    * choice on it.
@@ -1128,6 +1258,38 @@ export default class GlobalConfigAPI extends BaseAPI<
     }
 
     return new ObjectID(session.session.userId.toString());
+  }
+
+  // The alert destination a request names (#12789): its `id`, or a refusal.
+  public static readDestinationId(req: ExpressRequest): string {
+    const id: unknown = (req.body as JSONObject | undefined)?.["id"];
+
+    if (typeof id !== "string" || !id.trim()) {
+      throw new BadDataException("Name the alert destination by its id.");
+    }
+
+    return id.trim();
+  }
+
+  // The alert destinations' rows (#12789): never a secret, a key or a whole address.
+  public static async sendServerAlertDestinations(
+    req: ExpressRequest,
+    res: ExpressResponse,
+    destinations: Array<ServerAlertDestination>,
+  ): Promise<void> {
+    const { default: ServerAlertDestinationStore } = await import(
+      "../Utils/ServerAlerts/ServerAlertDestinationStore"
+    );
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      JSON.parse(
+        JSON.stringify({
+          destinations: await ServerAlertDestinationStore.toRows(destinations),
+        }),
+      ) as JSONObject,
+    );
   }
 
   /*
@@ -1200,21 +1362,37 @@ export default class GlobalConfigAPI extends BaseAPI<
      */
     const licenseConfig: GlobalConfig | null = snapshot ? config : null;
 
-    const licenseToken: string | null =
-      licenseConfig?.enterpriseLicenseToken || null;
-    const licenseKey: string | null =
-      licenseConfig?.enterpriseLicenseKey || null;
+    const tokenSource: "database" | "env" | "file" =
+      snapshot?.tokenSource || "database";
+    const isDeclarativeToken: boolean =
+      tokenSource === "file" || tokenSource === "env";
+
+    const licenseToken: string | null = isDeclarativeToken
+      ? null
+      : licenseConfig?.enterpriseLicenseToken || null;
+    const licenseKey: string | null = isDeclarativeToken
+      ? null
+      : licenseConfig?.enterpriseLicenseKey || null;
 
     return {
       ...publicFields,
       message: snapshot?.message || null,
       licenseKey: licenseKey,
       token: licenseToken,
+      tokenSource: tokenSource,
+      environment: snapshot?.environment || null,
       /*
-       * "offline" when the license was activated by pasting a signed token:
-       * such an installation holds no license key and never calls home.
+       * "offline" when the license was activated by pasting a signed token or
+       * injected declaratively via ENTERPRISE_LICENSE_TOKEN(_FILE): such an
+       * installation holds no license key and never calls home.
        */
-      activationMode: licenseToken ? (licenseKey ? "online" : "offline") : null,
+      activationMode: isDeclarativeToken
+        ? "offline"
+        : licenseToken
+          ? licenseKey
+            ? "online"
+            : "offline"
+          : null,
       // From the signed claims for a verified license, else the stored column.
       userLimit:
         typeof snapshot?.userLimit === "number" ? snapshot.userLimit : null,
@@ -1246,7 +1424,7 @@ export default class GlobalConfigAPI extends BaseAPI<
         licenseConfig?.enterpriseMarketplaceBilling,
       ),
       currentVersion: AppVersion,
-      latestVersion: config?.latestReleaseVersion || null,
+      latestVersion: GlobalConfigAPI.getLatestVersion(config),
       latestVersionPublishedAt: GlobalConfigAPI.toIsoString(
         config?.latestReleasePublishedAt,
       ),
@@ -1255,7 +1433,7 @@ export default class GlobalConfigAPI extends BaseAPI<
       ),
       isUpdateAvailable: VersionUtil.isUpdateAvailable({
         currentVersion: AppVersion,
-        latestVersion: config?.latestReleaseVersion,
+        latestVersion: GlobalConfigAPI.getLatestVersion(config),
       }),
       /*
        * Lets the dialog say "update checks are off" instead of "has not
@@ -1267,6 +1445,29 @@ export default class GlobalConfigAPI extends BaseAPI<
         snapshot ? data.seatUsage : null,
       ),
     };
+  }
+
+  /*
+   * The release channel the update check follows (#12895): the one
+   * UPDATE_CHANNEL names on a self-hosted installation.
+   */
+  public static getUpdateChannel(): ReleaseChannel {
+    return ReleaseChannelUtil.getFollowed({
+      setting: UpdateChannel,
+      isSelfHosted: !IsBillingEnabled,
+    });
+  }
+
+  /*
+   * The newest release the update check stored, when it read it for the
+   * channel this installation follows; null when it read it for the other.
+   */
+  public static getLatestVersion(config: GlobalConfig | null): string | null {
+    return ReleaseChannelUtil.getLatestVersion({
+      followed: GlobalConfigAPI.getUpdateChannel(),
+      storedChannel: config?.latestReleaseChannel,
+      storedVersion: config?.latestReleaseVersion,
+    });
   }
 
   /*
@@ -1285,8 +1486,11 @@ export default class GlobalConfigAPI extends BaseAPI<
         latestVersion: config?.latestReleaseVersion,
         latestVersionPublishedAt: config?.latestReleasePublishedAt,
         latestVersionCheckedAt: config?.latestReleaseCheckedAt,
+        channel: GlobalConfigAPI.getUpdateChannel(),
+        latestVersionChannel: config?.latestReleaseChannel,
         advisories: config?.securityAdvisories,
         advisoriesCheckedAt: config?.securityAdvisoriesCheckedAt,
+        newerReleases: config?.newerReleases,
         lastCheckAttemptedAt: config?.updateCheckLastAttemptAt,
         lastCheckFailure: config?.updateCheckLastFailure,
       }),

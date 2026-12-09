@@ -978,13 +978,15 @@ Il ricevitore è attivo per impostazione predefinita e ascolta su UDP 162. Confi
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Quanti trap inoltra al minuto prima di scartare il resto. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | L'ID del motore SNMPv3 della sonda, in esadecimale (da 5 a 32 ottetti). Impostalo solo per mantenere l'ID del motore di un ricevitore che questa sonda sostituisce. | Ricavato dall'ID della sonda |
 
-Se la sonda gira in Docker, pubblica la porta UDP perché i trap possano raggiungerla:
+Con la rete host, che usa ogni configurazione della pagina [Sonde personalizzate](/docs/probe/custom-probe), la sonda riceve i trap all'indirizzo dell'host stesso. Senza, pubblica la porta UDP perché i trap possano raggiungerla:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Fuori da Docker, una porta sotto la 1024 richiede privilegi elevati: esegui la sonda con questi privilegi, oppure imposta `PROBE_SNMP_TRAP_RECEIVER_PORT` su una porta sopra la 1024 e invia lì i trap dei tuoi dispositivi. Un bind fallito viene registrato nei log e non influisce mai sul polling.
+
+`probe-1`, la sonda che un OneUptime self-hosted esegue con Docker Compose, usa la rete del server stesso e non ha il privilegio per la porta 162. Imposta `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, esegui `npm start` e invia i trap dei tuoi dispositivi alla porta 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` disattiva il suo ricevitore di trap.
 
 Poi punta la destinazione dei trap dei tuoi dispositivi verso la sonda; su Cisco IOS, per esempio:
 
@@ -1062,7 +1064,7 @@ Un dispositivo aggiunto tramite il suo nome DNS viene abbinato tramite l'indiriz
 
 #### Esempio: aprire un incidente su linkDown
 
-- **Tipo di filtro**: SNMP Trap Received (Trap OID)
+- **Tipo di filtro**: Trap SNMP ricevuta (OID della trap)
 - **Condizione del filtro**: Uguale a
 - **Valore**: `1.3.6.1.6.3.1.1.5.3`
 

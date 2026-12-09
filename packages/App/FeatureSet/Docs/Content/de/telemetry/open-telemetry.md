@@ -373,7 +373,7 @@ Für kontinuierliches Profiling senden die meisten Profiler stattdessen an den P
 
 OneUptime stellt OTLP/gRPC auf demselben Host wie die Web-App bereit, auf Port 443 über TLS. Setzen Sie `OTEL_EXPORTER_OTLP_PROTOCOL` auf `grpc` und `OTEL_EXPORTER_OTLP_ENDPOINT` auf `https://oneuptime.com:443`, und senden Sie denselben Header `x-oneuptime-token`. In einem Collector verwenden Sie den Exporter `otlp` mit `endpoint: oneuptime.com:443` und denselben `headers`.
 
-Bei einer selbst gehosteten Installation erreicht gRPC OneUptime nur über HTTPS: Eine Klartext-HTTP-Verbindung (h2c) wird abgelehnt. Wird Ihre Instanz über reines HTTP ausgeliefert, verwenden Sie OTLP/HTTP.
+Eine selbst gehostete Installation nimmt OTLP/gRPC über TLS auf Port 443 an, wenn sie HTTPS selbst bereitstellt, und ohne TLS auf Port 4317, dem Standard von OpenTelemetry: Setzen Sie `OTEL_EXPORTER_OTLP_ENDPOINT` auf `http://your-oneuptime-host:4317`, dessen `http://` TLS ausschaltet, oder setzen Sie im `otlp`-Exporter eines Collectors `tls.insecure: true`. Auf Port 443 wird eine reine HTTP-Verbindung (h2c) abgelehnt. Mit Docker Compose veröffentlicht `ONEUPTIME_OTLP_GRPC_PORT` den Port 4317 (siehe [OTLP über gRPC senden](/docs/installation/docker-compose#otlp-über-grpc-senden)), auf Kubernetes der Wert `nginx.ports.otlpGrpc` des Helm-Charts.
 
 Zwei Einstellungen eines Schlüssels gelten nur für OTLP/HTTP: sein **Limit für Anfragen pro Minute** und sein **Festgelegter Dienstname**. Über gRPC gesendete Daten behalten den `service.name`, mit dem sie gesendet wurden, und zählen nicht gegen das Limit.
 
@@ -390,7 +390,7 @@ OneUptime antwortet auf einen Export, sobald die Daten in der Warteschlange steh
 | `415` | — | Nicht unterstütztes `Content-Encoding`. | Verwenden Sie `gzip`, `deflate` oder `zstd` oder keine Komprimierung. |
 | `422` | `PERMISSION_DENIED` | Der Schlüssel ist deaktiviert, oder es ist ein Browser-Schlüssel, der außerhalb seiner zulässigen Ursprünge verwendet wird. | Aktivieren Sie den Schlüssel wieder, oder senden Sie mit einem Server-Schlüssel. |
 | `429` | `RESOURCE_EXHAUSTED` | Das **Limit für Anfragen pro Minute** des Schlüssels ist erreicht. | Zunächst nichts: Exporter versuchen es nach der `Retry-After`-Zeit erneut. Erhöhen Sie das Limit, wenn es öfter vorkommt. |
-| `503` | `UNAVAILABLE` | OneUptime startet gerade, oder die Ingest-Warteschlange ist nicht verfügbar. | Nichts: OTLP-Exporter wiederholen `503` von selbst. |
+| `503` | `UNAVAILABLE` | OneUptime startet gerade, oder die Ingest-Warteschlange ist nicht verfügbar. | Nichts: OTLP-Exporter wiederholen `503` von selbst, nach der Zeit aus `Retry-After` (5 Sekunden). |
 
 `401`, `402`, `413`, `415` und `422` sind für OTLP-Exporter dauerhafte Fehler: Der Exporter verwirft den Batch und protokolliert den Fehler, statt es erneut zu versuchen.
 

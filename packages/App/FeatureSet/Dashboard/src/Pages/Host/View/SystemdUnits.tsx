@@ -565,11 +565,13 @@ const HostSystemdUnits: FunctionComponent<
 
   const filterBar: ReactElement = (
     <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm">
-      <div className="relative w-full sm:w-64">
-        <Icon
-          icon={IconProp.Search}
-          className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-        />
+      <div className="group relative w-full sm:w-64">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+        >
+          <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+        </span>
         <input
           data-unsaved-changes-ignore
           type="text"
@@ -578,8 +580,19 @@ const HostSystemdUnits: FunctionComponent<
             setSearchText(e.target.value);
             setCurrentPage(1);
           }}
+          onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+            if (e.key === "Escape" && searchText) {
+              e.preventDefault();
+              setSearchText("");
+              setCurrentPage(1);
+            }
+          }}
+          aria-label={translator
+            .translateText("Search units...")
+            ?.replace(/[…]+$|\.{3}$/, "")
+            .trim()}
           placeholder={translator.translateText("Search units...")}
-          className="w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 pl-7 pr-2 text-sm placeholder-gray-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
+          className="w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 ps-8 pe-2.5 text-sm placeholder-gray-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
         />
       </div>
       <span

@@ -21,6 +21,7 @@ import {
   ProductionReviewPointJSON,
   ProductionReviewReport,
   ProductionReviewServiceJSON,
+  ProductionReviewSuspectCommitJSON,
   ProductionReviewUtil,
   ProductionReviewWhere,
 } from "../../../../Types/CodeRepository/ProductionReview";
@@ -219,6 +220,22 @@ export default class ProductionReviewAI {
                     ),
                   }
                 : {}),
+              ...(exception.suspectCommit
+                ? {
+                    lastTouchedByCommit: {
+                      sha: exception.suspectCommit.shortSha,
+                      author: exception.suspectCommit.author,
+                      subject: exception.suspectCommit.subject,
+                      ...(exception.suspectCommit.pullRequestNumber !==
+                      undefined
+                        ? {
+                            pullRequest:
+                              exception.suspectCommit.pullRequestNumber,
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
             };
           },
         ),
@@ -282,6 +299,26 @@ export default class ProductionReviewAI {
             };
           },
         ),
+        ...(report.suspectCommits && report.suspectCommits.length > 0
+          ? {
+              suspectCommits: withId(
+                "C",
+                report.suspectCommits,
+                (commit: ProductionReviewSuspectCommitJSON): JSONObject => {
+                  return {
+                    sha: commit.shortSha,
+                    author: commit.author,
+                    subject: commit.subject,
+                    ...(commit.pullRequestNumbers.length > 0
+                      ? { pullRequests: commit.pullRequestNumbers }
+                      : {}),
+                    files: commit.matchedFiles,
+                    why: commit.reasons.join("; "),
+                  };
+                },
+              ),
+            }
+          : {}),
       },
     };
   }
@@ -348,7 +385,7 @@ export default class ProductionReviewAI {
           "Say a change helps only when the diff plainly does it, for example a null check at the line that throws.",
           "If the facts say nothing that bears on the diff, answer with no points: an empty list is a good answer.",
           "Each point is one or two plain sentences, at most 300 characters. Put names of code (functions, files, exception types, operations) in backticks. No other Markdown, no links, no headings, no @-mentions, and no ids such as E1 in the text.",
-          "Every point lists, in facts, the ids of the facts it rests on (S1, E1, O1, P1, I1, D1).",
+          "Every point lists, in facts, the ids of the facts it rests on (S1, E1, O1, P1, I1, D1, C1).",
           'Answer with JSON only, exactly: {"points": [{"text": "...", "facts": ["E1"]}]}',
         ].join("\n"),
       },
@@ -499,6 +536,15 @@ export default class ProductionReviewAI {
           return `${deploy.serviceId}|${deploy.at}`;
         },
       ),
+      ...(data.report.suspectCommits && data.report.suspectCommits.length > 0
+        ? {
+            suspectCommits: data.report.suspectCommits.map(
+              (commit: ProductionReviewSuspectCommitJSON): string => {
+                return commit.sha;
+              },
+            ),
+          }
+        : {}),
       title: data.report.pullRequest.title,
     };
 

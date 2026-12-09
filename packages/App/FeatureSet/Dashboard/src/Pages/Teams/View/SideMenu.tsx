@@ -119,7 +119,7 @@ const TeamViewSideMenu: FunctionComponent<ComponentProps> = (
                     { modelId: props.modelId },
                   ),
                 },
-                icon: IconProp.ShieldCheck,
+                icon: IconProp.ClipboardDocumentCheck,
               },
             ]
           : []),

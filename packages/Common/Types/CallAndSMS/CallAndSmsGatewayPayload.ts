@@ -97,6 +97,11 @@ export interface CallAndSmsGatewayMessageInput {
    * `message` stays the English.
    */
   inLanguage?: CallAndSmsGatewayInLanguage | undefined;
+  /*
+   * Optional signed callback URL where the gateway may report final carrier
+   * delivery or call outcome status back to OneUptime.
+   */
+  statusCallbackUrl?: string | undefined;
 }
 
 export interface CallAndSmsGatewayTestInput {
@@ -177,6 +182,9 @@ export const buildCallAndSmsGatewayMessagePayload: (
       input.event === CallAndSmsGatewayEvent.Call
         ? toInLanguageJson(input.inLanguage)
         : null,
+    ...(input.statusCallbackUrl
+      ? { statusCallbackUrl: input.statusCallbackUrl }
+      : {}),
   };
 };
 

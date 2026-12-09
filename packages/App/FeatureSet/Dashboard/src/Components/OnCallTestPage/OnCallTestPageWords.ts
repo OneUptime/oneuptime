@@ -1,4 +1,10 @@
 import PageMap from "../../Utils/PageMap";
+import Dictionary from "Common/Types/Dictionary";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "Common/Types/NotificationMethod/NotificationMethodsTab";
 import {
   ChannelGatedMethodList,
   getChannelGatedMethodList,
@@ -169,6 +175,7 @@ export const RESULT_STATUS_WORDS: Readonly<
 export interface OnCallTestPageFixLink {
   pageMap: PageMap;
   text: string;
+  query?: Dictionary<string> | undefined;
 }
 
 export const FIX_LINKS: Readonly<
@@ -201,8 +208,8 @@ export const FIX_LINKS: Readonly<
 };
 
 /*
- * The workspace a fix of a chat message opens: the one the message was
- * sent through, Slack when it is not known.
+ * The workspace or notification-methods tab a fix opens: the channel the
+ * message was sent through, falling back to the bare page when none applies.
  */
 export function getFixLink(data: {
   fix: OnCallTestPageFix;
@@ -220,6 +227,21 @@ export function getFixLink(data: {
       return {
         ...FIX_LINKS[data.fix],
         pageMap: PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+      };
+    }
+  }
+
+  if (data.fix === OnCallTestPageFix.NotificationMethods && data.channel) {
+    const tab: NotificationMethodsTab | null =
+      getNotificationMethodsTabForChannel(data.channel);
+    const query: Dictionary<string> = tab
+      ? getNotificationMethodsTabQuery(tab)
+      : {};
+
+    if (Object.keys(query).length > 0) {
+      return {
+        ...FIX_LINKS[data.fix],
+        query: query,
       };
     }
   }
@@ -351,6 +373,7 @@ export const NOT_PAGED_SENTENCES: Readonly<{
   teamHasNoMembers: string;
   nobodyNextInRotation: string;
   nobodyOnCall: string;
+  offHours: string;
   awayWithNobodyCovering: string;
   notProjectMember: string;
 }> = {
@@ -368,6 +391,10 @@ export const NOT_PAGED_SENTENCES: Readonly<{
     "Nobody is next in the rotation of schedule {{name}}.",
   ),
   nobodyOnCall: translationKey("Nobody is on call in schedule {{name}} now."),
+  // A schedule in its off hours (#12654): nobody is meant to be on call.
+  offHours: translationKey(
+    "Schedule {{name}} is off hours until {{time}}: nobody is meant to be on call in it now.",
+  ),
   awayWithNobodyCovering: translationKey(
     "{{name}} is away until {{time}}, with nobody covering.",
   ),
@@ -758,6 +785,19 @@ export function getNotPagedSentence(
         { name: notPaged.scheduleName || "" },
         { setsValuesApart: true },
       );
+    case OnCallTestPageNotPagedCode.OffHours:
+      return notPaged.onCallHoursBeginAt
+        ? translator.translateTemplate(
+            NOT_PAGED_SENTENCES.offHours,
+            {
+              name: notPaged.scheduleName || "",
+              time: OneUptimeDate.getDateAsUserFriendlyFormattedString(
+                OneUptimeDate.fromString(notPaged.onCallHoursBeginAt),
+              ),
+            },
+            { setsValuesApart: true },
+          )
+        : notPaged.message;
     case OnCallTestPageNotPagedCode.AwayWithNobodyCovering:
       return notPaged.awayUntil
         ? translator.translateTemplate(

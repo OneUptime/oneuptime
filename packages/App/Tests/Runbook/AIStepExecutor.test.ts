@@ -9,6 +9,16 @@ import AIService, {
   AUTONOMOUS_AI_FEATURES,
   RUNBOOK_AI_STEP_FEATURE,
 } from "Common/Server/Services/AIService";
+import AIRunLimitsReader from "Common/Server/Utils/AI/AIRunLimitsReader";
+import AIToolbox, {
+  ToolCallOutcome,
+} from "Common/Server/Utils/AI/Toolbox/Index";
+import { ToolContext } from "Common/Server/Utils/AI/Toolbox/ToolTypes";
+import McpInvestigationTools, {
+  RunbookMcpTools,
+} from "Common/Server/Utils/AI/Mcp/McpInvestigationTools";
+import AIAgentRunLimitsHelper from "Common/Types/AI/AIAgentRunLimits";
+import { JSONObject } from "Common/Types/JSON";
 import UserService from "Common/Server/Services/UserService";
 import LlmProviderService from "Common/Server/Services/LlmProviderService";
 import IncidentAIContextBuilder, {
@@ -18,12 +28,16 @@ import AlertAIContextBuilder from "Common/Server/Utils/AI/AlertAIContextBuilder"
 import ScheduledMaintenanceAIContextBuilder from "Common/Server/Utils/AI/ScheduledMaintenanceAIContextBuilder";
 import User from "Common/Models/DatabaseModels/User";
 import logger from "Common/Server/Utils/Logger";
-import { LLMMessage } from "Common/Server/Utils/LLM/LLMService";
+import {
+  LLMMessage,
+  LLMToolDefinition,
+} from "Common/Server/Utils/LLM/LLMService";
 import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
 import {
   buildAiStepMessages,
   buildPreviousStepsContext,
   buildTriggerContext,
+  clampMaxSteps,
   clampMaxTokens,
   escapeUntrustedContext,
   readAiConfig,
@@ -123,6 +137,21 @@ describe("clampMaxTokens", () => {
   });
 });
 
+describe("clampMaxSteps", () => {
+  test("defaults to 8 when unset or non-finite", () => {
+    expect(clampMaxSteps(undefined)).toBe(8);
+    expect(clampMaxSteps(NaN)).toBe(8);
+    expect(clampMaxSteps(Infinity)).toBe(8);
+  });
+
+  test("clamps below 1 to 1 and above 20 to 20 and rounds integers", () => {
+    expect(clampMaxSteps(0)).toBe(1);
+    expect(clampMaxSteps(-5)).toBe(1);
+    expect(clampMaxSteps(99)).toBe(20);
+    expect(clampMaxSteps(5.4)).toBe(5);
+  });
+});
+
 describe("readAiConfig", () => {
   test("reads a well-formed config", () => {
     const config: ReturnType<typeof readAiConfig> = readAiConfig(
@@ -140,7 +169,55 @@ describe("readAiConfig", () => {
       includeTriggerContext: true,
       maxTokens: 512,
       llmProviderId: PINNED_PROVIDER_ID.toString(),
+      enableObservabilityToolbox: false,
+      maxSteps: undefined,
+      outputSchema: undefined,
     });
+  });
+
+  test("reads observability toolbox, maxSteps, and outputSchema (object or JSON string) defensively", () => {
+    const schema: JSONObject = {
+      type: "object",
+      properties: { verdict: { type: "string" } },
+      required: ["verdict"],
+    };
+
+    const fromObj: ReturnType<typeof readAiConfig> = readAiConfig(
+      makeAiStep({
+        enableObservabilityToolbox: true,
+        maxSteps: 6,
+        outputSchema: schema,
+      }),
+    );
+    expect(fromObj.enableObservabilityToolbox).toBe(true);
+    expect(fromObj.maxSteps).toBe(6);
+    expect(fromObj.outputSchema).toEqual(schema);
+
+    const fromString: ReturnType<typeof readAiConfig> = readAiConfig(
+      makeAiStep({
+        outputSchema: `  ${JSON.stringify(schema)}  `,
+      }),
+    );
+    expect(fromString.outputSchema).toBe(JSON.stringify(schema));
+
+    // Whitespace-only string schema reads as unset.
+    expect(
+      readAiConfig(makeAiStep({ outputSchema: "   " })).outputSchema,
+    ).toBeUndefined();
+
+    // Malformed non-boolean / non-number / non-object-or-string values degrade cleanly.
+    const malformed: RunbookStep = makeAiStep();
+    (malformed as { config: unknown }).config = {
+      prompt: "ok",
+      enableObservabilityToolbox: "true",
+      maxSteps: "5",
+      outputSchema: 42,
+    };
+    const parsedMalformed: ReturnType<typeof readAiConfig> =
+      readAiConfig(malformed);
+    expect(parsedMalformed.enableObservabilityToolbox).toBe(false);
+    expect(parsedMalformed.maxSteps).toBeUndefined();
+    expect(parsedMalformed.outputSchema).toBeUndefined();
   });
 
   test("no provider pin means undefined, not an empty id", () => {
@@ -1244,5 +1321,302 @@ describe("a runbook AI step and embedded images", () => {
     // Before, the screenshot filled the context's 30,000 characters first.
     expect(context).toContain("We are looking into it.");
     expect(context).not.toContain(screenshot.slice(1000, 1064));
+  });
+});
+
+describe("runAiStep — observability toolbox and structured JSON outputs", () => {
+  beforeEach(() => {
+    jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+    jest.spyOn(logger, "warn").mockImplementation((): void => {
+      return undefined;
+    });
+    jest.spyOn(AIService, "isProjectAIEnabled").mockResolvedValue(true);
+    jest
+      .spyOn(AIRunLimitsReader, "read")
+      .mockResolvedValue(AIAgentRunLimitsHelper.getDefault());
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function mockEmptyExternalMcp(): jest.Mock {
+    const closeSpy: jest.Mock = jest.fn(async (): Promise<void> => {});
+    jest.spyOn(McpInvestigationTools, "forRunbookStep").mockResolvedValue({
+      extraTools: [],
+      promptSection: "",
+      close: closeSpy,
+    } as unknown as RunbookMcpTools);
+    return closeSpy;
+  }
+
+  test("preserves single-turn tool-free behavior and undefined structuredOutput when new fields are unset", async () => {
+    mockEmptyExternalMcp();
+    const executeSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValue({
+        content: "Plain runbook analysis.",
+        llmLog: { totalTokens: 50, completionTokens: 20 },
+      } as never);
+
+    const result: StepRunResult = await runAiStep(makeAiStep(), makeCtx());
+
+    expect(result.success).toBe(true);
+    expect(result.output).toBe("Plain runbook analysis.");
+    expect(result.structuredOutput).toBeUndefined();
+    expect(
+      (executeSpy.mock.calls[0]![0] as AILogRequest).tools,
+    ).toBeUndefined();
+  });
+
+  test("runs bounded read-only OneUptime observability tools scoped to projectId and blocks mutating tools", async () => {
+    const closeSpy: jest.Mock = mockEmptyExternalMcp();
+    const executeSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [
+          {
+            id: "obs-1",
+            name: "search_logs",
+            arguments: { query: "OOMKilled" },
+          },
+          {
+            id: "obs-mut",
+            name: "resolve_incident",
+            arguments: { incidentId: "inc1" },
+          },
+        ],
+        llmLog: { totalTokens: 120, completionTokens: 25 },
+      } as never)
+      .mockResolvedValueOnce({
+        content: "Root cause: worker pod OOMKilled after deployment.",
+        llmLog: { totalTokens: 140, completionTokens: 35 },
+      } as never);
+
+    const seenContexts: Array<ToolContext> = [];
+    const toolboxSpy: jest.SpyInstance = jest
+      .spyOn(AIToolbox, "executeTool")
+      .mockImplementation(
+        async (data: {
+          name: string;
+          args: Record<string, unknown>;
+          ctx: ToolContext;
+        }): Promise<ToolCallOutcome> => {
+          seenContexts.push(data.ctx);
+          return {
+            success: true,
+            textForLlm: JSON.stringify({
+              logs: [{ body: "OOMKilled worker-3" }],
+            }),
+            result: {
+              dataForLlm: "",
+              rowCount: 1,
+              citationLabel: "test",
+              redactionCount: 0,
+              isTruncated: false,
+            },
+          };
+        },
+      );
+
+    const result: StepRunResult = await runAiStep(
+      makeAiStep({
+        enableObservabilityToolbox: true,
+        maxSteps: 4,
+      }),
+      makeCtx(),
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.output).toBe(
+      "Root cause: worker pod OOMKilled after deployment.",
+    );
+    expect(toolboxSpy).toHaveBeenCalledTimes(1);
+    expect((toolboxSpy.mock.calls[0]![0] as { name: string }).name).toBe(
+      "search_logs",
+    );
+    expect(seenContexts[0]!.projectId.toString()).toBe(PROJECT_ID.toString());
+    expect(seenContexts[0]!.props.tenantId?.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    const firstReq: AILogRequest = executeSpy.mock.calls[0]![0] as AILogRequest;
+    const offeredNames: Array<string> = (firstReq.tools || []).map(
+      (t: LLMToolDefinition): string => {
+        return t.name;
+      },
+    );
+    expect(offeredNames).toContain("search_logs");
+    expect(offeredNames).toContain("query_metrics");
+    expect(offeredNames).toContain("query_slos");
+    expect(offeredNames).not.toContain("resolve_incident");
+  });
+
+  test("combines OneUptime observability toolbox alongside read-only External MCP tools and always closes MCP sessions", async () => {
+    const closeSpy: jest.Mock = jest.fn(async (): Promise<void> => {});
+    const mcpToolExec: jest.Mock = jest.fn(
+      async (): Promise<ToolCallOutcome> => {
+        return {
+          success: true,
+          textForLlm: JSON.stringify({ deploymentSha: "abc1234" }),
+          result: {
+            dataForLlm: "",
+            rowCount: 1,
+            citationLabel: "test",
+            redactionCount: 0,
+            isTruncated: false,
+          },
+        };
+      },
+    );
+    jest.spyOn(McpInvestigationTools, "forRunbookStep").mockResolvedValue({
+      extraTools: [
+        {
+          definition: {
+            name: "mcp_deploy_latest_sha",
+            description: "Read latest deploy SHA",
+            inputSchema: { type: "object", properties: {} },
+          },
+          execute: mcpToolExec,
+        },
+      ],
+      promptSection: "",
+      close: closeSpy,
+    } as unknown as RunbookMcpTools);
+
+    jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [
+          { id: "c1", name: "recent_changes", arguments: {} },
+          { id: "c2", name: "mcp_deploy_latest_sha", arguments: {} },
+        ],
+        llmLog: { totalTokens: 150, completionTokens: 30 },
+      } as never)
+      .mockResolvedValueOnce({
+        content: "Correlated recent change with deploy SHA abc1234.",
+        llmLog: { totalTokens: 160, completionTokens: 40 },
+      } as never);
+
+    const toolboxSpy: jest.SpyInstance = jest
+      .spyOn(AIToolbox, "executeTool")
+      .mockResolvedValue({
+        success: true,
+        textForLlm: JSON.stringify({ changes: [{ title: "Deploy v42" }] }),
+        result: {
+          dataForLlm: "",
+          rowCount: 1,
+          citationLabel: "test",
+          redactionCount: 0,
+          isTruncated: false,
+        },
+      });
+
+    const result: StepRunResult = await runAiStep(
+      makeAiStep({ enableObservabilityToolbox: true }),
+      makeCtx(),
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.output).toBe(
+      "Correlated recent change with deploy SHA abc1234.",
+    );
+    expect(toolboxSpy).toHaveBeenCalledTimes(1);
+    expect(mcpToolExec).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("validates structured JSON output (including fenced JSON and repair turn) and fails closed on invalid schema or mismatch", async () => {
+    mockEmptyExternalMcp();
+    const schema: JSONObject = {
+      type: "object",
+      properties: {
+        shouldRollback: { type: "boolean" },
+        confidence: { type: "string", enum: ["low", "medium", "high"] },
+      },
+      required: ["shouldRollback", "confidence"],
+      additionalProperties: false,
+    };
+
+    // 1. Invalid configured outputSchema fails before calling the LLM provider.
+    const executeSpy: jest.SpyInstance = jest.spyOn(
+      AIService,
+      "executeWithLogging",
+    );
+    const badConfigResult: StepRunResult = await runAiStep(
+      makeAiStep({ outputSchema: "{not-valid-json" }),
+      makeCtx(),
+    );
+    expect(badConfigResult.success).toBe(false);
+    expect(badConfigResult.errorMessage).toMatch(/invalid output JSON schema/i);
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    // 2. Fenced JSON succeeds and populates both output and structuredOutput.
+    executeSpy.mockResolvedValueOnce({
+      content:
+        'Recommendation:\n```json\n{"shouldRollback": true, "confidence": "high"}\n```',
+      llmLog: { totalTokens: 100, completionTokens: 25 },
+    } as never);
+
+    const okResult: StepRunResult = await runAiStep(
+      makeAiStep({ outputSchema: schema }),
+      makeCtx(),
+    );
+    expect(okResult.success).toBe(true);
+    expect(okResult.structuredOutput).toEqual({
+      shouldRollback: true,
+      confidence: "high",
+    });
+    expect(JSON.parse(okResult.output!)).toEqual({
+      shouldRollback: true,
+      confidence: "high",
+    });
+
+    // 3. Schema mismatch -> bounded repair turn succeeds.
+    executeSpy.mockReset();
+    executeSpy
+      .mockResolvedValueOnce({
+        content: '{"shouldRollback": "yes"}',
+        llmLog: { totalTokens: 80, completionTokens: 15 },
+      } as never)
+      .mockResolvedValueOnce({
+        content: '{"shouldRollback": false, "confidence": "medium"}',
+        llmLog: { totalTokens: 80, completionTokens: 15 },
+      } as never);
+
+    const repairedResult: StepRunResult = await runAiStep(
+      makeAiStep({ outputSchema: schema }),
+      makeCtx(),
+    );
+    expect(repairedResult.success).toBe(true);
+    expect(repairedResult.structuredOutput).toEqual({
+      shouldRollback: false,
+      confidence: "medium",
+    });
+
+    // 4. Persistent invalid output fails step cleanly with validation errors.
+    executeSpy.mockReset();
+    executeSpy
+      .mockResolvedValueOnce({
+        content: "Just plain English text.",
+        llmLog: { totalTokens: 60, completionTokens: 10 },
+      } as never)
+      .mockResolvedValueOnce({
+        content: '{"shouldRollback": true}',
+        llmLog: { totalTokens: 60, completionTokens: 10 },
+      } as never);
+
+    const failResult: StepRunResult = await runAiStep(
+      makeAiStep({ outputSchema: schema }),
+      makeCtx(),
+    );
+    expect(failResult.success).toBe(false);
+    expect(failResult.structuredOutput).toBeUndefined();
+    expect(failResult.errorMessage).toContain("$.confidence");
   });
 });

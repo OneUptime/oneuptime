@@ -785,9 +785,13 @@ export default class RumSession extends AnalyticsBaseModel {
     /*
      * One-way HMAC of the customer-supplied user reference, using a
      * per-project salt. This is the erasure subject key: an erasure
-     * request by user identity resolves through this column. Salt rotation
-     * is explicitly unsupported — rotating would orphan every stored key
-     * and silently break erasure.
+     * request by user identity resolves through this column. An
+     * ENCRYPTION_SECRET rotation leaves the keys written before it as they
+     * are (#13027): while ENCRYPTION_SECRET_PREVIOUS is set a search by
+     * reference matches the key it made too (SessionReplayIdentity
+     * .buildUserKeys), and an erasure also finds a person's sessions under
+     * an older key through identifiedUserLabel, stored beside it
+     * (ProcessSessionErasureRequests).
      */
     const identifiedUserKeyColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({

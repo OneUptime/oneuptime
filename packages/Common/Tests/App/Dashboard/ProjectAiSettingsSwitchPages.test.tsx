@@ -557,8 +557,11 @@ describe("the fix switch says when every AI rule says Don't fix", () => {
    * looks into slow code, and opens no pull request on its own once every
    * rule says Don't fix - Fix with AI is still on each finding.
    */
-  test("a telemetry lane's switch says no pull request opens on its own, with the way to its rules", async () => {
-    stored = projectWith({ enableAutomaticProfileRemediation: true });
+  test("a telemetry lane's fix switch says no pull request opens on its own when every rule says Don't fix", async () => {
+    stored = projectWith({
+      enableProfileInsights: true,
+      enableAutomaticProfileRemediation: true,
+    });
     ruleCounts = { AutoRemediationRule: 2 };
     fixingRuleCounts = { AutoRemediationRule: 0 };
 
@@ -579,6 +582,26 @@ describe("the fix switch says when every AI rule says Don't fix", () => {
     ).toHaveAttribute(
       "href",
       `/dashboard/${PROJECT_ID}/profiles/ai/settings#telemetry-ai-rules-table-Profile`,
+    );
+  });
+
+  test("a telemetry lane's fix switch warns inline when fixing is on while finding insights is off", async () => {
+    stored = projectWith({
+      enableProfileInsights: false,
+      enableAutomaticProfileRemediation: true,
+    });
+
+    openPage(
+      <ProfilesAISettings {...PAGE_PROPS} />,
+      `/dashboard/${PROJECT_ID}/profiles/ai/settings`,
+    );
+
+    const warning: HTMLElement = await screen.findByTestId(
+      "telemetry-ai-fix-needs-insights-warning",
+    );
+
+    expect(warning).toHaveTextContent(
+      "Turn on 'Find slow code' above so OneUptime has findings to fix.",
     );
   });
 

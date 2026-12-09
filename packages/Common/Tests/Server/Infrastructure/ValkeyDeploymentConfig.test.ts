@@ -110,7 +110,10 @@ describe("valkey cache and queue backend", () => {
     const service: ComposeService | undefined = base.services["valkey"];
 
     expect(service).toBeDefined();
-    expect(service!.image).toMatch(/^valkey\/valkey:/);
+    // Under IMAGE_REGISTRY when config.env names one (#12978).
+    expect(service!.image).toMatch(
+      /^\$\{IMAGE_REGISTRY:\+\$\{IMAGE_REGISTRY\}\/\}valkey\/valkey:/,
+    );
     expect(base.services["redis"]).toBeUndefined();
   });
 
@@ -296,8 +299,11 @@ describe("valkey cache and queue backend", () => {
     };
 
     expect(values.valkey.image.repository).toBe("valkey/valkey");
+    // Compose's, without the IMAGE_REGISTRY it writes in front (#12978).
     expect(`${values.valkey.image.repository}:${values.valkey.image.tag}`).toBe(
-      base.services["valkey"]!.image,
+      String(base.services["valkey"]!.image)
+        .split("${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}")
+        .join(""),
     );
 
     /*
@@ -315,7 +321,7 @@ describe("valkey cache and queue backend", () => {
    */
   test("the valkey image tag is pinned to a version line", () => {
     expect(base.services["valkey"]!.image).toMatch(
-      /^valkey\/valkey:\d+\.\d+(\.\d+)?-alpine$/,
+      /^\$\{IMAGE_REGISTRY:\+\$\{IMAGE_REGISTRY\}\/\}valkey\/valkey:\d+\.\d+(\.\d+)?-alpine$/,
     );
   });
 });

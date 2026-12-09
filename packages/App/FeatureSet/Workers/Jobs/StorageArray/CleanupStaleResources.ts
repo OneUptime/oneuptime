@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import StorageArrayService from "Common/Server/Services/StorageArrayService";
 import StorageArrayResourceService from "Common/Server/Services/StorageArrayResourceService";
@@ -57,7 +58,11 @@ const JOB_NAME: string = "StorageArray:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await StorageArrayService.markDisconnectedArrays();
@@ -65,6 +70,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: markDisconnectedArrays failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -126,6 +132,7 @@ RunCron(
             logger.error(
               `${JOB_NAME}: deleteStaleForArray failed for storage array ${array._id.toString()} (project ${array.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -148,6 +155,7 @@ RunCron(
       logger.error(
         `${JOB_NAME} cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

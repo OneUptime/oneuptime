@@ -1,14 +1,23 @@
 import { describe, expect, test } from "@jest/globals";
 import AIInsightEvidence, {
+  AIInsightCorrelationEvidence,
+  AIInsightImpactPriorityEvidence,
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
   ExceptionStackTraceInsightEvidence,
+  FeatureFlagRegressionInsightEvidence,
   LatencyInsightEvidence,
+  LlmBadAnswerInsightEvidence,
+  LlmCostRegressionInsightEvidence,
+  LlmToolLoopInsightEvidence,
   LogInsightEvidence,
   LogSpikeInsightEvidence,
   MetricDriftInsightEvidence,
   MetricInsightEvidence,
+  ProductFunnelDropInsightEvidence,
   ProfileInsightEvidence,
+  RumFrustrationInsightEvidence,
+  RumWebVitalsInsightEvidence,
   TraceInsightEvidence,
 } from "../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../Types/AI/AIInsightType";
@@ -23,7 +32,10 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
  * section survives a JSON round trip with its real numbers intact.
  */
 
-type EvidenceSection = keyof AIInsightEvidence;
+type EvidenceSection = Exclude<
+  keyof AIInsightEvidence,
+  "impactPriority" | "codeOwners" | "correlation"
+>;
 
 /*
  * The compiler rejects this map if an AIInsightType is added without deciding
@@ -37,6 +49,7 @@ const SECTION_FOR_TYPE: Record<AIInsightType, EvidenceSection> = {
   [AIInsightType.MetricDrift]: "metricDrift",
   [AIInsightType.DataDrift]: "dataDrift",
   [AIInsightType.DeployRegression]: "deployRegression",
+  [AIInsightType.FeatureFlagRegression]: "featureFlagRegression",
   [AIInsightType.ProfileHotspot]: "profile",
   [AIInsightType.TraceSlowOperation]: "trace",
   [AIInsightType.TraceFailingOperation]: "trace",
@@ -49,6 +62,12 @@ const SECTION_FOR_TYPE: Record<AIInsightType, EvidenceSection> = {
   [AIInsightType.MetricHistogramBuckets]: "metric",
   [AIInsightType.MetricMissingMetrics]: "metric",
   [AIInsightType.MetricMissingRequestMetrics]: "metric",
+  [AIInsightType.LlmBadAnswerSpike]: "llmBadAnswer",
+  [AIInsightType.LlmToolLoop]: "llmToolLoop",
+  [AIInsightType.LlmCostRegression]: "llmCostRegression",
+  [AIInsightType.RumFrustrationSpike]: "rumFrustration",
+  [AIInsightType.RumWebVitalsRegression]: "rumWebVitals",
+  [AIInsightType.ProductFunnelDrop]: "productFunnel",
 };
 
 const ALL_SECTIONS: Array<EvidenceSection> = [
@@ -58,11 +77,18 @@ const ALL_SECTIONS: Array<EvidenceSection> = [
   "latency",
   "metricDrift",
   "deployRegression",
+  "featureFlagRegression",
   "profile",
   "trace",
   "exceptionStackTrace",
   "log",
   "metric",
+  "llmBadAnswer",
+  "llmToolLoop",
+  "llmCostRegression",
+  "rumFrustration",
+  "rumWebVitals",
+  "productFunnel",
 ];
 
 const setSections: (evidence: AIInsightEvidence) => Array<string> = (
@@ -197,6 +223,41 @@ const deployRegressionEvidence: DeployRegressionInsightEvidence = {
   newExceptionTypes: [{ exceptionType: "TypeError", occurrenceCount: 80 }],
 };
 
+const featureFlagRegressionEvidence: FeatureFlagRegressionInsightEvidence = {
+  serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+  flagKey: "checkout-v2",
+  providerName: "launchdarkly",
+  suspectVariant: "true",
+  baselineVariant: "false",
+  windowStartTime: "2026-10-24T08:00:00.000Z",
+  windowEndTime: "2026-10-24T09:00:00.000Z",
+  signals: ["error_rate", "p99_latency"],
+  reasons: [
+    "span error rate 0.5% -> 8.2% (+7.7 pp, 16.4x, 41/500 spans)",
+    "p99 latency 180 ms -> 920 ms (+740 ms, 5.1x)",
+  ],
+  suspect: {
+    variant: "true",
+    spanCount: 500,
+    errorSpanCount: 41,
+    errorRatePercent: 8.2,
+    p99LatencyMs: 920,
+    exceptionCount: 38,
+    exceptionRatePercent: 7.6,
+  },
+  baseline: {
+    variant: "false",
+    spanCount: 1200,
+    errorSpanCount: 6,
+    errorRatePercent: 0.5,
+    p99LatencyMs: 180,
+    exceptionCount: 2,
+    exceptionRatePercent: 0.17,
+  },
+  sampleTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+  variantCount: 2,
+};
+
 const profileEvidence: ProfileInsightEvidence = {
   serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
   functionName: "OrderParser.parse",
@@ -277,6 +338,211 @@ const metricEvidence: MetricInsightEvidence = {
   hasOverflow: true,
 };
 
+const llmBadAnswerEvidence: LlmBadAnswerInsightEvidence = {
+  serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+  serviceName: "support-copilot",
+  model: "gpt-4o",
+  operationName: "chat",
+  provider: "openai",
+  windowStartTime: "2026-10-24T08:00:00.000Z",
+  windowEndTime: "2026-10-24T09:00:00.000Z",
+  baselineStartTime: "2026-10-23T08:00:00.000Z",
+  baselineEndTime: "2026-10-24T08:00:00.000Z",
+  recentCallCount: 120,
+  recentBadAnswerCount: 24,
+  recentBadAnswerRatePercent: 20,
+  baselineCallCount: 2400,
+  baselineBadAnswerCount: 48,
+  baselineBadAnswerRatePercent: 2,
+  rateMultiplier: 10,
+  rateDeltaPercentagePoints: 18,
+  issueBreakdown: {
+    failed: 4,
+    refused: 3,
+    cutOff: 12,
+    empty: 1,
+    flagged: 4,
+  },
+  topIssue: "cut_off",
+  topFinishReasons: [{ reason: "length", count: 12 }],
+  sampleTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+};
+
+const llmToolLoopEvidence: LlmToolLoopInsightEvidence = {
+  serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+  serviceName: "research-agent",
+  agentName: "planner",
+  model: "claude-sonnet-4-5",
+  provider: "anthropic",
+  detectionMode: "both",
+  windowStartTime: "2026-10-24T08:00:00.000Z",
+  windowEndTime: "2026-10-24T09:00:00.000Z",
+  baselineStartTime: "2026-10-23T08:00:00.000Z",
+  baselineEndTime: "2026-10-24T08:00:00.000Z",
+  loopedToolName: "search_docs",
+  loopedSignatureHash: "sig:1a2b3c4d5e6f7890",
+  maxConsecutiveRepeats: 6,
+  maxRepeatedCallsInConversation: 6,
+  affectedConversationCount: 4,
+  totalLoopToolCalls: 22,
+  topLoopedTools: [
+    {
+      toolName: "search_docs",
+      signatureHash: "sig:1a2b3c4d5e6f7890",
+      maxConsecutiveRepeats: 6,
+      maxRepeatedCallsInConversation: 6,
+      affectedConversationCount: 4,
+      totalLoopToolCalls: 22,
+    },
+  ],
+  recentConversationCount: 15,
+  recentAvgTurnsPerConversation: 11.4,
+  recentMaxTurnsPerConversation: 22,
+  baselineConversationCount: 180,
+  baselineAvgTurnsPerConversation: 3.8,
+  turnsMultiplier: 3,
+  sampleTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+};
+
+const llmCostRegressionEvidence: LlmCostRegressionInsightEvidence = {
+  serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+  serviceName: "support-copilot",
+  model: "gpt-4o",
+  operationName: "chat",
+  provider: "openai",
+  regressionDriver: "cost_per_call",
+  baselineKind: "post_deploy",
+  windowStartTime: "2026-10-24T08:00:00.000Z",
+  windowEndTime: "2026-10-24T09:00:00.000Z",
+  baselineStartTime: "2026-10-23T08:00:00.000Z",
+  baselineEndTime: "2026-10-24T08:00:00.000Z",
+  recentCallCount: 100,
+  baselineCallCount: 2400,
+  recentConversationCount: 40,
+  baselineConversationCount: 960,
+  recentTotalCostUsd: 3.6,
+  baselineTotalCostUsd: 28.8,
+  recentAvgCostPerCallUsd: 0.036,
+  baselineAvgCostPerCallUsd: 0.012,
+  costPerCallMultiplier: 3,
+  recentAvgTokensPerCall: 4500,
+  baselineAvgTokensPerCall: 1500,
+  tokensPerCallMultiplier: 3,
+  recentAvgInputTokensPerCall: 3800,
+  recentAvgOutputTokensPerCall: 700,
+  baselineAvgInputTokensPerCall: 1100,
+  baselineAvgOutputTokensPerCall: 400,
+  recentAvgCostPerConversationUsd: 0.09,
+  baselineAvgCostPerConversationUsd: 0.03,
+  costPerConversationMultiplier: 3,
+  recentAvgTokensPerConversation: 11250,
+  baselineAvgTokensPerConversation: 3750,
+  tokensPerConversationMultiplier: 3,
+  estimatedDailyCostIncreaseUsd: 57.6,
+  costIncreasePercent: 200,
+  deployChangeId: "3f2b8c1d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  deployVersion: "2.4.0",
+  deployCommitSha: "9f8e7d6",
+  deployTime: "2026-10-24T07:55:00.000Z",
+};
+
+const rumFrustrationEvidence: RumFrustrationInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  route: "/checkout",
+  elementOrSignal: "Submit Payment Button",
+  dominantSignal: "rageClick",
+  windowStartTime: "2026-12-07T14:00:00.000Z",
+  windowEndTime: "2026-12-07T15:00:00.000Z",
+  baselineStartTime: "2026-12-06T14:00:00.000Z",
+  baselineEndTime: "2026-12-07T14:00:00.000Z",
+  recentSessionCount: 120,
+  recentFrustratedSessionCount: 36,
+  recentFrustrationEventCount: 54,
+  recentFrustrationRatePerSession: 0.45,
+  recentSignals: {
+    rageClicks: 42,
+    deadClicks: 8,
+    errorClicks: 4,
+    refreshRage: 0,
+    customFrustrationSignals: 0,
+  },
+  baselineSessionCount: 2400,
+  baselineFrustratedSessionCount: 96,
+  baselineFrustrationEventCount: 120,
+  baselineFrustrationRatePerSession: 0.05,
+  baselineSignals: {
+    rageClicks: 80,
+    deadClicks: 30,
+    errorClicks: 10,
+    refreshRage: 0,
+    customFrustrationSignals: 0,
+  },
+  spikeMultiplier: 10.5,
+  sampleSessionIds: ["0123456789abcdef0123456789abcdef"],
+  releaseCorrelation: {
+    appVersion: "2.4.0",
+    previousAppVersion: "2.3.9",
+  },
+};
+
+const rumWebVitalsEvidence: RumWebVitalsInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  vitalKey: "lcp",
+  vitalLabel: "Largest Contentful Paint",
+  metricName: "web_vital.lcp",
+  unit: "ms",
+  route: "/products/:id",
+  routeAttribute: "app.route",
+  windowStartTime: "2026-12-07T14:00:00.000Z",
+  windowEndTime: "2026-12-07T15:00:00.000Z",
+  baselineStartTime: "2026-12-06T14:00:00.000Z",
+  baselineEndTime: "2026-12-07T14:00:00.000Z",
+  recentP75: 4450,
+  baselineP75: 2800,
+  recentSampleCount: 85,
+  baselineSampleCount: 1400,
+  absoluteDelta: 1650,
+  relativeChangePercent: 58.93,
+  recentRating: "Poor",
+  baselineRating: "Needs Improvement",
+  reasons: [
+    "p75 LCP crossed into Poor (2800 ms -> 4450 ms, Poor threshold > 4000 ms)",
+  ],
+};
+
+const productFunnelEvidence: ProductFunnelDropInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  savedViewId: "8f0e1d2c-3b4a-4596-8877-665544332211",
+  funnelName: "Checkout Funnel",
+  funnelSource: "saved-funnel",
+  stepIndex: 2,
+  fromStepKind: "page",
+  fromStepName: "/checkout",
+  toStepKind: "custom",
+  toStepName: "order_completed",
+  windowStartTime: "2026-12-07T08:00:00.000Z",
+  windowEndTime: "2026-12-07T14:00:00.000Z",
+  baselineStartTime: "2026-12-06T08:00:00.000Z",
+  baselineEndTime: "2026-12-07T08:00:00.000Z",
+  recentEnteredCount: 200,
+  recentConvertedCount: 70,
+  recentConversionRatePercent: 35,
+  baselineEnteredCount: 800,
+  baselineConvertedCount: 480,
+  baselineConversionRatePercent: 60,
+  percentagePointDrop: 25,
+  relativeDropPercent: 41.67,
+  correlation: {
+    recentErrorSessionRatePercent: 18.5,
+    baselineErrorSessionRatePercent: 2.1,
+    errorRateDeltaPercentagePoints: 16.4,
+    reasons: ["client error session rate rose from 2.1% to 18.5% (+16.4pp)"],
+  },
+};
+
 describe("AIInsightEvidence", () => {
   test("every insight type maps to a known evidence section", () => {
     for (const type of Object.values(AIInsightType)) {
@@ -301,6 +567,10 @@ describe("AIInsightEvidence", () => {
     ["latency", { latency: latencyEvidence }],
     ["metricDrift", { metricDrift: metricDriftEvidence }],
     ["deployRegression", { deployRegression: deployRegressionEvidence }],
+    [
+      "featureFlagRegression",
+      { featureFlagRegression: featureFlagRegressionEvidence },
+    ],
     ["profile", { profile: profileEvidence }],
     ["trace", { trace: traceEvidence }],
     [
@@ -309,6 +579,12 @@ describe("AIInsightEvidence", () => {
     ],
     ["log", { log: logEvidence }],
     ["metric", { metric: metricEvidence }],
+    ["llmBadAnswer", { llmBadAnswer: llmBadAnswerEvidence }],
+    ["llmToolLoop", { llmToolLoop: llmToolLoopEvidence }],
+    ["llmCostRegression", { llmCostRegression: llmCostRegressionEvidence }],
+    ["rumFrustration", { rumFrustration: rumFrustrationEvidence }],
+    ["rumWebVitals", { rumWebVitals: rumWebVitalsEvidence }],
+    ["productFunnel", { productFunnel: productFunnelEvidence }],
   ] as Array<[EvidenceSection, AIInsightEvidence]>)(
     "%s evidence survives a JSON round trip with exactly one section set",
     (section: EvidenceSection, evidence: AIInsightEvidence) => {
@@ -527,5 +803,138 @@ describe("AIInsightEvidence", () => {
         },
       ),
     ).toEqual(["checkout", "payments"]);
+  });
+
+  test("deployRegression.response round-trips offending PRs, posted comments, rollback, and git revert metadata", () => {
+    const withResponse: DeployRegressionInsightEvidence = {
+      ...deployRegressionEvidence,
+      response: {
+        respondedAt: "2026-10-19T09:35:00.000Z",
+        commitSha: "1a2b3c4d5e6f789012345678901234567890abcd",
+        previousCommitSha: "00112233445566778899aabbccddeeff00112233",
+        compareStatus: "ahead",
+        codeRepositoryId: "7e6a3c1a-1111-4222-8333-944455556666",
+        repositoryFullName: "acme/checkout",
+        offendingPullRequests: [
+          {
+            number: 412,
+            title: "Adjust checkout timeout",
+            url: "https://github.com/acme/checkout/pull/412",
+            authorLogin: "alice",
+            commitShas: ["1a2b3c4d5e6f789012345678901234567890abcd"],
+          },
+        ],
+        commentedPullRequests: [
+          {
+            pullRequestNumber: 412,
+            commentId: 9001,
+            commentUrl:
+              "https://github.com/acme/checkout/pull/412#issuecomment-9001",
+            posting: "Review",
+            postedAt: "2026-10-19T09:35:01.000Z",
+          },
+        ],
+        kubernetesRollback: {
+          status: "Proposed",
+          suggestionId: "8f0e1d2c-3b4a-4596-8877-665544332211",
+          namespace: "prod",
+          deploymentName: "checkout",
+          command: "kubectl rollout undo deployment/checkout -n prod",
+        },
+      },
+    };
+
+    expect(roundTrip({ deployRegression: withResponse })).toEqual({
+      deployRegression: withResponse,
+    });
+  });
+
+  test("impactPriority metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const impactPriority: AIInsightImpactPriorityEvidence = {
+      score: 86.5,
+      band: "Critical",
+      explanation:
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+      explanationSentences: [
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+        "Affects 420 unique users.",
+        "Burning SLO error budget at 12x.",
+      ],
+      availableFactorCount: 4,
+      totalFactorCount: 7,
+      factors: [
+        {
+          key: "affectedUsers",
+          label: "Affected Users",
+          rawScore: 87.4,
+          normalizedWeight: 0.3235,
+          contribution: 28.3,
+          summary: "420 affected users",
+        },
+      ],
+      affectedUsers: 420,
+      sloBurnRate: 12,
+      serviceTier: "Tier 1 (Critical)",
+      connectedServiceCount: 5,
+      dependentServiceCount: 3,
+      scoredAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      impactPriority,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
+  });
+
+  test("correlation metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const correlation: AIInsightCorrelationEvidence = {
+      episodeKey: "ep-1a2b3c4d5e6f7890",
+      isPrimary: false,
+      primaryFingerprint: "deploy-regression:svc-checkout:chg-42",
+      correlatedCount: 4,
+      correlatedTypes: [
+        AIInsightType.DeployRegression,
+        AIInsightType.NewException,
+        AIInsightType.TraceLatencyRegression,
+        AIInsightType.ErrorLogSpike,
+      ],
+      correlatedSummaries: [
+        {
+          fingerprint: "deploy-regression:svc-checkout:chg-42",
+          insightType: AIInsightType.DeployRegression,
+          title: "Deploy 2.3.1 regressed checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: true,
+        },
+        {
+          fingerprint: "new-exception:typeerror-checkout",
+          insightType: AIInsightType.NewException,
+          title: "New exception: TypeError in checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: false,
+        },
+      ],
+      unifiedSummary:
+        "Correlated episode (4 findings across checkout): primary DeployRegression — Deploy 2.3.1 regressed checkout.",
+      correlatedServices: ["checkout"],
+      commitSha: "1a2b3c4",
+      releaseVersion: "2.3.1",
+      suppressDuplicateFixDispatch: true,
+      truncatedSiblingCount: 2,
+      correlatedAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      correlation,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
   });
 });

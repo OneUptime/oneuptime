@@ -49,8 +49,7 @@ import path from "path";
  *     server) and LoginMagicLink (the page a link opens) hold the refusal
  *     itself;
  *   - every translation carries all of it in the English places, with that
- *     language's labels. The Hardening Guide is English in every language, so
- *     its line is too, and only its link follows the language's heading.
+ *     language's labels, the Hardening Guide's bullet among them.
  */
 
 const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
@@ -251,11 +250,22 @@ function composeRow(language: string): string {
   );
 }
 
+/*
+ * The Hardening Guide's sign-in links bullet: the line after the English
+ * page's "Require it." bullet, and the line in its place on a language's
+ * page, which keeps the English page's lines.
+ */
+const HARDENING_BULLET_LINE: number =
+  readPage("en", HARDENING)
+    .split("\n")
+    .findIndex((line: string): boolean => {
+      return line.startsWith(REQUIRE_IT_BULLET);
+    }) + 1;
+
 function hardeningBullet(language: string): string {
-  return lineAfter(
-    readPage(language, HARDENING).split("\n"),
-    REQUIRE_IT_BULLET,
-  );
+  return readPage(language, HARDENING).split("\n")[
+    HARDENING_BULLET_LINE
+  ] as string;
 }
 
 function stepsOf(section: Array<string>): Array<string> {
@@ -609,12 +619,15 @@ describe.each(TRANSLATED_LANGUAGES)("in %s", (language: string) => {
     expect(row).not.toContain("**Sign-in links**");
   });
 
-  it("the Hardening Guide has the English line, with a link to this language's section", () => {
-    const english: string = hardeningBullet("en");
+  it("the Hardening Guide has the bullet in the English place, with the switch and its page as this language's Admin Dashboard draws them, and a link to this language's section", () => {
+    const bullet: string = hardeningBullet(language);
 
-    expect(hardeningBullet(language)).toBe(
-      english.replace(sectionLink("en"), sectionLink(language)),
+    expect(bullet.startsWith("- **")).toBe(true);
+    expect(bullet).toContain(`**${drawn(ADMIN_DASHBOARD, language, SWITCH)}**`);
+    expect(bullet).toMatch(
+      adminPathPattern(["Admin Dashboard", ...settingsPath(language)]),
     );
+    expect(bullet).toContain(sectionLink(language));
   });
 
   it("the upgrade note is in the English note's place, under a lead of its own", () => {

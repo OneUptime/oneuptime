@@ -1214,7 +1214,9 @@ jobs:
           # Real Stripe test-mode subscription plans (Stripe account ...ANuQdJ93r7,
           # matching the injected keys and the hardcoded test metered price IDs in
           # BillingService). config.env is gitignored, so CI generates it from
-          # config.example.env which ships placeholder price IDs (priceMonthlyId
+          # config.example.env and config.cloud.example.env (#12851, which
+          # enable-billing-env-var.sh adds), and the latter ships placeholder
+          # price IDs (priceMonthlyId
           # / priceYearlyId); billing-mode project creation subscribes the project
           # to one of these plans via Stripe, so the SaaS e2e job needs the real
           # price IDs. These IDs are non-secret (already served to the browser via
@@ -1229,7 +1231,7 @@ jobs:
           # Values arrive via the step env (never interpolated into the command)
           # and contain no '|' or newlines, so the sed replacement is safe.
           # Fail fast if any are missing/empty: without them the app silently
-          # falls back to config.example.env placeholders and every billing-mode
+          # falls back to config.cloud.example.env placeholders and every billing-mode
           # project-creation test fails with an opaque "Server Error".
           for k in BILLING_PUBLIC_KEY BILLING_PRIVATE_KEY BILLING_WEBHOOK_SECRET \
                    SUBSCRIPTION_PLAN_BASIC SUBSCRIPTION_PLAN_GROWTH \

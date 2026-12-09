@@ -100,6 +100,16 @@ import AiCommandKillSwitch, {
   AI_COMMANDS_OFF_ENQUEUE_MESSAGE,
   AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
 } from "../Utils/AI/AiCommandKillSwitch";
+import {
+  McpProxyRequest,
+  ValidationResult,
+  clampMcpProxyClaimTimeoutMs,
+  clampMcpProxyTimeoutMs,
+  validateMcpProxyRequest,
+} from "../../Types/AI/ExternalMcpServer/McpRunnerProxy";
+import { readExternalMcpServerHeaders } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
+import ExternalMcpServer from "../../Models/DatabaseModels/ExternalMcpServer";
+import ExternalMcpServerService from "./ExternalMcpServerService";
 import { EntityManager } from "typeorm";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
@@ -543,6 +553,26 @@ export function describeRunnerJobTimeout(data: {
 }): string {
   if (data.runsOnGlobalRunner) {
     return describeGlobalRunnerJobTimeout(data);
+  }
+
+  if (data.stepType === RunbookStepType.McpProxy) {
+    const kind: RunnerJobTimeoutKind =
+      data.kind === "overall" && data.wasClaimed === false
+        ? "unclaimed"
+        : data.kind;
+
+    switch (kind) {
+      case "unclaimed":
+        return `The project's Runner did not pick up this MCP proxy request within ${describeSeconds(
+          data.claimTimeoutInMs,
+        )} — it may be offline, restarting or busy with other work.`;
+      case "lease_expired":
+        return "The project's Runner stopped responding while proxying this MCP request — it may have restarted or lost its connection.";
+      default:
+        return `The project's Runner did not report a result for this MCP proxy request within ${describeSeconds(
+          data.executionTimeoutInMs,
+        )}.`;
+    }
   }
 
   if (
@@ -1593,6 +1623,141 @@ export class Service extends DatabaseService<Model> {
     row.timeoutInMs = data.runsOnGlobalRunner
       ? Math.min(data.timeoutInMs, GLOBAL_RUNNER_MAX_EXECUTION_TIMEOUT_IN_MS)
       : data.timeoutInMs;
+    row.status = RunnerJobStatus.Pending;
+    row.claimDeadlineAt = claimDeadlineAt;
+
+    return this.create({ data: row, props: { isRoot: true } });
+  }
+
+  /*
+   * Enqueue a framed external MCP proxy call targeted strictly at one of the
+   * project's own Runners (issue #13206).
+   *
+   * Security invariants enforced at this chokepoint:
+   *  - Never runs on a Global Runner (runsOnGlobalRunner is always false, and
+   *    target Runner is verified to have isGlobalRunner !== true).
+   *  - Strict tenant isolation: the target Runner MUST belong to the exact
+   *    same projectId.
+   *  - Never targets an in-cluster Kubernetes-agent Runner (whose identity is
+   *    minted via the telemetry ingestion key and only runs kubectl).
+   *  - Enforces Project.enableAi (AiCommandKillSwitch) unless isConnectionTest
+   *    is explicitly true (matching Test connection / Test access).
+   *  - Payload carries only the validated, secret-free McpProxyRequest; sign-in
+   *    headers are resolved ephemerally at claim time by RunnerIngressAPI.
+   */
+  @CaptureSpan()
+  public async enqueueMcpProxyJob(data: {
+    projectId: ObjectID;
+    targetAgentId: ObjectID;
+    request: McpProxyRequest;
+    timeoutInMs: number;
+    claimTimeoutInMs?: number | undefined;
+    aiRunId?: ObjectID | undefined;
+    isConnectionTest?: boolean | undefined;
+  }): Promise<Model> {
+    if (!data.projectId) {
+      throw new BadDataException(
+        "An MCP proxy job needs the project it belongs to.",
+      );
+    }
+
+    if (!data.targetAgentId) {
+      throw new BadDataException(
+        "An MCP proxy job needs the Runner to send its request through. Select one of your project's own Runners.",
+      );
+    }
+
+    const requestCheck: ValidationResult<McpProxyRequest> =
+      validateMcpProxyRequest(data.request);
+
+    if (!requestCheck.ok) {
+      throw new BadDataException(requestCheck.error);
+    }
+
+    if (
+      !data.isConnectionTest &&
+      (await AiCommandKillSwitch.isAiOff(data.projectId))
+    ) {
+      throw new BadDataException(AI_COMMANDS_OFF_ENQUEUE_MESSAGE);
+    }
+
+    const targetRunner: Runner | null = await RunnerService.findOneBy({
+      query: {
+        _id: data.targetAgentId.toString(),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        isGlobalRunner: true,
+        name: true,
+        hostInfo: true,
+        canRunRunbooks: true,
+      },
+      props: { isRoot: true },
+    });
+
+    if (!targetRunner) {
+      throw new BadDataException(
+        "The target Runner was not found or it does not belong to this project.",
+      );
+    }
+
+    if (targetRunner.isGlobalRunner === true) {
+      throw new BadDataException(
+        "Global Runners cannot proxy private-network or stdio MCP servers. Select one of your project's own Runners.",
+      );
+    }
+
+    if (
+      !targetRunner.projectId ||
+      targetRunner.projectId.toString() !== data.projectId.toString()
+    ) {
+      throw new BadDataException(
+        "The target Runner does not belong to this project.",
+      );
+    }
+
+    if (RunnerServiceClass.isKubernetesAgentRunnerRow(targetRunner)) {
+      throw new BadDataException(
+        `Runner "${targetRunner.name}" is an in-cluster Kubernetes agent Runner and cannot proxy MCP requests. Select a standard project Runner.`,
+      );
+    }
+
+    if (targetRunner.canRunRunbooks === false) {
+      throw new BadDataException(
+        "The target Runner is disabled for job execution. Enable it or select another project Runner.",
+      );
+    }
+
+    const boundedTimeoutMs: number = clampMcpProxyTimeoutMs(data.timeoutInMs);
+    const boundedClaimTimeoutMs: number = clampMcpProxyClaimTimeoutMs(
+      data.claimTimeoutInMs,
+    );
+
+    const claimDeadlineAt: Date = OneUptimeDate.addRemoveSeconds(
+      OneUptimeDate.getCurrentDate(),
+      Math.ceil(boundedClaimTimeoutMs / 1000),
+    );
+
+    const payload: McpProxyRequest = {
+      ...requestCheck.value,
+      timeoutMs: boundedTimeoutMs,
+      ...(data.isConnectionTest === true ? { isConnectionTest: true } : {}),
+    };
+
+    const row: Model = new Model();
+    row.projectId = data.projectId;
+    row.origin = RunnerJobOrigin.Runbook;
+    if (data.aiRunId) {
+      row.aiRunId = data.aiRunId;
+    }
+    row.stepId = `mcp-proxy-${payload.operation.toLowerCase()}-${payload.requestId.slice(0, 32)}`;
+    row.stepType = RunbookStepType.McpProxy;
+    row.targetAgentId = data.targetAgentId;
+    row.runsOnGlobalRunner = false;
+    row.script = "";
+    row.payload = payload as unknown as JSONObject;
+    row.timeoutInMs = boundedTimeoutMs;
     row.status = RunnerJobStatus.Pending;
     row.claimDeadlineAt = claimDeadlineAt;
 
@@ -3392,6 +3557,90 @@ export class Service extends DatabaseService<Model> {
       AI_COMMAND_JOB_ORIGINS.includes(job.origin || RunnerJobOrigin.Runbook)
     ) {
       return [];
+    }
+
+    if (job.stepType === RunbookStepType.McpProxy) {
+      const secrets: Array<string> = [];
+      const payloadObj: JSONObject | undefined = job.payload as
+        | JSONObject
+        | undefined;
+      const stdioRaw: unknown = payloadObj?.["stdio"];
+
+      if (
+        stdioRaw &&
+        typeof stdioRaw === "object" &&
+        !Array.isArray(stdioRaw) &&
+        (stdioRaw as JSONObject)["env"] &&
+        typeof (stdioRaw as JSONObject)["env"] === "object" &&
+        !Array.isArray((stdioRaw as JSONObject)["env"])
+      ) {
+        for (const envVal of Object.values(
+          (stdioRaw as JSONObject)["env"] as Record<string, unknown>,
+        )) {
+          if (typeof envVal === "string" && envVal.length >= 4) {
+            secrets.push(envVal);
+          }
+        }
+      }
+
+      const serverIdRaw: unknown = payloadObj?.["serverId"];
+
+      if (
+        typeof serverIdRaw !== "string" ||
+        !ObjectID.isValidUUID(serverIdRaw)
+      ) {
+        return secrets;
+      }
+
+      const server: ExternalMcpServer | null =
+        await ExternalMcpServerService.findOneBy({
+          query: {
+            _id: serverIdRaw,
+            projectId: job.projectId,
+          },
+          select: {
+            _id: true,
+            bearerToken: true,
+            headers: true,
+            oauthClientSecret: true,
+          },
+          props: { isRoot: true },
+        });
+
+      if (!server) {
+        return secrets;
+      }
+
+      if (server.bearerToken) {
+        secrets.push(server.bearerToken);
+      }
+
+      if (server.oauthClientSecret) {
+        secrets.push(server.oauthClientSecret);
+      }
+
+      for (const value of Object.values(
+        readExternalMcpServerHeaders(server.headers),
+      )) {
+        secrets.push(value);
+        const trimmed: string = value.trim();
+
+        if (trimmed.toLowerCase().startsWith("bearer ")) {
+          const inner: string = trimmed.slice(7).trim();
+
+          if (inner.length >= 4) {
+            secrets.push(inner);
+          }
+        } else if (trimmed.toLowerCase().startsWith("basic ")) {
+          const inner: string = trimmed.slice(6).trim();
+
+          if (inner.length >= 4) {
+            secrets.push(inner);
+          }
+        }
+      }
+
+      return secrets;
     }
 
     const references: Array<RunbookVariableReference> =

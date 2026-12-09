@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 这个 RUM 应用程序关闭了会话回放、标识符与任何应用程序都不匹配，或者项目不允许使用回放。 `disabledDetail` 会说明是哪一种： `application-not-enabled` （该应用程序的开关）、 `project-not-allowed` （位于 **真实用户监控 → 设置 → 会话回放** 下的项目级开关）、 `application-unknown` （没有应用程序使用这个 `appIdentifier` — 在应用程序的 **回放策略** 页面上核对拼写），或 `project-killed` （此部署上运维人员的紧急开关）。 |
 | `budget-exhausted` | 项目的每日字节预算或应用程序的每月预算已经用完，因此录制器被告知不要录制，而不是上传会被拒绝的分块。 `disabledDetail` 为 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 会说明何时解除。在 **回放策略** 页面上提高预算，或等待重置。 |
 | `recorder-not-built` | **该部署没有录制器构件。** 客户端无法修复这个问题。生成 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的构建没有运行，或者其输出从未进入正在运行的镜像。重新构建并重新部署 OneUptime 应用。对于回放从未正常工作过的自托管安装，这就是典型的答案。 |
-| `disabled-by-default` | 此部署上设置了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。将其设为 `true` — 如果是自托管，请先设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因为回放是你最重的表。 |
-| `ingest-disabled` | 此部署上设置了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
+| `disabled-by-default` | 此部署上的会话回放处于关闭状态，自托管服务器默认如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，请在 `config.env` 中将其设为 `true`，或在 Helm values 中设置 `sessionReplay.enabledByDefault: true` — 并先设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因为回放是你最重的表。请参阅[自托管说明](/docs/telemetry/session-replay#自托管说明)。 |
+| `ingest-disabled` | 此部署上设置了 `SESSION_REPLAY_INGEST_ENABLED=false`（Helm values 中为 `sessionReplay.ingestEnabled: false`）。 |
 | `policy-unavailable` | 服务器无法确定策略 — 通常是 Redis 或 Postgres 的问题。这是有意的失败即关闭。检查 OneUptime 应用的日志。 |
 | `not-reported` | 服务器比这个字段旧。改用仪表板中 **回放策略** 页面上的 **测试你的安装** 面板。 |
 

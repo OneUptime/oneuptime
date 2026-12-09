@@ -1,12 +1,22 @@
 import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import SmsService from "../Services/SmsService";
+import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallback";
+import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
+import { processVonageSmsStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
+import { processPlivoSmsStatusCallback } from "../Providers/Plivo/PlivoDeliveryCallback";
+import { processAzureEventGridSmsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
+import { processSinchSmsStatusCallback } from "../Providers/Sinch/SinchDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "Common/Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { WebhookRequest } from "Common/Types/Call/CallProvider";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Select from "Common/Server/Types/Database/Select";
@@ -14,9 +24,18 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
+import CallAndSmsConfigJSON from "Common/Types/CallAndSMS/CallAndSmsConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioPhoneNumbers, {
   TEST_SEND_FROM_PHONE_NUMBER_FIELD,
 } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
@@ -74,6 +93,9 @@ export const sendSmsOfRequestBody: (
       (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
     // Read back with its numbers as lists (TwilioConfigJSON).
     customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    customProviderConfig: CallAndSmsConfigJSON.fromJSON(
+      body["customProviderConfig"],
+    ),
     incidentId: (body["incidentId"] as ObjectID) || undefined,
     alertId: (body["alertId"] as ObjectID) || undefined,
     scheduledMaintenanceId:
@@ -218,15 +240,17 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the SMS status callback for log ${smsLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.SmsStatus,
+          callback: `the SMS status callback for log ${smsLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.SmsStatus);
 
       const providerStatus: string =
         (req.body["MessageStatus"] as string) ||
@@ -341,7 +365,30 @@ router.post(
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             current.createdAt,
           ),
+          // Twilio's error code, for OneUptime Health > Delivery.
+          reason: NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Twilio,
+            errorCode,
+          ),
+          projectId: current.projectId,
         });
+
+        /*
+         * Whether the server's own SMS arrive (#12936): only an SMS of its
+         * own Twilio account says so - a project's own account's are the
+         * project's - and once, here, as the metric is counted.
+         */
+        if (
+          getProviderConfigOfCallback(req.query) ===
+          NotificationProviderConfig.Global
+        ) {
+          await ServerDeliveryReports.recordSms({
+            status: mappedStatus,
+            errorCode: errorCode,
+            from: req.body["From"],
+            to: req.body["To"],
+          });
+        }
       }
 
       /*
@@ -357,8 +404,10 @@ router.post(
        * that could not be written the first time, the database failing, is
        * written now, and one written already is not written again (issue #6874).
        *
-       * A failed/undelivered on-call SMS could trigger escalation to the next rule
-       * here in the future. Intentionally not implemented yet.
+       * A failed/undelivered on-call SMS written so may leave its escalation rule
+       * with no page that can reach anybody: the timeline entry's update hook
+       * looks at the rule again, and moves the policy on to its next rule at
+       * once if so (OnCallUndeliveredLevel, #12945).
        */
       if (
         smsLog.userOnCallLogTimelineId &&
@@ -467,6 +516,45 @@ router.post(
         );
       }
 
+      const providerType: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(config.providerType);
+
+      if (providerType !== CallAndSmsProviderType.Twilio) {
+        const resolvedProvider: ResolvedCallAndSmsProviderConfig | undefined =
+          ProjectCallSMSConfigService.toResolvedProviderConfig(
+            config,
+            TwilioMessageKind.SMS,
+          );
+
+        if (!resolvedProvider) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              `This ${CallAndSmsProviderTypes.getCapabilities(providerType).label} configuration cannot send SMS.`,
+            ),
+          );
+        }
+
+        await SmsService.sendSms(
+          toPhone,
+          "This is a test SMS from OneUptime.",
+          {
+            projectId: config.projectId,
+            customTwilioConfig: undefined,
+            customProviderConfig: resolvedProvider,
+            failIfNotSent: true,
+          },
+        );
+
+        return Response.sendJsonObjectResponse(req, res, {
+          [TEST_SEND_FROM_PHONE_NUMBER_FIELD]:
+            typeof resolvedProvider.providerConfig?.["fromNumber"] === "string"
+              ? resolvedProvider.providerConfig["fromNumber"]
+              : null,
+        });
+      }
+
       // if any of the twilio config is missing, we will not send make the call
 
       if (!config.twilioAccountSID) {
@@ -573,6 +661,194 @@ router.post(
           ? fromPhoneNumber.toString()
           : null,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * POST /sms/aws-status-callback/:token
+ *
+ * Delivery status events from AWS End User Messaging via an Amazon SNS topic
+ * (including SNS SubscriptionConfirmation handshakes). Authenticated via the
+ * configured webhookVerifyToken matched in constant time.
+ */
+router.post(
+  "/aws-status-callback/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const token: string = (req.params["token"] || "").toString();
+      let body: JSONObject = {};
+
+      if (typeof req.body === "string") {
+        try {
+          body = JSON.parse(req.body) as JSONObject;
+        } catch {
+          body = {};
+        }
+      } else if (req.body && typeof req.body === "object") {
+        body = req.body as JSONObject;
+      }
+
+      const outcome: { statusCode: number; message: string } =
+        await processAwsSmsStatusCallback({ token, body });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/telnyx-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureBase64: string | undefined =
+        typeof req.headers["telnyx-signature-ed25519"] === "string"
+          ? req.headers["telnyx-signature-ed25519"]
+          : undefined;
+      const timestampHeader: string | undefined =
+        typeof req.headers["telnyx-timestamp"] === "string"
+          ? req.headers["telnyx-timestamp"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processTelnyxSmsStatusCallback({
+          query: req.query,
+          smsLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          signatureBase64,
+          timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/vonage-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string | undefined =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : undefined;
+      const authorizationHeader: string | undefined =
+        typeof req.headers["authorization"] === "string"
+          ? req.headers["authorization"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processVonageSmsStatusCallback({
+          query: req.query,
+          smsLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          authorizationHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const proto: string =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"]
+          : req.protocol || "https";
+      const host: string =
+        typeof req.headers["host"] === "string" ? req.headers["host"] : "";
+      const fullUrl: string = host
+        ? `${proto}://${host}${req.originalUrl || req.url}`
+        : req.originalUrl || req.url;
+
+      const outcome: { statusCode: number; message: string } =
+        await processPlivoSmsStatusCallback({
+          query: req.query,
+          smsLogIdRaw,
+          token,
+          fullUrl,
+          body: (req.body || {}) as JSONObject,
+          signatureHeader:
+            typeof req.headers["x-plivo-signature-v3"] === "string"
+              ? req.headers["x-plivo-signature-v3"]
+              : undefined,
+          nonce:
+            typeof req.headers["x-plivo-signature-v3-nonce"] === "string"
+              ? req.headers["x-plivo-signature-v3-nonce"]
+              : undefined,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/azure-acs-events/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const token: string = (req.params["token"] || "").toString();
+      const events: Array<JSONObject> = Array.isArray(req.body)
+        ? (req.body as Array<JSONObject>)
+        : req.body && typeof req.body === "object"
+          ? [req.body as JSONObject]
+          : [];
+
+      const outcome: {
+        statusCode: number;
+        jsonBody?: JSONObject | undefined;
+        text?: string | undefined;
+      } = await processAzureEventGridSmsWebhook({ token, events });
+
+      if (outcome.jsonBody) {
+        res.status(outcome.statusCode).json(outcome.jsonBody);
+        return;
+      }
+
+      res.status(outcome.statusCode).send(outcome.text || "OK");
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sinch-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const outcome: { statusCode: number; message: string } =
+        await processSinchSmsStatusCallback({
+          query: req.query,
+          smsLogIdRaw,
+          token,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }

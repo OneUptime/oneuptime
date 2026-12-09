@@ -32,6 +32,10 @@ import {
   projectSettingsMenu,
 } from "../../Dashboard/SettingsMenuPaths";
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
+import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NotificationLogsTab,
+} from "../../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
 import Errors from "Common/Server/Utils/Errors";
 import { PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE } from "Common/Server/Services/PayAsYouGoBillingService";
 import PublicMessageRateLimit, {
@@ -188,7 +192,12 @@ const AMOUNT_BELOW: RegExp = /if \(amount < (\d+)\)/;
 // An amount in dollars as the page writes it: $0.10, $2, $1,000.
 const DOLLARS: RegExp = /\$(\d+(?:[.,]\d+)*)/g;
 const TITLE_PROPERTY: RegExp = /title: "([^"]+)"/g;
-const TAB_NAME: RegExp = /name: "([^"]+)"/g;
+/*
+ * A tab of Notification Logs: named from NOTIFICATION_LOGS_TAB_NAMES, the
+ * list links into the page share (#13163), or written out.
+ */
+const TAB_NAME: RegExp =
+  /name: (?:NOTIFICATION_LOGS_TAB_NAMES\[NotificationLogsTab\.(\w+)\]|"([^"]+)")/g;
 const CACHE_TTL: RegExp =
   /PROJECT_SETTINGS_CACHE_TTL_MS: number = (\d+) \* 1000;/;
 const UP_TO_DAYS: RegExp = /up to (\d+) days/;
@@ -233,6 +242,14 @@ const WENT_OUT_ANSWER: string =
  */
 const EMAIL_NOT_SENT_ANSWER: string =
   "The mail service refused their latest invitation email, so nothing reached them. Point at **Email Not Sent**, or tap it, to see why, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then, once email works, open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. On a self-hosted server, the server's admin can send them their invitation link instead: a master admin clicks **Get Invitation Link** in the same menu.";
+
+/*
+ * What the answer for a person who shows Email Bounced says (#13093): their
+ * own mail server refused the email, its answer is the reason, and - email
+ * working - what to do is check the address, as the pill says to anyone.
+ */
+const EMAIL_BOUNCED_ANSWER: string =
+  "The mail service sent their latest invitation email, and their own mail server refused it for good, as it does for an address that does not exist or a mailbox that is closed. Point at **Email Bounced**, or tap it, to see that server's answer, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. If the address is wrong, click **Remove from Project** in the same menu, and invite the right address.";
 
 /*
  * What Accept an invitation says of the sign-up page an invitation opens
@@ -1208,7 +1225,7 @@ describe("Inviting People", () => {
     it("hands a master admin the invitation link dialog after Invite, and stays on the Users list on Done", () => {
       // After Invite: a master admin gets the dialog for a single invite; anyone else stays on the Users list with a toast.
       expect(usersPage).toContain(
-        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, }); }",
+        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, isEmailBounced: false, }); }",
       );
       // Done closes the dialog and opens the route if one was supplied.
       expect(usersPage).toContain(
@@ -1334,11 +1351,13 @@ describe("Inviting People", () => {
       /*
        * The Users list offers it on a pending row, to a master admin, on a
        * server that cannot send email - or whose latest invitation email
-       * was not sent (#9511) - beside Resend Invitation (#9519), and, for
-       * an owner, a member's Clear Sign-In Settings (#9993).
+       * was not sent (#9511), its dialog saying so, or that their mail
+       * server refused one that bounced (#13093) - beside Resend Invitation
+       * (#9519), and, for an owner, a member's Clear Sign-In Settings
+       * (#9993).
        */
       expect(usersPage).toContain(
-        "actionButtons={[ getInvitationLinkRowAction<TeamMember>({ isAvailable: canGetInvitationLinks(serverEmail), isNotSignedUp: membersNotSignedUp.isNotSignedUp, isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail) ? (item: TeamMember): boolean => { return Boolean(invitationEmailsNotSent.getNotSent(item)); } : undefined, onOpen: (teamMemberId: ObjectID, item: TeamMember) => { setInvitationLinkFor({ teamMemberId: teamMemberId, viewPageRoute: null, isEmailNotSent: !cannotSendEmail(serverEmail) && Boolean(invitationEmailsNotSent.getNotSent(item)), }); }, }), getResendInvitationRowAction<TeamMember>({ isAvailable: canResendInvitations(serverEmail), getRequestHeaders: () => { return ModelAPI.getCommonHeaders(); }, }), getClearMemberSavedSignInSettingsRowAction({ savedSignInSettings: savedSignInSettings, }), ]}",
+        "actionButtons={[ getInvitationLinkRowAction<TeamMember>({ isAvailable: canGetInvitationLinks(serverEmail), isNotSignedUp: membersNotSignedUp.isNotSignedUp, isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail) ? (item: TeamMember): boolean => { return Boolean(invitationEmailsNotSent.getNotSent(item)); } : undefined, onOpen: (teamMemberId: ObjectID, item: TeamMember) => { setInvitationLinkFor({ teamMemberId: teamMemberId, viewPageRoute: null, isEmailNotSent: !cannotSendEmail(serverEmail) && Boolean(invitationEmailsNotSent.getNotSent(item)), isEmailBounced: !cannotSendEmail(serverEmail) && invitationEmailsNotSent.getNotSent(item)?.isBounced === true, }); }, }), getResendInvitationRowAction<TeamMember>({ isAvailable: canResendInvitations(serverEmail), getRequestHeaders: () => { return ModelAPI.getCommonHeaders(); }, }), getClearMemberSavedSignInSettingsRowAction({ savedSignInSettings: savedSignInSettings, }), ]}",
       );
       expect(serverEmail).toContain(
         "return cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin;",
@@ -1413,8 +1432,8 @@ describe("Inviting People", () => {
      * Someone who has not accepted yet is Invitation Sent, or Invited on a
      * server that cannot send email, where no invitation email went out
      * (#6877), or Email Not Sent when the mail service refused their latest
-     * invitation email (#9511): one pill, PendingInvitationPill, drawn for
-     * a pending row.
+     * invitation email (#9511), or Email Bounced when their own mail server
+     * did (#13093): one pill, PendingInvitationPill, drawn for a pending row.
      */
     const pending: string = between(
       users,
@@ -1436,16 +1455,26 @@ describe("Inviting People", () => {
     );
     // Email Not Sent: one pill, which the Admin Dashboard draws too (#9518).
     expect(pill).toContain("<InvitationEmailNotSentPill");
+    // Email Bounced, in its place, for a bounce (#13093).
     expect(
-      readCommonSource(
-        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      collapsed(
+        readCommonSource(
+          "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+        ),
       ),
-    ).toContain("text={INVITATION_EMAIL_NOT_SENT_COPY.pill}");
+    ).toContain(
+      "text={ props.isBounced ? INVITATION_EMAIL_NOT_SENT_COPY.bouncedPill : INVITATION_EMAIL_NOT_SENT_COPY.pill }",
+    );
     expect(
       readCommonSource(
         "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
       ),
     ).toContain('pill: translationKey("Email Not Sent"),');
+    expect(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    ).toContain('bouncedPill: translationKey("Email Bounced"),');
     expect(readDashboardSource("Utils/ServerEmail.ts")).toContain(
       "emailNotSentPill: INVITATION_EMAIL_NOT_SENT_COPY.pill,",
     );
@@ -1471,17 +1500,18 @@ describe("Inviting People", () => {
       }),
     ).toEqual(["**User**", "**Teams**", "**Status**"]);
     /*
-     * The Status column's four pills: when a pending person is Email Not
-     * Sent, and when Invited.
+     * The Status column's five pills: when a pending person is Email Not
+     * Sent, Email Bounced, and when Invited.
      */
     expect(boldNames(columns[2]?.[1] as string)).toEqual([
       "Member",
       "Invitation Sent",
       "Email Not Sent",
+      "Email Bounced",
       "Invited",
     ]);
     expect(columns[2]?.[1]).toContain(
-      "**Invitation Sent** until then, or **Email Not Sent** when the mail service refused their latest invitation email.",
+      "**Invitation Sent** until then, **Email Not Sent** when the mail service refused their latest invitation email, or **Email Bounced** when their own mail server refused it.",
     );
     expect(columns[2]?.[1]).toContain(
       "On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out.",
@@ -1550,7 +1580,10 @@ describe("Inviting People", () => {
       "templateType: QueryHelper.equalToOrNull(EmailTemplateType.InviteMember),",
     );
     expect(reader).toContain(
-      "if (row.status !== MailStatus.Error) { continue; }",
+      "if (row.status !== MailStatus.Error && row.status !== MailStatus.Bounced) { return null; }",
+    );
+    expect(reader).toContain(
+      "const why: NotSentWhy | null = getNotSent(row); if (!why) { continue; }",
     );
 
     // Pointed at or tapped, the pill says why, as the Email Logs table words it.
@@ -1567,8 +1600,11 @@ describe("Inviting People", () => {
     expect(serverEmail).toContain(
       '"Once email works, use Resend Invitation, or ask your server\'s admin for their invitation link."',
     );
+    expect(pill).toContain(
+      'checkAddress: translationKey( "Check their email address, then use Resend Invitation.", ),',
+    );
     expect(serverEmail).toContain(
-      '"Check their email address, then use Resend Invitation."',
+      "emailNotSentCheckAddress: INVITATION_EMAIL_NOT_SENT_COPY.checkAddress,",
     );
     expect(serverEmail).not.toContain("remove them and invite them again");
 
@@ -1578,6 +1614,61 @@ describe("Inviting People", () => {
     );
     expect(modal).toContain(
       "return data.isAvailable || Boolean(data.isEmailNotSent?.(item));",
+    );
+  });
+
+  /*
+   * A pending person whose latest invitation email their own mail server
+   * refused says Email Bounced (#13093). The answer for it says what that
+   * means, where the reason comes from and what to do, as the pill does.
+   */
+  it("answers Email Bounced as the pill says it: their mail server's answer, and to check the address", () => {
+    const answer: string = detailsText(page, "A person shows Email Bounced");
+    const pill: string = collapsed(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    );
+    const dashboardPill: string = collapsed(
+      readDashboardSource("Components/User/PendingInvitationPill.tsx"),
+    );
+    const reader: string = collapsed(
+      readCommonSource("Server/Utils/TeamMember/InvitationEmailsNotSent.ts"),
+    );
+
+    expect(answer).toBe(EMAIL_BOUNCED_ANSWER);
+    expect(boldNames(answer)).toEqual([
+      "Email Bounced",
+      "Email",
+      "Notification Logs",
+      "Users",
+      "⋯",
+      "Resend Invitation",
+      "Invitation Sent",
+      "Remove from Project",
+    ]);
+
+    // A bounce is the Email Logs' Bounced, said as one.
+    expect(reader).toContain(
+      "...(row.status === MailStatus.Bounced ? { isBounced: true } : {}),",
+    );
+    // Their mail server refused it: the pill says so, then its answer.
+    expect(pill).toContain(
+      'bounced: translationKey("Their mail server refused their invitation email."),',
+    );
+    expect(pill).toContain("getEmailLogReason(");
+    // Check the address, then Resend Invitation, whoever reads it.
+    expect(dashboardPill).toContain(
+      "if (data.isBounced) { return SERVER_EMAIL_COPY.emailNotSentCheckAddress; }",
+    );
+    expect(
+      collapsed(
+        readPackageFile(
+          "App/FeatureSet/AdminDashboard/src/Components/User/PendingInvitationPill.tsx",
+        ),
+      ),
+    ).toContain(
+      "props.notSent.isBounced ? INVITATION_EMAIL_NOT_SENT_COPY.checkAddress : INVITATION_EMAIL_NOT_SENT_COPY.forMasterAdmin",
     );
   });
 
@@ -1744,7 +1835,13 @@ describe("Inviting People", () => {
       "await MailService.sendMail(invitationEmail, { projectId: projectId, userId: user.id, timeoutInMs: RESEND_INVITATION_SEND_TIMEOUT_IN_MS, });",
     );
     expect(sideMenu).toContain('title: "Notification Logs"');
-    expect(tabs).toContain('name: "Email"');
+    // Named from the list links into the page share (#13163).
+    expect(tabs).toContain(
+      "name: NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Email],",
+    );
+    expect(NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Email]).toBe(
+      "Email",
+    );
     // And a failed one is in the server's own email log, for a master admin.
     expect(`/docs/${EMAIL_PROVIDERS_PAGE}#${logHeading?.slug}`).toBe(
       EMAIL_LOG_LINK,
@@ -2000,12 +2097,15 @@ describe("Project Settings", () => {
       "An OpenStack budget opens on its cloud's **Spend** page",
     );
 
-    // A summary on the Summary tab of its workspace's page.
+    // A summary on the Summary tab of its workspace's page, Matrix's too.
     expect(
       readDashboardSource("Components/Workspace/WorkspaceSummaryTab.ts"),
     ).toContain('WORKSPACE_SUMMARY_TAB_NAME: string = "Summary"');
+    expect(recordPages).toContain(
+      "incidents: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,",
+    );
     expect(unique).toContain(
-      "a workspace summary on the **Summary** tab of its Slack, Microsoft Teams or Mattermost page",
+      "a workspace summary on the **Summary** tab of its Slack, Microsoft Teams, Mattermost or Matrix page",
     );
 
     // AI agents have no page, and the card says so.
@@ -2126,7 +2226,11 @@ describe("Project Settings", () => {
     );
     const names: Array<string> = Array.from(tabs.matchAll(TAB_NAME)).map(
       (match: RegExpMatchArray): string => {
-        return match[1] as string;
+        return match[1]
+          ? NOTIFICATION_LOGS_TAB_NAMES[
+              NotificationLogsTab[match[1] as keyof typeof NotificationLogsTab]
+            ]
+          : (match[2] as string);
       },
     );
 

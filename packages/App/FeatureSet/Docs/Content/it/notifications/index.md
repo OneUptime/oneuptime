@@ -47,7 +47,7 @@ Aprite le **Impostazioni utente**, a destra della barra sotto la barra superiore
 | **Avvisi e notifiche** | **Metodi di notifica**, **Come contattarmi**, **Impostazioni notifiche** e **Preferenze e-mail**, che stabilisce quante e-mail producono i vostri aggiornamenti |
 | **Reperibilità e chiamate** | **Log di reperibilità**: ogni volta che siete stati chiamati in questo progetto, e cosa è stato inviato; **Numeri di telefono in entrata**: il numero su cui vi chiama una policy di chiamate in entrata |
 | **Profilo e calendario** | **Feed calendario**: i vostri turni nella vostra app di calendario, e promemoria prima che inizino; **Campi personalizzati**: dati che il vostro progetto chiede ai suoi membri |
-| **Area di lavoro** | **Slack**, **Microsoft Teams** e **Mattermost**: il vostro account, in ogni area di lavoro che il progetto ha collegato |
+| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: il vostro account, in ogni area di lavoro che il progetto ha collegato |
 
 **Per iniziare** e **Avvisi e notifiche** sono aperte; le altre sezioni partono chiuse, e una sezione si apre da sola quando siete su una delle sue pagine. **Area di lavoro** compare solo se il progetto ha collegato Slack, Microsoft Teams o Mattermost.
 
@@ -69,7 +69,7 @@ Ogni metodo che verificate in seguito riceve le stesse regole: una regola per og
 
 | Sezione | Cosa controlla |
 | --- | --- |
-| **So we can reach you** | Avete un metodo, ogni metodo aggiunto è verificato, e almeno uno è su un canale che il progetto ha attivato |
+| **So we can reach you** | Avete un metodo, ogni metodo aggiunto è verificato, almeno uno è su un canale che il progetto ha attivato, e nessuno è un numero o un indirizzo e-mail le cui ultime notifiche non sono state consegnate |
 | **How you want to be paged** | Ogni gravità ha una regola, su ciascuna delle quattro schede delle **Come contattarmi** |
 | **Staying informed** | Venite a sapere quando inizia un turno, e dietro ogni canale attivato nelle **Impostazioni notifiche** c'è un metodo verificato |
 | **Nice to have** | Un numero per le chiamate in entrata, i vostri account Slack e Microsoft Teams, un link al calendario e i vostri campi del profilo |
@@ -82,18 +82,18 @@ Ogni metodo che verificate in seguito riceve le stesse regole: una regola per og
 | --- | --- |
 | **È tutto pronto** | Le chiamate vi raggiungono, e non resta nulla da fare |
 | **Alcune cose devono ancora essere configurate** | Una gravità non ha una regola, o un passaggio non è ancora fatto |
-| **Per ora niente può raggiungerti** | Nessuno dei vostri metodi è utilizzabile: nessuno è verificato, oppure ogni metodo verificato è su un canale che questo progetto ha disattivato |
+| **Per ora niente può raggiungerti** | Nessuno dei vostri metodi è utilizzabile: nessuno è verificato, oppure ogni metodo verificato è su un canale che questo progetto ha disattivato o è un numero o un indirizzo e-mail le cui ultime notifiche non sono state consegnate |
 | **Sei configurato e al momento non sei di reperibilità** | Tutto è pronto per il giorno in cui una politica vi nominerà |
 
 Finché resta un passaggio, le **Impostazioni utente** si aprono su questo elenco, e su **Metodi di notifica** quando non resta più nulla di essenziale. Un link a un'altra pagina delle **Impostazioni utente** apre comunque quella pagina.
 
-Quando siete in una politica di reperibilità e la vostra configurazione non è finita, la campanella in alto in ogni pagina mostra **Completa la configurazione delle tue notifiche**, e perché: nulla può raggiungervi, una gravità non ha una regola, o il vostro progetto chiede un metodo telefonico che non avete verificato. Apre questo elenco, oppure **Come contattarmi** per il telefono. **Nascondi per una settimana** la nasconde in questo browser, e sparisce da sola appena la vostra configurazione è finita.
+Quando siete in una politica di reperibilità e la vostra configurazione non è finita, la campanella in alto in ogni pagina mostra **Completa la configurazione delle tue notifiche**, e perché: le vostre ultime notifiche non sono state consegnate, nulla può raggiungervi, una gravità non ha una regola, o il vostro progetto chiede un metodo telefonico che non avete verificato. Apre questo elenco, oppure **Come contattarmi** per il telefono. **Nascondi per una settimana** la nasconde in questo browser, e sparisce da sola appena la vostra configurazione è finita.
 
 ## Quando nessuna regola corrisponde
 
 Una chiamata può raggiungervi per un tipo e una gravità per cui non avete una regola: per esempio una gravità aggiunta dopo il vostro arrivo. OneUptime vi chiama comunque, con ciò che avete verificato:
 
-1. Ogni metodo gratuito che avete: dispositivi push, indirizzi e-mail, Slack, Microsoft Teams e Mattermost.
+1. Ogni metodo gratuito che avete: dispositivi push, indirizzi e-mail, Slack, Microsoft Teams e Mattermost. Slack e Microsoft Teams vengono usati solo finché la connessione del progetto a essi funziona.
 2. Se non ne avete nessuno, un solo metodo a pagamento, in questo ordine: SMS, una chiamata telefonica, WhatsApp, Telegram. È il primo che avete verificato, su un canale che il progetto ha attivato.
 3. Se non avete nemmeno questi, un webhook.
 

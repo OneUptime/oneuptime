@@ -1,6 +1,8 @@
 import MonitorProbeSelectionUtil, {
+  GONE_GLOBAL_PROBE_AFTER_MS,
   ProbeSelectionCandidate,
 } from "../../../Utils/Monitor/MonitorProbeSelectionUtil";
+import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -12,7 +14,9 @@ import { describe, expect, it } from "@jest/globals";
  *   - only probes that opted in via shouldAutoEnableProbeOnNewMonitors,
  *   - minus every global probe when the project turned global probes off,
  *   - deduplicated, because MonitorProbe has no unique index and the second
- *     insert is rejected with "Probe is already added to this monitor."
+ *     insert is rejected with "Probe is already added to this monitor.",
+ *   - minus every global probe Disconnected for more than a day (#12952):
+ *     a probe that came back under a new key left its old row behind.
  */
 
 const GLOBAL_PROBE: ProbeSelectionCandidate = {
@@ -123,6 +127,121 @@ describe("MonitorProbeSelectionUtil.getDefaultSelectedProbeIds", () => {
         ],
       }),
     ).toEqual([CUSTOM_PROBE.id]);
+  });
+});
+
+/*
+ * #12952: a global probe that came back under a new key is a new probe of
+ * the same name, and its old row stays Disconnected for good. A new monitor
+ * is not given a global probe gone for more than a day; one that never
+ * reported (a master admin's, not started yet), one gone for less, and every
+ * custom probe are kept as before.
+ */
+describe("MonitorProbeSelectionUtil and a global probe gone for more than a day", () => {
+  const NOW: Date = new Date("2026-12-04T12:00:00.000Z");
+
+  function ago(ms: number): Date {
+    return new Date(NOW.getTime() - ms);
+  }
+
+  const GONE_GLOBAL_PROBE: ProbeSelectionCandidate = {
+    ...GLOBAL_PROBE,
+    id: "55555555-5555-4555-8555-555555555555",
+    connectionStatus: ProbeConnectionStatus.Disconnected,
+    lastAlive: ago(GONE_GLOBAL_PROBE_AFTER_MS + 60 * 1000),
+  };
+
+  it("leaves it out of a new monitor's probes", () => {
+    expect(
+      MonitorProbeSelectionUtil.getDefaultSelectedProbeIds({
+        probes: [GLOBAL_PROBE, GONE_GLOBAL_PROBE, CUSTOM_PROBE],
+        now: NOW,
+      }),
+    ).toEqual([GLOBAL_PROBE.id, CUSTOM_PROBE.id]);
+  });
+
+  it("reads lastAlive as the API sends it, as text", () => {
+    expect(
+      MonitorProbeSelectionUtil.isGoneGlobalProbe(
+        {
+          ...GONE_GLOBAL_PROBE,
+          lastAlive: ago(2 * GONE_GLOBAL_PROBE_AFTER_MS).toISOString(),
+        },
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps a global probe Disconnected for less than a day", () => {
+    expect(
+      MonitorProbeSelectionUtil.isGoneGlobalProbe(
+        {
+          ...GONE_GLOBAL_PROBE,
+          lastAlive: ago(GONE_GLOBAL_PROBE_AFTER_MS - 60 * 1000),
+        },
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps a global probe that never reported: one a master admin added and has not started", () => {
+    expect(
+      MonitorProbeSelectionUtil.isGoneGlobalProbe(
+        { ...GONE_GLOBAL_PROBE, lastAlive: null },
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps a global probe that is Connected, or whose status is not known, however old lastAlive is", () => {
+    for (const connectionStatus of [
+      ProbeConnectionStatus.Connected,
+      undefined,
+      null,
+    ]) {
+      expect(
+        MonitorProbeSelectionUtil.isGoneGlobalProbe(
+          { ...GONE_GLOBAL_PROBE, connectionStatus: connectionStatus },
+          NOW,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("keeps a custom probe, the project's own choice, however long it is gone", () => {
+    const goneCustomProbe: ProbeSelectionCandidate = {
+      ...CUSTOM_PROBE,
+      connectionStatus: ProbeConnectionStatus.Disconnected,
+      lastAlive: ago(30 * GONE_GLOBAL_PROBE_AFTER_MS),
+    };
+
+    expect(
+      MonitorProbeSelectionUtil.isGoneGlobalProbe(goneCustomProbe, NOW),
+    ).toBe(false);
+    expect(
+      MonitorProbeSelectionUtil.getDefaultSelectedProbeIds({
+        probes: [goneCustomProbe],
+        now: NOW,
+      }),
+    ).toEqual([CUSTOM_PROBE.id]);
+  });
+
+  it("keeps a global probe whose lastAlive cannot be read", () => {
+    expect(
+      MonitorProbeSelectionUtil.isGoneGlobalProbe(
+        { ...GONE_GLOBAL_PROBE, lastAlive: "not a date" },
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps every probe when nothing is known of where it stands, as before", () => {
+    expect(
+      MonitorProbeSelectionUtil.getDefaultSelectedProbeIds({
+        probes: [GLOBAL_PROBE, CUSTOM_PROBE],
+        now: NOW,
+      }),
+    ).toEqual([GLOBAL_PROBE.id, CUSTOM_PROBE.id]);
   });
 });
 

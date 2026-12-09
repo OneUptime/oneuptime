@@ -425,31 +425,24 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
         ),
       );
     }
-    // The kubernetes-agent package is stamped with its version, and the
-    // source beside it keeps the repository's values.yaml.
-    expect(
-      fs.readFileSync(
-        path.join(published, `kubernetes-agent-${VERSION}.tgz`),
-        "utf8",
-      ),
-    ).toContain(`chartDefaultsVersion: "${VERSION}"`);
-    expect(
-      fs.readFileSync(
-        path.join(published, "kubernetes-agent", "values.yaml"),
-        "utf8",
-      ),
-    ).toBe(
-      fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "HelmChart",
-          "Public",
-          "kubernetes-agent",
-          "values.yaml",
+    // Each package is stamped with its version (the oneuptime chart's too,
+    // #12863), and the source beside it keeps the repository's values.yaml.
+    for (const chart of CHARTS) {
+      expect(
+        fs.readFileSync(
+          path.join(published, `${chart}-${VERSION}.tgz`),
+          "utf8",
         ),
-        "utf8",
-      ),
-    );
+      ).toContain(`chartDefaultsVersion: "${VERSION}"`);
+      expect(
+        fs.readFileSync(path.join(published, chart, "values.yaml"), "utf8"),
+      ).toBe(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "HelmChart", "Public", chart, "values.yaml"),
+          "utf8",
+        ),
+      );
+    }
     const index = fs.readFileSync(path.join(published, "index.yaml"), "utf8");
     for (const chart of CHARTS) {
       // Newly packaged archives are added to index.yaml...
@@ -462,6 +455,32 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
         `${chart}-18.0.0.tgz ${sha256(path.join(published, `${chart}-18.0.0.tgz`))} created=${EARLIER_CREATED}`,
       );
     }
+  });
+
+  /*
+   * cp only adds, so the VM installer an earlier release published would
+   * stay served at https://helm-chart.oneuptime.com/install.sh after
+   * HelmChart/Public lost it (#12869). The step takes it down by name, and
+   * keeps the scripts HelmChart/Public still has.
+   */
+  test("takes down install.sh, the retired VM installer, and keeps diagnose.sh", () => {
+    const world = makeWorld();
+    world.publishByHand({
+      "install.sh": "sudo rm /etc/apt/sources.list\n",
+      "diagnose.sh": "an earlier diagnose.sh\n",
+    });
+
+    const result = world.runStep();
+
+    expect(result.status).toBe(0);
+    const published = world.checkout();
+    expect(fs.existsSync(path.join(published, "install.sh"))).toBe(false);
+    expect(fs.readFileSync(path.join(published, "diagnose.sh"), "utf8")).toBe(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+        "utf8",
+      ),
+    );
   });
 
   const realHelmTest = REAL_HELM ? test : test.skip;

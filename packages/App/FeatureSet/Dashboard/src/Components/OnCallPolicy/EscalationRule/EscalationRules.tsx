@@ -52,6 +52,10 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  SCHEDULE_OFF_HOURS_TOOLTIP,
+  isScheduleOffHoursNow,
+} from "../ScheduleOffHours";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -723,6 +727,11 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
                * currently page no one.
                */
               currentUserIdOnRoster: true,
+              /*
+               * Nobody on call because the schedule is in its off hours
+               * (#12654): no gap, and a page that reaches nobody waits.
+               */
+              rosterOffHoursUntil: true,
             },
           },
           sort: {},
@@ -1303,12 +1312,19 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
     isNextInRotation?: boolean,
   ): ReactElement => {
     /*
+     * Nobody on call because the schedule is in its off hours (#12654):
+     * nobody is meant to be, and a page that reaches nobody waits until its
+     * on-call hours begin. A plain fact beside its name, not a warning.
+     */
+    const isOffHours: boolean = isScheduleOffHoursNow(schedule);
+
+    /*
      * A schedule with nobody on call right now is listed as a responder but
      * would page no one. Rendering it identically to a healthy schedule makes
      * a broken escalation level look correctly configured. With nobody on
      * call, nobody is next in its rotation either.
      */
-    const isUncovered: boolean = !schedule.currentUserIdOnRoster;
+    const isUncovered: boolean = !schedule.currentUserIdOnRoster && !isOffHours;
 
     /*
      * Somebody is on call, but nobody is ever next in the schedule's
@@ -1319,6 +1335,7 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
     const isNobodyNext: boolean =
       Boolean(isNextInRotation) &&
       !isUncovered &&
+      !isOffHours &&
       isNobodyNextInRotation(schedule.id?.toString() || "");
 
     const isWarning: boolean = isUncovered || isNobodyNext;
@@ -1332,13 +1349,15 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
       ? translator.translateText(
           "No one is currently on call in this schedule - this level would not notify anyone right now.",
         )
-      : isNobodyNext
-        ? translator.translateText(NO_ONE_NEXT_TOOLTIP)
-        : isNextInRotation
-          ? translator.translateText(
-              "Pages the next person in this schedule's rotation: the person after whoever is on call, passing over anyone who is away.",
-            )
-          : undefined;
+      : isOffHours
+        ? translator.translateText(SCHEDULE_OFF_HOURS_TOOLTIP)
+        : isNobodyNext
+          ? translator.translateText(NO_ONE_NEXT_TOOLTIP)
+          : isNextInRotation
+            ? translator.translateText(
+                "Pages the next person in this schedule's rotation: the person after whoever is on call, passing over anyone who is away.",
+              )
+            : undefined;
 
     return (
       <span
@@ -1388,6 +1407,14 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
           {isUncovered && (
             <span className={`${ON_CALL_TAG_TEXT_CLASS_NAME} text-amber-700`}>
               {translator.translateText("No one on call")}
+            </span>
+          )}
+          {isOffHours && (
+            <span
+              data-testid="escalation-rule-schedule-off-hours"
+              className={`${ON_CALL_TAG_TEXT_CLASS_NAME} text-gray-500`}
+            >
+              {translator.translateText("Off hours")}
             </span>
           )}
           {isNobodyNext && (
@@ -2142,8 +2169,13 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
             continue;
           }
 
+          // In its off hours (#12654): see getScheduleChip.
+          const isOffHours: boolean = isScheduleOffHoursNow(
+            join.onCallDutyPolicySchedule,
+          );
+
           const isUncovered: boolean =
-            !join.onCallDutyPolicySchedule.currentUserIdOnRoster;
+            !join.onCallDutyPolicySchedule.currentUserIdOnRoster && !isOffHours;
 
           responders.push({
             type: "schedule",
@@ -2151,10 +2183,12 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
               join.onCallDutyPolicySchedule.name?.toString() ||
               "On-call schedule",
             isUncovered: isUncovered,
+            ...(isOffHours ? { isOffHours: true } : {}),
             ...(pagesNextInRotation ? { isNextInRotation: true } : {}),
             // Somebody on call, but nobody ever next: see getScheduleChip.
             ...(pagesNextInRotation &&
             !isUncovered &&
+            !isOffHours &&
             isNobodyNextInRotation(
               join.onCallDutyPolicySchedule.id?.toString() || "",
             )

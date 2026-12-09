@@ -3,14 +3,15 @@ import RunbookWebhookAPI from "./API/RunbookWebhook";
 import KubernetesAiAgentIngressAPI from "./API/KubernetesAiAgentIngress";
 import ResourceAiAgentIngressAPI from "./API/ResourceAiAgentIngress";
 import RunnerIngressAPI from "./API/RunnerIngress";
-import QueueRunbook from "./Services/QueueRunbook";
+import RunbookProcessHooks from "./ProcessHooks";
 import RunRunbook from "./Services/RunRunbook";
 import ObjectID from "Common/Types/ObjectID";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
-import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
-import RunbookRuleEngineService from "Common/Server/Services/RunbookRuleEngineService";
-import { Service as RunnerJobServiceClass } from "Common/Server/Services/RunnerJobService";
+import {
+  DisableQueueWorkers,
+  parseIntEnvVar,
+} from "Common/Server/EnvironmentConfig";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, {
   ExpressApplication,
@@ -23,10 +24,7 @@ import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import logger from "Common/Server/Utils/Logger";
 
 const APP_NAME: string = "runbook";
-const RUNBOOK_CONCURRENCY: number = (() => {
-  const parsed: number = parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10);
-  return !isNaN(parsed) && parsed > 0 ? parsed : 25;
-})();
+const RUNBOOK_CONCURRENCY: number = parseIntEnvVar("RUNBOOK_CONCURRENCY", 25);
 /*
  * The Runner's work mount. Renamed from runbook-agent-ingest when the
  * Runbook Agent and AI Agent merged into the OneUptime Runner.
@@ -130,23 +128,12 @@ const RunbookFeatureSet: FeatureSet = {
         new RunnerIngressAPI().router,
       );
 
-      // Hand the engine a queue enqueuer so rule-triggered runs actually start.
-      RunbookRuleEngineService.registerExecutionEnqueuer(
-        async (data: { runbookExecutionId: ObjectID }) => {
-          await QueueRunbook.addExecutionToQueue(data);
-        },
-      );
-
       /*
-       * A run parks while its step's job waits on a Runner (#12161): the
-       * job's result, which a Runner sends here in every role, queues the
-       * run again.
+       * How a run is queued: by the rule engine, and again when its step's
+       * Runner job finishes (ProcessHooks, which a critical worker installs
+       * without this feature set, #12914).
        */
-      RunnerJobServiceClass.registerRunbookStepJobFinishedListener(
-        async (data: { runbookExecutionId: ObjectID }) => {
-          await QueueRunbook.addExecutionToQueue(data);
-        },
-      );
+      RunbookProcessHooks.start();
 
       /*
        * Job process. Skipped in the "api" role (DISABLE_QUEUE_WORKERS=true) —

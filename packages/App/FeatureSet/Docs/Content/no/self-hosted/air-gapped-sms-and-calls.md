@@ -1,0 +1,237 @@
+# Air-gapped SMS og anrop
+
+Kjør vaktvarsling via SMS, personsøker og interaktive taleanrop i air-gapped, graderte eller begrensede private nettverk helt uten utgående internettilkobling. OneUptime inkluderer innebygde protokoller for lokale mobilmodemer, telekom-SMSC-er, sykehuspersonsøkere og lokale SIP-PBX-er.
+
+:::cards
+- [Arkitektur](#arkitektur): Hvordan offline SMS og tale når vakthavende uten sky-API-er.
+- [Maskinvarebaserte SMS-gatewayer](#maskinvarebaserte-sms-gatewayer): Send SMS og anrop via SMSEagle eller Teltonika RUTOS-mobilrutere.
+- [Innebygd SMPP v3.4](#innebygd-smpp-v34): Koble direkte til en intern eller operatørbasert SMSC over TCP eller TLS.
+- [Innebygde SNPP-personsøkere](#innebygde-snpp-personsøkere): Tilkall vakthavende over lokale RFC 1861-personsøkerterminaler.
+- [Offline SIP Voice Gateway](#offline-sip-voice-gateway): Foreta interaktive DTMF-anrop via Wazo Platform, Asterisk, FreePBX, Cisco CUCM eller Avaya.
+:::
+
+## Arkitektur
+
+I et air-gapped nettverk kombinerer OneUptime en offline SMS- eller personsøkertransport med den frittstående containeren **SIP Voice Gateway** (`oneuptime/sip-voice-gateway`). Hvert nettverkshopp forblir inne i ditt private LAN eller VPC, og all talesyntese kjører lokalt med Piper ONNX eller eSpeak-NG.
+
+```mermaid title="Air-gapped SMS- og talevarsling"
+flowchart TB
+    App["OneUptime-app"]
+    Smpp["SMPP-SMSC eller<br/>SMSEagle-modem"]
+    SipGw["SIP Voice Gateway<br/>Offline Piper TTS"]
+    Pbx["Lokal SIP-PBX<br/>Asterisk eller CUCM"]
+    Phone["Vakttelefon<br/>SMS og tale"]
+    App -->|"SMPP eller HTTP"| Smpp
+    App -->|"Signert HTTP"| SipGw
+    SipGw -->|"SIP og G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## Maskinvarebaserte SMS-gatewayer
+
+Bruk leverandøren **HTTP-mal** for å kommunisere direkte med lokale mobilbaserte maskinvaregatewayer over HTTP eller HTTPS med privat CA:
+
+- **SMSEagle** (NXS-, MHD- og LXS-enheter): Velg forhåndsinnstillingen `SMSEagle`, skriv inn enhetens URL (for eksempel `https://10.0.0.25`), og oppgi API-tilgangstokenet ditt. Støtter både SMS (`api/v2/messages/sms`) og TTS-/ringeanrop (`api/v2/calls/tts`).
+- **Teltonika RUTOS** (RUT241-, RUT956- og RUTX11-mobilrutere): Velg forhåndsinnstillingen `Teltonika`, skriv inn ruteradressen, og oppgi påloggingsinformasjonen til ruteren.
+- **Egendefinerte HTTP- / REST-enheter**: Definer din egen URL, headere, metode og maler for JSON- eller skjemabody med variablene `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}` og `{{resolveUrl}}`.
+
+For interne selvsignerte sertifikater limer du inn det interne CA-sertifikatet ditt i **Egendefinert CA-sertifikat** (`customCaPem`). Alle forespørsler forblir på det private nettverket ditt via OneUptimes DNS-låste private HTTP-klient.
+
+## Innebygd SMPP v3.4
+
+Koble direkte til en intern bedrifts-SMSC, et privat LTE/5G-kjernenett eller en operatør-MPLS-forbindelse med OneUptimes rene Node SMPP v3.4-transceiverklient:
+
+- Støtter TCP (standardport `2775`) og TLS (standardport `2776`) med verifisering mot egendefinert intern CA-PEM.
+- Forhandler automatisk GSM-7- og UCS-2-Unicode-koding og deler lange varsler inn i flerdelte UDH-sammenkjedede segmenter.
+- Opprettholder vedvarende delte forbindelser med `enquire_link`-keep-alives og tolker `deliver_sm`-leveringskvitteringer (DLR-er) i sanntid for å oppdatere `SmsLog` og vakttidslinjer.
+
+Konfigurer dette under **Admin Dashboard > Innstillinger > Anrop og SMS** ved å velge **SMPP** og oppgi `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber` og valgfritt `customCaPem`.
+
+## Innebygde SNPP-personsøkere
+
+For sykehus, produksjonsgulv og forsyningsanlegg som driver lokale personsøkerterminaler (Spok, Amcom, PageGate), velger du **SNPP (Personsøker)** på kortet **SMS-leverandør**:
+
+- Implementerer RFC 1861 Level 1/2 (`PAGE`, `MESS`, `SEND`, `QUIT`, samt valgfri `LOGI`-autentisering og `LEVE`-prioritet) over TCP (port `444`) eller TLS.
+- Ruter til numeriske eller alfanumeriske personsøker-ID-er som er konfigurert på varslingstelefonnummeret til hver vakthavende.
+
+## Offline SIP Voice Gateway
+
+Den frittstående **SIP Voice Gateway** (`packages/SipVoiceGateway`) gjør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fullstendig interaktiv taleleverandør for OneUptime helt uten sky-TTS eller CPaaS-kall:
+
+- **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-autentisering.
+- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming.
+- **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs).
+- **Offline talesyntese:** Bruker lokale nevrale Piper ONNX-stemmemodeller montert på `/voices` når de er til stede, og faller automatisk tilbake på innebygd flerspråklig eSpeak-NG-syntese.
+- **Autentisering:** Alle forespørsler til `/call`, `/test`, handlingslenker og webhooks for anropsstatus signeres med HMAC-SHA256 (`X-OneUptime-Signature`).
+
+### Distribuer SIP Voice Gateway
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> Hvis SIP-PBX-en din kjører utenfor Kubernetes-klyngen og krever direkte toveis UDP RTP-medier uten NAT, setter du `sipVoiceGateway.rtp.hostNetwork: true` og setter `sipVoiceGateway.sip.localIp` til node-IP-en som PBX-en kan nå.
+
+### Installer offline nevrale Piper-stemmer
+
+Containerbildet inneholder både den neurale **Piper ONNX**-TTS-binærfilen (`piper`) og **eSpeak-NG** uten nedlastinger under kjøring, slik at taleanrop fungerer offline med én gang. For å bytte fra eSpeak-NG til naturlige flerspråklige neurale stemmer (for eksempel fransk `fr_FR`, tysk `de_DE` eller engelsk `en_US`) legger du parede `.onnx`- og `.onnx.json`-filer i `/voices`:
+
+1. Last ned stemmepakkeparene på en internettkoblet klargjøringsvert (hver `.onnx`-modell krever sin tilhørende `.onnx.json`-sidecarfil):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Overfør `./piper-voices` over luftgapet og fyll et Kubernetes PersistentVolumeClaim referert til av `sipVoiceGateway.tts.voicesPvcName` (eller kopier filene til Docker Compose-volumet `sip-voice-gateway-voices`; små stemmepakker kan også monteres via en ConfigMap):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Bekreft at `GET /voices` på gateway-containeren rapporterer `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, modellene dine i `piperVoices` og en tom `orphanedPiperVoices`-liste uten `warning`. OneUptime ruter automatisk språket for hvert anrop (som `fr-FR`, `de-DE` eller `en-US`) til den tilhørende stemmefilen.
+
+### SIP REGISTER-trunkregistrering
+
+Som standard (`SIP_REGISTER_ENABLED=false`) fungerer SIP Voice Gateway som en statisk IP-peer-trunk. For PBX-er som **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** eller **FreeSWITCH** som krever en aktiv RFC 3261 `REGISTER`-binding (eller ruter innkommende DID-er bak NAT til en registrert SIP-konto), aktiverer du trunkregistrering:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+For Docker Compose setter du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` og valgfritt `SIP_AUTH_USERNAME` og `SIP_PUBLIC_HOST` i `config.env`. Sanntids registreringsstatus (`disabled`, `registering`, `registered`, `failed`), utløpstidspunkt og degradert helse rapporteres på `GET /healthz` og `POST /test`, og gatewayen sender en kontrollert avregistrering med `Expires: 0` ved avslutning.
+
+### Krypterte stemmemedier (SDES-SRTP)
+
+I tillegg til SIP over TLS (`transport: tls`) støtter SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` og `AES_CM_128_HMAC_SHA1_32`) for ende-til-ende-kryptering av G.711-stemmelyd og RFC 4733 DTMF-sifre på både utgående anrop og innkommende B2BUA-broer:
+
+- `off` (standard): ukryptert `RTP/AVP` for maksimal bakoverkompatibilitet.
+- `optional`: tilbyr SDES-SRTP opportunistisk og faller tilbake til `RTP/AVP` hvis motparten ikke støtter SRTP.
+- `required`: tilbyr kun `RTP/SAVP` og avviser ukrypterte motparter med `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+For Docker Compose setter du `SIP_SRTP_MODE=required` (eller `optional`) i `config.env`. Innebygde `a=crypto`-hovednøkler fjernes automatisk fra logger og feilmeldinger.
+
+## OAuth2 and Token-Exchange Authentication (HTTP Template)
+
+When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+
+- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
+- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+
+Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+
+```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+{
+  "url": "https://sms-api.internal.example.com/v1/messages",
+  "tokenAuthMode": "oauth2-client-credentials",
+  "tokenUrl": "https://keycloak.internal.example.com/realms/ops/protocol/openid-connect/token",
+  "oauth2ClientId": "oneuptime-sms",
+  "oauth2Scope": "sms:send",
+  "tokenHeaderName": "Authorization",
+  "tokenHeaderPrefix": "Bearer "
+}
+```
+
+```json title="Wazo wazo-auth custom-login example (providerConfig)"
+{
+  "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
+  "authUsername": "oneuptime-bot",
+  "tokenAuthMode": "custom-login",
+  "tokenUrl": "https://wazo.internal.example.com/api/auth/0.1/token",
+  "tokenContentType": "application/json",
+  "tokenBodyTemplate": "{\"backend\":\"wazo_user\",\"expiration\":3600}",
+  "tokenResponseJsonPath": "data.token",
+  "tokenExpiresInJsonPath": "data.expires_in",
+  "tokenHeaderName": "X-Auth-Token",
+  "tokenHeaderPrefix": ""
+}
+```
+
+## Neste steg
+
+:::cards
+- [SMS- og anropsleverandører](/docs/self-hosted/sms-and-call-providers): Sammenlign alle 13 skybaserte og selvdriftede leverandører og kombinert ruting.
+- [Air-gapped installasjon](/docs/installation/air-gapped): Pakk og speil OneUptime-containerimages til et offline miljø.
+- [Tilgang til privat nettverk](/docs/self-hosted/private-network-access): Konfigurer tillatelseslister og egendefinerte CA-er for interne endepunkter.
+- [SMS- og anropsgateway](/docs/self-hosted/sms-and-call-gateway): Bygg en egendefinert JSON-webhookadapter ved behov.
+:::

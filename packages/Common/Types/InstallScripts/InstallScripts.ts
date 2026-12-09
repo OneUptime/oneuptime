@@ -32,6 +32,7 @@ export enum InstallScriptName {
   CephAgent = "ceph-agent",
   Cli = "cli",
   DatabaseAgent = "database-agent",
+  Diagnose = "diagnose",
   DockerAgent = "docker-agent",
   DockerSwarmAgent = "docker-swarm-agent",
   HostAiAgent = "host-ai-agent",
@@ -75,15 +76,21 @@ export const INSTALL_SCRIPT_FILE: string = "install.sh";
 // The diagnostic script of the agents that have one, in their folder.
 export const TROUBLESHOOT_SCRIPT_FILE: string = "troubleshoot.sh";
 
+// The diagnostic script of a Helm install of OneUptime itself, beside its chart.
+export const DIAGNOSE_SCRIPT_FILE: string = "diagnose.sh";
+
 export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
   /*
    * Not an agent: the script that carries a release into a network with no
    * route to the internet (docs: installation/air-gapped). It saves every
    * image the release's Helm chart runs, and the signed chart, on a machine
    * that reaches the internet, and pushes them into the reader's own
-   * registry inside the gap. It downloads nothing from here: the chart comes
-   * from the Helm repository and the images from their registries, so a
-   * reader with no OneUptime yet fetches it from OneUptime Cloud.
+   * registry inside the gap. With --compose it saves what a Docker Compose
+   * install runs - the images and the release's files - and loads them on
+   * the server instead (#12978). It downloads nothing from here: the chart
+   * comes from the Helm repository, the files from GitHub and the images
+   * from their registries, so a reader with no OneUptime yet fetches it from
+   * OneUptime Cloud.
    */
   {
     name: InstallScriptName.AirGapped,
@@ -137,6 +144,21 @@ export const INSTALL_SCRIPTS: ReadonlyArray<InstallScriptEntry> = [
       "systemd/oneuptime-database-agent.service",
       TROUBLESHOOT_SCRIPT_FILE,
     ],
+  },
+  /*
+   * Not an agent: what checks a Helm install of OneUptime, as npm run
+   * doctor checks Docker Compose (the chart's docs/troubleshooting.md), with
+   * the reader's kubectl (#12817). Served so the script is the release's
+   * own: helm install's notes and the docs download it from the OneUptime
+   * it checks, and from OneUptime Cloud, the latest, while that one does
+   * not answer. It downloads nothing from here.
+   */
+  {
+    name: InstallScriptName.Diagnose,
+    title: "Helm install diagnostics",
+    sourceDirectory: "HelmChart/Public",
+    script: DIAGNOSE_SCRIPT_FILE,
+    files: [DIAGNOSE_SCRIPT_FILE],
   },
   /*
    * The Docker and Podman agents' scripts download nothing: they start the

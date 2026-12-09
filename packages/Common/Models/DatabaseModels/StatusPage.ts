@@ -1,4 +1,5 @@
 import File from "./File";
+import Form from "./Form";
 import Label from "./Label";
 import MonitorStatus from "./MonitorStatus";
 import Project from "./Project";
@@ -3075,6 +3076,71 @@ export default class StatusPage extends BaseModel {
     },
   })
   public downtimeMonitorStatuses?: Array<MonitorStatus> = undefined;
+
+  /*
+   * Forms attached to this status page so visitors can submit requests and
+   * follow up on them right inside the status page — reusing their private
+   * status page sign-in/SSO session with no second login.
+   */
+  @ColumnBillingAccessControl({
+    create: PlanType.Growth,
+    read: PlanType.Free,
+    update: PlanType.Growth,
+  })
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: Form,
+    title: "Forms",
+    description:
+      "Forms shown on this status page so visitors can submit requests and follow up on them.",
+  })
+  @ManyToMany(
+    () => {
+      return Form;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "StatusPageForm",
+    inverseJoinColumn: {
+      name: "formId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "statusPageId",
+      referencedColumnName: "_id",
+    },
+  })
+  public forms?: Array<Form> = undefined;
 
   @ColumnAccessControl({
     create: [

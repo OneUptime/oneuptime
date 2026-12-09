@@ -151,6 +151,12 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
+          activeRoutes={[
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SLO_VIEW_CHARTS] as Route,
+              { modelId: props.modelId },
+            ),
+          ]}
           icon={IconProp.Graph}
         />
         {/*
@@ -212,7 +218,7 @@ const SloViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
       </SideMenuSection>
 

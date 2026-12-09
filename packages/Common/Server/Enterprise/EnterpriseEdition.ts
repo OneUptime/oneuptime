@@ -24,6 +24,11 @@ import ProductBrandingUtil, {
   ProductBranding,
 } from "../../Types/Branding/ProductBranding";
 import {
+  HelpAndSupportSettings,
+  getDefaultHelpAndSupportSettings,
+  readHelpAndSupportSettings,
+} from "../../Types/HelpAndSupport/HelpAndSupport";
+import {
   hasSessionLimits,
   sanitizeSessionLengths,
   SessionLengths,
@@ -200,6 +205,7 @@ export const RUNTIME_ENTERPRISE_FEATURES: ReadonlyArray<EnterpriseFeature> = [
   EnterpriseFeature.TelemetryRetention,
   EnterpriseFeature.StatusPageBranding,
   EnterpriseFeature.CustomNotificationChannels,
+  EnterpriseFeature.HelpAndSupport,
 ];
 
 // How the lapse log names each feature.
@@ -225,6 +231,7 @@ const FEATURE_NAMES: ReadonlyMap<EnterpriseFeature, string> = new Map<
     "custom notification channels",
   ],
   [EnterpriseFeature.SessionLength, "session lengths"],
+  [EnterpriseFeature.HelpAndSupport, "help and support settings"],
 ]);
 
 /*
@@ -312,6 +319,8 @@ export default class EnterpriseEdition {
 
   private static hasWarnedAboutUnreadableBrandingLogo: boolean = false;
 
+  private static hasWarnedAboutUnreadableHelpAndSupport: boolean = false;
+
   private static featureStateListeners: Array<EnterpriseFeatureStateListener> =
     [];
 
@@ -350,6 +359,7 @@ export default class EnterpriseEdition {
     EnterpriseEdition.hasWarnedAboutUnknownTrialStart = false;
     EnterpriseEdition.hasWarnedAboutUnreadableBranding = false;
     EnterpriseEdition.hasWarnedAboutUnreadableBrandingLogo = false;
+    EnterpriseEdition.hasWarnedAboutUnreadableHelpAndSupport = false;
     EnterpriseEdition.featureStateListeners = [];
   }
 
@@ -803,6 +813,97 @@ export default class EnterpriseEdition {
     } catch (err) {
       logger.error(
         "EnterpriseEdition: the enterprise module failed to forget the session lengths; it reads them again when its copy runs out.",
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * Where this server sends its people for help (Types/HelpAndSupport/
+   * HelpAndSupport.ts). Returns OneUptime's defaults on the Community Edition,
+   * when HelpAndSupport is not active (lapsed license or license without it),
+   * when the module has no such hook or returns null, or when reading fails.
+   * Never throws: a read failure shows OneUptime's defaults rather than
+   * breaking env.js, sign-in screens or account emails. Every answer is
+   * sanitized through readHelpAndSupportSettings.
+   */
+  public static async getHelpAndSupportSettings(): Promise<HelpAndSupportSettings> {
+    const enterpriseModule: EnterpriseServerModule | null =
+      EnterpriseEdition.module;
+
+    if (
+      !enterpriseModule ||
+      !enterpriseModule.getHelpAndSupportSettings ||
+      !EnterpriseEdition.isFeatureActive(EnterpriseFeature.HelpAndSupport)
+    ) {
+      return getDefaultHelpAndSupportSettings();
+    }
+
+    try {
+      const settings: HelpAndSupportSettings | null =
+        await enterpriseModule.getHelpAndSupportSettings();
+
+      return settings
+        ? readHelpAndSupportSettings(settings)
+        : getDefaultHelpAndSupportSettings();
+    } catch (err) {
+      if (!EnterpriseEdition.hasWarnedAboutUnreadableHelpAndSupport) {
+        EnterpriseEdition.hasWarnedAboutUnreadableHelpAndSupport = true;
+        logger.warn(
+          "EnterpriseEdition: the enterprise module could not read help and support settings; using OneUptime's defaults. This warning is logged once per process.",
+        );
+        logger.warn(err);
+      }
+
+      return getDefaultHelpAndSupportSettings();
+    }
+  }
+
+  /*
+   * Drops the enterprise module's cached copy of help and support settings.
+   * No-op on the Community Edition; never throws.
+   */
+  public static forgetHelpAndSupportSettings(): void {
+    const enterpriseModule: EnterpriseServerModule | null =
+      EnterpriseEdition.module;
+
+    if (!enterpriseModule || !enterpriseModule.forgetHelpAndSupportSettings) {
+      return;
+    }
+
+    try {
+      enterpriseModule.forgetHelpAndSupportSettings();
+    } catch (err) {
+      logger.error(
+        "EnterpriseEdition: the enterprise module failed to forget help and support settings; it reads them again when its copy runs out.",
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * Seeds Admin Dashboard > Settings > Help and Support from the server's
+   * configuration (HELP_AND_SUPPORT_* / Helm helpAndSupport.*) on an
+   * Enterprise installation when the feature is active. A no-op on the
+   * Community Edition or when the license has lapsed; never throws.
+   */
+  public static async seedHelpAndSupportFromConfiguration(): Promise<void> {
+    const enterpriseModule: EnterpriseServerModule | null =
+      EnterpriseEdition.module;
+
+    if (
+      !enterpriseModule ||
+      !enterpriseModule.seedHelpAndSupportFromConfiguration ||
+      !EnterpriseEdition.isFeatureActive(EnterpriseFeature.HelpAndSupport)
+    ) {
+      return;
+    }
+
+    try {
+      await enterpriseModule.seedHelpAndSupportFromConfiguration();
+    } catch (err) {
+      logger.error(
+        "EnterpriseEdition: seeding help and support settings from configuration failed.",
       );
       logger.error(err);
     }

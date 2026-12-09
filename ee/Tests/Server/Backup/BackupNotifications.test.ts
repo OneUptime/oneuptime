@@ -41,8 +41,8 @@ import {
  * Telling the master admins a backup or a restore failed: one email each,
  * worded for what failed, with the step's reason and a button to the
  * Backups page; a backup that keeps failing is told once every 12 hours,
- * a restore every time, and the next backup that succeeds lets the next
- * failure be told at once.
+ * a restore or a restore drill every time, and the next backup that
+ * succeeds lets the next failure be told at once.
  */
 
 const NOW: Date = new Date("2026-10-24T12:00:00.000Z");
@@ -53,6 +53,16 @@ describe("shouldNotifyBackupFailure", () => {
     expect(
       shouldNotifyBackupFailure({
         kind: BackupRunKind.Restore,
+        lastFailureNotifiedAt: new Date(NOW.getTime() - HOUR),
+        now: NOW,
+      }),
+    ).toBe(true);
+  });
+
+  test("a restore drill that failed is always told: it runs once a week at most (#12907)", () => {
+    expect(
+      shouldNotifyBackupFailure({
+        kind: BackupRunKind.Drill,
         lastFailureNotifiedAt: new Date(NOW.getTime() - HOUR),
         now: NOW,
       }),
@@ -228,10 +238,44 @@ describe("BackupNotifications", () => {
     ).toBeNull();
   });
 
+  test("a restore drill that failed is told, worded as a drill that changed nothing, and leaves the backups' throttle alone (#12907)", async () => {
+    await BackupNotifications.notifyFailure({
+      kind: BackupRunKind.Drill,
+      trigger: BackupRunTrigger.Scheduled,
+      error:
+        "The newest backup did not restore: pg_restore failed: pg_restore: error: could not read from input file: end of file. Its scratch databases were dropped; nothing OneUptime uses was changed.",
+      now: NOW,
+    });
+
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const sent: Parameters<
+      typeof InstanceHealthNotification.sendInstanceHealthNotificationToMasterAdmins
+    >[0] = send.mock.calls[0]![0];
+
+    expect(sent.check.subject).toMatch(
+      /^A restore drill of your .+ backups failed$/,
+    );
+    expect(sent.check.badgeText).toBe("Restore drill failed");
+    expect(sent.check.details[0]!.text).toBe(
+      "The weekly restore drill: the newest backup, restored into a scratch database",
+    );
+    expect(sent.check.remediation).toContain(
+      "nothing OneUptime uses was changed",
+    );
+    expect(
+      tables.settings.rows[0]!["lastFailureNotifiedAt"] ?? null,
+    ).toBeNull();
+  });
+
   test.each<[BackupRunTrigger, string]>([
     [BackupRunTrigger.Scheduled, "The scheduled backup"],
     [BackupRunTrigger.Manual, "A backup started from the Admin Dashboard"],
     [BackupRunTrigger.BeforeRestore, "The backup taken before a restore"],
+    [
+      BackupRunTrigger.BeforeUpgrade,
+      "The backup taken before an upgrade, so the upgrade's migrations did not run",
+    ],
   ])(
     "a %s backup is named for what started it",
     async (trigger: BackupRunTrigger, what: string) => {

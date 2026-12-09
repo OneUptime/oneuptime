@@ -54,6 +54,12 @@ const WorkspaceConnectionMattermost: React.LazyExoticComponent<
   return import("../Pages/Monitor/WorkspaceConnectionMattermost");
 });
 
+const WorkspaceConnectionMatrix: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/WorkspaceConnectionMatrix").default
+> = lazy(() => {
+  return import("../Pages/Monitor/WorkspaceConnectionMatrix");
+});
+
 const MonitorViewMetrics: React.LazyExoticComponent<
   typeof import("../Pages/Monitor/View/Metrics").default
 > = lazy(() => {
@@ -379,6 +385,20 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
       />
 
       <PageRoute
+        path={
+          MonitorsRoutePath[PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX] || ""
+        }
+        element={
+          <WorkspaceConnectionMatrix
+            {...props}
+            pageRoute={
+              RouteMap[PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX] as Route
+            }
+          />
+        }
+      />
+
+      <PageRoute
         path={MonitorsRoutePath[PageMap.MONITORS_WORKSPACE_CONNECTIONS] || ""}
         element={
           <WorkspaceConnectionsOverview
@@ -387,6 +407,7 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
               PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
             }
             mattermostPage={PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST}
+            matrixPage={PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX}
           />
         }
       />

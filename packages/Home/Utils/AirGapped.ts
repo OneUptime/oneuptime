@@ -312,7 +312,7 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
     key: "telemetry",
     title: "Logs, metrics and traces",
     description:
-      "OpenTelemetry over HTTP, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
+      "OpenTelemetry over HTTP and gRPC, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
     link: {
       label: "Architecture",
       href: "/docs/self-hosted/architecture",
@@ -340,12 +340,20 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
   },
 ];
 
+/*
+ * "Every image a release's chart runs" includes the image of the chart's
+ * kubectl Jobs (the release's Runner), which the hook that grows a data
+ * volume runs and which `helm template` never shows (#12862): air-gap.sh
+ * lists it from a render of the cleanup CronJobs, which run it too.
+ * Tests/AirGappedFacts.test.ts and Tests/Ops/AirGapImagesComplete.test.js
+ * hold the list to every image the chart can run.
+ */
 export const AirGappedSteps: Array<AirGappedStep> = [
   {
     key: "mirror-images",
     title: "Mirror the images",
     description:
-      "Copy OneUptime's images, from Docker Hub or the GitHub Container Registry, into your own registry, with the PostgreSQL, ClickHouse and Valkey images the chart runs. On a connected machine, `air-gap.sh save` writes every image a release's chart runs and the signed chart into one folder, with checksums; carry it across, and `air-gap.sh push` loads it into your registry under the same names and tags. Pin `image.tag` to the release you mirrored. Anything you turn on later, such as PgBouncer or a database operator, needs its images mirrored too.",
+      "Copy OneUptime's images, from Docker Hub or the GitHub Container Registry, into your own registry, with the PostgreSQL, ClickHouse and Valkey images the chart runs. On a connected machine, `air-gap.sh save` writes every image a release's chart runs and the signed chart into one folder, with checksums; carry it across, and `air-gap.sh push` loads it into your registry under the same names and tags. Pin `image.tag` to the release you mirrored. Anything you turn on later, such as PgBouncer, a database operator or the SIP Voice Gateway, needs its images mirrored too.",
     settings: ["global.imageRegistry", "image.tag", "imagePullSecrets"],
     link: {
       label: "Air-gapped installation",
@@ -461,9 +469,9 @@ export const AirGappedConnections: Array<AirGappedConnection> = [
     key: "malware-signatures",
     name: "Malware scanning",
     destination: "`database.clamav.net`",
-    when: "Scanning uploaded files with the chart's own ClamAV (`clamav.enabled: true`): it downloads its signatures as it starts, and keeps them up to date.",
+    when: "Scanning uploaded files with the chart's own ClamAV (`clamav.enabled: true`): by default it downloads its signatures as it starts, and keeps them up to date.",
     inside:
-      "The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address.",
+      "Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address.",
     onByDefault: false,
   },
   {
@@ -659,7 +667,7 @@ export const AirGappedFaqs: Array<AirGappedFaq> = [
   {
     question: "Can we run it with Docker Compose?",
     answer:
-      "The Helm chart is the way to run OneUptime air-gapped: it reads every image from your own registry. Docker Compose names its images as Docker Hub does and pulls them when it updates, so it suits a single host that can reach Docker Hub, or one you load the images onto yourself.",
+      "Yes, on a single host. Set IMAGE_REGISTRY in config.env and Docker Compose pulls every image, the databases' too, from your own registry, under the names Docker Hub gives them. Or carry each release across in one folder: `air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder. The Helm chart runs OneUptime across a cluster, from the same registry.",
   },
   {
     question: "How do we check what we bring across the gap?",

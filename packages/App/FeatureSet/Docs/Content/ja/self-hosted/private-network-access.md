@@ -12,7 +12,7 @@ OneUptime は、プライベート、ループバック、リンクローカル�
 | --- | --- | --- |
 | ワークフロー、プロジェクトの Webhook、オンコールのユーザー Webhook | **API サーバー**の環境 | プライベートアドレスは拒否 |
 | データソース、LLM プロバイダー、SMTP サーバー、OIDC ディスカバリー、その他の接続 | **API サーバー**の環境 | プライベートアドレスは許可 |
-| API、Website、外部ステータスページ、カスタム JavaScript コード の**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
+| API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプの**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
 
 ```mermaid title="三つのスイッチ、それぞれが独自の種類の接続を担当"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["データソース、LLM<br/>プロバイダー、<br/>SMTP、<br/>その他の接続"]
     end
     subgraph Probe["各プローブ"]
-        Monitors["API、Website、<br/>External Status Page、<br/>Custom JavaScript Code の<br/>モニター"]
+        Monitors["API、ウェブサイト、<br/>外部ステータスページ、<br/>カスタム JavaScript コード、<br/>シンセティックモニターの<br/>各タイプのモニター"]
     end
     Private["あなたのプ<br/>ライベート<br/>ネットワーク"]
     Webhooks -->|"デフォル<br/>トでオフ"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"デフォル<br/>トでオフ"| Private
 ```
 
-Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Synthetic、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返す HTTP トランスポート、つまり API、Website、外部ステータスページ、カスタム JavaScript コード のモニターです。
+Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返すリクエスト、つまり API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプのモニターのリクエストで、シンセティックモニターのブラウザーのリクエストも、そのスクリプトの HTTP リクエストも同様です。
 
 :::cards
 - [Webhook とワークフロー](#webhook-とワークフロー): Webhook からネットワーク内に送信できるようにします。
@@ -136,7 +136,7 @@ outboundConnections:
 
 この設定は、プロジェクトではなく管理者が設定するグローバル LLM プロバイダーには適用されません (`GLOBAL_LLM_PROVIDER_*` 変数、Helm チャートの `vllm.globalProvider`、または管理者ダッシュボードの **設定** > **グローバルLLMプロバイダー** で設定します)。そのようなプロバイダーは引き続きプライベートアドレスに到達できますが、ループバックとリンクローカルはそのプロバイダーに対しても拒否されたままです。
 
-有効にするのは正確な値 `true` だけです。`BILLING_ENABLED=true` のインスタンスでは、何を設定しても常に有効です。上記の Webhook の設定や下記のプローブの設定がどの宛先を許可するかは変わりません。各ゲートはそれぞれ個別に設定します。ただし、Webhook とワークフローのリクエストも含めて、拒否メッセージの書き方は変わります。有効な場合、拒否されたホスト名は、何に解決されたかを示さずに報告されます ([動作を確認する](#動作を確認する)を参照)。
+有効にするのは `true` で、大文字と小文字は問いません。それ以外の値では無効のままで、OneUptime はその値を挙げた警告をログに記録します。`BILLING_ENABLED=true` のインスタンスでは、何を設定しても常に有効です。上記の Webhook の設定や下記のプローブの設定がどの宛先を許可するかは変わりません。各ゲートはそれぞれ個別に設定します。ただし、Webhook とワークフローのリクエストも含めて、拒否メッセージの書き方は変わります。有効な場合、拒否されたホスト名は、何に解決されたかを示さずに報告されます ([動作を確認する](#動作を確認する)を参照)。
 
 Docker Compose では、`config.env` に `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` の行があります (`config.env` がそれより古い場合は追加してください)。行をもう一つ追加するのではなくその行を `true` に変更し、`npm run start` を実行して新しい値でコンテナーを再作成します。`docker compose restart` は `config.env` を再読み込みしません。Kubernetes では、values ファイルで設定してリリースをアップグレードします。チャートがそれを app と worker の Pod に渡します。
 
@@ -144,9 +144,59 @@ Docker Compose では、`config.env` に `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=fa
 
 送信プロキシの背後では、HTTP で行う接続は Webhook と同じくプロキシを通ります。HTTP で読み取るデータソースとセキュリティイベント接続、脅威インテリジェンスフィード、LLM プロバイダー、OAuth トークン URL、OIDC によるシングルサインオン、外部カレンダー、MCP サーバー、バックアップ、カスタムドメイン検証、Runbook の HTTP ステップ、Grafana OnCall からのインポートは、`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` に設定したプロキシを、アドレスで指定していてもホスト名で指定していても使います。URL で予約されている文字（`@`、`:`、`%` など）を含むユーザー名やパスワードは、パスワード `p@ss` なら `http://user:p%40ss@proxy.internal:3128` のようにパーセントエンコードして書き、OneUptime はデコードした値でサインインします。OneUptime はまずアドレスをチェックし、リダイレクトをたどることもありませんが、名前を解決して接続するのはプロキシです。そのため、リンクローカルの宛先、とりわけ `169.254.169.254` は、プロキシ側で拒否してください。サーバー自身が連携するサービスへのリクエストもプロキシを通ります。Amazon SES、Mailgun、Postmark、Resend、SendGrid、Microsoft Graph によるメール、Twilio による SMS と通話、モバイルアプリとブラウザへのプッシュ通知、Google と Microsoft によるサインイン、Zoom、Google Meet、Microsoft Teams の会議、Google SecOps、クラウドマーケットプレイス、そしてサーバー自身の AWS ロールのための AWS STS です。Microsoft Teams ボットもプロキシを通ります。Teams からの各メッセージを確認する署名キーを取得するとき、Microsoft からトークンを取得するとき、そして返信するときです。プロキシがリクエストを拒否すると、エラーにはそのことがプロキシの応答（ユーザー名とパスワードを受け付けなかった場合は `407`）とともに示され、プロキシの名前が出ることはありません。`NO_PROXY` にあるホストには直接接続し、OneUptime がアドレスをチェックする接続では、チェックしたアドレスへ接続します。社内のホストは、名前、`.corp.example` のようなサフィックス、`10.0.0.0/8` のようなアドレス範囲でそこに挙げてください。Twilio 自身のクライアントは `HTTP_PROXY` しか読みませんでした。設定されているプロキシがそれだけのときは、SMS と通話は引き続きそこを通り、ほかの HTTPS リクエストは直接送られることをサーバーが一度だけログに記録します。EC2 のインスタンスメタデータサービスと、ECS および EKS Pod Identity のエージェントは、サーバー自身の AWS 認証情報を渡すもので、このマシンにしか応答しないため、常に直接問い合わせます。データベースと SMTP の接続、Git サーバーは、常にプロキシを使わずに直接接続します。
 
+## 送信プロキシの背後で
+
+プロキシは一か所で設定します:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+Docker Compose では、app とグローバル Runner がこれらを読み取り、scale オーバーレイのワーカー、クリティカルワーカー、テレメトリライターも同様です。プローブは `GLOBAL_PROBE_1_HTTPS_PROXY_URL` とその隣の設定を読み取り、Docker デーモンは独自のプロキシを使います: [送信プロキシの背後で](/docs/installation/docker-compose#送信プロキシの背後で) を参照してください。変更した後は `npm start` を実行します。Kubernetes では、チャートが OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にこれらを設定します: チャートのリファレンスの [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) を参照してください。
+
+OneUptime 自身のサービスには、`NO_PROXY` の内容にかかわらず常に直接接続するため、そこに挙げる必要はありません。それは `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST`、`TELEMETRY_WRITER_URL` が指すホストと、すべての Kubernetes の Service です: `.svc` で終わる名前、または `.svc.cluster.local` (クラスターのドメインがほかにある場合は `.svc.` とそのドメイン) で終わる名前です。このマシン (`localhost`、`127.0.0.1`、`::1`) にも、プロキシがこのマシンで動いていない限り直接接続します。Webhook や Runbook の HTTP ステップが呼び出す API など、ほかの社内ホストは `NO_PROXY` に挙げてください。
+
+サーバーが何を使っているかは、管理者ダッシュボードでサポートバンドルを開くとわかります。その `outboundProxy` は、プロキシをホストとポートで示し (ユーザー名やパスワードは決して示しません)、`NO_PROXY` の内容にかかわらず直接接続するホストを一覧にします。
+
+何が通るかを確かめるには、管理者ダッシュボードの **OneUptime のヘルス** にある **ネットワークとドメイン** を開き、 **再実行** を選びます。その **送信方向** カードは、設定が使う各サービスに OneUptime 自身のリクエストと同じ方法で接続し、それぞれについて、直接接続したかプロキシを経由したか、そして何に止められたかを示します: 名前が解決できない、ファイアウォールが接続を拒否または破棄する、プロキシがトンネルを拒否する (ユーザー名とパスワードを受け付けなかったときは `407`)、またはサーバーが信頼していない認証局が署名した証明書です。
+
+## 独自の認証局を信頼する
+
+OneUptime は、独自の認証局が署名した証明書を持つサーバーを、その認証局を信頼するまで拒否します: 社内の Webhook、SMTP リレー、SSO プロバイダー、プローブが監視するサイト、TLS を検査するプロキシなどです。その認証局の証明書を、PEM 形式で一つの設定に渡します:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+Docker Compose では、ファイルはサーバー上にあり、Docker Compose がそれを OneUptime のコードを実行するすべてのコンテナーにマウントします: [独自の認証局を信頼する](/docs/installation/docker-compose#独自の認証局を信頼する) を参照してください。設定した後は `npm start` を実行します。Kubernetes では、チャートが ConfigMap (または `existingSecret` が指す Secret) を、OneUptime のコードを実行するすべての Pod (グローバル Runner とプローブを含む) にマウントします。代わりに `pem` に証明書そのものを渡すこともできます: チャートのリファレンスの [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) を参照してください。どちらの場合も、OneUptime は公開の認証局に加えて独自の認証局を信頼し、シンセティックモニターのブラウザーも同様です。
+
+`config.env` の `NODE_EXTRA_CA_CERTS` は、どのコンテナーにも届きません。`NODE_TLS_REJECT_UNAUTHORIZED=0` やチャートの `ssl.skipVerification` で証明書の確認をオフにすると、ネットワーク上の誰もが OneUptime の送る内容を読み取り、書き換えられるようになります。管理者ダッシュボードの **OneUptime のヘルス** はこれを指摘し、インストールに合った上記の設定を示します。
+
 ## プローブとモニター
 
-影響を受けるモニタータイプは **API**、**ウェブサイト**、**外部ステータスページ**、**カスタム JavaScript コード** の四つです。標準のプローブでは、これらは公開されている HTTP(S) の宛先には到達できますが、プライベートなアドレス空間は拒否します。API、Website、外部ステータスページ のモニターは、接続ごとに DNS の結果を検証して固定し、リダイレクトのたびに再検証します。カスタム JavaScript コード は、サンドボックスのブリッジで同じアドレスポリシーを適用します。
+影響を受けるモニタータイプは **API**、**ウェブサイト**、**外部ステータスページ**、**カスタム JavaScript コード**、**シンセティックモニター** の五つです。標準のプローブでは、これらは公開されている HTTP(S) の宛先には到達できますが、プライベートなアドレス空間は拒否します。API、ウェブサイト、外部ステータスページのモニターは、接続ごとに DNS の結果を検証して固定し、リダイレクトのたびに再検証します。カスタム JavaScript コードは、サンドボックスのブリッジで同じアドレスポリシーを適用します。シンセティックモニターのブラウザーとそのスクリプトの HTTP リクエストは、すべてプローブ上のプロキシを経由して送信されます。このプロキシは、すべてのページ、リクエスト、WebSocket、リダイレクトにそのポリシーを適用し、確認したアドレスにだけ接続します。プロキシが拒否したナビゲーションは、その理由をスクリプトのエラーとして失敗し、実行のログにも記録されます。
 
 スイッチは API サーバーの環境ではなく、**プローブのプロセスが自身の環境から**読み取ります。そして、すべてのプローブがそれを読み取ります。Docker Compose に同梱のもの、Helm チャートがデプロイするもの、自分で実行する[カスタムプローブ](/docs/probe/custom-probe)のすべてです。プローブをデプロイする人がその環境を管理し、そのプローブからどのネットワークが見えるかを知っています。カスタムプローブは通常は別のマシンで、多くの場合は別の人が運用しており、API サーバーの設定を読むことはありません。
 
@@ -173,12 +223,14 @@ probes:
 
 例外が一つあります。`REGISTER_PROBE_KEY` で自身を登録し、自身の環境に `BILLING_ENABLED=true` を持つプローブ (誰でもサインアップでき、すべてのプロジェクトがグローバルプローブを共有する、オープンサインアップのホスト型製品のグローバルプローブ) は、スイッチがオンでも公開専用のままで、起動時にスイッチを無視している旨の警告をログに記録します。Docker Compose と Helm チャートに同梱のプローブには、インスタンスの `BILLING_ENABLED` が自動的に渡されます。そのようなインスタンス向けに実行する他の `REGISTER_PROBE_KEY` プローブにも渡してください。プローブは他の方法では自分がグローバルであることを知ることができないため、管理者ダッシュボードで作成され `PROBE_ID` と `PROBE_KEY` で実行されるグローバルプローブは、プライベートプローブと同じようにスイッチに従います。プロジェクト間でそのプローブのネットワークを共有すべきでない場合は、そこでオンにしないでください。プライベートプローブは、どのインスタンスでもスイッチに従います。
 
-すべてのプローブは、起動時に有効なプライベートネットワークポリシー (プライベートネットワークの監視がオンかオフか、そしてその理由) をログに記録します。無視されている値と、スイッチがすべてのプロジェクトに開放するグローバルプローブは、どの `LOG_LEVEL` でも警告として記録されます。通常のオン/オフの行と、同じ判断を `privateNetworkMonitors` の下に記録する "Probe environment" の JSON は、Helm チャートのデフォルトである `LOG_LEVEL=INFO` で記録されます。Docker Compose は `LOG_LEVEL=ERROR` で出荷されるため、そこで確認するには `LOG_LEVEL=INFO` を設定してください。変更したばかりのプローブ上のモニターがまだ拒否される場合は、まずそのログを確認してください。
+すべてのプローブは、起動時に有効なプライベートネットワークポリシー (プライベートネットワークの監視がオンかオフか、そしてその理由) をログに記録します。無視されている値と、スイッチがすべてのプロジェクトに開放するグローバルプローブは、どの `LOG_LEVEL` でも警告として記録されます。通常のオン/オフの行と、同じ判断を `privateNetworkMonitors` の下に記録する "Probe environment" の JSON は、Docker Compose と Helm チャートのデフォルトである `LOG_LEVEL=INFO` で記録されます。このデフォルトより前に作成された Docker Compose のインストールは、まだ `LOG_LEVEL=ERROR` で動作していることがあり、その場合はこれらが出力されないため、そこで確認するには `LOG_LEVEL=INFO` を設定してください。変更したばかりのプローブ上のモニターがまだ拒否される場合は、まずそのログを確認してください。
 
 オンにしても、ループバック、リンクローカル、クラウドメタデータのエンドポイントは開放**されません**。これらはすべてのプローブで拒否されたままです。モニターの作成者が所有していないネットワークで動作するプローブにとって、これが最も重要です。
 
 > [!WARNING]
 > 他の人に代わって運用するプローブでは、オフのままにしてください。
+
+送信プロキシ（`HTTPS_PROXY_URL`、`HTTP_PROXY_URL`）の背後では、プローブは `NO_PROXY` に挙げたホストを除き、モニターの HTTP リクエストをそのプロキシ経由で送ります。ネットワークの外にあるプロキシは、通常プライベートなアドレスに到達できません。そうしたホストは、サーバーに挙げるのと同じようにプローブの `NO_PROXY` に挙げてください。名前、`.corp.example` のようなサフィックス、`10.0.0.0/8` のようなアドレス範囲で指定できます。範囲に一致するのは URL にその範囲のアドレスを含むモニターで、その範囲に名前解決されるホスト名は一致しません。プローブのどのモニターもこのリストを同じように読みます。 [プロキシ経由で接続する](/docs/probe/custom-probe#プロキシ経由で接続する) を参照してください。
 
 ## 動作を確認する
 
@@ -189,7 +241,7 @@ probes:
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — プライベート (カスタム) プローブがモニターを実行し、そのスイッチがオフです。これは API サーバーではなくプローブで設定することに注意してください。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 同梱の (グローバル) プローブがモニターを実行し、そのスイッチがオフです。インスタンス上のすべてのプロジェクトがそのネットワークに到達してよい場合は、上記の説明に従ってそのプローブでオンにします。そうでない場合は、モニターでプライベートプローブを選択します。
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 環境に `BILLING_ENABLED=true` を持つグローバルプローブがモニターを実行しました。そこでは、自動登録されたグローバルプローブはスイッチの設定にかかわらず公開専用のままです。宛先のネットワーク内にプライベートプローブをデプロイし、モニターでそれを選択してください。
-- _"Monitor target host ... could not be reached."_ — 宛先が**ホスト名**である API、Website、外部ステータスページ のモニターは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを報告します。そのため、モニターを使ってどの内部名が存在するかを調べることはできません。一緒に表示されるエラーの詳細は、どちらの場合も `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` に言及しますが、どちらのケースに当たるかは示しません。名前がプライベートアドレスを指している場合は、プローブの起動ログでプライベートネットワークポリシーを確認してください。オフの場合、対処法は上記のメッセージと同じです。`LOG_LEVEL=DEBUG` では、プローブは拒否された各名前の正確な理由もログに記録します。
+- _"Monitor target host ... could not be reached."_ — 宛先が**ホスト名**である API、ウェブサイト、外部ステータスページ、シンセティックモニターの各タイプのモニターは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを報告します。そのため、モニターを使ってどの内部名が存在するかを調べることはできません。一緒に表示されるエラーの詳細は、どちらの場合も `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` に言及しますが、どちらのケースに当たるかは示しません。名前がプライベートアドレスを指している場合は、プローブの起動ログでプライベートネットワークポリシーを確認してください。オフの場合、対処法は上記のメッセージと同じです。`LOG_LEVEL=DEBUG` では、プローブは拒否された各名前の正確な理由もログに記録します。
 - _"Request URL could not be reached."_ — **カスタム JavaScript コード** モニターにも同じルールが適用されます。**ホスト名**をリクエストするスクリプトは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを受け取ります。`LOG_LEVEL=DEBUG` では、プローブが正確な理由をログに記録します。
 - _"Webhook URL could not be reached."_ または、ワークフローからは _"Request URL could not be reached."_ — インスタンスが `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (または `BILLING_ENABLED=true`) で実行されているため、拒否された**ホスト名**は説明されません。拒否されたアドレスに解決されたか、まったく解決されなかったかのどちらかです。`LOG_LEVEL=DEBUG` では、app または worker がそのどちらであったかと、アドレスをログに記録します。
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 宛先が禁止階層にあります。Webhook の場合、本当に必要なら `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` に正確なホストまたは CIDR を記載してください。モニターの場合、例外はありません。
@@ -200,7 +252,7 @@ probes:
 これを開放すると、OneUptime インスタンスに到達させられる範囲が実際に変わります。そのため、慎重に行う価値があります。
 
 - **包括的なブール値より許可リストを優先してください。** `mattermost.internal` を記載するのは、すべての RFC-1918 アドレスを開放するよりはるかに小さな許可です。
-- **ワークフロー、または API、Website、External Status Page、Custom JavaScript Code のモニターを作成できる人、あるいはステータスページの購読者を追加できる人は誰でも、あなたが許可したものすべてに到達できます。** それらのプロジェクトのメンバーシップは、それに応じて扱ってください。
+- **ワークフロー、または API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプのモニターを作成できる人、あるいはステータスページの購読者を追加できる人は誰でも、あなたが許可したものすべてに到達できます。** それらのプロジェクトのメンバーシップは、それに応じて扱ってください。
 - **レスポンス本文が返ってきます。** ワークフローの API コンポーネントはステータス、ヘッダー、本文をワークフローのログに返すため、許可したホストは書き込めるだけでなく読み取ることもできます。
 - **Webhook リクエストではリダイレクトを決してたどりません。** そのため、許可した公開ホストが二回目のホップでサーバーを内部ホストに転送することはできません。
 - **OneUptime はチェックしたアドレスに接続します。** Webhook のホスト名は URL をチェックするときに一度だけ名前解決され、リクエストはその名前解決で承認されたアドレスに送られます。そのため、少し後に別の答えを返す名前（DNS リバインディング）に接続が渡ることはありません。TLS は引き続き URL 内の名前で証明書を検証します。

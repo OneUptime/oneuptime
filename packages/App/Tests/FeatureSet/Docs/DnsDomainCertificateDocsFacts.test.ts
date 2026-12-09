@@ -1248,8 +1248,9 @@ describe("SSL Certificate monitor", () => {
   });
 
   it("names the probe setting that stops the revocation check, on unless set to false", () => {
+    // On by default; false, in any case, turns it off (#12876).
     expect(readRepoFile(PROBE_CONFIG_FILE)).toContain(
-      'process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false"',
+      'parseBooleanEnvVar("PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED", true)',
     );
     expect(page).toContain(
       "set `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` to `false` on the probe",

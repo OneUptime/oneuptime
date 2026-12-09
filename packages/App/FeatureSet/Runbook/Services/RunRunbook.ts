@@ -335,6 +335,9 @@ export default class RunRunbook {
                   triggerDetails: execution.triggerDetails,
                   inputs: execution.inputs,
                   waitForRunnerHere: waitsForRunnerHere,
+                  isCancelled: async (): Promise<boolean> => {
+                    return await this.hasReachedTerminalState(execution._id!);
+                  },
                 },
               );
               span.setStatus({
@@ -439,6 +442,9 @@ export default class RunRunbook {
 
       stepExec.completedAt = new Date().toISOString();
       stepExec.output = result.output;
+      if (result.structuredOutput !== undefined) {
+        stepExec.structuredOutput = result.structuredOutput;
+      }
       if (result.success) {
         RunRunbook.recordStepMetric(
           String(stepExec.step.type),

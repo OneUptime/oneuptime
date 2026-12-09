@@ -44,7 +44,7 @@ Elke bevinding geeft risicopunten aan de gebruiker, host, het IP-adres of de geg
 | Kritiek | 75 punten |
 
 - Een informatieve bevinding voegt niets toe, en een bevinding met onbekende ernst telt als Gemiddeld.
-- De punten van een detectieregel gaan naar de waarde waarop die groepeert. Een treffer in dreigingsinformatie telt voor het IP-adres dat de indicator noemt. De melding van een verbonden product telt voor de gebruiker en de host die ze noemt, anders voor het IP-adres. Een probleem van Gegevensbeveiliging telt voor de gegevensopslag waarin het werd gevonden.
+- De punten van een detectieregel gaan naar de waarde waarop die groepeert. Een treffer in dreigingsinformatie telt voor het IP-adres dat de indicator noemt. De waarschuwing van een verbonden product telt voor de gebruiker en de host die ze noemt, anders voor het IP-adres. Een probleem van Gegevensbeveiliging telt voor de gegevensopslag waarin het werd gevonden.
 - Elke bron telt eenmaal. Een detectieregel, een feed met dreigingsinformatie, de regel van een verbonden product of een controle van Gegevensbeveiliging telt eenmaal in 7 dagen, met het meeste dat die toevoegde, hoe vaak die ook afgaat: één luidruchtige regel kan een entiteit nooit erger laten lijken dan drie verschillende.
 - Een bron die 7 dagen niets heeft gevonden, telt niet meer mee, en de score daalt. De scores worden elke 15 minuten gecontroleerd, zodat een score op tijd daalt, ook zonder nieuwe bevinding.
 

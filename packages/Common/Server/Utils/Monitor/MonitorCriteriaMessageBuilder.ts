@@ -54,12 +54,18 @@ export default class MonitorCriteriaMessageBuilder {
     }
 
     if (input.didMeetCriteria) {
+      const description: EvaluationSentence =
+        MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+          input.criteriaFilter,
+        );
+
+      if (!englishOfEvaluationSentence(description).trim()) {
+        return { message: "Condition met." };
+      }
+
       return MonitorCriteriaMessageBuilder.fromSentence(
         translatableSentence("{{description}} condition met.", {
-          description:
-            MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
-              input.criteriaFilter,
-            ),
+          description: description,
         }),
       );
     }
@@ -71,7 +77,7 @@ export default class MonitorCriteriaMessageBuilder {
      * which is the answer to "why did nothing fire?".
      */
     const windowWaitMessage: string | undefined =
-      input.criteriaFilter.metricCriteriaContext?.windowWait?.message;
+      input.criteriaFilter?.metricCriteriaContext?.windowWait?.message;
 
     if (windowWaitMessage) {
       return MonitorCriteriaMessageBuilder.asWritten(windowWaitMessage);
@@ -83,7 +89,7 @@ export default class MonitorCriteriaMessageBuilder {
      * be 72% in 7 days ..." - or why it could not be forecast yet.
      */
     const forecastMessage: string | undefined =
-      input.criteriaFilter.metricCriteriaContext?.forecast?.message;
+      input.criteriaFilter?.metricCriteriaContext?.forecast?.message;
 
     if (forecastMessage) {
       return MonitorCriteriaMessageBuilder.asWritten(forecastMessage);
@@ -101,12 +107,18 @@ export default class MonitorCriteriaMessageBuilder {
       return failure;
     }
 
+    const description: EvaluationSentence =
+      MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
+        input.criteriaFilter,
+      );
+
+    if (!englishOfEvaluationSentence(description).trim()) {
+      return { message: "Condition was not met." };
+    }
+
     return MonitorCriteriaMessageBuilder.fromSentence(
       translatableSentence("{{description}} condition was not met.", {
-        description:
-          MonitorCriteriaExpectationBuilder.getCriteriaFilterDescriptionSentence(
-            input.criteriaFilter,
-          ),
+        description: description,
       }),
     );
   }
@@ -134,6 +146,10 @@ export default class MonitorCriteriaMessageBuilder {
     dataToProcess: DataToProcess;
     monitorStep: MonitorStep;
   }): CriteriaFilterText | null {
+    if (!input.criteriaFilter) {
+      return null;
+    }
+
     /*
      * Resolve the metric's display unit (undefined for non-metric criteria)
      * so the threshold in the expectation clause reads in the same unit as

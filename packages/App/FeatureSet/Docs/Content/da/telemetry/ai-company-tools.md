@@ -25,7 +25,7 @@ flowchart TB
     calls --> tabs["Samtaler,<br/>kald og alarmer"]
 ```
 
-Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, drop-filtre, opbevaring og AI-alarmerne gælder for dem. Værktøjerne betales pr. licens, så disse kald har hverken tokens eller omkostninger. Et spørgsmål uden svar i en time kommer ind for sig selv, så også en chat, AI'en aldrig besvarede, vises.
+Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, drop-filtre, opbevaring og AI-advarslerne gælder for dem. Værktøjerne betales pr. licens, så disse kald har hverken tokens eller omkostninger. Et spørgsmål uden svar i en time kommer ind for sig selv, så også en chat, AI'en aldrig besvarede, vises.
 
 ## Før du begynder
 

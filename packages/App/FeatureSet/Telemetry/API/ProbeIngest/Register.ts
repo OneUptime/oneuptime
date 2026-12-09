@@ -13,6 +13,8 @@ import WrongComponentKeyLimit, {
 } from "Common/Server/Utils/RateLimit/WrongComponentKeyLimit";
 import { WrongKeyRefusal } from "Common/Server/Utils/RateLimit/WrongKeyLimit";
 import ProbeService from "Common/Server/Services/ProbeService";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -40,6 +42,68 @@ export const INVALID_REGISTER_PROBE_KEY_MESSAGE: string =
 
 export const SHIPPED_PROBE_KEY_MESSAGE: string =
   "The probe key is a value the OneUptime repository ships, which is public, so it is refused. Give this probe a long random PROBE_KEY (GLOBAL_PROBE_n_KEY in Docker Compose).";
+
+/*
+ * A GLOBAL PROBE REGISTERED UNDER A NEW KEY BESIDE ANOTHER OF ITS NAME
+ * (#12952).
+ *
+ * Only a probe's key says which probe it is: a name is anyone's to send who
+ * holds the registration key, so a newcomer never takes over the row of a
+ * probe whose key is the installation's own, however long that row has been
+ * Disconnected, and its monitors stay where they are. Most often the
+ * newcomer is that same probe under a new key - a Helm chart rendered by
+ * `helm template` or Argo CD with no key pinned, a config.env written again
+ * - so the server's log says so, and the two ways back: the old key, or
+ * Move Monitors. Best effort: the probe is registered already.
+ */
+export const getSharedNameMessage: (data: {
+  name: string;
+  probeId: string;
+  otherCount: number;
+}) => string = (data: {
+  name: string;
+  probeId: string;
+  otherCount: number;
+}): string => {
+  return `Global probe "${data.name}" registered under a key no global probe holds, so it is a new global probe (${data.probeId}), and the ${data.otherCount} other global probe(s) named "${data.name}" keep their monitors. If it is the same probe under a new key, give it its old key back (Admin Dashboard > Settings > Global Probes > Show ID and Key on the old row; set it as PROBE_KEY, probes.<name>.key in the Helm chart or GLOBAL_PROBE_n_KEY in config.env), or move the old row's monitors to it with Move Monitors on the same page, then delete the old row. Pin the key so it does not change again: see the Helm chart's NOTES for GitOps.`;
+};
+
+async function logWhenANameIsShared(newProbe: Probe): Promise<void> {
+  const name: unknown = newProbe.name;
+
+  // Only a name that is text is looked up, as findGlobalProbeToTakeOver does.
+  if (typeof name !== "string" || !name.trim() || !newProbe.id) {
+    return;
+  }
+
+  try {
+    const others: number = (
+      await ProbeService.countBy({
+        query: {
+          isGlobalProbe: true,
+          name: name,
+          _id: QueryHelper.notEquals(newProbe.id),
+        },
+        props: {
+          isRoot: true,
+        },
+      })
+    ).toNumber();
+
+    if (others > 0) {
+      logger.error(
+        getSharedNameMessage({
+          name: name,
+          probeId: newProbe.id.toString(),
+          otherCount: others,
+        }),
+        EXTERNAL_FAULT,
+      );
+    }
+  } catch (err) {
+    logger.error(err);
+  }
+}
 
 // Register Global Probe. Custom Probe can be registered via dashboard.
 router.post(
@@ -227,6 +291,8 @@ router.post(
           isRoot: true,
         },
       });
+
+      await logWhenANameIsShared(newProbe);
 
       return Response.sendJsonObjectResponse(req, res, {
         _id: newProbe._id?.toString(),

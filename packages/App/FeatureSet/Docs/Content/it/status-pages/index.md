@@ -94,7 +94,7 @@ Una volta aperta una pagina di stato, il suo menu laterale sinistro è raggruppa
 | --- | --- |
 | **Panoramica** | **Panoramica**, **Annunci**, **Proprietari**. |
 | **Risorse** | Un'unica schermata **Risorse** (i gruppi a sinistra, i monitor del gruppo selezionato a destra). |
-| **Regole** | **Regole dei monitor**: regole che aggiungono alla pagina ogni monitor corrispondente, ora e in seguito. |
+| **Regole** | **Regole dei monitor**: regole che aggiungono alla pagina ogni monitor corrispondente, ora e in seguito. **Regole dei gruppi di monitor**: lo stesso per i gruppi di monitor, ciascuno aggiunto come una sola riga, se nel progetto i gruppi di monitor sono attivi. |
 | **Iscritti** | **Iscritti** (un'unica pagina, con una scheda per ogni canale: E-mail, SMS, Slack, Microsoft Teams e Webhook), **Impostazioni iscritti**, **Log di notifica**: ciò che è stato inviato agli iscritti. |
 | **Branding** | **Aspetto** (logo, titolo, favicon, link, piè di pagina, colori, lingue e HTML, CSS e JavaScript personalizzati con anteprima live), **Domini personalizzati**. |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA**: la pagina come codice. |
@@ -119,6 +119,7 @@ La pagina pubblica è un'applicazione a sé, con un piccolo insieme di percorsi:
 - `/incidents` e `/incidents/:id`: l'elenco degli incidenti e un singolo incidente.
 - `/announcements` e `/announcements/:id`.
 - `/scheduled-events` e `/scheduled-events/:id`.
+- `/requests` — la scheda **Richieste**, dove i visitatori compilano i moduli collegati alla pagina e seguono le richieste che hanno inviato. Compare solo quando la pagina ha un modulo collegato.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` e `/unsubscribe/:token`: i link dei messaggi che ricevono gli iscritti.
 - `/rss`: il feed.

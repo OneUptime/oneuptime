@@ -59,7 +59,12 @@ import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
  *   - CloudTagCoverageDay's counts: a day on which none of an account's
  *     resources carried every required tag - the day a project first
  *     requires one, most often - counts 0 covered. The watcher's count of
- *     that day was refused, so the coverage trend went without it (#11012).
+ *     that day was refused, so the coverage trend went without it (#11012);
+ *   - InstanceCapacitySample.value: a limit nothing used when it was
+ *     sampled - an empty queue, no late monitors - reads 0. The sample was
+ *     refused, and the hour's other samples with it, as they are written
+ *     together, so OneUptime Health's capacity trends missed that hour
+ *     (#12799).
  *
  * Each service now says 0 is a value of those columns; everything else is
  * read as it always was. And every required number of every table is held
@@ -350,6 +355,8 @@ const ZERO_IS_A_VALUE: Record<string, string> = {
   "CloudTagCoverageDay.resourceCount":
     "a day the account's connection listed no resources",
   "DataReconciliation.tolerance": "the two tables must agree exactly",
+  "InstanceCapacitySample.value":
+    "a limit nothing used when it was sampled: an empty queue, no late monitors",
   "LlmModelPrice.inputPricePerMillionTokensInUSD":
     "a model that bills its output only",
   "LlmModelPrice.outputPricePerMillionTokensInUSD":

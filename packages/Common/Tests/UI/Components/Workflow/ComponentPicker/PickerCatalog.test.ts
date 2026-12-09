@@ -172,6 +172,8 @@ describe("what the picker leads with", () => {
       "Transform Data",
       "For Each (Loop)",
       "Sleep",
+      "Request Approval",
+      "Verify Production Health",
       "Get Files From Markdown",
       "Get Attachments From Record",
     ]);

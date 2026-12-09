@@ -23,7 +23,7 @@ Hvor kilden nævner kolonner, viser en tabels fane **Kolonner**, hvor hver kolon
 
 Vælg på fanen **Afstamning** en af tabellens kolonner i **Følg en kolonne** for at fremhæve, hvor den kommer fra, og hvor den går hen: op gennem diagrammet til de kolonner, den er bygget af, ned til de kolonner, der er bygget af den, hver navngivet på sin tabel, også hvor kolonnen blev omdøbt undervejs. En pil, hvis kilder ikke nævner kolonner, kan føre den længere end det fremhævede, og diagrammet siger det.
 
-Hver visning af afstamning - fanen **Afstamning** for en tabel, for en pipeline og for en alarm, **Afstamningskort** og det, OneUptime AI og API'et fortæller - viser kun de tabeller og pipelines, din rolle må læse. En rolle, der er begrænset til det, dens medlemmer ejer, eller til nogle etiketter, ser aldrig en anden tabel eller pipeline: den tegnes ikke, nævnes ikke på nogen pil og tælles ikke med blandt tabellerne længere væk.
+Hver visning af afstamning - fanen **Afstamning** for en tabel, for en pipeline og for en advarsel, **Afstamningskort** og det, OneUptime AI og API'et fortæller - viser kun de tabeller og pipelines, din rolle må læse. En rolle, der er begrænset til det, dens medlemmer ejer, eller til nogle etiketter, ser aldrig en anden tabel eller pipeline: den tegnes ikke, nævnes ikke på nogen pil og tælles ikke med blandt tabellerne længere væk.
 
 ## Afstamningskort
 
@@ -91,7 +91,7 @@ Hver kørsel linker til sit spor, med dets logge. De samme tre monitorer gælder
 
 ## Dashboards i BI-værktøjer
 
-Den reelle følge af dårlige data er det dashboard, nogen åbner. Under **BI-dashboards** tilføjer du dine BI-værktøjer med legitimationsoplysninger, der må læse deres dashboards. Hver time læser Dataobservabilitet hvert dashboard og tabellerne bag det, matcher hver tabel med en overvåget tabel og viser de dashboards, der er bygget på en tabel og på de tabeller, der bygges af den, på dens fane **Afstamning**, på dens alarmer og i Production Review.
+Den reelle følge af dårlige data er det dashboard, nogen åbner. Under **BI-dashboards** tilføjer du dine BI-værktøjer med legitimationsoplysninger, der må læse deres dashboards. Hver time læser Dataobservabilitet hvert dashboard og tabellerne bag det, matcher hver tabel med en overvåget tabel og viser de dashboards, der er bygget på en tabel og på de tabeller, der bygges af den, på dens fane **Afstamning**, på dens advarsler og i Production Review.
 
 | Værktøj | Legitimationsoplysninger |
 | --- | --- |
@@ -149,7 +149,7 @@ En pipelines side tegner dens **Afstamning**, det første sted at kigge, når en
 
 En kontrol, der fejler, eller en forsinket tabel giver dens ejere besked, men de pipelines, der læser tabellen, ville stadig køre og kopiere de dårlige data videre. En circuit breaker stopper dem først: pipelinens første trin spørger OneUptime, om de tabeller, den læser, er sunde, og resten kører kun, når svaret er go.
 
-- En kontrol, der fejler, på en tabel, som pipelinen læser, stopper den altid: en kontrol, hvis alarm er åben, eller en dbt-test, der fejlede.
+- En kontrol, der fejler, på en tabel, som pipelinen læser, stopper den altid: en kontrol, hvis advarsel er åben, eller en dbt-test, der fejlede.
 - En forsinket tabel stopper den også, så snart **Stop, når en tabel, den læser, er forsinket** er slået til på pipelinens side **Circuit breaker**. Det er slået fra for alle pipelines, da en forsinket tabel også bare kan betyde en stille dag.
 - En kontrol, der ikke kunne køre eller ikke har kørt endnu, og en tabel uden kontroller, stopper intet.
 
@@ -219,7 +219,7 @@ Når en tabel bliver forældet, bliver hver tabel, der er bygget af den, også f
 
 Årsagens **Data**-kort viser dens **Nedstrøms påvirkning**: hver advarsel, den forårsagede. En tabeladvarsels kort viser også de tjenester, der skriver til tabellen, med deres mislykkede skrivninger og deres udrulninger og andre ændringer i døgnet før advarslen.
 
-Under **Data**-kortet tegner en advarsels side dens **Afstamning**: omkring dens tabel, som tabellens fane **Afstamning** tegner den, eller omkring dens pipeline. Vejen op til den advarsel, der forårsagede den, og ned til hver advarsel, den forårsagede, er fremhævet - årsagens tabel eller pipeline markeret med **Årsag**, hver forårsaget advarsels med **Følge** - og resten tones ned, så den, der åbner den, kan se, hvor i kæden problemet begyndte. Ligger årsagen på en pipeline, der er tegnet på en pil, står der **Årsag** under pipelinens navn på pilen. Handler årsagen om en hel database, eller ligger den længere oppe, end diagrammet når, siger kortet det med ord. En advarsel fra en kontrol af én kolonne, som en kontrol af typen Andel NULL på `customer_id`, åbner med den kolonne fulgt ved siden af disse veje, som på tabellens fane **Afstamning**: hvor den kommer fra, og hvor den går hen, navngivet på hver tabel. Vælg en anden af tabellens kolonner dér, eller ryd den for kun at se vejene. **Udforsk afstamning** åbner tabellens fane **Afstamning** eller pipelinens side. En forårsaget alarm på en pipeline, der er tegnet på en pil, siger **Følge** der på samme måde, og kolonnevælgeren tilbyder først kontrollens kolonne og derefter tabellens øvrige kolonner i dens egen rækkefølge.
+Under **Data**-kortet tegner en advarsels side dens **Afstamning**: omkring dens tabel, som tabellens fane **Afstamning** tegner den, eller omkring dens pipeline. Vejen op til den advarsel, der forårsagede den, og ned til hver advarsel, den forårsagede, er fremhævet - årsagens tabel eller pipeline markeret med **Årsag**, hver forårsaget advarsels med **Følge** - og resten tones ned, så den, der åbner den, kan se, hvor i kæden problemet begyndte. Ligger årsagen på en pipeline, der er tegnet på en pil, står der **Årsag** under pipelinens navn på pilen. Handler årsagen om en hel database, eller ligger den længere oppe, end diagrammet når, siger kortet det med ord. En advarsel fra en kontrol af én kolonne, som en kontrol af typen Andel NULL på `customer_id`, åbner med den kolonne fulgt ved siden af disse veje, som på tabellens fane **Afstamning**: hvor den kommer fra, og hvor den går hen, navngivet på hver tabel. Vælg en anden af tabellens kolonner dér, eller ryd den for kun at se vejene. **Udforsk afstamning** åbner tabellens fane **Afstamning** eller pipelinens side. En forårsaget advarsel på en pipeline, der er tegnet på en pil, siger **Følge** der på samme måde, og kolonnevælgeren tilbyder først kontrollens kolonne og derefter tabellens øvrige kolonner i dens egen rækkefølge.
 
 Den, der ikke må se den advarsel, der forårsagede den, får hverken **Data**-kortet eller afstamningen, og en forårsaget advarsel, som vedkommende ikke må se, bliver hverken fremhævet eller talt med.
 

@@ -36,6 +36,7 @@ import SecurityEventService from "../../../Server/Services/SecurityEventService"
 import SpanService from "../../../Server/Services/SpanService";
 import TelemetryUsageBillingService, {
   getBilledExceptionsFilter,
+  TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
   TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
   TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS,
 } from "../../../Server/Services/TelemetryUsageBillingService";
@@ -213,10 +214,52 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
 
     expect(logDays).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
-      startDate: new Date("2026-10-16T00:00:00.000Z"),
-      endDate: new Date("2026-10-22T23:59:59.999Z"),
+      days: WINDOW_DAY_STRINGS.map((_day: string, index: number): Date => {
+        return new Date(Date.UTC(2026, 9, 16 + index));
+      }),
       timestampColumnName: "time",
+      excludeEntityTypes: [...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES],
     });
+  });
+
+  test("asks only about the days it has yet to stage, never the staged days between them (#13448)", async () => {
+    // Staged from Oct 17 to Oct 21: only the window's first and last are not.
+    stagedDays = WINDOW_DAY_STRINGS.slice(1, 6);
+    daysWithLogs = ["2026-10-16", "2026-10-22"];
+
+    await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
+      projectId: PROJECT_ID,
+      productType: ProductType.Logs,
+    });
+
+    expect(logDays).toHaveBeenCalledTimes(1);
+    expect(logDays.mock.calls[0]![0].days).toEqual([
+      utcMidnight("2026-10-16"),
+      utcMidnight("2026-10-22"),
+    ]);
+    expect(stagedUsageDates).toEqual([
+      utcMidnight("2026-10-16").toISOString(),
+      utcMidnight("2026-10-22").toISOString(),
+    ]);
+  });
+
+  test("a day whose rows billing never bills is answered as having none, and is not scanned", async () => {
+    /*
+     * The day check leaves out the resource types billing never bills, so
+     * a day of only monitor readings is not found. It used to be, and its
+     * usage scan staged nothing, every run, while it was in the window.
+     */
+    daysWithLogs = [];
+
+    await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
+      projectId: PROJECT_ID,
+      productType: ProductType.Logs,
+    });
+
+    expect(logDays.mock.calls[0]![0].excludeEntityTypes).toEqual(
+      expect.arrayContaining(["Monitor", "Alert", "Incident"]),
+    );
+    expect(stage).not.toHaveBeenCalled();
   });
 
   test("keeps UTC days when the server's own timezone is not UTC", async () => {
@@ -339,9 +382,11 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
         JSON.stringify(["Oct 20, 2026", "Oct 21, 2026", "Oct 22, 2026"]),
       ),
     );
-    expect(logDays.mock.calls[0]![0].startDate).toEqual(
-      new Date("2026-10-20T00:00:00.000Z"),
-    );
+    expect(logDays.mock.calls[0]![0].days).toEqual([
+      utcMidnight("2026-10-20"),
+      utcMidnight("2026-10-21"),
+      utcMidnight("2026-10-22"),
+    ]);
   });
 
   test("a cutoff after yesterday stages and queries nothing", async () => {
@@ -487,6 +532,60 @@ describe("the catch-up reads the tables each product's usage scan reads", () => 
       }
     },
   );
+
+  test.each([
+    ProductType.Traces,
+    ProductType.Logs,
+    ProductType.Metrics,
+    ProductType.SecurityEvents,
+    ProductType.SessionReplay,
+    ProductType.Profiles,
+  ])(
+    "%s: every table is read without the resource types billing never bills",
+    async (productType: ProductType) => {
+      await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
+        projectId: PROJECT_ID,
+        productType: productType,
+      });
+
+      const asked: Array<{ excludeEntityTypes?: Array<string> }> =
+        Object.values(dayQueries).flatMap(
+          (
+            spy: jest.SpyInstance,
+          ): Array<{ excludeEntityTypes?: Array<string> }> => {
+            return spy.mock.calls.map(
+              (
+                call: Array<{ excludeEntityTypes?: Array<string> }>,
+              ): { excludeEntityTypes?: Array<string> } => {
+                return call[0]!;
+              },
+            );
+          },
+        );
+
+      expect(asked.length).toBeGreaterThan(0);
+
+      for (const read of asked) {
+        expect([...read.excludeEntityTypes!].sort()).toEqual(
+          [...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES].sort(),
+        );
+      }
+    },
+  );
+
+  test("asks every table of a product about the same unstaged days", async () => {
+    await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
+      projectId: PROJECT_ID,
+      productType: ProductType.Traces,
+    });
+
+    expect(dayQueries.spans.mock.calls[0]![0].days).toHaveLength(
+      TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS,
+    );
+    expect(dayQueries.exceptions.mock.calls[0]![0].days).toEqual(
+      dayQueries.spans.mock.calls[0]![0].days,
+    );
+  });
 
   test("leaves out the session replay budget series for metrics, as the usage scan does", async () => {
     await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({

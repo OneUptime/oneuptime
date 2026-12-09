@@ -87,6 +87,20 @@ Un administrateur principal peut en ajouter d'autres, pour exécuter des étapes
 
 Pour désactiver celui qui est fourni, définissez `GLOBAL_RUNNER_REPLICAS=0` dans le `config.env` de Docker Compose, ou `globalRunner.enabled` à `false` dans le chart Helm. Sans aucun agent global, **Runbooks → Agents de runbook** ne liste que vos propres agents, et chaque étape JavaScript et chaque dépôt de code en choisit un.
 
+### Quand un agent Runbook global cesse d'envoyer des heartbeats
+
+Un agent Runbook global n'a pas de propriétaires à prévenir : OneUptime prévient donc les administrateurs principaux quand l'un d'eux cesse d'envoyer des heartbeats :
+
+- **Santé OneUptime**, dans l'Admin Dashboard, nomme chaque agent Runbook global qui n'a pas envoyé de heartbeat depuis 5 minutes, et depuis quand. Tant qu'aucun autre agent Runbook global n'envoie de heartbeats, c'est un point à corriger, puisque les étapes de runbook qui utilisent des agents Runbook globaux attendent, puis échouent. Le constat disparaît dès que l'agent Runbook envoie de nouveau des heartbeats.
+- Les **Notifications de panne** signalent quand un agent Runbook global passe hors ligne, puis encore une fois quand plus aucun ne l'est, comme elles le font quand l'e-mail ou les sondes globales s'arrêtent. Voir [Être prévenu quand l'e-mail ou les sondes s'arrêtent](/docs/emails/email-providers#être-prévenu-quand-le-mail-ou-les-sondes-sarrêtent).
+- La liste de contrôle de `/admin/setup` indique si un agent Runbook global envoie des heartbeats, tant qu'il en existe un.
+
+Un agent Runbook global qui n'a jamais envoyé de heartbeat n'est pas signalé hors ligne, puisque personne ne l'a encore démarré, et les minutes pendant lesquelles OneUptime lui-même était arrêté ne sont pas comptées. Tant que Runbooks et Code sont tous deux désactivés sur le serveur, rien n'est signalé des agents Runbook globaux.
+
+Pour en rétablir un, redémarrez son conteneur sur son hôte, et lisez son journal pour en connaître la raison. Pour celui de l'installation, vérifiez le service `global-runner` dans Docker Compose, ou le déploiement `globalRunner` dans le chart Helm. Supprimez sur la page **Agents Runbook globaux** un agent Runbook global que vous avez ajouté et qui a définitivement disparu.
+
+La page **Agents Runbook globaux** indique aussi la version de chacun sous son statut, et quand elle est plus ancienne que celle du serveur : tirez de nouveau son image et redémarrez-le.
+
 ## Avant de commencer
 
 - **Un hôte avec Docker** dans votre infrastructure, qui joint l'URL de votre OneUptime en HTTPS ainsi que les systèmes sur lesquels agissent vos étapes.
@@ -125,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 Chaque instance de OneUptime sert le script d'installation de sa propre version : la commande ci-dessous le télécharge depuis `https://oneuptime.com`, donc sur une instance auto-hébergée, remplacez cette adresse par votre URL. Le script d'installation est d'abord enregistré sous `install.sh`, pour que vous puissiez le lire avant de l'exécuter.
@@ -147,7 +161,7 @@ Revenez dans **Runbooks → Agents de runbook**. Moins d'une minute après le d�
 Quand un agent tourne dans une version plus ancienne que votre OneUptime, un signe d'avertissement apparaît à côté de sa **Version de l'agent Runbook** sur sa page. Sélectionnez-le pour voir comment le mettre à jour : récupérer la nouvelle image et supprimer le conteneur, puis relancer la commande d'installation de l'étape 2. Un agent installé par le chart de l'agent Kubernetes se met à jour avec le chart.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -243,6 +257,8 @@ La seule chose que ce mécanisme ne peut pas dire, c'est jusqu'où un script est
 ### Aucun agent en ligne
 
 Si l'agent choisi est hors ligne quand l'étape s'exécute, la tâche attend en `Pending` jusqu'à l'expiration du délai de prise en charge, puis l'étape échoue avec "No runbook agent picked up this step before the wait window expired." La page **Agents de runbook** est l'endroit où vérifier la couverture avant d'exécuter un runbook en situation réelle. Une étape sur un agent Runbook global échoue plutôt avec "No global Runner picked up this step before the wait window expired."
+
+Pour que vous l'appreniez avant un runbook, les propriétaires d'un agent Runbook, sur sa page, sont prévenus une fois quand il passe hors ligne, après 5 minutes sans heartbeat, et une fois quand il est de retour. Un agent Runbook sans propriétaires prévient les Propriétaires du projet. Chacun choisit comment il en est informé avec **Statut de l'agent Runbook modifié**, sous **Paramètres utilisateur → Paramètres de notification** : il est activé par e-mail au départ.
 
 ### Plafond de sortie
 

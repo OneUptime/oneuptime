@@ -74,7 +74,12 @@ import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestShedding, {
   TelemetryIngestShedError,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
+import TelemetryIngestRefusalsFleet from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalsFleet";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
+import {
+  TelemetryIngestRefusalSignal,
+  TelemetryIngestRefusalsSnapshot,
+} from "Common/Types/Telemetry/TelemetryIngestRefusals";
 import ObjectID from "Common/Types/ObjectID";
 import {
   TelemetryIngestionBudgetRefusal,
@@ -160,6 +165,18 @@ beforeAll(async () => {
 afterAll(async () => {
   TelemetryIngestShedding.reset();
 
+  // What this process wrote OneUptime Health it refuses (#12764), taken back.
+  await TelemetryIngestRefusalsFleet.publish({
+    readAt: Date.now(),
+    projectQueueLimit: 50,
+    valkeyMemoryLimitPercent: 0,
+    isRefusingAll: false,
+    usedMemoryInBytes: null,
+    maxMemoryInBytes: null,
+    isQueueValkeySeparate: false,
+    projects: [],
+  });
+
   for (const q of [queue, monitorQueue, sessionReplayQueue]) {
     if (q) {
       await q.obliterate({ force: true });
@@ -210,6 +227,26 @@ describe("a flooding project on a real queue", () => {
         nowMs: nowMs + 1,
       }),
     ).toBeNull();
+  });
+
+  test("what it refuses is written where OneUptime Health reads it (#12764)", async () => {
+    await TelemetryIngestShedding.refresh(Date.now());
+
+    const mine: TelemetryIngestRefusalsSnapshot | undefined = (
+      await TelemetryIngestRefusalsFleet.readSnapshots()
+    ).find((snapshot: TelemetryIngestRefusalsSnapshot): boolean => {
+      return snapshot.process === TelemetryIngestRefusalsFleet.getProcessName();
+    });
+
+    expect(mine?.isRefusingAll).toBe(false);
+    expect(mine?.projectQueueLimit).toBe(50);
+    expect(mine?.projects).toEqual([
+      {
+        projectId: FLOODING.toString().toLowerCase(),
+        signal: TelemetryIngestRefusalSignal.Metrics,
+        estimatedQueuedBatches: 120,
+      },
+    ]);
   });
 
   test("its next batch is refused at the enqueue, before a body is stored or a job queued", async () => {

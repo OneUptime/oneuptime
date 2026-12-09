@@ -41,7 +41,7 @@ export const DATABASE_AGENT_ENGINES: ReadonlyArray<DatabaseAgentEngine> = [
 ];
 
 export const DATABASE_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.165.0";
+  "otel/opentelemetry-collector-contrib:0.166.0";
 
 export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   oneuptime-database-agent:
@@ -59,7 +59,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
     # too - or an installed agent is never told to upgrade:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -474,7 +474,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -761,7 +761,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -964,7 +964,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1176,7 +1176,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1384,7 +1384,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1576,7 +1576,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1751,7 +1751,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1883,7 +1883,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.3"
+        value: "0.166.0"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime

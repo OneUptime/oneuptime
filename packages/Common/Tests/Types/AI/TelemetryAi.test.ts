@@ -96,21 +96,24 @@ function rule(
 function decide(
   matchingRules: Array<TelemetryAiRuleFacts>,
   rulesSetUp: boolean = true,
+  isFixOn: boolean = true,
 ): TelemetryAiWork {
   return decideTelemetryAiWork({
     isAiEnabled: true,
-    isLaneOn: true,
+    isInsightsOn: true,
+    isFixOn,
     rules: { rulesSetUp, matchingRules },
   });
 }
 
 describe("the Profile lane", () => {
-  test("files slow code, decides with profile AI rules, and is switched by its own column", () => {
+  test("files slow code, decides with profile AI rules, and is switched by its insights and fix columns", () => {
     expect(TELEMETRY_AI_LANES[TelemetryAiLane.Profile]).toEqual({
       lane: TelemetryAiLane.Profile,
       triggerEntityType: AutoRemediationTriggerEntity.Profile,
       insightTypes: [AIInsightType.ProfileHotspot],
-      switchColumn: "enableAutomaticProfileRemediation",
+      insightsSwitchColumn: "enableProfileInsights",
+      fixSwitchColumn: "enableAutomaticProfileRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "profiles",
       fixAfterVerdictInsightTypes: [],
@@ -220,7 +223,8 @@ describe("the Trace lane", () => {
         AIInsightType.TraceFailingOperation,
         AIInsightType.TraceMissingTracing,
       ],
-      switchColumn: "enableAutomaticTraceRemediation",
+      insightsSwitchColumn: "enableTraceInsights",
+      fixSwitchColumn: "enableAutomaticTraceRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "traces",
       fixAfterVerdictInsightTypes: [AIInsightType.TraceFailingOperation],
@@ -331,7 +335,8 @@ describe("the Metric lane", () => {
       lane: TelemetryAiLane.Metric,
       triggerEntityType: AutoRemediationTriggerEntity.Metric,
       insightTypes: METRIC_TYPES,
-      switchColumn: "enableAutomaticMetricRemediation",
+      insightsSwitchColumn: "enableMetricInsights",
+      fixSwitchColumn: "enableAutomaticMetricRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "metrics",
       fixAfterVerdictInsightTypes: [],
@@ -412,7 +417,8 @@ describe("the Exception lane", () => {
         AIInsightType.ExceptionSpike,
         AIInsightType.ExceptionMissingStackTrace,
       ],
-      switchColumn: "enableAutomaticExceptionRemediation",
+      insightsSwitchColumn: "enableExceptionInsights",
+      fixSwitchColumn: "enableAutomaticExceptionRemediation",
       scanEveryMinutes: 15,
       dashboardPath: "exceptions",
       fixAfterVerdictInsightTypes: [
@@ -692,7 +698,8 @@ describe("the Log lane", () => {
         AIInsightType.LogMissingLogging,
         AIInsightType.LogNoisyPattern,
       ],
-      switchColumn: "enableAutomaticLogRemediation",
+      insightsSwitchColumn: "enableLogInsights",
+      fixSwitchColumn: "enableAutomaticLogRemediation",
       scanEveryMinutes: 60,
       dashboardPath: "logs",
       fixAfterVerdictInsightTypes: [AIInsightType.LogErrorPattern],
@@ -776,7 +783,8 @@ describe("the Log lane", () => {
   test("an error log fixed without asking is investigated first, and opens only on a code-fault verdict", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: {
         rulesSetUp: true,
         matchingRules: [rule({ investigates: false })],
@@ -846,7 +854,8 @@ describe("decideTelemetryAiWork - the switches", () => {
   test("Enable AI off: nothing, whatever else says", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: false,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: { rulesSetUp: false, matchingRules: [] },
     });
 
@@ -857,21 +866,76 @@ describe("decideTelemetryAiWork - the switches", () => {
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
   });
 
-  test("the lane's switch off: nothing", () => {
+  test("the lane's insights switch off: nothing, even if the fix switch is on", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: false,
+      isInsightsOn: false,
+      isFixOn: true,
       rules: { rulesSetUp: true, matchingRules: [rule()] },
     });
 
     expect(work.skip).toBe(TelemetryAiSkip.LaneOff);
+    expect(work.investigate).toBe(false);
+    expect(work.fix).toBe(AiRuleFix.DoNotFix);
+    expect(work.repositories).toEqual(NO_CODE_REPOSITORY);
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
+  });
+
+  test("insights on with fixing off (default): investigates read-only, never opens pull requests (no rule)", () => {
+    const work: TelemetryAiWork = decideTelemetryAiWork({
+      isAiEnabled: true,
+      isInsightsOn: true,
+      isFixOn: false,
+      rules: { rulesSetUp: false, matchingRules: [] },
+    });
+
+    expect(work).toEqual({
+      skip: null,
+      investigate: true,
+      fix: AiRuleFix.DoNotFix,
+      waitMinutes: 0,
+      investigationRepositories: EVERY_CODE_REPOSITORY,
+      mcpServers: EVERY_EXTERNAL_MCP_SERVER,
+      repositories: NO_CODE_REPOSITORY,
+      llmProviderId: "",
+      rules: [],
+    });
+    expect(isTelemetryAiWorkToDo(work)).toBe(true);
+  });
+
+  test("insights on with fixing off: matching rule that fixes still only investigates, never opens pull requests", () => {
+    const work: TelemetryAiWork = decideTelemetryAiWork({
+      isAiEnabled: true,
+      isInsightsOn: true,
+      isFixOn: false,
+      rules: {
+        rulesSetUp: true,
+        matchingRules: [
+          rule({
+            investigates: true,
+            fixes: true,
+            codeRepositories: [{ _id: REPO_A }],
+          }),
+        ],
+      },
+    });
+
+    expect(work.skip).toBeNull();
+    expect(work.investigate).toBe(true);
+    expect(work.fix).toBe(AiRuleFix.DoNotFix);
+    expect(work.repositories).toEqual(NO_CODE_REPOSITORY);
+    expect(work.investigationRepositories).toEqual({
+      isEveryRepository: false,
+      repositoryIds: [REPO_A],
+    });
+    expect(isTelemetryAiWorkToDo(work)).toBe(true);
   });
 
   test("rules that could not be read: nothing a rule may have kept out", () => {
     const work: TelemetryAiWork = decideTelemetryAiWork({
       isAiEnabled: true,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       rules: null,
     });
 
@@ -879,17 +943,22 @@ describe("decideTelemetryAiWork - the switches", () => {
     expect(isTelemetryAiWorkToDo(work)).toBe(false);
   });
 
-  test("Enable AI is asked first, then the switch, then the rules", () => {
+  test("Enable AI is asked first, then the insights switch, then the rules", () => {
     expect(
       decideTelemetryAiWork({
         isAiEnabled: false,
-        isLaneOn: false,
+        isInsightsOn: false,
+        isFixOn: false,
         rules: null,
       }).skip,
     ).toBe(TelemetryAiSkip.AiOff);
     expect(
-      decideTelemetryAiWork({ isAiEnabled: true, isLaneOn: false, rules: null })
-        .skip,
+      decideTelemetryAiWork({
+        isAiEnabled: true,
+        isInsightsOn: false,
+        isFixOn: false,
+        rules: null,
+      }).skip,
     ).toBe(TelemetryAiSkip.LaneOff);
   });
 });
@@ -1148,15 +1217,22 @@ describe("getTelemetryAiNextSteps", () => {
     for (const skip of [
       decideTelemetryAiWork({
         isAiEnabled: false,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: null,
       }),
       decideTelemetryAiWork({
         isAiEnabled: true,
-        isLaneOn: false,
+        isInsightsOn: false,
+        isFixOn: true,
         rules: null,
       }),
-      decideTelemetryAiWork({ isAiEnabled: true, isLaneOn: true, rules: null }),
+      decideTelemetryAiWork({
+        isAiEnabled: true,
+        isInsightsOn: true,
+        isFixOn: true,
+        rules: null,
+      }),
       decide([]),
     ]) {
       expect(steps(skip)).toMatchObject({

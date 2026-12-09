@@ -82,6 +82,7 @@ I criteri decidono quando il certificato conta come buono, degradato o guasto, e
 | **Certificato scaduto** | **Vero**, **Falso** | La data di scadenza del certificato è passata. |
 | **Certificato revocato** | **Vero**, **Falso** | L'emittente del certificato lo ha revocato. **Falso** quando l'emittente dice che non è revocato, e quando non è stato possibile verificarlo. |
 | **Certificato autofirmato** | **Vero**, **Falso** | Il certificato, o uno della sua catena, è autofirmato. |
+| **Supporta lo scambio di chiavi post-quantistico** | **Vero**, **Falso** | L'endpoint negozia un gruppo ibrido post-quantistico di scambio chiavi TLS 1.3 (`X25519MLKEM768`, `SecP256r1MLKEM768` o `SecP384r1MLKEM1024`). Nessuna corrispondenza se il controllo non è stato eseguito. |
 | **Giorni alla scadenza** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | I giorni che mancano alla scadenza del certificato. |
 | **Ore alla scadenza** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Le ore che mancano alla scadenza del certificato. |
 

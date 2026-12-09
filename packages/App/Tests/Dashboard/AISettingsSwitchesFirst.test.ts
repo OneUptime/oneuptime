@@ -169,12 +169,31 @@ const PULL_REQUEST_SWITCH_COLUMN: RegExp =
 
 /*
  * The switches a new project starts without: fixing new incidents and
- * alerts changes infrastructure, so a project turns it on itself - and the
- * pull requests it opens open only while it is on.
+ * alerts changes infrastructure, and automatic pull requests change code,
+ * so a project turns each on itself.
  */
 const OFF_FOR_NEW_PROJECTS: Array<string> = [
   "enableAutomaticIncidentRemediation",
   "enableAutomaticAlertRemediation",
+  "enableInsightFixTasks",
+  "enableAutomaticProfileRemediation",
+  "enableAutomaticTraceRemediation",
+  "enableAutomaticExceptionRemediation",
+  "enableAutomaticLogRemediation",
+  "enableAutomaticMetricRemediation",
+];
+
+/*
+ * Read-only telemetry insights switches whose Project column defaults to
+ * true so every project — existing and new — sees Insights right away
+ * without opting into code changes.
+ */
+const DEFAULT_ON_COLUMN_SWITCHES: Array<string> = [
+  "enableProfileInsights",
+  "enableTraceInsights",
+  "enableExceptionInsights",
+  "enableLogInsights",
+  "enableMetricInsights",
 ];
 
 /*
@@ -247,7 +266,10 @@ describe("every AI behaviour is a switch", () => {
     expect(
       onPages
         .filter((column: string): boolean => {
-          return !OFF_FOR_NEW_PROJECTS.includes(column);
+          return (
+            !OFF_FOR_NEW_PROJECTS.includes(column) &&
+            !DEFAULT_ON_COLUMN_SWITCHES.includes(column)
+          );
         })
         .sort(),
     ).toEqual([...fromServer].sort());
@@ -311,17 +333,19 @@ describe("every AI behaviour is a switch", () => {
     expect(newProjectAiDefaultColumns()).not.toContain(ENABLE_AI_COLUMN);
   });
 
-  test("every switch saves a boolean Project column whose default stays off", () => {
+  test("every switch saves a boolean Project column with the right column default (read-only telemetry insights default on; all other feature switches default off)", () => {
     const project: Project = new Project();
 
     for (const column of columnsOf(ALL_SWITCHES)) {
       const metadata: TableColumnMetadata =
         project.getTableColumnMetadata(column);
+      const expectedDefault: boolean =
+        DEFAULT_ON_COLUMN_SWITCHES.includes(column);
 
       expect([column, metadata.type, metadata.defaultValue]).toEqual([
         column,
         TableColumnType.Boolean,
-        false,
+        expectedDefault,
       ]);
     }
 
@@ -432,7 +456,7 @@ describe("every AI behaviour is a switch", () => {
     }
   });
 
-  test("the one pull request switch left, AI Insights', says what it needs, and that nothing merges by itself", () => {
+  test("every pull request switch says what it needs, and that nothing merges by itself", () => {
     const pullRequestSwitches: Array<ProjectAiSwitchDefinition<string>> =
       ALL_SWITCHES.filter(
         (definition: ProjectAiSwitchDefinition<string>): boolean => {
@@ -446,7 +470,14 @@ describe("every AI behaviour is a switch", () => {
           return definition.column;
         },
       ),
-    ).toEqual(["enableInsightFixTasks"]);
+    ).toEqual([
+      "enableInsightFixTasks",
+      "enableAutomaticProfileRemediation",
+      "enableAutomaticTraceRemediation",
+      "enableAutomaticExceptionRemediation",
+      "enableAutomaticLogRemediation",
+      "enableAutomaticMetricRemediation",
+    ]);
 
     for (const definition of pullRequestSwitches) {
       /*
@@ -697,7 +728,7 @@ describe("the pages draw switches first, and fold the limits", () => {
           return definition.column;
         },
       ),
-    ).toEqual(["enableAutomaticProfileRemediation"]);
+    ).toEqual(["enableProfileInsights", "enableAutomaticProfileRemediation"]);
     // The card's title is every AI settings page's.
     expect(TELEMETRY_AI_SWITCHES_CARD_TITLE).toBe(
       AI_LANE_PAGE_COPY[AiLane.Incident].switchesCardTitle,

@@ -1,5 +1,6 @@
 import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import NetworkDeviceAutoImportRuleEngineService from "Common/Server/Services/NetworkDeviceAutoImportRuleEngineService";
@@ -44,6 +45,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
+    SemaphoreLockTimeoutError: class SemaphoreLockTimeoutError extends Error {},
     default: {
       lock: jest.fn(),
       release: jest.fn(),
@@ -343,9 +345,29 @@ describe("NetworkDeviceDiscovery:ProcessAutoImportRules one writer at a time", (
   });
 
   test("does nothing at all while Run Now or another sweep holds the lock", async () => {
-    semaphore.lock.mockRejectedValue(new Error("already held"));
+    semaphore.lock.mockRejectedValue(
+      new SemaphoreLockTimeoutError("already held"),
+    );
 
     await runWorkerTick(new JobDeadline());
+
+    expect(scanService.findBy).not.toHaveBeenCalled();
+    expect(engineService.processCompletedScan).not.toHaveBeenCalled();
+    expect(semaphore.release).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Valkey not answering is neither Run Now nor a sweep in flight: the run
+   * processed no scan, and ends as failed (#13050).
+   */
+  test("fails the run, naming the job and its lock, when the lock cannot be taken for any other reason", async () => {
+    semaphore.lock.mockRejectedValue(
+      new Error("Redis client is not connected"),
+    );
+
+    await expect(runWorkerTick(new JobDeadline())).rejects.toThrow(
+      "NetworkDeviceDiscovery:ProcessAutoImportRules: could not take the auto-import engine's lock in Valkey, so this run did none of its work: Redis client is not connected",
+    );
 
     expect(scanService.findBy).not.toHaveBeenCalled();
     expect(engineService.processCompletedScan).not.toHaveBeenCalled();

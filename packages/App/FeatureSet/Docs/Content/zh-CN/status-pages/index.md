@@ -94,7 +94,7 @@ OneUptime 各处使用的词都收录在 [术语表](/docs/introduction/glossary
 | --- | --- |
 | **概览** | **概览**、**公告**、**所有者**。 |
 | **资源** | 一个 **资源** 屏幕（左侧是组，右侧是所选组的监视器）。 |
-| **规则** | **监视器规则**：把现在和以后每个匹配的监视器都添加到页面的规则。 |
+| **规则** | **监视器规则**：把现在和以后每个匹配的监视器都添加到页面的规则。**监视器组规则**：对监视器组做同样的事，每个监视器组作为一行添加（项目启用了监视器组时）。 |
 | **订阅者** | **订阅者**（一个页面，每个渠道一个标签页：电子邮件、SMS、Slack、Microsoft Teams 和 Webhook）、**订阅者设置**、**通知日志**：发送给订阅者的内容。 |
 | **品牌** | **外观**（徽标、标题、网站图标、链接、页脚、颜色、语言，以及带实时预览的自定义 HTML、CSS 和 JavaScript）、**自定义域名**。 |
 | **开发者** | **Terraform**、**Crossplane**、**API**、**CLI**、**AI 助手**：以代码形式管理页面。 |
@@ -119,6 +119,7 @@ OneUptime 各处使用的词都收录在 [术语表](/docs/introduction/glossary
 - `/incidents` 和 `/incidents/:id`：事件列表和单个事件。
 - `/announcements` 和 `/announcements/:id`。
 - `/scheduled-events` 和 `/scheduled-events/:id`。
+- `/requests` — **请求**标签页，访客在此填写页面附加的表单，并跟进自己提交的请求。仅当页面附加了表单时才会显示。
 - `/subscribe/email`、`/subscribe/sms`、`/subscribe/slack`、`/subscribe/microsoft-teams`、`/subscribe/webhooks`。
 - `/confirm-subscription/:id`、`/update-subscription/:token` 和 `/unsubscribe/:token`：订阅者收到的消息中的链接。
 - `/rss`：订阅源。

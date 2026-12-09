@@ -68,6 +68,26 @@ export default class MicrosoftTeamsRefusal {
   }
 
   /*
+   * Whether a refusal is the Bot Framework's (#13054): its connector throws
+   * @azure/core-rest-pipeline's RestError, an Error named "RestError" that
+   * can come from another JavaScript realm, so it is read by its name
+   * (MicrosoftTeamsMessageSize). A Microsoft Graph call's refusal is its
+   * HTTP error response, and OneUptime's own exceptions carry no answer.
+   */
+  public static isBotFrameworkRefusal(error: unknown): boolean {
+    if (
+      !error ||
+      typeof error !== "object" ||
+      error instanceof Exception ||
+      error instanceof HTTPErrorResponse
+    ) {
+      return false;
+    }
+
+    return (error as { name?: unknown }).name === "RestError";
+  }
+
+  /*
    * What a person reads of a Microsoft Teams call that failed: Microsoft's
    * refusal in OneUptime's words, then Microsoft's answer; anything else
    * as it reads (WorkspaceBase.getSendErrorMessage).

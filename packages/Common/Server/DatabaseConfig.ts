@@ -9,6 +9,7 @@ import { JSONValue } from "../Types/JSON";
 import GlobalConfig from "../Models/DatabaseModels/GlobalConfig";
 import CaptureSpan from "./Utils/Telemetry/CaptureSpan";
 import ObjectID from "../Types/ObjectID";
+import { parseEnumEnvVar } from "./Utils/EnvParse";
 
 export default class DatabaseConfig {
   @CaptureSpan()
@@ -63,8 +64,13 @@ export default class DatabaseConfig {
 
   @CaptureSpan()
   public static async getHttpProtocol(): Promise<Protocol> {
+    // Exactly "https" or "http", as EnvironmentConfig's HttpProtocol (#12876).
     return Promise.resolve(
-      process.env["HTTP_PROTOCOL"] === "https" ? Protocol.HTTPS : Protocol.HTTP,
+      parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", {
+        isExact: true,
+      }) === "https"
+        ? Protocol.HTTPS
+        : Protocol.HTTP,
     );
   }
 

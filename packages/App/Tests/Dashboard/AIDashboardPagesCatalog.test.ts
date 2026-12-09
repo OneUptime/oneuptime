@@ -13,7 +13,7 @@ import { getProductsOfPath } from "../../FeatureSet/Dashboard/src/Utils/ProjectP
 import { isDashboardRouteTemplate } from "../../FeatureSet/Dashboard/src/Components/AIChat/AskAiPageLinks";
 import Route from "Common/Types/API/Route";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { getProductsOfDashboardPage } from "Common/Server/Utils/AI/Docs/DashboardPageProducts";
+import { getProductsOfDashboardPage } from "Common/Server/Utils/AI/Docs/DashboardPageProductCatalog";
 import { CREATE_FORM_QUERY_STRING } from "Common/Types/CreateFormAddress";
 import DashboardPageFinder, {
   AI_DASHBOARD_PAGES,

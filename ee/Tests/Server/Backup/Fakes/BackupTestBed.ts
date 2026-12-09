@@ -82,6 +82,7 @@ export function settingRow(overrides: StoredRow = {}): StoredRow {
     retentionInDays: 30,
     includesClickhouse: true,
     nextBackupAt: new Date("2026-10-25T02:00:00.000Z"),
+    retryBackupAt: null,
     lastFailureNotifiedAt: null,
     version: 1,
     ...overrides,

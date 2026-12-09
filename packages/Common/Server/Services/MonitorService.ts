@@ -159,6 +159,7 @@ import MonitorFirstMeasured from "../Utils/Monitor/MonitorFirstMeasured";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
 import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
 import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
+import MonitorProbeSelectionUtil from "../../Utils/Monitor/MonitorProbeSelectionUtil";
 import ProbeStatusMonitorEvaluator from "../Utils/Monitor/ProbeStatusMonitorEvaluator";
 import MonitorTurnedOff from "../Utils/Monitor/MonitorTurnedOff";
 import MonitorCriteriaReplaced, {
@@ -4618,7 +4619,9 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
   /*
    * The probes a new monitor gets when nobody picked any: the global probes
    * that switch themselves on for new monitors (unless the project opted
-   * out of them), and the project's own that do.
+   * out of them) but for one gone for more than a day
+   * (MonitorProbeSelectionUtil.isGoneGlobalProbe, #12952), and the
+   * project's own that do.
    */
   @CaptureSpan()
   public async getDefaultProbesForNewMonitor(
@@ -4642,19 +4645,36 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     let globalProbes: Array<Probe> = [];
 
     if (!shouldSkipGlobalProbes) {
-      globalProbes = await ProbeService.findBy({
-        query: {
-          isGlobalProbe: true,
-          shouldAutoEnableProbeOnNewMonitors: true,
-        },
-        select: {
-          _id: true,
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
+      const now: Date = OneUptimeDate.getCurrentDate();
+
+      globalProbes = (
+        await ProbeService.findBy({
+          query: {
+            isGlobalProbe: true,
+            shouldAutoEnableProbeOnNewMonitors: true,
+          },
+          select: {
+            _id: true,
+            connectionStatus: true,
+            lastAlive: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        })
+      ).filter((probe: Probe): boolean => {
+        return !MonitorProbeSelectionUtil.isGoneGlobalProbe(
+          {
+            id: probe.id?.toString() || "",
+            isGlobalProbe: true,
+            shouldAutoEnableProbeOnNewMonitors: true,
+            connectionStatus: probe.connectionStatus,
+            lastAlive: probe.lastAlive,
+          },
+          now,
+        );
       });
     }
 

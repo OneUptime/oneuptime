@@ -125,6 +125,10 @@ import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
+import {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
@@ -4811,11 +4815,15 @@ describe("commenting on a postmortem and mentioning people", () => {
     ).toContain(
       "NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,",
     );
+    // The tab takes its name from the list links into the page share (#13163).
     expect(compact(NOTIFICATION_SETTINGS_PAGE)).toContain(
       compact(
-        'name: "Incidents",\n            children: renderSections(incidents),',
+        "name: NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Incidents],\n            children: renderSections(incidents),",
       ),
     );
+    expect(
+      NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Incidents],
+    ).toBe("Incidents");
     expect(USER_SETTINGS_MENU).toContain('title: "Notification Settings",');
     // Every member starts with it on, by email and push.
     expect(

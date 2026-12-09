@@ -59,6 +59,7 @@ const SETTINGS: Array<string> = [
   "oauthClientId",
   "oauthScope",
   "oauthAudience",
+  "toolCallTimeoutInSeconds",
   "isEnabled",
 ];
 
@@ -142,6 +143,10 @@ describe("ExternalMcpServer: what a create may leave out", () => {
       required: true,
       defaultValue: true,
       isDefaultValueColumn: true,
+    });
+    expect(columns["toolCallTimeoutInSeconds"]).toMatchObject({
+      required: false,
+      type: TableColumnType.Number,
     });
   });
 });

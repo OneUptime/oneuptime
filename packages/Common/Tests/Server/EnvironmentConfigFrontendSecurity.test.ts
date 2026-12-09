@@ -4,11 +4,15 @@ import { JSONObject } from "../../Types/JSON";
 interface EnvironmentConfigShape {
   getAllEnvVars: () => JSONObject;
   getFrontendEnvVars: () => JSONObject;
+  issuesFreeCustomDomainCertificates: () => boolean;
+  CustomDomainCertificatesFromLetsEncrypt: boolean;
 }
 
 const MANAGED_KEYS: Array<string> = [
   "HOST",
   "LETS_ENCRYPT_ACCOUNT_KEY",
+  "PROVISION_SSL",
+  "CUSTOM_DOMAIN_CERTIFICATES",
   "CUSTOM_DOMAIN_FREE_CERTIFICATES",
   "PUBLIC_TEST_SETTING",
   "PRIVATE_TEST_SECRET",
@@ -267,6 +271,59 @@ describe("frontend environment security boundary", () => {
       "false",
     );
   });
+
+  /*
+   * The server orders certificates whenever it has an account key: the one
+   * set, or the one it makes and keeps when PROVISION_SSL is on (#12975). A
+   * Helm install with ssl.provision on and no accountKey ordered and served
+   * them, while the Dashboard said its domains used the operator's proxy.
+   */
+  test.each([
+    ["no key, PROVISION_SSL off", undefined, "false", false],
+    ["no key, PROVISION_SSL on", undefined, "true", true],
+    ["a key, PROVISION_SSL off", "a-key", "false", true],
+    ["a key, PROVISION_SSL on", "a-key", "true", true],
+  ])(
+    "whether it issues free certificates for custom domains, with %s",
+    async (
+      _name: string,
+      accountKey: string | undefined,
+      provisionSsl: string,
+      issues: boolean,
+    ) => {
+      const config: EnvironmentConfigShape = await load({
+        LETS_ENCRYPT_ACCOUNT_KEY: accountKey,
+        PROVISION_SSL: provisionSsl,
+      });
+
+      expect(config.issuesFreeCustomDomainCertificates()).toBe(issues);
+      expect(
+        config.getFrontendEnvVars()["CUSTOM_DOMAIN_FREE_CERTIFICATES"],
+      ).toBe(issues ? "true" : "false");
+    },
+  );
+
+  test.each([
+    ["letsencrypt", true],
+    [" LetsEncrypt ", true],
+    ["", false],
+    ["off", false],
+    ["lets-encrypt", false],
+  ])(
+    "CUSTOM_DOMAIN_CERTIFICATES=%p without a key or PROVISION_SSL issues them: %p",
+    async (value: string, issues: boolean) => {
+      const config: EnvironmentConfigShape = await load({
+        CUSTOM_DOMAIN_CERTIFICATES: value,
+        PROVISION_SSL: "false",
+      });
+
+      expect(config.issuesFreeCustomDomainCertificates()).toBe(issues);
+      expect(config.CustomDomainCertificatesFromLetsEncrypt).toBe(issues);
+      expect(
+        config.getFrontendEnvVars()["CUSTOM_DOMAIN_FREE_CERTIFICATES"],
+      ).toBe(issues ? "true" : "false");
+    },
+  );
 
   test("returns a fresh snapshot so a caller cannot mutate process.env", async () => {
     const config: EnvironmentConfigShape = await load({

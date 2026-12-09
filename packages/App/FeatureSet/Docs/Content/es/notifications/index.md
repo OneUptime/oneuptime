@@ -47,7 +47,7 @@ Abre **Ajustes de usuario**, a la derecha de la barra que está debajo de la bar
 | **Alertas y notificaciones** | **Métodos de notificación**, **Cómo contactarme**, **Ajustes de notificaciones** y **Preferencias de correo**, que fija cuántos correos suman tus novedades |
 | **Avisos de guardia y llamadas** | **Registros de guardia**: cada vez que te avisaron en este proyecto, y lo que se envió; **Números de teléfono entrantes**: el número al que te llama una política de llamadas entrantes |
 | **Perfil y calendario** | **Feed de calendario**: tus turnos en tu aplicación de calendario, y recordatorios antes de que empiecen; **Campos personalizados**: datos que tu proyecto pide a sus miembros |
-| **Espacio de trabajo** | **Slack**, **Microsoft Teams** y **Mattermost**: tu propia cuenta, en cada espacio de trabajo que el proyecto ha conectado |
+| **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matrix**: tu propia cuenta, en cada espacio de trabajo que el proyecto ha conectado |
 
 **Primeros pasos** y **Alertas y notificaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** solo aparece si el proyecto ha conectado Slack, Microsoft Teams o Mattermost.
 
@@ -69,7 +69,7 @@ Cada método que verifiques después recibe las mismas reglas: una regla para ca
 
 | Sección | Lo que comprueba |
 | --- | --- |
-| **Para que podamos contactarte** | Tienes un método, cada método que añadiste está verificado, y al menos uno está en un canal que el proyecto ha activado |
+| **Para que podamos contactarte** | Tienes un método, cada método que añadiste está verificado, al menos uno está en un canal que el proyecto ha activado, y ninguno es un número o una dirección de correo cuyos últimos avisos no se entregaron |
 | **Cómo quieres que te avisen** | Cada gravedad tiene una regla, en cada una de las cuatro pestañas de **Cómo contactarme** |
 | **Mantenerse informado** | Te enteras de cuándo empieza un turno, y cada canal que activaste en **Ajustes de notificaciones** tiene detrás un método verificado |
 | **Deseable** | Un número para llamadas entrantes, tus cuentas de Slack y Microsoft Teams, un enlace de calendario y tus campos de perfil |
@@ -82,18 +82,18 @@ Cada método que verifiques después recibe las mismas reglas: una regla para ca
 | --- | --- |
 | **Ya está todo listo** | Los avisos te llegan, y no queda nada por hacer |
 | **Todavía quedan algunas cosas por configurar** | Una gravedad no tiene regla, o un paso aún no está hecho |
-| **Todavía nada puede contactarte** | Ninguno de tus métodos se puede usar: ninguno está verificado, o cada uno verificado está en un canal que este proyecto ha desactivado |
+| **Todavía nada puede contactarte** | Ninguno de tus métodos se puede usar: ninguno está verificado, o cada uno verificado está en un canal que este proyecto ha desactivado o es un número o una dirección de correo cuyos últimos avisos no se entregaron |
 | **Ya lo tienes todo configurado y ahora no estás de guardia** | Todo está listo para el día en que una política te nombre |
 
 Mientras quede un paso, los **Ajustes de usuario** se abren en esta lista, y en **Métodos de notificación** cuando ya no queda nada esencial. Un enlace a cualquier otra página de los **Ajustes de usuario** sigue abriendo esa página.
 
-Cuando estás en una política de guardia y tu configuración no está terminada, la campana de la parte superior de cada página muestra **Termina de configurar tus notificaciones**, y por qué: nada puede contactarte, una gravedad no tiene regla, o tu proyecto pide un método telefónico que no has verificado. Abre esta lista, o **Cómo contactarme** para el teléfono. **Ocultar durante una semana** la oculta en este navegador, y desaparece sola en cuanto tu configuración está terminada.
+Cuando estás en una política de guardia y tu configuración no está terminada, la campana de la parte superior de cada página muestra **Termina de configurar tus notificaciones**, y por qué: tus últimos avisos no se entregaron, nada puede contactarte, una gravedad no tiene regla, o tu proyecto pide un método telefónico que no has verificado. Abre esta lista, o **Cómo contactarme** para el teléfono. **Ocultar durante una semana** la oculta en este navegador, y desaparece sola en cuanto tu configuración está terminada.
 
 ## Cuando ninguna regla coincide
 
 Un aviso puede llegarte para un tipo y una gravedad para los que no tienes regla: por ejemplo, una gravedad añadida después de que te unieras. OneUptime te avisa igualmente, por lo que tienes verificado:
 
-1. Cada método gratuito que tengas: dispositivos push, direcciones de correo, Slack, Microsoft Teams y Mattermost.
+1. Cada método gratuito que tengas: dispositivos push, direcciones de correo, Slack, Microsoft Teams y Mattermost. Slack y Microsoft Teams solo se usan mientras la conexión del proyecto con ellos funcione.
 2. Si no tienes ninguno, un método de pago, en este orden: SMS, una llamada, WhatsApp, Telegram. Es el primero que tengas verificado, en un canal que el proyecto ha activado.
 3. Si tampoco tienes ninguno de esos, un webhook.
 

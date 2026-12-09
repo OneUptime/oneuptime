@@ -32,6 +32,7 @@ describe("EnterpriseFeature", () => {
       "custom-notification-channels",
     );
     expect(EnterpriseFeature.SessionLength).toBe("session-length");
+    expect(EnterpriseFeature.HelpAndSupport).toBe("help-and-support");
     expect(ENTERPRISE_FEATURE_WILDCARD).toBe("*");
   });
 
@@ -42,6 +43,7 @@ describe("EnterpriseFeature", () => {
         "backups",
         "custom-notification-channels",
         "custom-roles",
+        "help-and-support",
         "instance-health",
         "ip-allowlists",
         "scim",

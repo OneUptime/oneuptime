@@ -755,10 +755,11 @@ async function advanceStep(args: {
     });
   } catch (err) {
     /*
-     * Nothing picks a Scheduled execution up without its queue job, and the
-     * step is no longer waiting, so it could not be approved again either.
-     * Put the pause back — unless a Worker has taken the run after all — so
-     * the request can simply be retried.
+     * A Scheduled execution without its queue job waits for
+     * Runbook:RequeueLostScheduledRuns to queue it again, minutes later
+     * (#12934), and the step is no longer waiting, so it could not be
+     * approved again either. Put the pause back — unless a Worker has taken
+     * the run after all — so the request can simply be retried.
      */
     let isPauseRestored: boolean = false;
 

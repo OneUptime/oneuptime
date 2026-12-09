@@ -13,6 +13,7 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ANNOUNCEMENT_LIST]: new Route(`/announcements`),
   [PageMap.SCHEDULED_EVENT_LIST]: new Route(`/scheduled-events`),
   [PageMap.SCHEDULED_EVENT_DETAIL]: new Route(`/scheduled-events/:id`),
+  [PageMap.REQUESTS]: new Route(`/requests`),
   [PageMap.RSS]: new Route(`/rss`),
   [PageMap.SUBSCRIBE_EMAIL]: new Route(`/subscribe/email`),
   [PageMap.SUBSCRIBE_SMS]: new Route(`/subscribe/sms`),
@@ -77,6 +78,9 @@ const RouteMap: Dictionary<Route> = {
   ),
   [PageMap.PREVIEW_SCHEDULED_EVENT_DETAIL]: new Route(
     `/status-page/${RouteParams.StatusPageId}/scheduled-events/:id`,
+  ),
+  [PageMap.PREVIEW_REQUESTS]: new Route(
+    `/status-page/${RouteParams.StatusPageId}/requests`,
   ),
   [PageMap.PREVIEW_RSS]: new Route(
     `/status-page/${RouteParams.StatusPageId}/rss`,

@@ -1,4 +1,5 @@
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
+import ConfigLogFormat from "../../../Server/Types/ConfigLogFormat";
 import { inspect } from "util";
 import { QueryFailedError } from "typeorm";
 import {
@@ -18,7 +19,8 @@ import {
  * back, and to the OpenTelemetry log exporter. A credential that survives any
  * one of those three is still leaked, so every test here asserts against all
  * three at once, at every log level -- including the levels that stay on in
- * production.
+ * production -- and in both of the shapes LOG_FORMAT prints a line in
+ * (#12829): text, and one JSON object that carries the record's attributes.
  *
  * The bodies below are the ones the removed call sites used to pass. Deleting
  * those calls is the fix; this file is the guarantee that re-adding one cannot
@@ -128,132 +130,145 @@ const logAtEveryLevel: LogAtEveryLevelFunction = (
   }
 };
 
-describe("logger never writes credentials to any sink", () => {
-  beforeEach(() => {
-    emitted.length = 0;
+describe.each([ConfigLogFormat.TEXT, ConfigLogFormat.JSON])(
+  "logger never writes credentials to any sink, with LOG_FORMAT=%s",
+  (format: ConfigLogFormat) => {
+    beforeEach(() => {
+      emitted.length = 0;
 
-    // DEBUG is the level both advisories are about: on for troubleshooting.
-    jest.spyOn(logger, "getLogLevel").mockReturnValue(ConfigLogLevel.DEBUG);
+      // DEBUG is the level both advisories are about: on for troubleshooting.
+      jest.spyOn(logger, "getLogLevel").mockReturnValue(ConfigLogLevel.DEBUG);
+      jest.spyOn(logger, "getLogFormat").mockReturnValue(format);
 
-    consoleSpies = {
-      info: jest.spyOn(console, "info").mockImplementation(() => {}),
-      error: jest.spyOn(console, "error").mockImplementation(() => {}),
-      warn: jest.spyOn(console, "warn").mockImplementation(() => {}),
-      debug: jest.spyOn(console, "debug").mockImplementation(() => {}),
-      trace: jest.spyOn(console, "trace").mockImplementation(() => {}),
-    } as unknown as ConsoleSpies;
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
-  it("keeps a Slack token exchange out of stdout, recent logs and telemetry", () => {
-    logAtEveryLevel({
-      code: "1234567890.9876543210." + SENTINEL,
-      client_id: "1234567890.1111111111",
-      client_secret: SENTINEL,
-      redirect_uri: "https://oneuptime.com/api/slack/auth/p/u",
+      consoleSpies = {
+        info: jest.spyOn(console, "info").mockImplementation(() => {}),
+        error: jest.spyOn(console, "error").mockImplementation(() => {}),
+        warn: jest.spyOn(console, "warn").mockImplementation(() => {}),
+        debug: jest.spyOn(console, "debug").mockImplementation(() => {}),
+        trace: jest.spyOn(console, "trace").mockImplementation(() => {}),
+      } as unknown as ConsoleSpies;
     });
 
-    logAtEveryLevel({
-      ok: true,
-      access_token: "xoxb-1111-2222-" + SENTINEL,
-      authed_user: { id: "U1", access_token: "xoxp-3333-" + SENTINEL },
+    afterEach(() => {
+      jest.restoreAllMocks();
     });
 
-    expect(collectSinkText()).not.toContain(SENTINEL);
-    // The sinks did receive the records -- this is not passing by logging nothing.
-    expect(emitted.length).toBe(ALL_LEVELS.length * 2);
-  });
+    it("keeps a Slack token exchange out of stdout, recent logs and telemetry", () => {
+      logAtEveryLevel({
+        code: "1234567890.9876543210." + SENTINEL,
+        client_id: "1234567890.1111111111",
+        client_secret: SENTINEL,
+        redirect_uri: "https://oneuptime.com/api/slack/auth/p/u",
+      });
 
-  it("keeps a Microsoft Teams token response out of every sink", () => {
-    logAtEveryLevel({
-      token_type: "Bearer",
-      expires_in: 3599,
-      access_token: "eyJ0eXAiOiJKV1QifQ.ey" + SENTINEL,
-      refresh_token: "0.AQ" + SENTINEL,
+      logAtEveryLevel({
+        ok: true,
+        access_token: "xoxb-1111-2222-" + SENTINEL,
+        authed_user: { id: "U1", access_token: "xoxp-3333-" + SENTINEL },
+      });
+
+      expect(collectSinkText()).not.toContain(SENTINEL);
+      // The sinks did receive the records -- this is not passing by logging nothing.
+      expect(emitted.length).toBe(ALL_LEVELS.length * 2);
+
+      // In the format's shape -- not passing by printing the other one.
+      const printed: string = String(consoleSpies.info.mock.calls[0]?.[0]);
+
+      if (format === ConfigLogFormat.JSON) {
+        expect(JSON.parse(printed)).toMatchObject({ level: "INFO" });
+      } else {
+        expect(printed).toMatch(/^\S+Z INFO \{/);
+      }
     });
 
-    expect(collectSinkText()).not.toContain(SENTINEL);
-  });
+    it("keeps a Microsoft Teams token response out of every sink", () => {
+      logAtEveryLevel({
+        token_type: "Bearer",
+        expires_in: 3599,
+        access_token: "eyJ0eXAiOiJKV1QifQ.ey" + SENTINEL,
+        refresh_token: "0.AQ" + SENTINEL,
+      });
 
-  it("keeps a stringified login body out of every sink", () => {
-    logAtEveryLevel(
-      "Login request data: " +
-        JSON.stringify(
-          { data: { email: "user@example.com", password: SENTINEL } },
-          null,
-          2,
-        ),
-    );
-
-    const output: string = collectSinkText();
-
-    expect(output).not.toContain(SENTINEL);
-    // Redaction removed the secret, not the log line.
-    expect(output).toContain("Login request data");
-  });
-
-  it("keeps MFA material out of every sink", () => {
-    logAtEveryLevel({
-      data: {
-        code: TOTP_SENTINEL,
-        credential: { rawId: SENTINEL, response: { signature: SENTINEL } },
-      },
+      expect(collectSinkText()).not.toContain(SENTINEL);
     });
 
-    const output: string = collectSinkText();
+    it("keeps a stringified login body out of every sink", () => {
+      logAtEveryLevel(
+        "Login request data: " +
+          JSON.stringify(
+            { data: { email: "user@example.com", password: SENTINEL } },
+            null,
+            2,
+          ),
+      );
 
-    expect(output).not.toContain(SENTINEL);
-    expect(output).not.toContain(TOTP_SENTINEL);
-  });
+      const output: string = collectSinkText();
 
-  it("redacts credentials carried in log attributes", () => {
-    logAtEveryLevel("some message", {
-      projectId: "1234",
-      accessToken: SENTINEL,
+      expect(output).not.toContain(SENTINEL);
+      // Redaction removed the secret, not the log line.
+      expect(output).toContain("Login request data");
     });
 
-    const output: string = collectSinkText();
+    it("keeps MFA material out of every sink", () => {
+      logAtEveryLevel({
+        data: {
+          code: TOTP_SENTINEL,
+          credential: { rawId: SENTINEL, response: { signature: SENTINEL } },
+        },
+      });
 
-    expect(output).not.toContain(SENTINEL);
-    expect(output).toContain("1234");
-  });
+      const output: string = collectSinkText();
 
-  it("redacts a credential inside an Error message and its stack", () => {
-    logAtEveryLevel(
-      new Error(`Slack token exchange failed: client_secret=${SENTINEL}`),
-    );
+      expect(output).not.toContain(SENTINEL);
+      expect(output).not.toContain(TOTP_SENTINEL);
+    });
 
-    expect(collectSinkText()).not.toContain(SENTINEL);
-  });
+    it("redacts credentials carried in log attributes", () => {
+      logAtEveryLevel("some message", {
+        projectId: "1234",
+        accessToken: SENTINEL,
+      });
 
-  it("drops database bind parameters carried on QueryFailedError", () => {
-    const verificationToken: string = `0abc1234_${"A".repeat(43)}`;
-    const driverError: Error & { code?: string } = Object.assign(
-      new Error("database connection lost"),
-      { code: "ECONNRESET" },
-    );
-    const error: QueryFailedError = new QueryFailedError(
-      'UPDATE "UserTelegram" SET "isVerified" = $1 WHERE "verificationCode" = $2',
-      [true, verificationToken],
-      driverError,
-    );
+      const output: string = collectSinkText();
 
-    logAtEveryLevel(error);
+      expect(output).not.toContain(SENTINEL);
+      expect(output).toContain("1234");
+    });
 
-    const output: string = collectSinkText();
-    expect(output).not.toContain(verificationToken);
-    expect(output).toContain("[REDACTED]");
-    expect(output).toContain("UserTelegram");
-  });
+    it("redacts a credential inside an Error message and its stack", () => {
+      logAtEveryLevel(
+        new Error(`Slack token exchange failed: client_secret=${SENTINEL}`),
+      );
 
-  it("still logs an ordinary message unchanged", () => {
-    logger.debug("Exchanging Slack authorization code for an access token.");
+      expect(collectSinkText()).not.toContain(SENTINEL);
+    });
 
-    expect(logger.getRecentLogs(1)[0]?.message).toBe(
-      "Exchanging Slack authorization code for an access token.",
-    );
-  });
-});
+    it("drops database bind parameters carried on QueryFailedError", () => {
+      const verificationToken: string = `0abc1234_${"A".repeat(43)}`;
+      const driverError: Error & { code?: string } = Object.assign(
+        new Error("database connection lost"),
+        { code: "ECONNRESET" },
+      );
+      const error: QueryFailedError = new QueryFailedError(
+        'UPDATE "UserTelegram" SET "isVerified" = $1 WHERE "verificationCode" = $2',
+        [true, verificationToken],
+        driverError,
+      );
+
+      logAtEveryLevel(error);
+
+      const output: string = collectSinkText();
+      expect(output).not.toContain(verificationToken);
+      expect(output).toContain("[REDACTED]");
+      expect(output).toContain("UserTelegram");
+    });
+
+    it("still logs an ordinary message unchanged", () => {
+      logger.debug("Exchanging Slack authorization code for an access token.");
+
+      expect(logger.getRecentLogs(1)[0]?.message).toBe(
+        "Exchanging Slack authorization code for an access token.",
+      );
+    });
+  },
+);

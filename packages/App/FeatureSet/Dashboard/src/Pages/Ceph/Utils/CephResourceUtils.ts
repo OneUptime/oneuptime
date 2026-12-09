@@ -15,6 +15,11 @@ import OneUptimeDate from "Common/Types/Date";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import { CEPH_READINGS_STALE_MS } from "./CephHealth";
+import {
+  GrowthForecast,
+  GrowthSample,
+  getLinearGrowthForecast,
+} from "Common/Types/Capacity/GrowthForecast";
 
 /*
  * Shared helpers for the Ceph list/detail pages. The pages read the
@@ -298,7 +303,10 @@ export interface GrowthProjection {
 /**
  * Least-squares linear fit of a byte series over time → "target crossed
  * in ~N days" (v2 WI-8 cluster-capacity projection, reused per-pool by
- * V3 WI-29). Pure client math — no server-side forecasting.
+ * V3 WI-29). Pure client math — no server-side forecasting. The fit is
+ * the one OneUptime forecasts everything that fills by
+ * (Common/Types/Capacity/GrowthForecast), never cut off here: the pages
+ * cut it off themselves.
  */
 export function linearGrowthDaysToTarget(
   samples: Array<GrowthFitSample>,
@@ -316,34 +324,31 @@ export function linearGrowthDaysToTarget(
   const sampleSpanMs: number = sorted[sorted.length - 1]!.t - sorted[0]!.t;
   const latestValue: number = sorted[sorted.length - 1]!.v;
 
-  const n: number = sorted.length;
-  const meanT: number =
-    sorted.reduce((sum: number, s: GrowthFitSample) => {
-      return sum + s.t;
-    }, 0) / n;
-  const meanV: number =
-    sorted.reduce((sum: number, s: GrowthFitSample) => {
-      return sum + s.v;
-    }, 0) / n;
-  let num: number = 0;
-  let den: number = 0;
-  for (const s of sorted) {
-    num += (s.t - meanT) * (s.v - meanV);
-    den += (s.t - meanT) * (s.t - meanT);
-  }
-  const slopePerMs: number = den > 0 ? num / den : 0;
-
   if (latestValue >= targetValue) {
     return { daysToTarget: 0, sampleSpanMs: sampleSpanMs };
   }
-  if (slopePerMs > 0) {
-    return {
-      daysToTarget:
-        (targetValue - latestValue) / (slopePerMs * 1000 * 60 * 60 * 24),
-      sampleSpanMs: sampleSpanMs,
-    };
+
+  const forecast: GrowthForecast = getLinearGrowthForecast({
+    samples: sorted.map((s: GrowthFitSample): GrowthSample => {
+      return { time: s.t, value: s.v };
+    }),
+    capacity: targetValue,
+    maximumDays: Number.POSITIVE_INFINITY,
+  });
+
+  if (forecast.state === "days") {
+    return { daysToTarget: forecast.days, sampleSpanMs: sampleSpanMs };
   }
-  return { daysToTarget: Number.POSITIVE_INFINITY, sampleSpanMs: sampleSpanMs };
+
+  if (forecast.state === "full") {
+    return { daysToTarget: 0, sampleSpanMs: sampleSpanMs };
+  }
+
+  return {
+    daysToTarget:
+      forecast.state === "not-growing" ? Number.POSITIVE_INFINITY : null,
+    sampleSpanMs: sampleSpanMs,
+  };
 }
 
 export default {

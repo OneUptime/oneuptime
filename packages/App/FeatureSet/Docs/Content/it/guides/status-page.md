@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 Un dominio personalizzato e il suo certificato SSL gratuito sono inclusi in tutti i piani. Il piano Free ha una pagina di stato per progetto: se ne hai già una, apri i suoi **Domini personalizzati** e parti dal passaggio che aggiunge il tuo dominio. Una nuova pagina di stato è pubblica; renderla privata richiede il piano Growth.
 @tab Self-hosted
-Il tuo server ha bisogno di un suo nome host, come `oneuptime.example.com`, con un record A che punta al server, e deve rispondere sulle porte 80 e 443. Imposta `STATUS_PAGE_CNAME_RECORD` su quel nome in `config.env` (`statusPage.cnameRecord` nel chart Helm), al posto del valore di esempio. I certificati gratuiti richiedono anche `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`): una chiave privata creata con openssl e codificata in base64. Riavvia OneUptime dopo averli cambiati. **Aggiungi dominio personalizzato** controlla prima il server, ed elenca cosa manca ancora.
+Il tuo server ha bisogno di un suo nome host, come `oneuptime.example.com`, con un record A che punta al server, e deve rispondere sulle porte 80 e 443. Imposta `STATUS_PAGE_CNAME_RECORD` su quel nome in `config.env` (`statusPage.cnameRecord` nel chart Helm), al posto del valore di esempio. I certificati gratuiti arrivano con `PROVISION_SSL=true` (`ssl.provision`), oppure con `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`) dietro un tuo proxy. Riavvia OneUptime dopo averli cambiati. **Aggiungi dominio personalizzato** controlla prima il server, ed elenca cosa manca ancora.
 :::
 
 ## Passaggi
@@ -88,11 +88,11 @@ Apri **Configurazione DNS** dalla riga del dominio e fai clic su **Verifica ora*
 :::
 
 :::details Lo Stato dice che non è stato possibile emettere un certificato gratuito
-Un record CAA sul tuo dominio che non include `letsencrypt.org` blocca il certificato. Su un server self-hosted, Let's Encrypt deve raggiungere il server sulla porta 80. Risolvi la causa: OneUptime continua a riprovare da solo, e **Verifica ora** in **Configurazione DNS** ordina di nuovo il certificato, al massimo una volta ogni 15 minuti per dominio.
+Lo Stato riporta il motivo dato da Let's Encrypt e cosa fare, come un record CAA che non include `letsencrypt.org` o, in self-hosting, una porta 80 chiusa. Risolvi la causa: OneUptime continua a riprovare da solo, e **Verifica ora** in **Configurazione DNS** ordina di nuovo il certificato, al massimo una volta ogni 15 minuti per dominio.
 :::
 
 :::details Self-hosted: il server non è pronto per i domini personalizzati
-**Aggiungi dominio personalizzato** dice **Questo server non è ancora pronto per i domini personalizzati**, con una riga per ogni cosa che manca ancora e cosa cambiare: le impostazioni in [Cosa ti serve](#cosa-ti-serve). Senza `LETS_ENCRYPT_ACCOUNT_KEY`, un dominio verificato dice **Verificato. Usa l'HTTPS del tuo proxy.**: servi il suo HTTPS dal tuo proxy. [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains#prima-di-iniziare) ha i dettagli.
+**Aggiungi dominio personalizzato** dice **Questo server non è ancora pronto per i domini personalizzati**, con una riga per ogni cosa che manca ancora e cosa cambiare: le impostazioni in [Cosa ti serve](#cosa-ti-serve). Senza certificati gratuiti, un dominio verificato dice **Verificato. Usa l'HTTPS del tuo proxy.**: servi il suo HTTPS dal tuo proxy. [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains#prima-di-iniziare) ha i dettagli.
 :::
 
 ## Passaggi successivi

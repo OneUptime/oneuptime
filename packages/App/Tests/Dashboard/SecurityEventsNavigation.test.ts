@@ -409,23 +409,25 @@ describe("the Security Events menu", () => {
 
 /*
  * "Products → Security Events → Workspace → Slack (or Microsoft Teams, or
- * Mattermost)", as the Security Cases docs send people: the rules that post
- * cases to channels. Drawn by useWorkspaceSideMenuSection, so it lists only
- * what the project has connected, and kept out of SECURITY_EVENTS_MENU, whose
- * entries every project has.
+ * Mattermost, or Matrix)", as the Security Cases docs send people: the
+ * rules that post cases to channels. Drawn by useWorkspaceSideMenuSection,
+ * so it lists only what the project has connected, and kept out of
+ * SECURITY_EVENTS_MENU, whose entries every project has.
  */
 describe("the Workspace section", () => {
-  test("is the security cases' Slack, Microsoft Teams and Mattermost pages, and the page that connects one", () => {
+  test("is the security cases' Slack, Microsoft Teams, Mattermost and Matrix pages, and the page that connects one", () => {
     expect(SECURITY_EVENTS_WORKSPACE_PAGES).toEqual({
       slack: "SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK",
       microsoftTeams: "SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
       mattermost: "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST",
+      matrix: "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX",
       connect: "SECURITY_EVENTS_WORKSPACE_CONNECTIONS",
     });
     expect(getSecurityEventsWorkspacePages()).toEqual([
       "SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK",
       "SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
       "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST",
+      "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX",
       "SECURITY_EVENTS_WORKSPACE_CONNECTIONS",
     ]);
   });
@@ -468,6 +470,7 @@ describe("the Workspace section", () => {
       "workspace-connection-slack",
       "workspace-connection-microsoft-teams",
       "workspace-connection-mattermost",
+      "workspace-connection-matrix",
       "workspace-connections",
     ]);
     // Monitors' are the same words, one level under its own root.
@@ -475,11 +478,13 @@ describe("the Workspace section", () => {
       MonitorsRoutePath["MONITORS_WORKSPACE_CONNECTION_SLACK"],
       MonitorsRoutePath["MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS"],
       MonitorsRoutePath["MONITORS_WORKSPACE_CONNECTION_MATTERMOST"],
+      MonitorsRoutePath["MONITORS_WORKSPACE_CONNECTION_MATRIX"],
       MonitorsRoutePath["MONITORS_WORKSPACE_CONNECTIONS"],
     ]).toEqual([
       "workspace-connection-slack",
       "workspace-connection-microsoft-teams",
       "workspace-connection-mattermost",
+      "workspace-connection-matrix",
       "workspace-connections",
     ]);
     expect(routeFor("SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK")).toBe(
@@ -493,12 +498,15 @@ describe("the Workspace section", () => {
     expect(routeFor("SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST")).toBe(
       `/dashboard/${PROJECT_ID}/security-events/workspace-connection-mattermost`,
     );
+    expect(routeFor("SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX")).toBe(
+      `/dashboard/${PROJECT_ID}/security-events/workspace-connection-matrix`,
+    );
     expect(routeFor("SECURITY_EVENTS_WORKSPACE_CONNECTIONS")).toBe(
       `/dashboard/${PROJECT_ID}/security-events/workspace-connections`,
     );
   });
 
-  test("its pages say where they are: Slack, Microsoft Teams and Mattermost under Workspace, and the connect page as Workspace itself", () => {
+  test("its pages say where they are: Slack, Microsoft Teams, Mattermost and Matrix under Workspace, and the connect page as Workspace itself", () => {
     expect(
       getSecurityEventsWorkspacePages().map(
         (page: string): Array<string> | undefined => {
@@ -509,6 +517,7 @@ describe("the Workspace section", () => {
       ["Security Events", "Workspace", "Slack"],
       ["Security Events", "Workspace", "Microsoft Teams"],
       ["Security Events", "Workspace", "Mattermost"],
+      ["Security Events", "Workspace", "Matrix"],
       ["Security Events", "Workspace"],
     ]);
   });

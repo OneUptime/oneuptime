@@ -125,9 +125,14 @@ import {
   NOTIFICATION_METHODS_TAB_QUERY_PARAM,
   NotificationMethodsTab,
   getNotificationMethodsTabByName,
+  getNotificationMethodsTabForChannel,
   getNotificationMethodsTabQuery,
   readNotificationMethodsTab,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/NotificationMethodsTabQuery";
+import { getFixLink } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallTestPage/OnCallTestPageWords";
+import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { OnCallTestPageFix } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import ConnectedWorkspaces from "../../../../App/FeatureSet/Dashboard/src/Utils/Workspace/ConnectedWorkspaces";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
@@ -183,6 +188,81 @@ describe("the tab an address asks for", () => {
         [NOTIFICATION_METHODS_TAB_QUERY_PARAM]: tab,
       });
     }
+  });
+
+  test("maps every channel name to its Notification Methods tab", () => {
+    expect(getNotificationMethodsTabForChannel("Email")).toBe(
+      NotificationMethodsTab.DirectContact,
+    );
+    expect(getNotificationMethodsTabForChannel("SMS")).toBe(
+      NotificationMethodsTab.DirectContact,
+    );
+    expect(getNotificationMethodsTabForChannel("Call")).toBe(
+      NotificationMethodsTab.DirectContact,
+    );
+    expect(getNotificationMethodsTabForChannel("WhatsApp")).toBe(
+      NotificationMethodsTab.DirectContact,
+    );
+    expect(getNotificationMethodsTabForChannel("Telegram")).toBe(
+      NotificationMethodsTab.DirectContact,
+    );
+    expect(getNotificationMethodsTabForChannel("Push")).toBe(
+      NotificationMethodsTab.PushNotifications,
+    );
+    expect(getNotificationMethodsTabForChannel("Webhook")).toBe(
+      NotificationMethodsTab.Webhooks,
+    );
+    expect(getNotificationMethodsTabForChannel("Slack")).toBe(
+      NotificationMethodsTab.WorkspaceApps,
+    );
+    expect(getNotificationMethodsTabForChannel("MicrosoftTeams")).toBe(
+      NotificationMethodsTab.WorkspaceApps,
+    );
+    expect(getNotificationMethodsTabForChannel("Microsoft Teams")).toBe(
+      NotificationMethodsTab.WorkspaceApps,
+    );
+    expect(getNotificationMethodsTabForChannel("Mattermost")).toBe(
+      NotificationMethodsTab.WorkspaceApps,
+    );
+    expect(getNotificationMethodsTabForChannel("CustomChannel")).toBe(
+      NotificationMethodsTab.CustomChannels,
+    );
+    expect(getNotificationMethodsTabForChannel("unknown")).toBeNull();
+    expect(getNotificationMethodsTabForChannel(null)).toBeNull();
+  });
+
+  test("test-page NotificationMethods fix links open the failed channel's tab", () => {
+    expect(
+      getFixLink({
+        fix: OnCallTestPageFix.NotificationMethods,
+        channel: OnCallPageChannel.Push,
+      }),
+    ).toEqual({
+      pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      query: { tab: "push-notifications" },
+      text: "Open Notification Methods",
+    });
+
+    expect(
+      getFixLink({
+        fix: OnCallTestPageFix.NotificationMethods,
+        channel: OnCallPageChannel.Webhook,
+      }).query,
+    ).toEqual({ tab: "webhooks" });
+
+    expect(
+      getFixLink({
+        fix: OnCallTestPageFix.NotificationMethods,
+        channel: OnCallPageChannel.Slack,
+      }).query,
+    ).toEqual({ tab: "workspace-apps" });
+
+    expect(
+      getFixLink({
+        fix: OnCallTestPageFix.NotificationMethods,
+        channel: OnCallPageChannel.SMS,
+      }).query,
+    ).toBeUndefined();
   });
 });
 

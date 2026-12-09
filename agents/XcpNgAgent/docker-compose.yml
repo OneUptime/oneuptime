@@ -10,7 +10,7 @@ services:
     # until the version moves with the files). A new pin starts again at its
     # own version; Tests/Ops/validate-collector-configs.sh validates the
     # config against it.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # One agent reads one Xen Orchestra, and every pool it manages. Two
     # containers cannot share a name, so a second Xen Orchestra's agent on
     # the same machine, installed into a directory of its own, runs under a

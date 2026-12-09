@@ -24,7 +24,9 @@ import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenan
 import { WorkspaceNotificationRuleUtil } from "../../Types/Workspace/NotificationRules/NotificationRuleUtil";
 import TeamMemberService from "./TeamMemberService";
 import User from "../../Models/DatabaseModels/User";
-import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  getExistingTeamChannelGroups,
+} from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import CreateChannelNotificationRule from "../../Types/Workspace/NotificationRules/CreateChannelNotificationRule";
 import WorkspaceBase, {
   WorkspaceChannel,
@@ -43,6 +45,7 @@ import WorkspaceMessagePayload, {
   WorkspaceMessageBlock,
   WorkspacePayloadMarkdown,
   WorkspacePayloadMention,
+  WorkspacePayloadRule,
 } from "../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceMentions from "../Utils/Workspace/WorkspaceMentions";
 import WorkspaceProjectAuthToken, {
@@ -51,6 +54,7 @@ import WorkspaceProjectAuthToken, {
   MiscData,
   SlackMiscData,
   MattermostMiscData,
+  MatrixMiscData,
 } from "../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import SlackOrganization, {
@@ -103,6 +107,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
+import PartialEntity from "../../Types/Database/PartialEntity";
 import CallerPermission from "../Utils/Permission/CallerPermission";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
@@ -137,6 +142,7 @@ import SlackAccountByEmail, {
   SlackEmailAccount,
 } from "../Utils/Workspace/Slack/SlackAccountByEmail";
 import MattermostConnection from "../Utils/Workspace/Mattermost/MattermostConnection";
+import MatrixConnection from "../Utils/Workspace/Matrix/MatrixConnection";
 import MattermostUtil, {
   MattermostUser,
 } from "../Utils/Workspace/Mattermost/Mattermost";
@@ -155,6 +161,14 @@ import WorkspacePostReads from "../Utils/Workspace/WorkspacePostReads";
 export interface MessageBlocksByWorkspaceType {
   workspaceType: WorkspaceType;
   messageBlocks: Array<WorkspaceMessageBlock>;
+}
+
+/*
+ * An existing channel the record's rules name, with the rules that name it
+ * (#12939): how a post in it went is written on them.
+ */
+export interface WorkspaceRuleChannel extends WorkspaceChannel {
+  notificationRules?: Array<WorkspacePayloadRule> | undefined;
 }
 
 /*
@@ -757,6 +771,45 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     await this.keepUpdatesAnEditLeavesOut(updateBy);
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * A rule written again - another channel, say - forgets what its channel
+   * refused (#12939): the next post says how the channels it names now do.
+   * A passive write, after the update itself has passed every check.
+   */
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<WorkspaceNotificationRule>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<WorkspaceNotificationRule>> {
+    const writtenRule: unknown = (
+      onUpdate.updateBy.data as unknown as Record<string, unknown>
+    )["notificationRule"];
+
+    if (writtenRule === undefined || writtenRule === null) {
+      return onUpdate;
+    }
+
+    for (const ruleId of updatedItemIds) {
+      try {
+        await this.updateColumnsByIdWithoutHooks({
+          id: ruleId,
+          data: {
+            brokenSince: null,
+            brokenReason: null,
+          } as unknown as PartialEntity<WorkspaceNotificationRule>,
+          skipUpdateDateColumn: true,
+        });
+      } catch (err) {
+        logger.warn(
+          `Could not clear what the channel of notification rule ${ruleId.toString()} refused.`,
+        );
+        logger.warn(err);
+      }
+    }
+
+    return onUpdate;
   }
 
   /*
@@ -1575,10 +1628,11 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     if (
       data.workspaceType !== WorkspaceType.Slack &&
       data.workspaceType !== WorkspaceType.MicrosoftTeams &&
-      data.workspaceType !== WorkspaceType.Mattermost
+      data.workspaceType !== WorkspaceType.Mattermost &&
+      data.workspaceType !== WorkspaceType.Matrix
     ) {
       throw new BadDataException(
-        "Test notifications can only be sent to Slack, Microsoft Teams or Mattermost.",
+        "Test notifications can only be sent to Slack, Microsoft Teams, Mattermost or Matrix.",
       );
     }
 
@@ -1623,6 +1677,14 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     if (data.workspaceType === WorkspaceType.Mattermost) {
       if (!MattermostConnection.isMattermostId(data.channelId)) {
         throw new BadDataException("The Mattermost channel id is not valid.");
+      }
+
+      return;
+    }
+
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      if (!MatrixConnection.isMatrixRoomId(data.channelId)) {
+        throw new BadDataException("The Matrix room id is not valid.");
       }
 
       return;
@@ -2970,19 +3032,20 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   }): Promise<Array<WorkspaceMessagePayload>> {
     const destinations: Array<WorkspaceMessagePayload> = [];
 
-    const existingChannels: Array<WorkspaceChannel> = data.onlyRecordChannels
-      ? []
-      : await this.getExistingChannelNamesBasedOnEventType({
-          projectId: data.projectId,
-          notificationRuleEventType: this.getNotificationRuleEventType(
-            data.notificationFor,
-          ),
-          workspaceType: data.workspaceType,
-          notificationFor: data.notificationFor,
-          updateKinds: data.updateKinds,
-          onlyWhereRule: data.onlyWhereRule,
-          post: data.post,
-        });
+    const existingChannels: Array<WorkspaceRuleChannel> =
+      data.onlyRecordChannels
+        ? []
+        : await this.getExistingChannelNamesBasedOnEventType({
+            projectId: data.projectId,
+            notificationRuleEventType: this.getNotificationRuleEventType(
+              data.notificationFor,
+            ),
+            workspaceType: data.workspaceType,
+            notificationFor: data.notificationFor,
+            updateKinds: data.updateKinds,
+            onlyWhereRule: data.onlyWhereRule,
+            post: data.post,
+          });
 
     const recordChannels: Array<WorkspaceChannel> = data.onlySharedChannels
       ? []
@@ -3014,6 +3077,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         channelNames: [existingChannel.name],
         channelIds: [], // we use channel names here as we don't have channel ids.
         teamId: existingChannel.teamId,
+        // The rules that name it: how the post goes is written on them (#12939).
+        ...(existingChannel.notificationRules
+          ? { notificationRules: existingChannel.notificationRules }
+          : {}),
       });
     }
 
@@ -3589,6 +3656,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ];
   }
 
@@ -3604,10 +3672,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
 
     if (
       data.workspaceType === WorkspaceType.Slack ||
-      data.workspaceType === WorkspaceType.Mattermost
+      data.workspaceType === WorkspaceType.Mattermost ||
+      data.workspaceType === WorkspaceType.Matrix
     ) {
-      const userId: string = (miscData as SlackMiscData | MattermostMiscData)
-        .botUserId;
+      const userId: string = (
+        miscData as SlackMiscData | MattermostMiscData | MatrixMiscData
+      ).botUserId;
 
       if (!userId) {
         throw new BadDataException(
@@ -3638,7 +3708,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
     // The message these are for: its rules are matched once for it.
     post?: WorkspacePostReads | undefined;
-  }): Promise<Array<WorkspaceChannel>> {
+  }): Promise<Array<WorkspaceRuleChannel>> {
     logger.debug("getExistingChannelNamesBasedOnEventType called with data:", {
       projectId: data.projectId?.toString(),
     } as LogAttributes);
@@ -3733,11 +3803,41 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       }
     }
 
+    // The rules that name each channel, and whether it refused them already (#12939).
+    const rulesOfChannel: Map<
+      WorkspaceChannel,
+      Array<WorkspacePayloadRule>
+    > = new Map<WorkspaceChannel, Array<WorkspacePayloadRule>>();
+
     const existingChannels: Array<WorkspaceChannel> =
       this.getExistingChannelNamesFromNotificationRules({
         notificationRules: rules,
         workspaceType: data.workspaceType,
         projectAuth: projectAuth,
+        onRuleChannel: (ruleIndex: number, channel: WorkspaceChannel): void => {
+          const rule: WorkspaceNotificationRule | undefined =
+            notificationRules[ruleIndex];
+
+          if (!rule?.id) {
+            return;
+          }
+
+          const channelRules: Array<WorkspacePayloadRule> =
+            rulesOfChannel.get(channel) || [];
+
+          if (
+            !channelRules.some((known: WorkspacePayloadRule): boolean => {
+              return known.id === rule.id!.toString();
+            })
+          ) {
+            channelRules.push({
+              id: rule.id.toString(),
+              isBroken: Boolean(rule.brokenSince),
+            });
+          }
+
+          rulesOfChannel.set(channel, channelRules);
+        },
       }) || [];
 
     logger.debug("Existing channels:", {
@@ -3747,7 +3847,16 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       projectId: data.projectId?.toString(),
     } as LogAttributes);
 
-    return existingChannels;
+    return existingChannels.map(
+      (channel: WorkspaceChannel): WorkspaceRuleChannel => {
+        const channelRules: Array<WorkspacePayloadRule> | undefined =
+          rulesOfChannel.get(channel);
+
+        return channelRules && channelRules.length > 0
+          ? { ...channel, notificationRules: channelRules }
+          : channel;
+      },
+    );
   }
 
   /*
@@ -6256,6 +6365,15 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       | Pick<WorkspaceProjectAuthToken, "miscData" | "workspaceProjectId">
       | null
       | undefined;
+    /*
+     * Told of each channel a rule names, by the rule's place in
+     * notificationRules, with the channel kept for it - the first rule's,
+     * when two name one channel: which rules a post's outcome is written
+     * on (#12939).
+     */
+    onRuleChannel?:
+      | ((ruleIndex: number, channel: WorkspaceChannel) => void)
+      | undefined;
   }): Array<WorkspaceChannel> {
     logger.debug(
       "getExistingChannelNamesFromNotificationRules called with data:",
@@ -6296,43 +6414,48 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       return teamId || "";
     };
 
-    for (const notificationRule of data.notificationRules) {
-      const workspaceRules: BaseNotificationRule = notificationRule;
+    for (
+      let ruleIndex: number = 0;
+      ruleIndex < data.notificationRules.length;
+      ruleIndex++
+    ) {
+      const workspaceRules: BaseNotificationRule =
+        data.notificationRules[ruleIndex]!;
 
       if (workspaceRules.shouldPostToExistingChannel) {
-        const existingChannelNames: Array<string> =
-          workspaceRules.existingChannelNames.split(",");
+        const teamChannelGroups: Array<{
+          teamId?: string | undefined;
+          channelNames: Array<string>;
+        }> = getExistingTeamChannelGroups(workspaceRules);
 
-        logger.debug("Existing channel names from rule:", {} as LogAttributes);
-        logger.debug(existingChannelNames, {} as LogAttributes);
+        logger.debug("Existing channel groups from rule:", {} as LogAttributes);
+        logger.debug(teamChannelGroups, {} as LogAttributes);
 
-        for (const channelName of existingChannelNames) {
-          if (!channelName) {
-            logger.debug(
-              "Empty channel name found. Skipping.",
-              {} as LogAttributes,
+        for (const group of teamChannelGroups) {
+          for (const channelName of group.channelNames) {
+            const channel: WorkspaceChannel = {
+              id: channelName,
+              name: channelName,
+              workspaceType: data.workspaceType,
+              ...(group.teamId && {
+                teamId: group.teamId,
+              }),
+            };
+
+            const keptChannel: WorkspaceChannel | undefined = channels.find(
+              (c: WorkspaceChannel) => {
+                return (
+                  c.name === channelName &&
+                  workspaceOf(c.teamId) === workspaceOf(channel.teamId)
+                );
+              },
             );
-            continue;
-          }
 
-          const channel: WorkspaceChannel = {
-            id: channelName,
-            name: channelName,
-            workspaceType: data.workspaceType,
-            ...(workspaceRules.existingTeam && {
-              teamId: workspaceRules.existingTeam,
-            }),
-          };
+            if (!keptChannel) {
+              channels.push(channel);
+            }
 
-          if (
-            !channels.some((c: WorkspaceChannel) => {
-              return (
-                c.name === channelName &&
-                workspaceOf(c.teamId) === workspaceOf(channel.teamId)
-              );
-            })
-          ) {
-            channels.push(channel);
+            data.onRuleChannel?.(ruleIndex, keptChannel || channel);
           }
         }
       }
@@ -6565,6 +6688,8 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
           eventType: true,
           // A channel opened later says which rule opened it.
           name: true,
+          // Whether its channel refused its posts already (#12939).
+          brokenSince: true,
         },
         props: {
           isRoot: true,

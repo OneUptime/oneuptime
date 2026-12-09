@@ -22,7 +22,7 @@ RunCron(
       logger.error(
         "Monitor template change: the sweep of stalled changes failed.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

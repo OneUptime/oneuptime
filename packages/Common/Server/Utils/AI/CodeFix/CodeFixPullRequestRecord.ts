@@ -16,6 +16,10 @@ import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import URL from "../../../../Types/API/URL";
 import AIRunEventType from "../../../../Types/AI/AIRunEventType";
 import FixVerificationStatus from "../../../../Types/AI/FixVerificationStatus";
+import {
+  FixReproductionEvidence,
+  parseFixReproductionEvidence,
+} from "../../../../Types/AI/FixReproductionStatus";
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
@@ -43,6 +47,8 @@ export interface OpenedPullRequestFields {
   // Outcome of the worker's build/test verification before it opened the PR.
   runnerVerificationStatus?: FixVerificationStatus | undefined;
   runnerVerificationSummary?: string | undefined;
+  // Structured Red-to-Green reproduction verification evidence (issue #13198).
+  reproductionEvidence?: FixReproductionEvidence | undefined;
 }
 
 export interface RecordedPullRequest {
@@ -92,6 +98,8 @@ export default class CodeFixPullRequestRecord {
     }
 
     const runnerVerificationStatus: unknown = data["runnerVerificationStatus"];
+    const reproductionEvidence: FixReproductionEvidence | undefined =
+      parseFixReproductionEvidence(data["reproductionEvidence"]) ?? undefined;
 
     return {
       codeRepositoryId: new ObjectID(codeRepositoryId),
@@ -114,6 +122,7 @@ export default class CodeFixPullRequestRecord {
       runnerVerificationSummary: CodeFixPullRequestRecord.readText(
         data["runnerVerificationSummary"],
       ),
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
     };
   }
 
@@ -229,6 +238,17 @@ export default class CodeFixPullRequestRecord {
       // The column is varchar(500) — truncate, never reject.
       pullRequest.runnerVerificationSummary =
         fields.runnerVerificationSummary.substring(0, 500);
+    }
+
+    if (fields.reproductionEvidence) {
+      /*
+       * Stored inside the existing server-only productionBaseline JSONB column
+       * (no new Postgres column). FixProductionVerifier.saveBaseline preserves
+       * `reproduction` if a post-merge production baseline is written later.
+       */
+      pullRequest.productionBaseline = {
+        reproduction: fields.reproductionEvidence,
+      };
     }
 
     /*

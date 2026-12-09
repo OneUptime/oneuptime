@@ -39,7 +39,7 @@ const IconDropdown: FunctionComponent<ComponentProps> = (
       isMenuItem={true}
     >
       <div className="flex-shrink-0 h-5 w-5 text-gray-400">
-        {props.icon ? <Icon icon={props.icon} /> : <></>}
+        {props.icon ? <Icon icon={props.icon} className="h-5 w-5" /> : <></>}
       </div>
       <span className="min-w-0 flex-1 truncate font-medium">{props.title}</span>
       {props.rightElement && (

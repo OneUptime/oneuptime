@@ -68,7 +68,7 @@ RunCron(
       logger.error(
         `${PUBLISH_SESSION_REPLAY_BUDGET_METRICS_JOB_NAME}: the sweep failed.`,
       );
-      logger.error(err);
+      throw err;
     }
   },
 );

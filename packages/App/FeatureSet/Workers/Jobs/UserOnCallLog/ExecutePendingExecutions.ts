@@ -72,6 +72,7 @@ import {
   forEachKeysetPage,
   forEachWithConcurrency,
 } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 
 /*
  * How many logs a page of the worker reads, and how many of them are worked
@@ -152,11 +153,18 @@ export const USER_LOG_SELECT: Select<UserOnCallLog> = {
  *
  * It stops between pages, and between logs, at its deadline: a log it did
  * not reach is still paging, and the next minute's run gets to it.
+ *
+ * A page it could not work on, and a log whose failed try could not even be
+ * recorded, are told to the job's report: its run ends as failed once every
+ * other log was worked on (#13052). A try that failed and waits for the
+ * next is not: that is how a log goes on.
  */
 export const executePendingUserOnCallLogs: (
   deadline?: JobDeadline,
+  report?: CronRunReport,
 ) => Promise<void> = async (
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<void> => {
   // Each project's states, read once for the whole run.
   const stateCache: OnCallStateCache = new OnCallStateCache();
@@ -244,6 +252,7 @@ export const executePendingUserOnCallLogs: (
           "UserOnCallLog:ExecutePendingExecutions: could not read where a page of logs' records stand; the page waits for the next run.",
         );
         logger.error(err);
+        report.failed(err);
         return;
       }
 
@@ -277,6 +286,8 @@ export const executePendingUserOnCallLogs: (
         items: pendingNotificationLogs,
         concurrency: USER_LOG_CONCURRENCY,
         deadline: deadline,
+        report: report,
+        what: "on-call logs",
         work: (pendingNotificationLog: UserOnCallLog): Promise<void> => {
           return executePendingNotificationLog(
             pendingNotificationLog,

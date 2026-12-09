@@ -84,6 +84,10 @@ export default class OnCallDutyPolicyWorkspaceMessages {
         workspaceType: WorkspaceType.Mattermost,
         messageBlocks: mattermostBlocks,
       },
+      {
+        workspaceType: WorkspaceType.Matrix,
+        messageBlocks: mattermostBlocks,
+      },
     ];
   }
 }

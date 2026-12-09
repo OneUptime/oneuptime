@@ -12,6 +12,9 @@ import { SlackAppSigningSecret } from "../EnvironmentConfig";
 import crypto from "crypto";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import WorkspaceAppOutcomes from "../Utils/Workspace/WorkspaceAppOutcomes";
+import SlackRequestWorkspaceUtil from "../Utils/Workspace/Slack/SlackRequestWorkspace";
+import { JSONObject } from "../../Types/JSON";
 
 /*
  * Slack sends the digest as "v0=" followed by the 64 hex characters of a
@@ -28,7 +31,40 @@ const UNIX_TIMESTAMP_REGEX: RegExp = /^\d+$/;
 const MAX_REQUEST_AGE_IN_SECONDS: number = 5 * 60;
 const REPLAY_CACHE_NAMESPACE: string = "slack-request-replay";
 
+const isPlainObject: (value: unknown) => value is Record<string, unknown> = (
+  value: unknown,
+): value is Record<string, unknown> => {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+};
+
 export default class SlackAuthorization {
+  /*
+   * The Slack workspace and Enterprise organization ids a request's body
+   * names, as parsed (SlackRequestWorkspace): a slash command's fields, an
+   * event's, or a press's `payload`. Read of a request refused for its
+   * signature, only to be looked up among the workspaces this server is
+   * connected to (#13058). A body that cannot be read names none.
+   */
+  public static getNamedWorkspaceIds(body: unknown): Array<string> {
+    try {
+      let payload: unknown = body;
+
+      if (isPlainObject(payload) && typeof payload["payload"] === "string") {
+        payload = JSON.parse(payload["payload"]);
+      }
+
+      if (!isPlainObject(payload)) {
+        return [];
+      }
+
+      return SlackRequestWorkspaceUtil.getConnectionIds(
+        SlackRequestWorkspaceUtil.read(payload as JSONObject),
+      );
+    } catch {
+      return [];
+    }
+  }
+
   @CaptureSpan()
   public static async isAuthorizedSlackRequest(
     req: OneUptimeRequest,
@@ -130,12 +166,29 @@ export default class SlackAuthorization {
         "Slack Signature Verification Failed.",
         getLogAttributesFromRequest(req),
       );
+
+      /*
+       * Signed, fresh and well formed, and still not this server's signing
+       * secret's: refused for 10 minutes, with nothing accepted since,
+       * OneUptime Health says SLACK_APP_SIGNING_SECRET is wrong (#12944) -
+       * counting only requests that name a Slack workspace this server is
+       * connected to, as anyone can send one that does not match (#13058).
+       * Told, never waited for.
+       */
+      void WorkspaceAppOutcomes.slackRequest(
+        false,
+        SlackAuthorization.getNamedWorkspaceIds(req.body),
+      );
+
       return Response.sendErrorResponse(
         req,
         res,
         new BadDataException("Slack Signature Verification Failed."),
       );
     }
+
+    // Slack's request matches the signing secret: it works (#12944).
+    void WorkspaceAppOutcomes.slackRequest(true);
 
     /*
      * URL verification and options loading have no side effects and need their

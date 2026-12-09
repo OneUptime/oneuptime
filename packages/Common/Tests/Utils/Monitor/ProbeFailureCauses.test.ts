@@ -376,6 +376,21 @@ const TOO_OLD_FOR_REQUEST_BODY_NAMING_RELEASE: string = writeProbeFailureCause(
   { version: "17.2.0" },
 );
 
+/*
+ * #13061: the two first ones as a OneUptime that runs a release writes
+ * them, naming that release, which every way to start a probe starts.
+ */
+const TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE: string =
+  writeProbeFailureCause(
+    ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
+    { version: "18.3.0" },
+  );
+const TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE: string =
+  writeProbeFailureCause(
+    ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease,
+    { version: "18.3.0" },
+  );
+
 const EVERY_STORED: ReadonlyArray<string> = [
   ...AS_WRITTEN_BY_HAND.map((entry: { english: string }): string => {
     return entry.english;
@@ -392,6 +407,8 @@ const EVERY_STORED: ReadonlyArray<string> = [
   TOO_OLD_FOR_REQUEST_BODY,
   TOO_OLD_FOR_ONE_TIME_CODES_NAMING_RELEASE,
   TOO_OLD_FOR_REQUEST_BODY_NAMING_RELEASE,
+  TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE,
+  TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE,
 ];
 
 describe("the probe writes every cause from the table, byte for byte as it did by hand", () => {
@@ -1092,6 +1109,48 @@ describe("the other causes the checks write (#8656)", () => {
     expect(
       readProbeFailureCause(
         "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime the next release or later.",
+      ),
+    ).toBeNull();
+  });
+
+  test("a step kept on a OneUptime that runs a release names that release (#13061)", () => {
+    expect(TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE).toBe(
+      "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime 18.3.0, the release this OneUptime runs.",
+    );
+    expect(TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE).toBe(
+      "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime 18.3.0, the release this OneUptime runs.",
+    );
+    expect(
+      readProbeFailureCause(TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE),
+    ).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
+      values: { version: "18.3.0" },
+    });
+    expect(
+      readProbeFailureCause(TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE),
+    ).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease,
+      values: { version: "18.3.0" },
+    });
+    expect(
+      wordProbeFailureCause({
+        translator: dashboardTranslator("de"),
+        failureCause: TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE,
+      }),
+    ).toBe(
+      "Diese Prüfung braucht einen Einmalcode, und diese Sonde ist zu alt, um einen zu erzeugen, daher wurde die Prüfung nicht ausgeführt. Aktualisieren Sie die Sonde auf OneUptime 18.3.0, das Release, das dieses OneUptime ausführt.",
+    );
+    // The wordings from before are read as they were, never as this one.
+    expect(readProbeFailureCause(TOO_OLD_FOR_ONE_TIME_CODES)?.cause).toBe(
+      ProbeFailureCause.ProbeTooOldForOneTimeCodes,
+    );
+    expect(
+      readProbeFailureCause(TOO_OLD_FOR_REQUEST_BODY_NAMING_RELEASE)?.cause,
+    ).toBe(ProbeFailureCause.ProbeTooOldForRequestBodyNamingRelease);
+    // A release holds no space: anything else in its place is not the sentence.
+    expect(
+      readProbeFailureCause(
+        "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime the next release, the release this OneUptime runs.",
       ),
     ).toBeNull();
   });

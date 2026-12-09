@@ -59,7 +59,7 @@ Appen registrerer derefter din iPhone eller iPad i hvert af dine projekter. Hver
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
 
-Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når enheden, også om natten på lydløs. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal kritiske advarsler tillades i iOS-indstillingerne, slås de til, så snart du vender tilbage til appen.
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en advarsel når enheden, også om natten på lydløs. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal kritiske advarsler tillades i iOS-indstillingerne, slås de til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når enheden
 
@@ -96,7 +96,7 @@ flowchart TB
 Åbn **Settings** i appen, og slå **Critical On-Call Alerts** til under **Notifications**.
 
 ### Tillad kritiske advarsler
-Når iOS spørger, om OneUptime On-Call må sende kritiske advarsler, trykker du på **Tillad**. iOS tilføjer så en kontakt **Kritiske advarsler** for appen under **Indstillinger → Notifikationer → OneUptime On-Call**, hvor du kan ombestemme dig senere. Linjen under appens kontakt siger, om alarmer vil ringe igennem.
+Når iOS spørger, om OneUptime On-Call må sende kritiske advarsler, trykker du på **Tillad**. iOS tilføjer så en kontakt **Kritiske advarsler** for appen under **Indstillinger → Notifikationer → OneUptime On-Call**, hvor du kan ombestemme dig senere. Linjen under appens kontakt siger, om advarsler vil ringe igennem.
 
 ### Vælg en alarmlyd og dens lydstyrke
 Tryk på **Alarm Sound** under kontakten. Ud over enhedens egen lyd til kritiske advarsler tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. Vælg derefter den lydstyrke, en alarm spiller med: 25 %, 50 %, 75 % eller 100 %, standarden.
@@ -109,7 +109,7 @@ Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel
 
 ## Undgå, at alarmer bliver holdt tilbage
 
-Uden kritiske advarsler kan et Fokus eller en opsummering holde alarmer tilbage:
+Uden kritiske advarsler kan et Fokus eller en opsummering holde advarsler tilbage:
 
 - **Fokus.** Føj OneUptime On-Call til de apps, hvert Fokus tillader, under **Indstillinger → Fokus**.
 - **Planlagt opsummering.** Hold OneUptime On-Call uden for den, under **Indstillinger → Notifikationer → Planlagt opsummering**: en notifikation i opsummeringen venter til opsummeringens næste tidspunkt.

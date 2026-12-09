@@ -180,9 +180,11 @@ describe("InstanceHealthNotification", () => {
             isDisabled: false,
             isBlocked: false,
           },
+          // And the language on their account, which they are written in (#12803).
           select: {
             _id: true,
             email: true,
+            language: true,
           },
         }),
       );

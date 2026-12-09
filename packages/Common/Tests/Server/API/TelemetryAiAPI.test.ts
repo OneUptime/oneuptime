@@ -179,7 +179,8 @@ async function call(uri: string, body: unknown): Promise<CallResult> {
 const READINESS: TelemetryAiReadinessJSON = {
   lane: TelemetryAiLane.Profile,
   isAiEnabled: true,
-  isLaneOn: true,
+  isInsightsOn: true,
+  isFixOn: true,
   connectedRepositoryCount: 1,
   blocker: null,
   automaticFixesToday: 0,

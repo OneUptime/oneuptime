@@ -54,12 +54,15 @@ export const PROBES_TOO_OLD_COPY: {
   olderThan: string;
 } = {
   /*
-   * Under the lists, in the monitor forms. It names no release: the first
-   * release of a feature is not known until it ships (ProbeCapability), and
-   * the latest image has every one.
+   * Under the lists, in the monitor forms. It never names the first release
+   * of a feature, which is not known until it ships (ProbeCapability): it
+   * names the image of the release this OneUptime runs, which every way to
+   * start a probe starts (#12960) and which has every feature this
+   * OneUptime checks a probe for (#13061). The latest image can be newer
+   * than a self-hosted OneUptime that has not upgraded yet.
    */
   howToUpdate: translationKey(
-    "To update a probe, start it again with the latest probe image.",
+    "To update a probe, start it again with the image of the release this OneUptime runs.",
   ),
   updateLink: translationKey("How to update a custom probe"),
   // A probe's version, on its page, when it says no release at all.

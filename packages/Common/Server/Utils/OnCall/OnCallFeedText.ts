@@ -19,6 +19,7 @@ import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
 } from "../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { isOnCallLevelNotDeliveredMessage } from "../../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
   getOnCallPassOnLevelCount,
   getOnCallPassOnLevelName,
@@ -550,7 +551,8 @@ const isSaidInItsOwnWords: (input: OnCallStepFeedTextInput) => boolean = (
 
   if (
     readOnCallEmptyLevelLine(input.statusMessage) ||
-    isOnCallLevelSkippedByEscalationMessage(input.statusMessage)
+    isOnCallLevelSkippedByEscalationMessage(input.statusMessage) ||
+    isOnCallLevelNotDeliveredMessage(input.statusMessage)
   ) {
     return true;
   }
@@ -606,6 +608,16 @@ const getStepHeadline: (input: OnCallStepFeedTextInput) => MarkdownText = (
      */
     if (isOnCallLevelSkippedByEscalationMessage(input.statusMessage)) {
       return mdText`${policy} skipped ${getLevel(input)}: the page was escalated past it.`;
+    }
+
+    /*
+     * A level none of whose pages was delivered (OnCallUndeliveredLevel,
+     * #12945): the run moved on from it at once, rather than wait for
+     * people none of whose pages arrived. How each page failed is the line
+     * of its own before it.
+     */
+    if (isOnCallLevelNotDeliveredMessage(input.statusMessage)) {
+      return mdText`${policy} reached nobody at ${getLevel(input)}: no page was delivered${getMovedOnClause(input)}.`;
     }
 
     const emptyLevelLine: OnCallEmptyLevelLine | null =
@@ -1221,6 +1233,33 @@ export default class OnCallFeedText {
         mdText`${getPolicy(data.policyLink)} is not paging${asObservers} yet.`,
       );
     }
+
+    if (message) {
+      sentences.push(asSentence(message));
+    }
+
+    return FeedMarkdown.join(sentences, " ").toString();
+  }
+
+  /*
+   * A run that went through its levels and reached nobody, held until a
+   * schedule of its policy begins its on-call hours (#12654): "On-call
+   * policy PolicyX found nobody on call: schedule Office hours is in its
+   * off hours. Waiting for on-call hours. Paging starts Mon 08:00
+   * (Europe/Copenhagen)." The last sentences are the run's status message.
+   */
+  public static getRunHeldForOnCallHoursMarkdown(data: {
+    policyLink: MarkdownText;
+    scheduleName?: string | undefined;
+    waitingMessage?: string | undefined;
+  }): string {
+    const scheduleName: string = (data.scheduleName || "").trim();
+    const message: string = (data.waitingMessage || "").trim();
+    const sentences: Array<MarkdownText> = [
+      scheduleName
+        ? mdText`${getPolicy(data.policyLink)} found nobody on call: schedule **${scheduleName}** is in its off hours.`
+        : mdText`${getPolicy(data.policyLink)} found nobody on call: its schedules are in their off hours.`,
+    ];
 
     if (message) {
       sentences.push(asSentence(message));

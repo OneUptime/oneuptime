@@ -16,6 +16,7 @@ import { PublicNoteKind } from "../Notes/PublicNoteApprovalEngine";
 import PublicNoteApprovalRequests from "../Notes/PublicNoteApprovalRequests";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import MattermostUtil from "./Mattermost/Mattermost";
+import MatrixUtil from "./Matrix/Matrix";
 import MicrosoftTeamsUtil from "./MicrosoftTeams/MicrosoftTeams";
 import SlackUtil from "./Slack/Slack";
 import WorkspaceBase from "./WorkspaceBase";
@@ -623,6 +624,9 @@ export default class WorkspacePublicNoteApprovalMessages {
         break;
       case WorkspaceType.Mattermost:
         workspaceUtil = MattermostUtil;
+        break;
+      case WorkspaceType.Matrix:
+        workspaceUtil = MatrixUtil;
         break;
       default:
         return false;

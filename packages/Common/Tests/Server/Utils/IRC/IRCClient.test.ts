@@ -1639,7 +1639,7 @@ describe("IRCClient — TLS", () => {
       ),
     );
     expect(error.message).toContain(
-      "A self-hosted OneUptime can trust a private certificate authority through NODE_EXTRA_CA_CERTS.",
+      "A self-hosted OneUptime can trust a private certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes.",
     );
     expect(fakeServer.lines).toEqual([]);
   });

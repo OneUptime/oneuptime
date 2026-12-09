@@ -121,7 +121,7 @@ En server vars certifikat den själv har signerat, eller som din egen CA har sig
 När många steg anropar tjänster som din egen CA har signerat, spara dess certifikat i en [runbook-variabel](/docs/runbooks/variables) och skriv bara `{{global.variables.INTERNAL_CA}}` i **CA-certifikat**. Steget läser variabeln varje gång det körs, så när CA:n byts ändrar du variabeln en gång. En vanlig variabel räcker, eftersom ett certifikat inte är en hemlighet; en hemlig fungerar också, och döljs i det som steget registrerar. En variabel som inte finns, eller som inte innehåller något certifikat, får steget att misslyckas innan något skickas, och felet namnger variabeln. Så länge **Tillåt självsignerade certifikat** är på läser steget inte variabeln.
 
 > [!TIP]
-> För att i stället lita på din egen CA för alla begäranden på en gång, monitorer inräknade, sätter en självhostad installation `NODE_EXTRA_CA_CERTS` på sina containrar.
+> För att i stället lita på din egen CA för alla begäranden på en gång, monitorer inräknade, anger en självhostad installation `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Se [Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare).
 
 Via API:et och Terraform är brytaren stegkonfigurationens `allowSelfSignedCertificates`, `true` eller `false`, och CA-certifikatet är dess `caCertificate`: PEM:en som text, eller en enda variabelreferens. En sparning avvisas när `caCertificate` är ingetdera, eller innehåller en privat nyckel.
 
@@ -220,6 +220,8 @@ Be AI att analysera, sammanfatta eller besluta något mitt i körningen. Svaret 
 | **Ta med utlösarkontext** | När den är påslagen ser AI:n vad som startade körningen: den kopplade incidenten, larmet eller underhållshändelsen (beskrivning, allvarlighetsgrad, aktuellt tillstånd, berörda monitorer, grundorsak, tillståndstidslinje och publika anteckningar), eller vem som körde runbooket manuellt. |
 
 För att hålla en människa i loopen slår du på **Kräv godkännande** på steget efter ett AI-steg: AI:n analyserar, en person läser svaret, och det åtgärdande steget körs först när personen godkänner det.
+
+När projektet har aktiverade [Externa MCP-servrar](/docs/ai/external-mcp-servers) kan ett AI-steg lista och anropa deras skrivskyddade verktyg – både verktyg som servern markerar som skrivskyddade och verktyg som en Projektadministratör har markerat som skrivskyddade – under körningen. Verktyg som kan ändra något anropas aldrig i ett AI-steg eftersom det inte finns något godkännandekort per anrop; lägg ändringar i ett senare steg med **Kräv godkännande** påslaget, eller godkänn dem i Fråga AI.
 
 **Vad AI:n aldrig ser.** Svaret från ett AI-steg sparas som stegoutput på körningen, och körningar kan läsas av alla med läsbehörighet för runbooks, en bredare publik än incidentens. Därför utelämnar utlösarkontexten **privata interna anteckningar** och **kanalmeddelanden från Slack och Microsoft Teams**. Outputen från tidigare steg genomsöks efter hemligheter (tokens, nycklar, autentiseringsuppgifter), som maskeras innan den skickas till modellen. Inbäddade bilder och långa kodade data, till exempel en skärmbild som klistrats in i en incidents beskrivning, utelämnas också, med en kort notering i stället.
 

@@ -73,7 +73,7 @@ const MessageQueueSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{

@@ -1102,4 +1102,60 @@ describe("SSLMonitorCriteria.isMonitorInstanceCriteriaFilterMet", () => {
       expect(result).toBeTruthy();
     });
   });
+
+  describe("SupportsPostQuantumKeyExchange", () => {
+    async function evaluatePqc(
+      sslResponse: SslMonitorResponse | undefined,
+      filterType: FilterType,
+      isOnline: boolean = true,
+    ): Promise<string | null> {
+      return evaluate(
+        buildDataToProcess({
+          isOnline,
+          sslResponse,
+          includeSslResponse: Boolean(sslResponse),
+        }),
+        {
+          checkOn: CheckOn.SupportsPostQuantumKeyExchange,
+          filterType,
+          value: undefined,
+        },
+      );
+    }
+
+    test("supported with group + True → met naming the hybrid group", async () => {
+      const response: SslMonitorResponse = {
+        isValidCertificate: true,
+        supportsPostQuantumKeyExchange: true,
+        postQuantumKeyExchangeGroup: "X25519MLKEM768",
+      };
+
+      expect(await evaluatePqc(response, FilterType.True)).toBe(
+        "Endpoint supports post-quantum hybrid TLS key exchange (X25519MLKEM768).",
+      );
+      expect(await evaluatePqc(response, FilterType.False)).toBeNull();
+    });
+
+    test("classical only + False → met, True → not met", async () => {
+      const response: SslMonitorResponse = {
+        isValidCertificate: true,
+        supportsPostQuantumKeyExchange: false,
+      };
+
+      expect(await evaluatePqc(response, FilterType.False)).toBe(
+        "Endpoint does not support post-quantum hybrid TLS key exchange (classical key exchange only).",
+      );
+      expect(await evaluatePqc(response, FilterType.True)).toBeNull();
+    });
+
+    test("unchecked / legacy probe response (undefined) matches neither True nor False", async () => {
+      const response: SslMonitorResponse = {
+        isValidCertificate: true,
+      };
+
+      expect(await evaluatePqc(response, FilterType.True)).toBeNull();
+      expect(await evaluatePqc(response, FilterType.False)).toBeNull();
+      expect(await evaluatePqc(undefined, FilterType.False, false)).toBeNull();
+    });
+  });
 });

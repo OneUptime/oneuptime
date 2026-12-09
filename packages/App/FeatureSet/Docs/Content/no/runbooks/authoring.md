@@ -121,7 +121,7 @@ En server med et sertifikat den har signert selv, eller som din egen CA har sign
 Når mange trinn kaller tjenester som din egen CA har signert, lagrer du sertifikatet dens i en [runbook-variabel](/docs/runbooks/variables) og skriver bare `{{global.variables.INTERNAL_CA}}` i **CA-sertifikat**. Trinnet leser variabelen hver gang det kjører, så når CA-en endres, endrer du variabelen én gang. En vanlig variabel er nok, siden et sertifikat ikke er en hemmelighet; en hemmelig fungerer også, og skjules i det trinnet registrerer. En variabel som ikke finnes, eller som ikke inneholder noe sertifikat, får trinnet til å feile før noe sendes, og feilen nevner variabelen. Så lenge **Tillat selvsignerte sertifikater** er på, leser ikke trinnet variabelen.
 
 > [!TIP]
-> For heller å stole på din egen CA for alle forespørsler på én gang, monitorer inkludert, setter en selvhostet installasjon `NODE_EXTRA_CA_CERTS` på containerne sine.
+> For heller å stole på din egen CA for alle forespørsler på én gang, monitorer inkludert, setter en selvhostet installasjon `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Se [Stol på din egen sertifiseringsinstans](/docs/self-hosted/private-network-access#stol-på-din-egen-sertifiseringsinstans).
 
 Gjennom API-et og Terraform er bryteren `allowSelfSignedCertificates` i trinnets konfigurasjon, `true` eller `false`, og CA-sertifikatet er dens `caCertificate`: PEM-en som tekst, eller én variabelreferanse alene. En lagring avvises når `caCertificate` er ingen av delene, eller inneholder en privat nøkkel.
 
@@ -220,6 +220,8 @@ Be AI om å analysere, oppsummere eller bestemme noe midt i kjøringen. Svaret b
 | **Ta med utløserkontekst** | Når den er slått på, ser AI-en hva som startet kjøringen: den tilknyttede hendelsen, varselet eller vedlikeholdshendelsen (beskrivelse, alvorlighetsgrad, nåværende tilstand, berørte monitorer, rotårsak, tilstandstidslinje og offentlige notater), eller hvem som kjørte runbooket manuelt. |
 
 For å holde et menneske i løkken slår du på **Krev godkjenning** på trinnet etter et AI-trinn: AI-en analyserer, en person leser svaret, og det utbedrende trinnet kjører først når personen godkjenner det.
+
+Når prosjektet har aktivert [Eksterne MCP-servere](/docs/ai/external-mcp-servers), kan et AI-trinn liste opp og kalle de skrivebeskyttede verktøyene deres – både verktøy serveren merker som skrivebeskyttede og verktøy en Prosjektadministrator har merket som skrivebeskyttede – under kjøringen. Verktøy som kan endre noe, kalles aldri i et AI-trinn fordi det ikke finnes noe godkjenningskort per kall; legg endringer i et senere trinn med **Krev godkjenning** på, eller godkjenn dem i Spør AI.
 
 **Hva AI-en aldri ser.** Svaret fra et AI-trinn lagres som trinnoutput på kjøringen, og kjøringer kan leses av alle med lesetilgang til runbooks, et bredere publikum enn hendelsens. Derfor utelater utløserkonteksten **private interne notater** og **kanalmeldinger fra Slack og Microsoft Teams**. Outputen fra tidligere trinn skannes etter hemmeligheter (tokens, nøkler, påloggingsinformasjon), som maskeres før den sendes til modellen. Innebygde bilder og lange kodede data, for eksempel et skjermbilde limt inn i beskrivelsen av en hendelse, utelates også, med et kort notat i stedet.
 

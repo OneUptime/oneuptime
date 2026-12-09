@@ -182,6 +182,18 @@ const CALLBACKS: Array<Callback> = [
     ],
   },
   {
+    file: "MatrixAPI.ts",
+    path: "/matrix/auth/user",
+    provider: "ConnectProvider.Matrix",
+    flows: ["WorkspaceOAuthFlow.MatrixUserSignIn"],
+    asksAgain: "WorkspaceOAuthCallbackAccess.assertStartedByIsMember(",
+    refusedAs: "ConnectCallbackError.NotAMember",
+    writes: [
+      "WorkspaceProjectAuthTokenService.findOneBy(",
+      "WorkspaceUserAuthTokenService.refreshAuthToken(",
+    ],
+  },
+  {
     file: "MicrosoftTeamsAPI.ts",
     path: "/microsoft-teams/admin-consent/callback",
     provider: "ConnectProvider.MicrosoftTeams",
@@ -279,6 +291,12 @@ const STARTS: Array<Start> = [
     file: "MattermostAPI.ts",
     path: "/mattermost/sign-in-link",
     flow: "WorkspaceOAuthFlow.MattermostUserSignIn",
+    asks: "CommonAPI.assertAuthenticatedProjectMember(",
+  },
+  {
+    file: "MatrixAPI.ts",
+    path: "/matrix/sign-in-link",
+    flow: "WorkspaceOAuthFlow.MatrixUserSignIn",
     asks: "CommonAPI.assertAuthenticatedProjectMember(",
   },
   {
@@ -516,6 +534,7 @@ describe("every connect callback answers through the one outer catch", () => {
       "SlackAPI.ts",
       "MicrosoftTeamsAPI.ts",
       "MattermostAPI.ts",
+      "MatrixAPI.ts",
       "GitHubAPI.ts",
     ]) {
       expect([file, ERROR_PARAM_WRITE.test(readCode(file))]).toEqual([

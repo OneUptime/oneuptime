@@ -48,6 +48,8 @@ const COPIED_FILES = [
   SCRIPT,
   "Scripts/Install/SyncPackageVersions.js",
   "Scripts/Install/MergeEnvTemplate.js",
+  // What MergeEnvTemplate.js writes config.env with (#13029).
+  "Scripts/Install/WriteConfig.js",
   // retry_registry_read, which the image pull goes through.
   "Scripts/GHA/retry.sh",
   // The root is ESM; Scripts/package.json is what keeps Scripts/ CommonJS.

@@ -54,6 +54,8 @@ env:
 
 OneUptime börjar föra den här registreringen när du uppgraderar till en version som har den; tid före det bedöms som alltid. Så länge ingen process registrerar att den tar emot behandlas tiden sedan den senaste registreringen som ett avbrott i högst en timme; därefter räknas tystnad igen, så att en registrering som inte längre skrivs inte länge kan dölja ett avbrott hos dina resurser. Registreringar sparas i 400 dagar, och när OneUptime inte kan läsa dem bedömer det tystnad som om det hade tagit emot hela tiden.
 
+OneUptime registrerar också telemetri som den tog emot och sedan förlorade, och varför: ClickHouse avvisade den tills OneUptime gav upp, den väntade i kön längre än OneUptime behåller den, köns Valkey förlorade det den höll, eller dess projekts scrub-regler kunde inte läsas. Den tiden utelämnas som resten. När köns Valkey förlorade det den höll nämner registreringen också köerna som hade jobb då, och hur många, till exempel aviseringar som ännu inte har skickats och arbetsflödeskörningar. OneUptime-hälsa i administratörspanelen visar båda registreringarna för den senaste veckan, varje gång med när den började och slutade, hur länge den varade och varför. Dess lista över det som kräver uppmärksamhet, `npm run doctor` och `diagnose.sh` nämner var och en i ett dygn efteråt, och supportpaketet innehåller den senaste månaden av båda.
+
 ## Nästa steg
 
 :::cards

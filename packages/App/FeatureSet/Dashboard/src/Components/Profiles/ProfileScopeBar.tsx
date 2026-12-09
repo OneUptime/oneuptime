@@ -400,16 +400,24 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
         data-testid="profiles-scope-when"
       >
         {props.onSearchQueryChange ? (
-          <div className="relative min-w-0 flex-[1_1_14rem]">
-            <Icon
-              icon={IconProp.Search}
-              className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-            />
+          <div className="group relative min-w-0 flex-[1_1_14rem]">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+            >
+              <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+            </span>
             <input
               type="text"
               value={props.searchQuery || ""}
               onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                 props.onSearchQueryChange!(event.target.value);
+              }}
+              onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                if (event.key === "Escape" && props.searchQuery) {
+                  event.preventDefault();
+                  props.onSearchQueryChange!("");
+                }
               }}
               placeholder={translator.translateText(
                 "Filter functions or files...",
@@ -417,7 +425,9 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
               aria-label={translator.translateText("Filter functions or files")}
               data-testid="profiles-search-input"
               data-unsaved-changes-ignore=""
-              className="w-full rounded-md border border-gray-300 bg-white py-1.5 pe-7 ps-8 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className={`w-full rounded-md border border-gray-300 bg-white py-1.5 ps-8 text-xs text-gray-900 placeholder:text-gray-400 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                props.searchQuery ? "pe-7" : "pe-2.5"
+              }`}
             />
             {props.searchQuery && props.searchQuery.length > 0 ? (
               <button
@@ -427,7 +437,7 @@ const ProfileScopeBar: FunctionComponent<ComponentProps> = (
                 onClick={() => {
                   props.onSearchQueryChange!("");
                 }}
-                className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="absolute inset-y-0 end-1.5 my-auto flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
               </button>

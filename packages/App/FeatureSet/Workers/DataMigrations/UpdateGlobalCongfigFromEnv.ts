@@ -4,9 +4,65 @@ import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { EmailServerType } from "Common/Models/DatabaseModels/GlobalConfig";
-import HelpAndSupportSeeding from "Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding";
+import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
+import logger from "Common/Server/Utils/Logger";
+import {
+  ClickhouseCapacitySeed,
+  getClickhouseCapacitySeedVariables,
+  readClickhouseCapacitySeed,
+} from "Common/Types/InstanceCapacity/ClickhouseCapacitySeed";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 
 const WHOLE_NUMBER: RegExp = /^\d+$/;
+
+/*
+ * A new server's ClickHouse capacity settings, from its configuration
+ * (clickhouseCapacity in the Helm chart, CLICKHOUSE_CAPACITY_* and
+ * CLICKHOUSE_DATA_PRUNING_* in config.env, #12783): whether ClickHouse's
+ * disk tells the master admins it is filling, and whether the oldest
+ * telemetry is pruned to make room. Each value checked as the ClickHouse
+ * page checks it (Types/InstanceCapacity/ClickhouseCapacitySeed); one that
+ * would be refused is left out, and the log says so. Never throws: a new
+ * server's other settings are never held up by these.
+ */
+export const seedClickhouseCapacitySettings: (
+  env: Readonly<Record<string, string | undefined>>,
+) => Promise<void> = async (
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<void> => {
+  const seed: ClickhouseCapacitySeed = readClickhouseCapacitySeed(env);
+
+  for (const problem of seed.problems) {
+    logger.warn(
+      `${problem.variable}=${problem.value} in this server's configuration was not used for the ClickHouse page of OneUptime Health: ${problem.problem}`,
+    );
+  }
+
+  const variables: Array<string> = getClickhouseCapacitySeedVariables(seed);
+
+  if (variables.length === 0) {
+    return;
+  }
+
+  try {
+    await GlobalConfigService.updateOneById({
+      id: ObjectID.getZeroObjectID(),
+      data: seed.values,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    logger.info(
+      `The ClickHouse page of OneUptime Health was set from this server's configuration: ${variables.join(", ")}. Changes made on that page are kept from now on.`,
+    );
+  } catch (err) {
+    logger.error(
+      `Could not set the ClickHouse page of OneUptime Health from this server's configuration (${variables.join(", ")}); set them on that page instead.`,
+    );
+    logger.error(err);
+  }
+};
 
 /*
  * The SMTP port a new installation's settings start with: SMTP_PORT, when
@@ -73,7 +129,7 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
          */
         ...(smtpHost ? { smtpHost: Hostname.fromString(smtpHost) } : {}),
         ...(smtpPort ? { smtpPort: smtpPort } : {}),
-        isSMTPSecure: process.env["SMTP_IS_SECURE"] === "true",
+        isSMTPSecure: parseBooleanEnvVar("SMTP_IS_SECURE", false),
         smtpFromEmail:
           process.env["SMTP_FROM_EMAIL"] || process.env["SMTP_EMAIL"] || "",
         smtpFromName: process.env["SMTP_FROM_NAME"] || "",
@@ -81,7 +137,7 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
         emailServerType: emailServerType,
 
         // diable signup
-        disableSignup: process.env["DISABLE_SIGNUP"] === "true",
+        disableSignup: parseBooleanEnvVar("DISABLE_SIGNUP", false),
 
         sendgridApiKey: process.env["SENDGRID_API_KEY"] || "",
       },
@@ -95,10 +151,14 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
      * (helpAndSupport in the Helm chart, HELP_AND_SUPPORT_* in config.env,
      * #10938), the moment its settings row is made: its first start may run
      * the startup migration that seeds it (SeedHelpAndSupportFromConfiguration)
-     * before the row exists. Written only while nothing is saved, like that
+     * before the row exists. Help and Support customisation is an Enterprise
+     * Edition feature (ee/Server/HelpAndSupport), so this is a no-op on the
+     * Community Edition. Written only while nothing is saved, like that
      * one, so the two never undo each other.
      */
-    await HelpAndSupportSeeding.seed();
+    await EnterpriseEdition.seedHelpAndSupportFromConfiguration();
+
+    await seedClickhouseCapacitySettings(process.env);
   }
 
   public override async rollback(): Promise<void> {

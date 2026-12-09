@@ -95,25 +95,72 @@ export function shortenFramePath(fullPath: string | undefined): string {
   return ".../" + parts.slice(-3).join("/");
 }
 
-export function formatFrameLocation(
+export interface FrameLocationParts {
+  // Prefix up to and including the last path separator, e.g. ".../services/".
+  directory: string;
+  // Basename, e.g. "inventory.ts" or "<anonymous>".
+  fileName: string;
+  // Line and optional column suffix, e.g. ":212:17" or ":41" or "".
+  coordinates: string;
+}
+
+/*
+ * Split a file path into its directory (including trailing separator) and
+ * basename so UI views can emphasize the file name while keeping the full
+ * concatenation lossless (directory + fileName === filePath).
+ */
+export function splitFilePath(filePath: string | undefined): {
+  directory: string;
+  fileName: string;
+} {
+  if (!filePath) {
+    return { directory: "", fileName: "" };
+  }
+
+  const lastForwardSlash: number = filePath.lastIndexOf("/");
+  const lastBackSlash: number = filePath.lastIndexOf("\\");
+  const splitIndex: number = Math.max(lastForwardSlash, lastBackSlash);
+
+  if (splitIndex < 0 || splitIndex === filePath.length - 1) {
+    return { directory: "", fileName: filePath };
+  }
+
+  return {
+    directory: filePath.slice(0, splitIndex + 1),
+    fileName: filePath.slice(splitIndex + 1),
+  };
+}
+
+export function splitFrameLocation(
   location: FrameDisplayLocation,
   options: { shorten: boolean },
-): string {
+): FrameLocationParts {
   const path: string = options.shorten
     ? shortenFramePath(location.fileName)
     : location.fileName || "";
 
   if (!path) {
-    return "";
+    return { directory: "", fileName: "", coordinates: "" };
   }
 
-  if (!location.lineNumber || location.lineNumber <= 0) {
-    return path;
-  }
+  const { directory, fileName } = splitFilePath(path);
+  const coordinates: string =
+    location.lineNumber && location.lineNumber > 0
+      ? `:${location.lineNumber}${
+          location.columnNumber ? `:${location.columnNumber}` : ""
+        }`
+      : "";
 
-  return `${path}:${location.lineNumber}${
-    location.columnNumber ? `:${location.columnNumber}` : ""
-  }`;
+  return { directory, fileName, coordinates };
+}
+
+export function formatFrameLocation(
+  location: FrameDisplayLocation,
+  options: { shorten: boolean },
+): string {
+  const parts: FrameLocationParts = splitFrameLocation(location, options);
+
+  return `${parts.directory}${parts.fileName}${parts.coordinates}`;
 }
 
 function getCommonPackage(
@@ -494,6 +541,11 @@ export interface StackTraceCrashPoint {
    * code when the crash point is, of any code when no frame is.
    */
   callers: Array<StackTraceCallerFrame>;
+  /*
+   * Matching callers beyond the initial maxCallers cap, nearest first, so
+   * the card can let the engineer expand the rest of the call chain inline.
+   */
+  extraCallers: Array<StackTraceCallerFrame>;
   frameCount: number;
   appFrameCount: number;
 }
@@ -510,16 +562,18 @@ export function getStackTraceCrashPoint(
   const isInApp: boolean = topAppFrameIndex >= 0;
   const crashIndex: number = isInApp ? topAppFrameIndex : 0;
   const callers: Array<StackTraceCallerFrame> = [];
+  const extraCallers: Array<StackTraceCallerFrame> = [];
 
-  for (
-    let index: number = crashIndex + 1;
-    index < frames.length && callers.length < maxCallers;
-    index++
-  ) {
+  for (let index: number = crashIndex + 1; index < frames.length; index++) {
     const frame: ResolvedStackFrame = frames[index]!;
 
     if (!isInApp || frame.inApp) {
-      callers.push({ frame, originalIndex: index });
+      const entry: StackTraceCallerFrame = { frame, originalIndex: index };
+      if (callers.length < maxCallers) {
+        callers.push(entry);
+      } else {
+        extraCallers.push(entry);
+      }
     }
   }
 
@@ -528,6 +582,7 @@ export function getStackTraceCrashPoint(
     originalIndex: crashIndex,
     isInApp,
     callers,
+    extraCallers,
     frameCount: frames.length,
     appFrameCount: frames.filter((frame: ResolvedStackFrame): boolean => {
       return frame.inApp;

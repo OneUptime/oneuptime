@@ -31,8 +31,10 @@ export { REFRESH_SIDEBAR_COUNT_EVENT, refreshSideMenuCounts };
 export interface ComponentProps<TBaseModel extends BaseModel> {
   link: Link;
   activeRoute?: Link["to"] | undefined;
+  activeRoutes?: Array<Link["to"]> | undefined;
   modelType?: { new (): TBaseModel } | undefined;
   badgeType?: BadgeType | undefined;
+  badgeLabel?: string | undefined;
   countQuery?: Query<TBaseModel> | undefined;
   requestOptions?: RequestOptions | undefined;
   icon?: undefined | IconProp;
@@ -229,8 +231,10 @@ const CountModelSideMenuItem: <TBaseModel extends BaseModel>(
     <SideMenuItem
       link={props.link}
       activeRoute={props.activeRoute}
+      activeRoutes={props.activeRoutes}
       badge={count}
       badgeType={props.badgeType}
+      badgeLabel={props.badgeLabel}
       icon={props.icon}
       className={props.className}
     />

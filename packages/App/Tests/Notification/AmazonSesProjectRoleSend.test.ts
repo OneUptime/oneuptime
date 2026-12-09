@@ -106,7 +106,9 @@ function mail(overrides: Partial<EmailMessage> = {}): EmailMessage {
   };
 }
 
-async function failureOf(send: Promise<void>): Promise<MailApiSendException> {
+async function failureOf(
+  send: Promise<unknown>,
+): Promise<MailApiSendException> {
   try {
     await send;
   } catch (error) {

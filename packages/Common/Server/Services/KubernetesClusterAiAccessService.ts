@@ -1257,12 +1257,16 @@ class KubernetesClusterAiAccessServiceClass {
     const liveStatus: RunnerLiveStatus = getRunnerLiveStatus(runner.lastAlive);
 
     /*
-     * A freshly created row is Disconnected with no heartbeat yet: that is
-     * "never connected", not a sign-off.
+     * A sign-off is told apart only while the Runner's last heartbeat is
+     * recent. A freshly created row is Disconnected with no heartbeat yet:
+     * that is "never connected". And once its last heartbeat is older than
+     * the alive window, Workers Runner:UpdateLiveStatus writes Disconnected
+     * on a Runner that stopped heartbeating too (#12963): a Runner that
+     * signed off and one that crashed read alike then, as offline.
      */
     const isSignedOff: boolean =
       runner.connectionStatus === RunnerConnectionStatus.Disconnected &&
-      liveStatus !== RunnerLiveStatus.NeverConnected;
+      liveStatus === RunnerLiveStatus.Connected;
 
     return {
       liveStatus,

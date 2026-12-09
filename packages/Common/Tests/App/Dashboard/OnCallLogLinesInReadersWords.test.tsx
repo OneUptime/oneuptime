@@ -1949,11 +1949,11 @@ describe("the rest of the logs' sentences, in every Dashboard language (#8434)",
     }),
   ];
 
-  // With a call still ringing (#11525).
-  test("forty-seven keys, each its own", () => {
-    expect(SENTENCES).toHaveLength(35);
+  // With a call still ringing (#11525), and a level none of whose pages was delivered (#12945).
+  test("forty-eight keys, each its own", () => {
+    expect(SENTENCES).toHaveLength(36);
     expect(new Set(KEYS).size).toBe(KEYS.length);
-    expect(KEYS).toHaveLength(47);
+    expect(KEYS).toHaveLength(48);
   });
 
   test("English has each, as itself, and its one forms", () => {
@@ -2307,6 +2307,35 @@ describe.each(LANGUAGES)(
         }
       });
 
+      test("an email that bounced (#13086): what the recipient's mail server answered, its code and words set apart, as written", async () => {
+        const answer: string =
+          "550 5.1.1 The email account that you tried to reach does not exist";
+        const line: HTMLElement = await statusLine(
+          "notifications",
+          notification(
+            getProviderDeliveryStatusMessage({
+              status: "Bounced",
+              errorCode: "5.1.1",
+              providerError: answer,
+            }),
+            { channelColumn: "userEmailId" },
+          ),
+        );
+
+        expect(text(line)).toBe(
+          joinSentences([
+            worded(language, LOG_PROVIDER_STATUS_SENTENCES["Bounced"]!),
+            worded(language, LOG_PAGE_LINE_SENTENCES.providerErrorCode, {
+              code: "5.1.1",
+            }),
+            worded(language, LOG_PAGE_LINE_SENTENCES.providerError, {
+              error: answer,
+            }),
+          ]),
+        );
+        expectNoEnglish(line, [answer, "5.1.1"]);
+      });
+
       test("an email sent without its images: the mail service's words, and that delivery is not tracked", async () => {
         const line: HTMLElement = await statusLine(
           "notifications",
@@ -2348,9 +2377,9 @@ describe("the last of the logs' sentences, in every Dashboard language (#8551)",
     `${LOG_NOTIFICATION_STUCK.other}_one`,
   ];
 
-  test("thirty-four keys, each its own", () => {
-    expect(KEYS).toHaveLength(34);
-    expect(new Set(KEYS).size).toBe(34);
+  test("thirty-five keys, each its own", () => {
+    expect(KEYS).toHaveLength(35);
+    expect(new Set(KEYS).size).toBe(35);
   });
 
   test.each([...DASHBOARD_LANGUAGES])(

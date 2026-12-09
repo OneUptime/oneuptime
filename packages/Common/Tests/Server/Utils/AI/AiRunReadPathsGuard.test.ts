@@ -368,6 +368,19 @@ const TASK_STATE_READERS: Record<string, Classification> = {
     why: "Whether a person's fix of the same function, from the Profiler, is already on its way, so OneUptime starts no second one of its own: what OneUptime does next, told to no one.",
   },
   /*
+   * A regressed deploy's Git revert (#13282): the revert task already on
+   * its way, which OneUptime's own revert takes as the insight's, and which
+   * a person's one-click revert answers them with - its id only once the
+   * rule lets them see the task, and nothing of it otherwise.
+   */
+  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts": {
+    kind: "asksTheRule",
+    mustContain: [
+      "await CodeTaskThread.findTasksHiddenFrom({ projectId: data.projectId, taskIds: [existingTaskId], reader: data.props, });",
+      'throw new BadDataException( "A Git revert pull request was already asked for this deploy regression.", );',
+    ],
+  },
+  /*
    * The AI activity pages state a fix task by its newest turn, which may be
    * a reply (#9812): each reads its tasks through the rule, for the person.
    */

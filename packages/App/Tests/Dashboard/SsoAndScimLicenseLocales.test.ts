@@ -256,18 +256,29 @@ describe("the SCIM screens' license copy", () => {
     expect(missing).toEqual([]);
   });
 
-  test("every locale keeps it together, in the order the screen shows it", () => {
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335): en.json
+   * sorts them, and every other locale is in en.json's order. So the copy
+   * is no longer one block in the order the screen shows it, and each
+   * locale is held to having every string of it, where en.json has it.
+   */
+  test("every locale has all of it, in en.json's order", () => {
+    const englishKeys: Array<string> = Object.keys(english);
+    const inEnglishOrder: Array<string> = [...SCIM_LICENSE_COPY].sort(
+      (a: string, b: string): number => {
+        return englishKeys.indexOf(a) - englishKeys.indexOf(b);
+      },
+    );
+
     for (const locale of ALL_LOCALES) {
       const keys: Array<string> = Object.keys(readLocale(locale));
-      const first: number = keys.indexOf(SCIM_LICENSE_COPY[0] as string);
 
       expect({
         locale,
-        block:
-          first === -1
-            ? []
-            : keys.slice(first, first + SCIM_LICENSE_COPY.length),
-      }).toEqual({ locale, block: SCIM_LICENSE_COPY });
+        copy: keys.filter((key: string): boolean => {
+          return SCIM_LICENSE_COPY.includes(key);
+        }),
+      }).toEqual({ locale, copy: inEnglishOrder });
     }
   });
 

@@ -1,5 +1,6 @@
 import APIException from "../../../Types/Exception/ApiException";
 import { getNotificationServiceNotReachedLine } from "../../../Types/OnCallDutyPolicy/OnCallSendFailureLine";
+import { getNeverReachedCode } from "../Notification/NeverReachedRequest";
 import axios, { AxiosError } from "axios";
 
 /*
@@ -19,6 +20,10 @@ import axios, { AxiosError } from "axios";
  *  - read or write, or nothing at all - a reset, a hang-up, axios's own
  *    timeout - once the request may have gone out.
  *
+ * Which codes say the request never left is NeverReachedRequest's, which
+ * the Notification service's own requests to the providers are read by
+ * too (#12947).
+ *
  * Kept apart from what is written of it (OnCallSendFailure), with nothing
  * but axios and the exception it is wrapped in, so it can be held to what
  * a real request throws in a plain Node process
@@ -36,92 +41,6 @@ export interface NotificationRequestFailure {
   kind: NotificationRequestFailureKind;
   // The socket error's code - ECONNREFUSED, ENOTFOUND, ECONNRESET ...
   code: string;
-}
-
-/*
- * A name that did not resolve: getaddrinfo's codes. The request was never
- * sent anywhere.
- */
-const NAME_NOT_RESOLVED_CODES: ReadonlyArray<string> = [
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "EAI_FAIL",
-  "EAI_NONAME",
-  "EAI_NODATA",
-];
-
-/*
- * A connection that was never opened. Refused is always one. The others
- * are only when the error says connect() raised them: a host unreachable,
- * or a timeout, on a connection already open, may come after the request
- * went out.
- */
-const CONNECTION_REFUSED_CODE: string = "ECONNREFUSED";
-
-const CONNECT_ONLY_CODES: ReadonlyArray<string> = [
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EADDRNOTAVAIL",
-  "ETIMEDOUT",
-];
-
-// How far into nested errors (an AggregateError's own) the codes are read.
-const MAX_SOCKET_ERROR_DEPTH: number = 3;
-
-interface SocketErrorShape {
-  code?: unknown;
-  syscall?: unknown;
-  errors?: unknown;
-}
-
-/*
- * The code of a socket error that says the request never left: its name
- * did not resolve, or its connection was not opened. An AggregateError -
- * Node trying each address of a name in turn - only when every address
- * failed so. Null for anything else.
- */
-function getNotReachedCode(error: unknown, depth: number): string | null {
-  if (!error || typeof error !== "object" || depth > MAX_SOCKET_ERROR_DEPTH) {
-    return null;
-  }
-
-  const socketError: SocketErrorShape = error as SocketErrorShape;
-
-  if (Array.isArray(socketError.errors) && socketError.errors.length > 0) {
-    let firstCode: string | null = null;
-
-    for (const attempt of socketError.errors) {
-      const code: string | null = getNotReachedCode(attempt, depth + 1);
-
-      if (!code) {
-        return null;
-      }
-
-      firstCode = firstCode || code;
-    }
-
-    return firstCode;
-  }
-
-  const code: string | null =
-    typeof socketError.code === "string" ? socketError.code : null;
-
-  if (!code) {
-    return null;
-  }
-
-  if (
-    NAME_NOT_RESOLVED_CODES.includes(code) ||
-    code === CONNECTION_REFUSED_CODE
-  ) {
-    return code;
-  }
-
-  if (CONNECT_ONLY_CODES.includes(code) && socketError.syscall === "connect") {
-    return code;
-  }
-
-  return null;
 }
 
 /*
@@ -145,15 +64,7 @@ export function classifyNotificationRequestFailure(
   }
 
   const axiosError: AxiosError = requestError;
-
-  /*
-   * Decided on the socket error when axios kept one: its own code is only
-   * the first of an AggregateError's, and it carries no syscall.
-   */
-  const notReachedCode: string | null =
-    axiosError.cause !== undefined && axiosError.cause !== null
-      ? getNotReachedCode(axiosError.cause, 0)
-      : getNotReachedCode(axiosError, 0);
+  const notReachedCode: string | null = getNeverReachedCode(axiosError);
 
   if (notReachedCode) {
     return {

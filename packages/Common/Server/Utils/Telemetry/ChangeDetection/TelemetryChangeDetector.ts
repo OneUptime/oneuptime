@@ -1,6 +1,18 @@
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import {
+  ActiveVersionState,
+  DEFAULT_ROLLBACK_ACTIVE_SILENCE_WINDOW_MS,
+  DEFAULT_ROLLBACK_MAX_RECENT_VERSIONS,
+  DEFAULT_ROLLBACK_MIN_CONFIRMATION_WINDOW_MS,
+  DEFAULT_ROLLBACK_MIN_CONSECUTIVE_OBSERVATIONS,
+  RecentVersionEntry,
+  RollbackDetectionConfig,
+  VersionTransitionKind,
+  VersionTransitionResult,
+  detectRollbackTransition,
+} from "../../../../Types/Release/ReleaseHealth";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import { resolveTelemetryRetentionInDays } from "../../../../Types/Telemetry/TelemetryRetentionConfig";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
@@ -30,34 +42,39 @@ import {
 
 /*
  * Records the changes OneUptime sees in the telemetry it already receives:
- * a service that starts reporting a new service.version, a Kubernetes
- * Deployment whose pods start running a new ReplicaSet. Each becomes a
- * change event, so the deploy is on every chart of the service and in front
- * of OneUptime AI when it investigates an incident, without a pipeline
- * having to post it.
+ * a service that starts reporting a new service.version (or rolls back to a
+ * previously seen version), and a Kubernetes Deployment whose pods start
+ * running a new ReplicaSet (or roll back to a prior ReplicaSet). Each becomes
+ * a change event, so deploys and rollbacks appear on every chart of the
+ * service and in front of OneUptime AI when it investigates an incident,
+ * without a pipeline having to post them.
  *
  * Called for every OTLP resource block the ingest workers resolve, so the
- * steady state must cost nothing: a value this process has checked lately
- * is answered from an in-process memo, and only a value it has not is taken
- * to Redis. There, one atomic SET NX per (scope, value) decides which worker
- * sees it first - that worker alone swaps the scope's latest value and
- * learns what it was. The first value a scope ever reports is its baseline,
- * not a change: telemetry that starts arriving for a service that has run
- * for months is not a deploy.
+ * steady state must cost almost nothing: when the observed version matches the
+ * scope's memoized active version within ACTIVE_HEARTBEAT_REFRESH_IN_MS, no
+ * Redis call is made. Otherwise, Redis stores the scope's active-version state
+ * (active version, activeLastSeenAtMs, monotonic transition sequence, bounded
+ * recent version history, and any pending rollback candidate):
  *
- * What it does not see: a rollback to a value reported in the last
- * SEEN_TTL_IN_DAYS (the value is known, so nothing is new - a
- * `kubectl rollout undo` scales an old ReplicaSet back up), and anything a
- * resource does not report. A rollback OneUptime AI runs is recorded where
- * the command runs (OwnChangeRecorder).
+ *   - First value ever seen -> baseline (no event emitted).
+ *   - Brand-new (or expired past SEEN_TTL_IN_DAYS) value -> immediate deploy,
+ *     guarded by an atomic per-sequence transition fence so concurrent workers
+ *     emit exactly one ChangeEvent.
+ *   - Previously-seen non-active value -> suppressed while the active version
+ *     reported within ROLLBACK_ACTIVE_SILENCE_WINDOW_MS (rolling-deploy old
+ *     pods / canary / blue-green traffic); once the active version has been
+ *     silent and the returning version reports consecutively for
+ *     ROLLBACK_MIN_CONSECUTIVE_OBSERVATIONS without any sighting of the active
+ *     version, transitions and emits a Rollback (or roll-forward Deployment)
+ *     ChangeEvent.
  *
  * Best effort by design: every failure is logged and swallowed, and the
  * ingest path never waits for it (observeResource).
  */
 
 /*
- * How long a value is remembered after it was last reported, and a scope's
- * latest value with it.
+ * How long a scope's active-version state and recent version history are kept
+ * after their last sighting.
  */
 export const SEEN_TTL_IN_DAYS: number = 30;
 
@@ -70,16 +87,32 @@ export const SEEN_TTL_IN_DAYS: number = 30;
 export const MAX_CHANGES_PER_SCOPE_PER_HOUR: number = 6;
 
 /*
- * How long this process trusts that it already checked a value. The memo
- * only saves the Redis round trip for values seen moments ago; Redis is
- * what decides.
+ * How long this process keeps a scope's active-version memo entry.
  */
 export const SEEN_MEMO_TTL_IN_MS: number = 10 * 60 * 1000;
 export const SEEN_MEMO_MAX_ENTRIES: number = 50_000;
 
+/*
+ * How often a worker refreshes activeLastSeenAtMs in Redis during steady-state
+ * traffic on the same active version. Keeps silence-window tracking accurate
+ * while skipping Redis on the vast majority of OTLP batches.
+ */
+export const ACTIVE_HEARTBEAT_REFRESH_IN_MS: number = 60 * 1000;
+
+export const ROLLBACK_ACTIVE_SILENCE_WINDOW_MS: number =
+  DEFAULT_ROLLBACK_ACTIVE_SILENCE_WINDOW_MS;
+export const ROLLBACK_MIN_CONSECUTIVE_OBSERVATIONS: number =
+  DEFAULT_ROLLBACK_MIN_CONSECUTIVE_OBSERVATIONS;
+export const ROLLBACK_MIN_CONFIRMATION_WINDOW_MS: number =
+  DEFAULT_ROLLBACK_MIN_CONFIRMATION_WINDOW_MS;
+export const ROLLBACK_MAX_RECENT_VERSIONS: number =
+  DEFAULT_ROLLBACK_MAX_RECENT_VERSIONS;
+
 export const CHANGE_DETECTION_SEEN_NAMESPACE: string = "change-detection-seen";
 export const CHANGE_DETECTION_LATEST_NAMESPACE: string =
   "change-detection-latest";
+export const CHANGE_DETECTION_TRANSITION_NAMESPACE: string =
+  "change-detection-transition";
 export const CHANGE_DETECTION_COUNT_NAMESPACE: string =
   "change-detection-count";
 
@@ -92,13 +125,149 @@ export interface ObserveResourceData {
   kubernetesClusterId?: ObjectID | null | undefined;
   // When the telemetry arrived; now when unknown.
   observedAt?: Date | string | null | undefined;
+  // Optional override for rollback hysteresis windows (mainly for tests/tuning).
+  rollbackConfig?: Partial<RollbackDetectionConfig> | undefined;
+}
+
+interface ActiveScopeMemo {
+  activeVersion: string;
+  lastSyncedAtMs: number;
+}
+
+interface ClaimedTransition {
+  previousValue: string;
+  isRollback: boolean;
+  sequence: number;
+}
+
+function isValidRecentVersionEntry(
+  value: unknown,
+): value is RecentVersionEntry {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+
+  const record: JSONObject = value as JSONObject;
+
+  return (
+    typeof record["version"] === "string" &&
+    record["version"].trim() !== "" &&
+    typeof record["firstSeenAtMs"] === "number" &&
+    Number.isFinite(record["firstSeenAtMs"]) &&
+    typeof record["lastSeenAtMs"] === "number" &&
+    Number.isFinite(record["lastSeenAtMs"]) &&
+    typeof record["firstSequence"] === "number" &&
+    Number.isFinite(record["firstSequence"])
+  );
+}
+
+/*
+ * Parse ActiveVersionState stored in Redis. Tolerates legacy plain-string
+ * values written before active-version state tracking shipped, seamlessly
+ * upgrading them on read.
+ */
+export function parseActiveVersionState(
+  raw: string | null,
+  fallbackTimeMs: number,
+): ActiveVersionState | null {
+  if (!raw || raw.trim() === "") {
+    return null;
+  }
+
+  const trimmed: string = raw.trim();
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record: JSONObject = parsed as JSONObject;
+        const activeVersion: unknown = record["activeVersion"];
+        const activeSinceMs: unknown = record["activeSinceMs"];
+        const activeLastSeenAtMs: unknown = record["activeLastSeenAtMs"];
+        const sequence: unknown = record["sequence"];
+        const recentRaw: unknown = record["recentVersions"];
+
+        if (
+          typeof activeVersion === "string" &&
+          activeVersion.trim() !== "" &&
+          typeof activeSinceMs === "number" &&
+          Number.isFinite(activeSinceMs) &&
+          typeof activeLastSeenAtMs === "number" &&
+          Number.isFinite(activeLastSeenAtMs) &&
+          typeof sequence === "number" &&
+          Number.isFinite(sequence) &&
+          Array.isArray(recentRaw)
+        ) {
+          const recentVersions: Array<RecentVersionEntry> = recentRaw.filter(
+            isValidRecentVersionEntry,
+          );
+
+          const rawCandidate: unknown = record["candidate"];
+          let candidate: ActiveVersionState["candidate"] = undefined;
+
+          if (
+            rawCandidate &&
+            typeof rawCandidate === "object" &&
+            !Array.isArray(rawCandidate)
+          ) {
+            const candidateObj: JSONObject = rawCandidate as JSONObject;
+            if (
+              typeof candidateObj["version"] === "string" &&
+              candidateObj["version"].trim() !== "" &&
+              typeof candidateObj["firstObservedAtMs"] === "number" &&
+              Number.isFinite(candidateObj["firstObservedAtMs"]) &&
+              typeof candidateObj["lastObservedAtMs"] === "number" &&
+              Number.isFinite(candidateObj["lastObservedAtMs"]) &&
+              typeof candidateObj["observationCount"] === "number" &&
+              Number.isFinite(candidateObj["observationCount"])
+            ) {
+              candidate = {
+                version: candidateObj["version"],
+                firstObservedAtMs: candidateObj["firstObservedAtMs"],
+                lastObservedAtMs: candidateObj["lastObservedAtMs"],
+                observationCount: candidateObj["observationCount"],
+              };
+            }
+          }
+
+          return {
+            activeVersion,
+            activeSinceMs,
+            activeLastSeenAtMs,
+            sequence,
+            recentVersions,
+            ...(candidate ? { candidate } : {}),
+          };
+        }
+      }
+    } catch {
+      // Fall through and treat non-JSON string as legacy plain version value.
+    }
+  }
+
+  return {
+    activeVersion: trimmed,
+    activeSinceMs: fallbackTimeMs,
+    activeLastSeenAtMs: fallbackTimeMs,
+    sequence: 1,
+    recentVersions: [
+      {
+        version: trimmed,
+        firstSeenAtMs: fallbackTimeMs,
+        lastSeenAtMs: fallbackTimeMs,
+        firstSequence: 1,
+      },
+    ],
+  };
 }
 
 export default class TelemetryChangeDetector {
-  private static seenMemo: InProcessMemo<true> = new InProcessMemo<true>({
-    ttlInMs: SEEN_MEMO_TTL_IN_MS,
-    maxEntries: SEEN_MEMO_MAX_ENTRIES,
-  });
+  private static activeVersionMemo: InProcessMemo<ActiveScopeMemo> =
+    new InProcessMemo<ActiveScopeMemo>({
+      ttlInMs: SEEN_MEMO_TTL_IN_MS,
+      maxEntries: SEEN_MEMO_MAX_ENTRIES,
+    });
 
   // Scopes this process already warned about, so a noisy one logs once an hour.
   private static warnedNoisyScopes: InProcessMemo<true> =
@@ -177,10 +346,11 @@ export default class TelemetryChangeDetector {
 
   // Forget what this process checked; tests start each case clean with it.
   public static resetMemo(): void {
-    TelemetryChangeDetector.seenMemo = new InProcessMemo<true>({
-      ttlInMs: SEEN_MEMO_TTL_IN_MS,
-      maxEntries: SEEN_MEMO_MAX_ENTRIES,
-    });
+    TelemetryChangeDetector.activeVersionMemo =
+      new InProcessMemo<ActiveScopeMemo>({
+        ttlInMs: SEEN_MEMO_TTL_IN_MS,
+        maxEntries: SEEN_MEMO_MAX_ENTRIES,
+      });
     TelemetryChangeDetector.warnedNoisyScopes = new InProcessMemo<true>({
       ttlInMs: 60 * 60 * 1000,
       maxEntries: 10_000,
@@ -200,13 +370,15 @@ export default class TelemetryChangeDetector {
       environment: signal.environment,
     });
 
-    const previousVersion: string | null =
-      await TelemetryChangeDetector.claimNewValue({
+    const claimed: ClaimedTransition | null =
+      await TelemetryChangeDetector.observeScopeTransition({
         scopeKey,
         value: signal.version,
+        observedAtMs: time.getTime(),
+        rollbackConfig: data.rollbackConfig,
       });
 
-    if (!previousVersion) {
+    if (!claimed) {
       return;
     }
 
@@ -217,15 +389,16 @@ export default class TelemetryChangeDetector {
     const entry: ParsedChangeEventEntry = buildServiceVersionChangeEntry({
       serviceName: data.metadata.serviceName,
       signal,
-      previousVersion,
+      previousVersion: claimed.previousValue,
       time,
+      isRollback: claimed.isRollback,
     });
 
     await TelemetryChangeDetector.write({
       entry,
       projectId: data.projectId,
       serviceMetadata: data.metadata,
-      dedupKey: scopedValueKey(scopeKey, signal.version),
+      dedupKey: `${scopedValueKey(scopeKey, signal.version)}:${claimed.sequence}`,
     });
   }
 
@@ -243,13 +416,15 @@ export default class TelemetryChangeDetector {
       signal,
     });
 
-    const previousReplicaSetName: string | null =
-      await TelemetryChangeDetector.claimNewValue({
+    const claimed: ClaimedTransition | null =
+      await TelemetryChangeDetector.observeScopeTransition({
         scopeKey,
         value: signal.replicaSetName,
+        observedAtMs: time.getTime(),
+        rollbackConfig: data.rollbackConfig,
       });
 
-    if (!previousReplicaSetName) {
+    if (!claimed) {
       return;
     }
 
@@ -259,10 +434,11 @@ export default class TelemetryChangeDetector {
 
     const entry: ParsedChangeEventEntry = buildKubernetesRolloutChangeEntry({
       signal,
-      previousReplicaSetName,
+      previousReplicaSetName: claimed.previousValue,
       kubernetesClusterId: data.kubernetesClusterId,
       serviceVersion: readResourceAttribute(data.attributes, "service.version"),
       time,
+      isRollback: claimed.isRollback,
     });
 
     await TelemetryChangeDetector.write({
@@ -270,82 +446,166 @@ export default class TelemetryChangeDetector {
       projectId: data.projectId,
       // A rollout is the service's when the block resolved to one.
       serviceMetadata: input.isService ? data.metadata : null,
-      dedupKey: scopedValueKey(scopeKey, signal.replicaSetName),
+      dedupKey: `${scopedValueKey(scopeKey, signal.replicaSetName)}:${claimed.sequence}`,
     });
   }
 
   /*
-   * The scope's previous value when `value` is new to it, null otherwise:
-   * when this process or another already saw it, or when it is the first
-   * value the scope ever reports (its baseline).
+   * Evaluate an observed version/ReplicaSet against the scope's active-version
+   * state in Redis. Returns the claimed deploy or rollback transition for the
+   * winning worker only, or null for baselines, steady-state traffic, rolling-
+   * deploy overlap, pending rollback candidates, and duplicate concurrent claims.
    */
-  private static async claimNewValue(data: {
+  private static async observeScopeTransition(data: {
     scopeKey: string;
     value: string;
-  }): Promise<string | null> {
-    const valueKey: string = scopedValueKey(data.scopeKey, data.value);
+    observedAtMs: number;
+    rollbackConfig?: Partial<RollbackDetectionConfig> | undefined;
+  }): Promise<ClaimedTransition | null> {
+    const memo: ActiveScopeMemo | undefined =
+      TelemetryChangeDetector.activeVersionMemo.get(data.scopeKey);
 
-    if (TelemetryChangeDetector.seenMemo.get(valueKey)) {
+    if (
+      memo &&
+      memo.activeVersion === data.value &&
+      Math.abs(data.observedAtMs - memo.lastSyncedAtMs) <
+        ACTIVE_HEARTBEAT_REFRESH_IN_MS
+    ) {
       return null;
     }
-
-    TelemetryChangeDetector.seenMemo.set(valueKey, true);
 
     const ttl: { expiresInSeconds: number } = {
       expiresInSeconds: OneUptimeDate.getSecondsInDays(SEEN_TTL_IN_DAYS),
     };
+    const versionRetentionMs: number =
+      data.rollbackConfig?.versionRetentionMs ??
+      OneUptimeDate.getSecondsInDays(SEEN_TTL_IN_DAYS) * 1000;
+    const config: Partial<RollbackDetectionConfig> = {
+      activeSilenceWindowMs: ROLLBACK_ACTIVE_SILENCE_WINDOW_MS,
+      minConsecutiveObservations: ROLLBACK_MIN_CONSECUTIVE_OBSERVATIONS,
+      minConfirmationWindowMs: ROLLBACK_MIN_CONFIRMATION_WINDOW_MS,
+      maxRecentVersions: ROLLBACK_MAX_RECENT_VERSIONS,
+      ...data.rollbackConfig,
+      versionRetentionMs,
+    };
 
-    /*
-     * A value still reported stays seen: its expiry counts from its last
-     * sighting, not its first. Otherwise a version that has run for
-     * SEEN_TTL_IN_DAYS would be "new" again - and, next to a canary's
-     * version, recorded as a deploy from it.
-     */
-    const isFirstSighting: boolean =
-      await GlobalCache.setStringIfNotExistsOrExtend(
-        CHANGE_DETECTION_SEEN_NAMESPACE,
-        valueKey,
-        "1",
-        ttl,
-      );
-
-    if (!isFirstSighting) {
-      /*
-       * And so does the scope's latest value: were it to expire while its
-       * values are still known, the next deploy would find none and be
-       * taken for a baseline. One evicted from the cache is restored from
-       * what the scope reports.
-       */
-      const isExtended: boolean = await GlobalCache.extendExpiry(
+    for (let attempt: number = 0; attempt < 2; attempt++) {
+      const rawState: string | null = await GlobalCache.getString(
         CHANGE_DETECTION_LATEST_NAMESPACE,
         data.scopeKey,
+      );
+      const currentState: ActiveVersionState | null = parseActiveVersionState(
+        rawState,
+        data.observedAtMs,
+      );
+
+      const transition: VersionTransitionResult = detectRollbackTransition({
+        state: currentState,
+        observedVersion: data.value,
+        observedAtMs: data.observedAtMs,
+        config,
+      });
+
+      if (transition.kind === VersionTransitionKind.Baseline) {
+        const created: boolean = await GlobalCache.setStringIfNotExists(
+          CHANGE_DETECTION_LATEST_NAMESPACE,
+          data.scopeKey,
+          JSON.stringify(transition.nextState),
+          ttl,
+        );
+
+        if (created) {
+          TelemetryChangeDetector.activeVersionMemo.set(data.scopeKey, {
+            activeVersion: data.value,
+            lastSyncedAtMs: data.observedAtMs,
+          });
+          return null;
+        }
+
+        // Another worker wrote the baseline concurrently; re-read on next pass.
+        continue;
+      }
+
+      if (!transition.shouldEmitEvent) {
+        if (transition.stateChanged) {
+          await GlobalCache.setString(
+            CHANGE_DETECTION_LATEST_NAMESPACE,
+            data.scopeKey,
+            JSON.stringify(transition.nextState),
+            ttl,
+          );
+        } else {
+          await GlobalCache.extendExpiry(
+            CHANGE_DETECTION_LATEST_NAMESPACE,
+            data.scopeKey,
+            ttl,
+          );
+        }
+
+        if (data.value === transition.nextState.activeVersion) {
+          TelemetryChangeDetector.activeVersionMemo.set(data.scopeKey, {
+            activeVersion: transition.nextState.activeVersion,
+            lastSyncedAtMs: data.observedAtMs,
+          });
+        }
+
+        return null;
+      }
+
+      /*
+       * Atomic per-sequence transition fence: at most one worker advances the
+       * scope from currentState.sequence -> currentState.sequence + 1.
+       */
+      const fenceKey: string = `${data.scopeKey}:${currentState!.sequence}`;
+      const claimedFence: boolean = await GlobalCache.setStringIfNotExists(
+        CHANGE_DETECTION_TRANSITION_NAMESPACE,
+        fenceKey,
+        data.value,
         ttl,
       );
 
-      if (!isExtended) {
-        await GlobalCache.setStringIfNotExists(
-          CHANGE_DETECTION_LATEST_NAMESPACE,
-          data.scopeKey,
-          data.value,
-          ttl,
+      if (!claimedFence) {
+        const winnerValue: string | null = await GlobalCache.getString(
+          CHANGE_DETECTION_TRANSITION_NAMESPACE,
+          fenceKey,
         );
+
+        if (winnerValue === data.value) {
+          TelemetryChangeDetector.activeVersionMemo.set(data.scopeKey, {
+            activeVersion: data.value,
+            lastSyncedAtMs: data.observedAtMs,
+          });
+          return null;
+        }
+
+        // Another worker transitioned to a different version; re-read state.
+        continue;
       }
 
-      return null;
+      await GlobalCache.setString(
+        CHANGE_DETECTION_LATEST_NAMESPACE,
+        data.scopeKey,
+        JSON.stringify(transition.nextState),
+        ttl,
+      );
+
+      TelemetryChangeDetector.activeVersionMemo.set(data.scopeKey, {
+        activeVersion: data.value,
+        lastSyncedAtMs: data.observedAtMs,
+      });
+
+      if (!transition.previousVersion) {
+        return null;
+      }
+
+      return {
+        previousValue: transition.previousVersion,
+        isRollback: transition.isRollback,
+        sequence: transition.nextState.sequence,
+      };
     }
 
-    const previous: string | null = await GlobalCache.swapString(
-      CHANGE_DETECTION_LATEST_NAMESPACE,
-      data.scopeKey,
-      data.value,
-      ttl,
-    );
-
-    if (!previous || previous === data.value) {
-      return null;
-    }
-
-    return previous;
+    return null;
   }
 
   private static async isWithinHourlyBudget(

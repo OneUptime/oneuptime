@@ -11,6 +11,7 @@ import {
   NextFunction,
 } from "../Utils/Express";
 import logger from "../Utils/Logger";
+import { parseIntEnvVar } from "../EnvironmentConfig";
 
 /*
  * Rate limiting for the MCP authorization server's endpoints
@@ -99,23 +100,16 @@ interface BucketConfig {
   failClosed: boolean;
 }
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const parsePositiveIntFromEnv: (envKey: string, fallback: number) => number = (
   envKey: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(envKey, fallback);
 };
 
 const WINDOW_SECONDS: number = 15 * 60;

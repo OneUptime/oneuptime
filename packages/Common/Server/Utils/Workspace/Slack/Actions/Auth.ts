@@ -334,14 +334,14 @@ export default class SlackAuthAction {
      * its options as the person types (block_suggestion) is read as the
      * form's own submission would be - its view names the project it was
      * drawn for - so its options are read as the same member, in the same
-     * project (SlackAffectedResources).
+     * project (SlackAffectedResources). An uninstall is no interaction:
+     * Slack sends it as the app_uninstalled event (#12939).
      */
     if (
       (!payload["actions"] || (payload["actions"] as JSONArray).length === 0) &&
       payload["type"] !== "view_submission" &&
       payload["type"] !== "block_suggestion" &&
       payload["type"] !== "shortcut" &&
-      payload["type"] !== "app_uninstalled" &&
       !payload["command"]
     ) {
       logger.debug("No actions found in payload. Returning unauthorized.");

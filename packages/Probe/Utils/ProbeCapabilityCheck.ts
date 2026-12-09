@@ -5,6 +5,11 @@ import SyntheticMonitor from "./Monitors/MonitorTypes/SyntheticMonitor";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
 import { PROBE_REPLICA_DIAGNOSTICS_MIN_DEV_SHM_FREE_BYTES } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import PingFallback, {
+  MAX_PING_FALLBACK_REASON_LENGTH,
+  PING_FALLBACK_PORT,
+  PingFallbackCause,
+} from "Common/Types/Probe/PingFallback";
 
 /*
  * Lightweight Probe capability self-checks (#12026):
@@ -272,6 +277,25 @@ export default class ProbeCapabilityCheck {
 
   public static isIcmpMonitoringEnabled(): boolean {
     return !this.icmpStatus.icmpFallbackActive;
+  }
+
+  /*
+   * What a Ping or IP check made over TCP port 80 while the fallback is
+   * active says of why (#12955): whether this probe cannot ping or ICMP is
+   * blocked on its way out, and what its ICMP self-check found.
+   */
+  public static getPingFallback(): PingFallback {
+    return {
+      port: PING_FALLBACK_PORT,
+      cause: this.outboundIcmpBlocked
+        ? PingFallbackCause.IcmpBlockedOutbound
+        : PingFallbackCause.NoIcmpOnProbe,
+      reason:
+        (this.icmpStatus.icmpError || "")
+          .trim()
+          .slice(0, MAX_PING_FALLBACK_REASON_LENGTH) ||
+        "ICMP capability self-check failed.",
+    };
   }
 
   public static markIcmpDegraded(data: {

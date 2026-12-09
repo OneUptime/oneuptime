@@ -215,6 +215,12 @@ export interface CloudConnectionPullState {
    */
   azureMetricBatchesOff?: Record<string, string> | undefined;
   /*
+   * Azure: the resources Azure Monitor keeps no metrics of, by lowercased
+   * ARM id, as the inventory last listed them: the network interfaces of
+   * private endpoints (#12990). The reads leave them out.
+   */
+  azureResourcesWithoutMetrics?: Array<string> | undefined;
+  /*
    * Google Cloud: per project, the monitored resource types it reported a
    * key metric of, and when it last did - so a read asks a project only
    * the metrics of the resource types it has (GcpCloudConnector).

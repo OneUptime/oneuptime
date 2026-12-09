@@ -77,7 +77,16 @@ const NOTICES: Record<string, NoticeEntry> = {
     count: 1,
     why: WHY.details,
   },
+  // Add to Existing Monitors with no monitor left to add the probe to (#12954).
+  "packages/App/FeatureSet/AdminDashboard/src/Components/Probe/AddGlobalProbeToMonitors.tsx":
+    { count: 1, why: WHY.nothingHappened },
+  // Move Monitors with no other global probe to move them to (#12952).
+  "packages/App/FeatureSet/AdminDashboard/src/Components/Probe/MoveGlobalProbeMonitors.tsx":
+    { count: 1, why: WHY.nothingHappened },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/CallAndSmsGatewayCard.tsx":
+    { count: 1, why: WHY.testRun },
+  // Send Test on the Outage Notifications card: what each way did (#12787).
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard.tsx":
     { count: 1, why: WHY.testRun },
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Probes/Index.tsx":
     { count: 1, why: WHY.copy },

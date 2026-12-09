@@ -23,7 +23,6 @@ import HealthOverview from "../../../AdminDashboard/Health/Overview";
 import HealthQueues from "../../../AdminDashboard/Health/Queues";
 import BackgroundQueues from "../../../AdminDashboard/Health/BackgroundQueues";
 import ClickhouseCluster from "../../../AdminDashboard/Health/ClickhouseCluster";
-import DiagnosticLogs from "../../../AdminDashboard/Health/DiagnosticLogs";
 import PostgresCluster from "../../../AdminDashboard/Health/PostgresCluster";
 import QueryConsole from "../../../AdminDashboard/Health/QueryConsole";
 import RedisHealth from "../../../AdminDashboard/Health/RedisHealth";
@@ -292,6 +291,8 @@ describe("HealthLicenseRequired", () => {
     );
     expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("keep working");
     expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("Support Bundle");
+    // Every edition's since #12830.
+    expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("Diagnostic Logs");
   });
 
   /*
@@ -384,27 +385,11 @@ describe("the Health screens that load on mount", () => {
   );
 });
 
+/*
+ * The diagnostic logs are core's on every edition (#12830), never behind the
+ * license: HealthShells.test.tsx in Common draws them.
+ */
 describe("the Health screens that load on demand", () => {
-  test("Diagnostic logs shows the license notice when loading answers 402", async () => {
-    answerEveryRequestWith(errorResponse(402, SERVER_LICENSE_MESSAGE));
-
-    renderScreen(DiagnosticLogs);
-    fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
-
-    expect(await screen.findByTestId(NOTICE_TEST_ID)).toBeInTheDocument();
-    expect(screen.queryByText(SERVER_LICENSE_MESSAGE)).not.toBeInTheDocument();
-  });
-
-  test("Diagnostic logs shows the server's message on a 500", async () => {
-    answerEveryRequestWith(errorResponse(500, SERVER_ERROR_MESSAGE));
-
-    renderScreen(DiagnosticLogs);
-    fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
-
-    expect(await screen.findByText(SERVER_ERROR_MESSAGE)).toBeInTheDocument();
-    expect(screen.queryByTestId(NOTICE_TEST_ID)).not.toBeInTheDocument();
-  });
-
   const openFailedJobs: () => void = (): void => {
     render(
       <BackgroundQueues

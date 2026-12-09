@@ -110,6 +110,20 @@ export function getStatusPagesBreadcrumbs(
         "View Monitor Rule",
       ],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES,
+      ["Project", "Status Pages", "View Status Page", "Monitor Group Rules"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW,
+      [
+        "Project",
+        "Status Pages",
+        "View Status Page",
+        "Monitor Group Rules",
+        "View Monitor Group Rule",
+      ],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS, [
       "Project",
       "Status Pages",

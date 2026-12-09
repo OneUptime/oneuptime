@@ -139,6 +139,7 @@ describe("SlackMonitorMessages.getMonitorCreateMessageBlocks", () => {
         projectId,
       });
 
+    // Matrix too, since #13453: every workspace type is sent the message.
     expect(
       byType.map((entry: MessageBlocksByWorkspaceType) => {
         return entry.workspaceType;
@@ -147,7 +148,10 @@ describe("SlackMonitorMessages.getMonitorCreateMessageBlocks", () => {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
+    // Matrix's message is Slack's blocks: the divider and the View Monitor link.
+    expect(byType[3]!.messageBlocks).toEqual(byType[0]!.messageBlocks);
 
     const card: JSONObject =
       MicrosoftTeamsUtil.buildAdaptiveCardFromMessageBlocks({

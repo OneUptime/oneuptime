@@ -50,6 +50,7 @@ import RunCron, {
 } from "../../../FeatureSet/Workers/Utils/Cron";
 import JobDictionary from "../../../FeatureSet/Workers/Utils/JobDictionary";
 import { QueueName } from "Common/Server/Infrastructure/Queue";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 
 describe("Cron queue isolation, deterministic staggering, and DisableQueueWorkers guard", () => {
   const originalStaggerEnv: string | undefined =
@@ -86,6 +87,12 @@ describe("Cron queue isolation, deterministic staggering, and DisableQueueWorker
     expect(resolveCronQueueName("Kubernetes:CleanupStaleResources")).toBe(
       QueueName.Worker,
     );
+  });
+
+  test("runs OneUptime Health's capacity check on WorkerCritical, so its warning never waits in the backlog it is about (#12931)", () => {
+    expect(
+      resolveCronQueueName("InstanceHealth:EvaluateInstanceCapacity"),
+    ).toBe(QueueName.WorkerCritical);
   });
 
   test("staggerCronSchedule deterministically spreads :00 5-field schedules across seconds and minutes", () => {
@@ -172,5 +179,109 @@ describe("Cron queue isolation, deterministic staggering, and DisableQueueWorker
 
     expect(JobDictionary.has("ApiPod:ShouldNotSchedule")).toBe(true);
     expect(mockAddJob).not.toHaveBeenCalled();
+  });
+});
+
+describe("RunCron and WORKER_QUEUES (#12914)", () => {
+  const originalEnv: Record<string, string | undefined> = {
+    WORKER_QUEUES: process.env["WORKER_QUEUES"],
+    APP_ROLE: process.env["APP_ROLE"],
+  };
+
+  function startedWith(env: {
+    WORKER_QUEUES?: string;
+    APP_ROLE?: string;
+  }): void {
+    for (const key of Object.keys(originalEnv)) {
+      const value: string | undefined = (env as Record<string, string>)[key];
+
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+
+    WorkerQueues.reset();
+  }
+
+  function registerBoth(): void {
+    RunCron(
+      "Batch:GeneralJob",
+      { schedule: "*/5 * * * *", runOnStartup: true },
+      async () => {},
+    );
+    RunCron(
+      "UserOnCallLog:ExecutePendingExecutions",
+      { schedule: "* * * * *", runOnStartup: true },
+      async () => {},
+    );
+  }
+
+  function queuesAddedTo(): Array<unknown> {
+    return mockAddJob.mock.calls.map((call: Array<unknown>): unknown => {
+      return call[0];
+    });
+  }
+
+  beforeEach(() => {
+    mockAddJob.mockClear();
+    mockRemoveRepeatableByName.mockClear();
+    mockEnv.DisableQueueWorkers = false;
+  });
+
+  afterEach(() => {
+    for (const key of Object.keys(originalEnv)) {
+      if (originalEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = originalEnv[key];
+      }
+    }
+
+    WorkerQueues.reset();
+  });
+
+  test("with no setting, a process registers every cron's schedule, as before", () => {
+    startedWith({});
+
+    registerBoth();
+
+    // Each its schedule and its run at startup.
+    expect(queuesAddedTo()).toEqual([
+      QueueName.Worker,
+      QueueName.Worker,
+      QueueName.WorkerCritical,
+      QueueName.WorkerCritical,
+    ]);
+  });
+
+  test('the workers beside critical workers ("-critical") leave the paging crons\' schedules to them, and still know every job', () => {
+    startedWith({ WORKER_QUEUES: "-critical", APP_ROLE: "worker" });
+
+    registerBoth();
+
+    expect(queuesAddedTo()).toEqual([QueueName.Worker, QueueName.Worker]);
+    expect(mockRemoveRepeatableByName).not.toHaveBeenCalled();
+    expect(JobDictionary.has("UserOnCallLog:ExecutePendingExecutions")).toBe(
+      true,
+    );
+  });
+
+  test("a critical worker registers the paging crons' schedules alone", () => {
+    startedWith({ APP_ROLE: "critical-worker" });
+
+    registerBoth();
+
+    expect(queuesAddedTo()).toEqual([
+      QueueName.WorkerCritical,
+      QueueName.WorkerCritical,
+    ]);
+    // It retires the job's schedule an earlier release left on the Worker queue.
+    expect(mockRemoveRepeatableByName).toHaveBeenCalledWith(
+      QueueName.Worker,
+      "UserOnCallLog:ExecutePendingExecutions",
+    );
+    expect(JobDictionary.has("Batch:GeneralJob")).toBe(true);
   });
 });

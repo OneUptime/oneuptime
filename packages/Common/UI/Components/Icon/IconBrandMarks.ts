@@ -8,6 +8,7 @@ import DockerMark from "../../../Types/ProviderLogo/Marks/docker";
 import GitHubMark from "../../../Types/ProviderLogo/Marks/github";
 import KubernetesMark from "../../../Types/ProviderLogo/Marks/kubernetes";
 import MattermostMark from "../../../Types/ProviderLogo/Marks/mattermost";
+import MatrixMark from "../../../Types/ProviderLogo/Marks/matrix";
 import MicrosoftTeamsMark from "../../../Types/ProviderLogo/Marks/microsoft-teams";
 import ProxmoxMark from "../../../Types/ProviderLogo/Marks/proxmox";
 import SlackMark from "../../../Types/ProviderLogo/Marks/slack";
@@ -25,6 +26,7 @@ export type IconBrandMark =
   | ProviderLogo.GitHub
   | ProviderLogo.Kubernetes
   | ProviderLogo.Mattermost
+  | ProviderLogo.Matrix
   | ProviderLogo.MicrosoftTeams
   | ProviderLogo.Proxmox
   | ProviderLogo.Slack
@@ -56,6 +58,7 @@ const ICON_BRAND_MARKS: Readonly<
   [ProviderLogo.GitHub]: GitHubMark,
   [ProviderLogo.Kubernetes]: KubernetesMark,
   [ProviderLogo.Mattermost]: MattermostMark,
+  [ProviderLogo.Matrix]: MatrixMark,
   [ProviderLogo.MicrosoftTeams]: MicrosoftTeamsMark,
   [ProviderLogo.Proxmox]: ProxmoxMark,
   [ProviderLogo.Slack]: SlackMark,

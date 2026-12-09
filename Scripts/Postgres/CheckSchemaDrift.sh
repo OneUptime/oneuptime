@@ -9,6 +9,12 @@
 # registered in SchemaMigrations/Index.ts (unregistered migrations do not run,
 # so their tables and columns are simply missing).
 #
+# But the drops of columns the release before still uses, which
+# Scripts/Postgres/DeferredDrops.json lists: the models no longer have those
+# columns, and the database keeps them for a later major version (#12888,
+# Docs/migrations/README.md). It fails on a drop the file lists that the schema
+# no longer has to make.
+#
 # Exit codes:
 #   0  schema matches the entities
 #   1  drift detected, or the check could not be run
@@ -83,17 +89,39 @@ CHECK_OUTPUT="$("${TYPEORM[@]}" migration:generate \
   -d "${DATA_SOURCE}" --check 2>&1)"
 CHECK_EXIT=$?
 
-if [ ${CHECK_EXIT} -eq 0 ]; then
-  echo ""
-  echo "No schema drift. The database matches the entities."
-  exit 0
-fi
-
-if ! grep -q "Unexpected changes in database schema were found" <<<"${CHECK_OUTPUT}"; then
+if [ ${CHECK_EXIT} -ne 0 ] &&
+  ! grep -q "Unexpected changes in database schema were found" <<<"${CHECK_OUTPUT}"; then
   # Exit 1 without the drift banner means the check itself broke — a bad
   # connection, an entity that fails to load. Show it raw; it is not drift.
   echo ""
   echo "ERROR: could not complete the drift check."
+  echo "${CHECK_OUTPUT}"
+  exit 1
+fi
+
+# What TypeORM would generate, less the drops left for a later major version.
+DRIFT="$(node ./Scripts/Postgres/DeferredDrops.js --drift <<<"${CHECK_OUTPUT}")"
+DRIFT_EXIT=$?
+
+if [ ${DRIFT_EXIT} -eq 0 ]; then
+  echo ""
+  if [ -n "${DRIFT}" ]; then
+    echo "${DRIFT}"
+    echo ""
+  fi
+  echo "No schema drift. The database matches the entities."
+  exit 0
+fi
+
+if [ ${DRIFT_EXIT} -eq 2 ]; then
+  echo "${DRIFT}"
+  exit 1
+fi
+
+if [ ${DRIFT_EXIT} -ne 1 ]; then
+  echo ""
+  echo "ERROR: could not tell the drift from the drops left for a later major version."
+  echo "${DRIFT}"
   echo "${CHECK_OUTPUT}"
   exit 1
 fi
@@ -106,9 +134,7 @@ echo ""
 echo "The entities in packages/Common/Models/DatabaseModels do not match the schema the"
 echo "registered migrations produce. TypeORM would generate this to close the gap:"
 echo ""
-# Drop TypeORM's own banner line; this script already framed the failure.
-grep -v "^Unexpected changes in database schema were found in check mode:$" \
-  <<<"${CHECK_OUTPUT}"
+echo "${DRIFT}"
 echo ""
 echo "-------------------------------------------"
 echo "To fix, on a database that is already fully migrated:"

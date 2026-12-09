@@ -446,8 +446,15 @@ export class Service {
    *
    * Handed one that still answers for the project, it returns that one and
    * reads nothing, so a report asks before each plan and checks again only
-   * once the last check has aged out. A provider failure propagates, as
-   * authorizeUsageNow's does.
+   * once the last check has aged out. A provider failure of the live check
+   * propagates, as authorizeUsageNow's does.
+   *
+   * A failure to read the cutoff does not: it is kept on the answer
+   * (telemetryBillingStartError), so the project's usage is still staged and
+   * nothing of it is charged. It used to end the project's report before any
+   * day was staged, every day, so a project whose payment provider records
+   * had gone - a subscription the provider no longer has - sent telemetry
+   * that no usage page ever showed.
    */
   public async authorizeMeteredReport(
     projectId: ObjectID,
@@ -462,14 +469,36 @@ export class Service {
     const liveAuthorization: LiveUsageAuthorization | null =
       await this.authorizeUsageNow(projectId);
 
-    return {
-      projectId: projectId.toString(),
-      decidedAt: decidedAt,
-      liveAuthorization: liveAuthorization,
-      telemetryBillingStartsAt: liveAuthorization
-        ? await this.getTelemetryBillingStartDate(projectId)
-        : undefined,
-    };
+    if (!liveAuthorization) {
+      return {
+        projectId: projectId.toString(),
+        decidedAt: decidedAt,
+        liveAuthorization: null,
+        telemetryBillingStartsAt: undefined,
+      };
+    }
+
+    try {
+      return {
+        projectId: projectId.toString(),
+        decidedAt: decidedAt,
+        liveAuthorization: liveAuthorization,
+        telemetryBillingStartsAt:
+          await this.getTelemetryBillingStartDate(projectId),
+      };
+    } catch (error) {
+      logger.warn(
+        `Could not read the telemetry billing cutoff of project ${projectId.toString()}; its usage is staged, and none of it is charged until the cutoff can be read: ${error}`,
+      );
+
+      return {
+        projectId: projectId.toString(),
+        decidedAt: decidedAt,
+        liveAuthorization: liveAuthorization,
+        telemetryBillingStartsAt: undefined,
+        telemetryBillingStartError: error,
+      };
+    }
   }
 
   /**

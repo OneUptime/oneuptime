@@ -351,7 +351,9 @@ describe("the English upgrade notes on the credentials encrypted a day after the
 
     /*
      * With migrate.hook: true the chart's migrate Job is a pre-upgrade hook:
-     * every migration runs before any pod is replaced.
+     * every migration runs before any pod is replaced. Only an upgrade that
+     * brings the database itself runs it post-upgrade (#13023): no pod ran on
+     * that database before.
      */
     const migrateJob: string = source(
       "HelmChart/Public/oneuptime/templates/migrate-job.yaml",
@@ -359,7 +361,11 @@ describe("the English upgrade notes on the credentials encrypted a day after the
 
     expect(migrateJob).toContain("{{- $useHook := .Values.migrate.hook }}");
     expect(migrateJob).toContain(
-      `"helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}`,
+      `{{- $hookEvent := include "oneuptime.migrate.hook" . }}`,
+    );
+    expect(migrateJob).toContain(`"helm.sh/hook": {{ $hookEvent }}`);
+    expect(source("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toMatch(
+      /\{\{- else if include "oneuptime\.migrate\.databaseComesLater" \. -\}\}\npost-upgrade\n\{\{- else -\}\}\npre-upgrade\n/,
     );
 
     expect(rowFor15("en").endsWith(" Replace every server of 14 soon.")).toBe(

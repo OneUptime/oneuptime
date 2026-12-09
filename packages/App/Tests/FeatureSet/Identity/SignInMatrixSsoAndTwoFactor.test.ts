@@ -102,8 +102,12 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
   };
 });
 
-// The server's Require SSO to Sign In.
+/*
+ * The server's Require SSO to Sign In, and whether it requires two-factor
+ * authentication of every master admin (#13125).
+ */
 const getRequireSsoForLogin: jest.Mock = jest.fn();
+const getRequireTwoFactorAuthForMasterAdmins: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Services/GlobalConfigService", () => {
   return {
@@ -111,6 +115,11 @@ jest.mock("Common/Server/Services/GlobalConfigService", () => {
     default: {
       getRequireSsoForLogin: (...args: Array<unknown>): unknown => {
         return getRequireSsoForLogin(...args);
+      },
+      getRequireTwoFactorAuthForMasterAdmins: (
+        ...args: Array<unknown>
+      ): unknown => {
+        return getRequireTwoFactorAuthForMasterAdmins(...args);
       },
     },
   };
@@ -615,6 +624,7 @@ function expectSessionIf(signedIn: boolean): void {
 beforeEach(() => {
   jest.clearAllMocks();
 
+  getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
   storeProjects(Projects.None);
   totpFindOneBy.mockResolvedValue(null);
   totpCreate.mockResolvedValue({
@@ -1011,5 +1021,274 @@ describe("the second step a removal leaves is the one a sign-in asks for (#6652)
       expect(query["isVerified"]).toBe(true);
       expect(String(query["userId"])).toBe(USER_ID);
     }
+  });
+});
+
+/*
+ * TWO-FACTOR AUTHENTICATION REQUIRED OF EVERY MASTER ADMIN (#13125).
+ *
+ * While a master admin has it turned on (Admin Dashboard > Settings >
+ * Authentication), a master admin's password asks for a second step exactly
+ * as Require Two Factor Auth makes one person's ask: the app or key they
+ * have set up, whether or not their own two-factor authentication is on,
+ * and with nothing set up, a setup at sign-in - never a refusal. Turned
+ * off, or for anyone else, every sign-in is as it was, and only a master
+ * admin's sign-in whose own is off reads the switch. A master admin whose
+ * account single sign-on made, with a password OneUptime generated, is left
+ * out, as OneUptime Health leaves them out: their identity provider asks for
+ * the second factor. A passkey is a sign-in of its own, with no second step
+ * after it. A switch that cannot be read signs nobody in it might cover.
+ */
+enum OwnTwoFactor {
+  OffWithNothingSetUp = "off, with nothing set up",
+  OffWithAnAppSetUp = "off, with an authenticator app set up",
+  OnWithASecondStep = "on, with an authenticator app",
+  OnWithNothingSetUp = "on, with nothing set up",
+}
+
+const OWN_TWO_FACTOR_STORED_AS: Record<OwnTwoFactor, TwoFactor> = {
+  [OwnTwoFactor.OffWithNothingSetUp]: TwoFactor.Off,
+  [OwnTwoFactor.OffWithAnAppSetUp]: TwoFactor.Off,
+  [OwnTwoFactor.OnWithASecondStep]: TwoFactor.OnWithASecondStep,
+  [OwnTwoFactor.OnWithNothingSetUp]: TwoFactor.OnWithNothingSetUp,
+};
+
+type MasterAdminTwoFactorCase = {
+  isRequiredOfMasterAdmins: boolean;
+  isSsoRequired: boolean;
+  isMasterAdmin: boolean;
+  isPasswordGenerated: boolean;
+  ownTwoFactor: OwnTwoFactor;
+  expected: Outcome;
+};
+
+// The account of a case, as Postgres holds it, and what it has set up.
+function storeAccountOf(testCase: {
+  isMasterAdmin: boolean;
+  isPasswordGenerated: boolean;
+  ownTwoFactor: OwnTwoFactor;
+}): void {
+  storeAccount({
+    isMasterAdmin: testCase.isMasterAdmin,
+    twoFactor: OWN_TWO_FACTOR_STORED_AS[testCase.ownTwoFactor],
+  });
+  storedRow["isPasswordGenerated"] = testCase.isPasswordGenerated;
+
+  if (testCase.ownTwoFactor === OwnTwoFactor.OffWithAnAppSetUp) {
+    totpFindBy.mockResolvedValue([
+      { _id: ObjectID.generate().toString(), name: "1Password" },
+    ]);
+  }
+}
+
+function isOwnTwoFactorOff(ownTwoFactor: OwnTwoFactor): boolean {
+  return (
+    ownTwoFactor === OwnTwoFactor.OffWithNothingSetUp ||
+    ownTwoFactor === OwnTwoFactor.OffWithAnAppSetUp
+  );
+}
+
+const MASTER_ADMIN_TWO_FACTOR_CASES: Array<MasterAdminTwoFactorCase> = [];
+
+for (const isRequiredOfMasterAdmins of [false, true]) {
+  for (const isSsoRequired of [false, true]) {
+    for (const isMasterAdmin of [false, true]) {
+      for (const isPasswordGenerated of [false, true]) {
+        for (const ownTwoFactor of [
+          OwnTwoFactor.OffWithNothingSetUp,
+          OwnTwoFactor.OffWithAnAppSetUp,
+          OwnTwoFactor.OnWithASecondStep,
+          OwnTwoFactor.OnWithNothingSetUp,
+        ]) {
+          const isRequiredOfThisAccount: boolean =
+            isRequiredOfMasterAdmins && isMasterAdmin && !isPasswordGenerated;
+
+          let expected: Outcome;
+
+          if (isSsoRequired && !isMasterAdmin) {
+            expected = Outcome.RefusedForSso;
+          } else if (ownTwoFactor === OwnTwoFactor.OnWithASecondStep) {
+            expected = Outcome.AskedForTheSecondStep;
+          } else if (ownTwoFactor === OwnTwoFactor.OnWithNothingSetUp) {
+            expected = Outcome.WalkedThroughEnrolment;
+          } else if (!isRequiredOfThisAccount) {
+            expected = Outcome.SignedIn;
+          } else if (ownTwoFactor === OwnTwoFactor.OffWithAnAppSetUp) {
+            expected = Outcome.AskedForTheSecondStep;
+          } else {
+            expected = Outcome.WalkedThroughEnrolment;
+          }
+
+          MASTER_ADMIN_TWO_FACTOR_CASES.push({
+            isRequiredOfMasterAdmins,
+            isSsoRequired,
+            isMasterAdmin,
+            isPasswordGenerated,
+            ownTwoFactor,
+            expected,
+          });
+        }
+      }
+    }
+  }
+}
+
+describe("two-factor authentication required of every master admin (#13125)", () => {
+  async function signInWithPassword(): Promise<Answer> {
+    sendErrorResponse.mockClear();
+    sendEntityResponse.mockClear();
+
+    return await invoke("/login", {
+      data: {
+        email: USER_EMAIL,
+        password: { _type: "HashedString", value: PASSWORD },
+      },
+    });
+  }
+
+  it.each(MASTER_ADMIN_TWO_FACTOR_CASES)(
+    "required of master admins: $isRequiredOfMasterAdmins, SSO required: $isSsoRequired, master admin: $isMasterAdmin, password generated: $isPasswordGenerated, own two-factor authentication $ownTwoFactor -> $expected",
+    async (testCase: MasterAdminTwoFactorCase) => {
+      getRequireSsoForLogin.mockResolvedValue(testCase.isSsoRequired);
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(
+        testCase.isRequiredOfMasterAdmins,
+      );
+      storeAccountOf(testCase);
+
+      const answer: Answer = await signInWithPassword();
+
+      expect(outcome(answer)).toBe(testCase.expected);
+      expectSessionIf(testCase.expected === Outcome.SignedIn);
+
+      /*
+       * Read only for a master admin it would cover whose own two-factor
+       * authentication is off: nobody else's sign-in depends on it.
+       */
+      expect(getRequireTwoFactorAuthForMasterAdmins.mock.calls.length).toBe(
+        testCase.isMasterAdmin &&
+          !testCase.isPasswordGenerated &&
+          isOwnTwoFactorOff(testCase.ownTwoFactor)
+          ? 1
+          : 0,
+      );
+    },
+  );
+
+  it("walks a master admin with nothing set up through the enrolment Require Two Factor Auth's is: a QR code, and nothing that signs in", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    storeAccountOf({
+      isMasterAdmin: true,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithNothingSetUp,
+    });
+
+    await signInWithPassword();
+
+    const miscData: JSONObject = (
+      sendEntityResponse.mock.calls[0]![4] as JSONObject
+    )["miscData"] as JSONObject;
+
+    expect(miscData["twoFactorEnrolmentRequired"]).toBe(true);
+    expect(miscData["twoFactorAuthId"]).toBe(PENDING_ENROLMENT_ID);
+    expect(String(miscData["twoFactorOtpUrl"])).toMatch(/^otpauth:\/\/totp\//);
+    expect(miscData["accessToken"]).toBeUndefined();
+    expectSessionIf(false);
+    // A master admin's enrolment asks no project whether SSO manages it.
+    expect(teamMemberFindBy).not.toHaveBeenCalled();
+  });
+
+  it("is read at every sign-in: turned off, the next one asks for nothing; turned on again, it asks again", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    storeAccountOf({
+      isMasterAdmin: true,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithAnAppSetUp,
+    });
+
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    expect(outcome(await signInWithPassword())).toBe(
+      Outcome.AskedForTheSecondStep,
+    );
+
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
+    expect(outcome(await signInWithPassword())).toBe(Outcome.SignedIn);
+
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    expect(outcome(await signInWithPassword())).toBe(
+      Outcome.AskedForTheSecondStep,
+    );
+  });
+
+  it("covers someone made a master admin after it was turned on, from their next sign-in", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    storeAccountOf({
+      isMasterAdmin: false,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithNothingSetUp,
+    });
+
+    expect(outcome(await signInWithPassword())).toBe(Outcome.SignedIn);
+
+    storedRow["isMasterAdmin"] = true;
+
+    expect(outcome(await signInWithPassword())).toBe(
+      Outcome.WalkedThroughEnrolment,
+    );
+  });
+
+  it("a switch that cannot be read refuses a master admin's sign-in, and hands out nothing", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    getRequireTwoFactorAuthForMasterAdmins.mockRejectedValue(
+      new Error("connection refused"),
+    );
+    storeAccountOf({
+      isMasterAdmin: true,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithNothingSetUp,
+    });
+
+    const answer: Answer = await signInWithPassword();
+
+    expect(outcome(answer)).toBe("refused: connection refused");
+    expectSessionIf(false);
+    expect(totpCreate).not.toHaveBeenCalled();
+  });
+
+  it("a switch that cannot be read changes nobody else's sign-in: it is not read", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    getRequireTwoFactorAuthForMasterAdmins.mockRejectedValue(
+      new Error("connection refused"),
+    );
+    storeAccountOf({
+      isMasterAdmin: false,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithNothingSetUp,
+    });
+
+    expect(outcome(await signInWithPassword())).toBe(Outcome.SignedIn);
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+  });
+
+  it("a passkey signs a master admin in with no second step after it, and reads no switch", async () => {
+    getRequireSsoForLogin.mockResolvedValue(false);
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    storeAccountOf({
+      isMasterAdmin: true,
+      isPasswordGenerated: false,
+      ownTwoFactor: OwnTwoFactor.OffWithNothingSetUp,
+    });
+
+    const answer: Answer = await invoke(
+      "/passkey-login",
+      { credential: { id: "credential" } },
+      { [PASSKEY_COOKIE]: CHALLENGE_ID },
+    );
+
+    expect(outcome(answer)).toBe(Outcome.SignedIn);
+    expectSessionIf(true);
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+    expect(totpFindBy).not.toHaveBeenCalled();
   });
 });

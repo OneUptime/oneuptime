@@ -39,7 +39,7 @@ Las notificaciones Web Push siguen usando claves VAPID y el protocolo Web Push.
 
 ## Configuración autoalojada
 
-Con la aplicación móvil oficial y el relé predeterminado, el servidor no necesita credenciales de Expo. Para la entrega directa por Expo, configura `EXPO_ACCESS_TOKEN` con credenciales adecuadas para el proyecto de Expo de tu aplicación. Web Push requiere `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT`.
+Con la aplicación móvil oficial y el relé predeterminado, el servidor no necesita credenciales de Expo. Para la entrega directa por Expo, configura `EXPO_ACCESS_TOKEN` con credenciales adecuadas para el proyecto de Expo de tu aplicación. Web Push necesita un par de claves VAPID, y OneUptime crea uno propio.
 
 | Variable | Valor de Helm | Predeterminado | Qué hace |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Con la aplicación móvil oficial y el relé predeterminado, el servidor no nece
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vacío | Reenvía los push móviles de otros servidores de OneUptime con el `EXPO_ACCESS_TOKEN` de este servidor. Vacío significa desactivado, salvo que `BILLING_ENABLED` sea `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vacío | La mitad pública del par de claves con el que se suscriben los navegadores. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vacío | La mitad privada, que firma cada Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Una dirección de contacto en la que los servicios push de los navegadores pueden localizarte. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vacío | Una dirección de contacto en la que los servicios push de los navegadores pueden localizarte: una dirección `https://`, o `mailto:` y una dirección de correo electrónico. Vacío significa `https://` y tu `HOST`. |
 
-Genera un par de claves VAPID una sola vez con `npx web-push generate-vapid-keys` y consérvalo: los navegadores que se suscribieron con un par de claves dejan de recibir push cuando cambia.
+Mientras las dos claves estén vacías, OneUptime crea el par por sí mismo: `npm start` escribe uno en `config.env`, y en cualquier otro lugar, como en Kubernetes, OneUptime crea uno en su primer arranque y lo guarda en su base de datos, con la clave privada cifrada. Para usar un par propio, define las dos claves. Conserva el par: los navegadores que se suscribieron con un par de claves dejan de recibir push cuando cambia.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ Mientras el push está desactivado:
 - Un aviso a través de una regla push no se envía. El registro de guardia de la persona dice `Push notification not sent: Push notifications are turned off on this server.`
 - La preparación de guardia cuenta los dispositivos push como inutilizables, y la alternativa los omite. Quien tiene un dispositivo push como único método verificado aparece como inaccesible.
 
-Para seguir llegando a las personas en su teléfono, añade un [canal personalizado](/docs/self-hosted/custom-notification-channels) para tu propia aplicación o pasarela. Cada servidor de OneUptime vuelve a leer el interruptor en los 10 segundos siguientes a un cambio. Cuando el push se vuelve a activar, los dispositivos se registran de nuevo desde la aplicación móvil la próxima vez que se inicia, o desde el navegador.
+Para seguir llegando a las personas en su teléfono, añade un [canal personalizado](/docs/self-hosted/custom-notification-channels) para tu propia aplicación o pasarela. Cada servidor de OneUptime vuelve a leer el interruptor en los 10 segundos siguientes a un cambio. Cuando el push se vuelve a activar, los dispositivos se registran de nuevo desde la aplicación móvil la próxima vez que se inicia, o desde el navegador. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Alertas críticas de guardia (anular el modo silencio)
 
@@ -242,7 +242,7 @@ Que Expo acepte un push no significa que haya llegado al dispositivo: Apple o Go
 - `DeviceNotRegistered`: la app móvil se eliminó del dispositivo, o su token de push ya no es válido. Consulta la siguiente sección.
 - `MessageRateExceeded`: se enviaron demasiadas notificaciones al dispositivo en poco tiempo. Los push posteriores a él se envían con normalidad.
 - `MessageTooBig`: la notificación era más grande de lo que aceptan los servicios push. OneUptime acorta las notificaciones para que quepan, así que no debería pasar; avísanos si pasa.
-- `InvalidCredentials` o `MismatchSenderId`: las credenciales de push del proyecto de Expo que envió el push no son válidas. Con `EXPO_ACCESS_TOKEN`, revisa las credenciales de push de tu proyecto de Expo; con el relé predeterminado, contacta con el soporte de OneUptime.
+- `InvalidCredentials` o `MismatchSenderId`: las credenciales de push del proyecto de Expo que envió el push no son válidas. Con `EXPO_ACCESS_TOKEN`, revisa las credenciales de push de tu proyecto de Expo; con el relé predeterminado, contacta con el soporte de OneUptime. A partir de ahí falla todo push a ese tipo de teléfono, así que el Admin Dashboard también dice que el push falla.
 
 Cuando Expo rechaza un push de entrada, el registro de push da el motivo al momento. A través del relé de push también funciona: el relé transmite el código de error de Expo en lugar de responder con un error del servidor.
 
@@ -258,7 +258,20 @@ Si nada de esto ayuda, escríbenos a [hello@oneuptime.com](mailto:hello@oneuptim
 
 ### El Admin Dashboard dice que el push falla
 
-El Admin Dashboard dice que el push falla cuando las notificaciones push del propio servidor dejan de salir: el relé de push, Expo Push o Web Push las rechazó o no se pudo alcanzar. Indica desde cuándo y qué se respondió. Un push que rechazó un solo dispositivo, como uno a una app desinstalada, no cuenta. En cuanto vuelve a salir un push, el push figura como en funcionamiento. Envía un push de prueba para comprobarlo.
+El Admin Dashboard dice que el push falla cuando las notificaciones push del propio servidor dejan de salir: el relé de push, Expo Push o Web Push las rechazó o no se pudo alcanzar. También lo dice cuando un recibo de entrega indica que Apple o Google rechazaron las credenciales de push, aunque Expo siga aceptando los push. Indica desde cuándo, y qué se respondió o qué hacer. Un push que rechazó un solo dispositivo, como uno a una app desinstalada, no cuenta. En cuanto vuelve a salir un push, el push figura como en funcionamiento; tras unas credenciales rechazadas, solo cuando un recibo indica que se entregó un push a ese tipo de teléfono, iPhone o Android, unos 15 minutos después de enviarlo. Envía un push de prueba para comprobarlo.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Próximos pasos
 

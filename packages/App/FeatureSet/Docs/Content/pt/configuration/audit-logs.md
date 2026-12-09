@@ -150,6 +150,8 @@ O registro de auditoria começa desativado e não registra nada de antes de ser 
 
 :::details Falta uma mudança no registro de auditoria
 Confira se o recurso está em [O que é registrado](#o-que-é-registrado), e se a mudança foi feita depois que o registro de auditoria foi ativado. Uma mudança que o OneUptime fez por conta própria só é registrada com **Armazenar Eventos do Sistema** ativado.
+
+Quando você auto-hospeda, uma entrada que o ClickHouse não conseguiu armazenar é guardada até que um administrador mestre tente de novo: a primeira página da Integridade do OneUptime, no Admin Dashboard, diz quantas há e oferece tentar de novo. Veja [Quando as entradas do registro de auditoria não puderam ser armazenadas](/docs/self-hosted/architecture#quando-as-entradas-do-registro-de-auditoria-não-puderam-ser-armazenadas).
 :::
 
 ## Próximos passos

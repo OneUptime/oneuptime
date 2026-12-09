@@ -1,14 +1,17 @@
-import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import QueueValkeyCache, {
+  ValkeyStringStore,
+} from "Common/Server/Infrastructure/QueueValkeyCache";
 import ObjectID from "Common/Types/ObjectID";
 import logger from "Common/Server/Utils/Logger";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { getErrorMessage } from "./InstanceHealthNotification";
 
 /*
  * Instance-health evaluation is a read-modify-write over one durable log stream
  * per event type, so two app replicas ticking at the same time could both see
  * "no active notification" and both email every master admin. This lease makes
- * the whole evaluation single-writer across the cluster; a replica that cannot
- * take it simply skips this tick, because the holder is already doing the same
+ * the whole evaluation single-writer across the cluster; a replica that finds
+ * it held simply skips this tick, because the holder is already doing the same
  * work.
  *
  * WHY NOT A POSTGRES ADVISORY LOCK (this used to be one).
@@ -37,9 +40,25 @@ import { getErrorMessage } from "./InstanceHealthNotification";
  *
  * A Redis lease has neither problem: it holds no database connection and no
  * transaction, and its TTL is chosen to outlive the job rather than to expire
- * underneath it. This introduces no new dependency — RunCron dispatches these
- * jobs through BullMQ, which is itself Redis-backed, so a job that cannot reach
- * Redis was never going to be scheduled in the first place.
+ * underneath it.
+ *
+ * WHICH VALKEY HOLDS IT (#13051).
+ *
+ * The one the queues use, first: RunCron dispatches these jobs through
+ * BullMQ, so a run the queue delivered reached that Valkey a moment ago. An
+ * install can give the queues a Valkey of their own (VALKEY_QUEUE_HOST or
+ * VALKEY_QUEUE_SENTINELS); there, a lease kept in the cache Valkey made every
+ * run skip for as long as the cache Valkey was down, while the queue Valkey
+ * went on delivering them - and OneUptime Health's findings, master admins'
+ * alerts and the capacity checks stopped with them. Only when the queue
+ * Valkey cannot be asked is the lease taken in the cache Valkey: that is the
+ * standby timer (ServerAlertsStandby) telling master admins while the
+ * queues are away (QueueValkeyCache.getStoresQueueFirst).
+ *
+ * A lease that no Valkey can be asked for fails the run (#13051), naming
+ * why: running unserialized stays out, and a skip that ended as a completed
+ * run said every run went fine. One that another replica holds is a quiet
+ * skip, as that replica does the work.
  */
 const LEASE_CACHE_NAMESPACE: string = "instance-health-job-lease";
 
@@ -78,35 +97,57 @@ export async function runWithInstanceHealthLease(data: {
    */
   const holderToken: string = ObjectID.generate().toString();
 
-  let acquired: boolean = false;
+  const stores: Array<ValkeyStringStore> =
+    QueueValkeyCache.getStoresQueueFirst();
+  const unanswered: Array<string> = [];
+  let holder: ValkeyStringStore | null = null;
 
-  try {
-    acquired = await GlobalCache.setStringIfNotExists(
-      LEASE_CACHE_NAMESPACE,
-      data.lockLabel,
-      holderToken,
-      { expiresInSeconds: data.leaseTtlInSeconds },
-    );
-  } catch (error) {
+  for (const store of stores) {
+    let acquired: boolean;
+
+    try {
+      acquired = await store.setStringIfNotExists(
+        LEASE_CACHE_NAMESPACE,
+        data.lockLabel,
+        holderToken,
+        { expiresInSeconds: data.leaseTtlInSeconds },
+      );
+    } catch (error) {
+      // This Valkey could not be asked: the next one is.
+      unanswered.push(
+        stores.length > 1
+          ? `${store.name}: ${getErrorMessage(error)}`
+          : getErrorMessage(error),
+      );
+      continue;
+    }
+
+    if (!acquired) {
+      logger.debug(
+        `${data.jobName}: Skipping evaluation because another replica holds the lease.`,
+      );
+      return;
+    }
+
+    holder = store;
+    break;
+  }
+
+  if (!holder) {
     /*
-     * Cache unreachable. Skip the tick rather than run unserialized: these jobs
-     * email every master admin and drop ClickHouse partitions, so running twice
-     * is materially worse than not running until the next tick.
+     * No Valkey could be asked. Never run unserialized: these jobs email
+     * every master admin and drop ClickHouse partitions, so running twice is
+     * worse than not running until the next tick. But this run did none of
+     * its work, and says so: it ends as failed (#13051).
      */
-    logger.error(
-      `${data.jobName}: Skipping evaluation because the lease could not be acquired: ${getErrorMessage(
-        error,
-      )}`,
-    );
-    return;
+    throw new RunLockUnavailableError({
+      jobName: data.jobName,
+      lock: "the instance-health lease",
+      error: new Error(unanswered.join("; ")),
+    });
   }
 
-  if (!acquired) {
-    logger.debug(
-      `${data.jobName}: Skipping evaluation because another replica holds the lease.`,
-    );
-    return;
-  }
+  const leaseStore: ValkeyStringStore = holder;
 
   try {
     await data.run();
@@ -117,7 +158,7 @@ export async function runWithInstanceHealthLease(data: {
      * and if the release is lost the lease still expires on its own.
      */
     try {
-      await GlobalCache.deleteKeyIfValue(
+      await leaseStore.deleteKeyIfValue(
         LEASE_CACHE_NAMESPACE,
         data.lockLabel,
         holderToken,

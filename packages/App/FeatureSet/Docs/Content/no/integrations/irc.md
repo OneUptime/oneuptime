@@ -107,7 +107,7 @@ For å teste uten å åpne en hendelse klikker du på **Kjør arbeidsflyt** og v
 - **Pass på grensen på 15 linjer.** Hver linje i **Meldingstekst** er en egen IRC-melding, en lang linje deles så den får plass, og tomme linjer utelates. En melding sendes som høyst 15 IRC-linjer: En lengre blir kortet ned, og den siste linjen sier fra om det. De fire første linjene går ut med en gang og resten én i sekundet, i takten IRC-klienter holder, så 15 linjer tar omtrent 11 sekunder.
 - **Samle byger i én melding.** Hver kjøring er en egen tilkobling, og IRC-nettverk begrenser hvor ofte én adresse kan koble til. En byge av kjøringer kan bli avvist med en årsak som `Reconnecting too fast`, og tar **Feil** som enhver annen avvisning. For en arbeidsflyt som kan kjøre mange ganger i minuttet, samler du det den har å si, i én melding, eller sender den gjennom din egen server.
 - **Formater med IRCs egne koder.** IRC har ikke Markdown, så teksten sendes slik den er skrevet. IRCs formateringskoder, som fet skrift og farger, fungerer.
-- **En server uten TLS.** Slå bare på **Slå av TLS** for en server som ikke tilbyr TLS: Trinnet kobler da til på port `6667`, og ethvert passord sendes ukryptert. For å stole på et serversertifikat fra din egen sertifikatutsteder setter en selvhostet installasjon heller `NODE_EXTRA_CA_CERTS`.
+- **En server uten TLS.** Slå bare på **Slå av TLS** for en server som ikke tilbyr TLS: Trinnet kobler da til på port `6667`, og ethvert passord sendes ukryptert. For å stole på et serversertifikat fra din egen sertifiseringsinstans setter en selvhostet installasjon heller `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Begge setter `NODE_EXTRA_CA_CERTS` for OneUptime.
 - **Et annet nickname.** Meldinger kommer fra `OneUptime` med mindre du setter **Kallenavn**. Er nicknamet opptatt, legger trinnet til et understrekingstegn eller et tall.
 
 ## Feilsøking
@@ -131,7 +131,7 @@ Serveren avviste meldingen, av årsaken feilmeldingen oppgir. Med **Send uten å
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-Serverens sertifikat er ikke et som OneUptime stoler på. En selvhostet installasjon kan stole på sin egen sertifikatutsteder med `NODE_EXTRA_CA_CERTS`. Slå bare på **Slå av TLS** for en server som ikke tilbyr TLS.
+Serverens sertifikat er ikke et som OneUptime stoler på. En selvhostet installasjon kan stole på sin egen sertifiseringsinstans med `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Begge setter `NODE_EXTRA_CA_CERTS` for OneUptime. Slå bare på **Slå av TLS** for en server som ikke tilbyr TLS.
 :::
 
 ## Neste steg

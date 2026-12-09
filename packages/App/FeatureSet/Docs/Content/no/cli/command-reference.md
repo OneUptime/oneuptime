@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Sjekker CLI-legitimasjon, servertilgjengelighet, versjonssamsvar mellom CLI og server, autentisering og `/api/admin/health/doctor` ved bruk av en administratornøkkel.
+Sjekker CLI-legitimasjon, servertilgjengelighet, versjonssamsvar mellom CLI og server, autentisering og, med en master-API-nøkkel, hva serverens egne sjekker fant: funnene OneUptime-tilstand viser i Admin Dashboard, fra `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+Sjekken `server-health` feiler når serveren viser et funn som må rettes, for eksempel at PostgreSQL ikke svarer, og kommandoen avslutter da med kode 1. Den advarer når et funn bare er verdt en titt, eller når en av serverens sjekker ikke kunne kjøre, og den består bare når serveren ikke fant noe galt. Hvert funn skrives ut under sjekken med løsningen sin. Med en hvilken som helst annen API-nøkkel hoppes sjekken over.
+
+Med `--json` har sjekken `server-health` en `findings`-liste, hver med serverens stabile `id` (for eksempel `postgres` eller `setup-email`), `level` (`fix` eller `warn`), `title`, `sentence`, `fix` og `link` (siden i Admin Dashboard eller veiledningen der det rettes), og en `unchecked`-liste over sjekkene som ikke kunne kjøre, hver med `check`, `title` og `sentence`.
+
+Med `--compose` eller `--kubernetes` sjekker den selve installasjonen, uten API-nøkkel. `--compose` kjører sjekkene til `npm run doctor` i mappen OneUptime ble installert i med Docker Compose, den som er oppgitt, eller den gjeldende: mappens egne sjekker, altså alltid sjekkene til utgivelsen som er installert der. `--kubernetes` sjekker Helm-releasen som `kubectl` når, på enhver datamaskin med `kubectl`, Windows medregnet, uten bash, jq eller curl: hver pod og hvorfor en ikke starter eller stadig starter på nytt, nodene de kjører på, migrate-jobben til en oppgradering, PersistentVolumeClaim-ene, autoskalering, hva chartet fant i verdiene dine, hva OneUptime sier er galt med seg selv, spurt inne i app-poden, og om adressen folk åpner, når denne OneUptime fra datamaskinen din med et sertifikat datamaskinen stoler på. `--context` angir kubectl-konteksten der, slik `--kube-context` gjør. `diagnose.sh` sjekker fortsatt databasene fra innsiden av podene deres, ressursbruk og ingressen, og skriver støttepakken.
+
+Begge skriver ut det de fant, det verste først, hvert funn med løsningen sin, under ID-ene `npm run doctor` og `diagnose.sh` gir dem, og hva OneUptime sier er galt med seg selv, med de samme ordene. Med `--json` skriver begge ut kjøringen som ett JSON-dokument med én form, den som `Scripts/Install/DoctorReport.schema.json` beskriver, der `tool` er `npm-run-doctor` for `--compose` og `oneuptime-doctor` for `--kubernetes`. Med `-q` skriver de ingenting ut når alt er i orden, og ellers bare det som trenger oppmerksomhet. Begge avslutter med `0` når ingenting må rettes, og `1` når noe må det. `--compose` avslutter bare med `2` når doctor selv ikke kunne kjøre eller fullføre, slik `npm run doctor` gjør: et alternativ den ikke tar imot, en mappe uten noen OneUptime installert, en støttepakke den ikke kunne skrive, eller en egen feil. En av OneUptimes egne sjekker som ikke kunne kjøre, står oppført der og endrer ikke koden. `--kubernetes` avslutter med `2` når ingenting må rettes, men en sjekk ikke kunne kjøre, eller ingen kunne, slik `diagnose.sh` gjør: den fikk et alternativ den ikke tar imot, det finnes ingen `kubectl`, klyngen kan ikke nås, den kan ikke se hvilket navnerom OneUptime kjører i, Kubernetes ga ikke en tillatelse som en sjekk trenger, `kubectl` kunne ikke lese det en sjekk trenger, `--component` nevner en komponent OneUptime ikke kjører, eller en av OneUptimes egne sjekker kunne ikke kjøre.
+
+| Alternativ | Påkrevd | Hva det er | Standard |
+| --- | --- | --- | --- |
+| `--compose [folder]` | Nei | Sjekk OneUptime som er installert med Docker Compose i denne mappen, med sjekkene til `npm run doctor` | Den gjeldende mappen |
+| `--kubernetes` | Nei | Sjekk Helm-releasen av OneUptime som `kubectl` når | |
+| `-n, --namespace <namespace>` | Nei | Med `--kubernetes`: navnerommet OneUptime kjører i | Navnerommet til podene med etiketten `appname=oneuptime` |
+| `-r, --release <release>` | Nei | Med `--kubernetes`: Helm-releasen | Lest fra etikettene til app-poden |
+| `--kube-context <context>` | Nei | Med `--kubernetes`: kubectl-konteksten som skal brukes | Den gjeldende konteksten |
+| `--component <component>` | Nei | Med `--kubernetes`: les bare loggene til denne komponenten, for eksempel `app` eller `nginx` | Alle komponenter |
+| `--all` | Nei | List også opp sjekkene som besto | |
+| `--logs` | Nei | Vis feilene hver komponent logget | |
+| `--since <duration>` | Nei | Med `--logs`: hvor langt tilbake det skal leses, for eksempel `30m`, `6h` eller `2d` | `1h` |
+| `--reference <reference>` | Nei | Med `--compose`: vis logglinjene som nevner referansen en feilmelding ga | |
+| `--fix` | Nei | Med `--compose`: tilby hver retting den kan utføre, og utfør den når du svarer ja | |
+| `--yes` | Nei | Med `--fix`: utfør hver retting den tilbyr, uten å spørre | |
+| `--bundle` | Nei | Med `--compose`: skriv også ett arkiv å legge ved en henvendelse til brukerstøtte. På Kubernetes skriver `diagnose.sh --bundle` det | |
 
 ### `oneuptime logs`
 

@@ -141,6 +141,14 @@ export const getRuleSummarySentences: (
     return team ? team.displayName || team.name || undefined : undefined;
   };
 
+  const microsoftTeamsTeamNamesById: Record<string, string> = {};
+
+  for (const team of props.microsoftTeamsTeams || []) {
+    if (team.id && team.name) {
+      microsoftTeamsTeamNamesById[team.id] = team.name;
+    }
+  }
+
   return getNotificationRuleSummary({
     rule: rule,
     eventType: props.eventType,
@@ -171,6 +179,7 @@ export const getRuleSummarySentences: (
       },
     }),
     channelTeamName: channelTeam?.name,
+    microsoftTeamsTeamNamesById: microsoftTeamsTeamNamesById,
     channelWorkspaceName: slackWorkspaceName(rule.teamToCreateChannelIn),
     existingChannelsWorkspaceName: slackWorkspaceName(rule.existingTeam),
     channelMattermostTeamName: mattermostTeamName(rule.teamToCreateChannelIn),

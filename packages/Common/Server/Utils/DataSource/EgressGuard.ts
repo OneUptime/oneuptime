@@ -8,6 +8,7 @@ import EgressGuardException, {
   EgressFailureReason,
 } from "../../../Types/Exception/EgressGuardException";
 import logger from "../Logger";
+import { parseBooleanEnvVar } from "../EnvParse";
 import OutboundProxyAgents, {
   OUTBOUND_PROXY_VARIABLES,
   OutboundAgentOptions,
@@ -494,7 +495,7 @@ export default class DataSourceEgressGuard {
   }
 
   public static shouldBlockPrivateAddresses(): boolean {
-    if (process.env["DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES"] === "true") {
+    if (parseBooleanEnvVar("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", false)) {
       return true;
     }
     /*
@@ -505,7 +506,7 @@ export default class DataSourceEgressGuard {
      * own private ranges). In a running deployment the env is fixed at boot,
      * so this is behaviourally identical to the const.
      */
-    return process.env["BILLING_ENABLED"] === "true";
+    return parseBooleanEnvVar("BILLING_ENABLED", false, { isExact: true });
   }
 
   /*

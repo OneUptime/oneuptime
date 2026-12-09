@@ -5,6 +5,7 @@ import Semaphore, {
   SemaphorePermit,
 } from "../../Infrastructure/Semaphore";
 import logger from "../Logger";
+import { parseIntEnvVar } from "../../EnvironmentConfig";
 
 /*
  * How many runs of one subscriber job may be sending at once, across every
@@ -54,23 +55,16 @@ export interface SubscriberNotificationProjectSlot {
   release: () => Promise<void>;
 }
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const parsePositiveIntFromEnv: (envKey: string, fallback: number) => number = (
   envKey: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(envKey, fallback);
 };
 
 // Held when there is nothing to bound: no project, or no Redis.

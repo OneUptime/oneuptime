@@ -1,6 +1,6 @@
 {
   "name": "mobileapp",
-  "version": "18.4.0",
+  "version": "18.5.0",
   "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {

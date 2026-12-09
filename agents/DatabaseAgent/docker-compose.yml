@@ -14,7 +14,7 @@ services:
     # too - or an installed agent is never told to upgrade:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its

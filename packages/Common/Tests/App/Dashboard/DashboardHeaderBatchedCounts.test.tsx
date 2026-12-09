@@ -27,6 +27,13 @@ import { ProductUsage } from "../../../Types/Product/ProductUsage";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
 import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
+import {
+  COVERING_TIME_RANGE_PARAM_VALUE,
+  getUnresolvedExceptionsListRoute,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionsCoveringTimeRange";
+import Route from "../../../Types/API/Route";
+import { getUnresolvedExceptionsClauses } from "../../../Types/Telemetry/UnresolvedExceptions";
+import Navigation from "../../../UI/Utils/Navigation";
 
 const getMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
@@ -350,5 +357,108 @@ describe("DashboardHeader batched notification counts (#11751)", () => {
     expect(
       screen.queryByText("header.unresolvedExceptionsOther:99"),
     ).toBeNull();
+  });
+});
+
+/*
+ * Issue #13131: the bell's unresolved exceptions count has no time limit,
+ * and opened the Exceptions list in its default window, Past 1 Day - an
+ * empty list under a bell that said 4. It opens on every one it counted.
+ */
+describe("the bell's unresolved exceptions open on every one counted (#13131)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    currentProjectIdMock.mockImplementation(() => {
+      return new ObjectID(PROJECT_A);
+    });
+    getMock.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          escalationRulesByUser: [],
+          escalationRulesByTeam: [],
+          escalationRulesBySchedule: [],
+        },
+        {},
+      ),
+    );
+    countMock.mockResolvedValue(0);
+    ProjectProducts.setAnswer(PROJECT_A, {
+      ...getEmptyProjectProductsAnswer(),
+      usage: { [ProductKey.Exceptions]: ProductUsage.InUse },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    ProjectProducts.reset();
+    jest.restoreAllMocks();
+  });
+
+  test("REGRESSION: a click opens the Unresolved list asking for a window covering every one, of every class", async () => {
+    const navigateSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {});
+    postMock.mockResolvedValueOnce(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          incidentsCount: 0,
+          alertsCount: 0,
+          alertEpisodesCount: 0,
+          incidentEpisodesCount: 0,
+          invitationsCount: 0,
+          securityCasesCount: 0,
+          securityApprovalsCount: 0,
+          dataSecurityIssuesCount: 0,
+          dataObservabilityIssuesCount: 0,
+          unresolvedExceptionsCount: 4,
+          aiInsightsCount: 0,
+        },
+        {},
+      ),
+    );
+
+    render(renderHeader(makeProject(PROJECT_A)));
+    await act(async () => {});
+
+    openNotifications();
+    fireEvent.click(screen.getByText("header.unresolvedExceptionsOther:4"));
+
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    const route: Route = navigateSpy.mock.calls[0]![0] as Route;
+    expect(route.toString()).toBe(
+      getUnresolvedExceptionsListRoute().toString(),
+    );
+    // Before the fix: no `range=`, so the list read Past 1 Day.
+    const params: URLSearchParams = new URLSearchParams(
+      route.toString().split("?")[1],
+    );
+    expect(params.get("range")).toBe(COVERING_TIME_RANGE_PARAM_VALUE);
+    expect(params.get("class")).toBe("all");
+  });
+
+  test("the fallback count reads what the server's does: every unresolved, unarchived, unmerged exception, at any time", async () => {
+    postMock.mockResolvedValueOnce(
+      new HTTPErrorResponse(404, { message: "Not Found" }, {}),
+    );
+
+    render(renderHeader(makeProject(PROJECT_A)));
+    await act(async () => {});
+
+    const exceptionCounts: Array<{ query: Record<string, unknown> }> =
+      countMock.mock.calls
+        .map((call: Array<unknown>): { query: Record<string, unknown> } => {
+          return call[0] as { query: Record<string, unknown> };
+        })
+        .filter((args: { query: Record<string, unknown> }): boolean => {
+          return "mergedIntoTelemetryExceptionId" in args.query;
+        });
+
+    expect(exceptionCounts).toHaveLength(1);
+    expect(exceptionCounts[0]!.query).toEqual({
+      projectId: new ObjectID(PROJECT_A),
+      ...getUnresolvedExceptionsClauses(),
+    });
   });
 });

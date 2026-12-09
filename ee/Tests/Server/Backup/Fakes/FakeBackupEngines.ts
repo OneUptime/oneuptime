@@ -52,6 +52,8 @@ export class FakePostgresEngine {
   public readonly calls: Array<string> = [];
   // Bytes pg_dump writes before it fails, when it fails half way.
   public dumpFailsAfterBytes: number | null = null;
+  // A dump cut short that pg_dump did not notice: it ends after this many bytes, with no error (#12907).
+  public dumpCutAfterBytes: number | null = null;
 
   public constructor(database: string = "oneuptimedb") {
     this.target = { database };
@@ -154,6 +156,7 @@ export class FakePostgresEngine {
       "utf8",
     );
     const failAfter: number | null = this.dumpFailsAfterBytes;
+    const cutAfter: number | null = this.dumpCutAfterBytes;
 
     const source: Readable = new Readable({
       read(): void {
@@ -167,7 +170,7 @@ export class FakePostgresEngine {
           return;
         }
 
-        this.push(archive);
+        this.push(cutAfter !== null ? archive.subarray(0, cutAfter) : archive);
         this.push(null);
       },
     });
@@ -197,7 +200,21 @@ export class FakePostgresEngine {
       );
     }
 
-    return Object.keys(JSON.parse(text.slice(DUMP_MAGIC.length))).length;
+    /*
+     * pg_restore --list reads the table of contents at the start alone: a
+     * dump cut short after it lists its tables as a whole one does (#12907).
+     */
+    const listed: number = (
+      text.slice(DUMP_MAGIC.length).match(/"[^"]+":\[/g) || []
+    ).length;
+
+    if (listed === 0) {
+      throw new Error(
+        "pg_restore could not read the backup: pg_restore: error: could not read from input file: end of file.",
+      );
+    }
+
+    return listed;
   }
 
   public async databaseExists(name: string): Promise<boolean> {
@@ -243,10 +260,18 @@ export class FakePostgresEngine {
       );
     }
 
-    this.databases.set(
-      data.database,
-      JSON.parse(text.slice(DUMP_MAGIC.length)) as PostgresTables,
-    );
+    let tables: PostgresTables;
+
+    try {
+      tables = JSON.parse(text.slice(DUMP_MAGIC.length)) as PostgresTables;
+    } catch {
+      // A dump cut short: pg_restore runs out of it in the data (#12907).
+      throw new Error(
+        "pg_restore failed: pg_restore: error: could not read from input file: end of file.",
+      );
+    }
+
+    this.databases.set(data.database, tables);
 
     return {
       sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -300,6 +325,8 @@ export class FakeClickhouseEngine {
   public readonly calls: Array<string> = [];
   // The next operation started ends with this ClickHouse error.
   public nextOperationError: string | null = null;
+  // The free space of the default disk (a restore drill checks it first).
+  public freeSpaceInBytes: number = 500 * 1024 * 1024 * 1024;
   private readonly storage: MemoryBackupStorage;
 
   public constructor(
@@ -360,6 +387,16 @@ export class FakeClickhouseEngine {
   public async countTables(database: string): Promise<number> {
     this.failIfAsked("countTables");
     return this.databases.get(database)?.tables || 0;
+  }
+
+  public async countRows(database: string): Promise<number> {
+    this.failIfAsked("countRows");
+    return this.databases.get(database)?.rows || 0;
+  }
+
+  public async getFreeSpaceInBytes(): Promise<number> {
+    this.failIfAsked("getFreeSpaceInBytes");
+    return this.freeSpaceInBytes;
   }
 
   public async startBackup(data: {

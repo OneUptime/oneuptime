@@ -1,5 +1,5 @@
 import ObjectID from "../ObjectID";
-import { isBase64 } from "../../Utils/CollaborativeDocument/DocumentYjs";
+import { isBase64 } from "../../Utils/CollaborativeDocument/DocumentBase64";
 
 /*
  * WHAT A PAGE AND THE SERVER SAY TO EACH OTHER ABOUT A POSTMORTEM BEING

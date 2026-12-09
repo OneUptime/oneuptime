@@ -7,6 +7,7 @@ import RumSessionService from "../../../Server/Services/RumSessionService";
 import SecurityEventService from "../../../Server/Services/SecurityEventService";
 import SpanService from "../../../Server/Services/SpanService";
 import TelemetryUsageBillingService, {
+  TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
   TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
   TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS,
   TelemetryUsageWindow,
@@ -86,6 +87,7 @@ interface TableRead {
   startDate: Date;
   endDate: Date;
   excludeNames: Array<string> | undefined;
+  excludeEntityTypes: Array<string> | undefined;
 }
 
 /*
@@ -107,6 +109,7 @@ function answerReads(
         startDate: Date;
         endDate: Date;
         excludeNames?: Array<string> | undefined;
+        excludeEntityTypes?: Array<string> | undefined;
       }): Promise<Set<string>> => {
         reads.push({
           table: table.name,
@@ -117,6 +120,7 @@ function answerReads(
           startDate: data.startDate,
           endDate: data.endDate,
           excludeNames: data.excludeNames,
+          excludeEntityTypes: data.excludeEntityTypes,
         });
 
         if (failing === table.name) {
@@ -212,6 +216,27 @@ describe("TelemetryUsageBillingService.getProjectIdsWithTelemetry", () => {
           : undefined,
       );
     }
+  });
+
+  test("leaves out of every table the resource types billing never bills, so a project of only monitor readings is not visited", async () => {
+    const reads: Array<TableRead> = answerReads({});
+
+    await TelemetryUsageBillingService.getProjectIdsWithTelemetry({
+      projectIds: [PROJECT_A],
+      ...WINDOW,
+    });
+
+    expect(reads).toHaveLength(TABLES.length);
+
+    for (const read of reads) {
+      expect(read.excludeEntityTypes).toEqual([
+        ...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
+      ]);
+    }
+
+    expect(TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES).toEqual(
+      expect.arrayContaining(["Monitor", "Incident", "Alert"]),
+    );
   });
 
   test("asks each table only about the projects not found yet, and no table once all are found", async () => {

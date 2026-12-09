@@ -27,9 +27,10 @@ import SessionEndedException from "../../../Types/Exception/SessionEndedExceptio
 import ReauthenticationRequiredException from "../../../Types/Exception/ReauthenticationRequiredException";
 import UnreadableAnswerException from "../../../Types/Exception/UnreadableAnswerException";
 import {
-  ERROR_REFERENCE_FIELD,
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
-  isErrorReference,
+  readErrorReference,
+  readUnexplainedError,
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
 } from "../../../Types/Exception/UnexplainedError";
@@ -50,7 +51,7 @@ import API, { APIFetchOptions, AuthRetryContext } from "../../../Utils/API";
 import type AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import type BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { IDENTITY_URL } from "../../Config";
-import { registerPageErrorReader } from "../ErrorReader";
+import { getErrorReader, registerPageErrorReader } from "../ErrorReader";
 import BlockedProject from "../BlockedProject";
 import Reauthentication from "../Reauthentication";
 import RequestsInFlight from "./RequestsInFlight";
@@ -799,6 +800,20 @@ class BaseAPI extends API {
 
     if (err instanceof HTTPErrorResponse) {
       /*
+       * Every failure the server answers names a reference to its log lines
+       * (Server/Utils/ServerErrorReference, UnexplainedServerError, #12828):
+       * the sentence is built here from the reference, so ErrorExplanation
+       * can read it back and draw it in the reader's language with a copy
+       * button (#6836). A gateway's page never names one, so an answer that
+       * does is the server's own, whatever its status.
+       */
+      const reference: string | null = readErrorReference(err.data);
+
+      if (reference) {
+        return BaseAPI.explainServerFailure(err.statedMessage, reference);
+      }
+
+      /*
        * A gateway's own 502 / 504 is a page, not a message: the server could
        * not be reached. A 504 the API itself answered is JSON whose message
        * says what happened — a read stopped at its time limit says it took
@@ -811,20 +826,6 @@ class BaseAPI extends API {
 
         // ErrorExplanation draws SERVER_DOWN_MESSAGE as what to do next.
         return apiMessage || SERVER_DOWN_MESSAGE;
-      }
-
-      /*
-       * A failure the server could not explain names a reference to its
-       * log lines (Server/Utils/UnexplainedServerError): the sentence is
-       * built here from the reference, so ErrorExplanation can read it back
-       * and draw it in the reader's language with a copy button (#6836).
-       */
-      const reference: unknown = err.data
-        ? (err.data as JSONObject)[ERROR_REFERENCE_FIELD]
-        : undefined;
-
-      if (isErrorReference(reference)) {
-        return getUnexplainedServerErrorMessage(reference);
       }
 
       /*
@@ -898,6 +899,33 @@ class BaseAPI extends API {
     }
 
     return UNEXPLAINED_ERROR_MESSAGES.page;
+  }
+
+  /*
+   * A failure the server named its reference for. One it explained - a read
+   * that took too long, a provider that did not answer - is said in its own
+   * words, with what to do next and the reference after them (#12828). One
+   * it could not explain - no words, "Server Error", a page, or the
+   * sentence the server writes for that - is that sentence, with the
+   * reference (#6836).
+   */
+  private static explainServerFailure(
+    stated: string,
+    reference: string,
+  ): string {
+    if (
+      isEmptyErrorPhrase(stated) ||
+      isErrorPage(stated) ||
+      readUnexplainedError(stated)
+    ) {
+      return getUnexplainedServerErrorMessage(reference);
+    }
+
+    return getServerMessageWithReference({
+      message: stated,
+      reference: reference,
+      isCloud: getErrorReader().isCloud,
+    });
   }
 
   /*

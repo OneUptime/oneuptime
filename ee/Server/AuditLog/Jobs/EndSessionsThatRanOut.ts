@@ -89,7 +89,7 @@ RunCron(
       }
     } catch (error) {
       logger.error(`${END_SESSIONS_THAT_RAN_OUT_JOB_NAME}: the run failed:`);
-      logger.error(error);
+      throw error;
     }
   },
 );

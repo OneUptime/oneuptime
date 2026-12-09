@@ -73,6 +73,12 @@ export interface ScheduleTimelineShiftJson {
   override: ScheduleTimelineOverrideJson | null;
 }
 
+// A stretch of time on the wire: ISO strings, `end` exclusive.
+export interface ScheduleTimelineIntervalJson {
+  start: string;
+  end: string;
+}
+
 export interface ScheduleTimelineScheduleJson {
   scheduleId: string;
   scheduleName: string;
@@ -85,6 +91,23 @@ export interface ScheduleTimelineScheduleJson {
   // The rotation engine hit its iteration cap: shifts may be missing.
   truncated: boolean;
   shifts: Array<ScheduleTimelineShiftJson>;
+  /*
+   * The schedule's on-call hours inside the served window, in order, for a
+   * schedule that covers only its layers' active hours (#12654): nobody on
+   * call outside them is off hours, not a coverage gap. Absent for a
+   * schedule that covers around the clock - and from a server from before
+   * it, whose rows read as they always did.
+   */
+  onCallHours?: Array<ScheduleTimelineIntervalJson> | undefined;
+  /*
+   * While nobody is on call because the schedule is in its off hours: when
+   * its on-call hours begin, as paging reads them (its roster's
+   * rosterOffHoursUntil) - past the served window too, a Friday evening's
+   * Monday morning. Absent otherwise. With hours that begin neither in the
+   * window nor by then, nobody on call is a gap: a page would find nobody
+   * and have no hours to wait for.
+   */
+  offHoursUntil?: string | undefined;
 }
 
 export interface ScheduleTimelineTeamJson {
@@ -273,6 +296,52 @@ export default class ScheduleTimelineUtil {
   }
 
   /*
+   * A schedule's on-call hours as the timeline sends them: each stretch cut
+   * to the served window, in order, the empty and the unreadable left out.
+   */
+  public static toTimelineIntervals(
+    intervals: Array<{ start: string | Date; end: string | Date }>,
+    window: TimelineWindow,
+  ): Array<ScheduleTimelineIntervalJson> {
+    const out: Array<{ start: number; end: number }> = [];
+
+    for (const interval of intervals || []) {
+      if (!interval) {
+        continue;
+      }
+
+      const start: number = Math.max(
+        new Date(interval.start).getTime(),
+        window.from.getTime(),
+      );
+      const end: number = Math.min(
+        new Date(interval.end).getTime(),
+        window.to.getTime(),
+      );
+
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        out.push({ start, end });
+      }
+    }
+
+    return out
+      .sort((a: { start: number }, b: { start: number }): number => {
+        return a.start - b.start;
+      })
+      .map(
+        (interval: {
+          start: number;
+          end: number;
+        }): ScheduleTimelineIntervalJson => {
+          return {
+            start: new Date(interval.start).toISOString(),
+            end: new Date(interval.end).toISOString(),
+          };
+        },
+      );
+  }
+
+  /*
    * Parse a response on the dashboard. DEFENSIVE by design, like the other
    * on-call wire parsers: the dashboard is routinely a release ahead of or
    * behind the API during a rolling upgrade, so a missing field reads as its
@@ -393,7 +462,77 @@ export default class ScheduleTimelineUtil {
       isCurrentUserOnRoster: value["isCurrentUserOnRoster"] === true,
       truncated: value["truncated"] === true,
       shifts,
+      // Only a list says the schedule covers only its on-call hours.
+      ...(Array.isArray(value["onCallHours"])
+        ? {
+            onCallHours: ScheduleTimelineUtil.parseIntervals(
+              value["onCallHours"],
+            ),
+          }
+        : {}),
+      ...(ScheduleTimelineUtil.readInstant(value["offHoursUntil"])
+        ? {
+            offHoursUntil: ScheduleTimelineUtil.readInstant(
+              value["offHoursUntil"],
+            )!,
+          }
+        : {}),
     };
+  }
+
+  // An ISO instant a browser can read, or null.
+  private static readInstant(value: unknown): string | null {
+    const text: string | null = ScheduleTimelineUtil.readString(value);
+
+    if (!text || isNaN(Date.parse(text))) {
+      return null;
+    }
+
+    return text;
+  }
+
+  // Stretches of time, in order: the unreadable and the empty skipped.
+  private static parseIntervals(
+    value: Array<unknown>,
+  ): Array<ScheduleTimelineIntervalJson> {
+    const intervals: Array<ScheduleTimelineIntervalJson> = [];
+
+    for (const item of value) {
+      if (!ScheduleTimelineUtil.isObject(item)) {
+        continue;
+      }
+
+      const start: string | null = ScheduleTimelineUtil.readString(
+        item["start"],
+      );
+      const end: string | null = ScheduleTimelineUtil.readString(item["end"]);
+
+      if (!start || !end) {
+        continue;
+      }
+
+      const startMs: number = Date.parse(start);
+      const endMs: number = Date.parse(end);
+
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+        continue;
+      }
+
+      if (endMs <= startMs) {
+        continue;
+      }
+
+      intervals.push({ start, end });
+    }
+
+    return intervals.sort(
+      (
+        a: ScheduleTimelineIntervalJson,
+        b: ScheduleTimelineIntervalJson,
+      ): number => {
+        return Date.parse(a.start) - Date.parse(b.start);
+      },
+    );
   }
 
   private static parseShift(value: unknown): ScheduleTimelineShiftJson | null {

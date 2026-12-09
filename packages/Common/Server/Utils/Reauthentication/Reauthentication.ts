@@ -12,6 +12,7 @@ import UserWebAuthnService from "../../Services/UserWebAuthnService";
 import GlobalConfigService from "../../Services/GlobalConfigService";
 import logger from "../Logger";
 import SsoRequiredSignIn from "../SsoRequiredSignIn";
+import MasterAdminTwoFactorRequirement from "../MasterAdminTwoFactorRequirement";
 import TotpAuth from "../TotpAuth";
 import TwoFactorBackupCodeNotification, {
   BackupCodeUse,
@@ -168,7 +169,9 @@ export default class Reauthentication {
    *   - its password, and while two-factor authentication is on and set up
    *     (a verified authenticator app, security key or passkey behind it),
    *     its second step too - one that is on with nothing set up asks for
-   *     none, as its sign-in walks it through setting one up;
+   *     none, as its sign-in walks it through setting one up. On means its
+   *     own, or the server's for the master admin it is (#13125,
+   *     Utils/MasterAdminTwoFactorRequirement), as at sign-in;
    *   - a passkey: a verified key not registered as a second step only;
    *   - neither: a new sign-in.
    */
@@ -182,6 +185,7 @@ export default class Reauthentication {
         password: true,
         isPasswordGenerated: true,
         enableTwoFactorAuth: true,
+        isMasterAdmin: true,
       },
       props: {
         isRoot: true,
@@ -227,8 +231,8 @@ export default class Reauthentication {
     });
     const asksForASecondStep: boolean =
       hasPassword &&
-      user.enableTwoFactorAuth === true &&
-      authenticatorApps.length + keys.length > 0;
+      authenticatorApps.length + keys.length > 0 &&
+      (await MasterAdminTwoFactorRequirement.isRequiredOf(user));
 
     const unusedBackupCodeCount: number = asksForASecondStep
       ? await UserTwoFactorBackupCodeService.countUnusedForUser({

@@ -48,6 +48,14 @@ export default interface TelemetrySavedViewState {
    */
   rootOnly?: boolean | undefined;
   /*
+   * Traces explorer: column and direction the spans list is sorted by
+   * (`startTime` or `durationUnixNano`, `"ASC"` or `"DESC"`). Read with
+   * readTraceSortFromSavedView (Types/Telemetry/TraceSort), which falls back
+   * to newest-first (`startTime DESC`) for older views or an empty state.
+   */
+  sortField?: string | undefined;
+  sortOrder?: string | undefined;
+  /*
    * Metrics explorer: the full chart-builder state — MetricsViewConfig-
    * shaped { queryConfigs, formulaConfigs } plus a time-range token.
    * Kept loosely typed like the rest of this state: the explorer owns

@@ -493,6 +493,63 @@ describe("ProbeConnectionDowntimeGrace", () => {
   );
 
   /*
+   * Workers Runner:UpdateLiveStatus keeps its own grace (#12963): its keys
+   * under its own namespace, so the probes' ticks never stand for its own,
+   * and a grace of the Runners' alive window, not the probes' cutoff.
+   */
+  test("a grace given its own namespace keeps its own keys, beside the probes' grace", async () => {
+    const probes: ProbeConnectionDowntimeGrace =
+      new ProbeConnectionDowntimeGrace(3);
+    const runners: ProbeConnectionDowntimeGrace =
+      new ProbeConnectionDowntimeGrace(5, "runner-connection-status");
+
+    // The probes' job has been ticking all along.
+    await seedSteadyFleet();
+    expect(await tickAt(probes, 0)).toBe(true);
+
+    // The Runners' job ticks for the first time: its own grace starts.
+    expect(await tickAt(runners, 0)).toBe(false);
+    expect(
+      setStringCalls().filter((call: SetStringCall) => {
+        return call.namespace === "runner-connection-status";
+      }),
+    ).toEqual([
+      {
+        namespace: "runner-connection-status",
+        key: TICKED_RECENTLY_KEY,
+        value: "1",
+        options: { expiresInSeconds: 120 },
+      },
+      {
+        namespace: "runner-connection-status",
+        key: DISCONNECT_GRACE_KEY,
+        value: "1",
+        options: { expiresInSeconds: 300 },
+      },
+      {
+        namespace: "runner-connection-status",
+        key: GRACE_COOLDOWN_KEY,
+        value: "1",
+        options: { expiresInSeconds: 600 },
+      },
+    ]);
+
+    // The probes' grace is not touched by it.
+    expect(secondsUntilExpiry(DISCONNECT_GRACE_KEY)).toBeNull();
+    expect(await tickAt(probes, 60)).toBe(true);
+
+    // The Runners' grace runs for five minutes of its own ticks.
+    expect(await tickAtEach(runners, everyMinute(60, 360))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  /*
    * Fail open: with no cache, disconnect detection goes ahead as it did
    * before the grace existed. Each case is set up so the answer WITHOUT the
    * failure would have been false, so a true can only come from the

@@ -55,6 +55,8 @@ import runEpisodeInactivityResolve, {
   InactiveEpisodesRead,
   getInactiveEpisodesSql,
 } from "../../../FeatureSet/Workers/Utils/EpisodeInactivityResolve";
+import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
+import InMemoryEpisodeLocks from "./InMemoryEpisodeLocks";
 
 const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
 const TIMEOUT_MINUTES: number = 30;
@@ -126,6 +128,10 @@ class FakeDatabase {
   public afterPageRead: ((call: QueryCall) => void) | null = null;
   // Runs as a resolve starts.
   public onResolve: ((episodeId: string) => void) | null = null;
+  // The episodes' membership locks (EpisodeMembershipLock), in memory.
+  public locks: InMemoryEpisodeLocks = new InMemoryEpisodeLocks();
+  // Each re-read and resolve, and whether its episode's lock was held for it.
+  public stepsUnderLock: Array<{ what: string; locked: boolean }> = [];
 
   public addRule(ruleId: ObjectID, rule: Partial<FakeRule> = {}): ObjectID {
     this.rules.set(ruleId.toString(), {
@@ -247,6 +253,10 @@ class FakeDatabase {
 
         if (read === "one-episode") {
           this.events.push(`read ${idParam}`);
+          this.stepsUnderLock.push({
+            what: `read ${idParam}`,
+            locked: this.locks.isHeld(idParam!),
+          });
         } else if (this.afterPageRead) {
           this.afterPageRead(call);
         }
@@ -264,6 +274,10 @@ class FakeDatabase {
       },
       resolveEpisode: async (episodeId: ObjectID): Promise<void> => {
         this.events.push(`resolve ${episodeId.toString()}`);
+        this.stepsUnderLock.push({
+          what: `resolve ${episodeId.toString()}`,
+          locked: this.locks.isHeld(episodeId),
+        });
         this.onResolve?.(episodeId.toString());
         this.resolvesInFlight++;
         this.mostResolvesInFlight = Math.max(
@@ -285,6 +299,12 @@ class FakeDatabase {
         } finally {
           this.resolvesInFlight--;
         }
+      },
+      withEpisodeLock: <T>(
+        episodeId: ObjectID,
+        work: () => Promise<T>,
+      ): Promise<T> => {
+        return this.locks.withLock(episodeId, work);
       },
     };
   }
@@ -309,10 +329,13 @@ function tick(): Promise<void> {
 }
 
 let db: FakeDatabase;
+// The run's report, as the job hands it on from RunCron.
+let report: CronRunReport;
 
 beforeEach(() => {
   jest.clearAllMocks();
   db = new FakeDatabase();
+  report = new CronRunReport();
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
     return new Date(NOW);
   });
@@ -349,7 +372,7 @@ describe("every due episode, a page at a time", () => {
     }
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(result.episodesFound).toBe(5000);
     expect(result.episodesResolved).toBe(5000);
@@ -382,7 +405,7 @@ describe("every due episode, a page at a time", () => {
       });
     }
 
-    await runEpisodeInactivityResolve({ kind: db.kind() });
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(
       db.pageReads().map((call: QueryCall) => {
@@ -483,7 +506,7 @@ describe("every due episode, a page at a time", () => {
     });
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     const due: Array<string> = [
       id("eeeeeeee", 1).toString(),
@@ -505,7 +528,7 @@ describe("every due episode, a page at a time", () => {
     });
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.queries).toHaveLength(1);
     expect(db.queries[0]!.read).toBe("first-page");
@@ -529,7 +552,10 @@ describe("every due episode, a page at a time", () => {
     });
 
     // The stand-in answers only the SQL generated for the tables it is given.
-    await runEpisodeInactivityResolve({ kind: db.kind(INCIDENT_TABLES) });
+    await runEpisodeInactivityResolve({
+      kind: db.kind(INCIDENT_TABLES),
+      report,
+    });
 
     expect(db.resolved).toEqual([id("eeeeeeee", 1).toString()]);
   });
@@ -556,7 +582,7 @@ describe("a few resolves at a time", () => {
       await tick();
     };
 
-    await runEpisodeInactivityResolve({ kind: db.kind() });
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.resolved).toHaveLength(EPISODE_INACTIVITY_RESOLVE_PAGE_SIZE + 50);
     // Exactly the bound: the resolves did run side by side, and no wider.
@@ -587,7 +613,7 @@ describe("a few resolves at a time", () => {
       }
     };
 
-    await runEpisodeInactivityResolve({ kind: db.kind() });
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(resolvedWhenSecondPageRead).toBe(
       EPISODE_INACTIVITY_RESOLVE_PAGE_SIZE,
@@ -608,7 +634,7 @@ describe("a few resolves at a time", () => {
     db.failResolveOf.add(id("eeeeeeee", 1).toString());
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.resolved).toEqual([
       id("eeeeeeee", 0).toString(),
@@ -624,6 +650,13 @@ describe("a few resolves at a time", () => {
     );
     // Still open, and still due: the next run tries it again.
     expect(db.episode(id("eeeeeeee", 1)).resolvedAt).toBeNull();
+    /*
+     * And the run ends as failed, saying how many failed, where it used to
+     * end as one that went fine (#13052).
+     */
+    expect(report.getFailure()?.message).toBe(
+      `1 of 4 episodes failed, the first: could not resolve ${id("eeeeeeee", 1).toString()}`,
+    );
   });
 
   test("a failed page read fails the run, and resolves nothing", async () => {
@@ -632,7 +665,7 @@ describe("a few resolves at a time", () => {
       throw new Error("db connection reset");
     };
 
-    await expect(runEpisodeInactivityResolve({ kind })).rejects.toThrow(
+    await expect(runEpisodeInactivityResolve({ kind, report })).rejects.toThrow(
       "db connection reset",
     );
     expect(db.resolved).toHaveLength(0);
@@ -648,7 +681,7 @@ describe("read again just before its resolve", () => {
       lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
     });
 
-    await runEpisodeInactivityResolve({ kind: db.kind() });
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.episodeReads()).toHaveLength(1);
     expect(db.episodeReads()[0]!.params).toEqual([
@@ -684,7 +717,7 @@ describe("read again just before its resolve", () => {
     };
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.resolved).toEqual([
       id("eeeeeeee", 0).toString(),
@@ -718,7 +751,7 @@ describe("read again just before its resolve", () => {
     };
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind() });
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
 
     expect(db.resolved).toHaveLength(0);
     expect(result.episodesNoLongerDue).toBe(2);
@@ -758,13 +791,15 @@ describe("the deadline", () => {
     };
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind(), deadline });
+      await runEpisodeInactivityResolve({ kind: db.kind(), deadline, report });
 
     // The resolves already started finish; no other starts; no next page.
     expect(db.resolved).toHaveLength(8);
     expect(db.pageReads()).toHaveLength(1);
     expect(result.stoppedAtDeadline).toBe(true);
     expect(result.episodesResolved).toBe(8);
+    // The episodes the deadline left are no failure: the next run gets to them.
+    expect(report.hasFailed()).toBe(false);
   });
 
   test("a run whose deadline has passed reads nothing", async () => {
@@ -779,7 +814,7 @@ describe("the deadline", () => {
     deadline.end();
 
     const result: EpisodeInactivityResolveResult =
-      await runEpisodeInactivityResolve({ kind: db.kind(), deadline });
+      await runEpisodeInactivityResolve({ kind: db.kind(), deadline, report });
 
     expect(db.queries).toHaveLength(0);
     expect(db.resolved).toHaveLength(0);
@@ -842,5 +877,96 @@ describe("getInactiveEpisodesSql", () => {
     expect(oneEpisode.replace(` AND "episode"."_id" = $3::uuid`, "")).toBe(
       firstPage,
     );
+  });
+});
+
+/*
+ * #13294: a new alert (incident) joining an episode as the job resolves it
+ * was resolved with it - the episode's resolve moves every member in it.
+ * Now the episode is read again, and resolved, holding its membership lock,
+ * the one the grouping engine holds while it adds a member to it.
+ */
+describe("read again, and resolved, holding the episode's membership lock (#13294)", () => {
+  test("the re-read and the resolve both run holding the episode's lock, given back after", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    expect(db.stepsUnderLock).toEqual([
+      { what: `read ${id("eeeeeeee", 1).toString()}`, locked: true },
+      { what: `resolve ${id("eeeeeeee", 1).toString()}`, locked: true },
+    ]);
+    expect(db.locks.events).toEqual([
+      `lock ${id("eeeeeeee", 1).toString()}`,
+      `unlock ${id("eeeeeeee", 1).toString()}`,
+    ]);
+  });
+
+  test("a job that reaches an episode an alert is joining waits, then finds it no longer quiet and leaves it open", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addEpisode({
+      id: episodeId,
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+
+    // The grouping engine holds the episode's lock, adding an alert to it.
+    let engineMayAdd: () => void = (): void => {};
+    const engineGate: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        engineMayAdd = resolve;
+      },
+    );
+    const engine: Promise<void> = db.locks.withLock(
+      episodeId,
+      async (): Promise<void> => {
+        await engineGate;
+        db.episode(episodeId).lastMemberAddedAt = new Date(NOW);
+      },
+    );
+
+    const job: Promise<EpisodeInactivityResolveResult> =
+      runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+    // The page found it due; the job waits for the engine.
+    expect(db.stepsUnderLock).toEqual([]);
+
+    engineMayAdd();
+    await engine;
+    const result: EpisodeInactivityResolveResult = await job;
+
+    expect(result.episodesResolved).toBe(0);
+    expect(result.episodesNoLongerDue).toBe(1);
+    expect(db.resolved).toEqual([]);
+    expect(db.episode(episodeId).resolvedAt).toBeNull();
+  });
+
+  test("an episode whose resolve fails gives its lock back", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+    db.failResolveOf.add(id("eeeeeeee", 1).toString());
+
+    const result: EpisodeInactivityResolveResult =
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    expect(result.episodesFailed).toBe(1);
+    expect(db.locks.isHeld(id("eeeeeeee", 1))).toBe(false);
+    expect(db.locks.events).toEqual([
+      `lock ${id("eeeeeeee", 1).toString()}`,
+      `unlock ${id("eeeeeeee", 1).toString()}`,
+    ]);
   });
 });

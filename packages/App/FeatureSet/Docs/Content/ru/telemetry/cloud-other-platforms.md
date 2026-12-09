@@ -215,7 +215,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host.name` детектора `host`, имя хоста группы контейнеров, даёт имя экземпляру. Коллектор-sidecar здесь тоже работает, ведь группа контейнеров запускает несколько контейнеров, как задача ECS: используйте схему `detectors: [env]` плюс `OTEL_RESOURCE_ATTRIBUTES` из раздела [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps). Он же заполняет плитки **CPU** и **Память**, если отправляет `container.cpu.utilization` и `container.memory.usage` с идентификатором группы.
+`host.name` детектора `host`, имя хоста группы контейнеров, даёт имя экземпляру. Коллектор-сайдкар здесь тоже работает, ведь группа контейнеров запускает несколько контейнеров, как задача ECS: используйте схему `detectors: [env]` плюс `OTEL_RESOURCE_ATTRIBUTES` из раздела [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps). Он же заполняет плитки **CPU** и **Память**, если отправляет `container.cpu.utilization` и `container.memory.usage` с идентификатором группы.
 
 :::steps
 1. **Azure portal → Container Instances → + Create**. Заполните вкладку **Basics**: группа ресурсов, имя, регион и образ.

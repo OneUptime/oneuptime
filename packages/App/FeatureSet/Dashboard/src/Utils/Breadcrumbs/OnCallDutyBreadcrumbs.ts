@@ -66,6 +66,10 @@ export function getOnCallDutyBreadcrumbs(
       PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "On-Call", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "On-Call", "Matrix"],
+    ),
     // which chat workspaces are connected, and how to connect one
     ...BuildBreadcrumbLinksByTitles(
       PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS,

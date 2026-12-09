@@ -32,9 +32,9 @@ Et team ejer en vagtplan, når det står på vagtplanens side **Ejere**. Vagtpla
 | En bjælke | En vagt: hvem der har vagt, fra hvornår til hvornår. En person har samme farve på alle vagtplaner. |
 | En falmet bjælke | En vagt i fortiden. |
 | En bjælke mærket **⇄** | En override: nogen dækker en vagt. Den smalle bane under den nævner den person, hvis vagt dækkes, overstreget. |
-| En skraveret ravgul blok | Et hul i dækningen: ingen har vagt. En advarsel, der eskalerer til den vagtplan, tilkalder så ingen. |
+| En skraveret ravgul blok | Et hul i dækningen: ingen har vagt. En advarsel, der eskalerer til den vagtplan, tilkalder så ingen. En vagtplan, der kun dækker sine lags aktive timer, har kun huller inden for de timer. |
 | Den røde linje | Nu. |
-| Linjen under en vagtplans navn | Hvem der har vagt nu, eller **Ingen på vagt nu**. |
+| Linjen under en vagtplans navn | Hvem der har vagt nu, eller **Ingen på vagt nu**. En vagtplan uden for sine [vagttider](/docs/on-call/schedules#vagttider) viser **Uden for vagttid**. |
 
 Hold musen over en bjælke eller et hul, eller gå til den med tastaturet, for at se detaljerne.
 
@@ -53,7 +53,7 @@ Under gitteret viser **På vagt denne uge** (**På vagt denne måned** i måneds
 
 - **Søg** finder navne på vagtplaner, navne på teams og de personer, der har vagt.
 - Teamfilteret indsnævrer visningen til ét team eller til **Mine teams**; **Tidsplaner, jeg er på** beholder kun de vagtplaner, du er en del af.
-- Klik over gitteret på **uden nogen på vagt nu** eller **med huller i dækningen denne uge** (**med huller i dækningen denne måned** i månedsvisningen) for kun at se de vagtplaner. Klik igen for at se dem alle.
+- Klik over gitteret på **uden nogen på vagt nu** eller **med huller i dækningen denne uge** (**med huller i dækningen denne måned** i månedsvisningen) for kun at se de vagtplaner. Klik igen for at se dem alle. En vagtplan uden for vagttid tælles ikke med i nogen af dem.
 - Klik på en person under gitteret, eller på en af personens bjælker, for at fremhæve alle personens vagter. **Ryd fremhævning** fjerner det igen, og **Ryd filtre** nulstiller søgningen og filtrene.
 
 ## Hvem der ser hvad

@@ -20,6 +20,15 @@ import AtomicCertificateWriter from "../../../../../Nginx/Utils/AtomicCertificat
 import CertificateSync, {
   CertificateJob,
 } from "../../../../../Nginx/Utils/CertificateSync";
+import NginxConfigurator from "../../../../../Nginx/Utils/NginxConfigurator";
+import logger from "../../../../Server/Utils/Logger";
+import {
+  CertificatePair,
+  makeCertificatePair,
+} from "../../TestingUtils/UploadedCertificates";
+import fs from "fs";
+import os from "os";
+import path from "path";
 
 /*
  * nginx's readiness waits for its TLS certificates' first copy from Postgres
@@ -380,5 +389,116 @@ describe("the certificate jobs report their first copy", () => {
     await registeredCrons[0]!.runFunction();
 
     expect(CertificateSync.hasCopied(CertificateJob.PrimaryHost)).toBe(true);
+  });
+});
+
+/*
+ * Your own certificate for HOST (#12971): with SSL_CERTIFICATE_FILE and
+ * SSL_CERTIFICATE_KEY_FILE set, the database sidecar copies HOST's
+ * certificate from those files, as CertificateFetch.js does, and never
+ * reads the one Let's Encrypt issued from PostgreSQL.
+ */
+describe("WriteServerCertToDisk with your own certificate for HOST", () => {
+  const SETTINGS: Array<string> = [
+    "SSL_CERTIFICATE_FILE",
+    "SSL_CERTIFICATE_KEY_FILE",
+    "HOST",
+  ];
+  const saved: Record<string, string | undefined> = {};
+  let directory: string = "";
+  let good: CertificatePair;
+  let other: CertificatePair;
+
+  beforeEach(async () => {
+    CertificateSync.reset();
+    registeredCrons.length = 0;
+    for (const name of SETTINGS) {
+      saved[name] = process.env[name];
+    }
+    good = await makeCertificatePair("oneuptime.acme.com");
+    other = await makeCertificatePair("other.acme.com");
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "own-certificate-"));
+    fs.writeFileSync(path.join(directory, "host.crt"), good.certificate);
+    fs.writeFileSync(path.join(directory, "host.key"), good.privateKey);
+    process.env["SSL_CERTIFICATE_FILE"] = path.join(directory, "host.crt");
+    process.env["SSL_CERTIFICATE_KEY_FILE"] = path.join(directory, "host.key");
+    process.env["HOST"] = "oneuptime.acme.com";
+    jest
+      .spyOn(LocalFile, "makeDirectory")
+      .mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    for (const name of SETTINGS) {
+      if (saved[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = saved[name];
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+    CertificateSync.reset();
+    jest.restoreAllMocks();
+    (
+      NginxConfigurator.ensurePrimarySslConfigured as unknown as Mock<
+        () => Promise<void>
+      >
+    ).mockClear();
+  });
+
+  test("copies the pair from its files where nginx serves HOST, and reloads nginx, never reading PostgreSQL", async () => {
+    const readPostgres: SpyInstance<typeof AcmeCertificateService.findOneBy> =
+      jest.spyOn(AcmeCertificateService, "findOneBy").mockResolvedValue(null);
+    const written: Array<{ filePath: string; content: string }> = [];
+    jest
+      .spyOn(AtomicCertificateWriter, "writeFileIfChanged")
+      .mockImplementation(
+        async (data: { filePath: string; content: string }) => {
+          written.push({ filePath: data.filePath, content: data.content });
+          return true;
+        },
+      );
+
+    WriteServerCertToDiskJob.init();
+    await registeredCrons[0]!.runFunction();
+
+    expect(readPostgres).not.toHaveBeenCalled();
+    expect(written).toEqual([
+      {
+        filePath: "/etc/nginx/certs/ServerCerts/oneuptime.acme.com.crt",
+        content: good.certificate,
+      },
+      {
+        filePath: "/etc/nginx/certs/ServerCerts/oneuptime.acme.com.key",
+        content: good.privateKey,
+      },
+    ]);
+    expect(NginxConfigurator.ensurePrimarySslConfigured).toHaveBeenCalledWith({
+      hostname: "oneuptime.acme.com",
+      forceReload: true,
+    });
+    expect(CertificateSync.hasCopied(CertificateJob.PrimaryHost)).toBe(true);
+  });
+
+  test("a pair that cannot be served is not copied, and is said once, while nginx keeps what it has", async () => {
+    fs.writeFileSync(path.join(directory, "host.key"), other.privateKey);
+    const written: SpyInstance<
+      typeof AtomicCertificateWriter.writeFileIfChanged
+    > = jest
+      .spyOn(AtomicCertificateWriter, "writeFileIfChanged")
+      .mockResolvedValue(true);
+    const errors: SpyInstance<typeof logger.error> = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never);
+
+    await WriteServerCertToDiskJob.writePrimaryHostCertificate();
+    await WriteServerCertToDiskJob.writePrimaryHostCertificate();
+
+    expect(written).not.toHaveBeenCalled();
+    expect(NginxConfigurator.ensurePrimarySslConfigured).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(String(errors.mock.calls[0]![0])).toContain(
+      "Not serving your own certificate for HOST: The private key in",
+    );
   });
 });

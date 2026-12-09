@@ -83,6 +83,8 @@ import {
   getEveryNewIncidentRuleDescription,
   getEveryNewIncidentRuleName,
 } from "Common/Types/OnCallDutyPolicy/EveryNewEventRules";
+import { ON_CALL_METHODS_UNDELIVERED_READINESS_REASON } from "Common/Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import { WhoIsToldPersonProblem } from "Common/Types/Monitor/WhoIsTold";
 import {
   OnCallPolicyLevelCreate,
   OnCallPolicyLevelMembers,
@@ -215,23 +217,38 @@ const toReachMethods: (
   });
 };
 
-// A responder as the setup shows them: reachable or not, and by what.
+/*
+ * A responder as the setup shows them: reachable or not, and by what - as
+ * On-Call Readiness counts it, never worked out again here: a number whose
+ * last pages were not delivered (isUndelivered, #12946) reaches nobody, and
+ * somebody only such numbers reach is unreachable for that reason, which
+ * Readiness says first (#13085), as Setup health reads it.
+ */
 export const toResponderReach: (user: UserReadinessWire) => ResponderReach = (
   user: UserReadinessWire,
 ): ResponderReach => {
   const channels: Array<string> = [];
 
   for (const method of getVerifiedMethods(user)) {
-    if (!channels.includes(method.methodType)) {
+    if (
+      method.isUndelivered !== true &&
+      !channels.includes(method.methodType)
+    ) {
       channels.push(method.methodType);
     }
   }
 
+  const isReachable: boolean = user.status !== READINESS_STATUS_NOT_REACHABLE;
+
   return {
     userId: user.userId,
     name: user.userName || user.userEmail || "",
-    isReachable: user.status !== READINESS_STATUS_NOT_REACHABLE,
+    isReachable: isReachable,
     channels: channels,
+    ...(!isReachable &&
+    user.reasons[0] === ON_CALL_METHODS_UNDELIVERED_READINESS_REASON
+      ? { problem: WhoIsToldPersonProblem.PagesNotDelivered }
+      : {}),
   };
 };
 

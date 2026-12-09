@@ -46,6 +46,11 @@ import {
 import OneUptimeDate from "Common/Types/Date";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  GrowthForecast,
+  GrowthSample,
+  getLinearGrowthForecast,
+} from "Common/Types/Capacity/GrowthForecast";
 
 /*
  * WI-29: window for the client-side linear growth fit — same 24 h
@@ -162,35 +167,28 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         return;
       }
 
-      const n: number = samples.length;
-      const meanT: number =
-        samples.reduce((sum: number, s: Sample) => {
-          return sum + s.t;
-        }, 0) / n;
-      const meanV: number =
-        samples.reduce((sum: number, s: Sample) => {
-          return sum + s.v;
-        }, 0) / n;
-      let num: number = 0;
-      let den: number = 0;
-      for (const s of samples) {
-        num += (s.t - meanT) * (s.v - meanV);
-        den += (s.t - meanT) * (s.t - meanT);
-      }
-      const slopePerMs: number = den > 0 ? num / den : 0;
-      const usedBytes: number = samples[samples.length - 1]!.v;
+      /*
+       * The fit OneUptime forecasts everything that fills by
+       * (Common/Types/Capacity/GrowthForecast), cut off at a year below
+       * rather than here.
+       */
+      const forecast: GrowthForecast = getLinearGrowthForecast({
+        samples: samples.map((s: Sample): GrowthSample => {
+          return { time: s.t, value: s.v };
+        }),
+        capacity: totalBytes,
+        maximumDays: Number.POSITIVE_INFINITY,
+      });
 
-      if (usedBytes >= totalBytes) {
+      if (forecast.state === "full") {
         setDaysToFull(0);
         return;
       }
-      if (slopePerMs <= 0) {
+      if (forecast.state !== "days") {
         // Flat or shrinking — no projection (spec: hide, don't guess).
         return;
       }
-      setDaysToFull(
-        (totalBytes - usedBytes) / (slopePerMs * 1000 * 60 * 60 * 24),
-      );
+      setDaysToFull(forecast.days);
     } catch {
       // Forecast is supplementary — hide on failure.
     }

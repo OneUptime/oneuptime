@@ -95,6 +95,7 @@ EXPOSE 1444
 COPY ./packages/Home/Scripts/CloneBlog.sh /usr/src/CloneBlog.sh
 RUN bash /usr/src/CloneBlog.sh /usr/src/blog && rm /usr/src/CloneBlog.sh
 COPY ./compose.quickstart.yml /usr/src/compose.quickstart.yml
+COPY ./compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
 #Run the app
 CMD [ "npm", "run", "dev" ]
 {{ else }}
@@ -182,6 +183,7 @@ WORKDIR /usr/src/app
 # neither, and the Compile workflow does.
 COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app
 COPY --chown=1000:1000 ./compose.quickstart.yml /usr/src/compose.quickstart.yml
+COPY --chown=1000:1000 ./compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
 # Type-check app source
 RUN npm run compile
 # Compile Home's TypeScript and Common's to JavaScript, each file beside its

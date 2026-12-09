@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import ServerlessFunctionService from "Common/Server/Services/ServerlessFunctionService";
 import ServerlessFunctionInstanceService, {
@@ -65,7 +66,11 @@ const JOB_NAME: string = "Serverless:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await ServerlessFunctionService.markDisconnectedFunctions();
@@ -73,6 +78,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: markDisconnectedFunctions failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -134,6 +140,7 @@ RunCron(
           logger.error(
             `${JOB_NAME}: deleteStaleForFunctions failed for ${cutoffs.length} serverless function(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
 
         const lastId: string | undefined =
@@ -155,6 +162,7 @@ RunCron(
       logger.error(
         `${JOB_NAME} cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

@@ -984,8 +984,12 @@ version**:
     `oneuptime`; **Kubernetes service account name** left empty.
   - **Override parameters**: `host` (default `localhost`), `httpProtocol`
     (default `http`), and `serviceAccount.name` with the default
-    `${AWSMP_SERVICE_ACCOUNT}`. The chart creates no service account: it
-    runs OneUptime as this one, and reports usage with its IAM role.
+    `${AWSMP_SERVICE_ACCOUNT}`. The chart runs OneUptime's app, workers and
+    migrate Job as this one, and reports usage with its IAM role; it creates
+    no service account for them. It creates two of its own, with no IAM
+    role: `oneuptime-clickhouse`, which the bundled ClickHouse runs as, and
+    `oneuptime-doctor`, with a Role that reads the release's namespace, which
+    the scheduled doctor's CronJob runs as (`doctor.schedule`).
     AWS's launch page shows the parameter as
     `<ENTER_SERVICE_ACCOUNT_NAME_HERE>`, and the
     `eksctl create iamserviceaccount` of its **General launch instructions**

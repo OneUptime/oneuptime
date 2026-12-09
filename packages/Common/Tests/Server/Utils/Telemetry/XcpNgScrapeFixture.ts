@@ -119,12 +119,12 @@ function attribute(key: string, value: string): JSONObject {
 
 /*
  * The version the XCP-ng Agent reports (oneuptime.agent.version), as its
- * otel-collector-config.yaml sets it: the collector it pins, 0.165.0, its
- * last number raised as the agent's files change on it - 0.165.1 since
- * #12456. Its recorded exports (AgentOtlpScrape1.json and 2.json) carry it,
- * held to the config by Tests/Ops/XcpNgAgentScrapeFixtures.test.js.
+ * otel-collector-config.yaml sets it: the collector it pins, 0.166.0 since
+ * #10655, its last number raised as the agent's files change on it. Its
+ * recorded exports (AgentOtlpScrape1.json and 2.json) carry it, held to the
+ * config by Tests/Ops/XcpNgAgentScrapeFixtures.test.js.
  */
-export const XCP_NG_AGENT_VERSION: string = "0.165.1";
+export const XCP_NG_AGENT_VERSION: string = "0.166.0";
 
 export interface AgentOtlpOptions {
   // When the scrape happened: the time of a sample that carries none.
@@ -241,7 +241,7 @@ export function toAgentResourceMetrics(
         {
           scope: {
             name: "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/prometheusreceiver",
-            version: "0.165.0",
+            version: "0.166.0",
           },
           metrics,
         },

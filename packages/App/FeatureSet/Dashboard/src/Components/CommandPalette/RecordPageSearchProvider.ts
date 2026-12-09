@@ -3,8 +3,10 @@ import {
   buildEntitySearchSelect,
   buildEntitySearchSort,
   getEntitySearchResultTitle,
+  PageSearchAvailability,
   PALETTE_SEARCH_PRIORITY,
   slugifyPaletteCommandId,
+  withRecordPagesOffered,
 } from "./DashboardCommandPaletteHelpers";
 import { getPageSearchAreas, PageSearchArea } from "./PageSearchIndex";
 import {
@@ -93,14 +95,20 @@ export const buildOpenRecordPageCommands: (data: {
   translate: (text: string) => string;
   category: string;
   onNavigate: () => void;
+  // What this project offers: a page behind a gate only while it is open.
+  availability: PageSearchAvailability | null;
 }) => Array<PaletteCommand> = (data: {
   openRecord: OpenRecord;
   recordTitle?: string | undefined;
   translate: (text: string) => string;
   category: string;
   onNavigate: () => void;
+  availability: PageSearchAvailability | null;
 }): Array<PaletteCommand> => {
-  const kind: RecordPageSearchKind = data.openRecord.kind;
+  const kind: RecordPageSearchKind = withRecordPagesOffered(
+    data.openRecord.kind,
+    data.availability,
+  );
   const area: PageSearchArea | undefined = getArea(kind);
   const areaTitle: string = area ? data.translate(area.title) : "";
   const recordTitle: string =
@@ -240,20 +248,30 @@ export const createRecordPageSearchProvider: (data: {
   translate: (text: string) => string;
   sectionTitle: string;
   onNavigate: () => void;
+  // What this project offers: a page behind a gate only while it is open.
+  availability: PageSearchAvailability | null;
 }) => PaletteSearchProvider = (data: {
   kinds: Array<RecordPageSearchKind>;
   models: Map<string, RecordPageSearchModel>;
   translate: (text: string) => string;
   sectionTitle: string;
   onNavigate: () => void;
+  availability: PageSearchAvailability | null;
 }): PaletteSearchProvider => {
+  // A page behind a closed gate is never matched, so it never stands in for one that is offered.
+  const kinds: Array<RecordPageSearchKind> = data.kinds.map(
+    (kind: RecordPageSearchKind): RecordPageSearchKind => {
+      return withRecordPagesOffered(kind, data.availability);
+    },
+  );
+
   return {
     id: "record-pages",
     title: data.sectionTitle,
     search: async (searchText: string): Promise<Array<PaletteSearchResult>> => {
       const matches: Array<RecordPageQueryMatch> = matchRecordPageQuery({
         query: searchText,
-        kinds: data.kinds,
+        kinds: kinds,
         translate: data.translate,
       });
 

@@ -2,10 +2,9 @@ import { AppVersion } from "Common/Server/EnvironmentConfig";
 import BackupSettingsUtil, {
   BackupDestinationSettings,
 } from "Common/Server/Utils/Backup/BackupSettings";
-import Encryption from "Common/Server/Utils/Encryption";
+import { readsBackupEncryption } from "Common/Server/Utils/Encryption";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import {
-  BACKUP_ENCRYPTION_CHECK_TEXT,
   BackupManifest,
   BackupPostgresCounts,
   parseBackupManifest,
@@ -93,6 +92,48 @@ export interface RestorePreview {
   manifest: BackupManifest | null;
 }
 
+/*
+ * The warnings a restore goes ahead with only once the master admin has
+ * said so, by code (#12874): a backup made with another ENCRYPTION_SECRET
+ * restores credentials that read as empty, password hashes no sign-in
+ * matches and keys nothing matches - and, when it holds OneUptime's key
+ * check, an installation that will not start again until ENCRYPTION_SECRET
+ * is the backup's. The restore dialog asks for each with a checkbox, the
+ * API refuses a restore without it (acknowledgedWarnings), and the
+ * restore's first step refuses one the queued run did not acknowledge.
+ */
+export const RESTORE_WARNINGS_TO_ACKNOWLEDGE: ReadonlyArray<RestoreIssueCode> =
+  [RestoreIssueCode.EncryptionSecretDiffers];
+
+/*
+ * The warnings a request or a run's state acknowledges: those of its codes
+ * that need acknowledging, each once.
+ */
+export function readAcknowledgedWarnings(value: unknown): Array<string> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return RESTORE_WARNINGS_TO_ACKNOWLEDGE.filter(
+    (code: RestoreIssueCode): boolean => {
+      return value.includes(code);
+    },
+  );
+}
+
+// The warnings among `warnings` that need acknowledging and were not.
+export function getUnacknowledgedWarnings(data: {
+  warnings: ReadonlyArray<RestoreIssue>;
+  acknowledged: ReadonlyArray<string>;
+}): Array<RestoreIssue> {
+  return data.warnings.filter((warning: RestoreIssue): boolean => {
+    return (
+      RESTORE_WARNINGS_TO_ACKNOWLEDGE.includes(warning.code) &&
+      !data.acknowledged.includes(warning.code)
+    );
+  });
+}
+
 // One part of a release number.
 const VERSION_PART: RegExp = /^\d+$/;
 
@@ -137,24 +178,6 @@ export function compareOneUptimeVersions(a: string, b: string): number | null {
   }
 
   return 0;
-}
-
-// Whether this installation's ENCRYPTION_SECRET decrypts the backup's check value.
-export async function readsBackupEncryption(
-  encryptionCheck: string | undefined,
-): Promise<boolean | null> {
-  if (!encryptionCheck) {
-    return null;
-  }
-
-  try {
-    return (
-      (await Encryption.decrypt(encryptionCheck)) ===
-      BACKUP_ENCRYPTION_CHECK_TEXT
-    );
-  } catch {
-    return false;
-  }
 }
 
 export async function buildRestorePreview(data: {
@@ -333,7 +356,7 @@ export async function buildRestorePreview(data: {
         warnings.push({
           code: RestoreIssueCode.EncryptionSecretDiffers,
           message:
-            "This backup was made with another ENCRYPTION_SECRET. The credentials stored in it (SMTP, API keys, integrations) cannot be read after the restore, unless you set ENCRYPTION_SECRET to the old value and restart OneUptime first.",
+            "This backup was made with another ENCRYPTION_SECRET. The credentials stored in it (SMTP, API keys, integrations) cannot be read after the restore, password sign-ins fail and OneUptime may not start again, unless you set ENCRYPTION_SECRET to the old value and restart OneUptime first.",
         });
       } else if (reads === null) {
         warnings.push({

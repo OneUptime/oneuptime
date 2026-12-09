@@ -29,6 +29,7 @@ import {
 import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
 import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
 import PostgresQueryLogger from "./PostgresQueryLogger";
+import PostgresTlsVerification from "./PostgresTlsVerification";
 import logger from "../../Utils/Logger";
 import Telemetry from "../../Utils/Telemetry";
 import AppMetrics from "../../Utils/Telemetry/AppMetrics";
@@ -152,7 +153,8 @@ export const postgresReplicationOptions: (
         username: config.username,
         password: config.password,
         database: config.database,
-        ssl: config.ssl,
+        // Checked for the address connected to, when it is one (#12856).
+        ssl: PostgresTlsVerification.withHost(config.ssl, config.masterHost),
       },
       slaves: [
         {
@@ -161,7 +163,7 @@ export const postgresReplicationOptions: (
           username: config.replicaUsername || config.username,
           password: config.replicaPassword || config.password,
           database: config.database,
-          ssl: config.ssl,
+          ssl: PostgresTlsVerification.withHost(config.ssl, trimmedReplicaHost),
         },
       ],
     },
@@ -268,7 +270,11 @@ const dataSourceOptions: DataSourceOptions = {
   migrationsTransactionMode: "each",
   entities: Entities,
   applicationName: "oneuptime",
-  ssl: databaseSslOptions,
+  // Checked for the address connected to, when it is one (#12856).
+  ssl: PostgresTlsVerification.withHost(
+    databaseSslOptions,
+    DatabaseHost.toString(),
+  ),
   /*
    * Anything in `extra` is forwarded to the underlying node-postgres pool
    * and client. Pool sizing + timeouts live here because TypeORM's defaults

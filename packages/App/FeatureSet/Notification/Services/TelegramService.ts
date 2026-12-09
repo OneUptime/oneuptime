@@ -11,6 +11,10 @@ import {
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import TelegramMessage from "Common/Types/Telegram/TelegramMessage";
+import {
+  isValidTelegramBotToken,
+  isValidTelegramWebhookSecret,
+} from "Common/Types/Telegram/TelegramBotValidation";
 import TelegramStatus from "Common/Types/TelegramStatus";
 import { JSONObject } from "Common/Types/JSON";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
@@ -35,10 +39,18 @@ import {
 } from "Common/Utils/Project/NotificationChannels";
 import { REDACTED, redactLogString } from "Common/Server/Utils/LogRedaction";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
-import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingFailureScope,
+} from "Common/Types/ServerSending/ServerSendingStatus";
+import TelegramSendFailure from "Common/Types/Telegram/TelegramSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import Project from "Common/Models/DatabaseModels/Project";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
-import API from "Common/Utils/API";
+import API, { RequestOutcome } from "Common/Utils/API";
+import { getNeverReachedRetryOptions } from "Common/Server/Utils/Notification/NeverReachedRequest";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Protocol from "Common/Types/API/Protocol";
@@ -63,22 +75,83 @@ export function redactTelegramBotToken(
   text: string,
   botToken?: string | undefined,
 ): string {
+  return redactTelegramSecrets(text, [botToken]);
+}
+
+export function redactTelegramSecrets(
+  text: string,
+  secrets: Array<string | undefined>,
+): string {
   if (!text) {
     return text;
   }
 
   let redacted: string = redactLogString(text);
 
-  if (botToken) {
-    redacted = redacted.split(botToken).join(REDACTED);
+  for (const secret of secrets) {
+    if (!secret) {
+      continue;
+    }
 
-    const encodedToken: string = encodeURIComponent(botToken);
-    if (encodedToken && encodedToken !== botToken) {
-      redacted = redacted.split(encodedToken).join(REDACTED);
+    redacted = redacted.split(secret).join(REDACTED);
+
+    const encodedSecret: string = encodeURIComponent(secret);
+    if (encodedSecret && encodedSecret !== secret) {
+      redacted = redacted.split(encodedSecret).join(REDACTED);
     }
   }
 
   return redacted;
+}
+
+export interface TelegramBotIdentity {
+  id: number;
+  username: string;
+  firstName: string;
+}
+
+export interface TelegramWebhookInfo {
+  url: string;
+  hasCustomCertificate: boolean;
+  pendingUpdateCount: number;
+  lastErrorDate?: number | undefined;
+  lastErrorMessage?: string | undefined;
+}
+
+export function validateTelegramWebhookUrl(rawUrl: string): string {
+  const trimmed: string = rawUrl.trim();
+
+  if (!trimmed) {
+    throw new BadDataException("Webhook URL is required.");
+  }
+
+  let parsed: globalThis.URL;
+
+  try {
+    parsed = new globalThis.URL(trimmed);
+  } catch {
+    throw new BadDataException(
+      "Webhook URL must be a valid HTTPS address (for example, https://status.example.com/api/notification/telegram/webhook).",
+    );
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new BadDataException(
+      "Telegram webhooks require an HTTPS URL. Turn on Poll Telegram for Messages instead, or configure HTTPS for your OneUptime server.",
+    );
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new BadDataException(
+      "Webhook URL must not include embedded credentials.",
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new BadDataException("Webhook URL must include a hostname.");
+  }
+
+  return parsed.toString();
 }
 
 export interface TelegramSendOptions {
@@ -111,6 +184,8 @@ export default class TelegramService {
         channel: NotificationDeliveryChannel.Telegram,
         provider: NotificationDeliveryProvider.TelegramBotApi,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       (dispatch: NotificationDispatch): Promise<void> => {
         return this.sendTelegramMessage(message, options, dispatch);
@@ -126,6 +201,11 @@ export default class TelegramService {
     let sendError: Error | null = null;
     let botTokenForRedaction: string | undefined = undefined;
     let hasReachedProvider: boolean = false;
+    // Set once Telegram took it: it went out, whatever fails after (#12947).
+    let isTakenByProvider: boolean = false;
+    // Whose the Bot API's refusal is, by its status (#12941): the server's unless it said.
+    let failureScope: ServerSendingFailureScope =
+      ServerSendingFailureScope.Server;
     const telegramLog: TelegramLog = new TelegramLog();
 
     try {
@@ -417,7 +497,12 @@ export default class TelegramService {
             "Content-Type": "application/json",
           },
           options: {
+            // Sent again only when it never reached Telegram (#12947).
+            ...getNeverReachedRetryOptions(),
             timeout: TELEGRAM_API_TIMEOUT_MS,
+            onRequestComplete: (outcome: RequestOutcome): void => {
+              telegramLog.attempts = outcome.attempts;
+            },
           },
         });
 
@@ -438,6 +523,19 @@ export default class TelegramService {
           `Failed to send Telegram message (HTTP ${response.statusCode}): ${safeDescription}`,
         );
 
+        failureScope = TelegramSendFailure.getScope({
+          statusCode: response.statusCode,
+          description: description,
+        });
+
+        // Why, as OneUptime Health > Delivery counts it: the Bot API's status (#12948).
+        dispatch.setFailureReason(
+          NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Telegram,
+            response.statusCode,
+          ),
+        );
+
         throw new BadDataException(safeDescription);
       }
 
@@ -448,6 +546,19 @@ export default class TelegramService {
           (responseData["description"] as string) || "Telegram API Error.",
           botTokenForRedaction,
         );
+
+        failureScope = TelegramSendFailure.getScope({
+          statusCode: responseData["error_code"] as number | undefined,
+          description: description,
+        });
+
+        dispatch.setFailureReason(
+          NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Telegram,
+            responseData["error_code"],
+          ),
+        );
+
         throw new BadDataException(description);
       }
 
@@ -471,6 +582,7 @@ export default class TelegramService {
       telegramLog.statusMessage = telegramMessageId
         ? getMessageIdStatusMessage(telegramMessageId)
         : TELEGRAM_MESSAGE_SENT_MESSAGE;
+      isTakenByProvider = true;
 
       if (shouldChargeForMessage && project && messageCostInUSDCents > 0) {
         telegramLog.telegramCostInUSDCents = messageCostInUSDCents;
@@ -483,59 +595,90 @@ export default class TelegramService {
         });
       }
     } catch (error: unknown) {
-      telegramLog.telegramCostInUSDCents = 0;
-      telegramLog.status = TelegramStatus.Error;
-      const rawErrorMessage: string =
-        error instanceof Error && error.message
-          ? error.message
-          : `${error as string}`;
-      const safeErrorMessage: string = redactTelegramBotToken(
-        rawErrorMessage,
-        botTokenForRedaction,
-      );
-      const safeStack: string | undefined =
-        error instanceof Error && error.stack
-          ? redactTelegramBotToken(error.stack, botTokenForRedaction)
-          : undefined;
-
-      /*
-       * Never pass raw Axios error objects to logger.error — their config/request
-       * fields include the full Telegram Bot API URL containing config.botToken.
-       */
-      logger.error(`Failed to send Telegram message: ${safeErrorMessage}`);
-      if (safeStack) {
-        logger.error(safeStack);
-      }
-
-      telegramLog.statusMessage = safeErrorMessage;
-
-      if (hasReachedProvider) {
-        await ServerSendingOutcomes.recordFailed(
-          ServerExtendedSendingChannel.Telegram,
-          safeErrorMessage,
+      if (isTakenByProvider) {
+        /*
+         * Telegram took the message: it went out (#12947). What failed
+         * after leaves it sent, at its cost - a message said not sent
+         * might be sent again - and is the server's own, for its log.
+         */
+        logger.error(
+          "Telegram message went out; something failed after Telegram took it.",
         );
-      }
-
-      const hasHttpClientFields: boolean =
-        Boolean(error) &&
-        typeof error === "object" &&
-        ("config" in (error as Record<string, unknown>) ||
-          "request" in (error as Record<string, unknown>) ||
-          "response" in (error as Record<string, unknown>));
-
-      if (
-        error instanceof Error &&
-        !hasHttpClientFields &&
-        safeErrorMessage === error.message &&
-        (!error.stack || safeStack === error.stack)
-      ) {
-        sendError = error;
+        logger.error(
+          redactTelegramBotToken(
+            error instanceof Error && error.message
+              ? error.message
+              : `${error as string}`,
+            botTokenForRedaction,
+          ),
+        );
       } else {
-        const sanitizedError: Error = new Error(safeErrorMessage);
+        telegramLog.telegramCostInUSDCents = 0;
+        telegramLog.status = TelegramStatus.Error;
+        const rawErrorMessage: string =
+          error instanceof Error && error.message
+            ? error.message
+            : `${error as string}`;
+        const safeErrorMessage: string = redactTelegramBotToken(
+          rawErrorMessage,
+          botTokenForRedaction,
+        );
+        const safeStack: string | undefined =
+          error instanceof Error && error.stack
+            ? redactTelegramBotToken(error.stack, botTokenForRedaction)
+            : undefined;
+
+        /*
+         * Never pass raw Axios error objects to logger.error — their config/request
+         * fields include the full Telegram Bot API URL containing config.botToken.
+         */
+        logger.error(`Failed to send Telegram message: ${safeErrorMessage}`);
         if (safeStack) {
-          sanitizedError.stack = safeStack;
+          logger.error(safeStack);
         }
-        sendError = sanitizedError;
+
+        telegramLog.statusMessage = safeErrorMessage;
+
+        /*
+         * A chat that blocked the bot, or that it cannot find, is that
+         * chat's: kept with it, and never says the server's Telegram fails
+         * (#12941).
+         */
+        if (hasReachedProvider) {
+          await ServerSendingOutcomes.recordFailed(
+            ServerExtendedSendingChannel.Telegram,
+            safeErrorMessage,
+            {
+              scope: failureScope,
+              recipient:
+                failureScope === ServerSendingFailureScope.Recipient
+                  ? message.to
+                  : undefined,
+            },
+          );
+        }
+
+        const hasHttpClientFields: boolean =
+          Boolean(error) &&
+          typeof error === "object" &&
+          ("config" in (error as Record<string, unknown>) ||
+            "request" in (error as Record<string, unknown>) ||
+            "response" in (error as Record<string, unknown>));
+
+        if (
+          error instanceof Error &&
+          !hasHttpClientFields &&
+          safeErrorMessage === error.message &&
+          (!error.stack || safeStack === error.stack)
+        ) {
+          sendError = error;
+        } else {
+          const sanitizedError: Error = new Error(safeErrorMessage);
+          if (safeStack) {
+            sanitizedError.stack = safeStack;
+          }
+          sendError = sanitizedError;
+        }
       }
     }
 
@@ -575,5 +718,245 @@ export default class TelegramService {
     if (sendError) {
       throw sendError;
     }
+  }
+
+  @CaptureSpan()
+  public static async verifyBotToken(
+    rawBotToken: string,
+  ): Promise<TelegramBotIdentity> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "That does not look like a Telegram bot token. Paste the token @BotFather gave you (digits, a colon, then letters and numbers).",
+      );
+    }
+
+    const result: JSONObject = await this.callBotApi({
+      botToken,
+      method: "getMe",
+      data: {},
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept this bot token. Check that you copied the full token from @BotFather.",
+    });
+
+    const username: string =
+      typeof result["username"] === "string" ? result["username"].trim() : "";
+
+    if (!username) {
+      throw new BadDataException(
+        "Telegram did not return a username for this bot. Check the bot in @BotFather and try again.",
+      );
+    }
+
+    const id: number = Number(result["id"]) || 0;
+    const firstName: string =
+      typeof result["first_name"] === "string"
+        ? result["first_name"].trim()
+        : username;
+
+    return {
+      id,
+      username,
+      firstName,
+    };
+  }
+
+  @CaptureSpan()
+  public static async registerWebhook(data: {
+    botToken: string;
+    webhookUrl: string;
+    secretToken: string;
+  }): Promise<void> {
+    const botToken: string = data.botToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Update your bot token before registering a webhook.",
+      );
+    }
+
+    const webhookUrl: string = validateTelegramWebhookUrl(data.webhookUrl);
+    const secretToken: string = data.secretToken.trim();
+
+    if (!isValidTelegramWebhookSecret(secretToken)) {
+      throw new BadDataException(
+        "Telegram webhook secret token must be 32-100 characters and contain only letters, numbers, underscores, or hyphens.",
+      );
+    }
+
+    await this.callBotApi({
+      botToken,
+      method: "setWebhook",
+      data: {
+        url: webhookUrl,
+        secret_token: secretToken,
+        allowed_updates: ["message"],
+      },
+      secretsToRedact: [botToken, secretToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Update your bot token and try registering the webhook again.",
+    });
+  }
+
+  @CaptureSpan()
+  public static async deleteWebhook(rawBotToken: string): Promise<void> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Check your bot token and try again.",
+      );
+    }
+
+    await this.callBotApi({
+      botToken,
+      method: "deleteWebhook",
+      data: {
+        drop_pending_updates: false,
+      },
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Check your bot token and try again.",
+    });
+  }
+
+  @CaptureSpan()
+  public static async getWebhookInfo(
+    rawBotToken: string,
+  ): Promise<TelegramWebhookInfo> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Check your bot token and try again.",
+      );
+    }
+
+    const result: JSONObject = await this.callBotApi({
+      botToken,
+      method: "getWebhookInfo",
+      data: {},
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Check your bot token and try again.",
+    });
+
+    const url: string =
+      typeof result["url"] === "string" ? result["url"].trim() : "";
+    const hasCustomCertificate: boolean = Boolean(
+      result["has_custom_certificate"],
+    );
+    const pendingUpdateCount: number =
+      typeof result["pending_update_count"] === "number" &&
+      Number.isFinite(result["pending_update_count"])
+        ? result["pending_update_count"]
+        : 0;
+    const lastErrorDate: number | undefined =
+      typeof result["last_error_date"] === "number" &&
+      Number.isFinite(result["last_error_date"])
+        ? result["last_error_date"]
+        : undefined;
+    const rawLastErrorMessage: string | undefined =
+      typeof result["last_error_message"] === "string" &&
+      result["last_error_message"].trim()
+        ? redactTelegramSecrets(result["last_error_message"].trim(), [botToken])
+        : undefined;
+
+    return {
+      url,
+      hasCustomCertificate,
+      pendingUpdateCount,
+      lastErrorDate,
+      lastErrorMessage: rawLastErrorMessage,
+    };
+  }
+
+  private static async callBotApi(data: {
+    botToken: string;
+    method: string;
+    data: JSONObject;
+    secretsToRedact: Array<string | undefined>;
+    unauthorizedMessage: string;
+  }): Promise<JSONObject> {
+    const url: URL = new URL(
+      Protocol.HTTPS,
+      "api.telegram.org",
+      new Route(`/bot${data.botToken}/${data.method}`),
+    );
+
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
+    try {
+      response = await API.post<JSONObject>({
+        url,
+        data: data.data,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        options: {
+          timeout: TELEGRAM_API_TIMEOUT_MS,
+        },
+      });
+    } catch (err: unknown) {
+      const rawMessage: string =
+        err instanceof Error && err.message ? err.message : String(err || "");
+      const safeMessage: string = redactTelegramSecrets(
+        rawMessage,
+        data.secretsToRedact,
+      );
+
+      logger.error(
+        `Telegram Bot API ${data.method} request failed: ${safeMessage}`,
+      );
+      throw new BadDataException(
+        "Could not reach Telegram. Check that this server can connect to api.telegram.org over HTTPS and try again.",
+      );
+    }
+
+    if (response instanceof HTTPErrorResponse) {
+      if (response.statusCode === 401 || response.statusCode === 404) {
+        throw new BadDataException(data.unauthorizedMessage);
+      }
+
+      const description: string | undefined =
+        (response.data?.["description"] as string | undefined) ||
+        (response.jsonData as { description?: string | undefined } | undefined)
+          ?.description;
+      const safeDescription: string = redactTelegramSecrets(
+        description || "Telegram rejected the request.",
+        data.secretsToRedact,
+      );
+
+      logger.error(
+        `Telegram Bot API ${data.method} returned HTTP ${response.statusCode}: ${safeDescription}`,
+      );
+      throw new BadDataException(
+        safeDescription.endsWith(".") ? safeDescription : `${safeDescription}.`,
+      );
+    }
+
+    const responseData: JSONObject = (response.jsonData ||
+      response.data ||
+      {}) as JSONObject;
+
+    if (responseData["ok"] === false) {
+      const safeDescription: string = redactTelegramSecrets(
+        (responseData["description"] as string) ||
+          "Telegram rejected the request.",
+        data.secretsToRedact,
+      );
+      throw new BadDataException(
+        safeDescription.endsWith(".") ? safeDescription : `${safeDescription}.`,
+      );
+    }
+
+    const result: unknown = responseData["result"];
+    if (result && typeof result === "object" && !Array.isArray(result)) {
+      return result as JSONObject;
+    }
+
+    return {};
   }
 }

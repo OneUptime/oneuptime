@@ -1151,6 +1151,62 @@ describe.each([...CONFIGS.keys()])("%s: the severity chain", (source) => {
   });
 
   /*
+   * OneUptime's own lines (#12829). LOG_FORMAT=text puts the time and the
+   * level first; LOG_FORMAT=json has a "level" field. console.warn and
+   * console.error write to stderr, so a warning OneUptime demoted from an
+   * error comes on stderr too: each is read at the level it was logged at,
+   * never as the Error the stream alone once made it.
+   */
+  describe("OneUptime's own lines, in either LOG_FORMAT", () => {
+    const severityOf = (body, stream) => {
+      return classify(operators, body, stream).severity;
+    };
+
+    test("a text line, by the level after its time", () => {
+      expect(
+        severityOf(
+          "2026-12-04T03:12:09.120Z INFO [ref 1a2b3c4d] Listing monitors: error rate 0\n",
+          "stdout",
+        ),
+      ).toBe("Information");
+      expect(
+        severityOf(
+          "2026-12-04T03:12:09.120Z WARN Monitor ping failed: their endpoint is down\n",
+          "stderr",
+        ),
+      ).toBe("Warning");
+      expect(
+        severityOf(
+          "2026-12-04T03:12:09.120Z ERROR [ref 1a2b3c4d] Queue job failed: connection refused\n",
+          "stderr",
+        ),
+      ).toBe("Error");
+    });
+
+    test("a JSON line, by its level field", () => {
+      const line = (level, message) => {
+        return `${JSON.stringify({
+          time: "2026-12-04T03:12:09.120Z",
+          level: level,
+          service: "api",
+          message: message,
+          "error.class": "user-error",
+        })}\n`;
+      };
+
+      expect(
+        severityOf(line("WARN", "Monitor ping failed: error 503"), "stderr"),
+      ).toBe("Warning");
+      expect(severityOf(line("ERROR", "Queue job failed"), "stderr")).toBe(
+        "Error",
+      );
+      expect(severityOf(line("INFO", "Server started"), "stdout")).toBe(
+        "Information",
+      );
+    });
+  });
+
+  /*
    * THE REGRESSION BLOCK FOR THE UNANCHORED SCAN. Every line below is one
    * the unanchored keyword scan got wrong, in the direction it got it wrong,
    * kept asserting the fixed behaviour so a widening of the patterns cannot

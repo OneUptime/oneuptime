@@ -33,6 +33,10 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/CheckIngressPorts.js";
@@ -139,12 +143,24 @@ describe("TRUSTED_PROXY_HOPS, read as OneUptime reads it", () => {
       "utf8",
     );
 
-    expect(source).toContain('process.env["TRUSTED_PROXY_HOPS"]');
-    expect(source).toContain(
-      'if (rawValue === undefined || rawValue.trim() === "") {\n    return 1;\n  }',
+    /*
+     * By the shared parser since #12876: unset or blank is the default, 1,
+     * and so is a value that is not a whole number of 0 or more.
+     */
+    const parser = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/Common/Server/Utils/EnvParse.ts"),
+      "utf8",
     );
+
     expect(source).toContain(
-      "!Number.isFinite(parsedValue) ||\n    !Number.isInteger(parsedValue) ||\n    parsedValue < 0",
+      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+    );
+    expect(parser).toContain(
+      'return rawValue === undefined || rawValue.trim() === ""\n    ? undefined\n    : rawValue;',
+    );
+    expect(parser).toContain("const value: number = Number(rawValue.trim());");
+    expect(parser).toContain(
+      "!Number.isFinite(value) ||\n    (options?.isInteger && !Number.isSafeInteger(value))",
     );
   });
 });
@@ -501,13 +517,15 @@ describe("npm start runs it", () => {
     expect(commands.slice(0, at)).toContain(
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
     );
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       commands[at + 1].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   test("no other script and no hook runs it", () => {
@@ -548,13 +566,13 @@ describe("npm start runs it", () => {
       }
       /*
        * The modules the steps require besides one another: the one every
-       * step marks its lines with, and the one that sizes the memory limits.
+       * step marks its lines with, the one that sizes the memory limits, and
+       * those npm run doctor reads the log with (Utils/InstallModules.js).
        */
-      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
+        copyInstallModule(directory, file);
       }
       fs.writeFileSync(
         path.join(directory, "config.env"),

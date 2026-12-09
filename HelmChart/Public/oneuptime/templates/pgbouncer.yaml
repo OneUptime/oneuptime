@@ -1,6 +1,22 @@
 {{- if eq (include "oneuptime.pgbouncer.enabled" .) "true" }}
-{{- $isExternal := and (not .Values.postgresql.enabled) (not .Values.postgresOperator.cnpg.enabled) }}
+{{- $isExternal := and (not .Values.postgresql.enabled) (not (include "oneuptime.cnpg.on" .)) }}
 {{- $externalSsl := and $isExternal .Values.externalPostgres.ssl.enabled }}
+{{- /*
+  The CA PgBouncer checks the server's certificate with (#12856), and the
+  client certificate and key it presents to a server that asks for one
+  (#13106): externalPostgres.ssl's ca, cert and key, or the ones in its
+  existingSecret. All three come from one Secret, the chart's or yours. The
+  runtime pods reach PostgreSQL through PgBouncer and get no TLS settings of
+  their own, so without the certificate here such a server turned PgBouncer
+  away while the migrate Job, which connects directly, passed.
+*/}}
+{{- $serverTlsMaterial := dict }}
+{{- if $externalSsl }}
+{{- $serverTlsMaterial = include "oneuptime.externalPostgres.tlsMaterial" . | fromYaml }}
+{{- end }}
+{{- $serverTlsCa := $serverTlsMaterial.ca | default dict }}
+{{- $serverTlsClient := and $serverTlsMaterial.cert $serverTlsMaterial.key }}
+{{- $serverTlsSecret := (or $serverTlsMaterial.ca $serverTlsMaterial.cert $serverTlsMaterial.key | default dict).name }}
 {{- $pgbEffPoolSize := include "oneuptime.pgbouncer.effectiveDefaultPoolSize" . | int }}
 {{- $pgbEffMaxDbConn := include "oneuptime.pgbouncer.effectiveMaxDbConnections" . | int }}
 {{- $pgbEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "pgbouncer" "Configured" .Values.pgbouncer.resources) | fromYaml }}
@@ -14,10 +30,12 @@
 # multiplexes their per-process node-postgres pools onto a smaller set of
 # server connections. Fronts WHICHEVER Postgres backend is active — the
 # built-in StatefulSet, the CloudNativePG operator, or an externalPostgres
-# (managed RDS / Cloud SQL / Neon / Azure). Either pool mode is safe for
-# everything OneUptime does: runtime traffic uses no session-level Postgres
-# features, and the migration runners no longer take a session-level advisory
-# lock. See HelmChart/Docs/Postgres.md.
+# (managed RDS / Cloud SQL / Neon / Azure). Either pool mode is safe for the
+# runtime traffic, which uses no session-level Postgres features. The
+# migrations take session-level advisory locks: the migrate Job connects to
+# Postgres directly, and with migrate.enabled: false, where every pod applies
+# them through this pooler, the chart requires poolMode: session
+# (migrate-on-boot-guard.yaml). See HelmChart/Docs/Postgres.md.
 # =============================================================================
 ---
 apiVersion: v1
@@ -68,10 +86,17 @@ data:
     # ignoreStartupParameters note in values.yaml.
     ignore_startup_parameters = {{ .Values.pgbouncer.ignoreStartupParameters }}
     {{- if $externalSsl }}
-    # TLS from pgbouncer to the managed/external backend.
-    server_tls_sslmode = {{ .Values.pgbouncer.serverTls.sslmode | default "require" }}
-    {{- if .Values.externalPostgres.ssl.ca }}
+    # TLS from pgbouncer to the managed/external backend: verify-full when
+    # externalPostgres.ssl.verify is on, require (encrypted, not checked)
+    # when it is off, unless pgbouncer.serverTls.sslmode says otherwise.
+    server_tls_sslmode = {{ include "oneuptime.pgbouncer.serverTlsSslmode" . }}
+    {{- if $serverTlsCa }}
     server_tls_ca_file = /etc/pgbouncer/tls/server-ca.crt
+    {{- end }}
+    {{- if $serverTlsClient }}
+    # The client certificate and key, for a server that asks for one.
+    server_tls_cert_file = /etc/pgbouncer/tls/client.crt
+    server_tls_key_file = /etc/pgbouncer/tls/client.key
     {{- end }}
     {{- else if .Values.pgbouncer.serverTls.sslmode }}
     server_tls_sslmode = {{ .Values.pgbouncer.serverTls.sslmode }}
@@ -127,33 +152,13 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if .Values.pgbouncer.podSecurityContext }}
-      {{- with .Values.pgbouncer.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- else if .Values.podSecurityContext }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.pgbouncer.podSecurityContext "User" "pgbouncer" "Indent" 6) }}
       containers:
       - name: pgbouncer
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "pgbouncer" "Default" (printf "%s:%s" .Values.pgbouncer.image.repository (toString .Values.pgbouncer.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.pgbouncer.image.pullPolicy }}
         {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" .Values.pgbouncer.preStopSleepSeconds "DefaultSeconds" (.Values.deployment.preStopSleepSeconds | default 10)) | nindent 8 }}
-        {{- if .Values.pgbouncer.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.pgbouncer.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- else if .Values.containerSecurityContext }}
-        securityContext:
-          {{- with .Values.containerSecurityContext }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-        {{- end }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.pgbouncer.containerSecurityContext "Indent" 8) }}
         command:
           - /bin/sh
           - -c
@@ -199,7 +204,7 @@ spec:
           readOnly: true
         - name: tmp
           mountPath: /tmp
-        {{- if and $externalSsl .Values.externalPostgres.ssl.ca }}
+        {{- if and $externalSsl (or $serverTlsCa $serverTlsClient) }}
         - name: server-tls
           mountPath: /etc/pgbouncer/tls
           readOnly: true
@@ -213,13 +218,21 @@ spec:
           name: {{ .Release.Name }}-pgbouncer-config
       - name: tmp
         emptyDir: {}
-      {{- if and $externalSsl .Values.externalPostgres.ssl.ca }}
+      {{- if and $externalSsl (or $serverTlsCa $serverTlsClient) }}
       - name: server-tls
         secret:
-          secretName: {{ printf "%s-external-postgres" .Release.Name }}
+          secretName: {{ $serverTlsSecret }}
           items:
-          - key: ssl-ca
+          {{- if $serverTlsCa }}
+          - key: {{ $serverTlsCa.key }}
             path: server-ca.crt
+          {{- end }}
+          {{- if $serverTlsClient }}
+          - key: {{ $serverTlsMaterial.cert.key }}
+            path: client.crt
+          - key: {{ $serverTlsMaterial.key.key }}
+            path: client.key
+          {{- end }}
       {{- end }}
       {{- if $pgbExtraVolumes }}
       {{- $pgbExtraVolumes | nindent 6 }}

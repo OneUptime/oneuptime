@@ -20,6 +20,10 @@ import Redis, { ClientType } from "./Redis";
  * deduplication windows stay on the shared client: losing them with the
  * cache costs nothing a queued job needs.
  *
+ * What the runs of a job share to go on through an outage of the cache
+ * Valkey - OneUptime's own health jobs' lease and the time they last ran -
+ * is kept here first too (QueueValkeyCache, #13051).
+ *
  * Through one place, too, because most tests replace the Redis module with a
  * fake that has only getClient and isConnected. Such a fake reads as a server
  * whose queues share the cache Valkey, which is what it was written for.

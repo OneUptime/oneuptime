@@ -106,10 +106,17 @@ test report.
    `translator.translateText("...")`, in a file `SERVER_TEXT_SOURCES` lists
    (`Common/Scripts/I18n/ServerLocales.ts`) - or with a helper in an email
    template: `{{t "..."}}`, `title=(tt "New Incident: {{title}}" title=incidentTitle)`.
+   A sentence whose wording depends on a number is a plural: written in the
+   call, `translator.translatePlural({ one: "...", other: "..." }, count)`,
+   or kept as a constant with both forms marked,
+   `{ one: translationKey("{{count}} second"), other: translationKey("{{count}} seconds") }`,
+   and nothing else in the object. Its key is the `other` sentence, and its
+   `one` form is stored under the key plus `_one`, which the translator reads
+   for a count the language calls one.
 2. From the repository's root: `npm run i18n:server-sync`. It writes `en.json`
    from the sources and gives every other file the new sentence in English.
-3. Translate it in all 16 files
-   (`de fr es it pt nl da no sv ru ja ko zh-CN zh-TW hi fa`): keep every
+3. Translate it in all 17 files
+   (`de fr es it pt nl da no sv ru ja ko zh-CN zh-TW hi fa ar`): keep every
    `{{placeholder}}`, keep what the English ends
    with, use the words the file already uses, and the register the status
    page uses (German `Sie`, Spanish `usted`). A word that really reads the same

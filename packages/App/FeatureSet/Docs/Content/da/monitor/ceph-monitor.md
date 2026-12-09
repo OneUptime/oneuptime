@@ -4,8 +4,8 @@ En Ceph-monitor holder øje med én Ceph-klynge — dens tilstand, health checks
 
 :::cards
 - [Opret monitoren](#opret-en-ceph-monitor): Seks trin i dashboardet.
-- [Skabeloner](#færdige-alarmskabeloner): 24 færdige alarmer for en tavs klynge, tilstand, OSD'er, placement groups og kapacitet.
-- [Health checks](#serier-for-health-checks): Få alarm på ethvert Ceph-health check efter navn.
+- [Skabeloner](#færdige-advarselsskabeloner): 24 færdige advarsler for en tavs klynge, tilstand, OSD'er, placement groups og kapacitet.
+- [Health checks](#serier-for-health-checks): Få advarsel på ethvert Ceph-health check efter navn.
 - [Metrikker](#indsamlede-metrikker): Hver `ceph_*`-serie, monitoren kan alarmere på.
 :::
 
@@ -63,7 +63,7 @@ Vælg klyngen i **Ceph-klynge** under **Ceph Monitor Configuration**. Alle klyng
 
 En ny monitor starter med **Cluster Stopped Reporting** under **Hvad der skal advares om**. Sådan overvåger du noget andet:
 
-- **Skift** — vælg en anden [skabelon](#færdige-alarmskabeloner). Den indstiller metrikker, filtre, aggregering, tidsinterval og tærskler og erstatter kriterierne nedenfor med sine egne. Du kan stadig ændre **Tidsinterval**.
+- **Skift** — vælg en anden [skabelon](#færdige-advarselsskabeloner). Den indstiller metrikker, filtre, aggregering, tidsinterval og tærskler og erstatter kriterierne nedenfor med sine egne. Du kan stadig ændre **Tidsinterval**.
 - **Custom Metric** (under **Flere felter**) — vælg én metrik i **Ceph Metric**, og indstil derefter **Aggregering** og **Tidsinterval**. **OSD** og **Pool-ID** indsnævrer den til én dæmon eller pool. En metrik, der føres pr. pool eller pr. daemon, bedømmes pool for pool eller daemon for daemon med én hændelse hver.
 - **Avanceret** (under **Flere felter**) — byg selv forespørgsler og formler under **Vælg metrikker**, for eksempel et forhold for brugt kapacitet ud fra `ceph_cluster_total_used_bytes / ceph_cluster_total_bytes`. Brug **Gruppér efter** `ceph_daemon` eller `pool_id` for at vurdere hver dæmon eller pool for sig.
 
@@ -95,9 +95,9 @@ Pools dataserier har kun labelen `pool_id`: Poolens navn findes kun på `ceph_po
 
 ### Serier for health checks
 
-`ceph_health_detail` eksporterer **én serie pr. sundhedstjek**, mærket `name` (for eksempel `OSD_NEARFULL` eller `RECENT_CRASH`) og `severity`. Et tjeks serie er `1`, mens tjekket er aktivt, og `0`, når det er ryddet, og et tjek, der aldrig er udløst, har ingen serie. En serie findes kun, mens dens check udløses, så ingen serie betyder sund. For at få alarm på et hvilket som helst Ceph-health check filtrerer du på dets `name`, udløser på **Maksimum** over `0` og genopretter ved `0` med **Hvis ingen data** sat til **Treat As Zero** — præcis sådan er skabelonerne for health checks bygget. `ceph_daemon_health_metrics` virker på samme måde pr. dæmon, med en `type`-label (for eksempel `SLOW_OPS`) og `ceph_daemon`.
+`ceph_health_detail` eksporterer **én serie pr. sundhedstjek**, mærket `name` (for eksempel `OSD_NEARFULL` eller `RECENT_CRASH`) og `severity`. Et tjeks serie er `1`, mens tjekket er aktivt, og `0`, når det er ryddet, og et tjek, der aldrig er udløst, har ingen serie. En serie findes kun, mens dens check udløses, så ingen serie betyder sund. For at få advarsel på et hvilket som helst Ceph-health check filtrerer du på dets `name`, udløser på **Maksimum** over `0` og genopretter ved `0` med **Hvis ingen data** sat til **Treat As Zero** — præcis sådan er skabelonerne for health checks bygget. `ceph_daemon_health_metrics` virker på samme måde pr. dæmon, med en `type`-label (for eksempel `SLOW_OPS`) og `ceph_daemon`.
 
-## Færdige alarmskabeloner
+## Færdige advarselsskabeloner
 
 Listen under **Hvad der skal advares om** tilbyder 24 skabeloner, der dækker en tavs klynge, klyngens tilstand, OSD'er, placement groups og kapacitet. Hver bygger en komplet monitor — forespørgsler, labelfiltre, en gruppering, et kriterium, der udløser, og et, der genopretter. Tærsklerne er udgangspunkter, du kan redigere.
 
@@ -161,7 +161,7 @@ Skabeloner læser de seneste 5 minutter, medmindre tabellen siger andet. Et krit
 - **Health check-skabeloner** genopretter, når checket forsvinder: Deres genopretningskriterier tæller en manglende serie som 0.
 - **Daemon Slow Operations** har én serie pr. daemon, så når ingen daemon har en serie tilbage, er der intet at læse. Den genopretter så kun, hvis `ceph_health_status` er ankommet i samme vindue, så en stoppet agent lukker intet.
 
-Nogle alarmer har ingen skabelon. Skævt fordelte PG'er kræver statistik på tværs af serier, som kriterier ikke kan beregne. Kapacitetsprognoser kræver en vækstkurve, som klyngens dashboard tegner i stedet. Forudsigelse af diskfejl og forsinket scrubbing har ingen mgr-metrik, og NVMe-oF, RBD-spejling og cephadm kræver andre eksportører.
+Nogle advarsler har ingen skabelon. Skævt fordelte PG'er kræver statistik på tværs af serier, som kriterier ikke kan beregne. Kapacitetsprognoser kræver en vækstkurve, som klyngens dashboard tegner i stedet. Forudsigelse af diskfejl og forsinket scrubbing har ingen mgr-metrik, og NVMe-oF, RBD-spejling og cephadm kræver andre eksportører.
 
 ## Indsamlede metrikker
 
@@ -275,7 +275,7 @@ Et sundhedstjek, der aldrig er udløst, har ingen serie, `ceph_daemon_health_met
 :::
 
 :::details Tællere som ceph_pool_wr_bytes vokser kun
-Pools I/O-serier er tællere over hele levetiden, og kriterier sammenligner rå værdier: Der er ingen rate-operator, og **Omregn til rate pr. sekund** i forespørgselsbyggeren ændrer kun grafen. Vis dem som en rate, eller få alarm på deres vækst med en formel, såsom en **Maksimum**-forespørgsel minus en **Minimum**-forespørgsel af samme tæller.
+Pools I/O-serier er tællere over hele levetiden, og kriterier sammenligner rå værdier: Der er ingen rate-operator, og **Omregn til rate pr. sekund** i forespørgselsbyggeren ændrer kun grafen. Vis dem som en rate, eller få advarsel på deres vækst med en formel, såsom en **Maksimum**-forespørgsel minus en **Minimum**-forespørgsel af samme tæller.
 :::
 
 ## Næste trin

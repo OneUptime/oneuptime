@@ -23,6 +23,9 @@ import TelemetryAiAPI from "Common/Server/API/TelemetryAiAPI";
 import AIInvestigationConversationAPI from "Common/Server/API/AIInvestigationConversationAPI";
 import AIInsightAPI from "Common/Server/API/AIInsightAPI";
 import AutoRemediationAPI from "Common/Server/API/AutoRemediationAPI";
+import UnifiedApprovalAPI from "Common/Server/API/UnifiedApprovalAPI";
+import ClosedLoopOverviewAPI from "Common/Server/API/ClosedLoopOverviewAPI";
+import CanaryGateAPI from "Common/Server/API/CanaryGateAPI";
 import AiFirstResponderAPI from "Common/Server/API/AiFirstResponderAPI";
 import ScrubRuleReadersAPI from "Common/Server/API/ScrubRuleReadersAPI";
 import ScrubRuleAddressesAPI from "Common/Server/API/ScrubRuleAddressesAPI";
@@ -66,6 +69,7 @@ import AIAgentCodeTaskAPI from "Common/Server/API/AIAgentCodeTaskAPI";
 import AIAgentTelemetryAPI from "Common/Server/API/AIAgentTelemetryAPI";
 import CodeTaskAPI from "Common/Server/API/CodeTaskAPI";
 import CodeRepositoryConnectionAPI from "Common/Server/API/CodeRepositoryConnectionAPI";
+import CodeHostWebhookAPI from "Common/Server/API/CodeHostWebhookAPI";
 import CodeFixRunAPI from "Common/Server/API/CodeFixRunAPI";
 import LlmProviderAPI from "Common/Server/API/LlmProviderAPI";
 import DataSourceAPI from "Common/Server/API/DataSourceAPI";
@@ -431,6 +435,10 @@ import StatusPageLabelRuleService, {
 import StatusPageMonitorRuleService, {
   Service as StatusPageMonitorRuleServiceType,
 } from "Common/Server/Services/StatusPageMonitorRuleService";
+
+import StatusPageMonitorGroupRuleService, {
+  Service as StatusPageMonitorGroupRuleServiceType,
+} from "Common/Server/Services/StatusPageMonitorGroupRuleService";
 
 import HostOwnerRuleService, {
   Service as HostOwnerRuleServiceType,
@@ -1748,6 +1756,7 @@ import WorkflowLabelRule from "Common/Models/DatabaseModels/WorkflowLabelRule";
 import StatusPageOwnerRule from "Common/Models/DatabaseModels/StatusPageOwnerRule";
 import StatusPageLabelRule from "Common/Models/DatabaseModels/StatusPageLabelRule";
 import StatusPageMonitorRule from "Common/Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "Common/Models/DatabaseModels/StatusPageMonitorGroupRule";
 import HostOwnerRule from "Common/Models/DatabaseModels/HostOwnerRule";
 import HostLabelRule from "Common/Models/DatabaseModels/HostLabelRule";
 import ServiceOwnerRule from "Common/Models/DatabaseModels/ServiceOwnerRule";
@@ -2158,6 +2167,7 @@ import ScheduledMaintenanceFeedService, {
 import SlackAPI from "Common/Server/API/SlackAPI";
 import MicrosoftTeamsAPI from "Common/Server/API/MicrosoftTeamsAPI";
 import MattermostAPI from "Common/Server/API/MattermostAPI";
+import MatrixAPI from "Common/Server/API/MatrixAPI";
 import GitHubAPI from "Common/Server/API/GitHubAPI";
 import VideoCallOAuthAPI from "Common/Server/API/VideoCallOAuthAPI";
 
@@ -2293,6 +2303,7 @@ import WhoIsToldAPI from "Common/Server/API/WhoIsToldAPI";
 import WhoWasToldAPI from "Common/Server/API/WhoWasToldAPI";
 import SetupHealthAPI from "Common/Server/API/SetupHealthAPI";
 import ProjectCanSendAPI from "Common/Server/API/ProjectCanSendAPI";
+import ProjectServerImpactAPI from "Common/Server/API/ProjectServerImpactAPI";
 import SecurityTrustedProxiesAPI from "Common/Server/API/SecurityTrustedProxiesAPI";
 import UsedByAPI from "Common/Server/API/UsedByAPI";
 import WelcomeChecklistAPI from "Common/Server/API/WelcomeChecklistAPI";
@@ -3622,6 +3633,17 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<StatusPageMonitorRule, StatusPageMonitorRuleServiceType>(
         StatusPageMonitorRule,
         StatusPageMonitorRuleService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        StatusPageMonitorGroupRule,
+        StatusPageMonitorGroupRuleServiceType
+      >(
+        StatusPageMonitorGroupRule,
+        StatusPageMonitorGroupRuleService,
       ).getRouter(),
     );
 
@@ -5890,6 +5912,9 @@ const BaseAPIFeatureSet: FeatureSet = {
      * win the match.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AutoRemediationAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, UnifiedApprovalAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ClosedLoopOverviewAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, CanaryGateAPI);
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AiFirstResponderAPI);
 
     /*
@@ -7401,6 +7426,15 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectCanSendAPI);
 
     /*
+     * Whether this server is behind on storing telemetry, sending
+     * notifications or checking monitors, and since when
+     * (ProjectServerImpactAPI, #12798): three answers for any member, never
+     * which datastore or queue. A bare router for the same reason as
+     * OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectServerImpactAPI);
+
+    /*
      * What Security Events trusts as a proxy without being told
      * (SecurityTrustedProxiesAPI, #10546): the edges the project connected
      * and its own application load balancers, for Trusted Proxies to show.
@@ -7985,6 +8019,7 @@ const BaseAPIFeatureSet: FeatureSet = {
       `/${APP_NAME.toLocaleLowerCase()}`,
       new MattermostAPI().getRouter(),
     );
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, new MatrixAPI().getRouter());
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new MicrosoftTeamsAPI().getRouter(),
@@ -8116,6 +8151,12 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new CodeRepositoryConnectionAPI().getRouter(),
+    );
+
+    // Code: webhooks for GitLab, Forgejo, and Gitea repositories.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CodeHostWebhookAPI().getRouter(),
     );
 
     // Code Fix Runs (dashboard reads of CodeFix AIRuns + their event trails)

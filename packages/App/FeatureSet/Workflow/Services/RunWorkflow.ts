@@ -554,6 +554,7 @@ export default class RunWorkflow {
    */
   private runStartedAt: Date = new Date();
   private isDryRun: boolean = false;
+  private isResumeRun: boolean = false;
   private failOnUnresolvedReferences: boolean = false;
 
   /**
@@ -901,6 +902,7 @@ export default class RunWorkflow {
       this.callChain = runProps.callChain || [];
       this.runStartedAt = new Date();
       this.isDryRun = runProps.isDryRun === true;
+      this.isResumeRun = runProps.isResume === true;
       this.failOnUnresolvedReferences =
         runProps.failOnUnresolvedReferences === true;
 
@@ -992,11 +994,25 @@ export default class RunWorkflow {
               logs: true,
               stepTrace: true,
               isTestRun: true,
+              workflowStatus: true,
             },
             props: {
               isRoot: true,
             },
           });
+
+        if (
+          existingLog &&
+          !existingLog.resumeData &&
+          existingLog.workflowStatus &&
+          existingLog.workflowStatus !== WorkflowStatus.Waiting
+        ) {
+          logger.debug(
+            `Skipping stale resume job for workflow log ${runProps.workflowLogId.toString()} (already ${existingLog.workflowStatus}).`,
+            this.getLogAttributes(),
+          );
+          return "cancelled";
+        }
 
         if (!existingLog || !existingLog.resumeData) {
           throw new BadDataException(
@@ -1602,6 +1618,44 @@ export default class RunWorkflow {
           stackItem.node.metadata.returnValues,
         );
 
+        /*
+         * Durable pause awaiting an external event (e.g. RequestApproval):
+         * keep this step at the front of pendingStack and remove it from
+         * executedComponents so resuming re-enters this component to inspect
+         * the approval decision or timeout and branch dynamically.
+         */
+        if (
+          result.reenterCurrentComponentOnResume &&
+          result.suspendForMs &&
+          result.suspendForMs > 0
+        ) {
+          const currentStepId: string = executeComponentId;
+          const executedWithoutCurrent: Array<string> = [];
+          for (const id of componentsExecuted) {
+            if (id !== currentStepId) {
+              executedWithoutCurrent.push(id);
+            }
+          }
+          const pendingWithCurrentFirst: Array<string> = [currentStepId];
+          for (const id of fifoStackOfComponentsPendingExecution) {
+            if (id !== currentStepId) {
+              pendingWithCurrentFirst.push(id);
+            }
+          }
+
+          await this.suspendRun({
+            runProps,
+            variables,
+            suspendForMs: result.suspendForMs,
+            pendingStack: pendingWithCurrentFirst,
+            executedComponents: executedWithoutCurrent,
+            componentReturnValues: storageMap.local.components,
+            jobIdDiscriminator: `reenter-${executedWithoutCurrent.length}-${Date.now()}`,
+          });
+
+          return "suspended";
+        }
+
         const portToBeExecuted: Port | undefined = result.executePort;
 
         if (!portToBeExecuted) {
@@ -1753,6 +1807,7 @@ export default class RunWorkflow {
     componentReturnValues: {
       [x: string]: { returnValues: JSONObject };
     };
+    jobIdDiscriminator?: string | undefined;
   }): Promise<void> {
     const workflowLogId: ObjectID = params.runProps.workflowLogId!;
 
@@ -1824,7 +1879,9 @@ export default class RunWorkflow {
        * run, giving a unique resume job id that won't collide with the
        * currently-running job (whose id is the bare workflowLogId).
        */
-      jobIdDiscriminator: params.executedComponents.length.toString(),
+      jobIdDiscriminator:
+        params.jobIdDiscriminator ||
+        params.executedComponents.length.toString(),
     });
   }
 
@@ -2637,6 +2694,8 @@ export default class RunWorkflow {
         configuredArguments: node.arguments || {},
         workflowId: this.workflowId!,
         workflowName: this.workflowName || undefined,
+        nodeId: node.id,
+        isResume: this.isResumeRun,
         // What the steps act as (#9695), as resolved when the run started.
         runAs: this.runAs,
         workflowLogId: this.workflowLogId!,

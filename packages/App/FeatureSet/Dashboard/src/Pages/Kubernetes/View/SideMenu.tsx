@@ -283,7 +283,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -393,7 +393,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Layers}
+            icon={IconProp.SquareStack}
             badge={counts.deploymentConfigs}
           />
         ) : (
@@ -509,7 +509,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Disc}
+          icon={IconProp.DocumentCheck}
           badge={counts.pvcs}
         />
         <SideMenuItem
@@ -713,7 +713,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

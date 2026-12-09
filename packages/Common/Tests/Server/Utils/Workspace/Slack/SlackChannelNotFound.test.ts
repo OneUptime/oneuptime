@@ -23,6 +23,7 @@ import {
   WorkspaceSendMessageResponse,
 } from "../../../../../Server/Utils/Workspace/WorkspaceBase";
 import WorkspaceChannelNotFound from "../../../../../Server/Utils/Workspace/WorkspaceChannelNotFound";
+import { WorkspacePostRefusalScope } from "../../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import URL from "../../../../../Types/API/URL";
@@ -231,6 +232,11 @@ describe("SlackUtil.sendMessage: a channel Slack cannot find", () => {
           workspaceType: WorkspaceType.Slack,
         },
         error: notFound("incidnets"),
+        // The rule's channel refuses its posts, and is marked so (#12939).
+        refusal: {
+          scope: WorkspacePostRefusalScope.Channel,
+          code: "channel_not_found",
+        },
       },
     ]);
   });

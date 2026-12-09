@@ -603,8 +603,8 @@ export default class BackupRunner {
 
   /*
    * Deletes the backups older than the retention (selectBackupsToDelete:
-   * never the newest that succeeded, never one being made or restored),
-   * files first, then the row. A backup at a previous destination has no
+   * never the newest that succeeded, nor the newest taken before an
+   * upgrade, never one being made or restored), files first, then the row. A backup at a previous destination has no
    * files OneUptime can reach any more: only its row goes. Answers how many
    * backups were deleted.
    */
@@ -619,6 +619,7 @@ export default class BackupRunner {
       select: {
         _id: true,
         kind: true,
+        trigger: true,
         status: true,
         startedAt: true,
         createdAt: true,
@@ -634,8 +635,10 @@ export default class BackupRunner {
     );
     const protectedIds: Array<string> = runs
       .filter((run: BackupRun): boolean => {
+        // A restore drill reads its backup as a restore does (#12907).
         return (
-          run.kind === BackupRunKind.Restore &&
+          (run.kind === BackupRunKind.Restore ||
+            run.kind === BackupRunKind.Drill) &&
           (run.status === BackupRunStatus.Queued ||
             run.status === BackupRunStatus.Running) &&
           Boolean(run.restoredBackupRunId)
@@ -654,6 +657,7 @@ export default class BackupRunner {
         return {
           id: run.id!.toString(),
           kind: run.kind!,
+          trigger: run.trigger,
           status:
             data.justFinishedId &&
             run.id!.toString() === data.justFinishedId.toString()

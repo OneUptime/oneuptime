@@ -220,7 +220,7 @@ En **Dominio** (texto de ejemplo `status.example.com`), escribe la dirección co
 
 #### Mantener el certificado gratuito o subir el tuyo
 
-**Más campos** está plegado, y su cabecera dice qué certificado usará el dominio: «Emitimos un certificado SSL gratuito para este dominio y lo renovamos automáticamente.» Ábrelo solo para usar un certificado propio: activa **Subir certificado personalizado** y pega el **Certificado** y la **Clave privada del certificado** en formato PEM. Ambos pasan entonces a ser obligatorios. La clave se guarda cifrada y no se vuelve a mostrar. Un certificado y una clave que no se corresponden se rechazan, con el motivo bajo el campo que falla.
+**Más campos** está plegado, y su cabecera dice qué certificado usará el dominio: «Emitimos un certificado SSL gratuito para este dominio y lo renovamos automáticamente.» Ábrelo solo para usar un certificado propio: activa **Subir certificado personalizado** y pega el **Certificado** y la **Clave privada del certificado** en formato PEM. Ambos pasan entonces a ser obligatorios. La clave se guarda cifrada y no se vuelve a mostrar. Un certificado y una clave que no se corresponden se rechazan, con el motivo bajo el campo que falla. Lo mismo ocurre con un certificado caducado o que aún no es válido, y con uno cuyos nombres no cubren el dominio: un certificado comodín cubre los nombres un nivel por debajo del suyo.
 
 #### Continuar
 
@@ -273,7 +273,9 @@ Si un pedido falla, la columna Estado lo dice, con el motivo en la línea de deb
 
 Si subiste tu propio certificado en **Más campos**, OneUptime sirve ese en su lugar, en menos de 15 minutos desde que lo guardas. Sube su sustituto antes de que caduque editando el dominio.
 
-Una instalación autoalojada sin clave de cuenta de Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` en el chart de Helm), no emite certificados gratuitos. Allí, un dominio está activo en cuanto se verifica su registro CNAME, y su columna Estado lo dice: sirve su HTTPS desde tu propio proxy o balanceador de carga, o sube un certificado en **Más campos**.
+Cuando un dominio está a punto de dejar de abrirse por HTTPS por una causa que solo tu proyecto puede arreglar, los Propietarios del proyecto reciben un correo que nombra el dominio, el motivo, la fecha en que deja de funcionar y su página **Dominios personalizados**, y la Salud de la configuración del proyecto lo indica arriba. Es el caso de un certificado gratuito que lleva un día sin poder renovarse y al que le quedan menos de tres semanas, de un registro CNAME que ya no apunta a OneUptime mientras el certificado todavía funciona, o de un certificado que subiste y que caduca en los próximos 30 días, y de nuevo en los próximos 7. Cada caso se avisa una vez, en un correo al día como máximo. Un servidor autoalojado no envía ese correo con `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` en el chart de Helm).
+
+Una instalación autoalojada emite certificados gratuitos cuando tiene una clave de cuenta de Let's Encrypt. Con `PROVISION_SSL=true` (`ssl.provision` en el chart de Helm), OneUptime crea una y la conserva. Detrás de un proxy propio, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` en el chart de Helm) hace lo mismo: los dominios personalizados deben entonces llegar al propio servidor en los puertos 80 y 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` en el chart de Helm) define en su lugar una clave propia. Sin ninguno de ellos, no emite certificados gratuitos. En ese caso, un dominio está activo en cuanto se verifica su registro CNAME, y su columna Estado lo dice: sirve su HTTPS desde tu propio proxy o balanceador de carga, o sube un certificado en **Más campos**.
 
 ### Volver a emitir un certificado
 
@@ -290,7 +292,7 @@ El mismo botón, con el mismo límite de 24 horas, está en los dominios persona
 
 ### Leer la columna Estado del dominio
 
-La columna **Estado** dice en qué punto está cada dominio de su camino a HTTPS, en uno de ocho estados. Cuando un pedido ha fallado, el motivo aparece en la línea de debajo.
+La columna **Estado** indica en qué punto está cada dominio en su camino hacia HTTPS, en uno de diez estados. Cuando un pedido ha fallado, el motivo aparece en la línea de debajo.
 
 | Lo que dice la columna Estado | Qué significa |
 | --------------------------- | ------------- |
@@ -301,6 +303,8 @@ La columna **Estado** dice en qué punto está cada dominio de su camino a HTTPS
 | Certificado emitido, se renueva automáticamente. | Listo. El dominio sirve su certificado por HTTPS, y OneUptime lo renueva. |
 | Certificado emitido, pero su renovación ha fallado. Lo seguimos intentando. | El dominio sigue sirviendo un certificado válido, pero su última renovación falló, por el motivo de la línea de debajo. OneUptime lo vuelve a intentar mucho antes de que caduque el certificado. |
 | Usa tu certificado subido. | El registro está verificado y el dominio se sirve con el certificado que subiste. |
+| El certificado subido caduca pronto. Sube uno renovado. | El certificado que subiste caduca en los próximos 30 días, en la fecha de la línea de debajo. Edita el dominio y pega su certificado renovado antes de esa fecha. La Salud de la configuración del proyecto también lo indica. |
+| El certificado subido caducó. Sube uno renovado. | El certificado que subiste caducó en la fecha de la línea de debajo, así que los navegadores rechazan el dominio. Edita el dominio y pega su certificado renovado. |
 | Verificado. Usa el HTTPS de tu propio proxy. | En una instalación autoalojada sin clave de cuenta de Let's Encrypt, el registro está verificado y el dominio está activo. Su HTTPS corre a cargo de tu propio proxy, salvo que subas un certificado. |
 
 :::details Un dominio sigue en «Esperando al DNS» mucho después de añadir el registro
@@ -308,7 +312,7 @@ Abre **Configuración de DNS** y haz clic en **Comprobar ahora**: debajo del reg
 :::
 
 :::details La columna Estado dice que no se pudo emitir un certificado gratuito
-Busca en tu dominio un registro CAA que deje fuera `letsencrypt.org` y, en una instalación autoalojada, comprueba que tu servidor responde en el puerto 80. Corrige la causa y haz clic en **Comprobar ahora** en **Configuración de DNS** para volver a pedirlo.
+La columna Estado da el propio motivo de Let's Encrypt y qué hacer al respecto: a menudo, un registro CAA en tu dominio que deja fuera `letsencrypt.org` o, en una instalación autoalojada, un servidor que no responde en el puerto 80. Corrige la causa y haz clic en **Comprobar ahora** en **Configuración de DNS** para volver a pedirlo.
 :::
 
 ### Quién puede comprobar y volver a emitir

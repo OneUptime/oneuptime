@@ -55,6 +55,7 @@ RunCron(
       logger.error(
         `${EVALUATE_CLOUD_COMMITMENTS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

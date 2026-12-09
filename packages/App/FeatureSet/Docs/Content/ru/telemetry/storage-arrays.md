@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-Агент читает кластер PowerStore через PowerStore Metrics Exporter от Dell версии `powerstore-metrics-exporter_v1.0.3`. Dell выпускает его как исполняемый файл, а не как образ, поэтому при первом запуске сервис `powerstore-exporter` собирает описанный Dell образ из `powerstore-exporter.Dockerfile` и проверяет SHA-256 исполняемого файла; этой сборке один раз нужны `quay.io` и `github.com`.
+Агент читает кластер PowerStore через PowerStore Metrics Exporter от Dell версии `powerstore-metrics-exporter_v1.0.3`. Dell выпускает его как исполняемый файл, а не как образ, поэтому при первом запуске сервис `powerstore-exporter` собирает описанный Dell образ из `powerstore-exporter.Dockerfile` и проверяет SHA-256 исполняемого файла; этой сборке один раз нужны `public.ecr.aws` и `github.com`.
 
 Экспортёр Dell входит по имени пользователя и паролю, так как у PowerStore нет API-токенов. В PowerStore Manager в разделе _Settings → Users_ добавьте локального пользователя только для агента с ролью **Storage Operator**: экспортёр читает производительность из пятиминутного архива пакетных метрик PowerStore, который он сам включает и который нужен в PowerStoreOS 4.1 и новее, а роль Operator, по README Dell, включить его не может. В более старой PowerStoreOS достаточно роли только для чтения **Operator** с `POWERSTORE_BULK_METRICS=false`. Пароль читает только экспортёр, из `.env`.
 

@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
@@ -48,6 +49,7 @@ import {
   DisableAutomaticIncidentCreation,
 } from "Common/Server/EnvironmentConfig";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
@@ -290,10 +292,19 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
-      logger.debug(
-        `Slo:EvaluateSlos - Could not acquire the sweep lock; a sweep is already in flight (or Redis is unavailable). Skipping this tick: ${err}`,
-      );
-      return;
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          "Slo:EvaluateSlos - a sweep is already in flight. Skipping this tick.",
+        );
+        return;
+      }
+
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: "Slo:EvaluateSlos",
+        lock: "the sweep lock",
+        error: err,
+      });
     }
 
     /*

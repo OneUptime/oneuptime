@@ -836,7 +836,7 @@ describe("TLS: the certificate is checked against the name in the URL, though th
 
     expect(result.port).toBe("error");
     expect(result.returnValues["error"]).toMatch(
-      /^The Mattermost server's TLS certificate is not trusted \([A-Z_]+\)\. A self-hosted install can trust its own certificate authority with NODE_EXTRA_CA_CERTS\.$/,
+      /^The Mattermost server's TLS certificate is not trusted \([A-Z_]+\)\. A self-hosted install can trust its own certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl\.trustedCaBundle on Kubernetes\.$/,
     );
     expect(server.requests).toHaveLength(0);
   });

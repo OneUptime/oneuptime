@@ -1,0 +1,25 @@
+{{- /*
+  That OneUptime checks the certificate of a PostgreSQL of yours, kept for the
+  next helm upgrade (#13107). With externalPostgres.ssl.verify left empty and
+  a CA, client certificate or key given, a new install checks it, and an
+  install that runs already keeps what it does
+  (oneuptime.externalPostgres.sslVerify, _datastore-tls.tpl): this ConfigMap
+  is how an upgrade tells the first from an install from before, which
+  connected without checking. Rendered while the certificate is checked, so
+  setting verify: false removes it, and a later empty verify connects as an
+  install from before does. Delete it, and the next upgrade does too.
+*/ -}}
+{{- if and (not .Values.postgresql.enabled) (not (include "oneuptime.cnpg.on" .)) .Values.externalPostgres.ssl.enabled (eq (include "oneuptime.externalPostgres.sslVerify" .) "true") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-external-postgres-tls" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: external-postgres-tls
+    appname: oneuptime
+data:
+  verify: "true"
+{{- end }}

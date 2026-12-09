@@ -74,6 +74,35 @@ export const BAD_REQUEST: FakeMetricError = {
   errorMessage: "Bad request",
 };
 
+/*
+ * A resource Azure Monitor cannot resolve (#12990), in the words its batch
+ * API answers each metric of a private endpoint's network interface with,
+ * naming the resource. The issue's warnings quote the message, not the
+ * code: the code here is a stand-in, and nothing reads the code to know it.
+ */
+export function couldNotResolve(
+  resourceId: string,
+  errorCode: string = "ResourceNotFound",
+): FakeMetricError {
+  return {
+    errorCode,
+    errorMessage: `The request includes a resource that could not be resolved, so no metrics could be returned. The resource type may not be onboarded to Azure Monitor metrics, its resource provider may not be registered for this subscription, or the resource metadata may be unavailable. Verify the resource ids and resource types in the request, then retry. Resource: ${resourceId}.`,
+  };
+}
+
+// A whole call Azure Monitor refuses for a resource it has no mapping of.
+export function resourceMappingNotFound(resourceId: string): FakeResponse {
+  return {
+    status: 404,
+    body: JSON.stringify({
+      error: {
+        code: "ResourceNotFound",
+        message: `Failed to find resource mapping for provider: Microsoft.Network, id: ${resourceId}`,
+      },
+    }),
+  };
+}
+
 export interface FakeMonitorCall {
   isBatch: boolean;
   host: string;
@@ -101,6 +130,8 @@ export interface FakeAzureMonitorOptions {
         metric: string;
         aggregations: Array<string>;
         attempt: number;
+        // The call that asked: a batch's, or the resource's own.
+        call: FakeMonitorCall;
       }) => FakeMetricError | null)
     | undefined;
   // A whole call's answer in place of its metrics' (a refusal, a throttle).
@@ -194,6 +225,7 @@ export function createFakeAzureMonitor(
           metric,
           aggregations: data.call.aggregations,
           attempt,
+          call: data.call,
         }) || null;
 
       attempts.set(key, attempt + 1);

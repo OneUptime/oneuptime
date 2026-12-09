@@ -36,6 +36,7 @@ Para estos no tienes que enviar nada. OneUptime los registra a partir de la tele
 | Un cambio en la nube | El registro de actividad de una cuenta en la nube conectada registra un cambio: AWS CloudTrail, el registro de actividad de Azure o el registro de auditoría Admin Activity de Google Cloud | `cloud` |
 | Un evento del proveedor | El proveedor de la nube publica un evento de estado sobre la cuenta: AWS Health, Azure Service Health o Resource Health, o Google Cloud Service Health | `cloud-health` |
 | Un cambio en OpenStack | Las propias notificaciones de una nube OpenStack dicen qué le pasó a una de sus partes, o lo dice la lectura que hace una sonda de Nova: consulta [Eventos de ciclo de vida](/docs/telemetry/openstack#eventos-del-ciclo-de-vida) | `openstack` |
+| Un despliegue o una versión de GitHub | Un repositorio conectado mediante la GitHub App informa de que un despliegue terminó bien, falló o se desactivó, o de que se publicó una versión | `github` |
 
 - **La primera versión que informa un servicio es su punto de partida, no un despliegue.** Un servicio que lleva meses en marcha no se despliega en el momento en que OneUptime empieza a recibir su telemetría.
 - **Una reversión a una versión vista en los últimos 30 días no se registra,** porque esa versión no es nueva. Una reversión que ejecuta OneUptime AI se registra como una corrección.

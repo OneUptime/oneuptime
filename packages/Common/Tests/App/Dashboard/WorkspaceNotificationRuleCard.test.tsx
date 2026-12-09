@@ -97,6 +97,8 @@ import {
   getNotificationRuleCardColumns,
   NOTIFICATION_RULE_CARD_COLUMN_IDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleViewElement/NotificationRuleViewElement";
+import { WORKSPACE_BROKEN_STATUS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceBrokenStatus";
+import OneUptimeDate from "../../../Types/Date";
 import {
   MattermostRuleTeams,
   NOTIFICATION_RULE_CONDITIONS_TITLES,
@@ -165,6 +167,9 @@ interface SavedRule {
   name: string;
   description?: string | undefined;
   rule: IncidentNotificationRule;
+  // Since when its channel refuses its posts, and what it said (#12939).
+  brokenSince?: Date | undefined;
+  brokenReason?: string | undefined;
 }
 
 function acknowledged(): IncidentState {
@@ -234,6 +239,12 @@ async function renderCards(
       name: saved.name,
       ...(saved.description !== undefined
         ? { description: saved.description }
+        : {}),
+      ...(saved.brokenSince
+        ? {
+            brokenSince: saved.brokenSince,
+            brokenReason: saved.brokenReason,
+          }
         : {}),
       notificationRule: saved.rule as unknown as JSONObject,
     };
@@ -722,6 +733,62 @@ describe("a Mattermost rule's card (#6775)", () => {
   });
 });
 
+/*
+ * A rule whose channel refuses its posts (#12939): archived, deleted, the
+ * app removed from it. Its card says so in a Status row under its
+ * description - Not working, since when, the channel and what Slack said,
+ * and what to do - and every other card is as it was.
+ */
+describe("a rule whose channel refuses its posts", () => {
+  test("has a Status row, saying since when and what Slack said of the channel", async () => {
+    const since: Date = new Date("2026-12-04T09:12:00.000Z");
+    const cards: Array<HTMLElement> = await renderCards([
+      {
+        id: "1a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+        name: "Archived channel",
+        description: "Posts to #incidents.",
+        rule: ruleJson({
+          shouldPostToExistingChannel: true,
+          existingChannelNames: "incidents",
+        }),
+        brokenSince: since,
+        brokenReason: "#incidents: is_archived",
+      },
+      {
+        id: "2a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
+        name: "Working channel",
+        rule: ruleJson({
+          shouldPostToExistingChannel: true,
+          existingChannelNames: "ops",
+        }),
+      },
+    ]);
+
+    expect(cards.map(rowNames)).toEqual([
+      ["Rule Name", "Rule Description", "Status", "Which incidents", "Then"],
+      ["Rule Name", "Which incidents", "Then"],
+    ]);
+
+    const status: HTMLElement = within(cards[0]!).getByTestId(
+      WORKSPACE_BROKEN_STATUS_TEST_ID,
+    );
+
+    expect(status).toHaveAttribute("data-scope", "rule_channel");
+    expect(
+      within(status).getByTestId(`${WORKSPACE_BROKEN_STATUS_TEST_ID}-since`)
+        .textContent,
+    ).toBe(
+      `Not working since ${OneUptimeDate.getDateAsLocalShortDateTimeString(since)}: Slack said #incidents: is_archived`,
+    );
+    expect(status.textContent).toContain(
+      "Slack refuses this rule's posts to its channel. Unarchive the channel, add the OneUptime app to it again, or pick another channel: the next post that goes out clears this.",
+    );
+    expect(
+      within(cards[1]!).queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID),
+    ).toBeNull();
+  });
+});
+
 describe("a rule's video call", () => {
   test("has a row only on the card of a rule that starts one", async () => {
     const cards: Array<HTMLElement> = await renderCards([
@@ -764,7 +831,14 @@ describe("a rule's video call", () => {
       columns.map((column: Columns<WorkspaceNotificationRule>[number]) => {
         return column.title;
       }),
-    ).toEqual(["Rule Name", "Rule Description", "Which monitors", "Then"]);
+    ).toEqual([
+      "Rule Name",
+      "Rule Description",
+      // Shown only on the card of a rule whose channel refused it (#12939).
+      "Status",
+      "Which monitors",
+      "Then",
+    ]);
   });
 });
 
@@ -1200,6 +1274,8 @@ describe("the card's rows in Customize Columns", () => {
     expect(ids).toEqual([
       "name",
       "description",
+      // Whether the rule's channel refuses its posts (#12939).
+      NOTIFICATION_RULE_CARD_COLUMN_IDS.status,
       NOTIFICATION_RULE_CARD_COLUMN_IDS.when,
       NOTIFICATION_RULE_CARD_COLUMN_IDS.then,
       NOTIFICATION_RULE_CARD_COLUMN_IDS.updates,

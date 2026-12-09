@@ -105,6 +105,10 @@ const DELIBERATE_SUBSETS: Readonly<Record<string, string>> = {
     "an automatic block always ends: a policy's first block lasts 1 hour, 24 hours or 7 days, and the repeat-offender ladder climbs no further than 7 days (SECURITY_REPEAT_OFFENDER_LADDER), while a person's block of the same SecurityBlockDuration may also last 30 days or until lifted",
   "SecurityPlaybook.trigger":
     "a playbook runs when a case opens, a detection joins it, OneUptime AI triages it as likely malicious, or by hand (SECURITY_PLAYBOOK_TRIGGERS); OneUptime AI's own step runs (#10352) say OneUptimeAi and an automatic response policy's (#10350) say AutomaticResponse, neither ever a playbook's trigger, so no playbook can be set to run as OneUptime AI or as a policy",
+  "GlobalConfig.smsProvider":
+    "the provider this server sends its own SMS through is one that sends SMS (SMS_CAPABLE_PROVIDER_TYPES): never the SIP Voice Gateway, which only places calls, while a project's provider and the call and SMS logs take every CallAndSmsProviderType",
+  "GlobalConfig.callProvider":
+    "the provider this server places its own calls through is one that places calls (CALL_CAPABLE_PROVIDER_TYPES): never Amazon SNS, SMPP or SNPP, which only send SMS, while a project's provider and the call and SMS logs take every CallAndSmsProviderType",
   "AutoRemediationRule.dataSecurityAnalyze":
     "an analysis changes nothing, so there is nothing to approve: OneUptime AI's analysis of a Data Security issue is Off or WithoutAsking, never Suggest (DATA_SECURITY_AI_WORK_AUTONOMIES), while the rule's other kinds of work take all three answers of the same DataSecurityAiAutonomy",
 };

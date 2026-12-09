@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 当许多步骤调用由你自己的 CA 签发的服务时，把它的证书保存在一个 [Runbook 变量](/docs/runbooks/variables) 中，并在 **CA 证书** 中只写 `{{global.variables.INTERNAL_CA}}`。步骤每次运行都会读取该变量，因此 CA 更换时，你只需修改一次变量。普通变量就够了，因为证书不是机密；机密变量也可以，并会在步骤记录的内容中隐藏。不存在的变量，或不包含证书的变量，会在发送任何内容之前让步骤失败，错误会指出该变量。在 **允许自签名证书** 开启期间，步骤不会读取该变量。
 
 > [!TIP]
-> 若要改为在所有请求中一次性信任你自己的 CA（包括监视器），自托管安装会在其容器上设置 `NODE_EXTRA_CA_CERTS`。
+> 若要改为在所有请求中一次性信任你自己的 CA（包括监视器），自托管安装会在 Docker Compose 上设置 `TRUSTED_CA_CERTIFICATES_FILE`，或在 Kubernetes 上设置 `ssl.trustedCaBundle`。请参阅[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)。
 
 通过 API 和 Terraform，开关是步骤配置中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 证书是其中的 `caCertificate`：文本形式的 PEM，或单独的一个变量引用。当 `caCertificate` 两者都不是或包含私钥时，保存会被拒绝。
 
@@ -220,6 +220,8 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 | **包含触发器上下文** | 开启后，AI 会看到启动这次执行的内容：关联的事件、警报或维护事件（描述、严重性、当前状态、受影响的监视器、根本原因、状态时间线和公开备注），或手动运行 Runbook 的人。 |
 
 要让人始终参与其中，请在 AI 步骤之后的那个步骤上开启 **需要批准** ：AI 进行分析，人员阅读回答，修复步骤只有在人员批准后才会运行。
+
+当项目启用了 [外部 MCP 服务器](/docs/ai/external-mcp-servers) 时，AI 步骤可以在运行期间列出并调用其中的只读工具——包括服务器标记为只读的工具，以及项目管理员标记为只读的工具。可能更改内容的工具绝不会在 AI 步骤中被调用，因为这里没有逐次调用的审批卡片；请将更改放在后续开启 **需要批准** 的步骤中，或在询问 AI 中审批。
 
 **AI 永远看不到的内容。** AI 步骤的回答会作为步骤输出保存在执行中，而任何有 Runbook 读取权限的人都能读取执行，这比能看到事件的人群更广。因此，触发上下文不包含 **私有内部备注** 和 **Slack 与 Microsoft Teams 的频道消息** 。前面步骤的输出会被扫描是否含有机密信息（令牌、密钥、凭据），这些内容在发送给模型之前会被遮盖。嵌入的图片和很长的编码数据（例如粘贴到事件描述中的截图）也会被省略，并以一条简短说明代替。
 

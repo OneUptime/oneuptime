@@ -55,6 +55,11 @@ import OnCallTimelineRows, {
 import { STUCK_NOTIFICATION_STATUS_MESSAGE } from "../../../Server/Utils/OnCall/OnCallNotificationStatus";
 import ObjectID from "../../../Types/ObjectID";
 import { Expo, ExpoPushReceipt } from "expo-server-sdk";
+import ServerSendingOutcomes, {
+  ServerSendingOutcome,
+} from "../../../Server/Utils/ServerSending/ServerSendingOutcomes";
+import { ServerDeliveryFailureKind } from "../../../Types/ServerSending/ServerDeliveryHealth";
+import { ServerSendingChannel } from "../../../Types/ServerSending/ServerSendingStatus";
 
 /*
  * Reading the receipts of pushes Expo accepted (ExpoPushReceiptService),
@@ -1619,5 +1624,160 @@ describe("a receipt whose 'not delivered' could not be written down is read agai
     expect(logger.info).toHaveBeenCalledWith(
       "Expo push receipts: read 1; 0 delivered, 1 not delivered (1 gone token(s) marked), 0 not ready yet, 0 could not be fetched, 1 could not be recorded, 0 given up, 0 dropped.",
     );
+  });
+});
+
+/*
+ * What the receipts say of the server's pushes (#12936): Expo accepts
+ * every push of an app whose push credentials Apple or Google refuse, and
+ * only its receipt says so - now the server's push channel is told.
+ */
+describe("what the receipts tell the server's push channel", () => {
+  let outcomes: Array<ServerSendingOutcome>;
+
+  beforeEach(() => {
+    outcomes = [];
+    ServerSendingOutcomes.register(
+      async (outcome: ServerSendingOutcome): Promise<void> => {
+        outcomes.push(outcome);
+      },
+    );
+  });
+
+  afterEach(() => {
+    ServerSendingOutcomes.register(null);
+  });
+
+  test("InvalidCredentials, read with this server's own Expo access token: its push fails, on that kind of phone - once for the run", async () => {
+    await keep([
+      pendingReceipt(1, { deviceType: "ios" }),
+      pendingReceipt(2, { deviceType: "ios", deviceToken: OTHER_TOKEN }),
+    ]);
+
+    for (const index of [1, 2]) {
+      expoReceipts.set(receiptIdOf(index), {
+        status: "error",
+        message: "The push credentials are not valid",
+        details: { error: "InvalidCredentials" },
+      } as unknown as ExpoPushReceipt);
+    }
+
+    await check();
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.Push,
+        succeeded: false,
+        reason:
+          "Apple or Google refused the push credentials of the Expo project of EXPO_ACCESS_TOKEN (InvalidCredentials). Check that project's push credentials in Expo.",
+        delivery: {
+          kind: ServerDeliveryFailureKind.Account,
+          path: "ios",
+        },
+      },
+    ]);
+    // A push token is somebody's phone: never told.
+    expect(JSON.stringify(outcomes)).not.toContain(GONE_TOKEN);
+    expect(JSON.stringify(outcomes)).not.toContain(OTHER_TOKEN);
+  });
+
+  test("through the push relay: the relay's credentials, which OneUptime support mends", async () => {
+    jest
+      .spyOn(PushNotificationService, "hasExpoAccessToken")
+      .mockReturnValue(false);
+
+    await keep([pendingReceipt(1, { via: "relay", deviceType: "android" })]);
+    relayAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        {
+          receipts: {
+            [receiptIdOf(1)]: {
+              status: "error",
+              message: "The push credentials are not valid",
+              details: { error: "InvalidCredentials" },
+            },
+          },
+        },
+        {},
+      );
+    };
+
+    await check();
+
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]!.reason).toBe(
+      "Apple or Google refused the push credentials of the OneUptime push relay (InvalidCredentials). Contact OneUptime support.",
+    );
+    expect(outcomes[0]!.delivery).toEqual({
+      kind: ServerDeliveryFailureKind.Account,
+      path: "android",
+    });
+  });
+
+  test("delivered: told so, on that kind of phone", async () => {
+    await keep([pendingReceipt(1, { deviceType: "android" })]);
+    expoReceipts.set(receiptIdOf(1), { status: "ok" });
+
+    await check();
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.Push,
+        succeeded: true,
+        delivery: { path: "android" },
+      },
+    ]);
+  });
+
+  test("a phone that is gone is that phone's: nothing told", async () => {
+    await keep([pendingReceipt(1)]);
+    expoReceipts.set(receiptIdOf(1), deviceNotRegistered(GONE_TOKEN));
+
+    await check();
+
+    expect(outcomes).toEqual([]);
+  });
+
+  test("a receipt read again - the database failed the first time - is not told again", async () => {
+    await keep([
+      pendingReceipt(1, {
+        deviceType: "ios",
+        attempts: 1,
+        isDeliveryCounted: true,
+      }),
+    ]);
+    expoReceipts.set(receiptIdOf(1), {
+      status: "error",
+      message: "The push credentials are not valid",
+      details: { error: "InvalidCredentials" },
+    } as unknown as ExpoPushReceipt);
+
+    await check();
+
+    expect(outcomes).toEqual([]);
+  });
+
+  test("a receipt of a push sent through the relay, read once this server has its own Expo access token: nothing told", async () => {
+    await keep([pendingReceipt(1, { via: "relay", deviceType: "ios" })]);
+    relayAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        {
+          receipts: {
+            [receiptIdOf(1)]: {
+              status: "error",
+              message: "The push credentials are not valid",
+              details: { error: "InvalidCredentials" },
+            },
+          },
+        },
+        {},
+      );
+    };
+
+    await check();
+
+    expect(outcomes).toEqual([]);
   });
 });

@@ -1,6 +1,12 @@
 import ObjectID from "../../../Types/ObjectID";
 import logger, { LogAttributes } from "../Logger";
 import AppMetrics from "../Telemetry/AppMetrics";
+import NotificationDeliveryLedger from "../Telemetry/NotificationDeliveryLedger";
+import {
+  NotificationDeliveryLedgerChannel,
+  NotificationDeliveryLedgerConfig,
+  NotificationDeliveryLedgerOutcome,
+} from "../../../Types/NotificationDelivery/NotificationDeliveryLedger";
 import {
   NotificationMetricAttribute,
   NotificationTriggerType,
@@ -22,7 +28,9 @@ import {
  * policy's, and counted (AppMetrics.getOnCallPolicyStartFailureCounter, by
  * the kind of record and whether the policy pages as responders or as
  * observers) so the platform's operator can alert on it. Nothing here pages
- * again: the record's on-call tab shows the runs that did start.
+ * again: the record's on-call tab shows the runs that did start. Each is
+ * counted in Valkey too, with or without an exporter, for OneUptime Health
+ * > Delivery and Admin Health (NotificationDeliveryLedger, #12948).
  *
  * Never throws: reporting one failure must never cost another policy its
  * start, or the rest of the record's create.
@@ -192,5 +200,15 @@ export default class OnCallPolicyStartFailures {
     } catch {
       // A metric is never worth a page: recording is best effort.
     }
+
+    // Counted for OneUptime Health > Delivery: never throws, never waited for.
+    NotificationDeliveryLedger.record({
+      channel: NotificationDeliveryLedgerChannel.OnCallPolicy,
+      config: NotificationDeliveryLedgerConfig.Server,
+      isOnCallPage: true,
+      outcome: NotificationDeliveryLedgerOutcome.NotStarted,
+      reason: "",
+      projectId: failure.projectId?.toString(),
+    });
   }
 }

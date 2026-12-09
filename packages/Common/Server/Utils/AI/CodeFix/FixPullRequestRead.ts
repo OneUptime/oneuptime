@@ -81,17 +81,21 @@ export default class FixPullRequestRead {
      * needs the commit it was merged as.
      */
     if (data.state === PullRequestState.Merged) {
+      const productionCheck: FixProductionCheck | null = pullRequest.aiRunId
+        ? await FixPullRequestRead.getProductionCheckForRun(
+            pullRequest.aiRunId,
+            data.taskTypeByRunId,
+          )
+        : pullRequest.productionBaseline?.externalWatch?.productionCheck ||
+          pullRequest.productionCheck ||
+          null;
+
       Object.assign(
         updateData,
         fieldsWhenMerged({
           mergeCommitSha: data.mergeCommitSha,
           mergedAt: data.mergedAt,
-          productionCheck: pullRequest.aiRunId
-            ? await FixPullRequestRead.getProductionCheckForRun(
-                pullRequest.aiRunId,
-                data.taskTypeByRunId,
-              )
-            : null,
+          productionCheck,
           now: OneUptimeDate.getCurrentDate(),
         }),
       );

@@ -1,6 +1,7 @@
 import { BACKUP_PLURALS, BackupsCopy } from "./BackupsCopy";
 import { describeBackupSchedule, formatBackupSize } from "./BackupFormat";
 import BackupSetting from "Common/Models/DatabaseModels/BackupSetting";
+import { BackupFrequency } from "Common/Types/Backup/BackupSchedule";
 import {
   BackupProviderDefinition,
   resolveBackupProvider,
@@ -14,11 +15,12 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * What the backups are set to, in four lines: where they go, when they
- * run (and that they are off, when they are), how long they are kept and
- * what they hold - each database on its own line, with what it holds, as
- * the restore dialog names it, and its size now - and Edit, which opens
- * the same form as the setup.
+ * What the backups are set to, in five lines: where they go, when they
+ * run (and that they are off, when they are), when the weekly restore
+ * drill runs (#12907), how long they are kept and what they hold - each
+ * database on its own line, with what it holds, as the restore dialog
+ * names it, and its size now - and Edit, which opens the same form as the
+ * setup.
  */
 
 export interface ComponentProps {
@@ -152,6 +154,25 @@ const BackupSettingsCard: FunctionComponent<ComponentProps> = (
               <></>
             )}
           </span>
+        </Row>
+        {/* The drill runs at the schedule's time, on its day of the week. */}
+        <Row label={BackupsCopy.drillLabel} testId="backups-settings-drill">
+          {props.setting.isDrillEnabled === true ? (
+            <span>
+              {describeBackupSchedule({
+                schedule: {
+                  frequency: BackupFrequency.Weekly,
+                  timeOfDay: props.setting.timeOfDay || "",
+                  dayOfWeek: props.setting.dayOfWeek ?? 0,
+                },
+                translator,
+              })}
+            </span>
+          ) : (
+            <span className="text-gray-500">
+              {translator.translateText(BackupsCopy.scheduleOff)}
+            </span>
+          )}
         </Row>
         <Row
           label={BackupsCopy.retentionLabel}

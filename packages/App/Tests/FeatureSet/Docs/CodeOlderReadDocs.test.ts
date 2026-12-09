@@ -162,9 +162,12 @@ describe("the Ask AI page on a code change written from an older read (issue #63
       }),
     ).toEqual({ unseen: CodeFileUnseen.NotChecked });
 
-    // Auto-run: not made, and the model told to read the files again.
+    /*
+     * Auto-run: not made, and the model told to read the files again - told
+     * that before what the policy gateway would say of the change (#13298).
+     */
     expect(writeTools).toContain(
-      "notRunWithoutApproval: unseen.notRunWithoutApproval",
+      'const notRunWithoutApproval: PreparedMutation["notRunWithoutApproval"] = unseen?.notRunWithoutApproval ||',
     );
     expect(seen).toContain(
       'Read each of these files on ${branch} with read_code_file and branchName "${branch}"',

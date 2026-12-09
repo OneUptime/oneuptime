@@ -19,7 +19,7 @@ const TracesSettingsSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.TRACES_SETTINGS_PIPELINES] as Route,
             ),
           },
-          icon: IconProp.Activity,
+          icon: IconProp.Waterfall,
         },
         {
           link: {

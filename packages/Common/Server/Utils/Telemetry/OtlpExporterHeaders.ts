@@ -49,6 +49,17 @@ export const OTLP_EXPORTER_HEADERS_HELM_VALUE: string =
 export const OTEL_EXPORTER_OTLP_HEADERS_SETTING: string =
   "OTEL_EXPORTER_OTLP_HEADERS";
 
+/*
+ * The one setting that is not a header: export without any header (issue
+ * #12834), to a collector that asks for none - an OpenTelemetry Collector
+ * in the cluster, the Datadog Agent's OTLP receiver, Prometheus's OTLP
+ * receiver. Without a header OneUptime otherwise exports nothing (see
+ * NOTHING_EXPORTED_WITHOUT_A_HEADER), which keeps an endpoint that needs a
+ * key and was given none from failing every export; this is the way past
+ * that for a backend that takes no key. Read trimmed, in any case.
+ */
+export const OTLP_EXPORTER_NO_HEADERS: string = "none";
+
 const ONEUPTIME_HEADER_SEPARATOR: string = ";";
 
 const STANDARD_HEADER_SEPARATOR: string = ",";
@@ -102,6 +113,11 @@ export interface OtlpExporterHeaders {
   written: number;
   // The headers it holds that cannot be sent, in the order they are written.
   unreadable: Array<UnreadableOtlpHeader>;
+  /*
+   * True when the setting is OTLP_EXPORTER_NO_HEADERS: export without a
+   * header. It then holds no header, and nothing to report.
+   */
+  withoutHeaders?: boolean;
 }
 
 /*
@@ -260,6 +276,11 @@ export const readOtlpExporterHeaders: (
   };
 
   if (!setting) {
+    return result;
+  }
+
+  if (setting.trim().toLowerCase() === OTLP_EXPORTER_NO_HEADERS) {
+    result.withoutHeaders = true;
     return result;
   }
 
@@ -485,6 +506,31 @@ export const hasOtlpHeadersFor: (data: {
   );
 };
 
+/*
+ * Whether Telemetry.init exports one signal to an endpoint: when its
+ * exporter has a header to send (hasOtlpHeadersFor), or, with the setting
+ * OTLP_EXPORTER_NO_HEADERS, without one. The exporter still sends what the
+ * standard's variables hold then, as it reads them on its own.
+ */
+export const exportsOtlpSignal: (data: {
+  read: OtlpExporterHeaders;
+  environment: NodeJS.ProcessEnv;
+  signal: OtlpSignal;
+}) => boolean = (data: {
+  read: OtlpExporterHeaders;
+  environment: NodeJS.ProcessEnv;
+  signal: OtlpSignal;
+}): boolean => {
+  return (
+    data.read.withoutHeaders === true ||
+    hasOtlpHeadersFor({
+      ownHeaders: data.read.headers,
+      environment: data.environment,
+      signal: data.signal,
+    })
+  );
+};
+
 const listWords: (words: Array<string>, last: string) => string = (
   words: Array<string>,
   last: string,
@@ -506,6 +552,7 @@ export const NOTHING_EXPORTED_WITHOUT_A_HEADER: string = [
   `${OTLP_EXPORTER_HEADERS_SETTING} (${OTLP_EXPORTER_HEADERS_HELM_VALUE} in the Helm chart)`,
   `nor ${OTEL_EXPORTER_OTLP_HEADERS_SETTING} holds a header it can send, and it exports only with one.`,
   "Set at least one header, written as name=value, such as the x-oneuptime-token header with a Server ingestion key.",
+  `For a collector that needs no header, set ${OTLP_EXPORTER_HEADERS_SETTING} to ${OTLP_EXPORTER_NO_HEADERS}.`,
 ].join(" ");
 
 /*

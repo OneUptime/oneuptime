@@ -1,4 +1,6 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import OneUptimeDate from "Common/Types/Date";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -14,6 +16,7 @@ import NetworkDeviceAutoImportRuleEngineService, {
   ImportAttemptBudgetsByProjectId,
 } from "Common/Server/Services/NetworkDeviceAutoImportRuleEngineService";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
@@ -85,7 +88,10 @@ RunCron(
       SWEEP_TIMEOUT_MINUTES,
     ),
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     /*
      * acquireAttemptsLimit: 1 — never queue behind the in-flight sweep. The
      * job re-runs every minute anyway; skipping is the correct backpressure.
@@ -100,10 +106,19 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
-      logger.debug(
-        `NetworkDeviceDiscovery:ProcessAutoImportRules - Could not acquire the sweep lock; a sweep is already in flight (or Redis is unavailable). Skipping this tick: ${err}`,
-      );
-      return;
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          "NetworkDeviceDiscovery:ProcessAutoImportRules - a sweep (or Run Now) is already in flight. Skipping this tick.",
+        );
+        return;
+      }
+
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: "NetworkDeviceDiscovery:ProcessAutoImportRules",
+        lock: "the auto-import engine's lock",
+        error: err,
+      });
     }
 
     try {
@@ -168,6 +183,9 @@ RunCron(
       const cappedProjectIds: Set<string> = new Set();
 
       let scansReached: number = 0;
+      // The scans whose import threw, and the first of their errors.
+      let scansFailed: number = 0;
+      let firstScanError: unknown = undefined;
 
       for (const scan of unprocessedScans) {
         /*
@@ -238,13 +256,31 @@ RunCron(
             );
           }
         } catch (err) {
-          // One bad scan must never abort the whole sweep.
+          /*
+           * One bad scan must never abort the whole sweep: it keeps its
+           * marker, is tried again next tick, and the run ends as failed
+           * once every other scan was worked on (#13052). A device or a
+           * monitor the import could not create is not the run's failure:
+           * the rule's run records it, with why.
+           */
+          if (scansFailed === 0) {
+            firstScanError = err;
+          }
+
+          scansFailed++;
           logger.error(
             `NetworkDeviceDiscovery:ProcessAutoImportRules - Error processing scan ${scan.id?.toString()}: ${err}`,
             { projectId: scan.projectId?.toString() } as LogAttributes,
           );
         }
       }
+
+      report.partial({
+        failed: scansFailed,
+        done: scansReached - scansFailed,
+        what: "discovery scans",
+        error: firstScanError,
+      });
     } finally {
       /*
        * Released in `finally` so a throw anywhere in the sweep frees the

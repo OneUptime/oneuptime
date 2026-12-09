@@ -23,6 +23,8 @@ import AuditLogService from "./AuditLogService";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import MailService from "./MailService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import { PROJECT_TWILIO_CONFIG_SELECT } from "../Utils/TwilioConfigSelect";
 import ProjectService, { CurrentPlan } from "./ProjectService";
 import SmsService from "./SmsService";
@@ -3337,6 +3339,10 @@ export class Service extends ProjectReferencesService<Model> {
         isSensitive: false,
         customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
           statusPage.callSmsConfig,
+        ),
+        ...CallAndSmsProviderResolver.toCustomProviderOption(
+          statusPage.callSmsConfig,
+          TwilioMessageKind.SMS,
         ),
         statusPageId: statusPage.id,
       },

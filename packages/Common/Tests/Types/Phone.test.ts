@@ -200,3 +200,34 @@ describe("Phone.isSameNumber", () => {
     expect(Phone.isSameNumber("+", "+")).toBe(false);
   });
 });
+
+describe("the calling code a number is written with (#13031)", () => {
+  test("one, two or three digits, as E.164 gives them", () => {
+    expect(Phone.getCallingCode("+14155550100")).toBe("+1");
+    expect(Phone.getCallingCode("+79161234567")).toBe("+7");
+    expect(Phone.getCallingCode("+447700900100")).toBe("+44");
+    expect(Phone.getCallingCode("+4915112345678")).toBe("+49");
+    expect(Phone.getCallingCode("+919812345678")).toBe("+91");
+    expect(Phone.getCallingCode("+353861234567")).toBe("+353");
+    expect(Phone.getCallingCode("+8801712345678")).toBe("+880");
+    expect(Phone.getCallingCode("+420601123456")).toBe("+420");
+  });
+
+  test("however the number is grouped, and from a Phone", () => {
+    expect(Phone.getCallingCode(" +1 (415) 555-0100 ")).toBe("+1");
+    expect(Phone.getCallingCode("+44 7700.900.100")).toBe("+44");
+    expect(Phone.getCallingCode(new Phone("+447700900100"))).toBe("+44");
+  });
+
+  test("none for a number that does not say its country", () => {
+    expect(Phone.getCallingCode("4155550100")).toBeNull();
+    expect(Phone.getCallingCode("07911123456")).toBeNull();
+    expect(Phone.getCallingCode("+0123456789")).toBeNull();
+    expect(Phone.getCallingCode("+123")).toBeNull();
+    expect(Phone.getCallingCode("+1234567890123456")).toBeNull();
+    expect(Phone.getCallingCode("+1 415 abc 0100")).toBeNull();
+    expect(Phone.getCallingCode("")).toBeNull();
+    expect(Phone.getCallingCode(null)).toBeNull();
+    expect(Phone.getCallingCode(undefined)).toBeNull();
+  });
+});

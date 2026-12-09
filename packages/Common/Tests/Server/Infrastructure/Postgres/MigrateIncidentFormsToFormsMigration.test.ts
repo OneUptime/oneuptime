@@ -5,6 +5,7 @@ import { AddFormTemplates1799500000000 } from "../../../../Server/Infrastructure
 import { AddFormPrivateUsersAndSingleSignOn1809187140120 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187140120-AddFormPrivateUsersAndSingleSignOn";
 import { AddFormSubmissionAlert1809187540760 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187540760-AddFormSubmissionAlert";
 import { AddFormFollowUps1809188000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188000000-AddFormFollowUps";
+import { AddStatusPageFormsAndAllRequestsVisibility1809347000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809347000000-AddStatusPageFormsAndAllRequestsVisibility";
 import {
   LEGACY_PERMISSION_RENAMES,
   MigrateIncidentFormsToForms1797400000000,
@@ -260,6 +261,22 @@ const ADDED_LATER: Array<{
     migration: new AddFormFollowUps1809188000000(),
     table: "FormSubmission",
     columns: ["title"],
+  },
+  {
+    /*
+     * Forms on status pages (#13478): whether a signed-in visitor sees every
+     * request, and the status page a request was sent from. That column's
+     * index and key to "StatusPage" are built online, in
+     * AddFormSubmissionStatusPageIndexAndKey1809347010000.
+     */
+    migration: new AddStatusPageFormsAndAllRequestsVisibility1809347000000(),
+    table: "Form",
+    columns: ["allowSignedInVisitorsToSeeAllRequests"],
+  },
+  {
+    migration: new AddStatusPageFormsAndAllRequestsVisibility1809347000000(),
+    table: "FormSubmission",
+    columns: ["statusPageId"],
   },
 ];
 

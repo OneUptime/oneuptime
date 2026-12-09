@@ -21,10 +21,12 @@ import zlib from "zlib";
  * browser is sent for a file the build compressed.
  *
  * The Dashboard and the Admin Dashboard are held to budgets too (#12415):
- * a project's home and its monitors, and any page of the Admin Dashboard.
- * A page its frontend's entry draws has no route of its own, and is the
- * entry and what it imports statically; each page's line says how much of
- * it the entry is, the one file every page of its frontend waits for.
+ * a project's home and its monitors, and the pages /admin lands on, Users
+ * and OneUptime Health, each a file of its own since 18.5.0, where the
+ * Admin Dashboard's entry drew every page before. A page its frontend's
+ * entry draws has no route of its own, and is the entry and what it
+ * imports statically; each page's line says how much of it the entry is,
+ * the one file every page of its frontend waits for.
  */
 
 interface HeadAsset {
@@ -590,8 +592,8 @@ describe("a page's first load", () => {
     const measured: Measured = Budgets.measurePage(
       hashed,
       {
-        frontend: "AdminDashboard",
-        page: "any page (/admin)",
+        frontend: "Dashboard",
+        page: "a project's home (/dashboard/:projectId/home)",
         ceiling: 1024 * 1024,
       },
       (): Sent => {
@@ -1065,10 +1067,17 @@ describe("the pages' ceilings", () => {
     "a new monitor (/dashboard/:projectId/monitors/create)",
     "a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
   ];
+  /*
+   * The Admin Dashboard's: Users, where /admin lands, the line that held
+   * every page together until each loaded when it is first opened
+   * (2026-12-08); and OneUptime Health, held to a ceiling from that day.
+   */
+  const ADMIN_USERS: string = "Users, where /admin lands (/admin/users)";
+  const ADMIN_HEALTH: string = "OneUptime Health (/admin/health)";
   // The pages held to a ceiling on 2026-12-03, beside which every note of that day is.
   const pagesOf1203: Array<Page> = Budgets.PAGES.filter(
     (page: Page): boolean => {
-      return !MONITOR_PAGES.includes(page.page);
+      return !MONITOR_PAGES.includes(page.page) && page.page !== ADMIN_HEALTH;
     },
   );
 
@@ -1086,7 +1095,8 @@ describe("the pages' ceilings", () => {
       "Dashboard: a project's monitors (/dashboard/:projectId/monitors)",
       "Dashboard: a new monitor (/dashboard/:projectId/monitors/create)",
       "Dashboard: a monitor's criteria (/dashboard/:projectId/monitors/:id/criteria)",
-      "AdminDashboard: any page (/admin)",
+      `AdminDashboard: ${ADMIN_USERS}`,
+      `AdminDashboard: ${ADMIN_HEALTH}`,
     ]);
     expect(publicPages).toHaveLength(4);
     expect(pagesOf1203).toHaveLength(7);
@@ -1425,7 +1435,15 @@ describe("the pages' ceilings", () => {
     expect(
       routes["Dashboard: a project's home (/dashboard/:projectId/home)"],
     ).toBeUndefined();
-    expect(routes["AdminDashboard: any page (/admin)"]).toBeUndefined();
+    // Init, which /admin opens on, then the page it sends a master admin to.
+    expect(routes[`AdminDashboard: ${ADMIN_USERS}`]).toEqual([
+      "src/Pages/Init/Init.tsx",
+      "src/Pages/Users/Index.tsx",
+    ]);
+    expect(routes[`AdminDashboard: ${ADMIN_HEALTH}`]).toEqual([
+      "src/Pages/Init/Init.tsx",
+      "src/Pages/Health/Index.tsx",
+    ]);
     // The list, a page App.tsx loads itself (#12722).
     expect(
       routes[
@@ -1538,6 +1556,76 @@ describe("the pages' ceilings", () => {
           );
         })!.ceiling,
       );
+    }
+  });
+
+  /*
+   * Until 18.5.0 the Admin Dashboard's entry drew every page, and one line
+   * held them all together, until the pages OneUptime Health and Settings
+   * gained took it over its ceiling. Each page loads when it is first opened
+   * now (src/App.tsx), and the line holds the page /admin lands on, which a
+   * second line, OneUptime Health's, joins: each far under what every page
+   * together weighed, so neither ceiling is above the old one.
+   */
+  test("the Admin Dashboard's Users says beside it what loading each page when it is first opened took off it, and OneUptime Health when it was first held to a ceiling, each ceiling about 2% above what it measured", () => {
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+    const notesOf: (name: string) => string = (name: string): string => {
+      const start: number = source.indexOf(`page: ${JSON.stringify(name)}`);
+
+      expect([name, start >= 0]).toEqual([name, true]);
+
+      return source.slice(start, source.indexOf("ceiling:", start));
+    };
+    const pageNamed: (name: string) => Page = (name: string): Page => {
+      return Budgets.PAGES.find((each: Page): boolean => {
+        return each.page === name;
+      })!;
+    };
+    const twoPercentAbove: (measured: string) => number = (
+      measured: string,
+    ): number => {
+      return Math.ceil((bytes(measured) * 1.02) / 1024) * 1024;
+    };
+
+    const users: RegExpMatchArray | null = notesOf(ADMIN_USERS).match(
+      /\/\/ 2026-12-08: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, every page a file of its own, which loads when it is first opened \(src\/App\.tsx\), [^\n]*: ([\d,]+) bytes less than every page together, [^\n]*?([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, [^\n]*; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/,
+    );
+
+    expect(users).not.toBeNull();
+    // What it measured is what every page together weighed, less what it says came off.
+    expect(bytes(users![1]!) + bytes(users![2]!)).toBe(bytes(users![3]!));
+    // Every page together was some 1.3 MB, the page /admin lands on under 0.9 MB.
+    expect(bytes(users![2]!)).toBeGreaterThan(300 * 1024);
+    expect(pageNamed(ADMIN_USERS).ceiling).toBeLessThanOrEqual(
+      twoPercentAbove(users![1]!),
+    );
+    // A later change's note between it and the ceiling may lower it further.
+    if (users![4]!.trim().length === 0) {
+      expect(pageNamed(ADMIN_USERS).ceiling).toBe(twoPercentAbove(users![1]!));
+    }
+
+    const health: RegExpMatchArray | null = notesOf(ADMIN_HEALTH).match(
+      /\/\/ 2026-12-08: first held to a ceiling of its own: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files as a browser is sent them over https, the entry [\d,]+ of it and its <head>'s Tailwind stylesheet [\d,]+; plain http's gzip counts [\d,]+\. The ceiling about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*$/,
+    );
+
+    expect(health).not.toBeNull();
+    expect(pageNamed(ADMIN_HEALTH).ceiling).toBeLessThanOrEqual(
+      twoPercentAbove(health![1]!),
+    );
+    if (health![2]!.trim().length === 0) {
+      expect(pageNamed(ADMIN_HEALTH).ceiling).toBe(
+        twoPercentAbove(health![1]!),
+      );
+    }
+
+    // Each far under the ceiling every page together was held to, 1192 KiB.
+    for (const name of [ADMIN_USERS, ADMIN_HEALTH]) {
+      expect([name, pageNamed(name).ceiling < 1192 * 1024]).toEqual([
+        name,
+        true,
+      ]);
     }
   });
 });

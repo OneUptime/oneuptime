@@ -2,6 +2,7 @@ import DatabaseService from "../Services/DatabaseService";
 import Select from "../Types/Database/Select";
 import CreatePermission from "../Types/Database/Permissions/CreatePermission";
 import logger from "./Logger";
+import { parseIntEnvVar } from "../EnvironmentConfig";
 import ProjectMembership from "./TeamMember/ProjectMembership";
 import VerificationCode from "./VerificationCode";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
@@ -62,23 +63,16 @@ import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBas
  * cooldown on resends, and every resend visible to the person being attacked.
  */
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const parsePositiveIntFromEnv: (envKey: string, fallback: number) => number = (
   envKey: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(envKey, fallback);
 };
 
 /*

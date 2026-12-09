@@ -423,6 +423,23 @@ const STEP_TYPE_META: Record<RunbookStepType, StepTypeMeta> = {
     numberBg: "bg-teal-600",
     borderL: "!border-l-teal-500",
   },
+  /*
+   * Same for an external MCP proxy call routed through a project Runner
+   * (issue #13206): rendered when one exists, never offered by the step picker.
+   */
+  [RunbookStepType.McpProxy]: {
+    type: RunbookStepType.McpProxy,
+    label: "MCP proxy",
+    shortLabel: "MCP",
+    description:
+      "A single external MCP request proxied through one of your Runners. Not authored in runbooks.",
+    icon: IconProp.PuzzlePiece,
+    bg: "bg-rose-50",
+    ring: "ring-rose-100",
+    iconColor: "text-rose-600",
+    numberBg: "bg-rose-600",
+    borderL: "!border-l-rose-500",
+  },
 };
 
 /*

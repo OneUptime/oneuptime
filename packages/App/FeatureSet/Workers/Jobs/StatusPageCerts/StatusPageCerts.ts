@@ -3,6 +3,7 @@ import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import StatusPageDomainService from "Common/Server/Services/StatusPageDomainService";
 import logger from "Common/Server/Utils/Logger";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import Telemetry, { Span } from "Common/Server/Utils/Telemetry";
 import OneUptimeDate from "Common/Types/Date";
 
@@ -25,9 +26,9 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(15),
   },
-  async () => {
+  async (deadline?: JobDeadline) => {
     logger.debug("Renewing Certs...", { service: "workers" });
-    await StatusPageDomainService.renewCertsWhichAreExpiringSoon();
+    await StatusPageDomainService.renewCertsWhichAreExpiringSoon({ deadline });
     logger.debug("Renew Completed...", { service: "workers" });
   },
 );
@@ -41,8 +42,10 @@ RunCron(
     // Checking provisioning status may require multiple external API calls (DNS + CA) and can exceed default 5m.
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async () => {
-    await StatusPageDomainService.updateSslProvisioningStatusForAllDomains();
+  async (deadline?: JobDeadline) => {
+    await StatusPageDomainService.updateSslProvisioningStatusForAllDomains({
+      deadline,
+    });
   },
 );
 
@@ -59,14 +62,14 @@ RunCron(
     // Ordering SSL can involve domain validation challenges and upstream rate limits; allow more time.
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async () => {
+  async (deadline?: JobDeadline) => {
     return await Telemetry.startActiveSpan<Promise<void>>({
       name: "StatusPageCerts.OrderSSL",
       options: {
         attributes: {
           schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_FIFTEEN_MINUTE,
           runOnStartup: false,
-          timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(15),
+          timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
         },
       },
       fn: async (span: Span): Promise<void> => {
@@ -75,7 +78,9 @@ RunCron(
             service: "workers",
           });
 
-          await StatusPageDomainService.orderSSLForDomainsWhichAreNotOrderedYet();
+          await StatusPageDomainService.orderSSLForDomainsWhichAreNotOrderedYet(
+            { deadline },
+          );
           Telemetry.endSpan(span);
         } catch (err) {
           Telemetry.recordExceptionMarkSpanAsErrorAndEndSpan({
@@ -104,8 +109,10 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async () => {
-    await StatusPageDomainService.verifyCnameWhoseCnameisNotVerified();
+  async (deadline?: JobDeadline) => {
+    await StatusPageDomainService.verifyCnameWhoseCnameisNotVerified({
+      deadline,
+    });
   },
 );
 
@@ -120,7 +127,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async () => {
-    await StatusPageDomainService.checkOrderStatus();
+  async (deadline?: JobDeadline) => {
+    await StatusPageDomainService.checkOrderStatus({ deadline });
   },
 );

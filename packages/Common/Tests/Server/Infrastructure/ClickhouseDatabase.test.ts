@@ -910,6 +910,79 @@ describe("ClickhouseDatabase", () => {
     });
   });
 
+  /*
+   * #12920: each failed round says why, and what to check - the reason the
+   * client gave, also when it is the cause of a failed ping.
+   */
+  describe("connect() says why it could not connect", () => {
+    test("a wrong password: 'authentication failed', and the settings to check", async () => {
+      httpBehavior.failAllExecWithStatus = 401;
+      httpBehavior.failAllExecWithMessage =
+        "Code: 516. DB::Exception: default: Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED) (version 25.3.2.39 (official build))\n";
+      const options: ClickHouseClientConfigOptions = {
+        url: httpUrl,
+        username: "default",
+        password: "wrong",
+        database: "oneuptime",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+      await expect(db.connect(options)).rejects.toThrow(
+        "Authentication failed",
+      );
+
+      const target: string = ClickhouseDatabase.describeTarget(options);
+      expect(target).toBe(`127.0.0.1:${new URL(httpUrl).port}`);
+      expect(logger.warn).toHaveBeenCalledWith(
+        `Could not connect to ClickHouse at ${target}: authentication failed (AUTHENTICATION_FAILED). Trying again in 5 s.`,
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        `Could not connect to ClickHouse at ${target}: authentication failed (AUTHENTICATION_FAILED). Check CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env (Helm: clickhouse.auth.password, or externalClickhouse.username and externalClickhouse.password or its existingSecret).`,
+      );
+    });
+
+    test("nothing listening: the reason the ping failed, with the read replica's settings", async () => {
+      const closed: http.Server = http.createServer();
+      await new Promise<void>((resolve: () => void) => {
+        closed.listen(0, "127.0.0.1", resolve);
+      });
+      const port: number = (closed.address() as AddressInfo).port;
+      await new Promise<void>((resolve: () => void) => {
+        closed.close(() => {
+          resolve();
+        });
+      });
+
+      const options: ClickHouseClientConfigOptions = {
+        url: `http://127.0.0.1:${port}`,
+        username: "default",
+        password: "",
+        database: "oneuptime",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options, {
+        isReadReplica: true,
+      });
+
+      await expect(db.connect(options)).rejects.toThrow(
+        "Clickhouse Database is not connected",
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        `Could not connect to ClickHouse at 127.0.0.1:${port}: connection refused (ECONNREFUSED). Check that the ClickHouse read replica is running, and CLICKHOUSE_READ_HOST and CLICKHOUSE_READ_PORT (Helm: externalClickhouse.readReplica.host and externalClickhouse.readReplica.port).`,
+      );
+    });
+
+    test("describeTarget: the host and port, never the credentials", () => {
+      expect(
+        ClickhouseDatabase.describeTarget({
+          url: "https://user:secret@clickhouse.example.com",
+        }),
+      ).toBe("clickhouse.example.com:443");
+      expect(
+        ClickhouseDatabase.describeTarget({ url: "http://clickhouse:8123" }),
+      ).toBe("clickhouse:8123");
+    });
+  });
+
   describe("ensureConnected() and graceful shutdown", () => {
     test("coalesces concurrent ensureConnected() calls into a single connect() and registers shutdown handler", async () => {
       const registerSpy: ReturnType<typeof jest.spyOn> = jest
@@ -967,6 +1040,74 @@ describe("ClickhouseDatabase", () => {
       expect(migrationDataSourceOptions.request_timeout).toBeGreaterThanOrEqual(
         30 * 60 * 1000,
       );
+    });
+  });
+
+  /*
+   * #12925: a pool that did not connect as the App started is tried again
+   * one round at a time (ClickhouseReconnect), which says why itself, once.
+   */
+  describe("connectOnce()", () => {
+    function options(): ClickHouseClientConfigOptions {
+      return {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime",
+      };
+    }
+
+    test("one round: throws why it could not connect, without retrying or logging it", async () => {
+      httpBehavior.pingStatus = 500;
+      httpBehavior.pingBody = "Error\n";
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options());
+
+      await expect(db.connectOnce()).rejects.toThrow(
+        "Clickhouse Database is not connected",
+      );
+
+      expect(Sleep.sleep).not.toHaveBeenCalled();
+      expect(
+        httpRequests.filter((request: RecordedRequest) => {
+          return request.pathname === "/ping";
+        }),
+      ).toHaveLength(1);
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(db.isConnected()).toBe(false);
+    });
+
+    test("connects once ClickHouse answers, shares the round with ensureConnected(), and closes on shutdown", async () => {
+      const registerSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(GracefulShutdown, "registerHandler")
+        .mockImplementation(() => {
+          return undefined;
+        });
+      httpBehavior.pingStatus = 500;
+      httpBehavior.pingBody = "Error\n";
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options());
+
+      await expect(db.connectOnce()).rejects.toThrow();
+      expect(registerSpy).not.toHaveBeenCalled();
+
+      httpBehavior.pingStatus = 200;
+      httpBehavior.pingBody = "Ok.\n";
+      const connectSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        db,
+        "connect",
+      );
+
+      const [first, second]: [ClickhouseClient, ClickhouseClient] =
+        await Promise.all([db.connectOnce(), db.ensureConnected()]);
+
+      expect(first).toBe(second);
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(db.isConnected()).toBe(true);
+      expect(await db.connectOnce()).toBe(first);
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(registerSpy).toHaveBeenCalledTimes(1);
+
+      await db.disconnect();
     });
   });
 });

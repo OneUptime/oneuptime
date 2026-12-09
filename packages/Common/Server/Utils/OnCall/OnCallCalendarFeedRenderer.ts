@@ -49,6 +49,9 @@ import OnCallCalendarFeedUtil, {
   WindowShrinkResult,
 } from "../../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
 import { TimeSegment } from "../../../Types/OnCallDutyPolicy/ShiftSeamUtil";
+import ScheduleOnCallHours, {
+  OnCallHoursWindow,
+} from "../../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import { createHash } from "crypto";
 
 /*
@@ -157,6 +160,14 @@ export interface CachedScheduleSegments {
   /* Where the layers INTENDED coverage (for gap events), ISO strings. */
   envelope: Array<{ start: string; end: string }>;
   envelopeTruncated: boolean;
+  /*
+   * The schedule's on-call hours over the window, ISO strings
+   * (ScheduleOnCallHours.getWindows: its layers' active hours, from when
+   * each starts, off its holidays) - what the Schedule Timeline reads the
+   * gaps of a schedule that covers only them against (#12654). Missing from
+   * an entry cached before it.
+   */
+  onCallHours?: Array<{ start: string; end: string }> | undefined;
 }
 
 export interface UserShiftsResult {
@@ -897,6 +908,7 @@ export default class OnCallCalendarFeedRenderer {
       );
 
       let envelope: CoverageEnvelopeResult = { segments: [], truncated: false };
+      let onCallHours: Array<OnCallHoursWindow> = [];
 
       if (info) {
         envelope = OnCallCalendarFeedUtil.computeCoverageEnvelope({
@@ -904,6 +916,12 @@ export default class OnCallCalendarFeedRenderer {
           windowStart: data.windowStart,
           windowEnd: data.windowEnd,
           maxSimulationIterations: FEED_SIMULATION_ITERATION_CAP,
+        });
+
+        onCallHours = ScheduleOnCallHours.getWindows({
+          layers: info.layerProps,
+          from: data.windowStart,
+          until: data.windowEnd,
         });
       }
 
@@ -927,6 +945,12 @@ export default class OnCallCalendarFeedRenderer {
           };
         }),
         envelopeTruncated: envelope.truncated,
+        onCallHours: onCallHours.map((window: OnCallHoursWindow) => {
+          return {
+            start: window.start.toISOString(),
+            end: window.end.toISOString(),
+          };
+        }),
       });
     }
 

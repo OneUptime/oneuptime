@@ -4,6 +4,8 @@ import {
   toServerTwilioConfig,
 } from "../ServerTwilioConfig";
 import { ServerTwilioEnvironmentReading } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { getServerChannelEnvironmentReading } from "../ServerCallAndSmsSettings";
+import { ServerChannelProviderEnvReading } from "../../../Types/CallAndSMS/ServerCallAndSmsEnvironment";
 import {
   getServerEmailEnvironment,
   getServerEmailEnvironmentProblem,
@@ -12,12 +14,18 @@ import {
 import { ServerEmailEnvironmentReading } from "../../../Types/Email/ServerEmailEnvironment";
 import {
   GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+  GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
   GLOBAL_TWILIO_CONFIG_SELECT,
 } from "../TwilioConfigSelect";
 import GlobalConfig, {
   EmailServerType,
 } from "../../../Models/DatabaseModels/GlobalConfig";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver, {
+  GlobalProviderSettings,
+} from "../../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { validateProviderConfiguration } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
 import TwilioPhoneNumbers from "../../../Types/CallAndSMS/TwilioPhoneNumbers";
 import { isAwsRegion } from "../../../Types/Cloud/AwsRegionCode";
@@ -100,6 +108,7 @@ export const SERVER_CHANNEL_SETUP_SELECT: Select<GlobalConfig> = {
   resendFromName: true,
   ...GLOBAL_TWILIO_CONFIG_SELECT,
   ...GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+  ...GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
   disablePushNotifications: true,
 };
 
@@ -158,6 +167,9 @@ export const SERVER_CHANNEL_SETTING_COLUMNS: Readonly<
     "callAndSmsProvider",
     "callAndSmsGatewayUrl",
     "callAndSmsGatewaySecret",
+    "smsProvider",
+    "smsProviderConfig",
+    "smsProviderSecrets",
   ],
   [ServerSendingChannel.Call]: [
     "twilioAccountSID",
@@ -169,6 +181,9 @@ export const SERVER_CHANNEL_SETTING_COLUMNS: Readonly<
     "callAndSmsProvider",
     "callAndSmsGatewayUrl",
     "callAndSmsGatewaySecret",
+    "callProvider",
+    "callProviderConfig",
+    "callProviderSecrets",
   ],
   [ServerSendingChannel.Push]: ["disablePushNotifications"],
 };
@@ -308,6 +323,13 @@ export type ServerChannelSetupSettings = Partial<
     | "twilioSmsPhoneNumbers"
     | "callAndSmsProvider"
     | "callAndSmsGatewayUrl"
+    | "callAndSmsGatewaySecret"
+    | "smsProvider"
+    | "callProvider"
+    | "smsProviderConfig"
+    | "smsProviderSecrets"
+    | "callProviderConfig"
+    | "callProviderSecrets"
     | "callAndSmsGatewaySecret"
     | "disablePushNotifications"
   >
@@ -588,8 +610,47 @@ export default class ServerChannelSetup {
       ),
     );
 
+    const envChannelReading: ServerChannelProviderEnvReading =
+      getServerChannelEnvironmentReading(kind);
+
+    if (envChannelReading.isSet) {
+      if (envChannelReading.problems.length > 0) {
+        return asWritten(envChannelReading.problems[0]!);
+      }
+
+      if (
+        envChannelReading.providerType &&
+        envChannelReading.providerType !== CallAndSmsProviderType.Twilio
+      ) {
+        return envChannelReading.resolved ? null : notSetUp;
+      }
+    }
+
     if (!config) {
       return notSetUp;
+    }
+
+    const activeProvider: CallAndSmsProviderType =
+      CallAndSmsProviderResolver.resolveGlobalProvider(config, kind);
+
+    if (activeProvider !== CallAndSmsProviderType.Twilio) {
+      const settings: GlobalProviderSettings =
+        CallAndSmsProviderResolver.getGlobalProviderSettings(config, kind);
+
+      if (activeProvider === CallAndSmsProviderType.Gateway) {
+        return settings.gateway ? null : notSetUp;
+      }
+
+      const validationProblem: string | null = validateProviderConfiguration({
+        providerType: activeProvider,
+        config: settings.providerConfig,
+        secrets: settings.providerSecrets,
+        scope: "global",
+        kind,
+        requireCredentials: true,
+      });
+
+      return validationProblem ? asWritten(validationProblem) : null;
     }
 
     if (CallAndSmsProviders.getGateway(config)) {

@@ -217,7 +217,7 @@ Esegui di nuovo il comando per cambiare una di queste opzioni, o per passare a u
 | `--key KEY` | `-Key KEY` | Una chiave di acquisizione della telemetria del tuo progetto. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etichetta l'host. Ripetila per altre etichette; su Windows, elencale separate da virgole. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Dà al collector una variabile d'ambiente, per le configurazioni che leggono `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.165.0 per impostazione predefinita. |
+| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.166.0 per impostazione predefinita. |
 | `--download-url URL` | `-DownloadUrl URL` | Scarica le release da un mirror con la stessa struttura di cartelle di GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fa passare i download e tutto il traffico del collector per un proxy HTTP. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | La memoria massima che il collector può usare, in MiB: 1024 per impostazione predefinita, almeno 512, oppure 0 per nessun limite. Su Linux il collector viene riavviato se ne usa di più. |

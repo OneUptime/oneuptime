@@ -4,6 +4,7 @@ import EnterpriseFeature, {
   parseEnterpriseFeature,
 } from "Common/Server/Enterprise/EnterpriseFeature";
 import {
+  EnterpriseLicenseEnvironment,
   EnterpriseLicenseFeatures,
   EnterpriseLicenseGraceReason,
   EnterpriseLicenseSnapshot,
@@ -88,6 +89,12 @@ export interface LicenseTokenClaims {
    * it. Absent, or anything but `true`, means not allowed.
    */
   canBeWhiteLabelled?: boolean | undefined;
+  /*
+   * Informational deployment environment tag ("production" | "non-production").
+   * Written only when explicitly selected at issuance so existing tokens remain
+   * byte-identical when omitted.
+   */
+  environment?: EnterpriseLicenseEnvironment | undefined;
   // Seconds since the epoch. Informational only.
   iat?: number | undefined;
   // Seconds since the epoch.
@@ -467,6 +474,11 @@ export default class LicenseToken {
        */
       canBeWhiteLabelled:
         payload["canBeWhiteLabelled"] === true ? true : undefined,
+      environment:
+        payload["environment"] === "production" ||
+        payload["environment"] === "non-production"
+          ? payload["environment"]
+          : undefined,
       iat: typeof iat === "number" && Number.isFinite(iat) ? iat : undefined,
       exp: exp as number,
     };
@@ -669,6 +681,7 @@ export type LicenseClassificationReason =
   | "bad-signature"
   | "bad-claims"
   | "instance-mismatch"
+  | "declarative-read-error"
   /*
    * Not a token at all: a self-hosted installation bought on a cloud
    * marketplace, licensed by that marketplace taking its usage reports
@@ -1139,5 +1152,6 @@ export const classifyLicenseToken: (
     licenseId: claims.sub,
     instanceId: claims.instanceId,
     canBeWhiteLabelled: claims.canBeWhiteLabelled === true,
+    ...(claims.environment ? { environment: claims.environment } : {}),
   };
 };

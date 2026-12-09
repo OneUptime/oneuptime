@@ -183,8 +183,12 @@ function refusalReason(text: string): string {
 // What an agent older than dry runs says (its catalog knows no "dry-run").
 const OLD_AGENT_REFUSAL: string = '"dry-run" is not a cloud operation';
 
+/*
+ * The setup's Change starts the agent of the release this OneUptime runs
+ * (#13276), never the newest image, which can be newer than this OneUptime.
+ */
 export const OLD_AGENT_DRY_RUN_SUMMARY: string =
-  "This Cloud AI agent is older than dry runs, so it cannot check a change before it is approved. Start it again on its newest image (Change, on the account's AI agent page) to see what each fix would do before you approve it.";
+  "This Cloud AI agent is older than dry runs, so it cannot check a change before it is approved. Start it again on the release this OneUptime runs (Change, on the account's AI agent page) to see what each fix would do before you approve it.";
 
 /*
  * One finished dry-run job, read into the record the card shows: the

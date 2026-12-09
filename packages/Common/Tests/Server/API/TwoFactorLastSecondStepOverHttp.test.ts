@@ -524,6 +524,14 @@ beforeEach(() => {
     .mockImplementation((async (): Promise<boolean> => {
       return serverRequiresSso;
     }) as never);
+  /*
+   * The server does not require two-factor authentication of every master
+   * admin here; while it does, a master admin's own stays on
+   * (UserTwoFactorAuthAdmin.test.ts).
+   */
+  jest
+    .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+    .mockResolvedValue(false);
   jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
     plan: PlanType.Enterprise,
     isSubscriptionUnpaid: false,

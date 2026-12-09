@@ -222,11 +222,31 @@ describe("the note is true to the code", () => {
     );
     expect(block).not.toContain("clickhouse_operator_password");
 
+    /*
+     * The chart's generated Secrets (templates/_secrets.tpl) include the
+     * operator's, under the name and namespace the operator reads it by.
+     * templates/secrets.yaml writes each key of them as the value set in
+     * values, else the copy the cluster holds, else a new random one.
+     */
+    const generated: string = source(
+      "HelmChart/Public/oneuptime/templates/_secrets.tpl",
+    );
+    expect(generated).toContain(
+      '(dict "name" (include "oneuptime.altinityOperator.fullname" .) "namespace" (include "oneuptime.altinityOperator.namespace" .)',
+    );
+    expect(generated).toContain(
+      '{{- $_ := set $entry "value" (toString $operatorSecret.password) -}}',
+    );
+    expect(generated).toContain("{{- randAlphaNum 32 | quote -}}");
+
     const secrets: string = source(
       "HelmChart/Public/oneuptime/templates/secrets.yaml",
     );
     expect(secrets).toContain(
-      'password: {{ include "oneuptime.altinityOperator.password" . | default (randAlphaNum 32) | quote }}',
+      '{{- $kept := ((lookup "v1" "Secret" $secret.namespace $secret.name).data) | default dict }}',
+    );
+    expect(secrets).toContain(
+      '{{ $entry.key }}: {{ include "oneuptime.generatedSecretValue" (dict "Entry" $entry "Kept" $kept "Secret" $secret.name "Namespace" $secret.namespace) }}',
     );
 
     const helpers: string = source(

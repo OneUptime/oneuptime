@@ -1,12 +1,12 @@
 # What Dell's powerstore-metrics-exporter v1.0.3 answers
 
-Recorded on 26 November 2026 with `bash Tests/Ops/storage-array-agent-powerstore-behaviour.sh --record <this folder>`. The run used the Storage Array Agent's files as they ship, unmodified: `agents/StorageArrayAgent/docker-compose.yml` under the `powerstore` profile, `powerstore-exporter.Dockerfile`, `otel-collector-config.powerstore.yaml` and `powerstore-syslog.yaml`.
+Recorded on 26 November 2026 with `bash Tests/Ops/storage-array-agent-powerstore-behaviour.sh --record <this folder>`, and again on 7 December 2026, when the agent moved to collector 0.166.0 (#10655). The second run's exporter answers were byte for byte the first's, and `collector/` holds what its collectors sent. Each run used the Storage Array Agent's files as they ship, unmodified: `agents/StorageArrayAgent/docker-compose.yml` under the `powerstore` profile, `powerstore-exporter.Dockerfile`, `otel-collector-config.powerstore.yaml` and `powerstore-syslog.yaml`.
 
 ## What ran
 
 - **Dell's exporter**: [dell/powerstore-metrics-exporter](https://github.com/dell/powerstore-metrics-exporter), release `powerstore-metrics-exporter_v1.0.3` (commit `564df4d`, 5 February 2026, Apache-2.0). It is Dell's own release binary, checked against its SHA-256 (`1b7996e1…`; Dell publishes the SHA-1 `c2524cc7…`), in the image the Dockerfile builds. It ran with the config the compose service writes: bulk metrics on, API v3, 16 requests at a time.
-- **The collector**: `otel/opentelemetry-collector-contrib:0.165.0`, the image the compose file pins.
-- **The agent's version**: the files stamped `oneuptime.agent.version` `0.165.0` when they were recorded. They stamp `0.165.4` since NetApp ONTAP, Dell PowerStore, Dell PowerScale, the PowerStore exporter base image digest, the collectors' memory limits (#12456) and that digest again (#12999) changed the agent's files on that collector, and that one value was changed in `collector/metrics.jsonl` and `collector/syslog.jsonl` to match. Nothing else the files send changed.
+- **The collector**: `otel/opentelemetry-collector-contrib:0.166.0`, the image the compose file pins. The first run's, on 0.165.0, sent the same series and the same values. Only three things differed: the agent's version, the receivers' own version, and the scrapes' own timing. The timing covers how long each scrape took and which parts were scraped before the exporter answered (`up` 0).
+- **The agent's version**: `oneuptime.agent.version` `0.166.0`, as the files stamp it.
 
 ## What it was run against
 

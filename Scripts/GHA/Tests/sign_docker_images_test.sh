@@ -90,35 +90,36 @@ run_sign() {
 echo "── every image, both tags, both registries ──"
 FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign all --version 14.0.102
 assert_eq "0" "$(cat "${WORK_DIR}/status")" "signs a whole release and exits 0"
-assert_contains "$(cat "${WORK_DIR}/out.log")" "Image list matches release.yml (14 images)" "checks its image list against release.yml"
-# 14 images x 2 tags x 2 registries.
-assert_eq "56" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs 56 tags"
-assert_eq "56" "$(count_matches "$FAKE_COSIGN_LOG" '^sign --yes --recursive ')" "signs each without a prompt, recursively"
-assert_eq "56" "$(count_matches "$FAKE_COSIGN_LOG" '@sha256:[0-9a-f]\{64\}$')" "signs each by digest, never by tag"
-assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" ' docker.io/oneuptime/')" "signs every tag on Docker Hub"
-assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" ' ghcr.io/oneuptime/')" "signs every tag on GHCR"
+assert_contains "$(cat "${WORK_DIR}/out.log")" "Image list matches release.yml (15 images)" "checks its image list against release.yml"
+# 15 images x 2 tags x 2 registries.
+assert_eq "60" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs 60 tags"
+assert_eq "60" "$(count_matches "$FAKE_COSIGN_LOG" '^sign --yes --recursive ')" "signs each without a prompt, recursively"
+assert_eq "60" "$(count_matches "$FAKE_COSIGN_LOG" '@sha256:[0-9a-f]\{64\}$')" "signs each by digest, never by tag"
+assert_eq "30" "$(count_matches "$FAKE_COSIGN_LOG" ' docker.io/oneuptime/')" "signs every tag on Docker Hub"
+assert_eq "30" "$(count_matches "$FAKE_COSIGN_LOG" ' ghcr.io/oneuptime/')" "signs every tag on GHCR"
 community_app="$(sha_of 'app:14.0.102')"
 assert_eq "1" "$(count_matches "$FAKE_COSIGN_LOG" "^sign --yes --recursive docker.io/oneuptime/app@sha256:${community_app}$")" "signs the digest the community tag names"
 enterprise_app="$(sha_of 'app:enterprise-14.0.102')"
 assert_eq "1" "$(count_matches "$FAKE_COSIGN_LOG" "^sign --yes --recursive ghcr.io/oneuptime/app@sha256:${enterprise_app}$")" "signs the digest the enterprise tag names"
 assert_eq "4" "$(count_matches "$FAKE_COSIGN_LOG" '/home@sha256:')" "signs home, which the SBOMs skip"
+assert_eq "4" "$(count_matches "$FAKE_COSIGN_LOG" '/sip-voice-gateway@sha256:')" "signs the SIP Voice Gateway, which docker-compose.yml runs under its profile"
 
 echo "── one registry ──"
 FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign one --version 14.0.102 --registries "ghcr.io/oneuptime"
 assert_eq "0" "$(cat "${WORK_DIR}/status")" "signs in the registries it is given"
-assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "and only there"
+assert_eq "30" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "and only there"
 
 echo "── a signature that keeps failing ──"
 FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="oneuptime/probe@" run_sign cosign-fails --version 14.0.102
 assert_eq "1" "$(cat "${WORK_DIR}/status")" "fails the run"
-# Three attempts each (two retries) for the probe's four tags; the other 52 once.
-assert_eq "64" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "retries it, and still signs every other image"
+# Three attempts each (two retries) for the probe's four tags; the other 56 once.
+assert_eq "68" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "retries it, and still signs every other image"
 assert_contains "$(cat "${WORK_DIR}/out.log")" "Not signed (4): docker.io/oneuptime/probe:14.0.102 ghcr.io/oneuptime/probe:14.0.102 docker.io/oneuptime/probe:enterprise-14.0.102 ghcr.io/oneuptime/probe:enterprise-14.0.102" "names every tag left unsigned"
 
 echo "── a tag that cannot be read ──"
 FAKE_INSPECT_FAIL="docker.io/oneuptime/runner:enterprise-" FAKE_COSIGN_FAIL="" run_sign inspect-fails --version 14.0.102
 assert_eq "1" "$(cat "${WORK_DIR}/status")" "fails the run"
-assert_eq "55" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs nothing it has no digest for, and everything else"
+assert_eq "59" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs nothing it has no digest for, and everything else"
 assert_contains "$(cat "${WORK_DIR}/out.log")" "Not signed (1): docker.io/oneuptime/runner:enterprise-14.0.102" "names it"
 
 echo "── no version ──"
@@ -133,7 +134,7 @@ assert_contains "$(cat "${WORK_DIR}/out.log")" "positive integer" "explains inva
 
 FAKE_INSPECT_FAIL="" FAKE_COSIGN_FAIL="" run_sign seq --version 14.0.102 --registries "ghcr.io/oneuptime" --jobs 1
 assert_eq "0" "$(cat "${WORK_DIR}/status")" "succeeds with --jobs 1"
-assert_eq "28" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs every tag in sequential mode"
+assert_eq "30" "$(count_matches "$FAKE_COSIGN_LOG" '^sign ')" "signs every tag in sequential mode"
 
 echo ""
 echo "sign_docker_images: ${PASS} passed, ${FAIL} failed"

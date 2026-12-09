@@ -29,6 +29,10 @@ tests:
             - port: 443
               targetPort: 7850
               name: statuspage-ssl
+            # OTLP over gRPC without TLS (nginx.ports.otlpGrpc, #12977).
+            - port: 4317
+              targetPort: 4317
+              name: otlp-grpc
 
   - it: moves the Service to nginx.ports and keeps the gateway's own ports
     templates:
@@ -47,6 +51,9 @@ tests:
             - port: 8443
               targetPort: 7850
               name: statuspage-ssl
+            - port: 4317
+              targetPort: 4317
+              name: otlp-grpc
         documentSelector:
           path: kind
           value: Service
@@ -77,7 +84,9 @@ tests:
       nginx.ports.http: 8080
     asserts:
       - matchRegexRaw:
-          pattern: 'Then open http://oneuptime\.example\.com:8080 and sign up\.'
+          pattern: 'Then open http://oneuptime\.example\.com:8080\. On a new install, create its admin account'
+      - matchRegexRaw:
+          pattern: 'echo "http://oneuptime\.example\.com:8080/accounts/register\?setup='
 
   - it: forwards an Ingress to the gateway on nginx.ports.http, under the name ingress.hosts gives without the port
     templates:
@@ -86,6 +95,7 @@ tests:
       host: oneuptime.example.com:8080
       nginx.ports.http: 8080
       ingress.enabled: true
+      ingress.className: nginx
       ingress.hosts:
         - host: oneuptime.example.com
     asserts:

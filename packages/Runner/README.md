@@ -57,6 +57,11 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+`release` is the newest release, the one oneuptime.com runs. Against a
+self-hosted OneUptime, start the release it runs, `oneuptime/runner:<version>`,
+as the command on the Runner's page in the dashboard does: the newest release
+can be ahead of a server that has not upgraded yet.
+
 To have AI work in a code repository on this Runner as well, pick the Runner
 in that repository's settings in Code: **Edit Settings**, then its **Runner**
 step. It starts claiming that repository's work on its next heartbeat.

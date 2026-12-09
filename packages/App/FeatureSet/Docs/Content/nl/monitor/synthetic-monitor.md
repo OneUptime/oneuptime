@@ -40,7 +40,7 @@ De browsers zijn Chromium en Firefox.
 
 ## Voordat u begint
 
-- Een **sonde** die uw webapp bereikt. Gebruik voor een app binnen uw netwerk een [aangepaste sonde](/docs/probe/custom-probe). Het Docker-image van de sonde bevat Chromium en Firefox; een sonde die buiten Docker draait, moet ze geïnstalleerd hebben.
+- Een **sonde** die uw webapp bereikt. Gebruik voor een app binnen uw netwerk een [aangepaste sonde](/docs/probe/custom-probe) waarop de instelling voor privénetwerken aanstaat: de browser van een synthetische monitor en zijn HTTP-verzoeken bereiken privéadressen alleen op een sonde waarvan de beheerder ze heeft toegestaan, en nooit loopback-, link-local- of cloudmetadata-adressen. Het Docker-image van de sonde bevat Chromium en Firefox; een sonde die buiten Docker draait, moet ze geïnstalleerd hebben.
 - Elk wachtwoord of token dat het traject nodig heeft, opgeslagen als [monitorgeheim](/docs/monitor/monitor-secrets).
 
 ## Een synthetische monitor maken
@@ -269,7 +269,7 @@ In incident- en waarschuwingssjablonen staat elke uitvoering in `{{syntheticResp
 | `https` | De HTTPS-tegenhanger van de façade `http` aan clientzijde. |
 | `Buffer`, `setTimeout`, `setInterval` | En hun `clear`-functies. |
 
-Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netwerkverbindingen openen: `fetch`, `XMLHttpRequest` en `WebSocket` zijn geblokkeerd. Gebruik `axios` voor HTTP-verzoeken.
+Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netwerkverbindingen openen: `fetch`, `XMLHttpRequest` en `WebSocket` zijn geblokkeerd. Gebruik `axios` voor HTTP-verzoeken. Alles wat de browser laadt en elk HTTP-verzoek van het script gaan via de sonde, die ze aan zijn beleid voor privénetwerken houdt, hetzelfde beleid waaraan monitors van het type API en Website zijn gehouden. Een navigatie die hij weigert, mislukt met de reden als fout van het script, en de weigering wordt genoemd in het log van de uitvoering.
 
 ## Limieten
 

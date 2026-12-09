@@ -24,6 +24,9 @@ import RestrictionTimes, {
 } from "../../Types/OnCallDutyPolicy/RestrictionTimes";
 import WeeklyWindowDays from "../../Types/OnCallDutyPolicy/WeeklyWindowDays";
 import WorkingHours from "../../Types/OnCallDutyPolicy/WorkingHours";
+import ScheduleOnCallHours, {
+  OffHoursAt,
+} from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import TimezoneAlias from "../../Types/TimezoneAlias";
 import ScheduleRoster, {
   ScheduleRosterState,
@@ -121,6 +124,12 @@ export interface ScheduleLayerProps {
   projectId: ObjectID | null;
   // Everybody in a layer, once each, in layer order.
   scheduleUserIds: Array<ObjectID>;
+  /*
+   * Whether the schedule is meant to have somebody on call only in its
+   * layers' active hours (#12654), read with them. Absent or false: around
+   * the clock.
+   */
+  coversOnlyActiveHours?: boolean | undefined;
 }
 
 /*
@@ -161,6 +170,12 @@ export interface ScheduleRosterInformation {
    */
   currentTurnEndsAt?: Date | null | undefined;
   nextTurnEndsAt?: Date | null | undefined;
+  /*
+   * Nobody on call because the schedule is in its off hours (#12654): when
+   * its on-call hours begin. Null when somebody is on call, when it covers
+   * around the clock, and when nobody is on call inside its hours - a gap.
+   */
+  offHoursUntil?: Date | null | undefined;
 }
 
 /*
@@ -234,6 +249,12 @@ export interface ResolvedScheduleInfo {
   timezone?: string;
   projectId: string;
   shiftConfigVersion: number;
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654):
+   * nobody on call outside them is off hours, not a coverage gap. Absent:
+   * around the clock.
+   */
+  coversOnlyActiveHours?: boolean;
 }
 
 /*
@@ -1056,6 +1077,18 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     const data: Record<string, unknown> = (onUpdate.updateBy?.data ||
       {}) as unknown as Record<string, unknown>;
 
+    /*
+     * Set to cover only its layers' active hours, or around the clock again
+     * (#12654): whether nobody on call now is off hours or a gap is read
+     * again with it.
+     */
+    if (
+      data["coversOnlyActiveHours"] !== undefined &&
+      updatedItemIds.length > 0
+    ) {
+      await this.refreshRostersAfterOnCallHoursChange(updatedItemIds);
+    }
+
     const touchesShiftConfiguration: boolean =
       data["name"] !== undefined || data["timezone"] !== undefined;
 
@@ -1118,6 +1151,30 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
   }
 
   /*
+   * The rosters of schedules whose on-call hours setting changed (#12654),
+   * worked out again: whether nobody on call now is off hours, until when,
+   * or a gap. Best effort, each on its own - the refresh cron reads them
+   * again at their next hand-off.
+   */
+  private async refreshRostersAfterOnCallHoursChange(
+    scheduleIds: Array<ObjectID>,
+  ): Promise<void> {
+    for (const scheduleId of scheduleIds) {
+      try {
+        await this.refreshCurrentUserIdAndHandoffTimeInSchedule(scheduleId);
+      } catch (err) {
+        logger.error(
+          `Could not refresh the roster of schedule ${scheduleId.toString()} after its on-call hours setting changed (best-effort).`,
+          {
+            onCallDutyPolicyScheduleId: scheduleId.toString(),
+          } as LogAttributes,
+        );
+        logger.error(err);
+      }
+    }
+  }
+
+  /*
    * The schedules whose roster has the user on call now, in any of the
    * projects: one read however many projects (OnCallDutyPolicyService's
    * on-duty answer, #8124).
@@ -1166,6 +1223,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       nextHandOffTimeAt: Date | null;
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
+      // Nobody on call in the schedule's off hours, until then (#12654).
+      offHoursUntil?: Date | null | undefined;
     };
     // The turn of active hours the roster moved in (#11270). Left out: none.
     turn?: OnCallHandoffTurn | undefined;
@@ -1329,6 +1388,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         nextUserIsMember: newInformation.nextUserIdOnRoster
           ? handoffReach.isMember(newInformation.nextUserIdOnRoster)
           : true,
+        // Nobody on call in its off hours is no gap (#12654).
+        offHoursUntil: newInformation.offHoursUntil || null,
       });
 
       /*
@@ -1952,6 +2013,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           rosterStartAt: true,
           rosterNextStartAt: true,
           rosterTurnKey: true,
+          rosterOffHoursUntil: true,
         },
         props: {
           isRoot: true,
@@ -1982,6 +2044,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
       rosterTurnKey: string | null;
+      rosterOffHoursUntil: Date | null;
     } = {
       currentUserIdOnRoster: onCallSchedule.currentUserIdOnRoster || null,
       rosterHandoffAt: onCallSchedule.rosterHandoffAt || null,
@@ -1990,6 +2053,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       rosterStartAt: onCallSchedule.rosterStartAt || null,
       nextRosterStartAt: onCallSchedule.rosterNextStartAt || null,
       rosterTurnKey: onCallSchedule.rosterTurnKey || null,
+      rosterOffHoursUntil: onCallSchedule.rosterOffHoursUntil || null,
     };
 
     logger.debug(previousInformation, {
@@ -2082,6 +2146,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         rosterStartAt: newInformation.rosterStartAt,
         nextRosterStartAt: newInformation.nextRosterStartAt,
         rosterTurnKey: rosterTurnKey,
+        rosterOffHoursUntil: newInformation.offHoursUntil || null,
       })
     ) {
       logger.debug(
@@ -2123,6 +2188,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         nextHandOffTimeAt: newInformation.nextHandOffTimeAt,
         rosterStartAt: newInformation.rosterStartAt,
         nextRosterStartAt: newInformation.nextRosterStartAt,
+        offHoursUntil: newInformation.offHoursUntil || null,
       },
       turn: turn,
     });
@@ -2143,6 +2209,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         rosterStartAt: newInformation.rosterStartAt,
         rosterNextStartAt: newInformation.nextRosterStartAt,
         rosterTurnKey: rosterTurnKey,
+        rosterOffHoursUntil: newInformation.offHoursUntil || null,
       },
       props: {
         isRoot: true,
@@ -2221,9 +2288,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       nextTurnKey: null,
       currentTurnEndsAt: null,
       nextTurnEndsAt: null,
+      offHoursUntil: null,
     };
 
-    const { layerProps, projectId, scheduleUserIds } =
+    const { layerProps, projectId, scheduleUserIds, coversOnlyActiveHours } =
       await this.readScheduleLayerProps(scheduleId);
 
     if (layerProps.length === 0) {
@@ -2271,6 +2339,24 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       resultReturn.nextHandOffTimeAt = roster.next.end;
       resultReturn.nextTurnKey = roster.next.turnKey;
       resultReturn.nextTurnEndsAt = roster.next.turnEndsAt;
+    }
+
+    /*
+     * Nobody on call in a schedule that covers only its layers' active
+     * hours, outside them: off hours until they begin (#12654), so what
+     * reads the roster tells them from a gap. From the same read of the
+     * layers as who is on call.
+     */
+    if (!roster.current) {
+      const offHours: OffHoursAt = ScheduleOnCallHours.getOffHoursAt({
+        coversOnlyActiveHours: coversOnlyActiveHours,
+        layers: layerProps,
+        at: now,
+      });
+
+      resultReturn.offHoursUntil = offHours.isOffHours
+        ? offHours.onCallHoursBeginAt
+        : null;
     }
 
     logger.debug("Returning result: " + JSON.stringify(resultReturn), {
@@ -2449,7 +2535,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
 
     const projectId: ObjectID | null = entry.layers[0]?.projectId || null;
 
-    return { layerProps, projectId, scheduleUserIds };
+    return {
+      layerProps,
+      projectId,
+      scheduleUserIds,
+      coversOnlyActiveHours: entry.schedule.coversOnlyActiveHours === true,
+    };
   }
 
   /*
@@ -3248,6 +3339,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       scheduleInfo.timezone = timezone;
     }
 
+    if (data.schedule.coversOnlyActiveHours === true) {
+      scheduleInfo.coversOnlyActiveHours = true;
+    }
+
     return {
       schedule: scheduleInfo,
       segments,
@@ -3399,6 +3494,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
       rosterTurnKey?: string | null | undefined;
+      rosterOffHoursUntil?: Date | null | undefined;
     },
     b: {
       currentUserIdOnRoster: ObjectID | null;
@@ -3408,6 +3504,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
       rosterTurnKey?: string | null | undefined;
+      rosterOffHoursUntil?: Date | null | undefined;
     },
   ): boolean {
     return (
@@ -3417,7 +3514,9 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       Service.isSameRosterTime(a.nextHandOffTimeAt, b.nextHandOffTimeAt) &&
       Service.isSameRosterTime(a.rosterStartAt, b.rosterStartAt) &&
       Service.isSameRosterTime(a.nextRosterStartAt, b.nextRosterStartAt) &&
-      (a.rosterTurnKey || null) === (b.rosterTurnKey || null)
+      (a.rosterTurnKey || null) === (b.rosterTurnKey || null) &&
+      // Off hours until a moment, or a gap (#12654).
+      Service.isSameRosterTime(a.rosterOffHoursUntil, b.rosterOffHoursUntil)
     );
   }
 
@@ -4074,6 +4173,38 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           ? OneUptimeDate.fromString(override.overrideEndsAt)
           : null,
     };
+  }
+
+  /*
+   * WHETHER A SCHEDULE IS IN ITS OFF HOURS NOW (or at `at`), AND WHEN ITS
+   * ON-CALL HOURS BEGIN (#12654): what a page that found nobody on call in
+   * it asks. Only a schedule that covers only its layers' active hours
+   * (coversOnlyActiveHours) has off hours: outside its on-call hours nobody
+   * is meant to be on call, and a page waits for them to begin rather than
+   * ending having notified nobody (OnCallEscalationAdvance). Never off hours
+   * for one that covers around the clock, nor for one with no layers.
+   *
+   * Pass `layerReads` to work it out from the same read of the layers as
+   * the other calls of one go (ScheduleLayerReads).
+   */
+  @CaptureSpan()
+  public async getOffHoursInSchedule(
+    scheduleId: ObjectID,
+    options?:
+      | {
+          at?: Date | undefined;
+          layerReads?: ScheduleLayerReads | undefined;
+        }
+      | undefined,
+  ): Promise<OffHoursAt> {
+    const { layerProps, coversOnlyActiveHours } =
+      await this.readScheduleLayerProps(scheduleId, options?.layerReads);
+
+    return ScheduleOnCallHours.getOffHoursAt({
+      coversOnlyActiveHours: coversOnlyActiveHours,
+      layers: layerProps,
+      at: options?.at || OneUptimeDate.getCurrentDate(),
+    });
   }
 
   /*

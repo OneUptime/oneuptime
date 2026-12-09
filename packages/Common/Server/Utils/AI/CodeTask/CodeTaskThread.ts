@@ -100,7 +100,6 @@ type QueryRows = Array<Record<string, unknown>>;
 export const CODE_TASK_PULL_REQUEST_SELECT: Select<AIAgentTaskPullRequest> = {
   _id: true,
   aiRunId: true,
-  codeRepositoryId: true,
   title: true,
   description: true,
   pullRequestUrl: true,

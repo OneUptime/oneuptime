@@ -22,8 +22,18 @@
 *.tmproj
 .vscode/
 
+# What follows is left out because Helm keeps the chart in every release: each
+# file of it, but its subcharts, goes into the Secret that holds the release,
+# which Kubernetes refuses past 1 MiB, and then helm install and helm upgrade
+# fail. Leave out only what no template reads: a file read with .Files.Get
+# must stay. Tests/Ops/HelmReleaseSecretSize.test.js holds the package to that,
+# and the release to a budget.
+
 # Chart unit tests (helm-unittest) - not needed inside the packaged chart.
 # The leading slash anchors this to the chart root: an unanchored `tests/`
 # matches by base name at any depth and would also drop templates/tests/,
 # silently removing the `helm test` hook Pod from the chart.
 /tests/
+
+# The chart's guides, read on GitHub and never by a template.
+/docs/

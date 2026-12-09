@@ -12,6 +12,7 @@ import {
   DeclaredCodeOwnerReason,
   DeclaredCodePrivateRecord,
   getLastingCloudChange,
+  isLastingGitOpsKubectlCommand,
   readDeclaredCode,
 } from "Common/Utils/AiRemediation/DeclaredCodeChange";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -36,6 +37,10 @@ import type { RemediationFixStepTone } from "./RemediationFixSteps";
 export function canAskForDeclaredCodeChange(
   command: AiRemediationCommand,
 ): boolean {
+  if (isLastingGitOpsKubectlCommand(command)) {
+    return true;
+  }
+
   return Boolean(
     command.stepType === RunbookStepType.ResourceCommand &&
       isCloudAiResourceType(command.resourceType) &&

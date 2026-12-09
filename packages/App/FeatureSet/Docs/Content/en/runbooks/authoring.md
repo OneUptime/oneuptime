@@ -121,7 +121,7 @@ A server whose certificate it signed itself, or one your own CA signed, is refus
 When many steps call services your own CA signed, keep its certificate in a [runbook variable](/docs/runbooks/variables) and write only `{{global.variables.INTERNAL_CA}}` in **CA certificate**. The step reads the variable each time it runs, so when the CA changes, you change the variable once. A plain variable is enough, since a certificate is not a secret; a secret one works too, and is hidden in what the step records. A variable that is not there, or that holds no certificate, fails the step before anything is sent, and the error names the variable. While **Allow self-signed certificates** is on, the step does not read the variable.
 
 > [!TIP]
-> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `NODE_EXTRA_CA_CERTS` on its containers.
+> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 
 Through the API and Terraform, the switch is the step config's `allowSelfSignedCertificates`, `true` or `false`, and the CA certificate is its `caCertificate`: the PEM as text, or one variable reference alone. A save is refused when `caCertificate` is neither, or holds a private key.
 
@@ -220,6 +220,8 @@ Ask AI to analyze, summarize or decide something mid-run. The response becomes t
 | **Include trigger context** | If on, the AI sees what started the run: the linked incident, alert or maintenance event (its description, severity, current state, affected monitors, root cause, state timeline and public notes), or who ran the runbook by hand. |
 
 To keep a person in the loop, turn on **Require approval** on the step after an AI step: the AI analyzes, a responder reads its answer, and the remediation step runs only once they approve it.
+
+When the project has enabled [External MCP Servers](/docs/ai/external-mcp-servers), an AI step can list and call their read-only tools — both tools the server marks read-only and tools a Project Admin marked read-only — during the run. Tools that may change something are never called in an AI step because there is no per-call approval card; put changes in a later step with **Require approval** on, or approve them in Ask AI.
 
 **What the AI never sees.** An AI step's answer is stored as step output on the execution, and executions are readable by anyone with runbook-read permission, a wider audience than the incident's. So the trigger context leaves out **private internal notes** and **Slack and Microsoft Teams channel messages**. The output of earlier steps is scanned for secrets (tokens, keys, credentials), which are redacted before it is sent to the model. Embedded images and long encoded data, such as a screenshot pasted into an incident's description, are left out too, with a short note in their place.
 

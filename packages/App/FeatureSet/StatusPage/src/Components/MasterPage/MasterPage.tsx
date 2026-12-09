@@ -699,6 +699,7 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
             showSubscriberPageOnStatusPage={
               statusPage?.showSubscriberPageOnStatusPage || false
             }
+            hasForms={masterPageData?.["hasForms"] === true}
           />
         </div>
       </div>

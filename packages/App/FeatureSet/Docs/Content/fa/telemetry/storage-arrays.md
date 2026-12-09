@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-عامل یک خوشه PowerStore را از طریق PowerStore Metrics Exporter از Dell، نسخه `powerstore-metrics-exporter_v1.0.3`، می‌خواند. Dell آن را به‌صورت فایل اجرایی منتشر می‌کند، نه ایمیج، پس سرویس `powerstore-exporter` در نخستین اجرا ایمیج مستندشده Dell را از `powerstore-exporter.Dockerfile` می‌سازد و SHA-256 فایل اجرایی را بررسی می‌کند؛ این ساخت یک بار به `quay.io` و `github.com` نیاز دارد.
+عامل یک خوشه PowerStore را از طریق PowerStore Metrics Exporter از Dell، نسخه `powerstore-metrics-exporter_v1.0.3`، می‌خواند. Dell آن را به‌صورت فایل اجرایی منتشر می‌کند، نه ایمیج، پس سرویس `powerstore-exporter` در نخستین اجرا ایمیج مستندشده Dell را از `powerstore-exporter.Dockerfile` می‌سازد و SHA-256 فایل اجرایی را بررسی می‌کند؛ این ساخت یک بار به `public.ecr.aws` و `github.com` نیاز دارد.
 
 صادرکننده Dell با نام کاربری و گذرواژه وارد می‌شود، چون PowerStore توکن API ندارد. در PowerStore Manager، زیر _Settings → Users_ یک کاربر محلی فقط برای عامل با نقش **Storage Operator** اضافه کنید: صادرکننده کارایی را از بایگانی پنج‌دقیقه‌ای متریک‌های انبوه PowerStore می‌خواند، که خودش آن را روشن می‌کند و PowerStoreOS 4.1 و بعد از آن به آن نیاز دارند، و به گفته README شرکت Dell نقش Operator نمی‌تواند آن را روشن کند. روی PowerStoreOS قدیمی‌تر، نقش فقط‌خواندنی **Operator** همراه با `POWERSTORE_BULK_METRICS=false` کافی است. فقط صادرکننده گذرواژه را از `.env` می‌خواند.
 

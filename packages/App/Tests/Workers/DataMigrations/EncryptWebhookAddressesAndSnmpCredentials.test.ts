@@ -515,6 +515,20 @@ describe("EncryptWebhookAddresses", () => {
       .filter((column: string): boolean => {
         // A key presented to OneUptime, #9012's to protect (PresentedKeys).
         return column !== "StatusPageSubscriber.unsubscribeToken";
+      })
+      .filter((column: string): boolean => {
+        /*
+         * A custom channel's MQTT broker settings, encrypted since #13445
+         * added them in 18.5.0: no release ever wrote one in plain text, so
+         * this migration has none to encrypt.
+         */
+        return ![
+          "CustomNotificationChannel.mqttBrokerUrl",
+          "CustomNotificationChannel.mqttPassword",
+          "CustomNotificationChannel.mqttCaCertPem",
+          "CustomNotificationChannel.mqttClientCertPem",
+          "CustomNotificationChannel.mqttClientKeyPem",
+        ].includes(column);
       });
 
     // UserWebhook.secret was #8989's (EncryptProjectCredentials).

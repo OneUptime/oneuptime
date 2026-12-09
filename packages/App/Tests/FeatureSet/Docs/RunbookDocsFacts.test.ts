@@ -14,6 +14,11 @@ import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import Runner from "Common/Models/DatabaseModels/Runner";
 import { getIpv6NetworkRateLimit } from "Common/Server/Utils/ClientIp";
 import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
+import {
+  RUNBOOK_LOST_RUN_GRACE_IN_MS,
+  RUNBOOK_LOST_RUN_MAX_REQUEUES,
+  RUNBOOK_LOST_RUN_MAX_WAIT_IN_MS,
+} from "Common/Server/Utils/Runbook/RunbookLostRuns";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
@@ -2502,15 +2507,33 @@ describe("runbook variables", () => {
 
 describe("the runbook pages' configuration reference", () => {
   it("say how many executions a Worker runs at once", () => {
+    // Read by the shared parser since #12876: a whole number of 1 or more, else 25.
     expect(RUNBOOK_FEATURE_INDEX).toContain(
-      'parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10)',
+      'parseIntEnvVar("RUNBOOK_CONCURRENCY", 25)',
     );
-    expect(RUNBOOK_FEATURE_INDEX).toContain("? parsed : 25;");
     expect(RUNBOOK_FEATURE_INDEX).toContain(
       "concurrency: RUNBOOK_CONCURRENCY,",
     );
     expect(CONFIGURATION).toContain(
       "Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.",
+    );
+  });
+
+  // Runbook:RequeueLostScheduledRuns and RunbookLostRuns (#12934).
+  it("say when a queued execution whose job was lost is queued again, and when it is failed", () => {
+    const job: string = readSource(
+      "App/FeatureSet/Workers/Jobs/Runbook/RequeueLostScheduledRuns.ts",
+    );
+
+    expect(job).toContain(
+      '"Runbook:RequeueLostScheduledRuns",\n  { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },',
+    );
+    expect(RUNBOOK_LOST_RUN_GRACE_IN_MS).toBe(5 * 60 * 1000);
+    expect(RUNBOOK_LOST_RUN_MAX_REQUEUES).toBe(3);
+    expect(RUNBOOK_LOST_RUN_MAX_WAIT_IN_MS).toBe(24 * 60 * 60 * 1000);
+
+    expect(CONFIGURATION).toContain(
+      "Every five minutes, OneUptime looks for the job of each execution that has waited five minutes or more. When the job is gone, the execution is queued again, so it starts within ten minutes, and its page says when. One whose job is lost again after it was queued again three times, or that had waited a day by then, is failed with the reason, so it no longer holds up its runbook's schedule. An execution whose job is still in the queue is left alone, however long it waits.",
     );
   });
 

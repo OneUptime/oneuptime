@@ -11,9 +11,14 @@ import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../Types/AI/CodeFixTaskType";
 import CodeFixTaskContext, {
+  getCiFailureAutoRepairTaskContext,
+  getCodeHostPullRequestTaskContext,
   getCodeTaskRequest,
+  getCostOptimizationFixTaskContext,
   getGitHubTaskContext,
   getInfrastructureFixTaskContext,
+  getLlmQualityFixTaskContext,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
   InvestigationCodeFixTaskContext,
@@ -531,10 +536,23 @@ export class Service extends DatabaseService<Model> {
          * missing its repository, or naming both an issue and a pull
          * request — so a run that could not decide what it is about fails
          * here rather than picking one at execution time.
+         *
+         * Automated CI failure repair revisions on GitLab/Forgejo pull
+         * requests also run under GitHubPullRequestRevision, carrying both
+         * taskContext.codeHostPullRequest and taskContext.ciFailureAutoRepair.
          */
-        missingContextMessage = getGitHubTaskContext(run.taskContext)
-          ? null
-          : "Queued GitHub run has no complete GitHub conversation in its task context.";
+        const hasGitHubContext: boolean = Boolean(
+          getGitHubTaskContext(run.taskContext),
+        );
+        const hasCodeHostCiRepairContext: boolean =
+          run.codeFixTaskType === CodeFixTaskType.GitHubPullRequestRevision &&
+          Boolean(getCiFailureAutoRepairTaskContext(run.taskContext)) &&
+          Boolean(getCodeHostPullRequestTaskContext(run.taskContext));
+
+        missingContextMessage =
+          hasGitHubContext || hasCodeHostCiRepairContext
+            ? null
+            : "Queued GitHub run has no complete GitHub conversation in its task context.";
       } else if (
         run.codeFixTaskType === CodeFixTaskType.FixInfrastructureCode
       ) {
@@ -568,6 +586,43 @@ export class Service extends DatabaseService<Model> {
         } else if (!run.codeRepositoryId) {
           missingContextMessage =
             "The repository this telemetry fix was asked in is no longer connected to the project.";
+        }
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixRumUx) {
+        /*
+         * A frontend RUM UX regression fix (#13208): carries its route,
+         * selector/element, frustration/Web Vitals/funnel evidence, and
+         * linked browser errors in taskContext.rumUxFix.
+         */
+        missingContextMessage = getRumUxFixTaskContext(
+          run.taskContext?.rumUxFix,
+        )
+          ? null
+          : "Queued RUM UX fix run has no stored RUM UX evidence in its task context.";
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixCostOptimization) {
+        /*
+         * FinOps-to-Code right-sizing PR (#13211): carries target sizing +
+         * DeclaredCodeOwner hints and runs in the pinned IaC/GitOps repository.
+         */
+        if (
+          !getCostOptimizationFixTaskContext(
+            run.taskContext?.costOptimizationFix,
+          )
+        ) {
+          missingContextMessage =
+            "Queued cost optimization fix has no sizing recommendation in its task context.";
+        } else if (!run.codeRepositoryId) {
+          missingContextMessage =
+            "The repository this cost optimization fix was asked in is no longer connected to the project.";
+        }
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixLlmQuality) {
+        /*
+         * Self-improving AI app golden-eval & prompt/tool/routing fix (#13210):
+         * carries privacy-redacted clustered failure signatures (never raw
+         * prompts/completions/PII).
+         */
+        if (!getLlmQualityFixTaskContext(run.taskContext?.llmQualityFix)) {
+          missingContextMessage =
+            "Queued LLM quality fix has no privacy-redacted failure summary in its task context.";
         }
       } else if (
         run.codeFixTaskType === CodeFixTaskType.ImproveLogging ||

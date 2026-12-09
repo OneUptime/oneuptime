@@ -19,6 +19,7 @@ import NewVersion, {
 } from "../../../../UI/Utils/NewVersion/NewVersion";
 import User from "../../../../UI/Utils/User";
 import {
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
@@ -26,6 +27,7 @@ import {
   UnexplainedErrorWords,
 } from "../../../../Types/Exception/UnexplainedError";
 import getJestMockFunction, { MockFunction } from "../../../MockType";
+import { withReferenceInCommand } from "../../../Helpers/WhereToLookWithReference";
 import "@testing-library/jest-dom";
 import {
   cleanup,
@@ -57,6 +59,7 @@ import {
  */
 
 let isCloud: boolean = false;
+let isEnterpriseEdition: boolean = false;
 
 jest.mock("../../../../UI/Config", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
@@ -71,6 +74,12 @@ jest.mock("../../../../UI/Config", () => {
     },
   });
 
+  Object.defineProperty(mockedConfig, "IS_ENTERPRISE_EDITION", {
+    get: (): boolean => {
+      return isEnterpriseEdition;
+    },
+  });
+
   return mockedConfig;
 });
 
@@ -81,6 +90,7 @@ let isMasterAdmin: boolean = false;
 
 beforeEach(() => {
   isCloud = false;
+  isEnterpriseEdition = false;
   isMasterAdmin = false;
   jest.spyOn(User, "isMasterAdmin").mockImplementation((): boolean => {
     return isMasterAdmin;
@@ -280,8 +290,12 @@ describe("ErrorExplanation", () => {
 
     render(<ErrorExplanation message={WITH_REFERENCE} />);
 
+    // The logs command with the reference filled in (#12824).
     expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
-      UnexplainedErrorWords.adminWhereToLookWithReference,
+      withReferenceInCommand(
+        UnexplainedErrorWords.adminWhereToLookWithReference,
+        REFERENCE,
+      ),
     );
     expect(screen.getByTestId("error-open-health")).toHaveAttribute(
       "href",
@@ -347,6 +361,60 @@ describe("ErrorExplanation", () => {
 
     expect(document.body).toHaveTextContent("Promo code is invalid.");
     expect(screen.queryByTestId("error-explanation")).toBeNull();
+  });
+});
+
+/*
+ * "Open the matching log lines" (#12827): OneUptime Health > Diagnostic
+ * Logs, searching every OneUptime process's warnings and errors for the
+ * request the reference names. Diagnostic Logs is every edition's since
+ * #12830, so the Community Edition's master admin is sent there too: it
+ * was an upgrade notice when the link was first drawn on the Enterprise
+ * Edition alone.
+ */
+describe("the matching log lines of an error's reference", () => {
+  test.each([true, false])(
+    "a master admin of a self-hosted server opens them, by the reference, on either edition (Enterprise=%s)",
+    (isEnterprise: boolean) => {
+      isMasterAdmin = true;
+      isEnterpriseEdition = isEnterprise;
+
+      render(<ErrorExplanation message={WITH_REFERENCE} />);
+
+      const link: HTMLElement = screen.getByTestId("error-open-log-lines");
+
+      expect(link).toHaveTextContent(
+        UnexplainedErrorWords.openMatchingLogLines,
+      );
+      expect(link).toHaveAttribute(
+        "href",
+        expect.stringContaining(`/admin/health/logs?reference=${REFERENCE}`),
+      );
+      // OneUptime Health stays beside it, set apart: two actions, not one sentence.
+      expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+      expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
+        `${UnexplainedErrorWords.openMatchingLogLines} · ${UnexplainedErrorWords.openHealth}`,
+      );
+    },
+  );
+
+  test("never for a member, on OneUptime Cloud, or for an error without a reference", () => {
+    isEnterpriseEdition = true;
+
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
+    cleanup();
+
+    isMasterAdmin = true;
+    isCloud = true;
+    render(<ErrorExplanation message={WITH_REFERENCE} />);
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
+    cleanup();
+
+    isCloud = false;
+    render(<ErrorExplanation message={UNEXPLAINED_ERROR_MESSAGES.server} />);
+    expect(screen.getByTestId("error-open-health")).toBeInTheDocument();
+    expect(screen.queryByTestId("error-open-log-lines")).toBeNull();
   });
 });
 
@@ -623,5 +691,115 @@ describe("the page that did not load (#1741)", () => {
     expect(screen.getByTestId("page-error-message")).toHaveTextContent(
       "Your project was deleted.",
     );
+  });
+});
+
+/*
+ * A failure the server explained, with its reference (#12828): its words,
+ * what to do next and the reference with a copy button - and, for a master
+ * admin of a self-hosted server, where to look - wherever an error is drawn.
+ */
+describe("a failure the server explained, with its reference", () => {
+  const SERVER_WORDS: string = "The mail provider did not answer.";
+
+  const transported: (message?: string) => string = (
+    message: string = SERVER_WORDS,
+  ): string => {
+    return getServerMessageWithReference({
+      message: message,
+      reference: REFERENCE,
+      isCloud: false,
+    });
+  };
+
+  test("is drawn as an explanation, never as the words it travels in", () => {
+    expect(isUnexplainedErrorMessage(transported())).toBe(true);
+  });
+
+  test("says what failed, the server's words, what to do next, and the reference with a copy button", () => {
+    render(
+      <ErrorExplanation
+        message={transported()}
+        whatFailed="The email was not sent."
+      />,
+    );
+
+    expect(screen.getByTestId("error-what-failed")).toHaveTextContent(
+      "The email was not sent.",
+    );
+    expect(screen.getByTestId("error-why-and-next")).toHaveTextContent(
+      `${SERVER_WORDS} ${UnexplainedErrorWords.serverNextWithReferenceSelfHosted}`,
+    );
+
+    const reference: HTMLElement = screen.getByTestId("error-reference");
+
+    expect(within(reference).getByText(REFERENCE)).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
+    expect(within(reference).getByRole("button")).toHaveTextContent("Copy");
+  });
+
+  test("the server's words are set apart and read the way they are written", () => {
+    render(
+      <ErrorExplanation message={transported("سرویس ایمیل پاسخ نداد.")} />,
+    );
+
+    const words: HTMLElement | null = screen
+      .getByTestId("error-why-and-next")
+      .querySelector("bdi");
+
+    expect(words).toHaveTextContent("سرویس ایمیل پاسخ نداد.");
+    expect(words).toHaveAttribute("dir", "rtl");
+  });
+
+  test("on OneUptime Cloud sends the reference to OneUptime support", () => {
+    isCloud = true;
+
+    render(<ErrorExplanation message={transported()} />);
+
+    expect(screen.getByTestId("error-why-and-next")).toHaveTextContent(
+      UnexplainedErrorWords.serverNextWithReferenceCloud,
+    );
+  });
+
+  test("tells a master admin of a self-hosted server where to look, and opens OneUptime Health", () => {
+    isMasterAdmin = true;
+
+    render(<ErrorExplanation message={transported()} />);
+
+    expect(screen.getByTestId("error-where-to-look")).toHaveTextContent(
+      "npm run doctor -- --logs",
+    );
+    expect(screen.getByTestId("error-open-health")).toHaveAttribute(
+      "href",
+      expect.stringContaining("/admin/health"),
+    );
+  });
+
+  test("a status page's visitor is told to try again, and nothing of the server's logs", () => {
+    isMasterAdmin = true;
+    jest
+      .spyOn(NewVersion, "getAudience")
+      .mockReturnValue(NewVersionAudience.Visitors);
+
+    render(<ErrorExplanation message={transported()} />);
+
+    expect(screen.getByTestId("error-why-and-next")).toHaveTextContent(
+      `${SERVER_WORDS} ${UnexplainedErrorWords.serverNext}`,
+    );
+    expect(screen.queryByTestId("error-where-to-look")).toBeNull();
+  });
+
+  test("a list that did not load draws it with the reference, and offers Try again", () => {
+    render(
+      <ErrorMessage
+        message={transported()}
+        onRefreshClick={getJestMockFunction()}
+      />,
+    );
+
+    expect(screen.getByTestId("refresh-button")).toHaveTextContent("Try again");
+    expect(screen.getByText(REFERENCE)).toBeInTheDocument();
   });
 });

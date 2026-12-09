@@ -96,6 +96,7 @@ export default class GitHubPullRequestReviewTaskHandler extends GitHubTaskHandle
       productionTelemetry: true,
       // A review builds and tests nothing: it changes nothing.
       skipsChangeChecks: true,
+      ...(details.memoryBrief ? { memoryBrief: details.memoryBrief } : {}),
     });
 
     if (agentResult.filesModified.length > 0) {

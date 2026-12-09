@@ -124,7 +124,7 @@ jobs:
   # another's node_modules, and none of them is a FeatureSet: App's tsc sees
   # no FeatureSet's dependencies here, as it saw none in a job of its own.
   compile-services:
-    name: compile-services (App, Runner, Probe, Nginx, Test Server, CLI, E2E, Infrastructure Agent)
+    name: compile-services (App, Runner, Probe, Nginx, Test Server, CLI, E2E, SipVoiceGateway, Infrastructure Agent)
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
@@ -245,6 +245,18 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: packages/E2E
         run: npm run test-sharding
+      - name: Install SipVoiceGateway dependencies
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/SipVoiceGateway
+      - name: Compile SipVoiceGateway
+        if: ${{ !cancelled() }}
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 30
+          max_attempts: 3
+          command: cd packages/SipVoiceGateway && npm run compile
       - name: Compile Infrastructure Agent
         if: ${{ !cancelled() }}
         uses: nick-fields/retry@v3

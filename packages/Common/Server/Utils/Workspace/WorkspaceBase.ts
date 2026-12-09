@@ -27,6 +27,7 @@ import logger from "../Logger";
 import URL from "../../../Types/API/URL";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import { NotificationProviderConfig } from "../Telemetry/NotificationDeliveryMetrics";
+import type { WorkspacePostRefusal } from "./WorkspacePostRefusal";
 
 export interface WorkspaceThread {
   channel: WorkspaceChannel;
@@ -39,6 +40,13 @@ export interface WorkspaceSendMessageResponse {
   errors?: Array<{
     channel: WorkspaceChannel;
     error: string;
+    /*
+     * What the refusal says of the project's connection or of the channel,
+     * where the workspace's answer says either (WorkspacePostRefusal): it
+     * is written on them as the post's outcome (WorkspaceBrokenState,
+     * #12939).
+     */
+    refusal?: WorkspacePostRefusal | undefined;
   }>;
   /*
    * Why nothing of the message was sent, when the workspace was never asked

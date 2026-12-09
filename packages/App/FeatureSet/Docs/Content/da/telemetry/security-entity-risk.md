@@ -44,7 +44,7 @@ Hvert fund giver risikopoint til den bruger, vært, IP-adresse eller det datalag
 | Kritisk | 75 point |
 
 - Et informativt fund giver intet, og et fund med ukendt alvorlighed tæller som Mellem.
-- En detektionsregels point går til den værdi, den grupperer efter. Et match i trusselsintelligens tæller for den IP-adresse, indikatoren nævner. Et forbundet produkts alarm tæller for den bruger og den vært, den nævner, ellers for dens IP-adresse. Et problem fra Data Security tæller for det datalager, det blev fundet i.
+- En detektionsregels point går til den værdi, den grupperer efter. Et match i trusselsintelligens tæller for den IP-adresse, indikatoren nævner. Et forbundet produkts advarsel tæller for den bruger og den vært, den nævner, ellers for dens IP-adresse. Et problem fra Data Security tæller for det datalager, det blev fundet i.
 - Hver kilde tæller én gang. En detektionsregel, et trusselsintelligens-feed, et forbundet produkts regel eller en kontrol fra Data Security tæller én gang på 7 dage, med det højeste, den lagde til, uanset hvor tit den udløses: én støjende regel kan aldrig få en entitet til at se værre ud end tre forskellige.
 - En kilde, der ikke har fundet noget i 7 dage, holder op med at tælle, og scoren falder. Scorerne tjekkes hvert 15. minut, så en score falder til tiden uden et nyt fund.
 

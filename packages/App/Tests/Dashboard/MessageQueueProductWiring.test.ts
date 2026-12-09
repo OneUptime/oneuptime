@@ -712,22 +712,22 @@ describe("the navbar entry is translated everywhere", () => {
     expect(text).not.toContain("kubernetes");
   });
 
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335): every
+   * language in en.json's order, which sorts each object's keys. The two
+   * Queues keys sit side by side, in their sorted place among the products'.
+   */
   test.each(localeFiles)(
-    "%s keeps the Queues keys right after the Databases keys",
+    "%s keeps the Queues keys together, in their sorted place",
     (file: string) => {
-      const lines: Array<string> = fs
-        .readFileSync(path.join(LOCALES_DIR, file), "utf8")
-        .split("\n");
-      const databasesIndex: number = lines.findIndex(
-        (line: string): boolean => {
-          return line.includes('"databasesDescription":');
-        },
+      const keys: Array<string> = Object.keys(
+        readLocale(file)["navbar"]?.["items"] || {},
       );
-      expect(databasesIndex).toBeGreaterThan(-1);
-      expect(lines[databasesIndex + 1]).toContain('"queuesTitle":');
-      expect(lines[databasesIndex + 2]).toContain('"queuesDescription":');
-      // And the Databases pair still follows the Services pair.
-      expect(lines[databasesIndex - 2]).toContain('"servicesDescription":');
+      const queuesIndex: number = keys.indexOf("queuesDescription");
+
+      expect(queuesIndex).toBeGreaterThan(-1);
+      expect(keys[queuesIndex + 1]).toBe("queuesTitle");
+      expect(keys).toEqual([...keys].sort());
     },
   );
 

@@ -91,6 +91,8 @@ As execuções de runbook rodam na fila BullMQ `Runbook`. Cada processo Worker e
 
 Quando uma etapa manual é marcada pela API, a execução volta para a fila para continuar a partir da próxima etapa. Ela espera como `Scheduled` até que um Worker a retome, e uma execução na fila nunca falha por esperar.
 
+O job de uma execução na fila pode se perder antes que um Worker o pegue: o Valkey reiniciou sem guardar os dados dele, ou o job falhou antes de a execução ser marcada como Em execução. A cada cinco minutos, o OneUptime procura o job de cada execução que está esperando há cinco minutos ou mais. Quando o job sumiu, a execução volta para a fila, então ela começa em até dez minutos, e a página dela diz quando. Uma execução cujo job se perde de novo depois de voltar para a fila três vezes, ou que já esperava havia um dia, falha com o motivo, para não segurar mais o agendamento do runbook dela. Uma execução cujo job ainda está na fila é deixada como está, por mais que espere.
+
 ## Notas de proteção
 
 - **JavaScript, Bash, SSH e kubectl** rodam em um host de Runner que você controla, não no Worker do OneUptime. O JavaScript roda em um isolado `isolated-vm` separado com 128 MB de memória e sem acesso ao sistema de arquivos nem aos processos do Runner; ele pode fazer requisições HTTP com `axios`, mas as requisições para redes privadas e para endereços de loopback e link-local são recusadas. O Bash roda via `bash -c`, com o timeout aplicado no Runner. Uma etapa JavaScript que não escolhe nenhum roda no Runner padrão do projeto ou, se não houver um, em um Runner global.

@@ -10,6 +10,7 @@ An on-call schedule decides who is on call at any moment. People take turns in i
 - [Layers](#layers): Stack rotations, limit on-call hours and add fall-back cover.
 - [When someone is away](#when-someone-is-away): Skip someone in the rotation until they are back.
 - [Holidays](#holidays): Keep your team's holidays once, and take a layer off call on them.
+- [On-call hours](#on-call-hours): Say a schedule is meant to have somebody on call only during its layers' active hours.
 - [API and Terraform](#creating-schedules-with-the-api-or-terraform): Create schedules and their rotations as code.
 :::
 
@@ -132,6 +133,21 @@ On each holiday, from the start of the day to its end on the schedule's clock, n
 
 For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings).
 
+## On-call hours
+
+A schedule covers around the clock unless it says otherwise: any time nobody is on call in it is a coverage gap. For a team on call only in office hours, whose layers are active Monday to Friday from 08:00 to 16:00, that makes every evening and weekend a gap.
+
+To have somebody on call only during the layers' active hours, open the schedule's **Overview** and turn on **Only during the layers' active hours** on the **On-Call Hours** card. It is saved as soon as you switch it, and it is off for every schedule until you turn it on. The schedule's on-call hours are then the hours at least one of its layers is active: each layer's **Active hours**, from when the layer starts, leaving out its **Holidays**. Outside them is off hours, when nobody is meant to be on call:
+
+- The final schedule says **Off hours** and until when, instead of a gap, and counts only the on-call hours when it says how much is covered.
+- The **Schedule Timeline** draws no gap outside the on-call hours, and says **Off hours** under the schedule's name.
+- The **On-Call Schedules** list and the on-call policies that page the schedule say **Off hours** too, and Setup Health does not count it as a schedule with nobody on call.
+- A gap inside the on-call hours is still a gap, and is warned of as before.
+
+No page is dropped because of off hours. When a page goes through every escalation rule and reaches nobody while a schedule its rules page is in its off hours, its run waits as **Waiting**, says when paging starts, and pages again from the first escalation rule when the schedule's on-call hours begin. If the incident or alert is acknowledged or resolved first, the run ends without paging. A test page does not wait: it shows what a page would do now.
+
+On-call hours that do not begin again within 62 days are not off hours: nobody on call then is a gap. While a schedule covers around the clock, its final schedule and its **Layers** page say when its gaps fall outside the layers' active hours, with a link to the switch.
+
 ## Creating schedules with the API or Terraform
 
 On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their layers and the people in them are the `/api/on-call-duty-schedule-layer` and `/api/on-call-duty-schedule-layer-user` resources.
@@ -140,6 +156,7 @@ On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their la
 - A schedule created without them has no layers, as before; Terraform's schedule resource does not send them.
 - A layer created without a `rotation` hands off every week, and one without `restrictionTimes` is on call around the clock, as a new layer in the dashboard starts.
 - Holiday calendars are the `/api/holiday-calendar` resource, and their holidays the `/api/holiday` resource: a holiday's `startsOn` and `endsOn` are dates such as `2026-12-25`, and a calendar's `calendarUrl`, its iCal link, can be written but is never read back. A layer's `holidayCalendarId` is the calendar it is off on; `null` puts it on call on holidays again.
+- A schedule's `coversOnlyActiveHours`, `false` unless set, is `true` when somebody is meant to be on call only during its layers' active hours. `rosterOffHoursUntil` is read-only: while the schedule is in its off hours, it is when its on-call hours begin.
 - A layer's `restrictionTimes`, its active hours, names its type under `restrictionType`: `None` (on call around the clock), `Daily` or `Weekly`. `restictionType`, its older spelling without the second "r", is read too, and every answer carries the type under both, so a client or a Terraform configuration written with either keeps working; the layer is stored with `restrictionType`. `restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.
 - A `Weekly` window, `{"startDay", "startTime", "endDay", "endTime"}`, is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window whose time falls on another day is refused with a `400` that names the window, the day its time falls on, and a time on the named day to send instead. A day left out is the day its time falls on. A window sent back exactly as the layer holds it is not judged again, so a client that reads a layer and writes it back is not refused for it. In a schedule without a time zone, whose times are read in the server's, a time is refused only when it falls on its day in no time zone.
 - Upgrading OneUptime moves each stored window whose times fall on other days than it names, and on those days in no time zone, onto the days it names at the same time of day, and works out who is on call again. A window whose times fall on its days in another time zone, as one set in another zone or saved before its schedule's time zone changed can, is left as it pages and marked **Active hours to check**.

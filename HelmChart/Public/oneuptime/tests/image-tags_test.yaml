@@ -1,0 +1,474 @@
+# No image the chart runs is a floating tag (#12862).
+#
+# Every image the chart writes is pinned: OneUptime's own to the release
+# (image.tag, which the published chart stamps with its version), the bundled
+# datastores and tools to a version in values.yaml. Three of the chart's Jobs
+# ran bitnami/kubectl:latest, the only tag Bitnami still publishes: the
+# pre-upgrade hook that grows a data volume, the one-pass Job that applies the
+# KEDA and CloudNativePG objects, and the cleanup CronJobs. Their kubectl could
+# change under an install with no chart change, and an air-gapped install never
+# mirrored it. Every kubectl Job of the chart now runs the release's Runner
+# image (templates/_kubectl.tpl), and the Altinity operator's CRD hook a pinned
+# alpine/kubectl in place of its own chart's bitnami/kubectl:latest.
+#
+# Each test renders the templates that write an image, with what they need
+# turned on (and, for the Jobs that render only against a cluster, a stand-in
+# cluster in kubernetesProvider), and holds every image to a tag other than
+# latest, or a digest. Tests/Ops/AirGapImagesComplete.test.js holds the same
+# images to the list air-gap.sh mirrors.
+suite: no image the chart runs is a floating tag
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: OneUptime's services, and the servers the chart can run beside them
+    templates:
+      - templates/app.yaml
+      - templates/nginx.yaml
+      - templates/probe.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/home.yaml
+      - templates/global-runner.yaml
+      - templates/test-server.yaml
+      - templates/pgbouncer.yaml
+      - templates/clamav.yaml
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      testServer.enabled: true
+      pgbouncer.enabled: true
+      clamav.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the bundled datastores and the model server
+    templates:
+      - templates/postgresql-statefulset.yaml
+      - templates/postgresql-primary-configmap.yaml
+      - templates/postgresql-primary-hba-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+      - templates/clickhouse-configmap.yaml
+      - templates/valkey-statefulset.yaml
+      - templates/vllm.yaml
+    set:
+      vllm.enabled: true
+    documentSelector:
+      path: kind
+      value: StatefulSet
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the Jobs a render shows - the migrations, a key rotation, and under Argo CD the keys and the volumes' sync
+    templates:
+      - templates/migrate-job.yaml
+      - templates/rotate-encryption-secret-job.yaml
+      - templates/secrets-generate-job.yaml
+      - templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: previous-encryption
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the cleanup and E2E CronJobs
+    templates:
+      - templates/cleanup-cron-job.yaml
+      - templates/e2e-cron.yml
+    set:
+      cronJobs.cleanup.enabled: true
+      cronJobs.e2e.enabled: true
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the helm test pod
+    template: templates/tests/test.yaml
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the hook that grows a data volume, which renders only against a cluster
+    template: templates/storage-grow.yaml
+    release:
+      upgrade: true
+    kubernetesProvider: &grow-cluster
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 25Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 25Gi
+    set:
+      postgresql.primary.persistence.size: 40Gi
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: docker.io/oneuptime/runner:release
+
+  - it: the Jobs that apply KEDA's and CloudNativePG's objects once their CRDs are served, which render only against a cluster
+    templates:
+      - templates/keda-scaledobjects.yaml
+      - templates/postgresql-cnpg-cluster.yaml
+      - templates/postgresql-cnpg-scheduledbackup.yaml
+    kubernetesProvider: &kube-system
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: docker.io/oneuptime/runner:release
+
+  - it: the operators' databases and their keeper
+    templates:
+      - templates/postgresql-cnpg-cluster.yaml
+      - templates/clickhouse-altinity-chi.yaml
+      - templates/clickhouse-keeper.yaml
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - notMatchRegex:
+          path: spec.imageName
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+        documentSelector:
+          path: kind
+          value: Cluster
+          skipEmptyTemplates: true
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+          skipEmptyTemplates: true
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+        documentSelector:
+          path: kind
+          value: StatefulSet
+          skipEmptyTemplates: true
+
+  - it: the Jobs that move the data onto the operators
+    templates:
+      - templates/postgresql-cnpg-move.yaml
+      - templates/clickhouse-altinity-move.yaml
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the operators the chart can install
+    templates:
+      - charts/keda/templates/manager/deployment.yaml
+      - charts/keda/templates/metrics-server/deployment.yaml
+      - charts/keda/templates/webhooks/deployment.yaml
+      - charts/cloudnative-pg/templates/deployment.yaml
+      - charts/altinity-clickhouse-operator/templates/generated/Deployment-clickhouse-operator.yaml
+    set:
+      keda.enabled: true
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  - it: the Altinity operator's CRD hook runs a pinned kubectl, not its chart's bitnami/kubectl:latest
+    template: charts/altinity-clickhouse-operator/templates/hooks/crd-install-job.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: alpine/kubectl:1.37.3
+      - notMatchRegex:
+          path: ..image
+          pattern: :latest$|^([^@]*/)?[^/:@]+$
+
+  # The kubectl Jobs' image, wherever it comes from.
+
+  - it: runs the kubectl Jobs on the release's own Runner image, the enterprise one for the Enterprise Edition
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+      image.tag: "18.4.0"
+      image.type: enterprise-edition
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: docker.io/oneuptime/runner:enterprise-18.4.0
+
+  - it: runs them on the Runner image the Runner's override names, and from the registry global.imageRegistry names
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+      global.imageRegistry: registry.example.com/mirror
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: registry.example.com/mirror/oneuptime/runner:release
+
+  - it: runs them on image.overrides.runner when it names the Runner's image
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+      image.overrides.runner: registry.example.com/oneuptime/runner:18.4.0
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: registry.example.com/oneuptime/runner:18.4.0
+
+  - it: runs image.overrides.kubectl in its place, as a reference or as registry, repository and tag
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+      image.overrides.runner: registry.example.com/oneuptime/runner:18.4.0
+      image.overrides.kubectl:
+        registry: registry.example.com
+        repository: tools/kubectl
+        tag: v1.36.7
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: registry.example.com/tools/kubectl:v1.36.7
+
+  - it: runs global.azure.images.kubectl in its place, as Microsoft Marketplace rewrites it
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+      global.azure.images.kubectl:
+        registry: example.azurecr.io
+        image: kubectl
+        digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: example.azurecr.io/kubectl@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+  # What the kubectl Jobs ask for: without it they were BestEffort, and a
+  # namespace whose ResourceQuota asks every pod for requests refused them.
+
+  - it: gives the cleanup CronJobs' kubectl requests and a memory limit
+    template: templates/cleanup-cron-job.yaml
+    set:
+      cronJobs.cleanup.enabled: true
+    documentSelector:
+      path: kind
+      value: CronJob
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+  - it: gives the hook that grows a data volume requests and a memory limit
+    template: templates/storage-grow.yaml
+    release:
+      upgrade: true
+    kubernetesProvider: *grow-cluster
+    set:
+      postgresql.primary.persistence.size: 40Gi
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+  - it: gives the Jobs that apply KEDA's and CloudNativePG's objects requests and a memory limit
+    templates:
+      - templates/keda-scaledobjects.yaml
+      - templates/postgresql-cnpg-cluster.yaml
+      - templates/postgresql-cnpg-scheduledbackup.yaml
+    kubernetesProvider: *kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+
+  - it: gives the database moves' Jobs requests and a memory limit
+    templates:
+      - templates/postgresql-cnpg-move.yaml
+      - templates/clickhouse-altinity-move.yaml
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

@@ -18,7 +18,9 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const { spawnSync } = require("child_process");
+const ts = require("typescript");
 const {
   BUNDLED_URL_SETTINGS,
   publishedIngressOf,
@@ -28,6 +30,7 @@ const {
   followIngressPort,
   describeMoved,
   init,
+  readsProxyProtocol,
 } = require("../../Scripts/Install/FollowIngressPort");
 const {
   readSettings,
@@ -498,31 +501,165 @@ describe("followIngressPort on config.env", () => {
   });
 });
 
+/*
+ * Behind a load balancer that sends the PROXY protocol (#12980): the
+ * ingress then takes only connections that open with it where
+ * ONEUPTIME_HTTP_PORT publishes it, and this server's own on 127.0.0.1:7848.
+ */
+describe("with INGRESS_PROXY_PROTOCOL=true", () => {
+  test.each(["80", "8080", "127.0.0.1:8080", "10.0.0.5:80", "[::1]:8080", ""])(
+    "ONEUPTIME_HTTP_PORT=%p: this server asks the ingress on 127.0.0.1:7848",
+    (setting) => {
+      expect(ingressUrlOf(setting, true)).toEqual({
+        url: "http://localhost:7848",
+        port: 7848,
+        address: "127.0.0.1",
+      });
+      expect(ingressRequestOf(setting, true)).toEqual({
+        url: "http://127.0.0.1:7848",
+        host: "localhost:7848",
+        port: 7848,
+      });
+    },
+  );
+
+  /*
+   * Left out, the flag reads as off, and the request goes to the published
+   * port, which closes it: `npm run doctor -- --bundle` asked for the app's
+   * bundle there and got it only from inside the app's container (#13115).
+   * So every script that asks the ingress passes the flag.
+   */
+  test("every install script that asks the ingress passes whether it takes the PROXY protocol", () => {
+    const scriptsFolder = path.join(REPO_ROOT, "Scripts");
+    const asked = [];
+    const withoutTheFlag = [];
+
+    const scriptsIn = (folder) => {
+      return fs
+        .readdirSync(folder, { withFileTypes: true })
+        .flatMap((entry) => {
+          const file = path.join(folder, entry.name);
+
+          if (entry.isDirectory()) {
+            return entry.name === "node_modules" ? [] : scriptsIn(file);
+          }
+
+          return entry.name.endsWith(".js") ? [file] : [];
+        });
+    };
+
+    for (const file of scriptsIn(scriptsFolder)) {
+      const text = fs.readFileSync(file, "utf8");
+
+      if (!/\bingress(Request|Url)Of\(/.test(text)) {
+        continue;
+      }
+
+      const source = ts.createSourceFile(
+        file,
+        text,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.JS,
+      );
+      const visit = (node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          ["ingressRequestOf", "ingressUrlOf"].includes(node.expression.text)
+        ) {
+          const where = `${path.relative(REPO_ROOT, file)}:${
+            source.getLineAndCharacterOfPosition(node.getStart()).line + 1
+          } ${node.expression.text}`;
+
+          asked.push(where);
+
+          if (node.arguments.length < 2) {
+            withoutTheFlag.push(where);
+          }
+        }
+
+        ts.forEachChild(node, visit);
+      };
+
+      visit(source);
+    }
+
+    expect(asked).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^Scripts\/Install\/Doctor\.js:\d+ ingressRequestOf$/,
+        ),
+        expect.stringMatching(
+          /^Scripts\/Install\/SupportBundle\.js:\d+ ingressRequestOf$/,
+        ),
+      ]),
+    );
+    expect(withoutTheFlag).toEqual([]);
+  });
+
+  test("only true turns it on, as the ingress reads it", () => {
+    expect(readsProxyProtocol("true")).toBe(true);
+    expect(readsProxyProtocol(" true ")).toBe(true);
+
+    for (const value of [undefined, null, "", "false", "TRUE", "yes", "1"]) {
+      expect(readsProxyProtocol(value)).toBe(false);
+    }
+  });
+
+  test("the two probes move to the local port, and back when it is turned off", () => {
+    const on = followIngressPort(
+      withSetting(TEMPLATE, "INGRESS_PROXY_PROTOCOL", "true"),
+    );
+    const settings = readSettings(on.contents);
+
+    expect(on.moved).toEqual([
+      "GLOBAL_PROBE_1_ONEUPTIME_URL",
+      "GLOBAL_PROBE_2_ONEUPTIME_URL",
+    ]);
+    expect(on.url).toBe("http://localhost:7848");
+    for (const key of BUNDLED_URL_SETTINGS) {
+      expect(settings.get(key)).toBe("http://localhost:7848");
+    }
+
+    const off = followIngressPort(
+      withSetting(on.contents, "INGRESS_PROXY_PROTOCOL", ""),
+    );
+
+    expect(off.contents).toBe(
+      withSetting(TEMPLATE, "INGRESS_PROXY_PROTOCOL", ""),
+    );
+  });
+});
+
 describe("init", () => {
   function fileSystemWith(contents, fails) {
     const state = { contents: contents, writes: 0 };
 
-    return Object.assign(state, {
-      existsSync: () => {
-        return contents !== null;
-      },
-      readFileSync: () => {
-        if (fails === "read") {
-          throw new Error("EACCES: permission denied");
-        }
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(
+      Object.assign(state, {
+        existsSync: () => {
+          return contents !== null;
+        },
+        readFileSync: () => {
+          if (fails === "read") {
+            throw new Error("EACCES: permission denied");
+          }
 
-        return state.contents;
-      },
-      writeFileSync: (_path, next) => {
-        state.writes += 1;
+          return state.contents;
+        },
+        writeFileSync: (_path, next) => {
+          state.writes += 1;
 
-        if (fails === "write") {
-          throw new Error("EROFS: read-only file system");
-        }
+          if (fails === "write") {
+            throw new Error("EROFS: read-only file system");
+          }
 
-        state.contents = next;
-      },
-    });
+          state.contents = next;
+        },
+      }),
+    );
   }
 
   test("writes and says what it moved", () => {
@@ -588,6 +725,8 @@ describe("init", () => {
         "FollowIngressPort.js",
         "ReplacePlaceholderSecrets.js",
         "StartOutput.js",
+        "VapidKeys.js",
+        "WriteConfig.js",
       ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -631,7 +770,7 @@ describe("npm start", () => {
     const step = steps.indexOf(`node ${SCRIPT_PATH}`);
     const compose = steps.findIndex((command) => {
       return command.startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       );
     });
 

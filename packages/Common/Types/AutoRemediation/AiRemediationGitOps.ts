@@ -43,6 +43,12 @@ export interface AiRemediationGitOpsOwner {
   ownerNamespace?: string | undefined;
   // The marker it was read from, e.g. "annotation argocd.argoproj.io/tracking-id".
   evidence: string;
+  /*
+   * Optional repository slug or URL read from a repository marker on the
+   * workload (e.g., annotation argocd.argoproj.io/source-repo or
+   * org.opencontainers.image.source), sanitized to a repository path.
+   */
+  repositoryHint?: string | undefined;
 }
 
 /*
@@ -104,12 +110,45 @@ export interface AiRemediationRevertWatch {
   putBackFields?: Array<string> | undefined;
 }
 
+/*
+ * What triggered a lasting GitOps PR (or proposal) for a kubectl fix:
+ * GitOpsInspector flagging a declared-field mutation as temporary (Argo CD /
+ * Flux), or RemediationVerifier observing controller drift (putBackAt).
+ */
+export enum AiRemediationGitOpsLastingFixTriggerReason {
+  TemporaryMutation = "temporary-mutation",
+  ControllerPutBack = "controller-put-back",
+}
+
+// Whether the lasting GitOps PR was enqueued directly or proposed for one-click approval.
+export enum AiRemediationGitOpsLastingFixStatus {
+  Enqueued = "enqueued",
+  Proposed = "proposed",
+}
+
+/*
+ * Lasting GitOps PR link recorded on a kubectl command in commandPlan when
+ * GitOpsLastingFixTrigger resolves the owning GitOps repository and either
+ * enqueues the Code task or proposes it for one-click approval on the card.
+ */
+export interface AiRemediationGitOpsLastingFix {
+  status: AiRemediationGitOpsLastingFixStatus;
+  triggerReason: AiRemediationGitOpsLastingFixTriggerReason;
+  repositoryId: string;
+  repositoryFullName: string;
+  taskId?: string | undefined;
+  matchedPaths?: Array<string> | undefined;
+  triggeredAt: string;
+  redactedPrivateRecord?: boolean | undefined;
+}
+
 // Caps on what a stored plan may carry: the values come from the cluster.
 export const MAX_WATCHED_FIELDS: number = 20;
 export const MAX_WATCHED_VALUE_CHARS: number = 300;
 export const MAX_WATCHED_PATH_CHARS: number = 300;
 export const MAX_GITOPS_TEXT_CHARS: number = 1000;
 const MAX_GITOPS_NAME_CHARS: number = 253;
+const MAX_LASTING_FIX_PATHS: number = 5;
 
 function readString(
   obj: JSONObject,
@@ -176,6 +215,11 @@ export class AiRemediationGitOpsUtil {
       "ownerNamespace",
       MAX_GITOPS_NAME_CHARS,
     );
+    const repositoryHint: string | undefined = readString(
+      obj,
+      "repositoryHint",
+      MAX_GITOPS_NAME_CHARS,
+    );
 
     return {
       controller: obj["controller"],
@@ -183,6 +227,7 @@ export class AiRemediationGitOpsUtil {
       ownerName: readString(obj, "ownerName", MAX_GITOPS_NAME_CHARS) || "",
       ...(ownerNamespace ? { ownerNamespace } : {}),
       evidence: readString(obj, "evidence", MAX_GITOPS_TEXT_CHARS) || "",
+      ...(repositoryHint ? { repositoryHint } : {}),
       objectKind,
       objectName,
       objectNamespace,
@@ -299,6 +344,82 @@ export class AiRemediationGitOpsUtil {
       ...(lastCheckedAt ? { lastCheckedAt } : {}),
       ...(putBackAt ? { putBackAt } : {}),
       ...(putBackFields.length > 0 ? { putBackFields } : {}),
+    };
+  }
+
+  // A stored GitOps lasting-fix link or proposal, or undefined when missing/malformed.
+  public static parseLastingFix(
+    value: unknown,
+  ): AiRemediationGitOpsLastingFix | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
+    }
+
+    const obj: JSONObject = value as JSONObject;
+    const statusRaw: unknown = obj["status"];
+    const triggerReasonRaw: unknown = obj["triggerReason"];
+
+    if (
+      typeof statusRaw !== "string" ||
+      !(
+        Object.values(AiRemediationGitOpsLastingFixStatus) as Array<string>
+      ).includes(statusRaw)
+    ) {
+      return undefined;
+    }
+
+    if (
+      typeof triggerReasonRaw !== "string" ||
+      !(
+        Object.values(
+          AiRemediationGitOpsLastingFixTriggerReason,
+        ) as Array<string>
+      ).includes(triggerReasonRaw)
+    ) {
+      return undefined;
+    }
+
+    const repositoryId: string | undefined = readString(
+      obj,
+      "repositoryId",
+      64,
+    );
+    const repositoryFullName: string | undefined = readString(
+      obj,
+      "repositoryFullName",
+      MAX_GITOPS_NAME_CHARS,
+    );
+    const triggeredAt: string | undefined = readString(obj, "triggeredAt", 64);
+
+    if (!repositoryId || !repositoryFullName || !triggeredAt) {
+      return undefined;
+    }
+
+    const taskId: string | undefined = readString(obj, "taskId", 64);
+    const matchedPathsRaw: unknown = obj["matchedPaths"];
+    const matchedPaths: Array<string> = Array.isArray(matchedPathsRaw)
+      ? matchedPathsRaw
+          .filter((item: unknown): item is string => {
+            return typeof item === "string" && item.trim().length > 0;
+          })
+          .slice(0, MAX_LASTING_FIX_PATHS)
+          .map((item: string): string => {
+            return item.slice(0, MAX_WATCHED_PATH_CHARS);
+          })
+      : [];
+
+    return {
+      status: statusRaw as AiRemediationGitOpsLastingFixStatus,
+      triggerReason:
+        triggerReasonRaw as AiRemediationGitOpsLastingFixTriggerReason,
+      repositoryId,
+      repositoryFullName,
+      ...(taskId ? { taskId } : {}),
+      ...(matchedPaths.length > 0 ? { matchedPaths } : {}),
+      triggeredAt,
+      ...(obj["redactedPrivateRecord"] === true
+        ? { redactedPrivateRecord: true }
+        : {}),
     };
   }
 }

@@ -193,7 +193,7 @@ describe("statements", () => {
 
 describe("narrowed statements", () => {
   const SCOPES: Array<UserFlowJourneysScope> = [
-    { kind: "user", identifiedUserKey: "k".repeat(64) },
+    { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
     { kind: "visitor", visitorId: "v".repeat(32) },
     { kind: "session", sessionId: "s".repeat(32) },
   ];
@@ -208,7 +208,9 @@ describe("narrowed statements", () => {
 
   test("every statement takes the same narrowing, so they agree on the sessions", () => {
     for (const scope of SCOPES) {
-      const value: string = Object.values(scope)[1] as string;
+      // A person's one key, a visitor id or a session id.
+      const named: unknown = Object.values(scope)[1];
+      const value: string = (Array.isArray(named) ? named[0] : named) as string;
 
       for (const statement of statementsFor({ ...REQUEST, scope: scope })) {
         expect(boundValues(statement)).toContain(value);
@@ -269,7 +271,7 @@ describe("narrowed statements", () => {
   test("a person is judged on the newest header, and the WHERE names them only in the semi-join", () => {
     for (const statement of statementsFor({
       ...REQUEST,
-      scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
+      scope: { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
     })) {
       const query: string = squash(statement.query);
 
@@ -318,7 +320,7 @@ describe("narrowed statements", () => {
 
     for (const statement of statementsFor({
       ...REQUEST,
-      scope: { kind: "user", identifiedUserKey: key },
+      scope: { kind: "user", identifiedUserKeys: [key] },
     })) {
       const values: Array<unknown> = boundValues(statement);
 
@@ -360,13 +362,48 @@ describe("narrowed statements", () => {
     }
   });
 
+  /*
+   * During an ENCRYPTION_SECRET rotation a person is their key under either
+   * secret (#13027): their journeys from before it carry the previous one.
+   */
+  test("a person with two keys is either of them, on the newest header and in the semi-join", () => {
+    const keyNow: string = "a".repeat(64);
+    const keyBefore: string = "b".repeat(64);
+
+    for (const statement of statementsFor({
+      ...REQUEST,
+      scope: { kind: "user", identifiedUserKeys: [keyNow, keyBefore] },
+    })) {
+      const query: string = squash(statement.query);
+
+      expect(query).toMatch(
+        /HAVING argMax\(identifiedUserKey, version\) IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+      expect(query).toMatch(
+        /AND retentionDate >= now\(\) AND identifiedUserKey IN \(\{p\d+:Array\(String\)\}\) \)/,
+      );
+      // Both keys, once in the semi-join and once in the HAVING.
+      expect(
+        boundValues(statement).filter((value: unknown): boolean => {
+          return (
+            Array.isArray(value) &&
+            value.length === 2 &&
+            value[0] === keyNow &&
+            value[1] === keyBefore
+          );
+        }),
+      ).toHaveLength(2);
+      expect(statement.query).not.toContain(keyBefore);
+    }
+  });
+
   test("getScopeSemiJoinMatches names the person in their raw column, and nobody else", () => {
     expect(
       SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
         kind: "user",
-        identifiedUserKey: "k",
+        identifiedUserKeys: ["k"],
       }),
-    ).toEqual([{ kind: "equals", column: "identifiedUserKey", value: "k" }]);
+    ).toEqual([{ kind: "userKeys", identifiedUserKeys: ["k"] }]);
     expect(
       SessionReplayUserFlowReadService.getScopeSemiJoinMatches({
         kind: "visitor",
@@ -400,7 +437,7 @@ describe("narrowed statements", () => {
     const query: string = squash(
       SessionReplayUserFlowReadService.buildCountStatement({
         ...REQUEST,
-        scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
+        scope: { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
       }).query,
     );
 
@@ -580,7 +617,7 @@ describe("toResponse", () => {
         maxSessions: 5000,
         request: {
           ...REQUEST,
-          scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
+          scope: { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
           includeIdentifiedUserLabel: true,
         },
       });
@@ -614,7 +651,7 @@ describe("toResponse", () => {
     const response: UserFlowJourneysResponseDto = responseFor({
       pages: pagesFrom(2),
       request: {
-        scope: { kind: "user", identifiedUserKey: "k".repeat(64) },
+        scope: { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
         includeIdentifiedUserLabel: false,
       },
     });
@@ -1227,7 +1264,7 @@ describe("a read over everyone, newest sessions first", () => {
 
   test("a read narrowed to a person or a session never reads the sort key first", async () => {
     for (const scope of [
-      { kind: "user", identifiedUserKey: "k".repeat(64) },
+      { kind: "user", identifiedUserKeys: ["k".repeat(64)] },
       { kind: "visitor", visitorId: "v".repeat(32) },
       { kind: "session", sessionId: "s".repeat(32) },
     ] as Array<UserFlowJourneysScope>) {
@@ -1372,7 +1409,7 @@ describe("readUserFlowJourneysResponse", () => {
 
   test("a label that is not there stays not there", () => {
     const scope: unknown = readUserFlowJourneysResponse({
-      scope: { kind: "user", identifiedUserKey: "k" },
+      scope: { kind: "user", identifiedUserKeys: ["k"] },
     }).scope;
 
     expect(scope).not.toHaveProperty("identifiedUserLabel");

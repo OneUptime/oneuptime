@@ -121,7 +121,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.165.4"
+        value: "0.166.0"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label

@@ -1,13 +1,18 @@
-import acme from "acme-client";
+import SelfSignedCertificate, {
+  SelfSignedKeyPair,
+} from "../../../Server/Utils/SelfSignedCertificate";
 import crypto from "crypto";
 
 /*
  * Certificates and private keys for the suites that check what a custom
  * domain's owner uploads (UploadedCertificate), made when a suite runs - a
  * self-signed certificate for a name, and the key it was issued for - so no
- * key is ever kept in the repository. acme-client makes them as it makes
- * the certificate of a TLS-ALPN-01 challenge.
+ * key is ever kept in the repository. Each is valid from yesterday for 90
+ * days: an upload must be valid on the day it is saved (#12972), which the
+ * certificate of a TLS-ALPN-01 challenge, valid for no time at all, is not.
  */
+
+const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
 
 export interface CertificatePair {
   certificate: string;
@@ -25,17 +30,16 @@ export const makeCertificatePair: (
   let pair: Promise<CertificatePair> | undefined = pairs.get(name);
 
   if (!pair) {
-    pair = acme.crypto
-      .createAlpnCertificate(
-        { identifier: { type: "dns", value: name } } as never,
-        `key-authorization-${name}`,
-      )
-      .then(([privateKey, certificate]: [Buffer, Buffer]): CertificatePair => {
-        return {
-          certificate: certificate.toString(),
-          privateKey: privateKey.toString(),
-        };
-      });
+    pair = SelfSignedCertificate.create({
+      commonName: name,
+      notBefore: new Date(Date.now() - DAY_IN_MS),
+      validForDays: 90,
+    }).then((made: SelfSignedKeyPair): CertificatePair => {
+      return {
+        certificate: made.certificate,
+        privateKey: made.privateKey,
+      };
+    });
 
     pairs.set(name, pair);
   }

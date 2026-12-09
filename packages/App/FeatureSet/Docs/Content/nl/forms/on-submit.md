@@ -118,7 +118,7 @@ Omdat het incident werd gemeld met **Statuspagina-abonnees op de hoogte stellen*
 Een waarschuwing die via een formulier is aangemaakt, is een gewone waarschuwing, op dezelfde manier gemaakt als een waarschuwing die je met de hand maakt met **Waarschuwing maken**:
 
 - **De eigenaren worden één keer ingelicht.** De eigenaren die de instellingen noemen, worden toegevoegd voordat de Slack- en Microsoft Teams-kanalen van de waarschuwing worden aangemaakt, zodat je meldingsregels hen zien, en de melding **Waarschuwing aangemaakt** van de waarschuwing wacht tot zij de eigenaren ervan zijn, zodat ze naar hen gaat in plaats van naar de Projecteigenaren — en het is het enige bericht dat ze erover krijgen.
-- **Ze begint waar jij het zegt.** In de gebruikelijke beginstatus, tenzij de instelling **Initiële status** een latere noemt. Een waarschuwing die bevestigd of opgelost begint, roept niemand op: een formulier voor meldingen die alleen even bekeken hoeven te worden, kan dat zo instellen.
+- **Ze begint waar jij het zegt.** In de gebruikelijke beginstatus, tenzij de instelling **Initiële status** een latere noemt. Een waarschuwing die bevestigd of opgelost begint, roept niemand op: een formulier voor rapporten die alleen even bekeken hoeven te worden, kan dat zo instellen.
 - **Door niemand aangemaakt, en niet privé.** De inzender is geen OneUptime-gebruiker, dus er staat geen gebruiker geregistreerd als maker ervan. Een privacyregel kan haar toch privé maken.
 - **Een privénotitie legt de inzending vast** — zie [De privénotitie](#de-privénotitie).
 

@@ -18,7 +18,10 @@
 # chart's test pod's https://<host>, must present a certificate curl trusts.
 #
 # ENDPOINT_STATUS_RETRIES sets how many times it asks, 15 seconds apart: 20
-# unless it says otherwise.
+# unless it says otherwise. ENDPOINT_STATUS_PROXY_PROTOCOL=true has curl open
+# each connection with the PROXY protocol (--haproxy-protocol), as a load
+# balancer in front does, for an ingress that takes only such connections
+# (INGRESS_PROXY_PROTOCOL=true, #12980).
 
 # Set the endpoint URL
 endpoint_url=$2
@@ -46,6 +49,10 @@ if [ -n "$resolve" ]; then
     if [ -n "$connected_to" ]; then
         where="$endpoint_url at $connected_to"
     fi
+fi
+
+if [ "${ENDPOINT_STATUS_PROXY_PROTOCOL-}" = "true" ]; then
+    curl_target+=(--haproxy-protocol)
 fi
 
 # 20 attempts, 15 seconds apart: five minutes for this endpoint to answer,
@@ -95,5 +102,7 @@ if [ "$http_status" = "000" ]; then
         echo "   Nothing answered at $endpoint_url. If OneUptime's ingress is on another port, check that one: bash Tests/Scripts/status-check.sh localhost:<port>"
     fi
 fi
-echo "   See what is running with npm run ps, and why something stopped with npm run logs."
+# The doctor first: it names the part that is not ready, with its log and the
+# fix, and npm start runs it right after this (DoctorOnFailure.sh, #12806).
+echo "   Run npm run doctor to see why, and how to fix it. npm run ps shows what is running, and npm run logs why something stopped."
 exit 1  # Exit the script with an error status

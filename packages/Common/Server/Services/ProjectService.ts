@@ -1,3 +1,4 @@
+import Reseller from "../../Models/DatabaseModels/Reseller";
 import ResellerPlan from "../../Models/DatabaseModels/ResellerPlan";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
 import {
@@ -49,6 +50,7 @@ import IncidentSeverityService from "./IncidentSeverityService";
 import IncidentStateService from "./IncidentStateService";
 import IncidentPostmortemStatusService from "./IncidentPostmortemStatusService";
 import SecurityCaseDefaultValues from "../Utils/SecurityCase/SecurityCaseDefaultValues";
+import SecuritySourceDefaultValues from "../Utils/SecurityEvent/SecuritySourceDefaultValues";
 import IncidentRoleService from "./IncidentRoleService";
 import MailService from "./MailService";
 import MonitorStatusService from "./MonitorStatusService";
@@ -57,6 +59,7 @@ import NetworkSiteTypeService from "./NetworkSiteTypeService";
 import NotificationService from "./NotificationService";
 import AIBillingService from "./AIBillingService";
 import PromoCodeService from "./PromoCodeService";
+import ResellerService from "./ResellerService";
 import ScheduledMaintenanceStateService from "./ScheduledMaintenanceStateService";
 import TeamMemberService from "./TeamMemberService";
 import TeamPermissionService from "./TeamPermissionService";
@@ -342,27 +345,21 @@ export const MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS: number = 10_000 * 100;
 /*
  * The per-feature AI switches a new project starts with ON (see
  * applyNewProjectAiDefaults). Every boolean AI feature switch on Project
- * belongs here; Enable AI is not listed because its column already defaults
- * to true. A switch added to Project later is added here too, or new
- * projects get it off - which is what fixing wants: the two automatic-fix
- * switches (enableAutomaticIncidentRemediation,
- * enableAutomaticAlertRemediation) change infrastructure, so a project turns
- * them on itself. The pull requests OneUptime AI opens are part of fixing:
- * they open only while fixing is on, as each auto remediation rule says -
- * on by default, and on with no rule (Types/AI/AutomaticFixPullRequests).
+ * belongs here except:
  *
- * Finding and fixing slow code (enableAutomaticProfileRemediation, Profiles
- * → AI → Settings) starts on: its fix is a pull request in a repository,
- * which changes no infrastructure and is never merged - "a rule that is
- * turned on by default" - the maintainer (Types/AI/TelemetryAi). So does
- * finding and fixing slow and failing operations in traces
- * (enableAutomaticTraceRemediation, Traces → AI → Settings), for the same
- * reason, finding and fixing new and rising exceptions
- * (enableAutomaticExceptionRemediation, Exceptions → AI → Settings),
- * finding and fixing error, missing and noisy logs
- * (enableAutomaticLogRemediation, Logs → AI → Settings), and improving
- * metrics and adding missing ones (enableAutomaticMetricRemediation,
- * Metrics → AI → Settings).
+ *   - switches whose column already defaults to true (Enable AI, and the
+ *     five read-only telemetry insight switches — enableProfileInsights,
+ *     enableTraceInsights, enableExceptionInsights, enableLogInsights,
+ *     enableMetricInsights — which are on by default for both existing and
+ *     new projects so every product's AI → Insights inbox works out of the
+ *     box without granting write access);
+ *   - automatic fixing and pull-request switches, which start OFF even for
+ *     new projects so opening pull requests or changing infrastructure is
+ *     always an explicit opt-in: enableAutomaticIncidentRemediation,
+ *     enableAutomaticAlertRemediation, enableInsightFixTasks,
+ *     enableAutomaticProfileRemediation, enableAutomaticTraceRemediation,
+ *     enableAutomaticExceptionRemediation, enableAutomaticLogRemediation,
+ *     and enableAutomaticMetricRemediation.
  *
  * Working on new Data Security issues (enableAutomaticDataSecurityAi,
  * #10364) starts on too: out of the box it analyzes Critical and High
@@ -377,12 +374,6 @@ export type NewProjectAiDefaultColumn =
   | "enableAutomaticSecurityCaseResponse"
   | "enableAutomaticPostmortemDraft"
   | "enableAiInsights"
-  | "enableInsightFixTasks"
-  | "enableAutomaticProfileRemediation"
-  | "enableAutomaticTraceRemediation"
-  | "enableAutomaticExceptionRemediation"
-  | "enableAutomaticLogRemediation"
-  | "enableAutomaticMetricRemediation"
   | "enableAutomaticDataSecurityAi"
   | "autoArchiveNonActionableExceptions";
 
@@ -402,12 +393,6 @@ export const NEW_PROJECT_AI_DEFAULT_COLUMNS: ReadonlyArray<NewProjectAiDefaultCo
     "enableAutomaticDataSecurityAi",
     "enableAutomaticPostmortemDraft",
     "enableAiInsights",
-    "enableInsightFixTasks",
-    "enableAutomaticProfileRemediation",
-    "enableAutomaticTraceRemediation",
-    "enableAutomaticExceptionRemediation",
-    "enableAutomaticLogRemediation",
-    "enableAutomaticMetricRemediation",
     "autoArchiveNonActionableExceptions",
   ];
 
@@ -4479,6 +4464,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       this.addDefaultNetworkDeviceRoles(createdItem),
       this.addDefaultSecurityCasePriorities(createdItem),
       this.addDefaultSecurityCaseStatuses(createdItem),
+      this.addDefaultSecuritySources(createdItem),
     ]);
 
     // How long it keeps resolved incidents and alerts: the server's default.
@@ -4786,6 +4772,46 @@ export class ProjectService extends ProjectReferencesService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     await SecurityCaseDefaultValues.addDefaultStatuses(createdItem.id!);
+
+    return createdItem;
+  }
+
+  /*
+   * Built-in read-only security sources ("Your logs" and "Your OneUptime
+   * data") start on for every new project whose plan includes telemetry
+   * features, so attacks in logs, traces, network flows, session replays,
+   * cloud audit logs (and the audit log on Enterprise) show up without a
+   * manual flip of every switch. Idempotent.
+   */
+  @CaptureSpan()
+  public async addDefaultSecuritySources(createdItem: Model): Promise<Model> {
+    if (createdItem.reseller?.enableTelemetryFeatures === false) {
+      return createdItem;
+    }
+
+    if (
+      createdItem.resellerId &&
+      createdItem.reseller?.enableTelemetryFeatures !== true
+    ) {
+      const reseller: Reseller | null = await ResellerService.findOneById({
+        id: createdItem.resellerId,
+        select: {
+          _id: true,
+          enableTelemetryFeatures: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!reseller?.enableTelemetryFeatures) {
+        return createdItem;
+      }
+    }
+
+    await SecuritySourceDefaultValues.addDefaultSecuritySources(
+      createdItem.id!,
+    );
 
     return createdItem;
   }

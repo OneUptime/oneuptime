@@ -4,6 +4,7 @@ import PageComponentProps from "../PageComponentProps";
 import {
   EXTERNAL_MCP_SERVER_SWITCH_COPY,
   getExternalMcpServerAuthTitle,
+  getExternalMcpServerShownToolCallTimeout,
 } from "../../Components/ExternalMcpServer/ExternalMcpServerCopy";
 import {
   getExternalMcpServerFormFields,
@@ -197,6 +198,23 @@ const ExternalMcpServerView: FunctionComponent<PageComponentProps> = (
                 return isAuthType(
                   item,
                   ExternalMcpServerAuthType.OAuthClientCredentials,
+                );
+              },
+            },
+            {
+              field: {
+                toolCallTimeoutInSeconds: true,
+              },
+              title: "Tool Call Timeout (Seconds)",
+              fieldType: FieldType.Element,
+              getElement: (item: ExternalMcpServer): ReactElement => {
+                return (
+                  <span>
+                    {getExternalMcpServerShownToolCallTimeout({
+                      toolCallTimeoutInSeconds: item.toolCallTimeoutInSeconds,
+                      translator,
+                    })}
+                  </span>
                 );
               },
             },

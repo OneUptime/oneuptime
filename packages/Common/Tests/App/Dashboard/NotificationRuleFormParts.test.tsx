@@ -102,6 +102,11 @@ const OPS_TEAM: MicrosoftTeamsTeam = {
   name: "Ops",
 } as MicrosoftTeamsTeam;
 
+const EXEC_TEAM: MicrosoftTeamsTeam = {
+  id: "team-exec",
+  name: "Executive",
+} as MicrosoftTeamsTeam;
+
 const LEADS_CHAT: MicrosoftTeamsChat = {
   id: "chat-leads",
   name: "On-call leads",
@@ -149,7 +154,7 @@ async function renderPart(data: {
         workspaceType={data.workspaceType || WorkspaceType.Slack}
         teams={[]}
         users={[]}
-        microsoftTeamsTeams={[OPS_TEAM]}
+        microsoftTeamsTeams={[OPS_TEAM, EXEC_TEAM]}
         microsoftTeamsChats={data.microsoftTeamsChats || []}
         numberPrefixes={{
           [NotificationRuleEventType.Incident]: "INC-",
@@ -907,5 +912,99 @@ describe("a security case rule's Destination half", () => {
     expect(
       await screen.findByTestId("notification-rule-summary"),
     ).toHaveTextContent("Name the channels this rule posts in.");
+  });
+});
+
+describe("Microsoft Teams multi-team existing channels", () => {
+  test("is hidden for Slack rules and shown for Microsoft Teams rules posting to existing channels", async () => {
+    await renderPart({
+      part: NotificationRuleFormPart.Destination,
+      workspaceType: WorkspaceType.Slack,
+      value: {
+        ...SAVED_RULE,
+        shouldPostToExistingChannel: true,
+        existingChannelNames: "#ops",
+      } as IncidentNotificationRule,
+    });
+
+    await screen.findByRole("switch", { name: /^Post to existing channels/ });
+    expect(
+      screen.queryByTestId("additional-teams-channels"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+
+    await renderPart({
+      part: NotificationRuleFormPart.Destination,
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      value: {
+        ...SAVED_RULE,
+        shouldCreateNewChannel: false,
+        shouldPostToExistingChannel: true,
+        existingTeam: OPS_TEAM.id,
+        existingChannelNames: "Incidents",
+      } as IncidentNotificationRule,
+    });
+
+    expect(
+      await screen.findByTestId("additional-teams-channels"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Add another team" }),
+    ).toBeVisible();
+  });
+
+  test("adds, updates, and removes additional Microsoft Teams rows and reflects all teams in the rule summary", async () => {
+    const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
+    const onChange: MockFunction = getJestMockFunction();
+
+    await renderPart({
+      part: NotificationRuleFormPart.Destination,
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      onChange,
+      value: {
+        ...SAVED_RULE,
+        shouldCreateNewChannel: false,
+        shouldPostToExistingChannel: true,
+        existingTeam: OPS_TEAM.id,
+        existingChannelNames: "Incidents",
+        additionalExistingTeamChannels: [
+          {
+            teamId: EXEC_TEAM.id,
+            channelNames: "General",
+          },
+        ],
+      } as IncidentNotificationRule,
+    });
+
+    expect(await screen.findByTestId("additional-team-row-0")).toBeVisible();
+    expect(summary()).toEqual([
+      "Posts updates in Incidents (Ops) and General (Executive).",
+    ]);
+
+    await user.click(screen.getByTestId("add-additional-team-button"));
+
+    await waitFor(() => {
+      const lastCall: IncidentNotificationRule | undefined = onChange.mock
+        .calls[onChange.mock.calls.length - 1]?.[0] as
+        | IncidentNotificationRule
+        | undefined;
+      expect(lastCall?.additionalExistingTeamChannels).toEqual([
+        { teamId: EXEC_TEAM.id, channelNames: "General" },
+        { teamId: "", channelNames: "" },
+      ]);
+    });
+
+    await user.click(screen.getByTestId("remove-additional-team-0"));
+
+    await waitFor(() => {
+      const lastCall: IncidentNotificationRule | undefined = onChange.mock
+        .calls[onChange.mock.calls.length - 1]?.[0] as
+        | IncidentNotificationRule
+        | undefined;
+      expect(lastCall?.additionalExistingTeamChannels).toEqual([
+        { teamId: "", channelNames: "" },
+      ]);
+    });
   });
 });

@@ -301,8 +301,9 @@ describe("the worker setting the page tells operators about", () => {
   const page: string = readPage("en", PAGE);
 
   test("is the variable the product reads, true unless set to false", () => {
+    // By the shared parser since #12876: false, in any case, turns it off.
     expect(readSource("Common/Server/EnvironmentConfig.ts")).toContain(
-      'process.env["RECEIVES_INGRESS_TRAFFIC"] !== "false"',
+      'parseBooleanEnvVar(\n  "RECEIVES_INGRESS_TRAFFIC",\n  true,\n);',
     );
     expect(page).toContain("a single OneUptime container needs nothing");
   });

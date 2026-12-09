@@ -8,7 +8,7 @@
  * entry's sourceDirectory of packages/Common/Types/InstallScripts, which the
  * App's Dockerfile copies from the repository. A folder the Dockerfile
  * forgets, or a file .dockerignore keeps out of the build context (all of
- * HelmChart/ is, but for the Kubernetes agent's diagnostic script), would be
+ * HelmChart/ is, but for the scripts served from it), would be
  * a 500 on every install, so this holds the Dockerfile, .dockerignore and
  * the development compose file to the list, and builds the copies for real
  * with BuildKit where Docker is available (CI's Ops job has it).
@@ -173,6 +173,26 @@ describe(".dockerignore", () => {
     expect(exception).toBeGreaterThan(helmChart);
   });
 
+  // The air-gapped image bundle script and diagnose.sh (#12817) too.
+  test("lets in every file an install script serves from HelmChart/", () => {
+    const helmChart = ignore.indexOf("HelmChart");
+    const served = INSTALL_SCRIPTS.filter((entry) => {
+      return entry.sourceDirectory.startsWith("HelmChart/");
+    }).flatMap((entry) => {
+      return entry.files.map((file) => {
+        return `${entry.sourceDirectory}/${file}`;
+      });
+    });
+
+    expect(served).toContain("HelmChart/Public/diagnose.sh");
+    for (const file of served) {
+      expect({ file, after: ignore.indexOf(`!${file}`) > helmChart }).toEqual({
+        file,
+        after: true,
+      });
+    }
+  });
+
   test("leaves agents/ in the context", () => {
     for (const line of ignore) {
       expect(line === "agents" || line.startsWith("agents/")).toBe(false);
@@ -193,6 +213,9 @@ describe("the development compose file", () => {
     expect(volumes).toContain("./agents:/usr/src/agents:ro");
     expect(volumes).toContain(
       "./HelmChart/Public/kubernetes-agent/troubleshoot.sh:/usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh:ro",
+    );
+    expect(volumes).toContain(
+      "./HelmChart/Public/diagnose.sh:/usr/src/HelmChart/Public/diagnose.sh:ro",
     );
   });
 
@@ -325,8 +348,9 @@ describeWithDocker("the copies, built with BuildKit", () => {
     walk(helmChart);
     /*
      * Only what an install script under HelmChart/ serves: the Kubernetes
-     * agent's troubleshooting script and, since #5656, the air-gapped image
-     * bundle script (/install/air-gapped).
+     * agent's troubleshooting script, since #5656 the air-gapped image
+     * bundle script (/install/air-gapped), and since #12817 diagnose.sh
+     * (/install/diagnose).
      */
     const served = INSTALL_SCRIPTS.filter((entry) => {
       return entry.sourceDirectory.startsWith("HelmChart/");
@@ -340,6 +364,7 @@ describeWithDocker("the copies, built with BuildKit", () => {
 
     expect(served).toEqual([
       "AirGap/install.sh",
+      "Public/diagnose.sh",
       "Public/kubernetes-agent/troubleshoot.sh",
     ]);
     expect(files.sort()).toEqual(served);

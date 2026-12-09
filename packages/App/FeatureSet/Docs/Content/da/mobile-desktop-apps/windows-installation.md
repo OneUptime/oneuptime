@@ -64,7 +64,7 @@ Klik på **Registrer enhed**, behold det foreslåede **Enhedsnavn**, for eksempe
 Klik på **Send testnotifikation** i dialogen **Browser registreret**. Vises der intet, så se på Windows' egne notifikationsindstillinger: se [Fejlfinding](#fejlfinding).
 :::
 
-En browser ringer ikke højere, end Windows tillader: den kan ikke tilsidesætte Forstyr ikke. Brug mobilappen med kritiske advarsler til alarmer, der skal vække dig: se [Android-installation](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs) eller [iOS-installation](/docs/mobile-desktop-apps/ios-installation#ring-igennem-lydløs).
+En browser ringer ikke højere, end Windows tillader: den kan ikke tilsidesætte Forstyr ikke. Brug mobilappen med kritiske advarsler til advarsler, der skal vække dig: se [Android-installation](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs) eller [iOS-installation](/docs/mobile-desktop-apps/ios-installation#ring-igennem-lydløs).
 
 På et selv-hostet OneUptime kræver browsernotifikationer serverens VAPID-nøgler: se [Push-notifikationer](/docs/self-hosted/push-notifications#selvhostet-opsætning).
 

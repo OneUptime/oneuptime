@@ -61,7 +61,15 @@ import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/Tel
 import TotpProbeGate, {
   ItemForProbeKind,
   ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE,
+  getOneTimeCodeStepNotRunMessage,
 } from "../../FeatureSet/Telemetry/Utils/TotpProbeGate";
+
+type AnyModule = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+function require_(modulePath: string): AnyModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+  return require(modulePath);
+}
 
 /*
  * A step that needs a one-time code goes only to a probe that makes one
@@ -247,6 +255,64 @@ describe("the sentence a step kept from an old probe says", () => {
       cause: ProbeFailureCause.ProbeTooOldForOneTimeCodes,
       values: {},
     });
+  });
+
+  /*
+   * #13061: every way to start or update a custom probe starts the release
+   * its OneUptime runs (#12960), which makes one-time codes. The latest
+   * release can be newer than a self-hosted OneUptime that has not
+   * upgraded yet, and may not be in the registry it pulls from.
+   */
+  test("names the release this OneUptime runs, and the latest only when it runs none", () => {
+    expect(getOneTimeCodeStepNotRunMessage("18.3.0")).toBe(
+      "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime 18.3.0, the release this OneUptime runs.",
+    );
+    expect(getOneTimeCodeStepNotRunMessage("v18.3.0")).toBe(
+      getOneTimeCodeStepNotRunMessage("18.3.0"),
+    );
+    expect(
+      readProbeFailureCause(getOneTimeCodeStepNotRunMessage("18.3.0")),
+    ).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
+      values: { version: "18.3.0" },
+    });
+
+    for (const serverVersion of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+      expect({
+        serverVersion,
+        message: getOneTimeCodeStepNotRunMessage(serverVersion),
+      }).toEqual({
+        serverVersion,
+        message:
+          "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to the latest OneUptime release.",
+      });
+    }
+  });
+
+  test("on a server that runs a release (APP_VERSION), every step kept says that release", () => {
+    const before: string | undefined = process.env["APP_VERSION"];
+    process.env["APP_VERSION"] = "18.3.0";
+
+    try {
+      jest.isolateModules(() => {
+        const gate: AnyModule = require_(
+          "../../FeatureSet/Telemetry/Utils/TotpProbeGate",
+        );
+
+        expect(gate.ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE).toBe(
+          "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime 18.3.0, the release this OneUptime runs.",
+        );
+        expect(gate.ONE_TIME_CODE_NEED.message).toBe(
+          gate.ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE,
+        );
+      });
+    } finally {
+      if (before === undefined) {
+        delete process.env["APP_VERSION"];
+      } else {
+        process.env["APP_VERSION"] = before;
+      }
+    }
   });
 });
 

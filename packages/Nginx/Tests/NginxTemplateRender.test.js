@@ -26,8 +26,11 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
   readTemplate,
   readNginxConf,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 const { defaultConfInPrefix } = require("./RealNginx");
@@ -155,6 +158,14 @@ function render(environment) {
     );
   }
 
+  if (env.NGINX_OTLP_GRPC !== "true") {
+    source = withoutOtlpGrpcPort(source);
+  }
+
+  if (env.NGINX_PROXY_PROTOCOL !== "true") {
+    source = withoutProxyProtocol(source);
+  }
+
   const shellFormat = Object.keys(env)
     .map((name) => {
       return `\${${name}}`;
@@ -227,6 +238,10 @@ function baseEnvironment(overrides = {}) {
     ...primaryServerNameEnvironment(host),
     ...overrides,
     ...primaryHttp2Environment(overrides.NGINX_HTTP2),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
   };
 }
 
@@ -563,7 +578,7 @@ test(
     );
 
     const aiMarker =
-      'location ~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {';
+      'location ~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {';
     const aiBlockStart = rendered.indexOf(aiMarker);
 
     assert.ok(

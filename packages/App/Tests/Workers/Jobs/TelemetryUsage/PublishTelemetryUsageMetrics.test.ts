@@ -18,7 +18,7 @@ import { TELEMETRY_USAGE_BUCKET_MINUTES } from "Common/Server/Utils/Telemetry/Te
  *      bucket;
  *   3. the sweep gets a deadline inside the job timeout, and the run's
  *      deadline to check between pages;
- *   4. the handler never throws.
+ *   4. a sweep that throws is logged, and fails the run (#12930).
  */
 
 type CronHandler = (deadline?: JobDeadline) => Promise<void>;
@@ -192,11 +192,13 @@ describe("the sweep", () => {
   });
 });
 
-describe("the handler never throws", () => {
-  test("a sweep that throws is logged", async () => {
+describe("a sweep that throws", () => {
+  test("is logged, and fails the run: the next run tries again", async () => {
     publishAllMock.mockRejectedValue(new Error("ClickHouse is down"));
 
-    await expect(runTick(new JobDeadline())).resolves.toBeUndefined();
+    await expect(runTick(new JobDeadline())).rejects.toThrow(
+      "ClickHouse is down",
+    );
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("the sweep failed"),

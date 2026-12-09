@@ -1,4 +1,11 @@
-import { beforeAll, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 import SSORouter from "../../../FeatureSet/Identity/API/SSO";
 import GlobalSSORouter from "../../../FeatureSet/Identity/API/GlobalSSO";
 import OIDCRouter from "../../../FeatureSet/Identity/API/OIDC";
@@ -11,6 +18,8 @@ import {
   signElement,
   toBase64,
 } from "./SamlTestKit";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import MasterAdminTwoFactorRequirement from "Common/Server/Utils/MasterAdminTwoFactorRequirement";
 import UserMiddleware, {
   RequestSession,
 } from "Common/Server/Middleware/UserAuthorization";
@@ -1517,6 +1526,79 @@ describe.each(SAML_FLOWS)(
       await signIn(flow, "browser");
 
       expect(kept()).toBeUndefined();
+    });
+  },
+);
+
+/*
+ * SINGLE SIGN-ON IS LEFT OUT OF TWO-FACTOR AUTHENTICATION REQUIRED OF EVERY
+ * MASTER ADMIN (#13125), as it is of one person's Require Two Factor Auth:
+ * the identity provider asks for its own second factor. While the server
+ * requires it, a master admin signing in through the server's own SAML or
+ * OpenID Connect provider is signed in with no second step after it, from
+ * a browser or the mobile app, and nothing on the way asks whether one is
+ * required.
+ */
+const GLOBAL_FLOWS: Array<Flow> = FLOWS.filter((flow: Flow): boolean => {
+  return (
+    flow.providerType === SsoProviderType.GlobalSSO ||
+    flow.providerType === SsoProviderType.GlobalOIDC
+  );
+});
+
+describe.each(GLOBAL_FLOWS)(
+  "$name of a master admin, while the server requires two-factor authentication of every master admin",
+  (flow: Flow) => {
+    let requirementAsked: Array<jest.SpyInstance> = [];
+
+    beforeEach(() => {
+      const masterAdmin: User = existingUser();
+      masterAdmin.isMasterAdmin = true;
+      userFindOneBy.mockResolvedValue(masterAdmin);
+
+      requirementAsked = [
+        jest
+          .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+          .mockResolvedValue(true),
+        jest
+          .spyOn(MasterAdminTwoFactorRequirement, "isRequiredOf")
+          .mockResolvedValue(true),
+        jest
+          .spyOn(MasterAdminTwoFactorRequirement, "isRequiredAsMasterAdmin")
+          .mockResolvedValue(true),
+      ];
+    });
+
+    afterEach(() => {
+      for (const spy of requirementAsked) {
+        spy.mockRestore();
+      }
+    });
+
+    test("from a browser, signs them in with no second step, and asks nothing of it", async () => {
+      const { cookies } = await signIn(flow, "browser");
+      const session: string | undefined = cookies[CookieUtil.getUserTokenKey()];
+
+      expect(session).toBeDefined();
+      expect(JSONWebToken.decodeJsonPayload(session!)).toEqual(
+        expect.objectContaining({
+          [PURPOSE_CLAIM]: JsonWebTokenPurpose.UserSession,
+          userId: USER_ID,
+          isMasterAdmin: true,
+        }),
+      );
+
+      for (const asked of requirementAsked) {
+        expect(asked).not.toHaveBeenCalled();
+      }
+    });
+
+    test("from the mobile app, signs them in with no second step, and asks nothing of it", async () => {
+      await signIn(flow, "mobile app");
+
+      for (const asked of requirementAsked) {
+        expect(asked).not.toHaveBeenCalled();
+      }
     });
   },
 );

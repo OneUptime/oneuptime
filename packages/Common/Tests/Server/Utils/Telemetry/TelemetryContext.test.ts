@@ -276,4 +276,49 @@ describe("TelemetryContext (telemetry disabled)", () => {
     }).not.toThrow();
     expect(TelemetryContext.getAttributes()).toEqual({});
   });
+
+  /*
+   * Docker Compose runs with telemetry disabled, and every log line of a
+   * request still carries its reference (#12829): a request's id is the one
+   * attribute kept.
+   */
+  test("a request's id is still kept, alone, for its log lines' reference", async () => {
+    const TelemetryContext: TelemetryContextClass = await load(true);
+
+    const inside: Record<string, string | number | boolean> =
+      TelemetryContext.runWithContext(
+        { requestId: "r1", projectId: "p1" },
+        () => {
+          return { ...TelemetryContext.getAttributes() };
+        },
+      );
+
+    expect(inside).toEqual({ requestId: "r1" });
+    expect(TelemetryContext.getAttributes()).toEqual({});
+  });
+
+  test("a scope inside a request keeps its id, and an isolated one does not", async () => {
+    const TelemetryContext: TelemetryContextClass = await load(true);
+
+    TelemetryContext.runWithContext({ requestId: "r1" }, () => {
+      expect(
+        TelemetryContext.runWithContext({ projectId: "p1" }, () => {
+          return { ...TelemetryContext.getAttributes() };
+        }),
+      ).toEqual({ requestId: "r1" });
+      expect(
+        TelemetryContext.runWithIsolatedContext({ projectId: "p1" }, () => {
+          return { ...TelemetryContext.getAttributes() };
+        }),
+      ).toEqual({});
+      expect(
+        TelemetryContext.runWithIsolatedContext({ requestId: "r2" }, () => {
+          return { ...TelemetryContext.getAttributes() };
+        }),
+      ).toEqual({ requestId: "r2" });
+
+      TelemetryContext.setAttributes({ userId: "u1" });
+      expect(TelemetryContext.getAttributes()).toEqual({ requestId: "r1" });
+    });
+  });
 });

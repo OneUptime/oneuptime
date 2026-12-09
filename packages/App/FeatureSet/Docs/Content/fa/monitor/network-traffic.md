@@ -58,6 +58,8 @@
 | PROBE_SFLOW_RECEIVER_PORT           | پورت sFlow؛ با `0` دیگر روی آن گوش داده نمی‌شود                     | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | دیتاگرام‌های پذیرفته‌شده در دقیقه، روی همهٔ دستگاه‌ها و پورت‌ها      | 6000    |
 
+برای `probe-1`، پرابی که یک OneUptime خودمیزبان با Docker Compose اجرا می‌کند، چهار متغیر نخست را در `config.env` با نام‌های `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`، `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`، `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` و `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` تنظیم کنید، سپس `npm start` را اجرا کنید.
+
 این ۶۰۰۰ دیتاگرام در دقیقه میان همهٔ دستگاه‌هایی که به پراب صادر می‌کنند تقسیم می‌شود. با صدها دستگاه، `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` را بالا ببرید یا دستگاه‌ها را میان چند پراب پخش کنید: دیتاگرام‌های بیش از حد دور ریخته می‌شوند و گزارش پراب می‌گوید چند تا (بخش [عیب‌یابی](#عیبیابی) را ببینید). یک شبکهٔ Meraki اصلاً به صدور نیازی ندارد: [Cisco Meraki بدون NetFlow](#cisco-meraki-بدون-netflow) را ببینید.
 
 ### Cisco IOS XE (Flexible NetFlow)

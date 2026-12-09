@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import * as fs from "fs";
 import * as path from "path";
+import ts from "typescript";
 import Span from "../../../../Models/AnalyticsModels/Span";
 import SpanService from "../../../../Server/Services/SpanService";
 import ServiceService from "../../../../Server/Services/ServiceService";
@@ -377,23 +378,50 @@ describe("Every span read in the AI toolbox", () => {
       };
     });
 
+  /*
+   * Where a file's code asks for its span scope,
+   * TelemetryReadAccess.getScope(Span, ...): a comment that names the call,
+   * as FeatureFlagTools' does (#13335), reads no span.
+   */
+  function spanScopeReads(file: string, source: string): Array<number> {
+    const tree: ts.SourceFile = ts.createSourceFile(
+      file,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const starts: Array<number> = [];
+
+    const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(tree) === "TelemetryReadAccess.getScope" &&
+        node.arguments[0]?.getText(tree) === "Span"
+      ) {
+        starts.push(node.getStart(tree));
+      }
+
+      ts.forEachChild(node, visit);
+    };
+
+    visit(tree);
+
+    return starts;
+  }
+
   test("works its span scope out through ToolArgs.spanScope", () => {
-    const SPAN_SCOPE: RegExp = /TelemetryReadAccess\.getScope\(\s*Span\b/g;
     let reads: number = 0;
 
     for (const { file, source } of sources) {
-      for (const match of source.matchAll(SPAN_SCOPE)) {
+      for (const start of spanScopeReads(file, source)) {
         reads++;
-        const before: string = source.slice(
-          Math.max(0, (match.index || 0) - 120),
-          match.index,
-        );
+        const before: string = source.slice(Math.max(0, start - 120), start);
         expect(`${file}: ${before}`).toContain("ToolArgs.spanScope(");
       }
     }
 
-    // TraceTools and ResourceTools read spans this way today.
-    expect(reads).toBeGreaterThanOrEqual(2);
+    // TraceTools, ResourceTools and FeatureFlagTools read spans this way today.
+    expect(reads).toBeGreaterThanOrEqual(3);
   });
 
   test("and a file that reads span rows holds a system run to it as well", () => {

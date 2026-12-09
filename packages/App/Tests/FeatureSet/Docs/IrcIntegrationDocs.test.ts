@@ -1958,7 +1958,7 @@ describe("whole runs of the step: what the page quotes is what it says", () => {
     );
   });
 
-  test(`"${TROUBLESHOOTING_TITLES[4]}": an untrusted certificate, and the page names NODE_EXTRA_CA_CERTS`, async () => {
+  test(`"${TROUBLESHOOTING_TITLES[4]}": an untrusted certificate, and the page names the setting that trusts a certificate authority on each install`, async () => {
     approveLoopback();
     const fakeServer: FakeIRCServer = await start({ tls: certificate });
 
@@ -1970,9 +1970,12 @@ describe("whole runs of the step: what the page quotes is what it says", () => {
     });
 
     expect(startsLike(message, TROUBLESHOOTING_TITLES[4] as string)).toBe(true);
-    expect(message).toContain("NODE_EXTRA_CA_CERTS");
+    // NODE_EXTRA_CA_CERTS in config.env reaches no container (#12974).
+    expect(message).toContain(
+      "TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes",
+    );
     expect(troubleshootingEntry(TROUBLESHOOTING_TITLES[4] as string)).toContain(
-      "`NODE_EXTRA_CA_CERTS`",
+      "`TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes",
     );
     expect(fakeServer.lines).toEqual([]);
   });

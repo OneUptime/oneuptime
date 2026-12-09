@@ -40,8 +40,9 @@ import {
   getSelfAddressedConsequence,
   getStatusConsequence,
   getStatusShortLabel,
-  getPagedMethods,
+  getDeliveredMethods,
   isPagedUnverifiedMethod,
+  isNotDeliveredOnly,
 } from "./ReadinessTypes";
 import {
   UNVERIFIED,
@@ -102,6 +103,17 @@ const getFix: (
     return {
       page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
       actionTitle: "Add a notification method",
+    };
+  }
+
+  /*
+   * A rule for every severity, but the last pages sent to one of their
+   * methods were not delivered (#12946): the fix is that method, not a rule.
+   */
+  if (isNotDeliveredOnly(user)) {
+    return {
+      page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      actionTitle: "Check your methods",
     };
   }
 
@@ -386,8 +398,13 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
     const isNotReachable: boolean =
       user.status === READINESS_STATUS_NOT_REACHABLE;
     const gaps: Array<ReadinessCoverageCellWire> = getCoverageGaps(user);
-    // What a page reaches: verified, or paged before it is verified (#12627).
-    const reachedMethods: Array<ReadinessMethodWire> = getPagedMethods(user);
+    /*
+     * What a page reaches: verified, or paged before it is verified (#12627),
+     * and not a method whose last pages were not delivered (#12946), which a
+     * reason above names.
+     */
+    const reachedMethods: Array<ReadinessMethodWire> =
+      getDeliveredMethods(user);
     const fix: ReadinessFix = getFix(user, gaps);
     const isCurrentUser: boolean =
       Boolean(currentUserId) && currentUserId === user.userId;

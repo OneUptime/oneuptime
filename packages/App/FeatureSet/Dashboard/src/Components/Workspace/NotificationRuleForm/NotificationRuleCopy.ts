@@ -453,6 +453,7 @@ export const NOTIFICATION_RULE_DESTINATION_TITLES: Readonly<
   [WorkspaceType.Slack]: translationKey("Then, in Slack"),
   [WorkspaceType.MicrosoftTeams]: translationKey("Then, in Microsoft Teams"),
   [WorkspaceType.Mattermost]: translationKey("Then, in Mattermost"),
+  [WorkspaceType.Matrix]: translationKey("Then, in Matrix"),
 };
 
 export const NOTIFICATION_RULE_DESTINATION_DESCRIPTION: string = translationKey(
@@ -471,6 +472,7 @@ export const POSTS_ONLY_DESTINATION_DESCRIPTIONS: Readonly<
     "The channels and chats the rule posts in.",
   ),
   [WorkspaceType.Mattermost]: translationKey("The channels the rule posts in."),
+  [WorkspaceType.Matrix]: translationKey("The rooms the rule posts in."),
 };
 
 export function getNotificationRuleDestinationDescription(data: {
@@ -661,6 +663,9 @@ export const EXISTING_CHANNEL_NAMES_DESCRIPTIONS: Readonly<
   [WorkspaceType.Mattermost]: translationKey(
     "Channel names, separated by commas. Add the OneUptime bot to a private channel first.",
   ),
+  [WorkspaceType.Matrix]: translationKey(
+    "Room names, aliases, or room IDs (!id:server), separated by commas. Invite the OneUptime bot to each room first.",
+  ),
 };
 
 export const TEAM_TITLE: string = translationKey("Team");
@@ -674,6 +679,18 @@ export const EXISTING_CHANNELS_TEAM_DESCRIPTION: string = translationKey(
 export const NEW_CHANNEL_TEAM_DESCRIPTION: string = translationKey(
   "The team the channel is created in.",
 );
+
+export const ADDITIONAL_TEAMS_TITLE: string =
+  translationKey("Additional Teams");
+
+export const ADDITIONAL_TEAMS_DESCRIPTION: string = translationKey(
+  "Post to existing channels in more Microsoft Teams teams with this same rule.",
+);
+
+export const ADD_ANOTHER_TEAM_BUTTON_TEXT: string =
+  translationKey("Add another team");
+
+export const REMOVE_TEAM_BUTTON_TEXT: string = translationKey("Remove team");
 
 /*
  * Slack installed for a whole Enterprise organization, added to two or
@@ -1225,6 +1242,9 @@ export const POSTS_ONLY_NOTHING_CHOSEN_SENTENCES: Readonly<
   [WorkspaceType.Mattermost]: translationKey(
     "Name the channels this rule posts in.",
   ),
+  [WorkspaceType.Matrix]: translationKey(
+    "Name the Matrix rooms this rule posts in.",
+  ),
 };
 
 // What is still to choose, while the rule posts nowhere.
@@ -1255,6 +1275,8 @@ export interface NotificationRuleSummaryInput {
   scheduleNames?: Array<string> | undefined;
   // The Microsoft Teams team the channel is created in, by its name.
   channelTeamName?: string | undefined;
+  // Microsoft Teams team names keyed by team id, for multi-team channel lists.
+  microsoftTeamsTeamNamesById?: Record<string, string> | undefined;
   /*
    * Slack installed for a whole Enterprise organization: the workspace the
    * channel is created in, and the one the channels it posts in are in, by
@@ -1377,9 +1399,67 @@ export function getNotificationRuleSummary(
   }
 
   if (rule.shouldPostToExistingChannel) {
-    const channels: Array<string> = getExistingChannelNames(
+    const primaryChannels: Array<string> = getExistingChannelNames(
       rule.existingChannelNames,
     );
+
+    const additionalEntries: Array<{
+      teamId: string;
+      channels: Array<string>;
+    }> = (rule.additionalExistingTeamChannels || [])
+      .map(
+        (entry: {
+          teamId: string;
+          channelNames: string;
+        }): { teamId: string; channels: Array<string> } => {
+          return {
+            teamId: entry?.teamId?.trim() || "",
+            channels: getExistingChannelNames(entry?.channelNames),
+          };
+        },
+      )
+      .filter((entry: { teamId: string; channels: Array<string> }): boolean => {
+        return entry.channels.length > 0;
+      });
+
+    const hasAdditionalTeams: boolean = additionalEntries.length > 0;
+    const teamNamesById: Record<string, string> =
+      input.microsoftTeamsTeamNamesById || {};
+
+    const formatTeamChannel: (
+      channelName: string,
+      teamId: string | undefined,
+    ) => string = (channelName: string, teamId: string | undefined): string => {
+      if (!hasAdditionalTeams) {
+        return channelName;
+      }
+
+      const teamName: string | undefined = teamId
+        ? teamNamesById[teamId]
+        : undefined;
+
+      return teamName ? `${channelName} (${teamName})` : channelName;
+    };
+
+    const channels: Array<string> = [];
+
+    for (const channelName of primaryChannels) {
+      const display: string = formatTeamChannel(channelName, rule.existingTeam);
+
+      if (!channels.includes(display)) {
+        channels.push(display);
+      }
+    }
+
+    for (const entry of additionalEntries) {
+      for (const channelName of entry.channels) {
+        const display: string = formatTeamChannel(channelName, entry.teamId);
+
+        if (!channels.includes(display)) {
+          channels.push(display);
+        }
+      }
+    }
 
     if (channels.length > 0) {
       sentences.push(

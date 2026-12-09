@@ -138,7 +138,7 @@ export default class MicrosoftGraphMailProvider implements MailProvider {
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     if (
       !emailServer.clientId ||
       !emailServer.clientSecret ||
@@ -193,6 +193,9 @@ export default class MicrosoftGraphMailProvider implements MailProvider {
     } finally {
       MicrosoftGraphMailProvider.releaseMailboxSlot(gateKey);
     }
+
+    // Graph's sendMail answers 202 with no id, and posts no events (#12950).
+    return null;
   }
 
   /*

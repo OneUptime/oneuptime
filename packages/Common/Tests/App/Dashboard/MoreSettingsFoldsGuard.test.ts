@@ -83,6 +83,11 @@ const MORE_SETTINGS_ONE_CARD: string = "MoreSettingsOneCard.test.tsx";
  * at a place.
  */
 const COVERED: Record<string, Coverage> = {
+  "packages/App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/ClosedLoopOverviewView.tsx":
+    {
+      suites: ["ClosedLoopOverviewView.test.tsx"],
+      drawnBy: "Components/AI/ClosedLoop/ClosedLoopOverviewView",
+    },
   "packages/App/FeatureSet/Dashboard/src/Components/TelemetryAi/TelemetryAiSettingsPage.tsx":
     {
       suites: [MORE_SETTINGS_ONE_CARD],
@@ -226,6 +231,18 @@ const COVERED: Record<string, Coverage> = {
     {
       suites: ["AdminCallSmsMoreSettings.test.tsx"],
       drawnBy: "Pages/Settings/CallSMS/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Telegram/Index.tsx":
+    {
+      suites: ["AdminTelegramSettingsPage.test.tsx"],
+      drawnBy: "Pages/Settings/Telegram/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/WhatsApp/Index.tsx":
+    {
+      suites: ["AdminWhatsAppSettingsPage.test.tsx"],
+      drawnBy: "Pages/Settings/WhatsApp/Index",
       suitesDir: "packages/Common/Tests/App/AdminDashboard",
     },
   "ee/AdminDashboard/SessionLength/SessionLengthSettingsPage.tsx": {

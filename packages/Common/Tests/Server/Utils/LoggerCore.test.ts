@@ -1,6 +1,8 @@
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import { REDACTED } from "../../../Server/Utils/LogRedaction";
+import ServerException from "../../../Types/Exception/ServerException";
 import { SeverityNumber } from "@opentelemetry/api-logs";
+import { inspect } from "util";
 import {
   afterEach,
   beforeEach,
@@ -65,6 +67,8 @@ jest.mock("../../../Server/Utils/Telemetry", () => {
 import logger, {
   getLogAttributesFromRequest,
   LogAttributes,
+  OPERATOR_NOTICE,
+  OPERATOR_NOTICE_ATTRIBUTE_KEY,
   RecentLogEntry,
 } from "../../../Server/Utils/Logger";
 import TelemetryContext from "../../../Server/Utils/Telemetry/TelemetryContext";
@@ -77,6 +81,22 @@ interface ConsoleSpy {
 }
 
 const FIXED_NOW: Date = new Date("2026-01-15T10:20:30.000Z");
+
+/*
+ * What console prints for a line logged at FIXED_NOW (#12829): the time and
+ * the level it was logged at, then the body.
+ */
+const LEVEL_OF: Record<LogMethod, string> = {
+  info: "INFO",
+  warn: "WARN",
+  error: "ERROR",
+  debug: "DEBUG",
+  trace: "TRACE",
+};
+
+function printed(method: LogMethod, body: string): string {
+  return `${FIXED_NOW.toISOString()} ${LEVEL_OF[method]} ${body}`;
+}
 
 let consoleSpies: Record<ConsoleMethod, ConsoleSpy>;
 
@@ -187,16 +207,53 @@ describe("Logger level filtering", () => {
 
     if (filterCase.shouldLog) {
       expect(consoleSpies[filterCase.method].mock.calls).toEqual([
-        [`message from ${filterCase.method}`],
+        [printed(filterCase.method, `message from ${filterCase.method}`)],
       ]);
       expect(totalConsoleCalls()).toBe(1);
       expect(logger.getRecentLogs().length).toBe(1);
       expect(mockTelemetryState.emitted.length).toBe(1);
     } else {
       expect(totalConsoleCalls()).toBe(0);
-      expect(logger.getRecentLogs()).toEqual([]);
       expect(mockTelemetryState.emitted).toEqual([]);
+      // A warning at LOG_LEVEL=ERROR is still kept for the support bundle (#12762).
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry): string => {
+          return entry.level;
+        }),
+      ).toEqual(
+        filterCase.method === "warn" &&
+          filterCase.level === ConfigLogLevel.ERROR
+          ? ["WARN"]
+          : [],
+      );
     }
+  });
+
+  test("LOG_LEVEL=ERROR keeps the latest warnings, redacted, where Diagnostic Logs and the support bundle read them", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn(
+      "Could not store telemetry for postgres://oneuptime:hunter2-very-secret@db:5432/oneuptime",
+    );
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
+
+    const kept: Array<RecentLogEntry> = logger.getRecentLogs();
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.level).toBe("WARN");
+    expect(kept[0]!.message).toContain("Could not store telemetry");
+    expect(kept[0]!.message).not.toContain("hunter2-very-secret");
+  });
+
+  test("LOG_LEVEL=OFF keeps nothing, a warning included", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.warn("quiet");
+    logger.error("quiet");
+
+    expect(logger.getRecentLogs()).toEqual([]);
   });
 
   test("each method records its own level name and exports its own severity", () => {
@@ -315,7 +372,7 @@ describe("Logger body serialisation", () => {
     });
   });
 
-  test("an object is printed as an object but recorded and exported as JSON", () => {
+  test("an object is printed as console prints an object but recorded and exported as JSON", () => {
     const body: { a: number; nested: { b: string } } = {
       a: 1,
       nested: { b: "two" },
@@ -323,20 +380,23 @@ describe("Logger body serialisation", () => {
 
     logger.info(body);
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toEqual(body);
-    expect(typeof consoleSpies.info.mock.calls[0]![0]).toBe("object");
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(
+      printed("info", inspect(body)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe(
       '{"a":1,"nested":{"b":"two"}}',
     );
     expect(lastEmitted().body).toBe('{"a":1,"nested":{"b":"two"}}');
   });
 
-  test("an Error without secrets reaches console as the same Error and is recorded by message", () => {
+  test("an Error without secrets reaches console with its stack, as console prints the Error, and is recorded by message", () => {
     const err: Error = new Error("disk full");
 
     logger.warn(err);
 
-    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(err);
+    expect(consoleSpies.warn.mock.calls[0]![0]).toBe(
+      printed("warn", inspect(err)),
+    );
     expect(logger.getRecentLogs()[0]!.message).toBe("disk full");
     expect(lastEmitted().body).toBe("disk full");
   });
@@ -376,7 +436,7 @@ describe("Logger body serialisation", () => {
       logger.info(hostile);
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(REDACTED);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", REDACTED));
     expect(logger.getRecentLogs()[0]!.message).toBe(REDACTED);
   });
 
@@ -397,7 +457,7 @@ describe("Logger body serialisation", () => {
     const recorded: string = logger.getRecentLogs()[0]!.message;
     expect(recorded).toBe(`${"x".repeat(4000)}… (truncated)`);
     expect(lastEmitted().body).toBe(long);
-    expect(consoleSpies.info.mock.calls[0]![0]).toBe(long);
+    expect(consoleSpies.info.mock.calls[0]![0]).toBe(printed("info", long));
   });
 });
 
@@ -447,6 +507,215 @@ describe("Logger recent-log ring buffer", () => {
     expect(entries.length).toBe(1000);
     expect(entries[0]!.message).toBe("m257");
     expect(entries[entries.length - 1]!.message).toBe("m1256");
+  });
+});
+
+/*
+ * What OneUptime Health > Diagnostic Logs reads of each line (#12827): the
+ * request it was written in, the stack of the Error it logged, and each
+ * line as it is kept, for the fleet's log in Valkey and for the lines a
+ * probe or the Runner sends with its check-in.
+ */
+describe("Logger recent-log references, stacks and listener", () => {
+  const REQUEST_ID: string = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+
+  beforeEach((): void => {
+    setLevel(ConfigLogLevel.INFO);
+  });
+
+  afterEach((): void => {
+    logger.setRecentLogListener(null);
+  });
+
+  test("a line written in a request keeps the request's reference, from the context or the attributes", () => {
+    TelemetryContext.runWithContext({ requestId: REQUEST_ID }, (): void => {
+      logger.warn("in a request");
+    });
+    logger.error("passed with the line", { requestId: REQUEST_ID });
+    logger.info("outside any request");
+
+    expect(
+      logger.getRecentLogs().map((entry: RecentLogEntry) => {
+        return entry.reference;
+      }),
+    ).toEqual(["1a2b3c4d", "1a2b3c4d", undefined]);
+    expect(Object.keys(logger.getRecentLogs()[2]!)).toEqual([
+      "time",
+      "level",
+      "message",
+    ]);
+  });
+
+  test("a line that logged an Error keeps its stack beside its message", () => {
+    const error: Error = new Error("disk full");
+
+    logger.error(error);
+
+    const entry: RecentLogEntry = logger.getRecentLogs()[0]!;
+    expect(entry.message).toBe("disk full");
+    expect(entry.stack).toBe(error.stack);
+    expect(entry.stack).toContain("\n    at ");
+  });
+
+  test("an Error with fields of its own keeps its redacted stack, never a secret field", () => {
+    const error: Error & { password?: string } = new Error("query failed");
+    error.password = "hunter2";
+
+    logger.error(error);
+
+    const entry: RecentLogEntry = logger.getRecentLogs()[0]!;
+    expect(entry.stack).toContain("Error: query failed");
+    expect(entry.stack).toContain("\n    at ");
+    expect(JSON.stringify(entry)).not.toContain("hunter2");
+  });
+
+  test("a stack longer than its most is cut and said to be", () => {
+    const error: Error = new Error("deep");
+    error.stack = `Error: deep\n${"    at frame\n".repeat(1000)}`;
+
+    logger.error(error);
+
+    const stack: string = logger.getRecentLogs()[0]!.stack!;
+    expect(stack.length).toBe(8000 + "… (truncated)".length);
+    expect(stack.endsWith("… (truncated)")).toBe(true);
+  });
+
+  test("a plain object with a stack field but no name is not taken for an Error", () => {
+    logger.warn({ stack: "not an error", depth: 3 });
+
+    expect(logger.getRecentLogs()[0]!.stack).toBeUndefined();
+  });
+
+  test("the listener is told of each kept line, as it is kept", () => {
+    const told: Array<RecentLogEntry> = [];
+
+    logger.setRecentLogListener((entry: RecentLogEntry): void => {
+      told.push(entry);
+    });
+
+    logger.info("one");
+    logger.warn("two", { requestId: REQUEST_ID });
+
+    expect(told).toEqual(logger.getRecentLogs());
+    expect(told[1]).toEqual({
+      time: FIXED_NOW.toISOString(),
+      level: "WARN",
+      message: "two",
+      reference: "1a2b3c4d",
+    });
+  });
+
+  test("a listener that throws never breaks logging, and a line it logs is not handed back to it", () => {
+    let calls: number = 0;
+
+    logger.setRecentLogListener((): void => {
+      calls++;
+      logger.error("the listener itself logged");
+      throw new Error("listener exploded");
+    });
+
+    expect((): void => {
+      logger.warn("still logged");
+    }).not.toThrow();
+
+    expect(calls).toBe(1);
+    expect(
+      logger.getRecentLogs().map((entry: RecentLogEntry): string => {
+        return entry.message;
+      }),
+    ).toEqual(["still logged", "the listener itself logged"]);
+
+    logger.setRecentLogListener(null);
+    logger.warn("no one told");
+    expect(calls).toBe(1);
+  });
+
+  test("getRecentLogsSince gives the lines kept after an earlier count, those the ring still holds", () => {
+    logger.info("before");
+
+    const count: number = logger.getRecordedCount();
+
+    expect(logger.getRecentLogsSince(count)).toEqual([]);
+
+    logger.info("after one");
+    logger.warn("after two");
+
+    expect(logger.getRecordedCount()).toBe(count + 2);
+    expect(
+      logger.getRecentLogsSince(count).map((entry: RecentLogEntry) => {
+        return entry.message;
+      }),
+    ).toEqual(["after one", "after two"]);
+
+    // A count from the future, or nonsense, gives nothing rather than everything.
+    expect(logger.getRecentLogsSince(count + 99)).toEqual([]);
+    expect(logger.getRecentLogsSince(-5).length).toBe(3);
+  });
+});
+
+describe("Logger OPERATOR_NOTICE", () => {
+  /*
+   * A line an operator must see whatever LOG_LEVEL says, at its own level:
+   * only OFF silences it (#12873, #12762, #12884).
+   */
+  const quietLevels: Array<{
+    level: ConfigLogLevel;
+    method: "info" | "warn" | "debug";
+  }> = [
+    { level: ConfigLogLevel.ERROR, method: "info" },
+    { level: ConfigLogLevel.ERROR, method: "warn" },
+    { level: ConfigLogLevel.WARN, method: "info" },
+    { level: ConfigLogLevel.INFO, method: "debug" },
+  ];
+
+  test.each(quietLevels)(
+    "at LOG_LEVEL=$level, $method() with OPERATOR_NOTICE is written, recorded and exported at its own level",
+    (row: { level: ConfigLogLevel; method: "info" | "warn" | "debug" }) => {
+      setLevel(row.level);
+
+      logger[row.method]("an operator must see this", OPERATOR_NOTICE);
+
+      expect(consoleSpies[row.method].mock.calls.length).toBe(1);
+      expect(totalConsoleCalls()).toBe(1);
+      expect(
+        logger.getRecentLogs().map((entry: RecentLogEntry) => {
+          return entry.level;
+        }),
+      ).toEqual([row.method.toUpperCase()]);
+      expect(lastEmitted().severityText).toBe(row.method.toUpperCase());
+    },
+  );
+
+  test("at LOG_LEVEL=OFF, OPERATOR_NOTICE writes nothing", () => {
+    setLevel(ConfigLogLevel.OFF);
+
+    logger.info("quiet", OPERATOR_NOTICE);
+    logger.warn("quiet", OPERATOR_NOTICE);
+    logger.error("quiet", OPERATOR_NOTICE);
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(logger.getRecentLogs()).toEqual([]);
+    expect(mockTelemetryState.emitted).toEqual([]);
+  });
+
+  test("the switch is never written to a sink, and the line's own attributes are", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.warn("refused", { ...OPERATOR_NOTICE, requestId: "req-1" });
+
+    expect(lastEmitted().attributes).toEqual({ requestId: "req-1" });
+    expect(Object.keys(lastEmitted().attributes || {})).not.toContain(
+      OPERATOR_NOTICE_ATTRIBUTE_KEY,
+    );
+  });
+
+  test("without the switch, a line below the level is still dropped", () => {
+    setLevel(ConfigLogLevel.ERROR);
+
+    logger.info("routine");
+
+    expect(totalConsoleCalls()).toBe(0);
+    expect(mockTelemetryState.emitted).toEqual([]);
   });
 });
 
@@ -522,6 +791,103 @@ describe("Logger telemetry export", () => {
     expect(typeof exported?.["exception.stacktrace"]).toBe("string");
   });
 
+  /*
+   * Every OneUptime Exception carries a field of its own (its code), so
+   * redaction hands the sinks a plain copy of it, not the Exception (#13045):
+   * its type and its redacted stack are still exported.
+   */
+  test("error() exports the type and the stack of a OneUptime Exception, which redaction copies (#13045)", () => {
+    const exception: ServerException = new ServerException(
+      "The queue could not be read.",
+    );
+
+    logger.error(exception);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("ServerException");
+    expect(exported?.["exception.stacktrace"]).toBe(exception.stack);
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "The queue could not be read.\n    at ",
+    );
+  });
+
+  test("error() exports the type and the redacted stack of a driver's error with fields, and none of its secrets (#13045)", () => {
+    class QueryFailedError extends Error {
+      public query: string = "SELECT * FROM users WHERE password = $1";
+      public parameters: Array<string> = ["hunter2-super-secret"];
+    }
+
+    const error: QueryFailedError = new QueryFailedError(
+      "could not connect: password=hunter2-super-secret",
+    );
+
+    logger.error(error);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("QueryFailedError");
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "could not connect: password=",
+    );
+    expect(String(exported?.["exception.stacktrace"])).toContain("\n    at ");
+    expect(JSON.stringify(lastEmitted())).not.toContain("hunter2-super-secret");
+  });
+
+  test("error() exports the type of an error whose name is its own, and the stack of one redaction turned into its text (#13045)", () => {
+    const named: Error & { detail?: string } = new Error("no such row");
+    named.name = "EntityNotFoundError";
+    named.detail = "users";
+
+    logger.error(named);
+
+    expect(lastEmitted().attributes?.["exception.type"]).toBe(
+      "EntityNotFoundError",
+    );
+
+    // No field, but a secret in its message: the sinks get its redacted stack.
+    const leaky: TypeError = new TypeError(
+      "fetch failed: password=hunter2-super-secret",
+    );
+
+    logger.error(leaky);
+
+    const exported: Record<string, string | number | boolean> | undefined =
+      lastEmitted().attributes;
+
+    expect(exported?.["exception.type"]).toBe("TypeError");
+    expect(String(exported?.["exception.stacktrace"])).toContain(
+      "TypeError: fetch failed: password=",
+    );
+    expect(JSON.stringify(lastEmitted())).not.toContain("hunter2-super-secret");
+  });
+
+  test("error() keeps the exception attributes a caller passed, and a text or an object logs none (#13045)", () => {
+    logger.error(new ServerException("boom"), {
+      "exception.type": "QueueReadFailure",
+      "exception.stacktrace": "given by the caller",
+    });
+
+    expect(lastEmitted().attributes).toMatchObject({
+      "exception.type": "QueueReadFailure",
+      "exception.stacktrace": "given by the caller",
+    });
+
+    logger.error("Queue job failed: connection refused");
+    logger.error({ name: "NotAnError", stack: "a field, not a stack" });
+
+    for (const record of mockTelemetryState.emitted.slice(-2)) {
+      expect(Object.keys(record.attributes || {})).not.toContain(
+        "exception.type",
+      );
+      expect(Object.keys(record.attributes || {})).not.toContain(
+        "exception.stacktrace",
+      );
+    }
+  });
+
   test("a throwing attribute getter does not drop the other attributes", () => {
     const attrs: LogAttributes = {
       requestId: "req-keep",
@@ -563,7 +929,9 @@ describe("Logger telemetry export", () => {
 
     logger.info("offline");
 
-    expect(consoleSpies.info.mock.calls).toEqual([["offline"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "offline")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(1);
     expect(mockTelemetryState.emitted).toEqual([]);
   });
@@ -577,7 +945,9 @@ describe("Logger telemetry export", () => {
       logger.emit({ body: "x", severityNumber: SeverityNumber.INFO });
     }).not.toThrow();
 
-    expect(consoleSpies.info.mock.calls).toEqual([["still fine"]]);
+    expect(consoleSpies.info.mock.calls).toEqual([
+      [printed("info", "still fine")],
+    ]);
     expect(logger.getRecentLogs().length).toBe(2);
   });
 });

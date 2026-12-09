@@ -48,12 +48,18 @@ interface MockAuthState {
     name?: string;
     domain?: string;
   } | null;
+  /*
+   * Since when the workspace refuses OneUptime's posts, and what it said
+   * (#12939). Nothing, as a connection that works.
+   */
+  broken: { since: Date; reason: string } | null;
 }
 
 const mockAuthState: MockAuthState = {
   isProjectConnected: true,
   isUserConnected: false,
   teamsOrganization: null,
+  broken: null,
 };
 
 const deleteItemMock: MockFunction = getJestMockFunction();
@@ -180,6 +186,12 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
                     },
                     workspaceProjectId:
                       mockAuthState.teamsOrganization?.tenantId,
+                    ...(mockAuthState.broken
+                      ? {
+                          brokenSince: mockAuthState.broken.since,
+                          brokenReason: mockAuthState.broken.reason,
+                        }
+                      : {}),
                     miscData: {
                       teamName: "Acme",
                       adminConsentGranted: true,
@@ -265,8 +277,10 @@ import MicrosoftTeamsIntegration, {
   getMicrosoftTeamsAppLink,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegration";
 import SlackIntegration from "../../../../App/FeatureSet/Dashboard/src/Components/Slack/SlackIntegration";
+import { WORKSPACE_BROKEN_STATUS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceBrokenStatus";
 import ConnectedWorkspaces from "../../../../App/FeatureSet/Dashboard/src/Utils/Workspace/ConnectedWorkspaces";
 import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import OneUptimeDate from "../../../Types/Date";
 import { ConnectStartPage } from "../../../Types/Workspace/ConnectCallback";
 
 /*
@@ -358,6 +372,7 @@ beforeEach(() => {
   mockAuthState.isProjectConnected = true;
   mockAuthState.isUserConnected = false;
   mockAuthState.teamsOrganization = null;
+  mockAuthState.broken = null;
   deleteItemMock.mockReset();
   deleteItemMock.mockResolvedValue(undefined as never);
   apiGetMock.mockReset();
@@ -738,6 +753,125 @@ const CONSENT_AT_ANY_ORGANIZATION: string =
 function routeOf(call: Array<unknown>): string {
   return String((call[0] as { url?: unknown } | undefined)?.url || "");
 }
+
+/*
+ * A CONNECTION THE WORKSPACE STOPPED TAKING POSTS FROM (#12939).
+ *
+ * The app uninstalled in Slack, its token revoked, OneUptime turned off by
+ * a Microsoft Teams admin: the posts write it down, and the project's card
+ * says so - Not working, since when, in the workspace's own words - with
+ * Connect Again as its one main action, beside its ⋯. A connection that
+ * works says nothing of the kind.
+ */
+describe("a connection Slack or Microsoft Teams refuses OneUptime's posts on", () => {
+  const SINCE: Date = new Date("2026-12-04T09:12:00.000Z");
+
+  function statusIn(testId: string): HTMLElement {
+    return within(screen.getByTestId(testId)).getByTestId(
+      WORKSPACE_BROKEN_STATUS_TEST_ID,
+    );
+  }
+
+  function sinceIn(testId: string): string {
+    return (
+      within(statusIn(testId)).getByTestId(
+        `${WORKSPACE_BROKEN_STATUS_TEST_ID}-since`,
+      ).textContent || ""
+    );
+  }
+
+  test("Slack: Not working, since when and what Slack said, and Connect Again beside the ⋯", async () => {
+    mockAuthState.broken = { since: SINCE, reason: "token_revoked" };
+    await renderSlack("project");
+
+    expect(cardIn("slack-project-connection")).toEqual({
+      ...SLACK_PROJECT_CARD,
+      buttons: ["Connect Again"],
+    });
+    expect(statusIn("slack-project-connection").textContent).toContain(
+      "Not working",
+    );
+    expect(sinceIn("slack-project-connection")).toBe(
+      `Not working since ${OneUptimeDate.getDateAsLocalShortDateTimeString(SINCE)}: Slack said token_revoked`,
+    );
+    expect(statusIn("slack-project-connection").textContent).toContain(
+      "Slack refuses OneUptime's posts, so the messages your notification rules post there don't arrive. Connect Slack again: your notification rules are kept, and post again once it is connected.",
+    );
+    // The ⋯ is as it was.
+    expect(await openMoreMenu("Manage the Slack connection")).toEqual(
+      SLACK_PROJECT_MENU,
+    );
+  });
+
+  test("Slack: Connect Again installs the app again, Slack sending the browser back here", async () => {
+    mockAuthState.broken = { since: SINCE, reason: "app_uninstalled" };
+    apiGetMock.mockResolvedValue({
+      data: { authorizationUrl: "https://slack.com/oauth/v2/authorize?x=1" },
+    } as never);
+    await renderSlack("project");
+
+    await click("Connect Again");
+
+    expect(
+      apiGetMock.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(
+          (call[0] as { url?: unknown } | undefined)?.url || "",
+        ).includes("/slack/install-url");
+      }),
+    ).toBe(true);
+    expect(navigateMock).toHaveBeenCalledTimes(1);
+    expect(String(navigateMock.mock.calls[0]![0])).toBe(
+      "https://slack.com/oauth/v2/authorize?x=1",
+    );
+  });
+
+  test("Slack: a connection that works says nothing of the kind", async () => {
+    await renderSlack("project");
+
+    expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    expect(allButtons()).not.toContain("Connect Again");
+  });
+
+  test("Slack: on User Settings, where no project card is drawn, nothing of it", async () => {
+    mockAuthState.broken = { since: SINCE, reason: "token_revoked" };
+    await renderSlack("user");
+
+    expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    expect(allButtons()).not.toContain("Connect Again");
+  });
+
+  test("Microsoft Teams: Not working, in Microsoft Teams' words, and Connect Again asks for consent again", async () => {
+    mockAuthState.broken = { since: SINCE, reason: "403 BotDisabledByAdmin" };
+    await renderTeams("project");
+
+    expect(cardIn("microsoft-teams-project-connection")).toEqual({
+      ...TEAMS_PROJECT_CARD,
+      buttons: ["Connect Again"],
+    });
+    expect(sinceIn("microsoft-teams-project-connection")).toBe(
+      `Not working since ${OneUptimeDate.getDateAsLocalShortDateTimeString(SINCE)}: Microsoft Teams said 403 BotDisabledByAdmin`,
+    );
+
+    await click("Connect Again");
+
+    expect(
+      apiGetMock.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(
+          (call[0] as { url?: unknown } | undefined)?.url || "",
+        ).includes("/microsoft-teams/admin-consent");
+      }),
+    ).toBe(true);
+  });
+
+  test("Microsoft Teams: a connection that works says nothing of the kind", async () => {
+    await renderTeams("project");
+
+    expect(screen.queryByTestId(WORKSPACE_BROKEN_STATUS_TEST_ID)).toBeNull();
+    expect(cardIn("microsoft-teams-project-connection")).toEqual(
+      TEAMS_PROJECT_CARD,
+    );
+  });
+});
 
 describe("Microsoft Teams: the organization the project is connected to", () => {
   test("its name and domain, on the project's card and on yours as the organization to sign in to", async () => {

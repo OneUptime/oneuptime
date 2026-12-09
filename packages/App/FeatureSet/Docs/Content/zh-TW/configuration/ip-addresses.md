@@ -49,13 +49,10 @@ curl -s https://oneuptime.com/ip-whitelist | jq -r '.ipWhitelist[]'
 ipWhitelist: "203.0.113.1,203.0.113.2"
 ```
 @tab Docker Compose
-`config.env` 不會把這個設定傳給應用程式。請在 `docker-compose.yml` 旁邊的 `docker-compose.override.yml` 中，把它加入 `app` 服務的環境變數，然後重新啟動 OneUptime：
+在 `config.env` 中設定 `IP_WHITELIST`，然後再次執行 `npm start`：
 
-```yaml title="docker-compose.override.yml"
-services:
-  app:
-    environment:
-      IP_WHITELIST: "203.0.113.1,203.0.113.2"
+```bash title="config.env"
+IP_WHITELIST=203.0.113.1,203.0.113.2
 ```
 :::
 

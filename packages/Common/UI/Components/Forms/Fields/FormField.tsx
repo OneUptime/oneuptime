@@ -909,6 +909,8 @@ const FormField: <T extends GenericObject>(
                 heldValueQuery={props.field.dropdownModal.heldValueQuery}
                 searchFields={props.field.dropdownModal.searchFields}
                 descriptionField={props.field.dropdownModal.descriptionField}
+                extraSelect={props.field.dropdownModal.extraSelect}
+                formatOption={props.field.dropdownModal.formatOption}
                 allowQuickCreate={
                   props.field.dropdownModal.allowQuickCreate !== undefined
                     ? props.field.dropdownModal.allowQuickCreate

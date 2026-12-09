@@ -122,9 +122,22 @@ const database: string = `entity_scoped_sparklines_test_${process.pid}_${Date.no
 
 const MINUTE_IN_MS: number = 60 * 1000;
 
+/*
+ * The suite's now: half a minute into the minute it loaded in, taken once.
+ * Every window is the hour up to it, not up to the wall clock when its test
+ * runs. The stored minutes end where the clock was at load, so a window
+ * read later lost a stored minute at its start for each minute the run had
+ * taken by then: on a busy runner a cluster's rows, read a minute after the
+ * module loaded, held 58 of the hour's minutes. Half a minute in, the hour
+ * starts after the points of the minute it starts in (ten and twenty
+ * seconds into each), so the raw rows and a rollup read the same 59.
+ */
+const NOW_IN_MS: number =
+  Math.floor(Date.now() / MINUTE_IN_MS) * MINUTE_IN_MS + MINUTE_IN_MS / 2;
+
 // The newest stored minute: a whole minute before now, so it is complete.
 const NEWEST_MINUTE_IN_MS: number =
-  Math.floor(Date.now() / MINUTE_IN_MS) * MINUTE_IN_MS - MINUTE_IN_MS;
+  Math.floor(NOW_IN_MS / MINUTE_IN_MS) * MINUTE_IN_MS - MINUTE_IN_MS;
 const STORED_MINUTES: number = 90;
 
 const retentionDate: string = OneUptimeDate.toClickhouseDateTime(
@@ -521,10 +534,23 @@ function storedMinutesWhollyIn(window: InBetween<Date>): Array<string> {
   return minutes;
 }
 
-// The last hour, as the list's default range reads it.
+/*
+ * Each window its own, a millisecond on from the one before, as the clock
+ * made them: the list answers a batched read like one it sent in the last
+ * 8 s from its cache (MetricUtil's AGGREGATE_RESULT_TTL_MS), and each test's
+ * read is to reach ClickHouse. Every window here ends in the same second,
+ * so each starts after the points of the minute it starts in.
+ */
+let windowsRead: number = 0;
+
+// The last hour, as the list's default range reads it, up to the suite's now.
 function pastHour(): InBetween<Date> {
-  const now: Date = new Date();
-  return new InBetween<Date>(new Date(now.getTime() - 60 * MINUTE_IN_MS), now);
+  windowsRead += 1;
+  const endMs: number = NOW_IN_MS + windowsRead;
+  return new InBetween<Date>(
+    new Date(endMs - 60 * MINUTE_IN_MS),
+    new Date(endMs),
+  );
 }
 
 // The statements MetricService runs while `read` runs.
@@ -687,6 +713,9 @@ integration("an entity's Metrics tab reads its sparklines together", () => {
 
       test("every row's sparkline is the one its own request read", async () => {
         const window: InBetween<Date> = pastHour();
+        // The hour's minutes but the one it starts in, every one of them stored.
+        const storedMinutes: Array<string> = storedMinutesWhollyIn(window);
+        expect(storedMinutes).toHaveLength(59);
 
         const eachOnItsOwn: Map<string, AggregatedResult> =
           await readEachRowOnItsOwn({
@@ -703,8 +732,12 @@ integration("an entity's Metrics tab reads its sparklines together", () => {
 
         for (const name of PAGE_OF_NAMES) {
           const expected: Array<Point> = pointsOf(eachOnItsOwn.get(name));
-          // An hour of minutes, give or take the minute now is in.
-          expect(expected.length).toBeGreaterThanOrEqual(59);
+          // A point in each of them, as the row's own request read it.
+          expect(
+            expected.map((point: Point): string => {
+              return point.time;
+            }),
+          ).toEqual(storedMinutes);
           expect(pointsOf(together.get(name))).toEqual(expected);
         }
       });
@@ -783,19 +816,18 @@ integration("an entity's Metrics tab reads its sparklines together", () => {
        * from the window's start on, so leaves that minute out, where the raw
        * rows hold its points from the window's start. A row read with the
        * histogram had a point more whenever the window started before that
-       * minute's points, ten seconds in here: by the clock, a run in six.
-       * So each row is held to its own read over the minutes wholly in the
-       * window, every one of them stored.
+       * minute's points, ten seconds in here: a run in six, when the window
+       * ended at the clock. The suite's now is half a minute in, after them,
+       * but a reader's window starts anywhere, so each row is held to its
+       * own read over the minutes wholly in the window, every one of them
+       * stored.
        */
       test("a page with a histogram among its rows reads each row's whole minutes as its own request did", async () => {
         const names: Array<string> = [HISTOGRAM_NAME, ...PAGE_OF_NAMES];
         const window: InBetween<Date> = pastHour();
         const wholeMinutes: Array<string> = storedMinutesWhollyIn(window);
-        /*
-         * All of the hour's but the one it starts in, and but the one this
-         * runs in when that is the minute after the rows were stored.
-         */
-        expect(wholeMinutes.length).toBeGreaterThanOrEqual(58);
+        // All of the hour's but the one it starts in.
+        expect(wholeMinutes).toHaveLength(59);
         const ofWholeMinutes: (points: Array<Point>) => Array<Point> = (
           points: Array<Point>,
         ): Array<Point> => {

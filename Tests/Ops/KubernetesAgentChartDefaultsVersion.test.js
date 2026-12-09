@@ -65,7 +65,12 @@ function stampCommand() {
       return line.trim();
     })
     .filter((line) => {
-      return line.startsWith("sed ") && line.includes("chartDefaultsVersion");
+      // The oneuptime chart's is stamped in the same step (#12863).
+      return (
+        line.startsWith("sed ") &&
+        line.includes("chartDefaultsVersion") &&
+        line.endsWith(" kubernetes-agent/values.yaml")
+      );
     });
   expect(lines).toHaveLength(1);
   const match = lines[0].match(

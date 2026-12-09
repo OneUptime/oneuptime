@@ -90,7 +90,7 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 | **Scheman** | **Jourscheman**, **Tidslinje för jourscheman**, **Användaråsidosättningar**: vem som täcker upp för någon medan hen är borta, **Helgdagskalendrar**: helgdagar inlagda en gång för de lager och arbetstider som hoppar över dem, och **Kalenderflöden** |
 | **Avancerad** | **Exekveringsloggar** och **Arkiverade policyer** |
 | **Rapporter** | **Användarens jourtid**: hur länge varje person hade jour |
-| **Arbetsyta** | **Slack**, **Microsoft Teams** och **Mattermost**: regler som publicerar jourhändelser i en kanal |
+| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**: regler som publicerar jourhändelser i en kanal |
 | **Inställningar** | **Anpassade fält**, **Etikettregler** och **Ägarregler** |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: jour konfigurerad från kod |
 
@@ -101,7 +101,7 @@ När du har jour för en policy visar klockan uppe till höger det. Klicka på d
 ## Felsökning
 
 :::details Ingen larmades för en ny incident
-Öppna incidentens sida **Jourexekveringar**. Är den tom hade incidenten ingen jourpolicy: ingen valdes på den, och ingen jourregel matchade den. En körning med **Exekvering slutförd - ingen aviserad** gick igenom varje eskaleringsregel utan att hitta någon: oftast ett schema där ingen har jour. Se [Exekveringsloggar](/docs/on-call/policies#exekveringsloggar). En körning med **Väntar** väntar på arbetstid för en jourregel inställd på **Endast under arbetstid** och larmar ingen förrän den börjar.
+Öppna incidentens sida **Jourexekveringar**. Är den tom hade incidenten ingen jourpolicy: ingen valdes på den, och ingen jourregel matchade den. En körning med **Exekvering slutförd - ingen aviserad** gick igenom varje eskaleringsregel utan att hitta någon: oftast ett schema där ingen har jour. Se [Exekveringsloggar](/docs/on-call/policies#exekveringsloggar). En körning med **Väntar** väntar på arbetstid för en jourregel inställd på **Endast under arbetstid** och larmar ingen förrän den börjar. En körning som inte hittade någon medan ett schema var utanför jourtid väntar i stället på det schemats [jourtider](/docs/on-call/schedules#jourtider).
 :::
 
 :::details Någon larmades på fel kanal, eller inte alls

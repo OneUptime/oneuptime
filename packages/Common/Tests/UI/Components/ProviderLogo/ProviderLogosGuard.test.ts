@@ -267,6 +267,10 @@ const MULTICOLOUR_KEPT: ReadonlyArray<KeptOnPurpose> = [
     file: "packages/App/FeatureSet/Dashboard/src/Components/Dashboard/Components/ValueWidgetView.tsx",
     why: "a value widget's sparkline: two tints of a chart's fill, not a mark",
   },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/CapacityTrend.tsx",
+    why: "a limit's last 30 days on OneUptime Health (#12799): a chart's gridlines, the rule at the point read and the ring of its end dot, not a mark",
+  },
 ];
 
 function isExampleHost(hostname: string): boolean {

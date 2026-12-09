@@ -14,6 +14,8 @@ import ts from "typescript";
  *   App.addDefaultRoutes), and only then does the process start recording
  *   that OneUptime is receiving (InstanceReceivingHeartbeat.start): the time
  *   before that record is time OneUptime was not receiving.
+ * - Once it is open, the process records that it started, for OneUptime
+ *   Health's History (#12800), and nothing waits for that record.
  *
  * Read from the source with comments removed, so prose cannot satisfy it.
  */
@@ -127,5 +129,15 @@ describe("App/Index.ts starts behind the gate", () => {
     );
 
     expect(open).toBeLessThan(heartbeat);
+  });
+
+  test("records that this process started, with its role, once the gate is open, and does not wait for it (#12800)", () => {
+    const open: number = indexOfOnly(source, "StartupGate.open();");
+    const started: number = indexOfOnly(
+      source,
+      "void InstanceChangeRecorder.recordProcessStarted({ role: APP_ROLE });",
+    );
+
+    expect(open).toBeLessThan(started);
   });
 });

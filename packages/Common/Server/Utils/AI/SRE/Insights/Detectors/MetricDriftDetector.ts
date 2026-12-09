@@ -103,7 +103,14 @@ export default class MetricDriftDetector implements InsightDetector {
    */
   public static evaluateDrift(
     rows: Array<MetricDriftWindowRow>,
+    sensitivityMultiplier: number = 1,
   ): Array<MetricDriftFinding> {
+    const effectiveSensitivity: number =
+      Number.isFinite(sensitivityMultiplier) && sensitivityMultiplier > 1
+        ? sensitivityMultiplier
+        : 1;
+    const minRelativeChange: number =
+      METRIC_DRIFT_MIN_RELATIVE_CHANGE * effectiveSensitivity;
     const recentByCell: Map<string, MetricDriftWindowRow> = new Map();
     const priorByCell: Map<string, MetricDriftWindowRow> = new Map();
 
@@ -137,7 +144,7 @@ export default class MetricDriftDetector implements InsightDetector {
       const relativeChange: number =
         (recent.mean - prior.mean) / Math.abs(prior.mean);
 
-      if (Math.abs(relativeChange) < METRIC_DRIFT_MIN_RELATIVE_CHANGE) {
+      if (Math.abs(relativeChange) < minRelativeChange) {
         continue;
       }
 
@@ -189,7 +196,7 @@ export default class MetricDriftDetector implements InsightDetector {
       });
 
     const findings: Array<MetricDriftFinding> =
-      MetricDriftDetector.evaluateDrift(rows);
+      MetricDriftDetector.evaluateDrift(rows, context.sensitivityMultiplier);
 
     return findings.map((finding: MetricDriftFinding): InsightCandidate => {
       const changeLabel: string = MetricDriftDetector.formatChangePercent(

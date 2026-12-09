@@ -166,3 +166,77 @@ export function findUnseenTexts(
     },
   );
 }
+
+/*
+ * WORDS DRAWN AS THEY ARE WRITTEN (#12803).
+ *
+ * A text the locales hold is still read in English where the page draws it
+ * as it is written: a tile's title kept in a list ({tile.title}), a column
+ * header's label handed to a helper ({props.label}). The extractor finds
+ * the text, its entry is translated, and nothing looks it up. Here, a
+ * title, description, label or text drawn as an element's child, as it
+ * is: it goes through the reader's translator instead
+ * (translator.translateText(tile.title)), or is drawn by a component that
+ * translates it (Card, Statusbubble).
+ */
+export interface RawWordDraw {
+  // Repository-relative, with forward slashes.
+  file: string;
+  line: number;
+  // What is drawn, as written: "tile.title".
+  expression: string;
+}
+
+const WORDS_PROPERTIES: RegExp = /^(title|description|label|text)$/;
+
+export function findRawWordDrawsIn(
+  relativeFile: string,
+  source: string,
+): Array<RawWordDraw> {
+  const sourceFile: ts.SourceFile = ts.createSourceFile(
+    relativeFile,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    relativeFile.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const found: Array<RawWordDraw> = [];
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isJsxExpression(node) &&
+      node.expression &&
+      (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent)) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      WORDS_PROPERTIES.test(node.expression.name.text)
+    ) {
+      found.push({
+        file: relativeFile,
+        line:
+          sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        expression: node.expression.getText(sourceFile),
+      });
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+
+  return found;
+}
+
+// Every such draw of the source files under `directory`.
+export function findRawWordDraws(
+  repositoryRoot: string,
+  directory: string,
+): Array<RawWordDraw> {
+  return listSourceFiles(directory).flatMap(
+    (file: string): Array<RawWordDraw> => {
+      return findRawWordDrawsIn(
+        path.relative(repositoryRoot, file).split(path.sep).join("/"),
+        fs.readFileSync(file, "utf8"),
+      );
+    },
+  );
+}

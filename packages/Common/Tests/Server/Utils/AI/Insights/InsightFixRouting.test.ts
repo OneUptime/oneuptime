@@ -1,6 +1,7 @@
 import InsightFixRouting, {
   InsightFixRoutingResult,
 } from "../../../../../Server/Utils/AI/SRE/Insights/FixRouting";
+import DeployRegressionResponder from "../../../../../Server/Utils/AI/SRE/Insights/DeployRegressionResponder";
 import FixPerformanceTaskTrigger from "../../../../../Server/Utils/AI/SRE/FixPerformanceTaskTrigger";
 import CodeFixPersonRepository from "../../../../../Server/Utils/AI/CodeFix/CodeFixPersonRepository";
 import SubjectCodeFixRun from "../../../../../Server/Utils/AI/SRE/SubjectCodeFixRun";
@@ -397,7 +398,10 @@ describe("InsightFixRouting.routeInsightFix", () => {
     const result: InsightFixRoutingResult =
       await InsightFixRouting.routeInsightFix({
         insight: makeLatencyInsight(),
-        project: makeProject({ enableAutomaticTraceRemediation: true }),
+        project: makeProject({
+          enableTraceInsights: true,
+          enableAutomaticTraceRemediation: true,
+        }),
       });
 
     expect(result).toEqual({});
@@ -406,7 +410,7 @@ describe("InsightFixRouting.routeInsightFix", () => {
     expect(budget).not.toHaveBeenCalled();
   });
 
-  test("latency: routed as before while Traces' AI section is off", async () => {
+  test("latency: routed as before while Traces' automatic PR switch is off (even with read-only trace insights on)", async () => {
     mockBudgetAllowed(true);
     const createFromFindings: jest.SpyInstance = jest
       .spyOn(FixPerformanceTaskTrigger, "createPerformanceFixTaskFromFindings")
@@ -416,7 +420,10 @@ describe("InsightFixRouting.routeInsightFix", () => {
     const result: InsightFixRoutingResult =
       await InsightFixRouting.routeInsightFix({
         insight: makeLatencyInsight(),
-        project: makeProject({ enableAutomaticTraceRemediation: false }),
+        project: makeProject({
+          enableTraceInsights: true,
+          enableAutomaticTraceRemediation: false,
+        }),
       });
 
     expect(result).toEqual({ fixAiRunId: fixRunId });
@@ -677,5 +684,36 @@ describe("FixPerformanceTaskTrigger refactor invariance (spans path unchanged)",
         codeLocations: [],
       }),
     ).rejects.toThrow(/already queued or running/);
+  });
+
+  test("DeployRegression routes through DeployRegressionResponder and respects enableAi === false", async () => {
+    const suggestionId: ObjectID = ObjectID.generate();
+    const respondSpy: jest.SpyInstance = jest
+      .spyOn(DeployRegressionResponder, "respond")
+      .mockResolvedValue({ rollbackSuggestionId: suggestionId });
+
+    const deployInsight: AIInsight = makeInsight({
+      insightType: AIInsightType.DeployRegression,
+      telemetryExceptionId: undefined,
+    });
+
+    const disabled: InsightFixRoutingResult =
+      await InsightFixRouting.routeInsightFix({
+        insight: deployInsight,
+        project: makeProject({ enableAi: false, enableInsightFixTasks: true }),
+      });
+    expect(disabled).toEqual({});
+    expect(respondSpy).not.toHaveBeenCalled();
+
+    const routed: InsightFixRoutingResult =
+      await InsightFixRouting.routeInsightFix({
+        insight: deployInsight,
+        project: makeProject({ enableAi: true, enableInsightFixTasks: false }),
+      });
+    expect(routed).toEqual({ rollbackSuggestionId: suggestionId });
+    expect(respondSpy).toHaveBeenCalledWith({
+      insight: deployInsight,
+      project: expect.objectContaining({ enableAi: true }),
+    });
   });
 });

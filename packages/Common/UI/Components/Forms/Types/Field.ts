@@ -16,7 +16,9 @@ import { RadioButton } from "../../RadioButtons/GroupRadioButtons";
 import FormFieldSchemaType from "./FormFieldSchemaType";
 import type { FilePickerHint } from "../../FilePicker/FilePickerLayout";
 import FormValues from "./FormValues";
-import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import BaseModel, {
+  DatabaseBaseModelType,
+} from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../../../Types/API/Route";
 import URL from "../../../../Types/API/URL";
 import MimeType from "../../../../Types/File/MimeType";
@@ -306,6 +308,10 @@ export default interface Field<TEntity> {
     heldValueQuery?: Record<string, unknown> | undefined;
     searchFields?: Array<string> | undefined;
     descriptionField?: string | undefined;
+    extraSelect?: Record<string, unknown> | undefined;
+    formatOption?:
+      | ((option: DropdownOption, record: BaseModel) => DropdownOption)
+      | undefined;
     /*
      * Allow creating a new related record inline from the dropdown menu
      * without abandoning the form. Enabled automatically on high-frequency

@@ -38,6 +38,10 @@ export default class WorkspaceChannelNotFound {
       return `The Mattermost channel ${channelName} was not found. If it is a private channel, add ${productName}'s bot to it in Mattermost.`;
     }
 
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      return `The Matrix room ${channelName} was not found. Invite ${productName}'s bot to it in Matrix.`;
+    }
+
     if (data.workspaceType === WorkspaceType.MicrosoftTeams) {
       return `Channel "${channelName}" was not found in this Microsoft Teams team. It may have been renamed or deleted.`;
     }

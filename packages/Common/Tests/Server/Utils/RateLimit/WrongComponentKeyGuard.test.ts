@@ -93,10 +93,15 @@ const KEY_CHECKS: Array<KeyCheck> = [
       "const refusedBeforeLookup: WrongKeyRefusal | null = await WrongComponentKeyLimit.checkBeforeLookup({ req: req, kind: ComponentKeyKind.Probe, componentId: probeId.toString(), });",
       "if (refusedBeforeLookup) { return WrongComponentKeyLimit.answerRefusal(req, res, ComponentKeyKind.Probe, refusedBeforeLookup); }",
       "const isValidProbe: boolean = await ProbeService.verifyProbeKey({ probeId: probeId, probeKey: probeKey, });",
-      "await WrongComponentKeyLimit.checkComponentKey({ req: req, kind: ComponentKeyKind.Probe, componentId: probeId.toString(), presentedKey: probeKey, isKeyRight: isValidProbe,",
-      "return await ProbeService.hasProbeWithId(probeId);",
+      /*
+       * Whether the probe exists is asked once for the request: by the
+       * limit, and by the refusal written down for the probe's page (#12958).
+       */
+      "probeExistsAnswer = ProbeService.hasProbeWithId(probeId);",
+      "await WrongComponentKeyLimit.checkComponentKey({ req: req, kind: ComponentKeyKind.Probe, componentId: probeId.toString(), presentedKey: probeKey, isKeyRight: isValidProbe, componentExists: probeExists, });",
       "if (refusal) { return WrongComponentKeyLimit.answerRefusal(req, res, ComponentKeyKind.Probe, refusal); }",
-      "if (!isValidProbe) { return Response.sendErrorResponse(req, res, new BadDataException(ProbeConnectionRefusals.wrongIdOrKey)); }",
+      // Written down without being awaited: the refusal is answered as it was.
+      "if (!isValidProbe) { ProbeKeyRefusals.recordRefusal({ probeId: probeId, presentedKey: probeKey, clientAddress: resolveClientIp(req), sentVersion: data.versionReport?.version, probeExists: probeExists, }).catch((err: Error) => { logger.debug(err, getLogAttributesFromRequest(req as any)); }); return Response.sendErrorResponse(req, res, new BadDataException(ProbeConnectionRefusals.wrongIdOrKey)); }",
       "return next();",
     ],
   },

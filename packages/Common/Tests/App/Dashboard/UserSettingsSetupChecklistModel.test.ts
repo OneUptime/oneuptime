@@ -898,6 +898,7 @@ describe("setup checklist - staying informed", () => {
     expect(step!.status).toBe(SetupStepStatus.Incomplete);
     expect(step!.importance).toBe(SetupStepImportance.Recommended);
     expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS);
+    expect(step!.pageQuery).toEqual({ tab: "on-call" });
   });
 
   /*
@@ -966,6 +967,79 @@ describe("setup checklist - staying informed", () => {
       "You switched on SMS and Call, but have no verified method there, so those updates are not sent.",
     );
     expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_METHODS);
+    expect(step!.pageQuery).toBeUndefined();
+  });
+
+  test.each([
+    ["Push", { tab: "push-notifications" }],
+    ["Webhook", { tab: "webhooks" }],
+    ["Slack", { tab: "workspace-apps" }],
+    ["Microsoft Teams", { tab: "workspace-apps" }],
+    ["Mattermost", { tab: "workspace-apps" }],
+  ])(
+    "deep-links deliverable-settings straight to the %s tab of Notification Methods",
+    (channel: string, expectedQuery: Record<string, string>) => {
+      const checklist: SetupChecklist = buildSetupChecklist(
+        makeInput({
+          deliverableSettings: {
+            isKnown: true,
+            undeliverableChannels: [channel],
+          },
+        }),
+      );
+
+      const step: SetupStep | undefined = findStep(
+        checklist,
+        "deliverable-settings",
+      );
+
+      expect(step!.pageMap).toBe(PageMap.USER_SETTINGS_NOTIFICATION_METHODS);
+      expect(step!.pageQuery).toEqual(expectedQuery);
+    },
+  );
+
+  test("deep-links verify-methods to the tab of the first unverified method when it is not on Direct Contact", () => {
+    const pushChecklist: SetupChecklist = buildSetupChecklist(
+      makeInput({
+        readiness: makeReadiness({
+          methods: [
+            {
+              methodId: "m-email",
+              methodType: "Email",
+              maskedIdentifier: "a***@example.com",
+              isVerified: true,
+            },
+            {
+              methodId: "m-push",
+              methodType: "Push",
+              maskedIdentifier: "iPhone",
+              isVerified: false,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(findStep(pushChecklist, "verify-methods")!.pageQuery).toEqual({
+      tab: "push-notifications",
+    });
+
+    const smsChecklist: SetupChecklist = buildSetupChecklist(
+      makeInput({
+        readiness: makeReadiness({
+          methods: [
+            {
+              methodId: "m-sms",
+              methodType: "SMS",
+              maskedIdentifier: "+1***1234",
+              isVerified: false,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(findStep(smsChecklist, "verify-methods")!.pageQuery).toBeUndefined();
   });
 
   test("is complete when every switched-on channel has a verified method", () => {

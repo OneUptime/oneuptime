@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { parseIntEnvVar } from "Common/Server/EnvironmentConfig";
 import resolveTrustedClientIp, {
   ClientIpRequestLike,
 } from "Common/Server/Utils/ClientIp";
@@ -139,23 +140,16 @@ const UNSAFE_KEY_SEGMENT_CHARACTERS: RegExp = /[^a-zA-Z0-9._:%\-[\]]/g;
 // How often the "counter unavailable" condition may be logged, per bucket.
 const COUNTER_UNAVAILABLE_LOG_INTERVAL_MS: number = 60 * 1000;
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const readPositiveIntFromEnv: (envKey: string, fallback: number) => number = (
   envKey: string,
   fallback: number,
 ): number => {
-  const rawValue: string | undefined = process.env[envKey];
-
-  if (!rawValue) {
-    return fallback;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return fallback;
-  }
-
-  return parsedValue;
+  return parseIntEnvVar(envKey, fallback);
 };
 
 type RateLimitMiddleware = (

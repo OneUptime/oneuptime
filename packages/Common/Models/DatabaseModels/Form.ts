@@ -450,6 +450,34 @@ export default class Form extends BaseModel {
   })
   public enableFollowUps?: boolean = undefined;
 
+  /*
+   * When on alongside Follow-Ups, visitors signed in to this form — or to a
+   * private status page that shows it — can view and reply to all requests
+   * submitted to this form, not only the ones their email follows. Has no
+   * effect for anonymous visitors or shared master-password sessions.
+   */
+  @ColumnAccessControl({
+    create: [...CREATE_PERMISSIONS],
+    read: [...READ_PERMISSIONS],
+    update: [...UPDATE_PERMISSIONS],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Show All Requests to Signed-In Visitors",
+    description:
+      "Whether visitors signed in to this form, or to a private status page showing it, can view and reply to all requests submitted to this form rather than only the ones they follow.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public allowSignedInVisitorsToSeeAllRequests?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [...CREATE_PERMISSIONS],
     read: [...READ_PERMISSIONS],

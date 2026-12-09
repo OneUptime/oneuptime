@@ -274,11 +274,21 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "The installation's Twilio account: what it is used for (calls and SMS, SMS only or calls only), then its account SID, auth token and the one number that answer takes - values the Twilio console shows together and that only work together - and one folded Advanced header with the numbers few installations need: the numbers SMS go out from when the others can only make calls, and the extra numbers bought for other countries. Each number field is shown for one answer alone, so the page shows four open rows at most. It walked the account, then the numbers, which split one copy-and-paste across a Next.",
   },
+  /*
+   * #12789: where outage notifications also go. A destination's kind
+   * decides what it is sent with, and only that kind's rows are shown.
+   */
   {
-    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Telegram/Index.tsx",
-    form: "CardModelDetail: Telegram Bot Settings",
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx",
+    form: "BasicFormModal: server-alert-destination-add",
     reason:
-      "The installation's Telegram bot: the token and username @BotFather gives together, then how the bot's messages arrive - Poll Telegram for Messages, or a webhook whose secret token shows only while polling is off. Three rows when the bot polls; as two steps, one setup the guide above walks in one go would split across a Next.",
+      "Adding an alert destination to outage notifications: its kind, a name, then only what that kind is sent with - a webhook's URL and shared secret, a Slack or Teams address, a PagerDuty or Opsgenie key and its region, another OneUptime's URL and API key, or a project on this server and an on-call policy. Five rows at most, copied from one integration's setup page; as steps, Add would come a Next away from the address just pasted.",
+  },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/EmailEventsCard.tsx",
+    form: "CardModelDetail: Email Events",
+    reason:
+      "What each mail service's bounces and spam complaints are checked with (#12950): one optional field for each of five mail services, two for Postmark's username and password, each titled with its mail service's name. A server sends through one of them and fills in only its own; as steps, one a mail service, the server's own could sit four Nexts away, and the steps would read as five things to fill in.",
   },
   {
     file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/Users.tsx",
@@ -431,6 +441,22 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     form: "BasicForm: form-request-reply",
     reason:
       "The reply box under a request's conversation, built by the public form's own builder from the questions the server checks a reply with (getFormFollowUpReplyFields, buildPublicFormFields): a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
+  },
+  /*
+   * The same two forms on a status page's Requests tab (#13478), drawn by
+   * the same builder from questions the page is handed while it runs.
+   */
+  {
+    file: "packages/App/FeatureSet/StatusPage/src/Pages/Requests/Requests.tsx",
+    form: "BasicForm: status-page-new-request-form",
+    reason:
+      "A form attached to the status page, asked as its own page asks it (public-form above): the customer's own questions in Forms, as the server sends them, drawn by the public form's builder (buildPublicFormFields), and a CAPTCHA when the form wants one. A visitor reporting a problem fills it in one go; a Next before the CAPTCHA would only slow that down.",
+  },
+  {
+    file: "packages/App/FeatureSet/StatusPage/src/Pages/Requests/Requests.tsx",
+    form: "BasicForm: status-page-request-reply-form",
+    reason:
+      "The reply box under a request's conversation on the status page, built as the form's own page builds its own (form-request-reply above): the questions the server checks a reply with (getFormFollowUpReplyFields), drawn by the public form's builder - a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
   },
   {
     file: `${DASHBOARD}/Components/FormBuilder/Builder/FormPreviewModal.tsx`,

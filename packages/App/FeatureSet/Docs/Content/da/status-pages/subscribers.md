@@ -118,7 +118,7 @@ På en selvhostet installation ændrer disse miljøvariabler i OneUptime-appen g
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitationer fra ét projekt til én adresse pr. tidsvindue, til projektets private statussider og teams tilsammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitationer til én adresse pr. tidsvindue, fra alle projekter tilsammen. |
 
-Hverken `config.env` eller Helm-chartets værdier sender dem videre: tilføj dem selv til miljøet for containeren `app`, med `app.extraEnv`, eller chartets fælles `extraEnv`, i Helm-chartet, eller i en `docker-compose.override.yml` til Docker Compose. `TRUSTED_PROXY_HOPS` bestemmer, hvilken adresse grænserne pr. netværk tæller.
+På Docker Compose sætter du dem i `config.env` og kører `npm start` igen. Helm-chartets værdier sender dem ikke videre: tilføj dem selv til miljøet for containeren `app` med `app.extraEnv` eller chartets fælles `extraEnv`. `TRUSTED_PROXY_HOPS` bestemmer, hvilken adresse grænserne pr. netværk tæller.
 
 ## Lad abonnenter vælge ressourcer og hændelsestyper
 
@@ -466,6 +466,8 @@ Fire afsnit mere, under **Yderligere indstillinger** nederst på **Abonnementsin
 - **E-mail-sidefod** — linjen i slutningen af hver e-mail til sidens abonnenter. **Rediger sidefod** spørger efter **Sidefod**: **Standardsidefoden**, en linje, der siger, at de får e-mailen, fordi de abonnerer, eller **Din egen tekst**, den **Sidefodstekst**, du skriver (`enableCustomSubscriberEmailNotificationFooterText` og `subscriberEmailNotificationFooterText`). Lader du din egen tekst stå tom, sendes standardsidefoden.
 - **Brugerdefineret SMTP** — **Brugerdefineret SMTP-konfiguration** sender e-mail til abonnenter via din egen mailserver i stedet for standardserveren.
 - **Twilio-konfiguration** — **Twilio-konfiguration** er den Twilio-konto, der bruges til SMS-abonnenter.
+
+Når en sides brugerdefinerede SMTP-konfiguration eller Twilio-konfiguration holder op med at sende, f.eks. fordi dens adgangskode eller Auth Token er ændret, når dens abonnenters beskeder ikke frem. Kolonnen **Status** i dens tabel, under **Yderligere indstillinger** i **Projektindstillinger > Notifikationer > Notifikationskanaler**, siger så **Fejler** og siden hvornår, med det, mailserveren eller Twilio svarede, under **Detaljer**; **Opsætningens tilstand** viser den under **Tilkald når ikke frem**; og Projektejerne får én e-mail, hver gang den begynder at fejle. En afvisning af én adresse eller ét nummer lader konfigurationen være, som den er. Den næste besked, der sendes gennem den, eller at du gemmer dens indstillinger, rydder dette.
 
 Brugerdefineret SMTP er værd at sætte op tidligt, hvis du har e-mailabonnenter: post, der kommer fra dit eget domæne, er langt mindre tilbøjelig til at blive filtreret fra og langt mere tilbøjelig til at blive troet på af den kunde, der læser den klokken 2 om natten.
 

@@ -118,7 +118,7 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 每個窗口內從一個專案寄往一個位址的邀請數，該專案的私人狀態頁和團隊合計。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 每個窗口內寄往一個位址的邀請數，所有專案合計。 |
 
-`config.env` 和 Helm chart 的值都不會傳遞它們：請自行將它們加入 `app` 容器的環境中——在 Helm chart 中使用 `app.extraEnv` 或 chart 層級的 `extraEnv`，對於 Docker Compose 則使用 `docker-compose.override.yml`。 `TRUSTED_PROXY_HOPS` 決定依網路的限制計算的是哪個位址。
+在 Docker Compose 上，請在 `config.env` 中設定它們，然後再次執行 `npm start`。Helm chart 的值不會傳遞它們：請自行將它們加入 `app` 容器的環境中，使用 `app.extraEnv` 或 chart 層級的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 決定依網路的限制計算的是哪個位址。
 
 ## 讓訂閱者自己挑資源與事件類型
 
@@ -466,6 +466,8 @@ OneUptime 自己的文字使用該語言：主旨、標題、標籤和按鈕、�
 - **電子郵件頁尾**：寄給此頁面訂閱者的每封電子郵件結尾的一行文字。**編輯頁尾** 會讓你選擇 **頁尾**：**預設頁尾**，也就是說明他們因為訂閱而收到郵件的一句話，或 **自訂文字**，也就是你自己寫的 **頁尾文字**（`enableCustomSubscriberEmailNotificationFooterText` 和 `subscriberEmailNotificationFooterText`）。自訂文字留空時，會寄出預設頁尾。
 - **自訂 SMTP**：**自訂 SMTP 設定** 讓訂閱者郵件透過你自己的郵件伺服器寄出，而不是預設伺服器。
 - **Twilio 設定**：**Twilio 設定** 是用於簡訊訂閱者的 Twilio 帳戶。
+
+當頁面的自訂 SMTP 設定或 Twilio 設定停止傳送時（例如因為其密碼或 Auth Token 已變更），其訂閱者的訊息就不會送達。這時，在 **專案設定 > 通知 > 通知管道** 的 **更多設定** 下，其表格的 **狀態** 欄會顯示 **失敗** 以及從何時開始，並在 **詳細資料** 下顯示郵件伺服器或 Twilio 的回覆；**設定健康狀況** 會將它列在 **呼叫無法送達** 之下；專案擁有者則會在它每次開始失敗時收到一封電子郵件。單一位址或號碼遭拒，不會改變該設定的狀態。下一則透過它送出的訊息，或儲存其設定，都會清除此狀態。
 
 如果你有電子郵件訂閱者，值得盡早設定自訂 SMTP：來自你自己網域的郵件被過濾的可能性要低得多，在凌晨 2 點閱讀它的客戶也更有可能信任它。
 

@@ -1,7 +1,11 @@
 import { QueueJob, QueueName } from "./Queue";
 import QueueJobConnections from "./Postgres/QueueJobConnections";
+import QueueJobsRunning, { RunningQueueJob } from "./QueueJobsRunning";
 import TimeoutException from "../../Types/Exception/TimeoutException";
 import JobDeadline, { JOB_DEADLINE_GRACE_MS } from "../Utils/JobDeadline";
+import QueueJobContext, {
+  QueueJobContextSnapshot,
+} from "../Utils/QueueJobContext";
 import { Worker } from "bullmq";
 import { Link, ROOT_CONTEXT, context } from "@opentelemetry/api";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -16,8 +20,13 @@ import {
 } from "../../Types/Telemetry/UnitOfWork";
 import Telemetry, { Span, SpanKind, SpanStatusCode } from "../Utils/Telemetry";
 import Redis from "./Redis";
+import { getQueueWorkerName } from "./QueueLiveness";
+import WorkerQueues from "./WorkerQueues";
+import QueueJobFailures from "../Utils/InstanceHealth/QueueJobFailures";
+import { AppVersion } from "../EnvironmentConfig";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
+import ProcessLiveness from "../Utils/ProcessLiveness";
 
 /*
  * A QUEUE WORKER TAKES NO JOB UNTIL ITS PROCESS HAS STARTED.
@@ -101,7 +110,7 @@ export default class QueueWorker {
     QueueWorker.workersWaitingToStart = [];
 
     for (const entry of waiting) {
-      QueueWorker.runWorker(entry.worker);
+      QueueWorker.runWorker(entry.worker, entry.queueName);
     }
 
     QueueWorker.sayWorkersStarted(waiting);
@@ -163,16 +172,63 @@ export default class QueueWorker {
   }
 
   /*
+   * The queues this process built a worker for, started or still waiting
+   * to start (#12927): OneUptime Health tells a server that works the
+   * queues itself from one that leaves them to worker containers or pods.
+   */
+  public static getQueuesWorkedHere(): Array<QueueName> {
+    return Array.from(
+      new Set<QueueName>([
+        ...QueueWorker.jobsAtOnceByQueue.keys(),
+        ...QueueWorker.getQueuesWaitingToStart(),
+      ]),
+    );
+  }
+
+  /*
    * Starts a worker's fetch loop, as BullMQ's own autorun would - outside
    * every span (see getWorker), and with a failure to run reported as the
-   * worker's "error" event.
+   * worker's "error" event. A loop that ends while nothing closes the worker
+   * takes the queue's jobs no more: /status/live fails from then on, so
+   * Kubernetes restarts the container (ProcessLiveness, #12922).
    */
-  private static runWorker(worker: Worker): void {
+  private static runWorker(worker: Worker, queueName: QueueName): void {
     context.with(ROOT_CONTEXT, () => {
-      worker.run().catch((error: Error) => {
-        worker.emit("error", error);
-      });
+      worker.run().then(
+        () => {
+          QueueWorker.onLoopEnded(worker, queueName, null);
+        },
+        (error: Error) => {
+          worker.emit("error", error);
+          QueueWorker.onLoopEnded(worker, queueName, error);
+        },
+      );
     });
+  }
+
+  private static onLoopEnded(
+    worker: Worker,
+    queueName: QueueName,
+    error: Error | null,
+  ): void {
+    try {
+      if (worker.closing || GracefulShutdown.isInProgress()) {
+        return;
+      }
+
+      const message: string = (error?.message || "").trim().replace(/\.+$/, "");
+      const why: string = message ? `: ${message}` : "";
+
+      ProcessLiveness.queueLoopStopped(
+        worker,
+        `the queue worker for ${queueName} stopped taking jobs${why}`,
+      );
+      logger.error(
+        `Queue worker for ${queueName} stopped taking jobs${why}. Its jobs wait until this process restarts: /status/live fails from now on, so Kubernetes restarts it.`,
+      );
+    } catch {
+      // Nothing waits for the loop's promise: this must not reject it.
+    }
   }
 
   /*
@@ -230,7 +286,19 @@ export default class QueueWorker {
        */
       drainDelay?: number;
     },
-  ): Worker {
+  ): Worker | null {
+    /*
+     * A queue this process leaves to others (WORKER_QUEUES, #12914): no
+     * worker, so BullMQ counts none of this process's among the queue's
+     * workers, and none of its jobs runs here.
+     */
+    if (!WorkerQueues.isWorkedHere(queueName)) {
+      logger.debug(
+        `WORKER_QUEUES leaves out the ${queueName} queue: this process takes none of its jobs.`,
+      );
+      return null;
+    }
+
     const instrumentedJobHandler: (
       job: QueueJob,
       token?: string,
@@ -239,6 +307,7 @@ export default class QueueWorker {
       token?: string,
     ): Promise<void> => {
       const startNs: bigint = process.hrtime.bigint();
+      const startedAtMs: number = Date.now();
       const metricJobName: string = QueueWorker.getMetricJobName(
         queueName,
         job.name,
@@ -250,6 +319,13 @@ export default class QueueWorker {
       };
 
       AppMetrics.getWorkerJobsInFlight().add(1, baseAttributes);
+
+      // Named by the shutdown if it stops waiting for this job (#12921).
+      const running: RunningQueueJob = QueueJobsRunning.started({
+        queueName,
+        jobName: job.name,
+        jobId: job.id,
+      });
 
       try {
         if (
@@ -296,100 +372,118 @@ export default class QueueWorker {
          * produces inherits the queue/job name plus any tenant identifiers
          * carried in the job payload (projectId, monitorId, incidentId, ...).
          */
-        await TelemetryContext.runWithContext(
+        await QueueJobContext.runWithJob(
           {
-            queueName: queueName,
-            jobName: job.name || "unknown",
-            /*
-             * Set EXPLICITLY, never inherited. A job enqueued from inside an
-             * HTTP request would otherwise inherit that request's
-             * "http-request" marker, and ErrorClassResolver would then trust a
-             * user-error classification for work that has no client behind it.
-             */
-            [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.WorkerJob,
-            [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Worker,
-            ...TelemetryContext.pickKnownAttributes(job.data),
+            queueName,
+            job,
+            startedAtMs,
           },
           () => {
-            /*
-             * Wrap the job in an explicit root span so every background job has
-             * a consistent, named trace root that carries the seeded context —
-             * the @CaptureSpan service calls it makes become children of this.
-             *
-             * `root: true` makes it a new trace whatever context the job
-             * handler happens to run in. Without it the job joined the trace
-             * of whatever span was active when the worker was built (see
-             * below): every job the worker ran, for the life of the process,
-             * became one endless trace.
-             */
-            return Telemetry.startActiveSpan<Promise<void>>({
-              name: `worker.job ${queueName}/${job.name || "unknown"}`,
-              options: {
-                root: true,
-                kind: SpanKind.CONSUMER,
-                attributes: {
-                  "messaging.system": "bullmq",
-                  "messaging.destination.name": queueName,
-                  "messaging.operation.name": job.name || "unknown",
-                  ...(job.id !== undefined
-                    ? { "messaging.message.id": String(job.id) }
-                    : {}),
-                  ...(typeof job.attemptsMade === "number"
-                    ? { "messaging.bullmq.attempts_made": job.attemptsMade }
-                    : {}),
-                },
-                ...(enqueuedBy ? { links: [enqueuedBy] } : {}),
+            return TelemetryContext.runWithContext(
+              {
+                queueName: queueName,
+                jobName: job.name || "unknown",
+                /*
+                 * Set EXPLICITLY, never inherited. A job enqueued from inside an
+                 * HTTP request would otherwise inherit that request's
+                 * "http-request" marker, and ErrorClassResolver would then trust a
+                 * user-error classification for work that has no client behind it.
+                 */
+                [UNIT_OF_WORK_ATTRIBUTE_KEY]: UnitOfWork.WorkerJob,
+                [COMPONENT_ATTRIBUTE_KEY]: TelemetryComponent.Worker,
+                ...TelemetryContext.pickKnownAttributes(job.data),
               },
-              fn: async (span: Span): Promise<void> => {
-                try {
-                  /*
-                   * As a job of this queue: the Postgres connections it
-                   * borrows count against the queue jobs' share of the
-                   * pool, so requests always have the rest
-                   * (Postgres/QueueJobConnections).
-                   */
-                  await QueueJobConnections.runAsQueueJob(
-                    queueName,
-                    (): Promise<void> => {
-                      return onJobInQueue(job, token);
+              () => {
+                /*
+                 * Wrap the job in an explicit root span so every background job has
+                 * a consistent, named trace root that carries the seeded context —
+                 * the @CaptureSpan service calls it makes become children of this.
+                 *
+                 * `root: true` makes it a new trace whatever context the job
+                 * handler happens to run in. Without it the job joined the trace
+                 * of whatever span was active when the worker was built (see
+                 * below): every job the worker ran, for the life of the process,
+                 * became one endless trace.
+                 */
+                return Telemetry.startActiveSpan<Promise<void>>({
+                  name: `worker.job ${queueName}/${job.name || "unknown"}`,
+                  options: {
+                    root: true,
+                    kind: SpanKind.CONSUMER,
+                    attributes: {
+                      "messaging.system": "bullmq",
+                      "messaging.destination.name": queueName,
+                      "messaging.operation.name": job.name || "unknown",
+                      ...(job.id !== undefined
+                        ? { "messaging.message.id": String(job.id) }
+                        : {}),
+                      ...(typeof job.attemptsMade === "number"
+                        ? { "messaging.bullmq.attempts_made": job.attemptsMade }
+                        : {}),
                     },
-                  );
-                  span.setStatus({ code: SpanStatusCode.OK });
-                } catch (err) {
-                  if (QueueWorker.isMovedBackToQueue(err)) {
-                    // Not a failure: the job waits in its queue again.
-                    span.setStatus({ code: SpanStatusCode.OK });
-                    throw err;
-                  }
+                    ...(enqueuedBy ? { links: [enqueuedBy] } : {}),
+                  },
+                  fn: async (span: Span): Promise<void> => {
+                    try {
+                      /*
+                       * As a job of this queue: the Postgres connections it
+                       * borrows count against the queue jobs' share of the
+                       * pool, so requests always have the rest
+                       * (Postgres/QueueJobConnections).
+                       */
+                      await QueueJobConnections.runAsQueueJob(
+                        queueName,
+                        (): Promise<void> => {
+                          return onJobInQueue(job, token);
+                        },
+                      );
+                      span.setStatus({ code: SpanStatusCode.OK });
+                    } catch (err) {
+                      if (QueueWorker.isMovedBackToQueue(err)) {
+                        // Not a failure: the job waits in its queue again.
+                        span.setStatus({ code: SpanStatusCode.OK });
+                        throw err;
+                      }
 
-                  /*
-                   * Route through the normalizer rather than calling
-                   * span.recordException directly. Two reasons, both real:
-                   *
-                   * 1. The SDK reads `exception.code` before `exception.name`,
-                   *    and every OneUptime ExceptionCode IS an HTTP status, so
-                   *    the raw call typed every failed job's event "400" /
-                   *    "422" — collapsing unrelated failures into a handful of
-                   *    meaningless Issue groups.
-                   * 2. This is the one exception-producing site the ingest
-                   *    drop filter cannot reach, because the raw call set no
-                   *    span attributes for a filter to match on.
-                   *
-                   * Because worker jobs run under unit_of_work="worker-job", a
-                   * user-error class escaping a job is promoted back to
-                   * code-fault — worker BUGS get louder while tenant-config
-                   * noise gets quieter, which is the correct direction.
-                   */
-                  Telemetry.recordExceptionOnSpan({
-                    span,
-                    exception: err,
-                  });
-                  throw err;
-                } finally {
-                  Telemetry.endSpan(span);
-                }
+                      if (
+                        !(err instanceof TimeoutException) &&
+                        (err as { name?: string })?.name !== "TimeoutException"
+                      ) {
+                        const errorText: string =
+                          err instanceof Error ? err.message : String(err);
+                        QueueJobContext.log(`Failed with error: ${errorText}`);
+                      }
+
+                      /*
+                       * Route through the normalizer rather than calling
+                       * span.recordException directly. Two reasons, both real:
+                       *
+                       * 1. The SDK reads `exception.code` before `exception.name`,
+                       *    and every OneUptime ExceptionCode IS an HTTP status, so
+                       *    the raw call typed every failed job's event "400" /
+                       *    "422" — collapsing unrelated failures into a handful of
+                       *    meaningless Issue groups.
+                       * 2. This is the one exception-producing site the ingest
+                       *    drop filter cannot reach, because the raw call set no
+                       *    span attributes for a filter to match on.
+                       *
+                       * Because worker jobs run under unit_of_work="worker-job", a
+                       * user-error class escaping a job is promoted back to
+                       * code-fault — worker BUGS get louder while tenant-config
+                       * noise gets quieter, which is the correct direction.
+                       */
+                      Telemetry.recordExceptionOnSpan({
+                        span,
+                        exception: err,
+                      });
+                      throw err;
+                    } finally {
+                      Telemetry.endSpan(span);
+                    }
+                  },
+                });
               },
-            });
+            );
           },
         );
       } catch (err) {
@@ -412,6 +506,8 @@ export default class QueueWorker {
           `${queueName}/${job.name || "unknown"} (job ${job.id ?? "unknown"})`,
         );
       } finally {
+        QueueJobsRunning.finished(running);
+
         const elapsedNs: bigint = process.hrtime.bigint() - startNs;
         const durationMs: number = Number(elapsedNs) / 1e6;
         const attributes: Record<string, string> = {
@@ -442,10 +538,18 @@ export default class QueueWorker {
     const stalledInterval: number =
       options.stalledInterval ?? (lockDuration >= 120_000 ? 120_000 : 60_000);
 
+    /*
+     * Named by its release: BullMQ names the worker's connection
+     * bull:<queue>:w:<name>, so OneUptime Health can say which releases
+     * work each queue (QueueLiveness, #12927).
+     */
+    const workerName: string | undefined = getQueueWorkerName(AppVersion);
+
     const worker: Worker = context.with(ROOT_CONTEXT, () => {
       return new Worker(queueName, instrumentedJobHandler, {
         connection,
         concurrency: options.concurrency,
+        ...(workerName ? { name: workerName } : {}),
         // Started by runWorker, never by the constructor (see the top).
         autorun: false,
         stalledInterval,
@@ -473,6 +577,25 @@ export default class QueueWorker {
         })`,
       );
       logger.error(error);
+
+      /*
+       * Counted by its name once BullMQ gives up on it - a job that removes
+       * itself when done too, which leaves no failed job - so OneUptime
+       * Health can say which jobs keep failing (#12932). Not waited for.
+       */
+      if (job && QueueJobFailures.isFinalFailure(job)) {
+        QueueJobFailures.record({
+          queueName: queueName,
+          jobName: job.name,
+          error: error,
+          at:
+            typeof job.finishedOn === "number"
+              ? new Date(job.finishedOn)
+              : new Date(),
+        }).catch(() => {
+          // record() never throws: a count that cannot be written is dropped.
+        });
+      }
     });
 
     worker.on("stalled", (jobId: string, prev: string) => {
@@ -510,7 +633,9 @@ export default class QueueWorker {
      * Stop pulling new jobs and let in-flight ones finish on shutdown. Runs in
      * the Workers tier — before datastores are drained — so jobs mid-flight can
      * still reach Postgres / Redis. Replaces a SIGINT-only handler that never
-     * fired in containers (Kubernetes / docker stop send SIGTERM).
+     * fired in containers (Kubernetes / docker stop send SIGTERM). The tier
+     * may use all the time the platform gives but the later tiers' reserve;
+     * the jobs still running when it stops waiting are named (#12921).
      */
     GracefulShutdown.registerHandler(
       `QueueWorker:${queueName}`,
@@ -518,10 +643,15 @@ export default class QueueWorker {
       () => {
         return worker.close();
       },
+      {
+        describeUnfinished: (): Array<string> => {
+          return QueueJobsRunning.describe(queueName);
+        },
+      },
     );
 
     if (QueueWorker.jobsMayBeProcessed) {
-      QueueWorker.runWorker(worker);
+      QueueWorker.runWorker(worker, queueName);
       QueueWorker.sayWorkersStarted([
         { queueName: queueName, concurrency: options.concurrency },
       ]);
@@ -636,17 +766,62 @@ export default class QueueWorker {
       endsAt: new Date(Date.now() + limitInMS),
     });
 
+    const hasJobContext: boolean = QueueJobContext.isActive();
+
+    if (hasJobContext) {
+      QueueJobContext.setTimeoutContext({
+        timeoutMs: limitInMS,
+        deadline,
+      });
+
+      const snapshot: QueueJobContextSnapshot | null =
+        QueueJobContext.getCurrent();
+      const waitNote: string =
+        snapshot && snapshot.waitMs !== null && snapshot.waitMs >= 1000
+          ? `, waited ${QueueJobContext.formatDuration(snapshot.waitMs)} in queue`
+          : "";
+      QueueJobContext.log(
+        `Started "${snapshot?.jobName || "unknown"}" (timeout: ${QueueJobContext.formatDuration(limitInMS)}${waitNote}).`,
+      );
+    }
+
     try {
       const timeoutPromise: Promise<void> = new Promise<void>(
         (_resolve: () => void, reject: (reason: Error) => void) => {
           timer = setTimeout(() => {
+            const initialMessage: string = hasJobContext
+              ? QueueJobContext.buildTimeoutMessage({
+                  timeoutInMS: limitInMS,
+                })
+              : "Job Timeout";
+
             const timedOut: TimeoutException = new TimeoutException(
-              "Job Timeout",
+              initialMessage,
             );
+
+            if (hasJobContext) {
+              const snapshot: QueueJobContextSnapshot | null =
+                QueueJobContext.getCurrent();
+              const phaseNote: string = snapshot?.currentPhase
+                ? ` (last step: ${snapshot.currentPhase})`
+                : "";
+              QueueJobContext.log(
+                `Time limit of ${QueueJobContext.formatDuration(limitInMS)} reached — waiting up to ${QueueJobContext.formatDuration(JOB_DEADLINE_GRACE_MS)} grace for in-flight work to finish${phaseNote}.`,
+              );
+            }
 
             deadline.end(timedOut);
 
             timer = setTimeout(() => {
+              if (hasJobContext) {
+                const finalMessage: string =
+                  QueueJobContext.buildTimeoutMessage({
+                    timeoutInMS: limitInMS,
+                  });
+                timedOut.message = finalMessage;
+                QueueJobContext.log(finalMessage);
+              }
+
               reject(timedOut);
             }, JOB_DEADLINE_GRACE_MS);
           }, limitInMS);

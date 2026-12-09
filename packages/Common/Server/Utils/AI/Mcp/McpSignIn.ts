@@ -1,6 +1,7 @@
 import ExternalMcpServerAuthType from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import { readExternalMcpServerHeaders } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
+import { getExternalMcpConnectTimeoutMs } from "./ExternalMcpTimeouts";
 import GuardedMcpHttpTransport, {
   McpHttpResponse,
   McpHttpTransport,
@@ -52,7 +53,6 @@ const TOKEN_REFRESH_MARGIN_MS: number = 60 * 1000;
 const DEFAULT_TOKEN_LIFETIME_MS: number = 5 * 60 * 1000;
 // A token is never kept longer than this, whatever it says.
 const MAX_TOKEN_LIFETIME_MS: number = 24 * 60 * 60 * 1000;
-const TOKEN_REQUEST_TIMEOUT_MS: number = 20 * 1000;
 const MAX_TOKEN_RESPONSE_BYTES: number = 64 * 1024;
 const MAX_CACHED_TOKENS: number = 500;
 
@@ -101,6 +101,7 @@ export default class McpSignIn {
   private readonly cacheKey: string;
   private readonly transport: McpHttpTransport;
   private readonly now: () => number;
+  private readonly tokenRequestTimeoutMs: number;
   // The access token in use, so it is redacted too.
   private currentAccessToken: string | undefined = undefined;
 
@@ -114,6 +115,7 @@ export default class McpSignIn {
     cacheKey: string;
     transport?: McpHttpTransport | undefined;
     now?: (() => number) | undefined;
+    tokenRequestTimeoutMs?: number | undefined;
   }) {
     this.settings = data.settings;
     this.cacheKey = data.cacheKey;
@@ -123,6 +125,8 @@ export default class McpSignIn {
       ((): number => {
         return Date.now();
       });
+    this.tokenRequestTimeoutMs =
+      data.tokenRequestTimeoutMs ?? getExternalMcpConnectTimeoutMs();
   }
 
   // Every value a request may carry that must never be shown.
@@ -255,9 +259,12 @@ export default class McpSignIn {
     }
 
     const abort: AbortController = new AbortController();
-    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      abort.abort();
-    }, TOKEN_REQUEST_TIMEOUT_MS);
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
+      () => {
+        abort.abort();
+      },
+      Math.max(1, this.tokenRequestTimeoutMs),
+    );
 
     let response: McpHttpResponse;
     let body: string = "";

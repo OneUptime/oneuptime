@@ -104,7 +104,15 @@ describe("RULE_CRITERIA_SUBJECT_BY_MODEL", () => {
   });
 
   test("names no records for a rule kind that needs a condition: it has no 'All' to offer", () => {
-    expect([...RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION].length).toBe(4);
+    /*
+     * The network device auto-import and network site assignment rules,
+     * the SLO and status page monitor rules, and the status page monitor
+     * group rules (#13431).
+     */
+    expect([...RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION].length).toBe(5);
+    expect(RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION).toContain(
+      "StatusPageMonitorGroupRule",
+    );
 
     for (const model of RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION) {
       expect({ model, subject: RULE_CRITERIA_SUBJECT_BY_MODEL[model] }).toEqual(

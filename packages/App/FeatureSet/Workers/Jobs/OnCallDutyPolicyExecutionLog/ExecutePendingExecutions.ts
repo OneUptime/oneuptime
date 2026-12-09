@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import OneUptimeDate from "Common/Types/Date";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import {
@@ -129,11 +130,18 @@ export const POLICY_RUN_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
  *
  * It stops between pages, and between runs, at its deadline: a run it did
  * not reach is still going, and the next minute's run gets to it.
+ *
+ * A page it could not work on, and a run whose failed step could not even
+ * be recorded, are told to the job's report: its run ends as failed once
+ * every other run was worked on (#13052). A step that failed and waits for
+ * its next try (onRunStepFailed) is not: that is how a run goes on.
  */
 export const executePendingPolicyRuns: (
   deadline?: JobDeadline,
+  report?: CronRunReport,
 ) => Promise<void> = async (
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<void> => {
   // Each project's states, read once for the whole run.
   const stateCache: OnCallStateCache = new OnCallStateCache();
@@ -196,6 +204,7 @@ export const executePendingPolicyRuns: (
           "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions: could not read where a page of runs' records stand; the page waits for the next run.",
         );
         logger.error(err);
+        report.failed(err);
         return;
       }
 
@@ -238,6 +247,8 @@ export const executePendingPolicyRuns: (
         items: runs,
         concurrency: POLICY_RUN_CONCURRENCY,
         deadline: deadline,
+        report: report,
+        what: "on-call policy runs",
         work: (executionLog: OnCallDutyPolicyExecutionLog): Promise<void> => {
           return workOnRun(
             executionLog,

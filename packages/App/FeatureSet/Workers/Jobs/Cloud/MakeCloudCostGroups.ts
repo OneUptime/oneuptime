@@ -54,6 +54,7 @@ RunCron(
       logger.error(
         `${MAKE_CLOUD_COST_GROUPS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

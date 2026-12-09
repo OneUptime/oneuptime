@@ -90,7 +90,7 @@ Open **Bereikbaarheid** via het menu **Producten** in de bovenste balk. Het open
 | **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's**, **Gebruikersoverschrijvingen**: wie iemand vervangt terwijl die afwezig is, **Feestdagenagenda's**: feestdagen, één keer bijgehouden voor de lagen en werktijden die ze overslaan, en **Agendafeeds** |
 | **Geavanceerd** | **Uitvoeringslogboeken** en **Gearchiveerde beleidsregels** |
 | **Rapporten** | **Bereikbaarheidstijd gebruiker**: hoe lang elke persoon dienst had |
-| **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
+| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost** en **Matrix**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
 | **Instellingen** | **Aangepaste velden**, **Labelregels** en **Eigenaarsregels** |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: bereikbaarheid ingericht vanuit code |
 
@@ -101,7 +101,7 @@ Als je dienst hebt voor een beleid, laat de bel rechtsboven dat zien. Klik erop 
 ## Probleemoplossing
 
 :::details Niemand werd opgeroepen voor een nieuw incident
-Open de pagina **Bereikbaarheidsuitvoeringen** van het incident. Is die leeg, dan had het incident geen bereikbaarheidsbeleid: er is er geen op gekozen en geen bereikbaarheidsregel paste erbij. Een uitvoering met **Uitvoering voltooid - niemand gemeld** is door elke escalatieregel gegaan zonder iemand te vinden: meestal een schema waarin niemand dienst heeft. Zie [Uitvoeringslogboeken](/docs/on-call/policies#uitvoeringslogboeken). Een uitvoering met **Wachten** wacht op werktijden, voor een bereikbaarheidsregel op **Alleen tijdens werktijden**, en roept niemand op tot ze beginnen.
+Open de pagina **Bereikbaarheidsuitvoeringen** van het incident. Is die leeg, dan had het incident geen bereikbaarheidsbeleid: er is er geen op gekozen en geen bereikbaarheidsregel paste erbij. Een uitvoering met **Uitvoering voltooid - niemand gemeld** is door elke escalatieregel gegaan zonder iemand te vinden: meestal een schema waarin niemand dienst heeft. Zie [Uitvoeringslogboeken](/docs/on-call/policies#uitvoeringslogboeken). Een uitvoering met **Wachten** wacht op werktijden, voor een bereikbaarheidsregel op **Alleen tijdens werktijden**, en roept niemand op tot ze beginnen. Een uitvoering die niemand vond terwijl een schema buiten diensttijd was, wacht in plaats daarvan op de [bereikbaarheidsuren](/docs/on-call/schedules#bereikbaarheidsuren) van dat schema.
 :::
 
 :::details Iemand werd via het verkeerde kanaal opgeroepen, of helemaal niet

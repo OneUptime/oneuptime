@@ -32,9 +32,9 @@ Une équipe est propriétaire d'un planning lorsqu'elle figure sur la page **Pro
 | Une barre | Une permanence : qui est d'astreinte, et de quand à quand. Une personne a la même couleur dans tous les plannings. |
 | Une barre estompée | Une permanence passée. |
 | Une barre marquée **⇄** | Un remplacement : quelqu'un assure une permanence à la place d'un autre. La fine piste en dessous nomme la personne remplacée, barrée. |
-| Un bloc orangé hachuré | Un trou de couverture : personne n'est d'astreinte. Une alerte qui escalade vers ce planning n'alerte alors personne. |
+| Un bloc orangé hachuré | Un trou de couverture : personne n'est d'astreinte. Une alerte qui escalade vers ce planning n'alerte alors personne. Un planning qui ne couvre que les heures actives de ses couches n'a de trous que pendant ces heures. |
 | La ligne rouge | Maintenant. |
-| La ligne sous le nom d'un planning | Qui est d'astreinte en ce moment, ou **Personne d'astreinte maintenant**. |
+| La ligne sous le nom d'un planning | Qui est d'astreinte en ce moment, ou **Personne d'astreinte maintenant**. Un planning en dehors de ses [heures d'astreinte](/docs/on-call/schedules#heures-dastreinte) indique **Hors astreinte**. |
 
 Survolez une barre ou un trou, ou atteignez-le au clavier, pour en voir le détail.
 
@@ -53,7 +53,7 @@ Sous la grille, **D'astreinte cette semaine** (**D'astreinte ce mois-ci** dans l
 
 - **Rechercher** trouve les noms de plannings, les noms d'équipes et les personnes d'astreinte.
 - Le filtre d'équipe restreint l'affichage à une équipe ou à **Mes équipes** ; **Plannings dont je fais partie** ne garde que les plannings dont vous faites partie.
-- Au-dessus de la grille, cliquez sur **sans personne d'astreinte maintenant** ou **avec des trous de couverture cette semaine** (**avec des trous de couverture ce mois-ci** dans la vue mensuelle) pour ne voir que ces plannings. Cliquez à nouveau pour les revoir tous.
+- Au-dessus de la grille, cliquez sur **sans personne d'astreinte maintenant** ou **avec des trous de couverture cette semaine** (**avec des trous de couverture ce mois-ci** dans la vue mensuelle) pour ne voir que ces plannings. Cliquez à nouveau pour les revoir tous. Un planning hors astreinte n'est compté dans aucun des deux.
 - Cliquez sur une personne sous la grille, ou sur l'une de ses barres, pour mettre en évidence toutes ses permanences. **Effacer la mise en évidence** l'annule, et **Effacer les filtres** réinitialise la recherche et les filtres.
 
 ## Qui voit quoi

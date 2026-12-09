@@ -134,6 +134,7 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
 
 import ExceptionsViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer";
 import { EXCEPTION_LIST_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionListRead";
+import ExceptionsOutsideWindowEmptyState from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsOutsideWindowEmptyState";
 import {
   SPLIT_FINGERPRINT_SELECT,
   forgetRememberedSplitExceptions,
@@ -143,6 +144,7 @@ import {
 import { NO_MATCH_FINGERPRINT } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionsAttributeScope";
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
 import ObjectID from "../../../Types/ObjectID";
@@ -209,6 +211,10 @@ let listSplitCount:
   | Error
   | ((query: Record<string, unknown>) => number) = 2;
 let listSplitCountGate: Deferred | null = null;
+// How many an empty list matches outside its window (#13131).
+let outsideWindowCount: number = 0;
+// When set, the list's own reads wait for it.
+let listReadGate: Deferred | null = null;
 // When set, the fingerprints of the split ones wait for it.
 let fingerprintGate: Deferred | null = null;
 let fingerprintReadFails: boolean = false;
@@ -293,12 +299,38 @@ function splitCounts(): Array<Record<string, unknown>> {
 }
 
 /*
- * The toggle's figure: the list's own query with the split filter on - not
- * the project's count, nor an Error Class count (one class, as a word).
+ * An empty list's count of what it matches outside its time window
+ * (#13131): the list's own query without the window - neither `lastSeenAt`
+ * nor an instance scope's fingerprints - so, pressed, with the split filter
+ * on. Every list here comes back empty.
+ */
+function isOutsideWindowCount(query: Record<string, unknown>): boolean {
+  return (
+    !isSplitCount(query) &&
+    "projectId" in query &&
+    !("lastSeenAt" in query) &&
+    !("fingerprint" in query)
+  );
+}
+
+function outsideWindowSplitCounts(): Array<Record<string, unknown>> {
+  return countQueries().filter((query: Record<string, unknown>): boolean => {
+    return (
+      isOutsideWindowCount(query) &&
+      query["splitFromTelemetryExceptionId"] instanceof NotNull
+    );
+  });
+}
+
+/*
+ * The toggle's figure: the list's own query, its time window too, with the
+ * split filter on - not the project's count, nor an Error Class count (one
+ * class, as a word), nor an empty list's count outside its window.
  */
 function isListSplitCount(query: Record<string, unknown>): boolean {
   return (
     !isSplitCount(query) &&
+    !isOutsideWindowCount(query) &&
     query["splitFromTelemetryExceptionId"] instanceof NotNull &&
     typeof query["errorClass"] !== "string"
   );
@@ -482,6 +514,8 @@ beforeEach(() => {
   splitCountGate = null;
   listSplitCount = 2;
   listSplitCountGate = null;
+  outsideWindowCount = 0;
+  listReadGate = null;
   // Each test is a page load in a browser that has seen no project before.
   forgetRememberedSplitExceptions();
   window.localStorage.clear();
@@ -524,6 +558,10 @@ beforeEach(() => {
       };
     }
 
+    if (read.select === EXCEPTION_LIST_SELECT && listReadGate) {
+      await listReadGate.promise;
+    }
+
     return { data: [], count: 0 };
   });
 
@@ -550,6 +588,10 @@ beforeEach(() => {
       return typeof listSplitCount === "function"
         ? listSplitCount(query)
         : listSplitCount;
+    }
+
+    if (isOutsideWindowCount(query)) {
+      return outsideWindowCount;
     }
 
     return 0;
@@ -1250,13 +1292,18 @@ describe("its figure is what turning it on lists (#11116)", () => {
 
   test("pressed, its figure is the list's own total: the count asks what the list reads", async () => {
     await openAt("");
+    expect(listSplitCounts()).toHaveLength(1);
 
     await pressSplitToggle();
 
+    // Counted again, for the list it narrows to.
+    expect(listSplitCounts()).toHaveLength(2);
     const count: Record<string, unknown> = lastListSplitCount();
     const read: Record<string, unknown> = lastListRead().query;
 
     expect(read["splitFromTelemetryExceptionId"]).toBeInstanceOf(NotNull);
+    // Its window too: the list reads by when each was last seen.
+    expect(read["lastSeenAt"]).toBeInstanceOf(InBetween);
     expect(count).toEqual(read);
   });
 
@@ -1307,6 +1354,36 @@ describe("its figure is what turning it on lists (#11116)", () => {
     await settle();
     expect(listSplitCounts()).toHaveLength(3);
     expect(lastListSplitCount()).toEqual(lastListRead().query);
+  });
+
+  test("pressed on an empty list, what it matches outside its window is counted once its read is back, and is not the figure (#13131)", async () => {
+    outsideWindowCount = 5;
+
+    await openAt("");
+
+    // Pressed, with the list's read held: out, not back.
+    listReadGate = defer();
+    await pressSplitToggle();
+    expect(isNarrowedToSplitOnes(lastListRead())).toBe(true);
+    expect(outsideWindowSplitCounts()).toHaveLength(0);
+
+    await act(async () => {
+      listReadGate!.resolve();
+    });
+    await settle();
+
+    // Back empty: once, the list's own query without its window.
+    const windowless: Record<string, unknown> = { ...lastListRead().query };
+    delete windowless["lastSeenAt"];
+    expect(outsideWindowSplitCounts()).toEqual([windowless]);
+    expect(viewerProps.emptyContent.type).toBe(
+      ExceptionsOutsideWindowEmptyState,
+    );
+    expect(viewerProps.emptyContent.props.countOutsideWindow).toBe(5);
+    // The toggle keeps the list's own figure, counted in the window.
+    expect(listSplitCounts()).toHaveLength(2);
+    expect(lastListSplitCount()).toEqual(lastListRead().query);
+    expect((await drawnToggle()).count).toBe("2");
   });
 
   test("a project with none is never counted again as its list changes", async () => {

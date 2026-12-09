@@ -83,9 +83,13 @@ const SERVER_SETTINGS_TESTS: Array<string> = [
   "App/FeatureSet/Notification/Services/ServerTestSendService.ts",
 ];
 
-// The server's alerts to its master admins, about the server itself (#6879).
+/*
+ * The server's alerts to its master admins, about the server itself
+ * (#6879), sent the way the Outage Notifications card's Send Test sends
+ * (#12787).
+ */
 const SERVER_ALERTS: Array<string> = [
-  "App/FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins.ts",
+  "Common/Server/Utils/ServerAlerts/ServerAlertSending.ts",
 ];
 
 const SEND_CALL: RegExp = /\b(SmsService\.sendSms|CallService\.makeCall)\(/g;

@@ -39,6 +39,7 @@ import {
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPolicyVerdict,
 } from "../../../../Types/AutoRemediation/AiRemediationCommandPlan";
+import { GitOpsController } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
@@ -1474,6 +1475,160 @@ describe("DeclaredCodeChanges", () => {
           title: "x",
         }),
       ).resolves.toBeUndefined();
+    });
+
+    test("a GitOps lasting-fix pull request posts a sync-aware feed note", async () => {
+      const gitOpsRun: AIRun = new AIRun();
+      gitOpsRun.id = TASK_ID;
+      gitOpsRun.triggeredByAutoRemediationSuggestionId = SUGGESTION_ID;
+      gitOpsRun.taskContext = {
+        declaredCodeChange: {
+          suggestionId: SUGGESTION_ID.toString(),
+          sequence: 1,
+          resourceType: "KubernetesCluster",
+          resourceId: CLOUD_ACCOUNT_ID,
+          command: "kubectl scale deployment/web --replicas=4 -n shop",
+          managedAsCode: 'Argo CD Application "shop"',
+        },
+      } as never;
+      findRun.mockResolvedValue(gitOpsRun);
+
+      await DeclaredCodeChanges.onPullRequestOpened({
+        projectId: PROJECT_ID,
+        aiRunId: TASK_ID,
+        pullRequestUrl: "https://github.com/acme/platform/pull/99",
+        title: "Scale deployment/web replicas to 4",
+      });
+
+      const markdown: string = String(
+        (incidentFeed.mock.calls[0]![0] as Record<string, unknown>)[
+          "feedInfoInMarkdown"
+        ],
+      );
+      expect(markdown).toContain('Argo CD Application "shop" manifests');
+      expect(markdown).toContain("deployment/web");
+      expect(markdown).toContain("so the next sync keeps the fix");
+      expect(markdown).toContain(
+        "[Scale deployment/web replicas to 4](https://github.com/acme/platform/pull/99)",
+      );
+    });
+  });
+
+  describe("Kubernetes GitOps steps (one-click approval)", () => {
+    function gitOpsStep(
+      overrides: Partial<AiRemediationCommand> = {},
+    ): AiRemediationCommand {
+      return {
+        sequence: 1,
+        stepType: RunbookStepType.Kubectl,
+        runnerId: ObjectID.generate().toString(),
+        runnerNameSnapshot: "kubernetes-agent/prod",
+        kubernetesClusterId: CLOUD_ACCOUNT_ID,
+        command: "kubectl scale deployment/web --replicas=4 -n shop",
+        timeoutInMs: 60000,
+        rationale: "Need more replicas",
+        expectedEffect: "Latency drops",
+        policyVerdict: AiRemediationCommandPolicyVerdict.RequiresApproval,
+        gitOps: {
+          controller: GitOpsController.ArgoCD,
+          ownerKind: "Application",
+          ownerName: "shop",
+          evidence: "annotation argocd.argoproj.io/tracking-id",
+          objectKind: "deployment",
+          objectName: "web",
+          objectNamespace: "shop",
+          putsBack: true,
+          reconcilesOnItsOwn: true,
+          summary: 'Argo CD Application "shop" declares deployment/web ...',
+        },
+        ...overrides,
+      } as AiRemediationCommand;
+    }
+
+    test("getOwner resolves GitOps repositories through DeclaredCodeOwner.findGitOpsCandidates", async () => {
+      rootRead.mockResolvedValue(suggestion([gitOpsStep()]));
+      const gitOpsCandidates: SpyInstance<
+        typeof DeclaredCodeOwner.findGitOpsCandidates
+      > = jest
+        .spyOn(DeclaredCodeOwner, "findGitOpsCandidates")
+        .mockResolvedValue([
+          candidate(
+            REPOSITORY_ID,
+            "platform",
+            DeclaredCodeOwnerReason.HasNamedFile,
+            65,
+          ),
+        ]);
+
+      const owner: DeclaredCodeOwnerJSON = await DeclaredCodeChanges.getOwner({
+        props: PROPS,
+        tenantId: PROJECT_ID,
+        suggestionId: SUGGESTION_ID.toString(),
+        sequence: 1,
+      });
+
+      expect(gitOpsCandidates).toHaveBeenCalledTimes(1);
+      expect(owner.codeKind).toBe(DeclaredCodeKind.GitOps);
+      expect(owner.managedAsCode).toBe('Argo CD Application "shop"');
+      expect(owner.candidates[0]?.repositoryId).toBe(REPOSITORY_ID);
+    });
+
+    test("start redacts private incident context for GitOps steps and dedupes against any existing GitOps task on the suggestion", async () => {
+      rootRead.mockResolvedValue(suggestion([gitOpsStep()]));
+      recordIsPrivate = true;
+
+      const started: { taskId: string; wasAlreadyAsked: boolean } =
+        await DeclaredCodeChanges.start({
+          props: PROPS,
+          tenantId: PROJECT_ID,
+          suggestionId: SUGGESTION_ID.toString(),
+          sequence: 1,
+          codeRepositoryId: REPOSITORY_ID,
+        });
+
+      expect(started).toEqual({
+        taskId: TASK_ID.toString(),
+        wasAlreadyAsked: false,
+      });
+      expect(contextBuild).not.toHaveBeenCalled();
+      expect(startTask.mock.calls[0]![0].context).toEqual([]);
+      expect(startTask.mock.calls[0]![0].message).toContain(
+        "do not include private incident or alert details",
+      );
+
+      // Dedupe: a second GitOps step on the same suggestion returns the existing task.
+      const existingGitOpsTask: AIRun = new AIRun();
+      existingGitOpsTask.id = TASK_ID;
+      existingGitOpsTask.status = AIRunStatus.Running;
+      existingGitOpsTask.taskContext = {
+        declaredCodeChange: {
+          suggestionId: SUGGESTION_ID.toString(),
+          sequence: 1,
+          resourceType: "KubernetesCluster",
+          resourceId: CLOUD_ACCOUNT_ID,
+          command: "kubectl scale deployment/web --replicas=4 -n shop",
+          managedAsCode: 'Argo CD Application "shop"',
+        },
+      } as never;
+      findRuns.mockResolvedValue([existingGitOpsTask]);
+      rootRead.mockResolvedValue(
+        suggestion([gitOpsStep({ sequence: 1 }), gitOpsStep({ sequence: 2 })]),
+      );
+
+      const deduped: { taskId: string; wasAlreadyAsked: boolean } =
+        await DeclaredCodeChanges.start({
+          props: PROPS,
+          tenantId: PROJECT_ID,
+          suggestionId: SUGGESTION_ID.toString(),
+          sequence: 2,
+          codeRepositoryId: REPOSITORY_ID,
+        });
+
+      expect(deduped).toEqual({
+        taskId: TASK_ID.toString(),
+        wasAlreadyAsked: true,
+      });
+      expect(startTask).toHaveBeenCalledTimes(1);
     });
   });
 });

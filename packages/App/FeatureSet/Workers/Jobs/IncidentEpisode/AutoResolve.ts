@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runEpisodeAutoResolve, {
   AutoResolveEpisode,
   AutoResolveRule,
@@ -12,6 +13,9 @@ import IncidentEpisodeMemberService from "Common/Server/Services/IncidentEpisode
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
 import IncidentGroupingRuleService from "Common/Server/Services/IncidentGroupingRuleService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import logger from "Common/Server/Utils/Logger";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import IncidentGroupingRule from "Common/Models/DatabaseModels/IncidentGroupingRule";
@@ -161,6 +165,16 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
     );
   },
+  withEpisodeLock: async <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Incident,
+      episodeId: episodeId,
+      work: work,
+    });
+  },
 };
 
 RunCron(
@@ -169,11 +183,15 @@ RunCron(
     schedule: EVERY_MINUTE,
     runOnStartup: false,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
         kind: INCIDENT_EPISODE_AUTO_RESOLVE,
         deadline: deadline,
+        report: report,
       });
 
       logger.debug(
@@ -183,6 +201,7 @@ RunCron(
       );
     } catch (error) {
       logger.error(`IncidentEpisode:AutoResolve - Error: ${error}`);
+      throw error;
     }
   },
 );

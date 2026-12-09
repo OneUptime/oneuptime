@@ -690,6 +690,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/Activation/TelemetryMilestoneBackfill.ts": {
     "(module) ProjectMilestone": Why.Migration,
   },
+  /*
+   * A runbook step approved or skipped from the unified approvals (#13304),
+   * and its pause put back when its run cannot be queued to resume: a
+   * compare-and-set, recorded as the person's once it holds.
+   */
+  "packages/Common/Server/Utils/Approval/UnifiedApprovalService.ts": {
+    "RunbookStepApprovalAdapter.decide RunbookExecution": Why.Recorded,
+  },
   // Each commitment as the provider reports it, kept as each read arrives (#11011).
   "packages/Common/Server/Utils/CloudConnection/CloudCommitmentWriter.ts": {
     "CloudCommitmentWriter.write CloudCommitment": Why.Reported,
@@ -944,6 +952,27 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/OpenStack/OpenStackProbeCollectionStore.ts": {
     "OpenStackProbeCollectionStore.recordCollectionReport *": Why.Reported,
   },
+  /*
+   * Add to Existing Monitors (#12954): a server admin putting a global probe
+   * - OneUptime's own, never a project's - on the monitors of every project
+   * that has global probes added to its monitors, as OneUptime adds them to
+   * each new monitor. Statements of 500 monitors each, so an install with
+   * tens of thousands is done in seconds; each row says a server admin made
+   * it (RecordActor).
+   */
+  "packages/Common/Server/Utils/Probe/GlobalProbeAddToMonitors.ts": {
+    "(module) MonitorProbe": Why.Automation,
+  },
+  /*
+   * Move Monitors (#12952): a server admin re-pointing every monitor of a
+   * global probe that came back under a new key at the probe it came back
+   * as, in every project in one statement - a repair of OneUptime's own
+   * probes, not a change to what a project monitors. Each row says a server
+   * admin last changed it (RecordActor).
+   */
+  "packages/Common/Server/Utils/Probe/GlobalProbeMonitorMove.ts": {
+    "(module) MonitorProbe": Why.Migration,
+  },
   "packages/Common/Server/Utils/Rules/RuleAddedLabels.ts": {
     "RuleAddedLabels.add *": Why.Recorded,
   },
@@ -952,6 +981,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   },
   "packages/Common/Server/Utils/Runbook/RunbookCredentialsRemoval.ts": {
     "(module) KubernetesCluster": Why.Migration,
+  },
+  /*
+   * A run whose queue job was lost too often or too long, failed by a
+   * compare-and-set (#12934): recorded as OneUptime's, as a run timed out
+   * is.
+   */
+  "packages/Common/Server/Utils/Runbook/RunbookLostRuns.ts": {
+    "RunbookLostRuns.requeueOrFailRun RunbookExecution": Why.Recorded,
   },
   "packages/Common/Server/Utils/Runbook/RunbookVariablesMove.ts": {
     "(module) Runbook": Why.Migration,
@@ -1903,6 +1940,18 @@ describe("every rule's Run now", () => {
     },
   };
 
+  /*
+   * A sync that shares its action with one above: a status page's monitor
+   * group rules re-sync the page as its monitor rules do (#13167).
+   */
+  const SHARED_ACTION_SYNCS: Record<string, RunNowEntry> = {
+    [RuleRunType.StatusPageMonitorGroupRule]: {
+      file: `${SERVICES}/StatusPageMonitorGroupRuleEngineService.ts`,
+      service: "StatusPageMonitorGroupRuleEngineService",
+      entry: "syncResourcesForRule",
+    },
+  };
+
   // The network rules' Run now, by route.
   const NETWORK_RUNS: Record<string, RunNowEntry> = {
     "/network-site-assignment-rule/:ruleId/run": {
@@ -1933,6 +1982,7 @@ describe("every rule's Run now", () => {
 
   const ENTRIES: Array<[string, RunNowEntry]> = [
     ...Object.entries(SYNCS),
+    ...Object.entries(SHARED_ACTION_SYNCS),
     ...Object.entries(NETWORK_RUNS),
   ];
 
@@ -2045,9 +2095,11 @@ describe("every rule's Run now", () => {
     ).toEqual(
       [
         "definition.engine.applyRulesToExistingResource",
-        ...Object.values(SYNCS).map((sync: RunNowEntry): string => {
-          return `${sync.service}.${sync.entry}`;
-        }),
+        ...[...Object.values(SYNCS), ...Object.values(SHARED_ACTION_SYNCS)].map(
+          (sync: RunNowEntry): string => {
+            return `${sync.service}.${sync.entry}`;
+          },
+        ),
       ].sort(),
     );
 

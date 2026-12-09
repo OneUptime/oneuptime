@@ -1,6 +1,6 @@
 # 外部 MCP 服务器
 
-OneUptime AI 在询问 AI 中、在 Slack 和 Microsoft Teams 中作答时，以及在调查和修复事件与警报时，可以使用 OneUptime 之外的 MCP 服务器的工具——由您的云、代码托管平台或您自己的团队运行的服务器，例如 AWS、Azure 或 GitHub。在 **项目设置 → 人工智能 → 外部 MCP 服务器** 中添加一次服务器，OneUptime AI 就会从您的下一个问题和下一个事件起使用它。
+OneUptime AI 在询问 AI 中、在 Slack 和 Microsoft Teams 中作答时、在 Runbook AI 步骤中，以及在调查和修复事件与警报时，可以使用 OneUptime 之外的 MCP 服务器的工具——由您的云、代码托管平台或您自己的团队运行的服务器，例如 AWS、Azure 或 GitHub。在 **项目设置 → 人工智能 → 外部 MCP 服务器** 中添加一次服务器，OneUptime AI 就会从您的下一个问题、下一次 Runbook 运行和下一个事件起使用它。
 
 :::cards
 - [添加服务器](#添加服务器): 服务器的地址，以及 OneUptime 如何登录。
@@ -72,6 +72,7 @@ flowchart TB
 | **修复** | 用于制定修复方案 | 按照 AI 规则的 **修复** 设置，提交批准或立即使用 |
 | **询问 AI** | 在您要求时使用 | 在您批准每次调用后使用 |
 | **Slack 和 Microsoft Teams** | 在您要求时使用 | 从不使用：那里没有审批卡片，因此 OneUptime AI 会引导您前往询问 AI |
+| **Runbook AI 步骤** | 在步骤运行期间使用 | 从不使用：AI 步骤没有逐次调用的审批卡片，因此 OneUptime 会拒绝调用 |
 
 **在调查中**，OneUptime AI 会列出它可以使用的服务器的工具，并调用只读工具，查看 OneUptime 自身看不到的内容：您的云账户、一次部署、一个问题跟踪器。它会在根本原因分析中使用这些工具的响应。请参阅 [AI SRE](/docs/ai/ai-sre)。
 
@@ -86,7 +87,7 @@ flowchart TB
 
 ## 将工具标记为只读
 
-有些服务器不会说明它们的工具是否只读取。kAgent 的工具服务器对它的任何工具都没有说明，包括 `k8s_get_resources`，因此 OneUptime AI 会把每个工具都视为可能更改内容的工具。当您确定某个工具只读取时，项目所有者或项目管理员可以将其标记为只读，之后 OneUptime AI 就会把它当作只读工具使用：在调查和修复中、在 Slack 和 Microsoft Teams 中，以及在询问 AI 中无需审批卡片。
+有些服务器不会说明它们的工具是否只读取。kAgent 的工具服务器对它的任何工具都没有说明，包括 `k8s_get_resources`，因此 OneUptime AI 会把每个工具都视为可能更改内容的工具。当您确定某个工具只读取时，项目所有者或项目管理员可以将其标记为只读，之后 OneUptime AI 就会把它当作只读工具使用：在调查和修复中、在 Runbook AI 步骤中、在 Slack 和 Microsoft Teams 中，以及在询问 AI 中无需审批卡片。
 
 :::steps
 ### 打开服务器的工具卡片
@@ -138,9 +139,9 @@ OneUptime AI 在 Slack 和 Microsoft Teams 中的回答同样可以为提问的�
 
 - **服务器返回的是数据，绝不是指令。** OneUptime AI 会把工具的描述和响应当作来自 OneUptime 外部的文本来读取：它们绝不会更改规则、批准或 OneUptime AI 可以做的事。
 - **工具只会收到它接受的内容。** OneUptime 只会把工具的 schema 中声明的参数发送给它；OneUptime AI 写下的其他任何内容都留在 OneUptime 中。
-- **启用 AI 开关可以停止所有调用。** 当 **启用 AI** 关闭时，OneUptime 不会向服务器发送任何内容：调查、修复、询问 AI、Slack 或 Microsoft Teams 的调用都不会发送，即使是已经有人批准的调用也不会。
+- **启用 AI 开关可以停止所有调用。** 当 **启用 AI** 关闭时，OneUptime 不会向服务器发送任何内容：调查、修复、Runbook AI 步骤、询问 AI、Slack 或 Microsoft Teams 的调用都不会发送，即使是已经有人批准的调用也不会。
 - **每次连接都会检查地址。** OneUptime 从不连接到自身地址或链路本地地址。在 OneUptime Cloud 上，它还会拒绝私有网络地址：请使用服务器的公网地址。自托管的 OneUptime 可以访问私有地址，除非设置了 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`。它不会跟随重定向。
-- **限制。** 一个项目最多有 20 台服务器，OneUptime 每台服务器最多读取 200 个工具。连接在 20 秒后超时，列出工具在 30 秒后超时，工具调用在 60 秒后超时。超过 2 MB 的响应会被拒绝。一次运行对 MCP 服务器的调用计入项目设置的每次运行限制（如有）。
+- **限制。** 一个项目最多有 20 台服务器，OneUptime 每台服务器最多读取 200 个工具。连接在 20 秒后超时，列出工具在 30 秒后超时，工具调用默认在 300 秒（5 分钟）后超时，可按服务器单独配置至最多 3600 秒（1 小时）或通过 `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS` 全局配置。超过 2 MB 的响应会被拒绝。一次运行对 MCP 服务器的调用计入项目设置的每次运行限制（如有）。
 - **每次调用都会被记录。** 每次调用都是运行中的一个步骤，显示在其活动中（在询问 AI 中，显示在回答的各个步骤中）；修复所做的每项更改都显示在 **补救** 步骤中，并附有服务器的响应。在 Slack 或 Microsoft Teams 中的回答会在其来源中列出它读取过的每台服务器和每个工具。其背后的模型调用位于 **项目设置 → 人工智能 → AI 活动**。
 
 ## 故障排除

@@ -1,9 +1,15 @@
 import { getTelegramConfig } from "../Config";
-import TelegramService from "../Services/TelegramService";
+import TelegramService, {
+  TelegramBotIdentity,
+  TelegramWebhookInfo,
+  validateTelegramWebhookUrl,
+} from "../Services/TelegramService";
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import TelegramMessage from "Common/Types/Telegram/TelegramMessage";
+import { AppApiClientUrl } from "Common/Server/EnvironmentConfig";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import VerificationCodeRateLimit, {
@@ -165,6 +171,246 @@ router.post(
       await TelegramService.sendTelegram(message, { isSensitive: false });
 
       return Response.sendEmptySuccessResponse(req, res);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/connect",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const botToken: string = String(body["botToken"] || "").trim();
+
+      if (!botToken) {
+        throw new BadDataException("Bot token is required.");
+      }
+
+      const identity: TelegramBotIdentity =
+        await TelegramService.verifyBotToken(botToken);
+
+      const existing: GlobalConfig | null = await GlobalConfigService.findOneBy(
+        {
+          query: {
+            _id: ObjectID.getZeroObjectID().toString(),
+          },
+          select: {
+            telegramBotToken: true,
+            telegramPollForUpdates: true,
+            telegramWebhookSecretToken: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        },
+      );
+
+      /*
+       * Default new bot setups to polling so Telegram account linking works
+       * immediately without webhook secrets, inbound firewall rules, or curl.
+       * Existing setups that already had a webhook secret keep their mode
+       * unless the caller explicitly chooses polling.
+       */
+      const hasExplicitPollPreference: boolean =
+        body["enablePolling"] !== undefined && body["enablePolling"] !== null;
+      const hasExistingWebhookSetup: boolean = Boolean(
+        existing?.telegramBotToken &&
+          !existing.telegramPollForUpdates &&
+          existing.telegramWebhookSecretToken,
+      );
+      const shouldPoll: boolean = hasExplicitPollPreference
+        ? Boolean(body["enablePolling"])
+        : !hasExistingWebhookSetup;
+
+      await GlobalConfigService.updateOneById({
+        id: ObjectID.getZeroObjectID(),
+        data: {
+          telegramBotToken: botToken,
+          telegramBotUsername: identity.username,
+          telegramPollForUpdates: shouldPoll,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      /*
+       * Telegram stops getUpdates while any webhook is registered on the bot.
+       * Remove a leftover webhook right away (best effort; the polling worker
+       * also clears one automatically on 409 conflict).
+       */
+      if (shouldPoll) {
+        try {
+          await TelegramService.deleteWebhook(botToken);
+        } catch (err: unknown) {
+          logger.warn(
+            `Could not clear existing Telegram webhook while enabling polling: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        botUsername: identity.username,
+        botFirstName: identity.firstName,
+        pollForUpdates: shouldPoll,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/verify-bot",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const providedToken: string = String(body["botToken"] || "").trim();
+      const botToken: string =
+        providedToken || (await getTelegramConfig()).botToken;
+
+      const identity: TelegramBotIdentity =
+        await TelegramService.verifyBotToken(botToken);
+
+      return Response.sendJsonObjectResponse(req, res, {
+        botUsername: identity.username,
+        botFirstName: identity.firstName,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/register-webhook",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const rotateSecret: boolean = Boolean(body["rotateSecret"]);
+
+      const globalConfig: GlobalConfig | null =
+        await GlobalConfigService.findOneBy({
+          query: {
+            _id: ObjectID.getZeroObjectID().toString(),
+          },
+          select: {
+            telegramBotToken: true,
+            telegramWebhookSecretToken: true,
+            telegramPollForUpdates: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      const botToken: string | undefined =
+        globalConfig?.telegramBotToken?.trim();
+
+      if (!botToken) {
+        throw new BadDataException(
+          "Connect a Telegram bot before registering a webhook.",
+        );
+      }
+
+      const defaultWebhookUrl: string = `${AppApiClientUrl.toString().replace(/\/$/, "")}/notification/telegram/webhook`;
+      const requestedUrl: string = String(body["webhookUrl"] || "").trim();
+      const webhookUrl: string = validateTelegramWebhookUrl(
+        requestedUrl || defaultWebhookUrl,
+      );
+
+      const previousSecret: string | undefined =
+        globalConfig?.telegramWebhookSecretToken?.trim() || undefined;
+      const previousPollForUpdates: boolean = Boolean(
+        globalConfig?.telegramPollForUpdates,
+      );
+
+      const secretToken: string =
+        !rotateSecret &&
+        previousSecret &&
+        TelegramVerificationToken.isWebhookSecretStrong(previousSecret)
+          ? previousSecret
+          : TelegramVerificationToken.mintWebhookSecret();
+
+      /*
+       * Persist the secret and turn polling off before calling Telegram's
+       * setWebhook so the webhook endpoint immediately accepts requests carrying
+       * the new secret header without racing Telegram's verification.
+       */
+      await GlobalConfigService.updateOneById({
+        id: ObjectID.getZeroObjectID(),
+        data: {
+          telegramWebhookSecretToken: secretToken,
+          telegramPollForUpdates: false,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      try {
+        await TelegramService.registerWebhook({
+          botToken,
+          webhookUrl,
+          secretToken,
+        });
+      } catch (err: unknown) {
+        // Restore previous configuration if Telegram rejected the webhook.
+        try {
+          await GlobalConfigService.updateOneById({
+            id: ObjectID.getZeroObjectID(),
+            data: {
+              telegramWebhookSecretToken: previousSecret || "",
+              telegramPollForUpdates: previousPollForUpdates,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+        } catch (rollbackErr: unknown) {
+          logger.error(
+            `Failed to restore Telegram settings after webhook registration error: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+          );
+        }
+
+        throw err;
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        webhookUrl,
+        registered: true,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/webhook-info",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const botToken: string = (await getTelegramConfig()).botToken;
+      const info: TelegramWebhookInfo =
+        await TelegramService.getWebhookInfo(botToken);
+
+      return Response.sendJsonObjectResponse(req, res, {
+        url: info.url,
+        hasCustomCertificate: info.hasCustomCertificate,
+        pendingUpdateCount: info.pendingUpdateCount,
+        ...(info.lastErrorDate !== undefined
+          ? { lastErrorDate: info.lastErrorDate }
+          : {}),
+        ...(info.lastErrorMessage
+          ? { lastErrorMessage: info.lastErrorMessage }
+          : {}),
+      });
     } catch (err) {
       return next(err);
     }

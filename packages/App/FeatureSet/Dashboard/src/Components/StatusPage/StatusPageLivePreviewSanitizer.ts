@@ -9,6 +9,7 @@
 
 const DANGEROUS_TAG_PAIRS: ReadonlyArray<string> = [
   "script",
+  "style",
   "iframe",
   "object",
   "embed",
@@ -19,9 +20,13 @@ const DANGEROUS_TAG_PAIRS: ReadonlyArray<string> = [
 ];
 
 const KEYFRAME_STOP_REGEX: RegExp = /^(?:from|to|\d+(?:\.\d+)?%)$/i;
+const THEME_DARK_ROOT_SELECTOR_REGEX: RegExp =
+  /^(?:html|body|:root)(?:\[data-status-page-theme(?:=[^\]]*)?\])?(?:\[data-status-page-style=[^\]]*\])?\.dark\b/i;
+const THEME_LIGHT_ROOT_SELECTOR_REGEX: RegExp =
+  /^(?:html|body|:root)(?:\[data-status-page-theme(?:=[^\]]*)?\])(?:\[data-status-page-style=[^\]]*\])?:not\(\.dark\)/i;
 const DARK_ROOT_SELECTOR_REGEX: RegExp = /^(?:html|body|:root)?\.dark\b/i;
 const ROOT_ELEMENT_SELECTOR_REGEX: RegExp =
-  /^(?:html|body|:root)(?=[\s>+~.:[#]|$)/i;
+  /^(?:html|body|:root)(?:\[data-status-page-theme(?:=[^\]]*)?\])?(?:\[data-status-page-style=[^\]]*\])?(?=[\s>+~.:[#]|$)/i;
 const NESTED_AT_RULE_REGEX: RegExp = /^@(?:media|supports|container|layer)\b/i;
 
 /**
@@ -107,17 +112,35 @@ export function scopePreviewCss(data: {
           return part;
         }
 
-        // Map html.dark / :root.dark / body.dark / .dark to the dark preview root.
-        if (DARK_ROOT_SELECTOR_REGEX.test(part)) {
+        // Map html[data-status-page-theme].dark / html.dark / :root.dark / .dark to the dark preview root.
+        if (
+          THEME_DARK_ROOT_SELECTOR_REGEX.test(part) ||
+          DARK_ROOT_SELECTOR_REGEX.test(part)
+        ) {
           const rest: string = part
+            .replace(THEME_DARK_ROOT_SELECTOR_REGEX, "")
             .replace(DARK_ROOT_SELECTOR_REGEX, "")
             .trim();
           return rest ? `${darkScopeSelector} ${rest}` : darkScopeSelector;
         }
 
-        // Map html / body / :root selectors onto the preview root itself.
+        // Map html[data-status-page-theme]:not(.dark) to the light preview root.
+        if (THEME_LIGHT_ROOT_SELECTOR_REGEX.test(part)) {
+          const rest: string = part
+            .replace(THEME_LIGHT_ROOT_SELECTOR_REGEX, "")
+            .trim();
+          const lightRoot: string = `${scopeSelector}:not(.${data.darkClass})`;
+          return rest ? `${lightRoot} ${rest}` : lightRoot;
+        }
+
+        // Map html / body / :root selectors (including [data-status-page-theme]) onto the preview root itself.
         if (ROOT_ELEMENT_SELECTOR_REGEX.test(part)) {
-          const rest: string = part.replace(/^(?:html|body|:root)/i, "").trim();
+          const rest: string = part
+            .replace(
+              /^(?:html|body|:root)(?:\[data-status-page-theme(?:=[^\]]*)?\])?(?:\[data-status-page-style=[^\]]*\])?/i,
+              "",
+            )
+            .trim();
           return rest ? `${scopeSelector} ${rest}` : scopeSelector;
         }
 

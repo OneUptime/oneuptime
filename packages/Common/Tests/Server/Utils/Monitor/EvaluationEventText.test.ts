@@ -129,6 +129,18 @@ describe("EvaluationEventText", () => {
       titleSentence: { template: "Probe Agreement Check" },
     });
   });
+
+  test("a null message is treated like an absent message", () => {
+    const fields: EvaluationEventTextFields = EvaluationEventText.from({
+      title: translatableSentence("Probe Agreement Check"),
+      message: null as unknown as undefined,
+    });
+
+    expect(fields).toEqual({
+      title: "Probe Agreement Check",
+      titleSentence: { template: "Probe Agreement Check" },
+    });
+  });
 });
 
 describe("MonitorDependencySuppression.buildSuppressionReasonSentence", () => {
@@ -167,5 +179,13 @@ describe("MonitorDependencySuppression.buildSuppressionReasonSentence", () => {
     ).toBe(
       "由于父监视器 “Router 0”为 Offline，“Router 1”为 Degraded，已跳过创建事件。此监视器的状态仍会正常更新；未解决的事件仍会自动解决。",
     );
+  });
+
+  test("an empty suppressing parents list still produces a valid sentence", () => {
+    const sentence: EvaluationSentence =
+      MonitorDependencySuppression.buildSuppressionReasonSentence([]);
+
+    expect(isEvaluationSentence(sentence)).toBe(true);
+    expect(englishOfEvaluationSentence(sentence)).toBe("parent monitors ");
   });
 });

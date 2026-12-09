@@ -4,8 +4,9 @@ import { ModelSwitchConfirmation } from "Common/UI/Components/ModelSwitch/ModelS
  * What Settings > Authentication's switches are called, kept free of React
  * so App/Tests can read them (see Index.tsx for the switches themselves).
  *
- * The Sign Up, Sign-In Links, Project Creation and Invite Suggestions cards
- * read the page's own locale keys, pages.settings.authentication.*. Require
+ * The Sign Up, Sign-In Links, Two-Factor Authentication for Master Admins,
+ * Project Creation and Invite Suggestions cards read the page's own locale
+ * keys, pages.settings.authentication.*. Require
  * SSO to Sign In lives on Settings > Single Sign-On now, beside the
  * providers it depends on (../SSO/SsoSettingsCopy).
  */
@@ -23,6 +24,8 @@ export const MAGIC_LINK_SSO_REQUIRED_TEST_ID: string =
   "admin-magic-link-sso-required";
 export const INVITE_SUGGESTIONS_SWITCH_TEST_ID: string =
   "admin-invite-suggestions-switch";
+export const MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID: string =
+  "admin-master-admin-two-factor-switch";
 
 /*
  * Asked before Suggest Every Account When Inviting is turned on (#9744,
@@ -45,4 +48,29 @@ export const getInviteSuggestionsSwitchConfirmation: (
   isTurningOn: boolean,
 ): ModelSwitchConfirmation | undefined => {
   return isTurningOn ? TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION : undefined;
+};
+
+/*
+ * Asked before Require Two-Factor Authentication for Master Admins is
+ * turned on (#13125, GlobalConfig.requireTwoFactorAuthForMasterAdmins):
+ * the server then signs out every master admin it covers who has none,
+ * but in the session that turned it on, which cannot be undone, so it says
+ * so, and what they do next. Turning it off asks nothing here: the server
+ * asks Confirm It's You, and the Admin Dashboard's prompt asks for it.
+ */
+export const TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION: ModelSwitchConfirmation =
+  {
+    title: "Require two-factor authentication of every master admin?",
+    description:
+      "Every master admin without it is signed out, and sets up an authenticator app or a security key at their next sign-in. You stay signed in here.",
+    submitButtonText: "Require Two-Factor Authentication",
+  };
+
+// The confirmation for a move of the switch: only when it turns on.
+export const getMasterAdminTwoFactorSwitchConfirmation: (
+  isTurningOn: boolean,
+) => ModelSwitchConfirmation | undefined = (
+  isTurningOn: boolean,
+): ModelSwitchConfirmation | undefined => {
+  return isTurningOn ? TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION : undefined;
 };

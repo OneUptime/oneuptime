@@ -106,6 +106,7 @@ Telegram 會限制一個機器人的傳送速度，尤其是發往群組時。�
 ## 後續步驟
 
 :::cards
+- [Telegram 整合](/docs/self-hosted/telegram-integration): 在自架伺服器上連接 Telegram 機器人以接收個人值班警報。
 - [工作流程元件](/docs/workflows/components#telegram): 步驟的每項設定，以及各輸出的含義。
 - [Discord](/docs/integrations/discord): 同樣的思路，用於 Discord 頻道。
 - [工作流程執行記錄](/docs/workflows/runs-and-logs): 檢視工作流程每次執行都做了什麼。

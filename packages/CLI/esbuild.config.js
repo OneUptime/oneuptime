@@ -77,6 +77,23 @@ const LICENSE_FILE_NAME = /^(?:licen[cs]e|copying|notice)(?:[.-][\w.-]*)?$/i;
 
 const CODE_FILE_NAME = /\.(?:[cm]?[jt]sx?|json|map)$/i;
 
+/*
+ * The script `oneuptime doctor --kubernetes` runs in the app pod
+ * (`kubectl exec <pod> -- node -e <script>`, #12819): the repository's
+ * Scripts/Install/DoctorInAppContainer.js, as it is written, which Common's
+ * ClusterKeyGuard holds. Scripts/Install/AppDoctorAnswer.js reads that file
+ * beside itself; in the bundle no file is beside it, so the bundle holds
+ * the script's text as ONEUPTIME_APP_DOCTOR_SCRIPT.
+ */
+const APP_DOCTOR_SCRIPT_FILE = path.join(
+  CLI_ROOT,
+  "..",
+  "..",
+  "Scripts",
+  "Install",
+  "DoctorInAppContainer.js",
+);
+
 /**
  * The esbuild options of the bundle.
  * @param {{ outputDirectory?: string }} [settings] - where to write it
@@ -113,6 +130,11 @@ function createBuildOptions(settings) {
     // Class names as written: Common prints and serializes some of them.
     keepNames: true,
     external: TYPEORM_DATABASE_DRIVERS,
+    define: {
+      ONEUPTIME_APP_DOCTOR_SCRIPT: JSON.stringify(
+        fs.readFileSync(APP_DOCTOR_SCRIPT_FILE, "utf8"),
+      ),
+    },
     metafile: true,
     logLevel: "warning",
   };
@@ -313,6 +335,7 @@ module.exports = {
   LICENSES_FILE_NAME,
   NODE_TARGET,
   TYPEORM_DATABASE_DRIVERS,
+  APP_DOCTOR_SCRIPT_FILE,
   createBuildOptions,
   packageDirectoryOf,
   licenseOf,

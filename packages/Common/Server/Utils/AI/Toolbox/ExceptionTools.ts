@@ -3,9 +3,13 @@ import { JSONObject } from "../../../../Types/JSON";
 import Permission from "../../../../Types/Permission";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { AIChatCitationTargetType } from "../../../../Types/AI/AIChatTypes";
+import { ResolvedStackFrame } from "../../../../Types/Telemetry/SourceMap";
 import TelemetryExceptionService from "../../../Services/TelemetryExceptionService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import OneUptimeDate from "../../../../Types/Date";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
 import {
@@ -39,10 +43,35 @@ const resolveReadPermissions: () => Array<Permission> =
     return cachedReadPermissions;
   };
 
+const MAX_RESOLVED_FRAMES_IN_SUMMARY: number = 5;
+const EXCEPTION_TOOL_ENRICH_TIMEOUT_MS: number = 2500;
+
+function pickLeadFrame(
+  frames: Array<ResolvedStackFrame>,
+): ResolvedStackFrame | null {
+  if (frames.length === 0) {
+    return null;
+  }
+
+  return (
+    frames.find((frame: ResolvedStackFrame): boolean => {
+      return frame.resolved && frame.inApp;
+    }) ||
+    frames.find((frame: ResolvedStackFrame): boolean => {
+      return frame.resolved;
+    }) ||
+    frames.find((frame: ResolvedStackFrame): boolean => {
+      return frame.inApp;
+    }) ||
+    frames[0] ||
+    null
+  );
+}
+
 export const TopExceptionsTool: ObservabilityTool = {
   name: "top_exceptions",
   description:
-    "Get the top exceptions (grouped by fingerprint) in this project, sorted by occurrence count. Includes first/last seen timestamps so you can tell if an exception is new or recurring.",
+    "Get the top exceptions (grouped by fingerprint) in this project, sorted by occurrence count. Includes first/last seen timestamps and source-map-resolved stack locations and snippets when available so you can tell if an exception is new, recurring, and where in source code it occurred.",
   inputSchema: {
     type: "object",
     properties: {
@@ -106,6 +135,10 @@ export const TopExceptionsTool: ObservabilityTool = {
           firstSeenAt: true,
           lastSeenAt: true,
           isResolved: true,
+          primaryEntityId: true,
+          stackTrace: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
         },
         sort: {
           occuranceCount: SortOrder.Descending,
@@ -115,7 +148,27 @@ export const TopExceptionsTool: ObservabilityTool = {
         props: ctx.props,
       });
 
-    const rows: Array<JSONObject> = exceptions.map(
+    const enrichments: Array<EnrichedExceptionStackTrace> = exceptions.some(
+      (exception: TelemetryException): boolean => {
+        return Boolean(exception.stackTrace && exception.stackTrace.trim());
+      },
+    )
+      ? await ExceptionStackFrameEnricher.enrichBatch(
+          exceptions.map((exception: TelemetryException) => {
+            return {
+              projectId: ctx.projectId,
+              serviceId: exception.primaryEntityId || null,
+              serviceVersion: exception.lastSeenInRelease || null,
+              fallbackServiceVersion: exception.firstSeenInRelease || null,
+              stackTrace: exception.stackTrace || null,
+              includeSnippets: true,
+            };
+          }),
+          { totalTimeoutMs: EXCEPTION_TOOL_ENRICH_TIMEOUT_MS },
+        )
+      : [];
+
+    const widgetRows: Array<JSONObject> = exceptions.map(
       (exception: TelemetryException) => {
         return {
           id: exception.id?.toString(),
@@ -130,8 +183,57 @@ export const TopExceptionsTool: ObservabilityTool = {
       },
     );
 
+    const llmRows: Array<JSONObject> = exceptions.map(
+      (_exception: TelemetryException, index: number): JSONObject => {
+        const base: JSONObject = { ...widgetRows[index]! };
+        const enriched: EnrichedExceptionStackTrace | undefined =
+          enrichments[index];
+
+        if (!enriched || enriched.frames.length === 0) {
+          return base;
+        }
+
+        const leadFrame: ResolvedStackFrame | null = pickLeadFrame(
+          enriched.frames,
+        );
+
+        if (leadFrame) {
+          base["topFrame"] =
+            ExceptionStackFrameEnricher.formatFrameLocation(leadFrame);
+        }
+
+        if (enriched.resolvedCount > 0) {
+          const summaryFrames: Array<ResolvedStackFrame> = enriched.frames
+            .filter((frame: ResolvedStackFrame): boolean => {
+              return frame.resolved || frame.inApp;
+            })
+            .slice(0, MAX_RESOLVED_FRAMES_IN_SUMMARY);
+
+          if (summaryFrames.length > 0) {
+            base["resolvedFrames"] = summaryFrames
+              .map((frame: ResolvedStackFrame): string => {
+                return ExceptionStackFrameEnricher.formatFrameLocation(frame);
+              })
+              .join("; ");
+          }
+
+          const snippetText: string =
+            ExceptionStackFrameEnricher.formatSourceSnippets(enriched.frames, {
+              maxSnippets: 1,
+              maxLinesPerSnippet: 5,
+            });
+
+          if (snippetText) {
+            base["sourceSnippet"] = snippetText;
+          }
+        }
+
+        return base;
+      },
+    );
+
     const serialized: SerializedResult =
-      ToolResultSerializer.serializeRows(rows);
+      ToolResultSerializer.serializeRows(llmRows);
 
     return {
       dataForLlm: serialized.text,
@@ -147,19 +249,19 @@ export const TopExceptionsTool: ObservabilityTool = {
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
-        rows.length > 0
+        widgetRows.length > 0
           ? WidgetBuilder.exceptionList({
               // In the reader's language (issue #8312).
               words: {
                 title: aiActionSentence(AI_READ_WIDGET_TITLES.topExceptions, {
-                  count: countFigure(rows.length),
+                  count: countFigure(widgetRows.length),
                 }),
                 description: aiActionSentence(
                   AI_READ_WIDGET_LINES.exceptionsInHours,
                   { hours: countFigure(lastSeenWithinHours) },
                 ),
               },
-              items: rows,
+              items: widgetRows,
               link: { type: AIChatCitationTargetType.Exceptions },
             })
           : undefined,

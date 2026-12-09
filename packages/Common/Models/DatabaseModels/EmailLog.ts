@@ -11,6 +11,7 @@ import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRule from "./OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import Team from "./Team";
+import UserOnCallLogTimeline from "./UserOnCallLogTimeline";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
@@ -118,8 +119,25 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["onCallDutyPolicyScheduleId"], {
   where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
 })
+/*
+ * ("userOnCallLogTimelineId"): the on-call page's notification the email
+ * was sent for, which a bounce is written back onto (#13086,
+ * EmailEventRecorder). Read too when that notification is deleted, to
+ * delete the email's row with it.
+ */
+@Index(["userOnCallLogTimelineId"], {
+  where: '"userOnCallLogTimelineId" IS NOT NULL',
+})
 @Index(["projectSmtpConfigId"], {
   where: '"projectSmtpConfigId" IS NOT NULL',
+})
+/*
+ * ("providerMessageId"): each event a mail service posts names its email
+ * by this id (#12950, EmailEventRecorder). An email that was not sent, or
+ * was sent before the ids were kept, has none.
+ */
+@Index(["providerMessageId"], {
+  where: '"providerMessageId" IS NOT NULL',
 })
 export default class EmailLog extends BaseModel {
   @ColumnAccessControl({
@@ -347,6 +365,37 @@ export default class EmailLog extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public status?: MailStatus = undefined;
+
+  /*
+   * The id the mail service gave the email when it took it (#12950,
+   * MailProviderMessageId): Amazon SES's MessageId, SendGrid's
+   * X-Message-Id, Postmark's MessageID, Resend's id, else the Message-ID it
+   * was sent with. What the mail service's events name the email by.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadEmailLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Provider Message ID",
+    description: "The ID the mail service gave the email when it took it.",
+    canReadOnRelationQuery: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public providerMessageId?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1012,6 +1061,74 @@ export default class EmailLog extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
+
+  /*
+   * The notification of a person's on-call page this email was sent for
+   * (#13086), as an SMS's log keeps it: what the server's mail service
+   * later says of the email - a bounce - is written back onto the page
+   * (EmailEventRecorder), where On-Call Readiness and the escalation read
+   * it. Empty for every other email, and for one sent before it was kept.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadEmailLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "userOnCallLogTimelineId",
+    type: TableColumnType.Entity,
+    modelType: UserOnCallLogTimeline,
+    title: "User On-Call Log Timeline",
+    description:
+      "On-call notification timeline entry this email was sent for (if any). Lets a bounce be reflected back onto the on-call log.",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
+  })
+  @ManyToOne(
+    () => {
+      return UserOnCallLogTimeline;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "CASCADE",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "userOnCallLogTimelineId" })
+  public userOnCallLogTimeline?: UserOnCallLogTimeline = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadEmailLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "User On-Call Log Timeline ID",
+    description:
+      "ID of the on-call notification timeline entry this email was sent for (if any).",
+    example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public userOnCallLogTimelineId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

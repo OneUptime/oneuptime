@@ -336,7 +336,7 @@ A trace's page also links to Profiles on the trace's service for the 15 minutes 
 
 ## Find and fix slow code with AI
 
-Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one and opens a pull request that makes the code lighter. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request that makes the code lighter when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 A function of your own code is filed when its service sent at least 500 samples in the last hour, the function at least 50 of them, and:
 
@@ -345,13 +345,13 @@ A function of your own code is filed when its service sent at least 500 samples 
 
 ### Turn it on
 
-**Products → Profiles → AI → Settings** holds the switch **Find and fix slow code**, on for new projects. With **Enable AI** off, slow code is still found, but OneUptime AI does nothing with it. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
+**Products → Profiles → AI → Settings** holds two switches: **Find slow code**, on by default for every project (read-only; changes no code), and **Fix slow code with pull requests**, off until you turn it on. With **Enable AI** off, slow code is still found, but OneUptime AI does nothing with it. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
 OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into all slow code it finds right away, and opens a pull request for each. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into all slow code it finds right away, and opens a pull request for each while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |

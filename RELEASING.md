@@ -27,7 +27,9 @@ section says how to title a change.
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
 - The run builds and pushes every image (Docker Hub and GHCR), runs the release
-  E2E suites (SaaS, self-hosted, enterprise) against those images, checks that
+  E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
+  release before on the database this release migrated
+  (`test-previous-release-on-new-schema`, see "When the release run fails"), checks that
   the docs' screenshots still show the pages they picture (`docs-screens`, the
   Docs Screenshots workflow), publishes the npm packages and the Terraform
   provider, then:
@@ -83,12 +85,22 @@ folder.)
 ```bash
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
-git add -A VERSION '*package.json' '*package-lock.json'
+GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
 git commit -m "chore: bump version to 14.0.106"
 ```
 
-The commit is `VERSION` and the package.json / package-lock.json pairs, about 55
-files, nothing else.
+The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
+files, and the list of breaking changes, nothing else.
+
+`WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
+list them, to the list every release ships
+(`HelmChart/Public/oneuptime/files/breaking-changes.json`): `npm run update`
+prints the ones between the release that runs and the new one, and so does
+`helm upgrade`, without asking GitHub. After a fix with a `!` lands on the
+release branch, run it again with `--to release-14.0.106` and commit the list.
+`Tests/Ops/BreakingChanges.test.js` fails while the list does not run through
+`VERSION`.
 
 ### 3. Push it and open the release pull request into `release`
 
@@ -299,6 +311,28 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   run's build over the release's files, whose SHA-256s the package managers
   recorded. A run whose `draft-github-release` has the step "Look for this
   version's published release" is safe to re-run.
+- `test-previous-release-on-new-schema` failed, and `push-release-tags` waits
+  for it. It runs the release before (the newest release tag below `VERSION`)
+  as a Helm rollout and a rollback run it: on a new database with its own smoke
+  specs (step 1), then this release on that database, whose app runs its
+  migrations (step 2), then the release before's services again on this
+  release's schema, with the same specs (step 3). Its log says which step
+  failed:
+  - Step 1: the release before, its images or the runner, not this release.
+    Re-run the job.
+  - Step 2: this release did not start on a database the release before had
+    used. A migration that fails on rows (a `NOT NULL` column added without a
+    default, say) fails every upgrade: fix it in the release branch, as in
+    step 5. A registry or runner failure: re-run the job.
+  - Step 3: the release before does not work on the schema this release's
+    migrations leave. Step 2's log lists those migrations, and the app's errors
+    in step 3's log name the column or table. That is a failure in the code:
+    change the migration in the release branch so the release before keeps
+    working
+    ([Docs/migrations/README.md](Docs/migrations/README.md#the-release-before-keeps-working)),
+    as in step 5.
+  - "has none of the smoke specs": `SMOKE_SPECS` in `release.yml` names none
+    the release before has. Name some it has.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release
@@ -342,6 +376,36 @@ release branch into `main` add nothing of their own, so they are not listed.
 - Nothing listed: there is nothing to release. Stop `PrioritizeReleaseRuns.sh`,
   so `main` and pull requests get their CI again, and check again later; cut the
   next release when something has merged.
+
+## The stable channel
+
+Installs that want fewer updates follow the stable channel instead of `release`
+(`APP_TAG=stable` on Docker Compose; the upgrade guide's "Release channels" says
+how). Once a day, `.github/workflows/stable-channel.yml` ("Promote a Release to
+the Stable Channel") moves it to the newest release that has been out for 7 days
+with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
+picks the release and says why in the run's log. The run then moves the `stable`
+branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
+the app, probe, runner and nginx images, and puts "Stable channel" at the top of
+the release's notes on GitHub, which the update check of an install on the
+stable channel looks for. It never touches `release`, and the release loop does
+not wait for it. `PrioritizeReleaseRuns.sh` never cancels it.
+
+- It never skips a major version, and it moves into one only once the release's
+  own upgrade guide has that major's "### What you need to do for 18" under
+  "## Upgrading from OneUptime 17 → 18". Until then the run says the release
+  waits, and stable stays where it is.
+- To see which release it would promote, run it with the dry run:
+  `gh workflow run stable-channel.yml -f dry_run=true`.
+- A run that failed can be run again: each step moves what it moves to the same
+  release.
+- `stable` moves by fast-forward only, as `npm run update` follows it with
+  `git merge --ff-only`. When the push is refused as not a fast-forward,
+  `stable` has a commit that `release` does not have. Find out why before you
+  move it by hand.
+- The first run creates the `stable` branch. A ruleset or branch protection
+  that stops GitHub Actions from creating or pushing `stable` stops the
+  channel, so allow fast-forward pushes to `stable` from GitHub Actions.
 
 ## Vulnerabilities found after a release
 

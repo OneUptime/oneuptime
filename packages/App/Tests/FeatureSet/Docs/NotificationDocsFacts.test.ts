@@ -55,6 +55,9 @@ import OnCallRuleKind, {
   ON_CALL_RULE_KIND_QUERY_PARAM,
   ON_CALL_RULES_PAGE_PATH,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
+import NotificationSettingsTab, {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import {
   MAX_NOTIFICATION_REPEATS,
@@ -156,6 +159,8 @@ const EVENT_ENTRY: RegExp =
 const ADD_HELPER_CALL: RegExp =
   /await this\.(add[A-Za-z]+)\(userId, projectId\);/g;
 const NAME_PROPERTY: RegExp = /name:\s*"([^"]+)"/g;
+const NOTIFICATION_SETTINGS_TAB_NAME_PROPERTY: RegExp =
+  /name:\s*NOTIFICATION_SETTINGS_TAB_NAMES\[\s*NotificationSettingsTab\.([A-Za-z]+)\s*,?\s*\]/g;
 // A column for quiet hours: `public quietHours`, or a title that says so.
 const QUIET_COLUMN: RegExp = /public\s+quiet|title:\s*"[^"]*quiet/i;
 // The title of the Workspace section's entry that connects a workspace.
@@ -926,9 +931,16 @@ describe("the setup checklist", () => {
     expect(nudge).toContain(
       "if (!readiness || readiness.reachedVia.length === 0) { return null; }",
     );
-    // The three reasons, in the words the page gives them.
+    // The four reasons, in the words the page gives them.
     expect(nudge).toContain(
       'nothingReaches: translationKey("Nothing can reach you yet.")',
+    );
+    // First when it is so (#12946).
+    expect(nudge).toContain(
+      'pagesNotDelivered: translationKey("Your last pages were not delivered.")',
+    );
+    expect(nudge).toContain(
+      "if (getUndeliveredMethods(readiness).length > 0) { return NotificationSetupReason.PagesNotDelivered; }",
     );
     expect(nudge).toContain(
       'ruleGaps: translationKey("Some severities have no notification rule yet.")',
@@ -941,7 +953,7 @@ describe("the setup checklist", () => {
       "return reason === NotificationSetupReason.NoPhone ? PageMap.USER_SETTINGS_ON_CALL_RULES : PageMap.USER_SETTINGS_SETUP;",
     );
     expect(checklist).toContain(
-      "When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.",
+      "When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: your last pages were not delivered, nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.",
     );
   });
 });
@@ -1365,7 +1377,13 @@ describe("notification methods", () => {
       expect(readCommonSource("Server/Utils/SafeWebhookRequest.ts")).toContain(
         "doNotFollowRedirects: true,",
       );
-      expect(sender.match(WEBHOOK_TIMEOUT)?.[1]).toBe("10_000");
+      // The timeout is Common's, shared with OneUptime's own alerts (#12789).
+      expect(sender).toContain("timeout: WEBHOOK_REQUEST_TIMEOUT_MS,");
+      expect(
+        readCommonSource(
+          "Server/Utils/Notification/WebhookRetryPolicy.ts",
+        ).match(WEBHOOK_TIMEOUT)?.[1],
+      ).toBe("10_000");
 
       expect(methods).toContain(
         "Answer with any `2xx` status within 10 seconds; redirects are not followed.",
@@ -1799,7 +1817,7 @@ describe("personal on-call rules", () => {
   });
 
   it("asks a phone for its push sound, and any push device for its repeat", () => {
-    expect(table).toContain("isExpoPushDeviceType(device.deviceType)");
+    expect(table).toContain("isMobilePushDeviceType(device.deviceType)");
     expect(rules).toContain(
       "For a phone, pick **Push notification**: **Critical alert** or **Standard**. For any push device, pick **Repeat until acknowledged**.",
     );
@@ -2392,8 +2410,19 @@ describe("notification settings", () => {
 
   it("has the tabs the page draws, in its order", () => {
     const tabs: string = page.slice(page.indexOf("<Tabs"));
+    const enumTabNames: Array<string> = captures(
+      tabs,
+      NOTIFICATION_SETTINGS_TAB_NAME_PROPERTY,
+    ).map((member: string): string => {
+      const key: NotificationSettingsTab =
+        NotificationSettingsTab[member as keyof typeof NotificationSettingsTab];
 
-    expect(captures(tabs, NAME_PROPERTY)).toEqual(
+      return NOTIFICATION_SETTINGS_TAB_NAMES[key];
+    });
+    const renderedTabNames: Array<string> =
+      enumTabNames.length > 0 ? enumTabNames : captures(tabs, NAME_PROPERTY);
+
+    expect(renderedTabNames).toEqual(
       TABS.map((tab: { name: string }): string => {
         return tab.name;
       }),

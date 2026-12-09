@@ -224,12 +224,21 @@ describe("Network Traffic docs: the probe's DNS lookups", () => {
     ]);
 
     for (const row of rows) {
-      expect(config).toContain(`process.env["${row[0]}"]`);
+      // Read as it is, or by one of the shared parsers (#12876).
+      expect({
+        name: row[0],
+        read:
+          config.includes(`process.env["${row[0]}"]`) ||
+          config.includes(`EnvVar(\n  "${row[0]}",`),
+      }).toEqual({ name: row[0], read: true });
     }
 
-    // On unless set to false; the namer's rate by default; no servers named.
+    /*
+     * On unless set to false (in any case, since #12876); the namer's rate by
+     * default; no servers named.
+     */
     expect(config).toContain(
-      'process.env["PROBE_FLOW_NAME_LOOKUP_ENABLED"] !== "false"',
+      'parseBooleanEnvVar(\n  "PROBE_FLOW_NAME_LOOKUP_ENABLED",\n  true,\n);',
     );
     expect(rows[0]![2]).toBe("true");
     expect(config).toContain(

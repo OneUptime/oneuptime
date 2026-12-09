@@ -2,6 +2,7 @@ import RunCron from "../../Utils/Cron";
 import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
 import { FormCNameRecord } from "Common/Server/EnvironmentConfig";
 import FormDomainService from "Common/Server/Services/FormDomainService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 
@@ -36,7 +37,7 @@ const FORM_CERTS_JOB_NAMES: {
   RenewCerts: "FormCerts:RenewCerts",
 };
 
-type FormCertsJobFunction = () => Promise<void>;
+type FormCertsJobFunction = (deadline?: JobDeadline) => Promise<void>;
 
 type RunWhenCustomDomainsAreOnFunction = (
   jobName: string,
@@ -47,7 +48,7 @@ const runWhenCustomDomainsAreOn: RunWhenCustomDomainsAreOnFunction = (
   jobName: string,
   job: FormCertsJobFunction,
 ): FormCertsJobFunction => {
-  return async (): Promise<void> => {
+  return async (deadline?: JobDeadline): Promise<void> => {
     if (!FormCNameRecord) {
       logger.debug(
         `${jobName}: neither FORM_CNAME_RECORD nor STATUS_PAGE_CNAME_RECORD is set, so forms on custom domains are off on this installation. Skipping.`,
@@ -56,7 +57,7 @@ const runWhenCustomDomainsAreOn: RunWhenCustomDomainsAreOnFunction = (
       return;
     }
 
-    await job();
+    await job(deadline);
   };
 };
 
@@ -77,8 +78,8 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     FORM_CERTS_JOB_NAMES.VerifyCname,
-    async (): Promise<void> => {
-      await FormDomainService.verifyCnameWhoseCnameisNotVerified();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await FormDomainService.verifyCnameWhoseCnameisNotVerified({ deadline });
     },
   ),
 );
@@ -98,8 +99,10 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     FORM_CERTS_JOB_NAMES.OrderSsl,
-    async (): Promise<void> => {
-      await FormDomainService.orderSSLForDomainsWhichAreNotOrderedYet();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await FormDomainService.orderSSLForDomainsWhichAreNotOrderedYet({
+        deadline,
+      });
     },
   ),
 );
@@ -114,8 +117,8 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     FORM_CERTS_JOB_NAMES.CheckOrderStatus,
-    async (): Promise<void> => {
-      await FormDomainService.checkOrderStatus();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await FormDomainService.checkOrderStatus({ deadline });
     },
   ),
 );
@@ -131,8 +134,10 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     FORM_CERTS_JOB_NAMES.CheckSslProvisioningStatus,
-    async (): Promise<void> => {
-      await FormDomainService.updateSslProvisioningStatusForAllDomains();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await FormDomainService.updateSslProvisioningStatusForAllDomains({
+        deadline,
+      });
     },
   ),
 );
@@ -151,8 +156,8 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     FORM_CERTS_JOB_NAMES.RenewCerts,
-    async (): Promise<void> => {
-      await FormDomainService.renewCertsWhichAreExpiringSoon();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await FormDomainService.renewCertsWhichAreExpiringSoon({ deadline });
     },
   ),
 );

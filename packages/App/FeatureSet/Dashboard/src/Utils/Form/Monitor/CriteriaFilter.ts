@@ -1822,6 +1822,7 @@ export default class CriteriaFilterUtil {
           i.value === CheckOn.IsExpiredCertificate ||
           i.value === CheckOn.IsNotAValidCertificate ||
           i.value === CheckOn.IsRevokedCertificate ||
+          i.value === CheckOn.SupportsPostQuantumKeyExchange ||
           i.value === CheckOn.ExpiresInDays ||
           i.value === CheckOn.ExpiresInHours
         );
@@ -2551,7 +2552,8 @@ export default class CriteriaFilterUtil {
       checkOn === CheckOn.IsSelfSignedCertificate ||
       checkOn === CheckOn.IsExpiredCertificate ||
       checkOn === CheckOn.IsNotAValidCertificate ||
-      checkOn === CheckOn.IsRevokedCertificate
+      checkOn === CheckOn.IsRevokedCertificate ||
+      checkOn === CheckOn.SupportsPostQuantumKeyExchange
     ) {
       options = options.filter((i: DropdownOption) => {
         return i.value === FilterType.True || i.value === FilterType.False;

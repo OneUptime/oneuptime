@@ -227,5 +227,5 @@ Een functie toont **Geen recente aanroepen** zodra OneUptime er 15 minuten niets
 :::cards
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Verstuur traces, logs en metrics vanuit elke applicatie.
 - [Wachtrijen](/docs/telemetry/queues): De wachtrijen en topics waarin je functies publiceren en waaruit ze consumeren.
-- [Traces-monitor](/docs/monitor/traces-monitor): Krijg een melding bij mislukte of trage aanroepen van een functie.
+- [Traces-monitor](/docs/monitor/traces-monitor): Krijg een waarschuwing bij mislukte of trage aanroepen van een functie.
 :::

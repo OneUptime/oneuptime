@@ -112,6 +112,62 @@ const KUBERNETES_NAME: RegExp = /^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$/;
 // A kind as an owner reference gives it, lowercased: one word.
 const KUBERNETES_KIND: RegExp = /^[a-z][a-z0-9]{0,62}$/;
 
+// Repository markers a workload or GitOps controller may carry.
+const REPOSITORY_HINT_KEYS: ReadonlyArray<string> = [
+  "argocd.argoproj.io/source-repo",
+  "gitops.oneuptime.com/repository",
+  "gitops-repo",
+  "gitops_repo",
+  "gitops.repo",
+  "org.opencontainers.image.source",
+  "repository",
+  "git-repo",
+  "source-repo",
+];
+
+// A clean repository slug or URL — no whitespace, newlines, or prompt text.
+const REPOSITORY_HINT_PATTERN: RegExp = /^[a-zA-Z0-9._:/@-]{3,253}$/;
+
+/*
+ * A repository URL or org/repo slug carried on a workload's annotations or
+ * labels, sanitized to prevent untrusted cluster text from reaching prompts.
+ */
+export function readGitOpsRepositoryHint(
+  object: JSONObject,
+): string | undefined {
+  const metadata: JSONObject = asObject(object["metadata"]);
+  const annotations: Record<string, string> = asStringMap(
+    metadata["annotations"],
+  );
+  const labels: Record<string, string> = asStringMap(metadata["labels"]);
+
+  for (const map of [annotations, labels]) {
+    for (const [key, rawValue] of Object.entries(map)) {
+      if (!REPOSITORY_HINT_KEYS.includes(key.trim().toLowerCase())) {
+        continue;
+      }
+
+      const trimmed: string = rawValue.trim();
+
+      if (
+        trimmed.length <= MAX_MARKER_VALUE_CHARS &&
+        REPOSITORY_HINT_PATTERN.test(trimmed)
+      ) {
+        return trimmed;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function attachRepositoryHint(
+  owner: AiRemediationGitOpsOwner,
+  repositoryHint: string | undefined,
+): AiRemediationGitOpsOwner {
+  return repositoryHint ? { ...owner, repositoryHint } : owner;
+}
+
 /*
  * A name a marker gives, or "" when it is not a Kubernetes name. Markers
  * are cluster data that reach prompts, cards and feed items, so text that
@@ -205,6 +261,7 @@ export function readGitOpsOwner(
     metadata["annotations"],
   );
   const managedFields: Array<ManagedFieldsEntry> = readManagedFields(object);
+  const repositoryHint: string | undefined = readGitOpsRepositoryHint(object);
 
   const trackingId: string = (
     annotations[ARGOCD_TRACKING_ID_ANNOTATION] || ""
@@ -214,22 +271,28 @@ export function readGitOpsOwner(
     const app: { name: string; namespace?: string | undefined } =
       parseArgoCdTrackingId(trackingId);
 
-    return {
-      controller: GitOpsController.ArgoCD,
-      ownerKind: "Application",
-      ownerName: app.name,
-      ...(app.namespace ? { ownerNamespace: app.namespace } : {}),
-      evidence: `annotation ${ARGOCD_TRACKING_ID_ANNOTATION}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.ArgoCD,
+        ownerKind: "Application",
+        ownerName: app.name,
+        ...(app.namespace ? { ownerNamespace: app.namespace } : {}),
+        evidence: `annotation ${ARGOCD_TRACKING_ID_ANNOTATION}`,
+      },
+      repositoryHint,
+    );
   }
 
   if (hasMarker(labels[ARGOCD_INSTANCE_LABEL])) {
-    return {
-      controller: GitOpsController.ArgoCD,
-      ownerKind: "Application",
-      ownerName: cleanMarkerValue(labels[ARGOCD_INSTANCE_LABEL]),
-      evidence: `label ${ARGOCD_INSTANCE_LABEL}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.ArgoCD,
+        ownerKind: "Application",
+        ownerName: cleanMarkerValue(labels[ARGOCD_INSTANCE_LABEL]),
+        evidence: `label ${ARGOCD_INSTANCE_LABEL}`,
+      },
+      repositoryHint,
+    );
   }
 
   const argoManager: string | undefined = hasManager(
@@ -238,13 +301,16 @@ export function readGitOpsOwner(
   );
 
   if (argoManager) {
-    return {
-      controller: GitOpsController.ArgoCD,
-      ownerKind: "Application",
-      // Argo CD's label tracking names the Application in this label.
-      ownerName: cleanMarkerValue(labels[APP_INSTANCE_LABEL]),
-      evidence: `field manager ${argoManager}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.ArgoCD,
+        ownerKind: "Application",
+        // Argo CD's label tracking names the Application in this label.
+        ownerName: cleanMarkerValue(labels[APP_INSTANCE_LABEL]),
+        evidence: `field manager ${argoManager}`,
+      },
+      repositoryHint,
+    );
   }
 
   if (hasMarker(labels[FLUX_HELMRELEASE_NAME_LABEL])) {
@@ -252,13 +318,16 @@ export function readGitOpsOwner(
       labels[FLUX_HELMRELEASE_NAMESPACE_LABEL],
     );
 
-    return {
-      controller: GitOpsController.Flux,
-      ownerKind: "HelmRelease",
-      ownerName: cleanMarkerValue(labels[FLUX_HELMRELEASE_NAME_LABEL]),
-      ...(namespace ? { ownerNamespace: namespace } : {}),
-      evidence: `label ${FLUX_HELMRELEASE_NAME_LABEL}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Flux,
+        ownerKind: "HelmRelease",
+        ownerName: cleanMarkerValue(labels[FLUX_HELMRELEASE_NAME_LABEL]),
+        ...(namespace ? { ownerNamespace: namespace } : {}),
+        evidence: `label ${FLUX_HELMRELEASE_NAME_LABEL}`,
+      },
+      repositoryHint,
+    );
   }
 
   if (hasMarker(labels[FLUX_KUSTOMIZATION_NAME_LABEL])) {
@@ -266,13 +335,16 @@ export function readGitOpsOwner(
       labels[FLUX_KUSTOMIZATION_NAMESPACE_LABEL],
     );
 
-    return {
-      controller: GitOpsController.Flux,
-      ownerKind: "Kustomization",
-      ownerName: cleanMarkerValue(labels[FLUX_KUSTOMIZATION_NAME_LABEL]),
-      ...(namespace ? { ownerNamespace: namespace } : {}),
-      evidence: `label ${FLUX_KUSTOMIZATION_NAME_LABEL}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Flux,
+        ownerKind: "Kustomization",
+        ownerName: cleanMarkerValue(labels[FLUX_KUSTOMIZATION_NAME_LABEL]),
+        ...(namespace ? { ownerNamespace: namespace } : {}),
+        evidence: `label ${FLUX_KUSTOMIZATION_NAME_LABEL}`,
+      },
+      repositoryHint,
+    );
   }
 
   const fluxHelmManager: string | undefined = hasManager(
@@ -281,12 +353,15 @@ export function readGitOpsOwner(
   );
 
   if (fluxHelmManager) {
-    return {
-      controller: GitOpsController.Flux,
-      ownerKind: "HelmRelease",
-      ownerName: "",
-      evidence: `field manager ${fluxHelmManager}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Flux,
+        ownerKind: "HelmRelease",
+        ownerName: "",
+        evidence: `field manager ${fluxHelmManager}`,
+      },
+      repositoryHint,
+    );
   }
 
   const fluxKustomizeManager: string | undefined = hasManager(
@@ -295,12 +370,15 @@ export function readGitOpsOwner(
   );
 
   if (fluxKustomizeManager) {
-    return {
-      controller: GitOpsController.Flux,
-      ownerKind: "Kustomization",
-      ownerName: "",
-      evidence: `field manager ${fluxKustomizeManager}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Flux,
+        ownerKind: "Kustomization",
+        ownerName: "",
+        evidence: `field manager ${fluxKustomizeManager}`,
+      },
+      repositoryHint,
+    );
   }
 
   if (hasMarker(annotations[HELM_RELEASE_NAME_ANNOTATION])) {
@@ -308,22 +386,28 @@ export function readGitOpsOwner(
       annotations[HELM_RELEASE_NAMESPACE_ANNOTATION],
     );
 
-    return {
-      controller: GitOpsController.Helm,
-      ownerKind: "release",
-      ownerName: cleanMarkerValue(annotations[HELM_RELEASE_NAME_ANNOTATION]),
-      ...(namespace ? { ownerNamespace: namespace } : {}),
-      evidence: `annotation ${HELM_RELEASE_NAME_ANNOTATION}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Helm,
+        ownerKind: "release",
+        ownerName: cleanMarkerValue(annotations[HELM_RELEASE_NAME_ANNOTATION]),
+        ...(namespace ? { ownerNamespace: namespace } : {}),
+        evidence: `annotation ${HELM_RELEASE_NAME_ANNOTATION}`,
+      },
+      repositoryHint,
+    );
   }
 
   if ((labels[MANAGED_BY_LABEL] || "").trim().toLowerCase() === "helm") {
-    return {
-      controller: GitOpsController.Helm,
-      ownerKind: "release",
-      ownerName: cleanMarkerValue(labels[APP_INSTANCE_LABEL]),
-      evidence: `label ${MANAGED_BY_LABEL}=Helm`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Helm,
+        ownerKind: "release",
+        ownerName: cleanMarkerValue(labels[APP_INSTANCE_LABEL]),
+        evidence: `label ${MANAGED_BY_LABEL}=Helm`,
+      },
+      repositoryHint,
+    );
   }
 
   const helmManager: string | undefined = hasManager(
@@ -332,12 +416,15 @@ export function readGitOpsOwner(
   );
 
   if (helmManager) {
-    return {
-      controller: GitOpsController.Helm,
-      ownerKind: "release",
-      ownerName: "",
-      evidence: `field manager ${helmManager}`,
-    };
+    return attachRepositoryHint(
+      {
+        controller: GitOpsController.Helm,
+        ownerKind: "release",
+        ownerName: "",
+        evidence: `field manager ${helmManager}`,
+      },
+      repositoryHint,
+    );
   }
 
   return null;

@@ -64,6 +64,9 @@ describe("Generate Text with AI workflow metadata", () => {
       "context",
       "temperature",
       "max-output-tokens",
+      "enable-observability-toolbox",
+      "max-steps",
+      "output-schema",
     ]);
 
     expect(byId(metadata.arguments, "prompt")).toMatchObject({
@@ -85,6 +88,23 @@ describe("Generate Text with AI workflow metadata", () => {
     expect(byId(metadata.arguments, "max-output-tokens")).toMatchObject({
       required: false,
       type: ComponentInputType.Number,
+    });
+    expect(
+      byId(metadata.arguments, "enable-observability-toolbox"),
+    ).toMatchObject({
+      required: false,
+      type: ComponentInputType.Boolean,
+      isAdvanced: true,
+    });
+    expect(byId(metadata.arguments, "max-steps")).toMatchObject({
+      required: false,
+      type: ComponentInputType.Number,
+      isAdvanced: true,
+    });
+    expect(byId(metadata.arguments, "output-schema")).toMatchObject({
+      required: false,
+      type: ComponentInputType.JSON,
+      isAdvanced: true,
     });
   });
 
@@ -111,6 +131,13 @@ describe("Generate Text with AI workflow metadata", () => {
     expect(byId(metadata.arguments, "max-output-tokens").isSensitive).not.toBe(
       true,
     );
+    expect(
+      byId(metadata.arguments, "enable-observability-toolbox").isSensitive,
+    ).not.toBe(true);
+    expect(byId(metadata.arguments, "max-steps").isSensitive).not.toBe(true);
+    expect(byId(metadata.arguments, "output-schema").isSensitive).not.toBe(
+      true,
+    );
   });
 
   test("publishes typed usage and diagnostic return values", () => {
@@ -120,16 +147,22 @@ describe("Generate Text with AI workflow metadata", () => {
       }),
     ).toEqual([
       "response",
+      "structured-output",
       "provider",
       "model",
       "total-tokens",
       "completion-tokens",
+      "tool-calls",
+      "steps-used",
       "llm-log-id",
       "error",
     ]);
 
     expect(byId(metadata.returnValues, "response").type).toBe(
       ComponentInputType.LongText,
+    );
+    expect(byId(metadata.returnValues, "structured-output").type).toBe(
+      ComponentInputType.JSON,
     );
     expect(byId(metadata.returnValues, "provider").type).toBe(
       ComponentInputType.Text,
@@ -143,6 +176,12 @@ describe("Generate Text with AI workflow metadata", () => {
     expect(byId(metadata.returnValues, "completion-tokens").type).toBe(
       ComponentInputType.Number,
     );
+    expect(byId(metadata.returnValues, "tool-calls").type).toBe(
+      ComponentInputType.Number,
+    );
+    expect(byId(metadata.returnValues, "steps-used").type).toBe(
+      ComponentInputType.Number,
+    );
     expect(byId(metadata.returnValues, "llm-log-id").type).toBe(
       ComponentInputType.Text,
     );
@@ -153,12 +192,17 @@ describe("Generate Text with AI workflow metadata", () => {
 
   test("redacts model-generated content while leaving usage metadata loggable", () => {
     expect(byId(metadata.returnValues, "response").isSensitive).toBe(true);
+    expect(byId(metadata.returnValues, "structured-output").isSensitive).toBe(
+      true,
+    );
 
     for (const id of [
       "provider",
       "model",
       "total-tokens",
       "completion-tokens",
+      "tool-calls",
+      "steps-used",
       "llm-log-id",
     ]) {
       expect(byId(metadata.returnValues, id).isSensitive).not.toBe(true);

@@ -1,0 +1,25 @@
+{{- /*
+migrate.enabled: false is refused behind PgBouncer outside session mode
+(#12890). Renders nothing.
+
+With migrate.enabled: false the app, worker, telemetry-writer and nginx pods
+apply the migrations when they start, and the pods that start together take
+turns at them: the schema migrations, the data migrations and the startup
+migrations each hold a Postgres session-level advisory lock
+(Postgres/SchemaMigrationRunnerLock.ts, Workers/Utils/DataMigration.ts,
+Workers/Utils/StartupMigration.ts). Those pods reach Postgres through PgBouncer
+when it is on (pgbouncer.enabled, or a scale profile that turns it on). In
+transaction mode PgBouncer runs each of a client's statements on whichever
+server connection is free: a lock taken on one is given up on another, where it
+is not held, and stays with a server connection other clients go on using. Two
+pods would apply the same migration at once, or one would wait for a lock
+nobody holds. In session mode a client keeps its server connection, as it does
+directly.
+
+The migrate Job (migrate.enabled: true, the default) connects to Postgres
+directly, so either pool mode is fine with it.
+*/ -}}
+{{- if and (not .Values.migrate.enabled) (not .Values.deployment.disableDeployments) (eq (include "oneuptime.pgbouncer.enabled" .) "true") (ne (toString .Values.pgbouncer.poolMode) "session") }}
+{{- $poolMode := toString .Values.pgbouncer.poolMode }}
+{{- fail (printf "migrate.enabled is false, so every OneUptime pod applies the migrations when it starts, through PgBouncer, and pgbouncer.poolMode is %s. The pods take turns at the migrations through Postgres session-level advisory locks, and in %s mode PgBouncer runs a client's statements on different server connections, where such a lock does not hold: two pods could apply the same migration at once. Set migrate.enabled back to true (the default: one migrate Job applies the migrations, connecting to Postgres directly), or set pgbouncer.poolMode to session." $poolMode $poolMode) }}
+{{- end }}

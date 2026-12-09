@@ -132,6 +132,8 @@ const MATRIX_ROW_FOR_FEATURE: Record<EnterpriseFeature, string> = {
     "[Custom notification channels](/docs/self-hosted/custom-notification-channels)",
   [EnterpriseFeature.SessionLength]:
     "[Session length](/docs/self-hosted/session-length)",
+  [EnterpriseFeature.HelpAndSupport]:
+    "[Help and Support](/docs/self-hosted/help-and-support)",
 };
 
 /*
@@ -1111,7 +1113,15 @@ describe("Enterprise Edition docs page", () => {
       "ENTERPRISE_LICENSE_SERVER_URL",
     ]) {
       expect(readPage()).toContain(`\`${variable}`);
-      expect(environmentConfig).toContain(`process.env["${variable}"]`);
+      // Read as it is, or by one of the shared parsers (#12876).
+      expect({
+        variable,
+        read:
+          environmentConfig.includes(`process.env["${variable}"]`) ||
+          new RegExp(`\\bparse[A-Za-z]+EnvVar\\(\\s*"${variable}"`).test(
+            environmentConfig,
+          ),
+      }).toEqual({ variable, read: true });
     }
   });
 

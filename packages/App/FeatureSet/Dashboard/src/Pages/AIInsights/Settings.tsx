@@ -18,9 +18,11 @@ export type ComponentProps = PageComponentProps;
  * behind an Update button, under a card that spoke of "deterministic
  * statistical sensors" filing "quiet insights".
  *
- * All three start ON in a new project (ProjectService turns them on at
- * creation); a project that existed before keeps what it had. The server
- * enforces the gates; this page only edits the Project columns.
+ * Watch telemetry and archiving expected exceptions start ON in a new
+ * project (ProjectService turns them on at creation); opening fix pull
+ * requests starts OFF so automatic code changes are always opt-in. A
+ * project that existed before keeps what it had. The server enforces the
+ * gates; this page only edits the Project columns.
  */
 const AIInsightsSettings: FunctionComponent<ComponentProps> = (
   _props: ComponentProps,

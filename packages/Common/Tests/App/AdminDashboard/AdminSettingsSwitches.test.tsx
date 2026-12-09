@@ -37,8 +37,11 @@ import { SESSIONS_WITHOUT_SSO_ROUTE } from "../../../Types/SSO/SessionsWithoutSs
  *     GlobalConfig.disableSignup is false, saying under it that nobody signs
  *     up while SSO is required), "Let people sign in with an emailed link"
  *     (on while disableMagicLinkLogin is false, saying under it that the
- *     sign-in page offers SSO alone while SSO is required) and "Let users
- *     create projects" (on while disableUserProjectCreation is false);
+ *     sign-in page offers SSO alone while SSO is required), "Require
+ *     two-factor authentication of every master admin" (on while
+ *     requireTwoFactorAuthForMasterAdmins is true, asking before it turns
+ *     on, #13125) and "Let users create projects" (on while
+ *     disableUserProjectCreation is false);
  *   - Settings > Single Sign-On: "Require SSO to Sign In" (asks, red, before
  *     it turns on), under the providers it depends on - it was the card
  *     between the two above;
@@ -167,11 +170,14 @@ import {
   INVITE_SUGGESTIONS_SWITCH_TEST_ID,
   MAGIC_LINK_SSO_REQUIRED_TEST_ID,
   MAGIC_LINK_SWITCH_TEST_ID,
+  MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
   PROJECT_CREATION_SWITCH_TEST_ID,
   SIGN_UP_SSO_REQUIRED_TEST_ID,
   SIGN_UP_SWITCH_TEST_ID,
   TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION,
+  TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION,
   getInviteSuggestionsSwitchConfirmation,
+  getMasterAdminTwoFactorSwitchConfirmation,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Authentication/AuthenticationSwitchesCopy";
 import SsoSettings, {
   getRequireSsoConfirmation,
@@ -401,8 +407,8 @@ afterEach(() => {
 });
 
 describe("Settings > Authentication", () => {
-  // On OneUptime Cloud (the default here); a fourth off it, below (#9744).
-  test("is three switches, in order: sign up, sign-in links, project creation", async () => {
+  // On OneUptime Cloud (the default here); a fifth off it, below (#9744).
+  test("is four switches, in order: sign up, sign-in links, master admins' two-factor authentication, project creation", async () => {
     await renderPage(<AuthenticationSettings />);
 
     const switches: Array<string> = screen
@@ -415,6 +421,7 @@ describe("Settings > Authentication", () => {
     expect(switches).toEqual([
       SIGN_UP_SWITCH_TEST_ID,
       MAGIC_LINK_SWITCH_TEST_ID,
+      MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
       PROJECT_CREATION_SWITCH_TEST_ID,
     ]);
     expect(screen.queryByText(REQUIRE_SSO_COPY.switchTitle)).toBeNull();
@@ -435,12 +442,21 @@ describe("Settings > Authentication", () => {
         name: en("pages.settings.authentication.magicLinkSwitchTitle"),
       }),
     ).toBe(switchFor(MAGIC_LINK_SWITCH_TEST_ID));
+    expect(
+      screen.getByRole("switch", {
+        name: en(
+          "pages.settings.authentication.masterAdminTwoFactorSwitchTitle",
+        ),
+      }),
+    ).toBe(switchFor(MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID));
 
     for (const text of [
       en("pages.settings.authentication.signUpCardTitle"),
       en("pages.settings.authentication.signUpCardDescription"),
       en("pages.settings.authentication.magicLinkCardTitle"),
       en("pages.settings.authentication.magicLinkCardDescription"),
+      en("pages.settings.authentication.masterAdminTwoFactorCardTitle"),
+      en("pages.settings.authentication.masterAdminTwoFactorCardDescription"),
       en("pages.settings.authentication.projectCreationCardTitle"),
       en("pages.settings.authentication.projectCreationCardDescription"),
     ]) {
@@ -465,6 +481,7 @@ describe("Settings > Authentication", () => {
       "disableMagicLinkLogin,requireSsoForLogin",
       "disableSignup,requireSsoForLogin",
       "disableUserProjectCreation",
+      "requireTwoFactorAuthForMasterAdmins",
     ]);
   });
 
@@ -698,6 +715,157 @@ describe("Settings > Authentication", () => {
 });
 
 /*
+ * #13125: "Require two-factor authentication of every master admin". Off
+ * until a master admin turns it on, in every edition, and turning it on
+ * asks first: the server then signs out every master admin without it, but
+ * the one who turned it on, in that session. Turning it off saves at once
+ * here; the server asks Confirm It's You for it, and the Admin Dashboard's
+ * prompt collects it.
+ */
+describe("Settings > Authentication: Two-Factor Authentication for Master Admins", () => {
+  test("a server that never set it does not require it: the switch is off", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    expect(switchFor(MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID)).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(
+      screen.getByText(
+        en(
+          "pages.settings.authentication.masterAdminTwoFactorSwitchOffDescription",
+        ),
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("the card says whom it leaves out, and the switch what on does", () => {
+    expect(
+      en("pages.settings.authentication.masterAdminTwoFactorCardDescription"),
+    ).toContain("single sign-on");
+    expect(
+      en(
+        "pages.settings.authentication.masterAdminTwoFactorSwitchOnDescription",
+      ),
+    ).toContain("next sign-in");
+  });
+
+  test("turning it on asks first, saying who is signed out, and saves only once confirmed", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
+    );
+
+    await press(control);
+
+    expect(updateCalls()).toEqual([]);
+    expect(dialog()).toHaveAccessibleName(
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.title,
+    );
+    expect(
+      within(dialog()).getByTestId("confirm-modal-description"),
+    ).toHaveTextContent(
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.description,
+    );
+
+    await confirmWith(
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.submitButtonText,
+    );
+
+    expect(updateCalls()).toHaveLength(1);
+    expect(updateCalls()[0]!.modelType).toBe(GlobalConfig);
+    expect(updateCalls()[0]!.id.toString()).toBe(ZERO_ID);
+    expect(updateCalls()[0]!.data).toEqual({
+      requireTwoFactorAuthForMasterAdmins: true,
+    });
+    expect(control).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText(
+        en(
+          "pages.settings.authentication.masterAdminTwoFactorSwitchOnDescription",
+        ),
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("cancelling leaves it off, and saves nothing", async () => {
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
+    );
+
+    await press(control);
+    await confirmWith("Cancel");
+
+    expect(updateCalls()).toEqual([]);
+    expect(control).toHaveAttribute("aria-checked", "false");
+  });
+
+  test("turning it off asks nothing here: the server asks Confirm It's You", async () => {
+    stored[storedKey("GlobalConfig", ZERO_ID)] = {
+      requireTwoFactorAuthForMasterAdmins: true,
+    };
+
+    await renderPage(<AuthenticationSettings />);
+
+    const control: HTMLElement = switchFor(
+      MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
+    );
+
+    expect(control).toHaveAttribute("aria-checked", "true");
+
+    await press(control);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(updateCalls()[0]!.data).toEqual({
+      requireTwoFactorAuthForMasterAdmins: false,
+    });
+  });
+
+  test("the confirmation is only for turning it on, and is not a danger: nobody is locked out", () => {
+    expect(getMasterAdminTwoFactorSwitchConfirmation(false)).toBeUndefined();
+    expect(getMasterAdminTwoFactorSwitchConfirmation(true)).toBe(
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION,
+    );
+    expect(
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.submitButtonType,
+    ).toBeUndefined();
+  });
+
+  test("in German: the card, the switch and its dialog", async () => {
+    await renderPage(<AuthenticationSettings />, { locale: "de" });
+
+    const germanTitle: string = nested(
+      GERMAN,
+      "pages.settings.authentication.masterAdminTwoFactorSwitchTitle",
+    );
+
+    expect(germanTitle).not.toBe(
+      en("pages.settings.authentication.masterAdminTwoFactorSwitchTitle"),
+    );
+    expect(screen.getByRole("switch", { name: germanTitle })).toBe(
+      switchFor(MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID),
+    );
+
+    await press(switchFor(MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID));
+
+    for (const words of [
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.title,
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.description,
+      TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION.submitButtonText,
+    ]) {
+      const german: string = GERMAN[words] as string;
+
+      expect(german).toBeTruthy();
+      expect(german).not.toBe(words);
+      expect(dialog()).toHaveTextContent(german);
+    }
+  });
+});
+
+/*
  * #9744: "Suggest every account on this server". On a server somebody runs
  * (billing off), a fourth switch, last, off until a master admin turns it
  * on, asking first; on OneUptime Cloud the server never applies it, so the
@@ -708,7 +876,7 @@ describe("Settings > Authentication: Invite Suggestions", () => {
     billingEnabledForTest = false;
   });
 
-  test("on a server somebody runs, is the fourth switch, last, with its own words", async () => {
+  test("on a server somebody runs, is the fifth switch, last, with its own words", async () => {
     await renderPage(<AuthenticationSettings />);
 
     const switches: Array<string> = screen
@@ -720,6 +888,7 @@ describe("Settings > Authentication: Invite Suggestions", () => {
     expect(switches).toEqual([
       SIGN_UP_SWITCH_TEST_ID,
       MAGIC_LINK_SWITCH_TEST_ID,
+      MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID,
       PROJECT_CREATION_SWITCH_TEST_ID,
       INVITE_SUGGESTIONS_SWITCH_TEST_ID,
     ]);
@@ -761,7 +930,7 @@ describe("Settings > Authentication: Invite Suggestions", () => {
     });
 
     expect(reads).toContain("suggestServerAccountsWhenInviting");
-    expect(reads).toHaveLength(4);
+    expect(reads).toHaveLength(5);
   });
 
   test("a server that never set it suggests only the project's people: the switch is off", async () => {

@@ -15,7 +15,10 @@ import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicy
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
-import { getOnCallPolicyRunStartedEarlyReason } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
+import {
+  getOnCallPolicyRunStartedEarlyReason,
+  isOnCallPolicyRunWaitingForOnCallHours,
+} from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
 import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import { OnCallPolicyAiHoldOutcome } from "../../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import { EventFieldSet } from "../EventFieldChange";
@@ -58,6 +61,7 @@ const WAITING_RUN_SELECT: {
   _id: true;
   projectId: true;
   status: true;
+  statusMessage: true;
   pagingStartsAt: true;
   onCallDutyPolicyId: true;
   userNotificationEventType: true;
@@ -74,6 +78,7 @@ const WAITING_RUN_SELECT: {
   _id: true,
   projectId: true,
   status: true,
+  statusMessage: true,
   pagingStartsAt: true,
   onCallDutyPolicyId: true,
   userNotificationEventType: true,
@@ -321,13 +326,19 @@ export default class WaitingRunsOnRecordChange {
         props: { isRoot: true },
       });
 
-    // A run whose policy was archived is the worker's to end.
+    /*
+     * A run whose policy was archived is the worker's to end. One that waits
+     * for a schedule's on-call hours (#12654) went through its levels and
+     * reached nobody: no rule makes anybody on call sooner, and starting it
+     * would only find nobody again.
+     */
     const startable: Array<OnCallDutyPolicyExecutionLog> = runs.filter(
       (run: OnCallDutyPolicyExecutionLog): boolean => {
         return Boolean(
           run.id &&
             run.onCallDutyPolicyId &&
-            run.onCallDutyPolicy?.isArchived !== true,
+            run.onCallDutyPolicy?.isArchived !== true &&
+            !isOnCallPolicyRunWaitingForOnCallHours(run.statusMessage),
         );
       },
     );

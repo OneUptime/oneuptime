@@ -53,6 +53,8 @@ export const RECORD_CHANNEL_TEXT: {
   teamsChannels: string;
   mattermostChannel: string;
   mattermostChannels: string;
+  matrixChannel: string;
+  matrixChannels: string;
   channels: string;
   privateChannel: string;
   publicChannel: string;
@@ -89,6 +91,8 @@ export const RECORD_CHANNEL_TEXT: {
   teamsChannels: translationKey("Microsoft Teams Channels"),
   mattermostChannel: translationKey("Mattermost Channel"),
   mattermostChannels: translationKey("Mattermost Channels"),
+  matrixChannel: translationKey("Matrix Room"),
+  matrixChannels: translationKey("Matrix Rooms"),
   channels: translationKey("Chat Channels"),
   privateChannel: translationKey("Private channel"),
   publicChannel: translationKey("Public channel"),
@@ -185,6 +189,20 @@ export const MATTERMOST_CHANNEL_TEXT: ChannelProductText = {
   connectProject: translationKey("Connect Mattermost"),
 };
 
+export const MATRIX_CHANNEL_TEXT: ChannelProductText = {
+  notFound: translationKey(
+    "OneUptime can't find your Matrix account, so it can't invite you.",
+  ),
+  connectAccount: translationKey("Connect Matrix account"),
+  publicJoin: translationKey(
+    "You're not in this room. It's public: open it in Matrix to join.",
+  ),
+  unreachableHint: translationKey(
+    "If it's still there, someone in it can invite the bot back in Matrix.",
+  ),
+  connectProject: translationKey("Connect Matrix"),
+};
+
 /*
  * A Microsoft Teams channel is only ever ManagedInTeams, which the card words
  * on its own, or NotConnected (WorkspaceChannelMembers.readTeamsChannels), and
@@ -203,6 +221,10 @@ export function getChannelProductText(
     return MATTERMOST_CHANNEL_TEXT;
   }
 
+  if (workspaceType === WorkspaceType.Matrix) {
+    return MATRIX_CHANNEL_TEXT;
+  }
+
   return workspaceType === WorkspaceType.MicrosoftTeams
     ? TEAMS_CHANNEL_TEXT
     : SLACK_CHANNEL_TEXT;
@@ -214,6 +236,10 @@ export function getChannelIcon(workspaceType: WorkspaceType): IconProp {
     return IconProp.Mattermost;
   }
 
+  if (workspaceType === WorkspaceType.Matrix) {
+    return IconProp.Matrix;
+  }
+
   return workspaceType === WorkspaceType.MicrosoftTeams
     ? IconProp.MicrosoftTeams
     : IconProp.Slack;
@@ -222,6 +248,10 @@ export function getChannelIcon(workspaceType: WorkspaceType): IconProp {
 export function getOpenChannelText(workspaceType: WorkspaceType): string {
   if (workspaceType === WorkspaceType.Mattermost) {
     return CHANNEL_LINK_TEXT.openInMattermost;
+  }
+
+  if (workspaceType === WorkspaceType.Matrix) {
+    return CHANNEL_LINK_TEXT.openInMatrix;
   }
 
   return workspaceType === WorkspaceType.MicrosoftTeams
@@ -357,10 +387,46 @@ export const MATTERMOST_ADD_OUTCOME_TEXT: Record<
   [WorkspaceChannelAddOutcome.Refused]: MATTERMOST_REFUSED_TEXT,
 };
 
+const MATRIX_REFUSED_TEXT: { self: string; other: string } = {
+  self: translationKey("Matrix didn't let OneUptime invite you."),
+  other: translationKey("Matrix didn't let OneUptime invite {{name}}."),
+};
+
+export const MATRIX_ADD_OUTCOME_TEXT: Record<
+  WorkspaceChannelAddOutcome,
+  { self: string; other: string }
+> = {
+  [WorkspaceChannelAddOutcome.Added]:
+    ADD_OUTCOME_TEXT[WorkspaceChannelAddOutcome.Added],
+  [WorkspaceChannelAddOutcome.AlreadyIn]:
+    ADD_OUTCOME_TEXT[WorkspaceChannelAddOutcome.AlreadyIn],
+  [WorkspaceChannelAddOutcome.NotFound]: {
+    self: MATRIX_CHANNEL_TEXT.notFound,
+    other: translationKey(
+      "OneUptime can't find {{name}} in Matrix: their Matrix account isn't connected. Ask them to connect Matrix in User Settings.",
+    ),
+  },
+  [WorkspaceChannelAddOutcome.NotProjectMember]:
+    ADD_OUTCOME_TEXT[WorkspaceChannelAddOutcome.NotProjectMember],
+  [WorkspaceChannelAddOutcome.NotInTeam]: MATRIX_REFUSED_TEXT,
+  [WorkspaceChannelAddOutcome.Guest]: MATRIX_REFUSED_TEXT,
+  [WorkspaceChannelAddOutcome.TryAgain]: {
+    self: translationKey("Matrix didn't answer. Try again in a minute."),
+    other: translationKey(
+      "Matrix didn't answer for {{name}}. Try again in a minute.",
+    ),
+  },
+  [WorkspaceChannelAddOutcome.Refused]: MATRIX_REFUSED_TEXT,
+};
+
 export function getAddOutcomeText(
   workspaceType: WorkspaceType,
   outcome: WorkspaceChannelAddOutcome,
 ): { self: string; other: string } {
+  if (workspaceType === WorkspaceType.Matrix) {
+    return MATRIX_ADD_OUTCOME_TEXT[outcome];
+  }
+
   return workspaceType === WorkspaceType.Mattermost
     ? MATTERMOST_ADD_OUTCOME_TEXT[outcome]
     : ADD_OUTCOME_TEXT[outcome];
@@ -423,10 +489,35 @@ export const MATTERMOST_ADD_PROBLEM_TEXT_FOR_SEVERAL: Record<
   [WorkspaceChannelAddOutcome.Refused]: MATTERMOST_REFUSED_TEXT_FOR_SEVERAL,
 };
 
+const MATRIX_REFUSED_TEXT_FOR_SEVERAL: string = translationKey(
+  "Matrix didn't let OneUptime invite {{names}}.",
+);
+
+export const MATRIX_ADD_PROBLEM_TEXT_FOR_SEVERAL: Record<
+  AddProblemOutcome,
+  string
+> = {
+  [WorkspaceChannelAddOutcome.NotFound]: translationKey(
+    "OneUptime can't find {{names}} in Matrix: their Matrix accounts aren't connected. Ask them to connect Matrix in User Settings.",
+  ),
+  [WorkspaceChannelAddOutcome.NotProjectMember]:
+    ADD_PROBLEM_TEXT_FOR_SEVERAL[WorkspaceChannelAddOutcome.NotProjectMember],
+  [WorkspaceChannelAddOutcome.NotInTeam]: MATRIX_REFUSED_TEXT_FOR_SEVERAL,
+  [WorkspaceChannelAddOutcome.Guest]: MATRIX_REFUSED_TEXT_FOR_SEVERAL,
+  [WorkspaceChannelAddOutcome.TryAgain]: translationKey(
+    "Matrix didn't answer for {{names}}. Try again in a minute.",
+  ),
+  [WorkspaceChannelAddOutcome.Refused]: MATRIX_REFUSED_TEXT_FOR_SEVERAL,
+};
+
 export function getAddProblemTextForSeveral(
   workspaceType: WorkspaceType,
   outcome: AddProblemOutcome,
 ): string {
+  if (workspaceType === WorkspaceType.Matrix) {
+    return MATRIX_ADD_PROBLEM_TEXT_FOR_SEVERAL[outcome];
+  }
+
   return workspaceType === WorkspaceType.Mattermost
     ? MATTERMOST_ADD_PROBLEM_TEXT_FOR_SEVERAL[outcome]
     : ADD_PROBLEM_TEXT_FOR_SEVERAL[outcome];
@@ -478,6 +569,23 @@ export const MATTERMOST_CHANNEL_STATE_TEXT: Record<
     MATTERMOST_ADD_OUTCOME_TEXT[WorkspaceChannelAddOutcome.TryAgain].self,
 };
 
+const MATRIX_NOT_CONNECTED: string = translationKey(
+  "Matrix isn't connected to this project.",
+);
+
+export const MATRIX_CHANNEL_STATE_TEXT: Record<ChannelStateWithText, string> = {
+  [WorkspaceChannelState.Archived]: translationKey(
+    "This room is no longer active.",
+  ),
+  [WorkspaceChannelState.Unreachable]: translationKey(
+    "OneUptime can't see this room. It was deleted, or OneUptime's bot was removed from it.",
+  ),
+  [WorkspaceChannelState.NotConnected]: MATRIX_NOT_CONNECTED,
+  [WorkspaceChannelState.WorkspaceNotAdded]: MATRIX_NOT_CONNECTED,
+  [WorkspaceChannelState.Unavailable]:
+    MATRIX_ADD_OUTCOME_TEXT[WorkspaceChannelAddOutcome.TryAgain].self,
+};
+
 // NotConnected is the one of these a Teams channel reaches (TEAMS_CHANNEL_TEXT).
 export const TEAMS_CHANNEL_STATE_TEXT: Record<ChannelStateWithText, string> = {
   ...CHANNEL_STATE_TEXT,
@@ -492,11 +600,13 @@ export function getChannelStateText(
   state: WorkspaceChannelState,
 ): string | undefined {
   const text: Record<ChannelStateWithText, string> =
-    workspaceType === WorkspaceType.Mattermost
-      ? MATTERMOST_CHANNEL_STATE_TEXT
-      : workspaceType === WorkspaceType.MicrosoftTeams
-        ? TEAMS_CHANNEL_STATE_TEXT
-        : CHANNEL_STATE_TEXT;
+    workspaceType === WorkspaceType.Matrix
+      ? MATRIX_CHANNEL_STATE_TEXT
+      : workspaceType === WorkspaceType.Mattermost
+        ? MATTERMOST_CHANNEL_STATE_TEXT
+        : workspaceType === WorkspaceType.MicrosoftTeams
+          ? TEAMS_CHANNEL_STATE_TEXT
+          : CHANNEL_STATE_TEXT;
 
   return text[state as ChannelStateWithText];
 }
@@ -553,6 +663,12 @@ export function getCardTitle(
     return isMany
       ? RECORD_CHANNEL_TEXT.mattermostChannels
       : RECORD_CHANNEL_TEXT.mattermostChannel;
+  }
+
+  if (workspaceTypes.has(WorkspaceType.Matrix)) {
+    return isMany
+      ? RECORD_CHANNEL_TEXT.matrixChannels
+      : RECORD_CHANNEL_TEXT.matrixChannel;
   }
 
   return isMany

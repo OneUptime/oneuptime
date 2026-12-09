@@ -217,7 +217,7 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | `--key KEY` | `-Key KEY` | En telemetri-indtagelsesnøgle fra dit projekt. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Sætter en etiket på værten. Gentag den for flere etiketter; på Windows angives de med kommaer. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Giver collectoren en miljøvariabel til konfigurationer, der læser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.165.0. |
+| `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.166.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Henter udgivelserne fra et spejl med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender overførslerne og al collectorens trafik gennem en HTTP-proxy. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor meget hukommelse collectoren højst må bruge, i MiB: 1024 som standard, mindst 512, eller 0 for ingen grænse. På Linux genstartes collectoren, hvis den bruger mere. |

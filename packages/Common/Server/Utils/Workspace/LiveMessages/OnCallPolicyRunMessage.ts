@@ -30,6 +30,7 @@ import {
 } from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   isOnCallPolicyRunEndedWhileWaiting,
+  isOnCallPolicyRunWaitingForOnCallHours,
   isOnCallPolicyRunWaitingForWorkingHours,
 } from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
 import UserNotificationStatus from "../../../../Types/UserNotification/UserNotificationStatus";
@@ -84,6 +85,7 @@ import { isOnCallPolicyStartedByHand } from "../../../../Types/OnCallDutyPolicy/
 import { isOnCallObserverPage } from "../../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { isOnCallPageAgainRun } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { isOnCallEmptyLevelMovedOnAtOnce } from "../../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { isOnCallLevelNotDeliveredMessage } from "../../../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
 import OnCallPolicyRunMessageView, {
   ON_CALL_RUN_NOT_PAGED,
@@ -1477,6 +1479,17 @@ export default class OnCallPolicyRunMessage {
       }
 
       /*
+       * A level none of whose pages was delivered, which the run moved on
+       * from at once (OnCallUndeliveredLevel): the people it paged each have
+       * a step of their own, and their notifications say how each failed.
+       * Its line adds nobody, and the message names the level the run moved
+       * on to.
+       */
+      if (isOnCallLevelNotDeliveredMessage(step.statusMessage)) {
+        continue;
+      }
+
+      /*
        * A rule that pages the next person in a schedule's rotation found
        * somebody on call there but nobody next: it pages nobody there, and
        * is not tried again - nobody on call at all is the gap below.
@@ -1822,6 +1835,9 @@ export default class OnCallPolicyRunMessage {
               ? { pagingStartsAt: pagingStartsAt }
               : {}),
             isWaitingForWorkingHours: isOnCallPolicyRunWaitingForWorkingHours(
+              executionLog.statusMessage,
+            ),
+            isWaitingForOnCallHours: isOnCallPolicyRunWaitingForOnCallHours(
               executionLog.statusMessage,
             ),
           }

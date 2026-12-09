@@ -1,6 +1,9 @@
 import ActiveOverridesCard from "./ActiveOverridesCard";
 import { getCoverageWindowEnd } from "./CoverageWindow";
 import FinalScheduleSummary from "./FinalScheduleSummary";
+import OnCallHoursSuggestion, {
+  OnCallHoursSuggestionProps,
+} from "./OnCallHoursSuggestion";
 import { getColorForUserId } from "./LayerUserColors";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
 import UserOverrideFormModal, {
@@ -32,10 +35,14 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Dictionary from "Common/Types/Dictionary";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
+import ScheduleOnCallHours, {
+  OnCallHoursWindow,
+} from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleShiftUtil, {
   CoverageGap,
   OnCallShift,
   ScheduleCoverageState,
+  ScheduleCoverageStatus,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ScheduleTimelineLayout from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
 import UserOverrideUtil, {
@@ -191,7 +198,48 @@ export interface ComponentProps {
    * over, as the server pages. Left out, no layer is off on any.
    */
   holidaysByCalendar?: HolidaysByCalendar | undefined;
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654): its
+   * coverage is then read against its on-call hours - nobody on call outside
+   * them is off hours, never a gap, on the summary and on the grid. Left
+   * out, it covers around the clock.
+   */
+  coversOnlyActiveHours?: boolean | undefined;
+  /*
+   * Offer, under the gaps of a schedule that covers around the clock when
+   * some of them are outside its layers' active hours, to cover only those
+   * hours (OnCallHoursSuggestion). Left out, nothing is offered: a layer's
+   * own form, say, has no switch to send anybody to.
+   */
+  onCallHoursSuggestion?: OnCallHoursSuggestionProps | undefined;
 }
+
+/*
+ * Whether reading a schedule that covers around the clock against its
+ * layers' active hours would leave less of it uncovered: some of its gaps
+ * are outside those hours - an office-hours schedule's evenings - which a
+ * schedule that covers only them would call off hours (#12654).
+ */
+export const hasGapsOutsideActiveHours: (data: {
+  coverage: ScheduleCoverageState;
+  againstActiveHours: ScheduleCoverageState;
+}) => boolean = (data: {
+  coverage: ScheduleCoverageState;
+  againstActiveHours: ScheduleCoverageState;
+}): boolean => {
+  if (
+    data.coverage.isReadAgainstOnCallHours ||
+    data.coverage.status === ScheduleCoverageStatus.NoLayers ||
+    data.coverage.status === ScheduleCoverageStatus.NoUsers ||
+    data.coverage.gaps.length === 0
+  ) {
+    return false;
+  }
+
+  return (
+    data.againstActiveHours.uncoveredSeconds < data.coverage.uncoveredSeconds
+  );
+};
 
 interface UserInfo {
   name: string;
@@ -536,17 +584,20 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     now: Date;
     windowEnd: Date;
     coverage: ScheduleCoverageState;
+    // Some of its gaps are outside its layers' active hours (#12654).
+    hasGapsOutsideActiveHours: boolean;
   } = useMemo(() => {
     /*
      * The shared coverage window, so this summary and the banner on the layers
      * tab always describe the same span of time. See ./CoverageWindow.
      */
     const windowEnd: Date = getCoverageWindowEnd(now);
+    const layerProps: Array<LayerProps> = buildLayerProps();
 
     const events: Array<CalendarEvent> = ScheduleResolution.resolve({
       calendarStartDate: now,
       calendarEndDate: windowEnd,
-      layers: buildLayerProps(),
+      layers: layerProps,
       overrides: overrideRecords,
       currentOnCallDutyPolicyId: policyContextIdString || undefined,
     }).events;
@@ -578,23 +629,52 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       0,
     );
 
+    /*
+     * The layers' active hours, read from now - to the end of the coverage
+     * window, and on as far as paging looks for the hours to begin again
+     * (#12654). What a schedule that covers only them is read against.
+     */
+    const activeHours: Array<OnCallHoursWindow> =
+      ScheduleOnCallHours.getWindows({
+        layers: layerProps,
+        from: now,
+        until: ScheduleOnCallHours.getReadUntil(now, windowEnd),
+      });
+
+    const coverage: ScheduleCoverageState = ScheduleShiftUtil.getCoverageState({
+      layerCount: props.layers.length,
+      assignedUserCount,
+      shifts,
+      now,
+      windowEnd,
+      onCallHours: props.coversOnlyActiveHours ? activeHours : null,
+    });
+
     return {
       shifts,
       now,
       windowEnd,
-      coverage: ScheduleShiftUtil.getCoverageState({
-        layerCount: props.layers.length,
-        assignedUserCount,
-        shifts,
-        now,
-        windowEnd,
-      }),
+      coverage,
+      hasGapsOutsideActiveHours:
+        !props.coversOnlyActiveHours &&
+        hasGapsOutsideActiveHours({
+          coverage,
+          againstActiveHours: ScheduleShiftUtil.getCoverageState({
+            layerCount: props.layers.length,
+            assignedUserCount,
+            shifts,
+            now,
+            windowEnd,
+            onCallHours: activeHours,
+          }),
+        }),
     };
   }, [
     props.layers,
     props.allLayerUsers,
     props.timezone,
     props.holidaysByCalendar,
+    props.coversOnlyActiveHours,
     overrideRecords,
     policyContextIdString,
     now,
@@ -660,8 +740,24 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       }
     }
 
+    /*
+     * A schedule that covers only its layers' active hours (#12654): only
+     * the part of a gap inside them is a gap. Outside them is off hours,
+     * and the grid leaves it plain.
+     */
+    const meantGaps: Array<CoverageGap> = props.coversOnlyActiveHours
+      ? ScheduleOnCallHours.clip(
+          gaps,
+          ScheduleOnCallHours.getWindows({
+            layers: layerProps,
+            from: computeStartTime,
+            until: computeEndTime,
+          }),
+        )
+      : gaps;
+
     setCalendarGaps(
-      gaps
+      meantGaps
         .map((gap: CoverageGap) => {
           return {
             start: OneUptimeDate.getGreaterDate(gap.start, startTime),
@@ -761,6 +857,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     props.allLayerUsers,
     props.timezone,
     props.holidaysByCalendar,
+    props.coversOnlyActiveHours,
     startTime,
     endTime,
     computeStartTime,
@@ -1146,6 +1243,12 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           timezone={viewAsTimezone}
           userById={allUsersById}
           policyNameById={policyNameById}
+          onCallHoursSuggestion={
+            props.onCallHoursSuggestion &&
+            summaryData.hasGapsOutsideActiveHours ? (
+              <OnCallHoursSuggestion {...props.onCallHoursSuggestion} />
+            ) : undefined
+          }
         />
       )}
 

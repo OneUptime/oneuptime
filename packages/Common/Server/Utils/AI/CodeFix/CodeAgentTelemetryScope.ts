@@ -13,6 +13,9 @@ import {
 } from "../../CodeRepository/StackTraceRepoResolver";
 import LlmConversationPrivacy from "../../LlmObservability/LlmConversationPrivacy";
 import logger from "../../Logger";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import { untrustedLine } from "../SRE/UntrustedText";
 import CodeFixAgentAuth, { CodeFixAgentIdentity } from "./CodeFixAgentAuth";
@@ -764,12 +767,26 @@ export default class CodeAgentTelemetryScope {
             ),
           ),
         },
-        select: { primaryEntityId: true, stackTrace: true },
+        select: {
+          primaryEntityId: true,
+          stackTrace: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
+        },
         sort: { lastSeenAt: SortOrder.Descending },
         limit: MAX_SCOPE_EXCEPTION_GROUPS,
         skip: 0,
         props: { isRoot: true },
       });
+
+    const pendingEnrichments: Array<{
+      facts: ServiceFacts;
+      index: number;
+      serviceId: ObjectID;
+      serviceVersion?: string | undefined;
+      fallbackServiceVersion?: string | undefined;
+      stackTrace: string;
+    }> = [];
 
     for (const exception of exceptions) {
       const facts: ServiceFacts | undefined = exception.primaryEntityId
@@ -782,7 +799,60 @@ export default class CodeAgentTelemetryScope {
         facts.stackTraces.length < MAX_STACK_TRACES_PER_SERVICE &&
         !facts.stackTraces.includes(exception.stackTrace)
       ) {
-        facts.stackTraces.push(exception.stackTrace);
+        const index: number = facts.stackTraces.push(exception.stackTrace) - 1;
+
+        if (
+          exception.primaryEntityId &&
+          (exception.lastSeenInRelease || exception.firstSeenInRelease)
+        ) {
+          pendingEnrichments.push({
+            facts,
+            index,
+            serviceId: exception.primaryEntityId,
+            serviceVersion: exception.lastSeenInRelease || undefined,
+            fallbackServiceVersion: exception.firstSeenInRelease || undefined,
+            stackTrace: exception.stackTrace,
+          });
+        }
+      }
+    }
+
+    if (pendingEnrichments.length > 0) {
+      const enriched: Array<EnrichedExceptionStackTrace> =
+        await ExceptionStackFrameEnricher.enrichBatch(
+          pendingEnrichments.map(
+            (item: {
+              serviceId: ObjectID;
+              serviceVersion?: string | undefined;
+              fallbackServiceVersion?: string | undefined;
+              stackTrace: string;
+            }) => {
+              return {
+                projectId: data.projectId,
+                serviceId: item.serviceId,
+                serviceVersion: item.serviceVersion,
+                fallbackServiceVersion: item.fallbackServiceVersion,
+                stackTrace: item.stackTrace,
+                includeSnippets: false,
+              };
+            },
+          ),
+        );
+
+      for (let i: number = 0; i < pendingEnrichments.length; i++) {
+        const item: {
+          facts: ServiceFacts;
+          index: number;
+          serviceId: ObjectID;
+          serviceVersion?: string | undefined;
+          fallbackServiceVersion?: string | undefined;
+          stackTrace: string;
+        } = pendingEnrichments[i]!;
+        const result: EnrichedExceptionStackTrace | undefined = enriched[i];
+
+        if (result && result.resolvedCount > 0 && result.enrichedStackTrace) {
+          item.facts.stackTraces[item.index] = result.enrichedStackTrace;
+        }
       }
     }
 
@@ -812,7 +882,12 @@ export default class CodeAgentTelemetryScope {
               _id: data.run.triggeredByTelemetryExceptionId.toString(),
               projectId: data.projectId,
             },
-            select: { primaryEntityId: true, stackTrace: true },
+            select: {
+              primaryEntityId: true,
+              stackTrace: true,
+              firstSeenInRelease: true,
+              lastSeenInRelease: true,
+            },
             props: { isRoot: true },
           });
 
@@ -821,7 +896,29 @@ export default class CodeAgentTelemetryScope {
           : undefined;
 
         if (facts && exception?.stackTrace) {
-          facts.stackTraces.unshift(exception.stackTrace);
+          let stackTraceToUse: string = exception.stackTrace;
+
+          if (
+            exception.primaryEntityId &&
+            (exception.lastSeenInRelease || exception.firstSeenInRelease)
+          ) {
+            const enriched: EnrichedExceptionStackTrace =
+              await ExceptionStackFrameEnricher.enrich({
+                projectId: data.projectId,
+                serviceId: exception.primaryEntityId,
+                serviceVersion: exception.lastSeenInRelease || undefined,
+                fallbackServiceVersion:
+                  exception.firstSeenInRelease || undefined,
+                stackTrace: exception.stackTrace,
+                includeSnippets: false,
+              });
+
+            if (enriched.resolvedCount > 0 && enriched.enrichedStackTrace) {
+              stackTraceToUse = enriched.enrichedStackTrace;
+            }
+          }
+
+          facts.stackTraces.unshift(stackTraceToUse);
         }
       }
 

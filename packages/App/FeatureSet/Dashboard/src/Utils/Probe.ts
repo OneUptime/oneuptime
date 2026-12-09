@@ -37,6 +37,12 @@ export default class ProbeUtil {
           name: true,
           _id: true,
           shouldAutoEnableProbeOnNewMonitors: true,
+          /*
+           * A global probe gone for more than a day is not pre-selected for a
+           * new monitor (MonitorProbeSelectionUtil.isGoneGlobalProbe, #12952).
+           */
+          connectionStatus: true,
+          lastAlive: true,
         },
         sort: {},
         requestOptions: {

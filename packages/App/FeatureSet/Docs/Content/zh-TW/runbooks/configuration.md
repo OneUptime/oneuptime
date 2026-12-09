@@ -72,7 +72,7 @@ Runbook 權限位於 `Runbook` 權限群組中：
 - `CreateRunbook`、`EditRunbook`、`DeleteRunbook`、`ReadRunbook` —— 管理 Runbook 範本。
 - `CreateRunbookExecution`、`EditRunbookExecution`、`DeleteRunbookExecution`、`ReadRunbookExecution` —— 啟動、勾選、刪除和讀取執行。
 - `CreateRunbookRule`、`EditRunbookRule`、`DeleteRunbookRule`、`ReadRunbookRule` —— 管理自動觸發規則。
-- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理在您自己基礎架構中執行步驟的 Runner。（在更名為 Runner 之前它們叫做 `*RunbookAgent`；現有的授權已經移轉，無需重新指派。）
+- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理在您自己基礎架構中執行步驟的 Runner。（在更名為 Runner 之前它們叫做 `*RunbookAgent`；現有的授權已經遷移，無需重新指派。）
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（角色）—— `RunbookAdmin` 建構 Runbook、其規則以及執行它們的 Runner，並執行 Runbook。`RunbookMember` 開啟 Runbook 及其執行並執行它們（啟動執行、完成或略過其步驟、取消執行），但不建立、變更或刪除任何 Runbook 或 Runner。`RunbookViewer` 只讀取 Runbook 及其執行，不執行任何東西。`RunbookAdmin` 包含上述所有細部權限。
 
 角色會執行其範圍所及的 Runbook。限定於某些標籤的 `RunbookMember`、`RunbookAdmin` 或 `ProjectMember` 授權，可以啟動並推進帶有這些標籤之 Runbook 的執行；限定於 **Owned** 的授權，可以啟動並推進其團隊擁有之 Runbook 的執行；團隊對某個標籤的封鎖會把這些 Runbook 排除在外。`CreateRunbookExecution` 和 `EditRunbookExecution` 針對的是沒有標籤的執行，因此能觸及專案中的每個 Runbook。核准一項會啟動 Runbook 的修復建議，也以同樣方式檢查。
@@ -90,6 +90,8 @@ Runbook 變數不在 `RunbookAdmin` 的範圍內，該角色只讀取變數，�
 運行手冊執行在 `Runbook` BullMQ 佇列上執行。每個 Worker 處理程序預設同時執行最多 25 個執行；設定 `RUNBOOK_CONCURRENCY` 可調高或調低該數量。
 
 透過 API 勾選手動步驟後，執行會重新加入佇列，從下一個步驟繼續。它會以 `Scheduled` 狀態等待，直到 Worker 再次認領，而佇列中的執行永遠不會因為等待而失敗。
+
+已排入佇列的執行，其工作可能在 Worker 接手之前遺失：Valkey 重新啟動時沒有保留資料，或工作在執行被標記為 Running 之前就失敗了。OneUptime 每五分鐘會為每個已等待五分鐘以上的執行尋找其工作。工作不見時，執行會被重新排入佇列，因此會在十分鐘內開始，其頁面也會說明時間。重新排入佇列三次後工作又遺失的執行，或到那時已等待一天的執行，會連同原因被標記為失敗，因此不會再拖住其運行手冊的排程。工作仍在佇列中的執行則不受影響，無論等待多久。
 
 ## 強化說明
 

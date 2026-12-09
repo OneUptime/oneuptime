@@ -23,9 +23,11 @@ import path from "path";
  * go at the end of the file in sorted order. The output depends only on the
  * files and the set of new keys. Two branches that both add keys meet at the
  * end of the file; `npm run i18n:extract` reads both sides of that conflict
- * and writes the union, the two runs of new keys merged in sorted order
- * (resolveConflictedLocaleText below). Every locale mirrors en.json's order,
- * so the same lines change in all seventeen files.
+ * and writes the union, the two runs of new keys merged in sorted order, and
+ * a key one branch alone moved where that branch put it - the same file
+ * whichever branch is merged into which (resolveConflictedLocaleText and
+ * mergeLocaleTrees below). Every locale mirrors en.json's order, so the same
+ * lines change in all eighteen files.
  */
 
 export type LocaleNode = string | LocaleTree;
@@ -677,11 +679,83 @@ const pickValue: (
 };
 
 /*
- * Every key of both trees: `ours` in its own order, with each key only
- * `theirs` has placed after the key it follows there. A value both sides
- * changed resolves by pickValue; with a `base` (git's common ancestor), a
- * value only one side changed takes that side's change, and a key one side
- * deleted while the other left it alone stays deleted.
+ * The keys a side moved, of `sideKeys` in that side's order: the keys the
+ * common ancestor has too, but outside the longest run of them that keeps
+ * the ancestor's order. A key moved elsewhere breaks that run, and the keys
+ * around it keep it. Where two runs are as long (two keys swapped), the
+ * choice is the same every time.
+ */
+const getMovedKeys: (
+  baseKeys: Array<string>,
+  sideKeys: Array<string>,
+) => Set<string> = (
+  baseKeys: Array<string>,
+  sideKeys: Array<string>,
+): Set<string> => {
+  const basePlaces: Map<string, number> = new Map<string, number>();
+
+  baseKeys.forEach((key: string, place: number): void => {
+    basePlaces.set(key, place);
+  });
+
+  const keys: Array<string> = sideKeys.filter((key: string): boolean => {
+    return basePlaces.has(key);
+  });
+  const places: Array<number> = keys.map((key: string): number => {
+    return basePlaces.get(key) as number;
+  });
+
+  /*
+   * The longest increasing run of ancestor places, by patience sorting:
+   * runEnds[length - 1] is the key ending the run of that length whose last
+   * place is lowest so far, and previous[] links each key to the one
+   * before it in its run.
+   */
+  const runEnds: Array<number> = [];
+  const previous: Array<number> = [];
+
+  places.forEach((place: number, index: number): void => {
+    let low: number = 0;
+    let high: number = runEnds.length;
+
+    while (low < high) {
+      const middle: number = (low + high) >> 1;
+
+      if ((places[runEnds[middle] as number] as number) < place) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+
+    previous[index] = low > 0 ? (runEnds[low - 1] as number) : -1;
+    runEnds[low] = index;
+  });
+
+  const kept: Set<string> = new Set<string>();
+  let index: number =
+    runEnds.length > 0 ? (runEnds[runEnds.length - 1] as number) : -1;
+
+  while (index >= 0) {
+    kept.add(keys[index] as string);
+    index = previous[index] as number;
+  }
+
+  return new Set<string>(
+    keys.filter((key: string): boolean => {
+      return !kept.has(key);
+    }),
+  );
+};
+
+/*
+ * Every key of both trees: `ours` in its own order, but for a key only
+ * `theirs` moved (against `base`), which takes its place there, and each key
+ * only one side has after the key it follows on that side (see "Key order"
+ * below). A value both sides changed resolves by pickValue; with a `base`
+ * (git's common ancestor), a value only one side changed takes that side's
+ * change, and a key one side deleted while the other left it alone stays
+ * deleted.
  */
 export const mergeLocaleTrees: (data: {
   ours: LocaleTree;
@@ -713,37 +787,127 @@ export const mergeLocaleTrees: (data: {
     };
 
     /*
-     * Key order: ours, with each run of keys only theirs has placed after the
-     * last key both sides share before it (at the start if there is none).
-     * Where ours also added keys after that same shared key, the two runs
-     * interleave in sorted order - what one extraction over both branches
-     * would have written.
+     * Key order (#13080). Which keys a side moved is read against the common
+     * ancestor (getMovedKeys); without one, no key counts as moved. A key
+     * both sides have stays in ours' order, unless one side alone moved it:
+     * then it takes that side's place, right after the last key before it
+     * there that stays (at the start if there is none). So a key only theirs
+     * moved is not put back where the ancestor had it. A key both sides
+     * moved keeps ours' place.
+     *
+     * Each run of keys only one side has follows the last key both sides
+     * have before it on that side (at the start if there is none), passing
+     * over a key the other side alone moved away: keys an extraction added
+     * at the end of the file stay there, and keys a side added after a key
+     * it moved go with it. Where both sides have a run after the same key,
+     * the two interleave in sorted order - what one extraction over both
+     * branches would have written. After a key come its runs, then the keys
+     * each side moved there, the two sides' in the order of their first
+     * keys. So, but for a key both sides moved or both added, the order is
+     * the same whichever branch is merged into which.
      */
     const oursKeys: Array<string> = Object.keys(ours);
+    const theirsKeys: Array<string> = Object.keys(theirs);
     const inOurs: Set<string> = new Set<string>(oursKeys);
-    const inTheirs: Set<string> = new Set<string>(Object.keys(theirs));
-    const theirsOnlyAtStart: Array<string> = [];
-    const theirsOnlyAfter: Map<string, Array<string>> = new Map<
-      string,
-      Array<string>
-    >();
-    let sharedAnchor: string | undefined = undefined;
+    const inTheirs: Set<string> = new Set<string>(theirsKeys);
+    const baseKeys: Array<string> = base ? Object.keys(base) : [];
+    const movedByOurs: Set<string> = getMovedKeys(
+      baseKeys,
+      oursKeys.filter((key: string): boolean => {
+        return inTheirs.has(key);
+      }),
+    );
+    const movedByTheirs: Set<string> = getMovedKeys(
+      baseKeys,
+      theirsKeys.filter((key: string): boolean => {
+        return inOurs.has(key);
+      }),
+    );
 
-    for (const key of Object.keys(theirs)) {
-      if (inOurs.has(key)) {
-        sharedAnchor = key;
-        continue;
+    const isMovedByOursAlone: (key: string) => boolean = (
+      key: string,
+    ): boolean => {
+      return movedByOurs.has(key) && !movedByTheirs.has(key);
+    };
+
+    const isMovedByTheirsAlone: (key: string) => boolean = (
+      key: string,
+    ): boolean => {
+      return movedByTheirs.has(key) && !movedByOurs.has(key);
+    };
+
+    // A key both sides have that stays where ours has it.
+    const isStaying: (key: string) => boolean = (key: string): boolean => {
+      return (
+        inOurs.has(key) &&
+        inTheirs.has(key) &&
+        !isMovedByOursAlone(key) &&
+        !isMovedByTheirsAlone(key)
+      );
+    };
+
+    /*
+     * The keys of one side that `isPlaced` picks, by the key each follows
+     * there: the last key before it that `isAnchor` accepts (undefined at
+     * the start).
+     */
+    const groupByAnchor: (
+      sideKeys: Array<string>,
+      isPlaced: (key: string) => boolean,
+      isAnchor: (key: string) => boolean,
+    ) => Map<string | undefined, Array<string>> = (
+      sideKeys: Array<string>,
+      isPlaced: (key: string) => boolean,
+      isAnchor: (key: string) => boolean,
+    ): Map<string | undefined, Array<string>> => {
+      const groups: Map<string | undefined, Array<string>> = new Map<
+        string | undefined,
+        Array<string>
+      >();
+      let anchor: string | undefined = undefined;
+
+      for (const key of sideKeys) {
+        if (isPlaced(key)) {
+          const group: Array<string> = groups.get(anchor) || [];
+
+          group.push(key);
+          groups.set(anchor, group);
+        } else if (isAnchor(key)) {
+          anchor = key;
+        }
       }
 
-      if (sharedAnchor === undefined) {
-        theirsOnlyAtStart.push(key);
-      } else {
-        const group: Array<string> = theirsOnlyAfter.get(sharedAnchor) || [];
+      return groups;
+    };
 
-        group.push(key);
-        theirsOnlyAfter.set(sharedAnchor, group);
-      }
-    }
+    const oursMoves: Map<string | undefined, Array<string>> = groupByAnchor(
+      oursKeys,
+      isMovedByOursAlone,
+      isStaying,
+    );
+    const theirsMoves: Map<string | undefined, Array<string>> = groupByAnchor(
+      theirsKeys,
+      isMovedByTheirsAlone,
+      isStaying,
+    );
+    const oursRuns: Map<string | undefined, Array<string>> = groupByAnchor(
+      oursKeys,
+      (key: string): boolean => {
+        return !inTheirs.has(key);
+      },
+      (key: string): boolean => {
+        return inTheirs.has(key) && !isMovedByTheirsAlone(key);
+      },
+    );
+    const theirsRuns: Map<string | undefined, Array<string>> = groupByAnchor(
+      theirsKeys,
+      (key: string): boolean => {
+        return !inOurs.has(key);
+      },
+      (key: string): boolean => {
+        return inOurs.has(key) && !isMovedByOursAlone(key);
+      },
+    );
 
     // A run of ours-only keys and a run of theirs-only keys, interleaved.
     const interleave: (
@@ -772,30 +936,46 @@ export const mergeLocaleTrees: (data: {
     };
 
     const order: Array<string> = [];
-    let pendingAnchor: string | undefined = undefined;
-    let pendingOursRun: Array<string> = [];
 
-    const flush: () => void = (): void => {
-      const theirsRun: Array<string> =
-        pendingAnchor === undefined
-          ? theirsOnlyAtStart
-          : theirsOnlyAfter.get(pendingAnchor) || [];
+    // A key (none at the start), then the runs of keys that follow it.
+    const placeWithRuns: (key: string | undefined) => void = (
+      key: string | undefined,
+    ): void => {
+      if (key !== undefined) {
+        order.push(key);
+      }
 
-      order.push(...interleave(pendingOursRun, theirsRun));
-      pendingOursRun = [];
+      const oursRun: Array<string> | undefined = oursRuns.get(key);
+      const theirsRun: Array<string> | undefined = theirsRuns.get(key);
+
+      if (oursRun || theirsRun) {
+        for (const runKey of interleave(oursRun || [], theirsRun || [])) {
+          order.push(runKey);
+        }
+      }
     };
 
-    for (const key of oursKeys) {
-      if (inTheirs.has(key)) {
-        flush();
-        order.push(key);
-        pendingAnchor = key;
-      } else {
-        pendingOursRun.push(key);
+    const anchors: Array<string | undefined> = [
+      undefined,
+      ...oursKeys.filter(isStaying),
+    ];
+
+    for (const anchor of anchors) {
+      placeWithRuns(anchor);
+
+      const oursMoved: Array<string> = oursMoves.get(anchor) || [];
+      const theirsMoved: Array<string> = theirsMoves.get(anchor) || [];
+      const theirsFirst: boolean =
+        oursMoved.length > 0 &&
+        theirsMoved.length > 0 &&
+        compareKeys(theirsMoved[0] as string, oursMoved[0] as string) < 0;
+
+      for (const movedKey of theirsFirst
+        ? [...theirsMoved, ...oursMoved]
+        : [...oursMoved, ...theirsMoved]) {
+        placeWithRuns(movedKey);
       }
     }
-
-    flush();
 
     const result: LocaleTree = {};
 

@@ -373,6 +373,32 @@ export default class WhatsAppLog extends BaseModel {
     update: [],
   })
   @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this message was sent to WhatsApp. One that never reached WhatsApp - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public attempts?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWhatsAppLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
     manyToOneRelationColumn: "incidentId",
     type: TableColumnType.Entity,
     modelType: Incident,

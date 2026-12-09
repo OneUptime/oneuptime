@@ -491,6 +491,40 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     word: /\blarm/i,
     dropped: /\bavisering/i,
   },
+  /*
+   * Dutch says an alert een waarschuwing, as its Alerts menu
+   * (Waarschuwingen), its Alert key and its other alert strings do. Melding
+   * is its word for a notification (Meldingen), so a text that names a
+   * notification too, or iOS's critical alerts (kritieke meldingen), keeps
+   * it. The alert grouping strings of #13428 said meldingen (#13441).
+   * Aanmelding (a sign-in), vermelding (an entry) and foutmelding (an error
+   * message) are words of their own.
+   */
+  {
+    language: "nl",
+    thing: "Alerts",
+    english: /\balerts?\b/i,
+    except:
+      /notif|notify|notified|remind|notice|announce|\bpush|critical alerts?/i,
+    word: /waarschuwing/i,
+    dropped: /\bmelding/i,
+  },
+  /*
+   * Danish says an alert en advarsel, as its Alerts menu (Advarsler), its
+   * Alert key and its other alert strings do; the noun alarm goes, which
+   * the alert grouping strings of #13428 said (#13441). The verb alarmere
+   * (alarmerer, alarmér) and its alarmering (alerting) stay, and so does a
+   * real alarm the English names (the phone's alarm sound, a CloudWatch
+   * alarm).
+   */
+  {
+    language: "da",
+    thing: "Alerts",
+    english: /\balerts?\b/i,
+    except: /alertmanager|\balarm/i,
+    word: /advars(?:el|l)/i,
+    dropped: /\balarm(?!ér|er(?:e|er|ede|et|es)\b|ering)/i,
+  },
   {
     /*
      * Its Broker health section, its broker metrics and its docs say

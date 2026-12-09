@@ -228,6 +228,7 @@ describe("a message's lines said only for the workspaces it is posted in", () =>
   }
 
   test("left out, every workspace - as before", async () => {
+    // Matrix too, since #13453: it is one of every workspace.
     expect(
       workspacesOf(
         await WorkspaceUtil.getMessageBlocksByMarkdown({
@@ -240,6 +241,7 @@ describe("a message's lines said only for the workspaces it is posted in", () =>
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
   });
 

@@ -106,6 +106,7 @@ Telegram limite la vitesse à laquelle un bot envoie, surtout vers un groupe. Un
 ## Étapes suivantes
 
 :::cards
+- [Intégration Telegram](/docs/self-hosted/telegram-integration): Connectez un bot Telegram sur un serveur auto-hébergé pour les alertes d'astreinte personnelles.
 - [Composants de flux de travail](/docs/workflows/components#telegram): Chaque paramètre de l'étape, et ce que signifient ses sorties.
 - [Discord](/docs/integrations/discord): La même idée, dans un canal Discord.
 - [Exécutions de flux de travail](/docs/workflows/runs-and-logs): Lire ce qu'a fait chaque exécution du flux de travail.

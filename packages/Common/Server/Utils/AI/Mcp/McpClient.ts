@@ -1,15 +1,18 @@
 import { JSONObject } from "../../../../Types/JSON";
 import ExternalMcpServerTransport from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTransport";
+import { McpProxyTransportMode } from "../../../../Types/AI/ExternalMcpServer/McpRunnerProxy";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import {
-  EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
-  EXTERNAL_MCP_LIST_TIMEOUT_MS,
-  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
   MAX_EXTERNAL_MCP_RESPONSE_BYTES,
   MAX_EXTERNAL_MCP_SERVER_TOOL_PAGES,
   MAX_EXTERNAL_MCP_SERVER_TOOLS,
   MAX_EXTERNAL_MCP_TOOL_NAME_CHARS,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
+import {
+  getExternalMcpConnectTimeoutMs,
+  getExternalMcpListTimeoutMs,
+  getExternalMcpToolCallTimeoutMs,
+} from "./ExternalMcpTimeouts";
 import McpSseParser, {
   McpSseEvent,
   McpSseEventTooLargeError,
@@ -85,6 +88,31 @@ export interface McpClientInfo {
   version: string;
 }
 
+/*
+ * Alternate transport delegate (such as McpRunnerProxyClient, issue #13206)
+ * that executes MCP operations through a project Runner while exposing the
+ * exact McpClient contract to ExternalMcpServerConnection and McpRunToolkit.
+ */
+export interface McpProxyTransportClient {
+  getConnectTimeoutMs(): number;
+  getListTimeoutMs(): number;
+  getCallTimeoutMs(): number;
+  redact(text: string, maxChars?: number | undefined): string;
+  connect(): Promise<McpServerHandshake>;
+  listTools(): Promise<McpToolList>;
+  callTool(data: {
+    name: string;
+    arguments: JSONObject;
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<McpToolCallResultJson>;
+  ping(options?: {
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface McpClientOptions {
   url: string;
   /*
@@ -97,6 +125,11 @@ export interface McpClientOptions {
   clientInfo: McpClientInfo;
   userAgent: string;
   transport?: McpHttpTransport | undefined;
+  /*
+   * When present, every MCP operation delegates to this Runner proxy client
+   * instead of opening direct HTTP sockets from the OneUptime server.
+   */
+  proxyClient?: McpProxyTransportClient | undefined;
   connectTimeoutMs?: number | undefined;
   listTimeoutMs?: number | undefined;
   callTimeoutMs?: number | undefined;
@@ -105,6 +138,7 @@ export interface McpClientOptions {
 
 export interface McpServerHandshake {
   transport: ExternalMcpServerTransport;
+  proxyTransportMode?: McpProxyTransportMode | undefined;
   protocolVersion: string;
   serverName?: string | undefined;
   serverTitle?: string | undefined;
@@ -172,6 +206,7 @@ interface PendingRequest {
   resolve: (message: JsonRpcMessage) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  cleanup?: (() => void) | undefined;
 }
 
 // The server ended the session: start a new one and send the request again.
@@ -259,6 +294,7 @@ export function readMcpToolDescription(
 export default class McpClient {
   private readonly options: McpClientOptions;
   private readonly transport: McpHttpTransport;
+  private readonly proxyClient: McpProxyTransportClient | undefined;
   private readonly connectTimeoutMs: number;
   private readonly listTimeoutMs: number;
   private readonly callTimeoutMs: number;
@@ -282,13 +318,26 @@ export default class McpClient {
   public constructor(options: McpClientOptions) {
     this.options = options;
     this.transport = options.transport || new GuardedMcpHttpTransport();
+    this.proxyClient = options.proxyClient;
     this.connectTimeoutMs =
-      options.connectTimeoutMs ?? EXTERNAL_MCP_CONNECT_TIMEOUT_MS;
-    this.listTimeoutMs = options.listTimeoutMs ?? EXTERNAL_MCP_LIST_TIMEOUT_MS;
+      options.connectTimeoutMs ?? getExternalMcpConnectTimeoutMs();
+    this.listTimeoutMs = options.listTimeoutMs ?? getExternalMcpListTimeoutMs();
     this.callTimeoutMs =
-      options.callTimeoutMs ?? EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS;
+      options.callTimeoutMs ?? getExternalMcpToolCallTimeoutMs();
     this.maxResponseBytes =
       options.maxResponseBytes ?? MAX_EXTERNAL_MCP_RESPONSE_BYTES;
+  }
+
+  public getConnectTimeoutMs(): number {
+    return this.connectTimeoutMs;
+  }
+
+  public getListTimeoutMs(): number {
+    return this.listTimeoutMs;
+  }
+
+  public getCallTimeoutMs(): number {
+    return this.callTimeoutMs;
   }
 
   /*
@@ -296,6 +345,10 @@ export default class McpClient {
    * anything a server or a socket said, before it goes in a message.
    */
   public redact(text: string, maxChars: number = 1000): string {
+    if (this.proxyClient) {
+      return this.proxyClient.redact(text, maxChars);
+    }
+
     let redacted: string = text || "";
 
     for (const secret of this.options.getSecretValues()) {
@@ -312,6 +365,10 @@ export default class McpClient {
 
   // Connects (once) and says what the server is.
   public async connect(): Promise<McpServerHandshake> {
+    if (this.proxyClient) {
+      return await this.proxyClient.connect();
+    }
+
     if (this.isClosed) {
       throw new McpClientError({
         kind: ExternalMcpServerFailureKind.Other,
@@ -338,6 +395,10 @@ export default class McpClient {
    * not know tools/list) has an empty list.
    */
   public async listTools(): Promise<McpToolList> {
+    if (this.proxyClient) {
+      return await this.proxyClient.listTools();
+    }
+
     const handshake: McpServerHandshake = await this.connect();
 
     if (!handshake.offersTools) {
@@ -409,6 +470,64 @@ export default class McpClient {
   }
 
   /*
+   * Reads one raw tools/list page directly from the MCP server (preserving
+   * raw annotations, descriptions, and schemas for Runner proxy forwarding).
+   */
+  public async listRawToolsPage(options?: {
+    cursor?: string | undefined;
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<{ tools: Array<JSONObject>; nextCursor?: string | undefined }> {
+    const handshake: McpServerHandshake = await this.connect();
+
+    if (!handshake.offersTools) {
+      return { tools: [] };
+    }
+
+    const result: unknown = await this.request(
+      "tools/list",
+      options?.cursor ? { cursor: options.cursor } : {},
+      options?.timeoutMs ?? this.listTimeoutMs,
+      options?.signal,
+    );
+
+    const resultObject: Record<string, unknown> = isObject(result)
+      ? result
+      : {};
+    const rawTools: Array<JSONObject> = Array.isArray(resultObject["tools"])
+      ? ((resultObject["tools"] as Array<unknown>).filter(
+          (entry: unknown): boolean => {
+            return isObject(entry);
+          },
+        ) as Array<JSONObject>)
+      : [];
+    const nextCursor: string | undefined = readText(resultObject["nextCursor"]);
+
+    return {
+      tools: rawTools,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  }
+
+  // Sends an MCP ping request to verify liveness.
+  public async ping(options?: {
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<void> {
+    if (this.proxyClient) {
+      await this.proxyClient.ping(options);
+      return;
+    }
+
+    await this.request(
+      "ping",
+      {},
+      options?.timeoutMs ?? this.connectTimeoutMs,
+      options?.signal,
+    );
+  }
+
+  /*
    * Calls one tool and returns the server's result as it sent it. A tool
    * that failed is a result too (isError); a request the server refused
    * (an unknown tool, wrong arguments) throws McpClientError.
@@ -417,11 +536,17 @@ export default class McpClient {
     name: string;
     arguments: JSONObject;
     timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
   }): Promise<McpToolCallResultJson> {
+    if (this.proxyClient) {
+      return await this.proxyClient.callTool(data);
+    }
+
     const result: unknown = await this.request(
       "tools/call",
       { name: data.name, arguments: data.arguments },
       data.timeoutMs ?? this.callTimeoutMs,
+      data.signal,
     );
 
     return isObject(result) ? (result as JSONObject) : {};
@@ -429,6 +554,11 @@ export default class McpClient {
 
   // Ends the session. Never throws.
   public async close(): Promise<void> {
+    if (this.proxyClient) {
+      await this.proxyClient.close();
+      return;
+    }
+
     if (this.isClosed) {
       return;
     }
@@ -705,10 +835,13 @@ export default class McpClient {
         ExternalMcpServerTransport.Sse,
       );
 
-      await this.postSseMessage({
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-      });
+      await this.postSseMessage(
+        {
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        },
+        Math.max(1, data.deadlineAt - Date.now()),
+      );
 
       return handshake;
     } catch (error) {
@@ -835,7 +968,10 @@ export default class McpClient {
   private handleSseMessage(message: JsonRpcMessage): void {
     if (typeof message.method === "string") {
       if (message.id !== undefined && message.id !== null) {
-        void this.postSseMessage(this.buildReply(message)).catch(() => {
+        void this.postSseMessage(
+          this.buildReply(message),
+          CLOSE_TIMEOUT_MS,
+        ).catch(() => {
           // The server asks again or goes on without the answer.
         });
       }
@@ -852,12 +988,14 @@ export default class McpClient {
 
     this.ssePending.delete(idKey(message.id));
     clearTimeout(pending.timer);
+    pending.cleanup?.();
     pending.resolve(message);
   }
 
   private failSsePending(error: Error): void {
     for (const pending of this.ssePending.values()) {
       clearTimeout(pending.timer);
+      pending.cleanup?.();
       pending.reject(error);
     }
 
@@ -878,18 +1016,80 @@ export default class McpClient {
 
   // ---- requests -------------------------------------------------------------
 
+  private createRequestAbort(
+    timeoutMs: number,
+    callerSignal?: AbortSignal | undefined,
+  ): { signal: AbortSignal; cleanup: () => void } {
+    const abort: AbortController = new AbortController();
+    const timer: ReturnType<typeof setTimeout> = setTimeout(
+      () => {
+        abort.abort();
+      },
+      Math.max(1, timeoutMs),
+    );
+
+    const onCallerAbort: () => void = (): void => {
+      abort.abort();
+    };
+
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        abort.abort();
+      } else {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+
+    return {
+      signal: abort.signal,
+      cleanup: (): void => {
+        clearTimeout(timer);
+
+        if (callerSignal) {
+          callerSignal.removeEventListener("abort", onCallerAbort);
+        }
+      },
+    };
+  }
+
+  private buildCancelledError(): McpClientError {
+    return new McpClientError({
+      kind: ExternalMcpServerFailureKind.Other,
+      message: "The request was cancelled.",
+    });
+  }
+
   private async request(
     method: string,
     params: JSONObject,
     timeoutMs: number,
+    callerSignal?: AbortSignal | undefined,
   ): Promise<unknown> {
+    if (callerSignal?.aborted) {
+      throw this.buildCancelledError();
+    }
+
     const handshake: McpServerHandshake = await this.connect();
 
+    if (callerSignal?.aborted) {
+      throw this.buildCancelledError();
+    }
+
     try {
-      return await this.requestOnce(handshake, method, params, timeoutMs);
+      return await this.requestOnce(
+        handshake,
+        method,
+        params,
+        timeoutMs,
+        callerSignal,
+      );
     } catch (error) {
       if (!(error instanceof SessionEndedError)) {
         throw error;
+      }
+
+      if (callerSignal?.aborted) {
+        throw this.buildCancelledError();
       }
 
       // The server ended the session: start a new one, and ask once more.
@@ -898,8 +1098,18 @@ export default class McpClient {
 
       const newHandshake: McpServerHandshake = await this.connect();
 
+      if (callerSignal?.aborted) {
+        throw this.buildCancelledError();
+      }
+
       try {
-        return await this.requestOnce(newHandshake, method, params, timeoutMs);
+        return await this.requestOnce(
+          newHandshake,
+          method,
+          params,
+          timeoutMs,
+          callerSignal,
+        );
       } catch (retryError) {
         if (!(retryError instanceof SessionEndedError)) {
           throw retryError;
@@ -923,21 +1133,22 @@ export default class McpClient {
     method: string,
     params: JSONObject,
     timeoutMs: number,
+    callerSignal?: AbortSignal | undefined,
   ): Promise<unknown> {
     if (handshake.transport === ExternalMcpServerTransport.Sse) {
       return this.readResult(
-        await this.requestOverSse({ method, params, timeoutMs }),
+        await this.requestOverSse({
+          method,
+          params,
+          timeoutMs,
+          signal: callerSignal,
+        }),
       );
     }
 
     const id: number = this.nextRequestId++;
-    const abort: AbortController = new AbortController();
-    const timer: ReturnType<typeof setTimeout> = setTimeout(
-      () => {
-        abort.abort();
-      },
-      Math.max(1, timeoutMs),
-    );
+    const requestAbort: { signal: AbortSignal; cleanup: () => void } =
+      this.createRequestAbort(timeoutMs, callerSignal);
 
     try {
       const response: McpHttpResponse = await this.sendOrDescribe({
@@ -949,7 +1160,8 @@ export default class McpClient {
           ...this.getSessionHeaders(handshake),
         }),
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-        signal: abort.signal,
+        signal: requestAbort.signal,
+        callerSignal,
       });
 
       if (response.status === 404 && this.sessionId) {
@@ -977,9 +1189,9 @@ export default class McpClient {
         throw error;
       }
 
-      throw this.describeFailure(error, abort.signal);
+      throw this.describeFailure(error, requestAbort.signal, callerSignal);
     } finally {
-      clearTimeout(timer);
+      requestAbort.cleanup();
     }
   }
 
@@ -1116,7 +1328,12 @@ export default class McpClient {
     method: string;
     params: JSONObject;
     timeoutMs: number;
+    signal?: AbortSignal | undefined;
   }): Promise<JsonRpcMessage> {
+    if (data.signal?.aborted) {
+      throw this.buildCancelledError();
+    }
+
     const id: number = this.nextRequestId++;
 
     const answer: Promise<JsonRpcMessage> = new Promise<JsonRpcMessage>(
@@ -1124,9 +1341,32 @@ export default class McpClient {
         resolve: (message: JsonRpcMessage) => void,
         reject: (error: Error) => void,
       ) => {
+        const callerSignal: AbortSignal | undefined = data.signal;
+        const onCallerAbort: () => void = (): void => {
+          const pending: PendingRequest | undefined = this.ssePending.get(
+            String(id),
+          );
+
+          if (!pending) {
+            return;
+          }
+
+          this.ssePending.delete(String(id));
+          clearTimeout(pending.timer);
+          pending.cleanup?.();
+          reject(this.buildCancelledError());
+        };
+
+        const cleanup: () => void = (): void => {
+          if (callerSignal) {
+            callerSignal.removeEventListener("abort", onCallerAbort);
+          }
+        };
+
         const timer: ReturnType<typeof setTimeout> = setTimeout(
           () => {
             this.ssePending.delete(String(id));
+            cleanup();
             reject(
               new McpClientError({
                 kind: ExternalMcpServerFailureKind.TimedOut,
@@ -1137,17 +1377,25 @@ export default class McpClient {
           Math.max(1, data.timeoutMs),
         );
 
-        this.ssePending.set(String(id), { resolve, reject, timer });
+        if (callerSignal) {
+          callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+
+        this.ssePending.set(String(id), { resolve, reject, timer, cleanup });
       },
     );
 
     try {
-      await this.postSseMessage({
-        jsonrpc: "2.0",
-        id,
-        method: data.method,
-        params: data.params,
-      });
+      await this.postSseMessage(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: data.method,
+          params: data.params,
+        },
+        data.timeoutMs,
+        data.signal,
+      );
     } catch (error) {
       const pending: PendingRequest | undefined = this.ssePending.get(
         String(id),
@@ -1156,6 +1404,7 @@ export default class McpClient {
       if (pending) {
         this.ssePending.delete(String(id));
         clearTimeout(pending.timer);
+        pending.cleanup?.();
       }
 
       // The answer will never come: nothing waits for it.
@@ -1166,7 +1415,11 @@ export default class McpClient {
     return await answer;
   }
 
-  private async postSseMessage(message: JsonRpcMessage): Promise<void> {
+  private async postSseMessage(
+    message: JsonRpcMessage,
+    timeoutMs: number = this.callTimeoutMs,
+    callerSignal?: AbortSignal | undefined,
+  ): Promise<void> {
     const endpoint: string | undefined = this.sseEndpoint;
 
     if (!endpoint) {
@@ -1176,10 +1429,8 @@ export default class McpClient {
       });
     }
 
-    const abort: AbortController = new AbortController();
-    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      abort.abort();
-    }, this.callTimeoutMs);
+    const requestAbort: { signal: AbortSignal; cleanup: () => void } =
+      this.createRequestAbort(timeoutMs, callerSignal);
 
     try {
       const response: McpHttpResponse = await this.sendOrDescribe({
@@ -1189,7 +1440,8 @@ export default class McpClient {
           "Content-Type": "application/json",
         }),
         body: JSON.stringify(message),
-        signal: abort.signal,
+        signal: requestAbort.signal,
+        callerSignal,
       });
 
       if (response.status === 401 || response.status === 403) {
@@ -1202,9 +1454,9 @@ export default class McpClient {
 
       response.close();
     } catch (error) {
-      throw this.describeFailure(error, abort.signal);
+      throw this.describeFailure(error, requestAbort.signal, callerSignal);
     } finally {
-      clearTimeout(timer);
+      requestAbort.cleanup();
     }
   }
 
@@ -1388,7 +1640,12 @@ export default class McpClient {
   private describeFailure(
     error: unknown,
     signal?: AbortSignal | undefined,
+    callerSignal?: AbortSignal | undefined,
   ): McpClientError {
+    if (callerSignal?.aborted) {
+      return this.buildCancelledError();
+    }
+
     if (error instanceof McpClientError) {
       return new McpClientError({
         kind: error.kind,
@@ -1427,6 +1684,7 @@ export default class McpClient {
     headers: Record<string, string>;
     body?: string | undefined;
     signal: AbortSignal;
+    callerSignal?: AbortSignal | undefined;
     maxResponseBytes?: number | undefined;
   }): Promise<McpHttpResponse> {
     try {
@@ -1439,7 +1697,7 @@ export default class McpClient {
         maxResponseBytes: data.maxResponseBytes ?? this.maxResponseBytes,
       });
     } catch (error) {
-      throw this.describeFailure(error, data.signal);
+      throw this.describeFailure(error, data.signal, data.callerSignal);
     }
   }
 

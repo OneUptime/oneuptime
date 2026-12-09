@@ -27,7 +27,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 
@@ -97,7 +97,24 @@ export interface ComponentProps {
   coverage: ScheduleCoverageState;
   // Link to the layers tab, offered as the remedy when no users are assigned.
   layersPageLink?: ReactElement | undefined;
+  /*
+   * Said under the gaps of a schedule that covers around the clock when
+   * some of them are outside its layers' active hours: how to cover only
+   * those hours (OnCallHoursSuggestion, #12654). Left out, nothing is said.
+   */
+  onCallHoursSuggestion?: ReactElement | undefined;
 }
+
+/*
+ * What the Final Schedule says while a schedule that covers only its
+ * layers' active hours is outside them (#12654): nobody is meant to be on
+ * call, so it is no warning, and a page waits for the hours.
+ */
+export const OFF_HOURS_NOW_SENTENCE: string = translationKey(
+  "Nobody is meant to be on call now. A page that finds nobody waits until the on-call hours begin.",
+);
+
+export const OFF_HOURS_NOW_TEST_ID: string = "final-schedule-off-hours-now";
 
 const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -321,7 +338,55 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * Off hours (#12654): nobody is on call and nobody is meant to be. Calm,
+   * as a schedule with somebody on call is, and saying when the hours begin
+   * again and what becomes of a page until then.
+   */
+  const getOffHoursCard: () => ReactElement = (): ReactElement => {
+    const beginAt: Date | null | undefined = props.coverage.onCallHoursBeginAt;
+
+    return (
+      <div
+        className="rounded-xl border border-gray-200 bg-gray-50 p-4"
+        data-testid={OFF_HOURS_NOW_TEST_ID}
+      >
+        <div className={`${SECTION_LABEL_CLASS_NAME} text-gray-500`}>
+          <Icon icon={IconProp.Moon} className="h-3.5 w-3.5" />
+          {translator.translateText("On call right now")}
+        </div>
+        <div className="mt-2.5 text-base font-semibold text-gray-900">
+          {translator.translateText("Off hours")}
+        </div>
+        {beginAt ? (
+          <div className="text-xs text-gray-500">
+            {translator.translateTemplate("Until {{time}}", {
+              time: formatHeadlineHandOffInstant(
+                beginAt,
+                props.timezone,
+                props.now,
+              ),
+            })}{" "}
+            <span
+              className={HEADLINE_RELATIVE_TIME_CLASS_NAME}
+              data-testid="off-hours-ends-in"
+            >
+              ({formatRelativeStart(beginAt, props.now)})
+            </span>
+          </div>
+        ) : null}
+        <p className="mt-2 text-xs text-gray-600">
+          {translator.translateText(OFF_HOURS_NOW_SENTENCE)}
+        </p>
+      </div>
+    );
+  };
+
   const getNowCard: () => ReactElement = (): ReactElement => {
+    if (!current && props.coverage.status === ScheduleCoverageStatus.OffHours) {
+      return getOffHoursCard();
+    }
+
     if (!current) {
       return (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
@@ -439,6 +504,15 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
     const windowLabel: string = formatWindowSpan(props.now, props.windowEnd);
 
     /*
+     * Read against its on-call hours (#12654), the share is of those hours,
+     * and the strip says so: "100%" of a week an office is open is not
+     * somebody on call all week.
+     */
+    const isReadAgainstOnCallHours: boolean = Boolean(
+      props.coverage.isReadAgainstOnCallHours,
+    );
+
+    /*
      * Round-to-100 would claim full coverage for a schedule with a tiny hole,
      * which is the exact misreport this whole screen exists to prevent.
      */
@@ -452,6 +526,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
             ? "border-green-200 bg-green-50 text-green-800"
             : "border-amber-200 bg-amber-50 text-amber-800"
         }`}
+        data-testid="final-schedule-coverage-strip"
       >
         <span className="inline-flex items-center gap-1.5 font-semibold">
           <Icon
@@ -459,14 +534,24 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
             className="h-3.5 w-3.5"
           />
           {isFullyCovered
-            ? translator.translateTemplate(
-                "Fully covered for the next {{window}}",
-                { window: windowLabel },
-              )
-            : translator.translateTemplate(
-                "{{percent}}% covered over the next {{window}}",
-                { percent: displayPercent, window: windowLabel },
-              )}
+            ? isReadAgainstOnCallHours
+              ? translator.translateTemplate(
+                  "Fully covered in on-call hours for the next {{window}}",
+                  { window: windowLabel },
+                )
+              : translator.translateTemplate(
+                  "Fully covered for the next {{window}}",
+                  { window: windowLabel },
+                )
+            : isReadAgainstOnCallHours
+              ? translator.translateTemplate(
+                  "{{percent}}% of on-call hours covered over the next {{window}}",
+                  { percent: displayPercent, window: windowLabel },
+                )
+              : translator.translateTemplate(
+                  "{{percent}}% covered over the next {{window}}",
+                  { percent: displayPercent, window: windowLabel },
+                )}
         </span>
         {!isFullyCovered && (
           <span>
@@ -629,6 +714,10 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
       {getCoverageStrip()}
 
       {gaps.length > 0 && getGapWarnings()}
+
+      {gaps.length > 0 && props.onCallHoursSuggestion
+        ? props.onCallHoursSuggestion
+        : null}
 
       {hasAnyShifts && upcoming.length > 0 && getUpcomingList()}
     </div>

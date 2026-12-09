@@ -22,6 +22,7 @@ import {
   isRemovedSshCommand,
   isSettledCommandExecutionStatus,
 } from "../../../Types/AutoRemediation/AiRemediationCommandPlan";
+import { TelemetryVerificationBaseline } from "../../../Types/AutoRemediation/TelemetryVerificationBaseline";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import CommandPolicy from "../../../Utils/AiRemediation/CommandPolicy";
 import KubectlPolicy, {
@@ -57,7 +58,11 @@ import RemediationCommandToolkit from "../AI/Remediation/RemediationCommandTools
 import GitOpsInspector, {
   GitOpsCommandInspection,
 } from "../AI/Remediation/GitOpsInspector";
-import { AiRemediationRevertWatch } from "../../../Types/AutoRemediation/AiRemediationGitOps";
+import GitOpsLastingFixTrigger from "../AI/Remediation/GitOpsLastingFixTrigger";
+import {
+  AiRemediationGitOpsLastingFix,
+  AiRemediationRevertWatch,
+} from "../../../Types/AutoRemediation/AiRemediationGitOps";
 import { describeGitOpsOwner } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import ResourceCommandJobRunner, {
   ResourceCommandRunState,
@@ -398,6 +403,17 @@ export default class CommandPlanExecutor {
         }
 
         await this.persistPlan(suggestion, plan, "executor");
+
+        if (
+          state.status === AiRemediationCommandExecutionStatus.Succeeded &&
+          GitOpsInspector.isTemporaryGitOpsMutation(command.gitOps)
+        ) {
+          await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+            suggestion,
+            plan,
+            command,
+          });
+        }
 
         if (state.status !== AiRemediationCommandExecutionStatus.Succeeded) {
           failed = true;
@@ -1990,6 +2006,94 @@ export default class CommandPlanExecutor {
   }
 
   /*
+   * Records a lasting GitOps PR link or proposal on one command of the stored
+   * plan under the plan lock so concurrent executor / rollback / revert-watch
+   * writes are never clobbered. Best effort.
+   */
+  public static async recordGitOpsLastingFix(data: {
+    suggestionId: ObjectID;
+    sequence: number;
+    lastingFix: AiRemediationGitOpsLastingFix;
+  }): Promise<void> {
+    const mutex: SemaphoreMutex | null = await this.lockPlan(data.suggestionId);
+
+    try {
+      const stored: AiRemediationCommandPlan | null = await this.readStoredPlan(
+        data.suggestionId,
+      );
+
+      if (!stored) {
+        return;
+      }
+
+      const target: AiRemediationCommand | undefined = stored.commands.find(
+        (command: AiRemediationCommand): boolean => {
+          return command.sequence === data.sequence;
+        },
+      );
+
+      if (!target) {
+        return;
+      }
+
+      target.gitOpsLastingFix = data.lastingFix;
+
+      await AutoRemediationSuggestionService.updateOneById({
+        id: data.suggestionId,
+        data: {
+          commandPlan: AiRemediationCommandPlanUtil.toJSON(stored),
+        } as never,
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.error(
+        `CommandPlanExecutor: could not record GitOps lasting fix on suggestion ${data.suggestionId.toString()}: ${error}`,
+      );
+    } finally {
+      await this.unlockPlan(mutex);
+    }
+  }
+
+  /*
+   * Records the pre-remediation telemetry / SLO baseline on the stored
+   * command plan under the plan lock so concurrent executor / rollback /
+   * revert-watch writes are never clobbered. Keeps an already-stored baseline
+   * immutable. Best effort.
+   */
+  public static async recordTelemetryVerificationBaseline(data: {
+    suggestionId: ObjectID;
+    baseline: TelemetryVerificationBaseline;
+  }): Promise<void> {
+    const mutex: SemaphoreMutex | null = await this.lockPlan(data.suggestionId);
+
+    try {
+      const stored: AiRemediationCommandPlan | null = await this.readStoredPlan(
+        data.suggestionId,
+      );
+
+      if (!stored || stored.telemetryVerificationBaseline) {
+        return;
+      }
+
+      stored.telemetryVerificationBaseline = data.baseline;
+
+      await AutoRemediationSuggestionService.updateOneById({
+        id: data.suggestionId,
+        data: {
+          commandPlan: AiRemediationCommandPlanUtil.toJSON(stored),
+        } as never,
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.error(
+        `CommandPlanExecutor: could not record telemetry verification baseline on suggestion ${data.suggestionId.toString()}: ${error}`,
+      );
+    } finally {
+      await this.unlockPlan(mutex);
+    }
+  }
+
+  /*
    * Who put a change back, for a note: its GitOps owner when OneUptime
    * read one, "the cluster" otherwise.
    */
@@ -2336,6 +2440,14 @@ export default class CommandPlanExecutor {
         }),
         rollbackStatus: stored.rollbackStatus,
         rollbackHeartbeatAt: stored.rollbackHeartbeatAt,
+        ...(stored.telemetryVerificationBaseline ||
+        mine.telemetryVerificationBaseline
+          ? {
+              telemetryVerificationBaseline:
+                stored.telemetryVerificationBaseline ??
+                mine.telemetryVerificationBaseline,
+            }
+          : {}),
       };
     }
 
@@ -2371,6 +2483,14 @@ export default class CommandPlanExecutor {
       rollbackStatus: mine.rollbackStatus ?? stored.rollbackStatus,
       rollbackHeartbeatAt:
         mine.rollbackHeartbeatAt ?? stored.rollbackHeartbeatAt,
+      ...(stored.telemetryVerificationBaseline ||
+      mine.telemetryVerificationBaseline
+        ? {
+            telemetryVerificationBaseline:
+              stored.telemetryVerificationBaseline ??
+              mine.telemetryVerificationBaseline,
+          }
+        : {}),
     };
   }
 

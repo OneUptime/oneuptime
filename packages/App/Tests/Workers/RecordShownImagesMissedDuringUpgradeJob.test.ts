@@ -215,14 +215,14 @@ describe("ShownImages:RecordMissedDuringUpgrade - what it runs", () => {
     );
   });
 
-  test("a run that fails is logged, and the next run tries again", async () => {
+  test("a run that fails is logged, and fails the job: the next run tries again", async () => {
     mockRun.mockRejectedValue(
       new Error("Connection terminated unexpectedly") as never,
     );
 
     await expect(
       JobDictionary.getJobFunction(RECORD_MISSED_JOB_NAME)(),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("Connection terminated unexpectedly");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       `${RECORD_MISSED_JOB_NAME}: recording the images shown by records saved while the upgrade rolled out failed; the next run tries again, and their uploaders keep seeing them meanwhile: Connection terminated unexpectedly`,

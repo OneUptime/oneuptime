@@ -7,8 +7,10 @@
  * in its <head> that no browser or cache may keep, so every view asked the
  * App for it. The server that renders the page builds the same script - the
  * Dashboard's with where the server sends its people for help, as its env.js
- * carries it (Types/HelpAndSupport/HelpAndSupport) - and writes it into the
- * page, as the sign-in pages, status pages and public dashboards do (#12396).
+ * carries it (Types/HelpAndSupport/HelpAndSupport) while the Enterprise
+ * Edition's Help and Support is active, and never on the Community Edition
+ * (#13153) - and writes it into the page, as the sign-in pages, status pages
+ * and public dashboards do (#12396).
  * A server that writes nothing - a standalone frontend server - gets the
  * page as it always was.
  *
@@ -26,6 +28,10 @@ import {
   toHelpAndSupportEnvironmentValue,
 } from "../../Types/HelpAndSupport/HelpAndSupport";
 import { JSONObject } from "../../Types/JSON";
+import {
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "../Server/Enterprise/FakeEnterpriseModule";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -93,11 +99,14 @@ const HOSTILE_VALUE: string =
 let valueBefore: string | undefined;
 
 beforeEach(() => {
+  // The Enterprise Edition, on a license that covers Help and Support.
+  installFakeEnterpriseModule();
   valueBefore = process.env[OPERATOR_VARIABLE];
   process.env[OPERATOR_VARIABLE] = HOSTILE_VALUE;
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   if (valueBefore === undefined) {
     delete process.env[OPERATOR_VARIABLE];
   } else {
@@ -243,6 +252,20 @@ describe("where this server sends its people for help", () => {
     expect(pageEnvironment(page)[HELP_AND_SUPPORT_ENVIRONMENT_KEY]).toBe(
       toHelpAndSupportEnvironmentValue(HELP_AND_SUPPORT),
     );
+  });
+
+  it("the Dashboard on the Community Edition does not, as its env.js does not: OneUptime's own help", () => {
+    uninstallEnterpriseModule();
+
+    const page: JSDOM = open(
+      render(FRONTENDS[0]!, environmentVariables(FRONTENDS[0]!)),
+      FRONTENDS[0]!.url,
+    );
+
+    expect(envScripts(page)).toEqual([]);
+    expect(
+      pageEnvironment(page)[HELP_AND_SUPPORT_ENVIRONMENT_KEY],
+    ).toBeUndefined();
   });
 
   it("the Admin Dashboard never does, as its env.js never did", () => {

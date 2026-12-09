@@ -65,6 +65,7 @@ import PROBE_STEP_NEEDS from "../../FeatureSet/Telemetry/Utils/ProbeStepNeeds";
 import {
   ANY_REQUEST_BODY_NEED,
   REQUEST_BODY_STEP_NOT_RUN_MESSAGE,
+  getRequestBodyStepNotRunMessage,
 } from "../../FeatureSet/Telemetry/Utils/RequestBodyProbeGate";
 import { ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE } from "../../FeatureSet/Telemetry/Utils/TotpProbeGate";
 
@@ -261,6 +262,34 @@ describe("the sentence a step kept from an old probe says", () => {
       cause: ProbeFailureCause.ProbeTooOldForRequestBody,
       values: {},
     });
+  });
+
+  /*
+   * #13061: the release a OneUptime runs sends any request body, as the
+   * OneUptime that checks for it does, and every way to start a probe
+   * starts that release (#12960); the latest can be newer than it.
+   */
+  test("names the release this OneUptime runs, and the latest only when it runs none", () => {
+    expect(getRequestBodyStepNotRunMessage("18.3.0")).toBe(
+      "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime 18.3.0, the release this OneUptime runs.",
+    );
+    expect(
+      readProbeFailureCause(getRequestBodyStepNotRunMessage("18.3.0")),
+    ).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease,
+      values: { version: "18.3.0" },
+    });
+
+    for (const serverVersion of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+      expect({
+        serverVersion,
+        message: getRequestBodyStepNotRunMessage(serverVersion),
+      }).toEqual({
+        serverVersion,
+        message:
+          "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to the latest OneUptime release.",
+      });
+    }
   });
 
   test("is asked of a probe by the capability it declares", () => {

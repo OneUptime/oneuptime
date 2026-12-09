@@ -106,6 +106,7 @@ Telegram begränsar hur snabbt en bot skickar, särskilt till en grupp. En skur 
 ## Nästa steg
 
 :::cards
+- [Telegram-integration](/docs/self-hosted/telegram-integration): Anslut en Telegram-bot på en självhostad server för personliga jourlarm.
 - [Arbetsflödeskomponenter](/docs/workflows/components#telegram): Varje inställning i steget och vad dess utgångar betyder.
 - [Discord](/docs/integrations/discord): Samma idé, i en Discord-kanal.
 - [Arbetsflödeskörningar](/docs/workflows/runs-and-logs): Läs vad varje körning av arbetsflödet gjorde.

@@ -503,9 +503,6 @@ describe("ProbeReportedVersionUtil.getReleaseStatus", () => {
     ["this OneUptime's release", "17.2.0"],
     ["a test build of this OneUptime's release", "17.2.0-test"],
     ["a release candidate of this OneUptime's release", "17.2.0-rc.1"],
-    // A self-hosted server older than the image the probe was started from.
-    ["a later patch", "17.2.1"],
-    ["a later major release", "18.0.0"],
   ])(
     "a custom probe on %s is up to date",
     (_label: string, reportedVersion: string) => {
@@ -516,14 +513,40 @@ describe("ProbeReportedVersionUtil.getReleaseStatus", () => {
     },
   );
 
+  /*
+   * A self-hosted OneUptime older than the image the probe was started
+   * from, such as `oneuptime/probe:release` before the server upgraded to
+   * it (#12960): ahead, and told the release to run it at. Never Outdated,
+   * so nobody is told it is behind.
+   */
+  test.each([
+    ["a later patch", "17.2.1"],
+    ["a later minor release", "17.3.0"],
+    ["a later major release", "18.0.0"],
+    ["a pre-release of a later one", "17.3.0-beta"],
+  ])(
+    "a custom probe on %s is ahead of this OneUptime, and is told its release",
+    (_label: string, reportedVersion: string) => {
+      expect(statusOf(reportedVersion)).toEqual({
+        status: ProbeReleaseStatus.Ahead,
+        serverRelease: SERVER,
+      });
+      expect(
+        ProbeReportedVersionUtil.isOutdated({
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+          serverVersion: SERVER,
+        }),
+      ).toBe(false);
+    },
+  );
+
   test("compares releases as numbers, never as text", () => {
     // As text, "17.10.0" sorts before "17.9.0".
     expect(statusOf("17.9.0", "17.10.0").status).toBe(
       ProbeReleaseStatus.Outdated,
     );
-    expect(statusOf("17.10.0", "17.9.0").status).toBe(
-      ProbeReleaseStatus.UpToDate,
-    );
+    expect(statusOf("17.10.0", "17.9.0").status).toBe(ProbeReleaseStatus.Ahead);
   });
 
   test("names this OneUptime's release as it is written canonically", () => {
@@ -584,12 +607,20 @@ describe("ProbeReportedVersionUtil.getReleaseStatus", () => {
     ["a release candidate", "17.3.0-rc.1"],
     ["no release of its own", ""],
     ["a build that is no release", "unknown"],
+    // What a development build says (#12960): ahead of it is no news.
+    ["a development build", "1.0.0"],
     // statusOf's own default stands in for undefined, so null.
     ["nothing at all", null],
   ])(
     "nothing is flagged while this OneUptime runs %s",
     (_label: string, serverVersion: unknown) => {
-      for (const reportedVersion of [null, "9.0.0", "17.0.1", "17.2.0-test"]) {
+      for (const reportedVersion of [
+        null,
+        "9.0.0",
+        "17.0.1",
+        "17.2.0-test",
+        "18.3.0",
+      ]) {
         expect([
           reportedVersion,
           statusOf(reportedVersion, serverVersion),

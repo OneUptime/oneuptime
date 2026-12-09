@@ -62,12 +62,27 @@ import ts from "typescript";
  * The banners that are exceptions the reader must act on, and so belong:
  *
  *   - "Email is not set up" / "Email is failing" / "No global probe is
- *     reporting" (Common/UI/Components/ServerSending/ServerSendingTopAlert,
- *     #6825): a warning at the top of the Dashboard and the Admin Dashboard,
- *     for master admins only, drawn only while the server cannot send email
- *     or its global probes are silent, and gone by itself once they work.
+ *     reporting" / "OneUptime Health: 3 things need fixing"
+ *     (Common/UI/Components/ServerSending/ServerSendingTopAlert, #6825,
+ *     #12790): a warning at the top of the Dashboard and the Admin
+ *     Dashboard, for master admins only, drawn only while the server cannot
+ *     send email, its global probes are silent or OneUptime Health's latest
+ *     check found something to fix, and gone by itself once they work and
+ *     it is fixed.
  *     Its suite (Common/Tests/UI/Components/ServerSendingTopAlert) holds it
  *     to drawing nothing otherwise.
+ *   - "OneUptime is behind on storing telemetry since 14:05. New logs,
+ *     traces and metrics may appear late. Your server's admin has been
+ *     told." (Dashboard/src/Components/ServerImpact/ServerImpactBanner,
+ *     #12798), and its like for notifications and monitors: a quiet line
+ *     at the top of the pages it is about - Logs, Metrics, Traces,
+ *     Profiles and Exceptions; Incidents, Alerts and On-Call; Monitors -
+ *     for every member of the project, drawn only while the server is
+ *     behind on what the page shows, and gone within seconds once it is
+ *     not. A member cannot fix the server, but it changes what they do:
+ *     they stop debugging their own collector, and know a page may come
+ *     late. Never on OneUptime Cloud. Its suite (Common/Tests/App/
+ *     Dashboard/ServerImpactBanner) holds it to drawing nothing otherwise.
  */
 
 const FEATURE_SET_DIR: string = path.resolve(

@@ -132,6 +132,13 @@ import {
   ServerProductOffReason,
   getProductOffMessage,
 } from "../../Types/Product/ServerProducts";
+import {
+  PolicyActionCategory,
+  PolicyExecutionPlane,
+  PolicyGatewayEvaluationResult,
+  PolicyRiskTier,
+} from "../../Types/Policy/PolicyGateway";
+import PolicyGatewayService from "../Utils/Policy/PolicyGatewayService";
 
 /*
  * Deciding again about one incident or alert - after a link of what it is
@@ -195,6 +202,13 @@ export const MAX_CLUSTER_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
  *   first plan, then one follow-up when verification fails.
  */
 export const MAX_RESOURCE_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
+
+/*
+ * - External MCP remediation gets at most two rounds per subject: the first
+ *   MCP fix, then one Suggest-mode follow-up round after verification fails
+ *   and compensating rollback settles.
+ */
+export const MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT: number = 2;
 
 /*
  * How a matched rule fixes the signal. A rule saved without the column (an
@@ -3730,6 +3744,46 @@ class AutoRemediationRuleEngineServiceClass {
 
     let askFirstReason: string | null = data.askFirstReason || null;
 
+    const clusterPolicy: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.InfraAgent,
+        action: "start_cluster_remediation",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.ReliabilityFix,
+        isReliabilityFix: true,
+        isAutomated: wantsUnattended && !askFirstReason,
+        target: {
+          resourceType: "KubernetesCluster",
+          resourceId: cluster.clusterId,
+          resourceName: cluster.clusterName,
+        },
+        ...(data.linkage.incidentId
+          ? { correlationId: data.linkage.incidentId.toString() }
+          : data.linkage.alertId
+            ? { correlationId: data.linkage.alertId.toString() }
+            : {}),
+      });
+
+    if (clusterPolicy.decision.denied) {
+      await this.postFeedItem({
+        projectId: data.projectId,
+        linkage: data.linkage,
+        markdown:
+          mdText`⚡ **Policy gateway blocked AI remediation for cluster "${cluster.clusterName}".** ${clusterPolicy.decision.summary}`.toString(),
+        pingWorkspace: false,
+      });
+      return false;
+    }
+
+    if (
+      wantsUnattended &&
+      !askFirstReason &&
+      clusterPolicy.decision.requiresApproval
+    ) {
+      askFirstReason = clusterPolicy.decision.summary;
+    }
+
     /*
      * One unattended round per cluster at a time. An alert and an incident
      * of the same monitor each reach this point with their own subject, so
@@ -4199,6 +4253,126 @@ class AutoRemediationRuleEngineServiceClass {
   }
 
   /*
+   * A follow-up round after an External MCP remediation ran and verification
+   * failed: starts a Round-2 McpToolCalls proposal (always Suggest mode so a
+   * human approves before any second-round external tool writes run), capped
+   * by MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT. Called by RemediationVerifier
+   * once compensating rollback settles; never throws.
+   */
+  @CaptureSpan()
+  public async startFollowUpMcpRemediation(data: {
+    projectId: ObjectID;
+    autoRemediationRuleId?: ObjectID | undefined;
+    incidentId?: ObjectID | undefined;
+    alertId?: ObjectID | undefined;
+    forceSuggest?: boolean | undefined;
+    forceSuggestReason?: string | undefined;
+  }): Promise<boolean> {
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: data.projectId,
+        select: { enableAi: true },
+        props: { isRoot: true },
+      });
+
+      if (!project || project.enableAi === false) {
+        return false;
+      }
+
+      const linkage: SubjectLinkage = {
+        incidentId: data.incidentId,
+        alertId: data.alertId,
+      };
+
+      if (!linkage.incidentId && !linkage.alertId) {
+        return false;
+      }
+
+      const priorRounds: number = (
+        await AutoRemediationSuggestionService.countBy({
+          query: {
+            ...(linkage.incidentId
+              ? { incidentId: linkage.incidentId }
+              : { alertId: linkage.alertId! }),
+            suggestionType: AutoRemediationSuggestionType.McpToolCalls,
+          },
+          props: { isRoot: true },
+        })
+      ).toNumber();
+
+      if (priorRounds >= MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT) {
+        logger.debug(
+          `AutoRemediationRuleEngine: MCP remediation already used ${priorRounds} round(s) on this subject; not starting another follow-up.`,
+          { projectId: data.projectId.toString() } as LogAttributes,
+        );
+        return false;
+      }
+
+      let rule: AutoRemediationRule | null = null;
+      let allowance: ExternalMcpServerAllowance = EVERY_EXTERNAL_MCP_SERVER;
+
+      if (data.autoRemediationRuleId) {
+        rule = await AutoRemediationRuleService.findOneById({
+          id: data.autoRemediationRuleId,
+          select: {
+            _id: true,
+            projectId: true,
+            name: true,
+            isEnabled: true,
+            fixes: true,
+            executionMode: true,
+            verificationWindowMinutes: true,
+            autoResolveOnVerifiedRecovery: true,
+            llmProviderId: true,
+            externalMcpServers: { _id: true },
+          },
+          props: { isRoot: true },
+        });
+
+        if (
+          !rule ||
+          rule.projectId?.toString() !== data.projectId.toString() ||
+          rule.isEnabled === false ||
+          rule.fixes === false
+        ) {
+          return false;
+        }
+
+        const serverIds: Array<string> = readExternalMcpServerIds(
+          rule.externalMcpServers,
+        );
+        allowance =
+          serverIds.length === 0
+            ? EVERY_EXTERNAL_MCP_SERVER
+            : { isEveryServer: false, serverIds };
+      }
+
+      if (
+        !(await this.mayFixThroughMcpServers({
+          projectId: data.projectId,
+          allowance,
+        }))
+      ) {
+        return false;
+      }
+
+      return await this.startMcpFix({
+        projectId: data.projectId,
+        rule,
+        linkage,
+        // Round-2 MCP follow-up always proposes for human approval.
+        executionMode: AutoRemediationExecutionMode.Suggest,
+      });
+    } catch (error) {
+      logger.error(
+        `AutoRemediationRuleEngine: follow-up MCP remediation failed: ${error}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      return false;
+    }
+  }
+
+  /*
    * startClusterCommandRun for a resource: the suggestion carries the
    * resource's type and id, its snapshot mode follows the same rules
    * (unattended for BypassApproval, and for Automatic on round 1 only;
@@ -4229,6 +4403,46 @@ class AutoRemediationRuleEngineServiceClass {
     );
 
     let askFirstReason: string | null = data.askFirstReason || null;
+
+    const resourcePolicy: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.InfraAgent,
+        action: "start_resource_remediation",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.ReliabilityFix,
+        isReliabilityFix: true,
+        isAutomated: wantsUnattended && !askFirstReason,
+        target: {
+          resourceType: resource.resourceType,
+          resourceId: resource.resourceId,
+          resourceName: resource.resourceName,
+        },
+        ...(data.linkage.incidentId
+          ? { correlationId: data.linkage.incidentId.toString() }
+          : data.linkage.alertId
+            ? { correlationId: data.linkage.alertId.toString() }
+            : {}),
+      });
+
+    if (resourcePolicy.decision.denied) {
+      await this.postFeedItem({
+        projectId: data.projectId,
+        linkage: data.linkage,
+        markdown:
+          mdText`⚡ **Policy gateway blocked AI remediation for ${label}.** ${resourcePolicy.decision.summary}`.toString(),
+        pingWorkspace: false,
+      });
+      return false;
+    }
+
+    if (
+      wantsUnattended &&
+      !askFirstReason &&
+      resourcePolicy.decision.requiresApproval
+    ) {
+      askFirstReason = resourcePolicy.decision.summary;
+    }
 
     // One unattended round per resource at a time (see startClusterCommandRun).
     if (wantsUnattended && !askFirstReason) {
@@ -4670,6 +4884,42 @@ class AutoRemediationRuleEngineServiceClass {
     linkage: SubjectLinkage;
     executionMode: AutoRemediationExecutionMode;
   }): Promise<boolean> {
+    const mcpStartPolicy: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.ExternalMcp,
+        action: "start_mcp_remediation",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.ReliabilityFix,
+        isReliabilityFix: true,
+        isAutomated:
+          data.executionMode === AutoRemediationExecutionMode.FullAuto,
+        target: {
+          resourceType: "AutoRemediationRule",
+          ...(data.rule?.id ? { resourceId: data.rule.id.toString() } : {}),
+          ...(data.rule?.name ? { resourceName: data.rule.name } : {}),
+        },
+        ...(data.linkage.incidentId
+          ? { correlationId: data.linkage.incidentId.toString() }
+          : data.linkage.alertId
+            ? { correlationId: data.linkage.alertId.toString() }
+            : {}),
+      });
+
+    if (mcpStartPolicy.decision.denied) {
+      logger.warn(
+        `AutoRemediationRuleEngine: policy gateway blocked MCP remediation start: ${mcpStartPolicy.decision.summary}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      return false;
+    }
+
+    const effectiveExecutionMode: AutoRemediationExecutionMode =
+      data.executionMode === AutoRemediationExecutionMode.FullAuto &&
+      mcpStartPolicy.decision.requiresApproval
+        ? AutoRemediationExecutionMode.Suggest
+        : data.executionMode;
+
     const suggestion: AutoRemediationSuggestion =
       new AutoRemediationSuggestion();
     suggestion.projectId = data.projectId;
@@ -4685,7 +4935,7 @@ class AutoRemediationRuleEngineServiceClass {
     const llmProviderId: string = data.rule
       ? getRuleLlmProviderId(data.rule)
       : "";
-    suggestion.executionMode = data.executionMode;
+    suggestion.executionMode = effectiveExecutionMode;
     suggestion.verificationWindowMinutes =
       data.rule?.verificationWindowMinutes ||
       DEFAULT_VERIFICATION_WINDOW_MINUTES;
@@ -4790,6 +5040,44 @@ class AutoRemediationRuleEngineServiceClass {
     rule: AutoRemediationRule;
     linkage: SubjectLinkage;
   }): Promise<boolean> {
+    const requestedExecutionMode: AutoRemediationExecutionMode =
+      data.rule.executionMode === AutoRemediationExecutionMode.FullAuto
+        ? AutoRemediationExecutionMode.FullAuto
+        : AutoRemediationExecutionMode.Suggest;
+
+    const commandPolicy: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.AutoRemediation,
+        action: "start_ai_command_remediation",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.ReliabilityFix,
+        isReliabilityFix: true,
+        isAutomated:
+          requestedExecutionMode === AutoRemediationExecutionMode.FullAuto,
+        target: {
+          resourceType: "AutoRemediationRule",
+          ...(data.rule.id ? { resourceId: data.rule.id.toString() } : {}),
+          ...(data.rule.name ? { resourceName: data.rule.name } : {}),
+        },
+        ...(data.linkage.incidentId
+          ? { correlationId: data.linkage.incidentId.toString() }
+          : data.linkage.alertId
+            ? { correlationId: data.linkage.alertId.toString() }
+            : {}),
+      });
+
+    if (commandPolicy.decision.denied) {
+      await this.postFeedItem({
+        projectId: data.projectId,
+        linkage: data.linkage,
+        markdown:
+          mdText`⚡ **AI rule "${data.rule.name}" matched, but policy gateway blocked starting remediation.** ${commandPolicy.decision.summary}`.toString(),
+        pingWorkspace: false,
+      });
+      return false;
+    }
+
     const suggestion: AutoRemediationSuggestion =
       new AutoRemediationSuggestion();
     suggestion.projectId = data.projectId;
@@ -4800,7 +5088,8 @@ class AutoRemediationRuleEngineServiceClass {
     // The LLM provider the rule picks.
     const llmProviderId: string = getRuleLlmProviderId(data.rule);
     suggestion.executionMode =
-      data.rule.executionMode === AutoRemediationExecutionMode.FullAuto
+      requestedExecutionMode === AutoRemediationExecutionMode.FullAuto &&
+      !commandPolicy.decision.requiresApproval
         ? AutoRemediationExecutionMode.FullAuto
         : AutoRemediationExecutionMode.Suggest;
     suggestion.verificationWindowMinutes =
@@ -5009,6 +5298,52 @@ class AutoRemediationRuleEngineServiceClass {
             },
           )}`.toString(),
         pingWorkspace: false,
+      });
+      return false;
+    }
+
+    const runbookPolicy: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.Runbook,
+        action: "auto_execute_runbook",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.ReliabilityFix,
+        isReliabilityFix: true,
+        isAutomated: true,
+        target: {
+          ...(data.runbook.id ? { runbookId: data.runbook.id.toString() } : {}),
+          resourceType: "Runbook",
+          ...(data.runbook.id
+            ? { resourceId: data.runbook.id.toString() }
+            : {}),
+          ...(data.runbook.name ? { resourceName: data.runbook.name } : {}),
+        },
+        ...(data.linkage.incidentId
+          ? { correlationId: data.linkage.incidentId.toString() }
+          : data.linkage.alertId
+            ? { correlationId: data.linkage.alertId.toString() }
+            : {}),
+      });
+
+    if (runbookPolicy.decision.denied) {
+      await this.postFeedItem({
+        projectId: data.projectId,
+        linkage: data.linkage,
+        markdown:
+          mdText`⚡ **AI rule "${data.rule.name}" matched, but policy gateway blocked runbook "${data.runbook.name}".** ${runbookPolicy.decision.summary}`.toString(),
+        pingWorkspace: false,
+      });
+      return false;
+    }
+
+    if (runbookPolicy.decision.requiresApproval) {
+      await this.suggestRunbook({
+        projectId: data.projectId,
+        rule: data.rule,
+        runbook: data.runbook,
+        linkage: data.linkage,
+        downgradedByCircuitBreaker: false,
       });
       return false;
     }

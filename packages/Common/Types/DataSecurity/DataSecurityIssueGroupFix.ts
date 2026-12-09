@@ -1,4 +1,4 @@
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import { DeclaredCodeOwnerCandidateJSON } from "../../Utils/AiRemediation/DeclaredCodeChange";
 import { DataSecurityAiProposalKind, toStableJsonText } from "./DataSecurityAi";
 import { DataSecurityFixRepository } from "./DataSecurityApiTypes";

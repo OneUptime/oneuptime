@@ -100,7 +100,7 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | API कुंजी और पते की पुष्टि करके उन्हें कॉन्टेक्स्ट के रूप में सहेजती है | [प्रमाणीकरण](/docs/cli/authentication#लॉग-इन-करें) |
 | `oneuptime context list`, `use`, `current`, `delete` | सहेजे कॉन्टेक्स्ट सूचीबद्ध करती है, बदलती है, दिखाती है और हटाती है | [प्रमाणीकरण](/docs/cli/authentication#कॉन्टेक्स्ट) |
 | `oneuptime whoami` | वह URL और API कुंजी दिखाती है जिनका अगली कमांड उपयोग करेगी, और `--check` के साथ यह भी कि OneUptime कुंजी स्वीकार करता है या नहीं | [प्रमाणीकरण](/docs/cli/authentication#देखें-कि-cli-क्या-उपयोग-करेगा) |
-| `oneuptime doctor` | क्रेडेंशियल, सर्वर उपलब्धता, CLI संस्करण मिलान और एडमिन स्वास्थ्य की जाँच करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | क्रेडेंशियल, सर्वर उपलब्धता और CLI संस्करण मिलान की जाँच करती है, और मास्टर API कुंजी के साथ यह सूची दिखाती है कि सर्वर की अपनी जाँचों में क्या मिला | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | सेवा, गंभीरता या समय के आधार पर एप्लिकेशन लॉग क्वेरी या लाइव स्ट्रीम करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | `bash`, `zsh` या `fish` के लिए शेल कम्प्लीशन स्क्रिप्ट प्रिंट करती है | [कमांड संदर्भ](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | चार्ट और OneUptime AI के लिए एक डिप्लॉय, या कोई दूसरा बदलाव, रिकॉर्ड करती है | [डिप्लॉय और बदलाव](/docs/telemetry/change-events) |

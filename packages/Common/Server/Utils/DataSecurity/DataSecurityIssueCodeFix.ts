@@ -316,8 +316,31 @@ export default class DataSecurityIssueCodeFix {
       };
 
       if (pullRequest) {
-        const production: FixProductionReport | undefined =
+        const rawProduction: FixProductionReport | undefined =
           FixProductionReportUtil.fromPullRequest(pullRequest);
+        // Strip repository-scoped revert/follow-up links when caller cannot read the repository.
+        const production: FixProductionReport | undefined =
+          rawProduction && !repositoryName
+            ? {
+                status: rawProduction.status,
+                check: rawProduction.check,
+                ...(rawProduction.summary
+                  ? { summary: rawProduction.summary }
+                  : {}),
+                ...(rawProduction.statusAt
+                  ? { statusAt: rawProduction.statusAt }
+                  : {}),
+                ...(rawProduction.deployedAt
+                  ? { deployedAt: rawProduction.deployedAt }
+                  : {}),
+                ...(rawProduction.deployedVersion
+                  ? { deployedVersion: rawProduction.deployedVersion }
+                  : {}),
+                ...(rawProduction.deployedCommitSha
+                  ? { deployedCommitSha: rawProduction.deployedCommitSha }
+                  : {}),
+              }
+            : rawProduction;
         const shown: DataSecurityIssueCodeFixPullRequestJSON = {
           state: String(pullRequest.pullRequestState || "open"),
           ...(pullRequest.title ? { title: pullRequest.title } : {}),

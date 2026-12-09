@@ -4,7 +4,8 @@ import { HttpProxyAgent } from "http-proxy-agent";
 import ControlPlaneAgents, {
   DirectControlPlaneAgents,
 } from "./ControlPlaneAgents";
-import logger from "Common/Server/Utils/Logger";
+import NoProxyList, { NoProxyNotice, NoProxyTarget } from "./NoProxyList";
+import logger, { OPERATOR_NOTICE } from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import type OneUptimeURL from "Common/Types/API/URL";
 import Protocol from "Common/Types/API/Protocol";
@@ -61,6 +62,20 @@ export default class ProxyConfig {
       }
       if (NO_PROXY.length > 0) {
         logger.info(`  NO_PROXY: ${NO_PROXY.join(", ")}`);
+      }
+
+      /*
+       * Each entry that names no host, which is ignored, at any LOG_LEVEL,
+       * and how a range reads (#12965).
+       */
+      const notices: Array<NoProxyNotice> = NoProxyList.describe(NO_PROXY);
+
+      for (const notice of notices) {
+        if (notice.level === "warn") {
+          logger.warn(notice.message, OPERATOR_NOTICE);
+        } else {
+          logger.info(`  ${notice.message}`);
+        }
       }
 
       // Create proxy agents for HTTP and HTTPS
@@ -258,27 +273,72 @@ export default class ProxyConfig {
       return false;
     }
 
-    const { hostname, port, protocol } = this.extractHostnameAndPort(targetUrl);
+    const target: { url: NodeURL | null; host: NoProxyTarget } | null =
+      this.readTarget(targetUrl);
 
-    if (!hostname) {
+    if (!target) {
       return false;
     }
 
-    const normalizedHost: string = this.normalizeHost(hostname);
-    const normalizedPort: string | undefined = this.normalizePort(
-      this.resolveEffectivePort(targetUrl, port, protocol),
-    );
+    /*
+     * As the Synthetic monitor's egress proxy decides: NoProxyList reads an
+     * entry for every monitor of the probe (#12965).
+     */
+    const entry: string | null = target.url
+      ? NoProxyList.findEntry(target.url, NO_PROXY)
+      : NoProxyList.findEntryForTarget(target.host, NO_PROXY);
 
-    for (const pattern of NO_PROXY) {
-      if (this.matchesNoProxyPattern(normalizedHost, normalizedPort, pattern)) {
-        logger.debug(
-          `Bypassing proxy for ${hostname}${normalizedPort ? `:${normalizedPort}` : ""} because it matches NO_PROXY entry '${pattern}'.`,
-        );
-        return true;
-      }
+    if (entry === null) {
+      return false;
     }
 
-    return false;
+    logger.debug(
+      `Bypassing proxy for ${target.host.hostname}${target.host.port ? `:${target.host.port}` : ""} because it matches NO_PROXY entry '${entry}'.`,
+    );
+
+    return true;
+  }
+
+  /*
+   * What a request goes to: its URL, read as http:// when it names no
+   * scheme, or for a target no URL parser reads, its host and port alone.
+   */
+  private static readTarget(
+    target: TargetUrl,
+  ): { url: NodeURL | null; host: NoProxyTarget } | null {
+    const value: string = target.toString().trim();
+
+    if (!value) {
+      return null;
+    }
+
+    try {
+      const url: NodeURL = new NodeURL(
+        value.includes("://") ? value : `http://${value}`,
+      );
+
+      if (url.hostname) {
+        return { url, host: NoProxyList.getTarget(url) };
+      }
+    } catch {
+      // Read below, as a host and a port.
+    }
+
+    const { hostname, port, protocol } = this.extractHostnameAndPort(target);
+
+    if (!hostname) {
+      return null;
+    }
+
+    return {
+      url: null,
+      host: {
+        hostname: NoProxyList.normalizeHost(hostname),
+        port: this.normalizePort(
+          this.resolveEffectivePort(target, port, protocol),
+        ),
+      },
+    };
   }
 
   private static extractHostnameAndPort(target: TargetUrl): {
@@ -375,144 +435,12 @@ export default class ProxyConfig {
     }
   }
 
-  private static normalizeHost(host: string): string {
-    return host.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
-  }
-
   private static normalizePort(port?: string | null): string | undefined {
     if (!port) {
       return undefined;
     }
 
     return port.trim().toLowerCase();
-  }
-
-  private static splitHostAndPort(value: string): {
-    host: string;
-    port?: string;
-  } {
-    const trimmedValue: string = value.trim();
-
-    if (!trimmedValue) {
-      return {
-        host: "",
-      };
-    }
-
-    if (trimmedValue.startsWith("[") && trimmedValue.includes("]")) {
-      const closingIndex: number = trimmedValue.indexOf("]");
-      const hostPart: string = trimmedValue.substring(0, closingIndex + 1);
-      const remainder: string = trimmedValue.substring(closingIndex + 1).trim();
-      const portCandidate: string | undefined = remainder.startsWith(":")
-        ? remainder.substring(1).trim() || undefined
-        : undefined;
-
-      const result: { host: string; port?: string } = {
-        host: hostPart,
-      };
-
-      if (portCandidate) {
-        result.port = portCandidate;
-      }
-
-      return result;
-    }
-
-    const firstColonIndex: number = trimmedValue.indexOf(":");
-    const lastColonIndex: number = trimmedValue.lastIndexOf(":");
-
-    if (firstColonIndex > -1 && firstColonIndex === lastColonIndex) {
-      const hostPart: string = trimmedValue
-        .substring(0, firstColonIndex)
-        .trim();
-      const portPart: string = trimmedValue
-        .substring(firstColonIndex + 1)
-        .trim();
-
-      const result: { host: string; port?: string } = {
-        host: hostPart,
-      };
-
-      if (portPart) {
-        result.port = portPart;
-      }
-
-      return result;
-    }
-
-    return {
-      host: trimmedValue,
-    };
-  }
-
-  private static matchesNoProxyPattern(
-    hostname: string,
-    port: string | undefined,
-    rawPattern: string,
-  ): boolean {
-    const trimmedPattern: string = rawPattern.trim().toLowerCase();
-
-    if (!trimmedPattern) {
-      return false;
-    }
-
-    if (trimmedPattern === "*") {
-      return true;
-    }
-
-    let pattern: string = trimmedPattern;
-
-    if (pattern.includes("://")) {
-      try {
-        const parsedPattern: NodeURL = new NodeURL(pattern);
-        const hostnamePart: string = parsedPattern.hostname.includes(":")
-          ? `[${parsedPattern.hostname}]`
-          : parsedPattern.hostname;
-
-        pattern = `${hostnamePart}${
-          parsedPattern.port ? `:${parsedPattern.port}` : ""
-        }`;
-      } catch {
-        // Ignore parsing errors and fall back to raw pattern handling.
-      }
-    }
-
-    let matchSubdomains: boolean = false;
-
-    if (pattern.startsWith("*.")) {
-      matchSubdomains = true;
-      pattern = pattern.substring(2);
-    } else if (pattern.startsWith(".")) {
-      matchSubdomains = true;
-      pattern = pattern.substring(1);
-    }
-
-    const { host, port: patternPort } = this.splitHostAndPort(pattern);
-    const normalizedPatternHost: string = this.normalizeHost(host);
-
-    if (!normalizedPatternHost) {
-      return false;
-    }
-
-    const normalizedPatternPort: string | undefined = patternPort
-      ? patternPort.trim().toLowerCase()
-      : undefined;
-
-    if (
-      normalizedPatternPort !== undefined &&
-      normalizedPatternPort !== (port ?? "")
-    ) {
-      return false;
-    }
-
-    if (matchSubdomains) {
-      return (
-        hostname === normalizedPatternHost ||
-        hostname.endsWith(`.${normalizedPatternHost}`)
-      );
-    }
-
-    return hostname === normalizedPatternHost;
   }
 
   private static resolveEffectivePort(

@@ -322,6 +322,16 @@ export default class CodeFixOnItsWay {
           insightId: run.triggeredByAiInsightId,
         }),
       );
+    } else if (
+      run.triggeredByAiInsightId &&
+      taskType === CodeFixTaskType.FixRumUx
+    ) {
+      problems.push({
+        projectId,
+        kind: CodeFixProblemKind.Insight,
+        recordId: run.triggeredByAiInsightId.toString(),
+        taskTypes: [CodeFixTaskType.FixRumUx],
+      });
     }
 
     const traceId: unknown = run.taskContext?.traceId;

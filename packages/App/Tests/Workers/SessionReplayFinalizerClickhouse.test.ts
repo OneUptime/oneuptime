@@ -1123,6 +1123,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
     const application: string = "660000000000000000012249";
     const DAYS_OF_OTHER_SESSIONS: number = 20;
     const SESSIONS_A_DAY: number = 300;
+    const DAY_MS: number = 24 * 60 * 60 * 1000;
 
     beforeAll(async () => {
       /*
@@ -1131,13 +1132,24 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
        * whose rows differ in start and session id, as a real day's do. A
        * part of one row would let the primary key rule a part out by its
        * session id alone, which no real granule allows.
+       *
+       * Each day's five hours start at its midnight, UTC: starts are
+       * written in UTC, so that is the day the table partitions them by.
+       * Counted from the session's own time of day, as they were, they
+       * ran into the next day when the session started after 19:00, five
+       * and a half hours before the suite's clock: a run from about 00:32
+       * to 05:29 UTC wrote the first day's last sessions into the
+       * session's own day, a twenty-first part, and the read without the
+       * bound below counted 23.
        */
       const others: Array<JSONObject> = [];
+      const sessionDayStart: number =
+        Math.floor(sessionStart.getTime() / DAY_MS) * DAY_MS;
 
       for (let day: number = 1; day <= DAYS_OF_OTHER_SESSIONS; day++) {
         for (let index: number = 0; index < SESSIONS_A_DAY; index++) {
           const startedAt: Date = new Date(
-            sessionStart.getTime() - day * 24 * 60 * 60 * 1000 + index * 60000,
+            sessionDayStart - day * DAY_MS + index * 60000,
           );
 
           others.push({
@@ -1308,52 +1320,84 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
       return { parts: counts("Parts"), granules: counts("Granules") };
     }
 
+    // The parts the application's rows are in, whichever a plan reads.
+    async function partsOfTheApplication(): Promise<number> {
+      const rows: Array<JSONObject> = await readRows(
+        SQL`
+          SELECT uniqExact(_part) AS parts
+          FROM ${database}.${AnalyticsTableName.RumSession}
+          WHERE rumApplicationId = ${{ type: TableColumnType.Text, value: application }}`,
+      );
+
+      return Number(rows[0]!["parts"]);
+    }
+
     test("a header minutes from its chunks' start is found in one read of the days around it", async () => {
       const boundedSessionId: string = "7a6b8192a3b4c5d6e7f8091a2b3c4d5e";
       const headerStart: Date = new Date(
         sessionStart.getTime() + 7 * 60 * 1000,
       );
-
-      const headerReads: Array<Statement> = await finalizeWithHeaderAt({
-        sessionId: boundedSessionId,
-        headerStart: headerStart,
-        visitorId: "visitor-of-the-bounded-read",
-      });
-
-      // One read, bounded, and it found the header the ingest wrote.
-      expect(headerReads).toHaveLength(1);
-      expect(headerReads[0]!.query).toContain("AND startTime >=");
-      expect(await finalizedHeaderOf(boundedSessionId)).toEqual({
-        isFinalized: true,
-        visitorId: "visitor-of-the-bounded-read",
-        startedAt: headerStart.getTime(),
-      });
-
       /*
-       * Its plan reads the session's own day: the two parts its header and
-       * its finalized row were written in, a granule each. The same read
-       * without the bound reads every day the application has.
+       * No merges until the plans are read. The session's own day holds
+       * the earlier tests' versions too, and ClickHouse merges a handful
+       * of small parts there within milliseconds. In runs from about 04:40
+       * to 05:20 UTC, when the earlier tests' versions at sessionStart + 50
+       * minutes start the next day, the finalized row was the part that
+       * started such a merge: it and its header were one part before the
+       * plans were read.
        */
-      const bounded: {
-        parts: [number, number];
-        granules: [number, number];
-      } = await plannedRead(headerReads[0]!);
-      const unbounded: {
-        parts: [number, number];
-        granules: [number, number];
-      } = await plannedRead(
-        buildProvisionalHeaderStatement({
-          databaseName: database,
-          projectId: projectId,
-          rumApplicationId: application,
-          sessionId: boundedSessionId,
-        }),
-      );
+      const table: string = `${database}.${AnalyticsTableName.RumSession}`;
 
-      expect(unbounded.parts[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
-      expect(unbounded.granules[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
-      expect(bounded.parts[0]).toBe(2);
-      expect(bounded.granules[0]).toBe(2);
+      await client.command({ query: `SYSTEM STOP MERGES ${table}` });
+
+      try {
+        const headerReads: Array<Statement> = await finalizeWithHeaderAt({
+          sessionId: boundedSessionId,
+          headerStart: headerStart,
+          visitorId: "visitor-of-the-bounded-read",
+        });
+
+        // One read, bounded, and it found the header the ingest wrote.
+        expect(headerReads).toHaveLength(1);
+        expect(headerReads[0]!.query).toContain("AND startTime >=");
+        expect(await finalizedHeaderOf(boundedSessionId)).toEqual({
+          isFinalized: true,
+          visitorId: "visitor-of-the-bounded-read",
+          startedAt: headerStart.getTime(),
+        });
+
+        /*
+         * Its plan reads the session's own day: the two parts its header
+         * and its finalized row were written in, a granule each. The same
+         * read without the bound reads every day the application has: the
+         * twenty days' parts and the session's two, as the table holds
+         * them.
+         */
+        expect(await partsOfTheApplication()).toBe(DAYS_OF_OTHER_SESSIONS + 2);
+
+        const bounded: {
+          parts: [number, number];
+          granules: [number, number];
+        } = await plannedRead(headerReads[0]!);
+        const unbounded: {
+          parts: [number, number];
+          granules: [number, number];
+        } = await plannedRead(
+          buildProvisionalHeaderStatement({
+            databaseName: database,
+            projectId: projectId,
+            rumApplicationId: application,
+            sessionId: boundedSessionId,
+          }),
+        );
+
+        expect(unbounded.parts[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
+        expect(unbounded.granules[0]).toBe(DAYS_OF_OTHER_SESSIONS + 2);
+        expect(bounded.parts[0]).toBe(2);
+        expect(bounded.granules[0]).toBe(2);
+      } finally {
+        await client.command({ query: `SYSTEM START MERGES ${table}` });
+      }
     });
 
     test("a header no chunk vouches for is still found, across the retention", async () => {

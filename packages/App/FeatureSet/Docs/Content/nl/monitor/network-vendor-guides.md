@@ -156,7 +156,7 @@ cnMaestro kan zijn alarmen, zoals een access point dat offline gaat, naar een HT
 | De status van de switch, zijn sensoren en zijn vervangbare onderdelen (FRU's), rij voor rij | De tabellen `switch_status`, `sensors` en `frus` van de sjabloon |
 | Het type van elke Fibre Channel-poort, waarom een uitgevallen poort uitgevallen is, en zijn fouten, verworpen frames en creditwachttijden per seconde | SW-MIB en FCMGMT-MIB, op de pagina **Interfaces** van het apparaat |
 | Het ontvangen en uitgezonden vermogen, de temperatuur, de spanning en de biasstroom van elke optiek | FA-EXT-MIB, op de kaart **Transceivers** |
-| Een uitgevallen inter-switch-link, een gesplitste of opnieuw geconfigureerde fabric, een zoningwijziging, een MAPS-melding, een gewijzigde FRU | SNMPv3-traps |
+| Een uitgevallen inter-switch-link, een gesplitste of opnieuw geconfigureerde fabric, een zoningwijziging, een MAPS-waarschuwing, een gewijzigde FRU | SNMPv3-traps |
 
 Elke switch en director met Fabric OS meldt een systeemobject-ID onder `1.3.6.1.4.1.1588.2.1.1`, dus de sjabloon geldt voor allemaal en voor niets anders van Brocade: VDX- en SLX-switches houden hun sjabloon.
 
@@ -170,7 +170,7 @@ Elke switch en director met Fabric OS meldt een systeemobject-ID onder `1.3.6.1.
 
 De pagina **Interfaces** van het apparaat markeert dan elke Fibre Channel-poort met zijn type, zoals E-Port of F-Port, en zegt waarom een uitgevallen poort uitgevallen is, zoals `switchshow` het zegt: No light, No module, Disabled. Haar kaart **Fibre Channel-poorten** toont per seconde de fouten, verworpen frames en credittellers van elke poort.
 
-De CRC-fouten, ongeldige transmissiewoorden, verbindingsstoringen en het verlies van synchronisatie en van signaal van een poort zijn zijn fouten: **SNMP-interfacefouten (per seconde)** waarschuwt erop, en de aanbevolen meldingen bevatten **Fibre Channel port errors**, boven één fout per tien seconden. Verworpen frames en creditwachttijden zijn geen fouten; waarschuw op een daarvan met **SNMP Fibre Channel-teller (per seconde)**.
+De CRC-fouten, ongeldige transmissiewoorden, verbindingsstoringen en het verlies van synchronisatie en van signaal van een poort zijn zijn fouten: **SNMP-interfacefouten (per seconde)** waarschuwt erop, en de aanbevolen waarschuwingen bevatten **Fibre Channel port errors**, boven één fout per tien seconden. Verworpen frames en creditwachttijden zijn geen fouten; waarschuw op een daarvan met **SNMP Fibre Channel-teller (per seconde)**.
 
 ### Virtual Fabrics
 
@@ -180,7 +180,7 @@ Een chassis met Virtual Fabrics antwoordt voor elke logische switch in een eigen
 
 Fabric OS verstuurt zijn traps via SNMPv3. Voeg met `snmpconfig --set snmpv3` de sonde toe als trapontvanger voor de gebruiker waarmee OneUptime pollt, op UDP-poort 162: de sonde neemt de SNMPv3-traps aan van de gebruikers van de apparaten die hij pollt (zie [SNMPv3-traps en informs](/docs/monitor/network-device-monitor#snmpv3-traps-en-informs)), en de traps van elke logische switch noemen zijn context, zodat ze alleen op zijn apparaat afgaan. Een upgrade van Fabric OS kan afzonderlijke traps weer uitzetten: controleer ze na een upgrade met `snmpconfig --show mibCapability`, en zet er een weer aan met `snmpconfig --enable mibCapability -mib_name SW-MIB -trap_name swFCPortScn`.
 
-De aanbevolen meldingen op een Brocade-switch bevatten er een voor elke fabric-gebeurtenis die ertoe doet: **Inter-switch link down** (een E-Port die offline gaat), **Fabric segmented**, **Fabric reconfigured**, **Zone configuration changed**, **MAPS alert** en **Field-replaceable unit changed**.
+De aanbevolen waarschuwingen op een Brocade-switch bevatten er een voor elke fabric-gebeurtenis die ertoe doet: **Inter-switch link down** (een E-Port die offline gaat), **Fabric segmented**, **Fabric reconfigured**, **Zone configuration changed**, **MAPS alert** en **Field-replaceable unit changed**.
 
 ## Cisco MDS 9000
 
@@ -204,11 +204,11 @@ Een MDS deelt het enterprisenummer van Cisco met elk ander Cisco-apparaat, dus O
 4. Voeg in OneUptime de switch toe met zijn beheeradres en die gebruiker: de sjabloon **Cisco MDS 9000 (SAN switches)** wordt op dezelfde manier toegepast.
 :::
 
-De aanbevolen meldingen op een MDS bevatten **Credit loss (slow drain)** en **Timeout discards (slow drain)**, eenmaal per interface: een host of een array die geen buffercredit meer teruggeeft, vertraagt elke stroom erachter, en deze tellers laten het als eerste zien.
+De aanbevolen waarschuwingen op een MDS bevatten **Credit loss (slow drain)** en **Timeout discards (slow drain)**, eenmaal per interface: een host of een array die geen buffercredit meer teruggeeft, vertraagt elke stroom erachter, en deze tellers laten het als eerste zien.
 
 ### Port-monitoralarmen
 
-Een port-monitorbeleid van een MDS geeft een RMON-alarm wanneer een teller van een poort zijn drempel overschrijdt. De aanbevolen meldingen bevatten **Port monitor alarm**, waarvan de melding de teller en de interface noemt, zoals "Port monitor: Credit loss rising on fc1/5". Een beleid dat op slow drain let:
+Een port-monitorbeleid van een MDS geeft een RMON-alarm wanneer een teller van een poort zijn drempel overschrijdt. De aanbevolen waarschuwingen bevatten **Port monitor alarm**, waarvan de waarschuwing de teller en de interface noemt, zoals "Port monitor: Credit loss rising on fc1/5". Een beleid dat op slow drain let:
 
 ```text
 port-monitor name slow-drain

@@ -423,6 +423,28 @@ describe("ProxyConfig", () => {
       ).toBe(true);
     });
 
+    // The chart's example ends in one (#12965).
+    test("should match an address in a range", () => {
+      expect(
+        bypasses({
+          noProxy: ["localhost", ".internal.example.com", "10.0.0.0/8"],
+          target: "https://10.1.2.3/health",
+        }),
+      ).toBe(true);
+      expect(
+        bypasses({ noProxy: ["fd00::/8"], target: "https://[fd00::5]/" }),
+      ).toBe(true);
+      expect(
+        bypasses({ noProxy: ["10.0.0.0/8"], target: "https://11.1.2.3/" }),
+      ).toBe(false);
+    });
+
+    test("should not match a host name against a range", () => {
+      expect(
+        bypasses({ noProxy: ["10.0.0.0/8"], target: "https://api.internal/" }),
+      ).toBe(false);
+    });
+
     test("should work with a OneUptime URL object", () => {
       expect(
         bypasses({

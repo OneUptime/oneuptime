@@ -5,7 +5,10 @@ import {
   getCallOutcome,
   getTimeToCallOutcomeInMs,
 } from "../../../FeatureSet/Notification/Utils/CallOutcome";
-import { getProviderConfigOfCallback } from "../../../FeatureSet/Notification/Utils/StatusCallbackProviderConfig";
+import {
+  getProviderConfigOfAccount,
+  getProviderConfigOfCallback,
+} from "../../../FeatureSet/Notification/Utils/StatusCallbackProviderConfig";
 import { DocsFence, readPage, scanMarkdown } from "./DocsContentSupport";
 import { COMMON_DIR, readCommonSource } from "./DocsDashboardMenus";
 import { isDashboardLabel } from "./DocsDashboardLabels";
@@ -59,6 +62,10 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import SmsStatus from "Common/Types/SmsStatus";
 import WhatsAppStatus from "Common/Types/WhatsAppStatus";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
@@ -1012,11 +1019,13 @@ function deliveryCalls(): Array<DeliveryCall> {
         ),
         providerConfig: call.includes("getProviderConfigOfCallback(")
           ? "callback"
-          : membersNamed(
-              call,
-              "NotificationProviderConfig",
-              NotificationProviderConfig as unknown as Record<string, string>,
-            ).join(","),
+          : call.includes("getProviderConfigOfAccount(")
+            ? "account"
+            : membersNamed(
+                call,
+                "NotificationProviderConfig",
+                NotificationProviderConfig as unknown as Record<string, string>,
+              ).join(","),
         timed: call.includes("timeToStatusInMs"),
       });
 
@@ -1050,7 +1059,7 @@ describe("what reached the phone", () => {
     return row as Array<string>;
   };
 
-  it("finds the four places a final status is recorded", () => {
+  it("finds every place a final status is recorded", () => {
     expect(
       calls
         .map((call: DeliveryCall): string => {
@@ -1062,7 +1071,26 @@ describe("what reached the phone", () => {
         "App/FeatureSet/Notification/API/Call.ts",
         "App/FeatureSet/Notification/API/SMS.ts",
         "App/FeatureSet/Notification/API/WhatsApp.ts",
+        // What the server's mail service says of its emails later (#12950).
+        "App/FeatureSet/Notification/Services/EmailEvents/EmailEventRecorder.ts",
         "Common/Server/Services/ExpoPushReceiptService.ts",
+        // What the SMS and call gateway says of an SMS and of a call (#13346).
+        "App/FeatureSet/Notification/API/CallAndSmsGateway.ts",
+        "App/FeatureSet/Notification/API/CallAndSmsGateway.ts",
+        // What each provider of the multi-provider engine says (#13311).
+        "App/FeatureSet/Notification/Providers/Aws/AwsDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts",
+        "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts",
+        "App/FeatureSet/Notification/Providers/Plivo/PlivoDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Plivo/PlivoDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/SipVoiceGateway/SipVoiceGatewayCallback.ts",
+        "App/FeatureSet/Notification/Providers/Smpp/SmppDlrParser.ts",
+        "App/FeatureSet/Notification/Providers/Telnyx/TelnyxDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Telnyx/TelnyxDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Vonage/VonageDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Vonage/VonageDeliveryCallback.ts",
       ].sort(),
     );
   });
@@ -1101,7 +1129,7 @@ describe("what reached the phone", () => {
     expect(silent.sort()).toEqual(
       [
         "custom_channel",
-        "email",
+        "matrix",
         "mattermost",
         "microsoft_teams",
         "slack",
@@ -1110,14 +1138,50 @@ describe("what reached the phone", () => {
       ].sort(),
     );
     expect(section(heading)).toContain(
-      "- Email, Telegram, webhooks, chat and custom channels report no final status.",
+      "- Telegram, webhooks, chat and custom channels report no final status.",
     );
-    // The gateway has no status callback: it is never a provider of one.
-    expect(
-      calls.flatMap((call: DeliveryCall): Array<string> => {
+    // The SMS and call providers no final status comes from, as the page names them.
+    const reporting: Array<string> = calls.flatMap(
+      (call: DeliveryCall): Array<string> => {
         return call.providers;
-      }),
-    ).not.toContain(NotificationDeliveryProvider.SmsAndCallGateway);
+      },
+    );
+
+    expect(
+      CALL_AND_SMS_PROVIDER_TYPES.map(
+        (providerType: CallAndSmsProviderType): string => {
+          return NotificationDeliveryMetrics.getCallAndSmsProvider(
+            providerType,
+          );
+        },
+      )
+        .filter((provider: string): boolean => {
+          return !reporting.includes(provider);
+        })
+        .sort(),
+    ).toEqual(["amazon_sns", "http_template", "snpp"]);
+    expect(section(heading)).toContain(
+      "The HTTP template, SNPP and Amazon SNS providers report none, and the SMS and call gateway reports them only when its configuration sets `enableStatusCallback` to `true`.",
+    );
+
+    // The gateway is handed a status callback only when its configuration asks for one (#13346).
+    for (const [service, condition] of [
+      [
+        "SmsService",
+        "Host && (!gateway || gateway.enableStatusCallback === true)",
+      ],
+      [
+        "CallService",
+        "options.projectId && Host && gateway.enableStatusCallback === true",
+      ],
+    ] as Array<[string, string]>) {
+      expect({
+        service,
+        source: readAppSource(
+          `FeatureSet/Notification/Services/${service}.ts`,
+        ).replace(WHITESPACE_RUN, " "),
+      }).toEqual({ service, source: expect.stringContaining(condition) });
+    }
   });
 
   it("times every channel but push, as the Duration column says", () => {
@@ -1230,13 +1294,34 @@ describe("what reached the phone", () => {
     );
   });
 
-  it("names a project's account only for SMS and calls, from their status callback", () => {
+  /*
+   * The final statuses of SMS and calls that come in on their account's own
+   * webhook or connection, with no address made for the message to say
+   * whose account it went out on: AWS End User Messaging's SNS topic, Azure's
+   * Event Grid subscription for SMS, a Sinch voice application and an SMPP
+   * session (#13346). Each names the account the report came in on instead,
+   * by its token, key or session. Every other SMS and call provider calls
+   * back on the address OneUptime made for the message, which says it.
+   */
+  const REPORTED_ON_THEIR_ACCOUNT: Array<string> = [
+    "App/FeatureSet/Notification/Providers/Aws/AwsDeliveryCallback.ts: sms",
+    "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts: sms",
+    "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts: call",
+    "App/FeatureSet/Notification/Providers/Smpp/SmppDlrParser.ts: sms",
+  ];
+
+  it("names a project's account only for SMS and calls, from their status callback or the account it came in on", () => {
     for (const call of calls) {
       const channel: string = call.channels[0] as string;
+      const where: string = `${call.file}: ${channel}`;
 
-      expect({ channel, config: call.providerConfig }).toEqual({
-        channel,
-        config: ["sms", "call"].includes(channel) ? "callback" : "global",
+      expect({ where, config: call.providerConfig }).toEqual({
+        where,
+        config: !["sms", "call"].includes(channel)
+          ? "global"
+          : REPORTED_ON_THEIR_ACCOUNT.includes(where)
+            ? "account"
+            : "callback",
       });
     }
 
@@ -1244,6 +1329,12 @@ describe("what reached the phone", () => {
       NotificationProviderConfig.Project,
     );
     expect(getProviderConfigOfCallback({})).toBe(
+      NotificationProviderConfig.Global,
+    );
+    expect(getProviderConfigOfAccount(NotificationProviderConfig.Project)).toBe(
+      NotificationProviderConfig.Project,
+    );
+    expect(getProviderConfigOfAccount(null)).toBe(
       NotificationProviderConfig.Global,
     );
   });
@@ -1575,7 +1666,7 @@ describe("turning them on", () => {
 
     for (const signal of ["Traces", "Metrics", "Logs"]) {
       expect(telemetry).toContain(
-        `if (this.getOltp${signal}Endpoint() && hasHeadersFor(OtlpSignal.${signal})) {`,
+        `if (this.getOltp${signal}Endpoint() && exportsSignal(OtlpSignal.${signal})) {`,
       );
     }
 
@@ -1622,7 +1713,12 @@ describe("turning them on", () => {
       METRICS: false,
       LOGS: false,
     });
-    expect(telemetry).toContain("return hasOtlpHeadersFor({");
+    expect(telemetry).toContain("return exportsOtlpSignal({");
+    expect(
+      readCommonSource("Server/Utils/Telemetry/OtlpExporterHeaders.ts"),
+    ).toContain(
+      "data.read.withoutHeaders === true ||\n    hasOtlpHeadersFor({",
+    );
   });
 
   it("writes each header as name=value, several separated by ';' or ',', a value holding '=' as the exporter reads them", () => {
@@ -1762,8 +1858,17 @@ describe("turning them on", () => {
     expect(common).toContain(
       '- name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
     );
+    // The headers carry a token, so the pods read them from the Secret <release>-integrations (#12865).
     expect(common).toContain(
-      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
+      '{{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}\n',
+    );
+    expect(common).toContain(
+      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}\n',
+    );
+    expect(
+      readRepoFile("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+    ).toContain(
+      '{{- $exporter := $values.openTelemetryExporter | default dict -}}\n{{- $credentials = append $credentials (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" $exporter.headers ',
     );
 
     for (const service of ["app", "worker"]) {
@@ -1817,7 +1922,12 @@ describe("turning them on", () => {
 
     const app: string = nestedYamlBlock(yamlBlock(base, "services"), "app");
 
-    expect(app).toContain("<<: *common-runtime-variables");
+    /*
+     * Since #12878 the app also takes every setting by its own name
+     * (*settings-by-name), after the common runtime variables, which still
+     * hand it the exporter's endpoint and headers.
+     */
+    expect(app).toContain("<<: [*common-runtime-variables, *settings-by-name]");
     expect(app).toContain("DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}");
   });
 
@@ -1925,9 +2035,12 @@ describe("turning them on", () => {
 
     const services: string = yamlBlock(base, "services");
 
-    // The app service runs the workers too, and has the common variables.
+    /*
+     * The app service runs the workers too, and has the common variables
+     * (and, since #12878, every setting by its own name after them).
+     */
     expect(nestedYamlBlock(services, "app")).toContain(
-      "<<: *common-runtime-variables",
+      "<<: [*common-runtime-variables, *settings-by-name]",
     );
 
     for (const service of ["probe-1", "probe-2", "global-runner"]) {
@@ -2307,24 +2420,28 @@ describe("the objectives", () => {
         service,
         dispatchStart: expect.not.stringContaining("providerConfig"),
       });
-      // The gateway only where no project's own Twilio account is used...
+      /*
+       * The installation's gateway only where no other provider is used and
+       * no project's own config was handed over (#13311)...
+       */
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "const gateway: CallAndSmsGateway | null = customTwilioConfig ? null : await getCallAndSmsGateway();",
+          "const gateway: CallAndSmsGateway | null = activeNonTwilioProvider ? null : customNonTwilioProvider?.providerType === CallAndSmsProviderType.Gateway && customNonTwilioProvider.gateway ? customNonTwilioProvider.gateway : hasProjectConfig ? null : globalNonTwilioProvider?.providerType === CallAndSmsProviderType.Gateway && globalNonTwilioProvider.gateway ? globalNonTwilioProvider.gateway : await getCallAndSmsGateway();",
         ),
       });
-      // ...picked with no account of its own, and Twilio not used beside it.
+      // ...picked as the installation's own account unless a project's own gateway...
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "if (gateway) { dispatch.setProvider(NotificationDeliveryProvider.SmsAndCallGateway); }",
+          "dispatch.setProvider( NotificationDeliveryProvider.SmsAndCallGateway, customNonTwilioProvider ? NotificationProviderConfig.Project : NotificationProviderConfig.Global, );",
         ),
       });
+      // ...and Twilio not used beside it.
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "const twilioConfig: TwilioConfig | null = gateway ? null :",
+          "const twilioConfig: TwilioConfig | null = activeNonTwilioProvider || gateway ? null :",
         ),
       });
     }
@@ -2417,7 +2534,7 @@ describe("the page's words", () => {
     // ...and says so when an endpoint is set but nothing is sent.
     expect(init).toContain("if (this.getOtlpEndpoint()) {");
     expect(init).toContain("describeSignalsExportedWithoutAHeader(");
-    expect(init).toContain("return !hasHeadersFor(signal);");
+    expect(init).toContain("return !exportsSignal(signal);");
     expect(init).toContain("logger.error(notExported, EXTERNAL_FAULT);");
     expect(describeSignalsExportedWithoutAHeader(OTLP_SIGNALS)).toBe(
       NOTHING_EXPORTED_WITHOUT_A_HEADER,

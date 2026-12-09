@@ -8,7 +8,6 @@
 #   - nginx Service is gated by nginx.enabled and not deployment.disableDeployments
 #   - metalLb.ipAddressPool works and keeps backwards-compatible fallback for metalLb.ipAdddressPool
 #   - optional ingress template renders cleanly when enabled
-#   - profiles/small.yaml and profiles/production.yaml render valid manifests with resources
 suite: oneuptime chart hardening and GitOps safety
 release:
   name: oneuptime
@@ -280,9 +279,9 @@ tests:
       - templates/NOTES.txt
     asserts:
       - matchRegexRaw:
-          pattern: 'Note for GitOps \(Argo CD / Flux / helm template\):'
+          pattern: 'Note for GitOps \(Argo CD / helm template\):'
       - matchRegexRaw:
-          pattern: 'postgresql\.auth\.existingSecret'
+          pattern: 'postgresql\.auth\.postgresPassword'
 
   - it: omits the GitOps auto-generated secret notice when existingSecrets are supplied
     templates:
@@ -294,11 +293,17 @@ tests:
       externalSecrets.encryptionSecret.existingSecret.passwordKey: encryption-secret
       externalSecrets.registerProbeKey.existingSecret.name: app-secrets
       externalSecrets.registerProbeKey.existingSecret.passwordKey: register-probe-key
+      externalSecrets.setupToken.existingSecret.name: app-secrets
+      externalSecrets.setupToken.existingSecret.passwordKey: setup-token
       postgresql.auth.existingSecret.name: pg-secret
       clickhouse.auth.existingSecret.name: ch-secret
       clickhouse.auth.existingSecret.passwordKey: admin-password
       valkey.auth.existingSecret.name: vk-secret
       valkey.auth.existingSecret.passwordKey: valkey-password
+      probes.one.existingSecret.name: app-secrets
+      probes.one.existingSecret.passwordKey: probe-one
+      globalRunner.existingSecret.name: app-secrets
+      globalRunner.existingSecret.passwordKey: global-runner-key
     asserts:
       - notMatchRegexRaw:
           pattern: 'Note for GitOps'
@@ -491,6 +496,7 @@ tests:
       host: oneuptime.example.com
       nginx.enabled: false
       ingress.enabled: true
+      ingress.className: nginx
     asserts:
       - hasDocuments:
           count: 1
@@ -500,58 +506,3 @@ tests:
       - equal:
           path: spec.rules[0].http.paths[0].backend.service.port.number
           value: 3002
-
-  # ---------------------------------------------------------------------------
-  # 10. Sizing profiles render valid manifests with resources
-  # ---------------------------------------------------------------------------
-  - it: profiles/small.yaml sets baseline resources on app and postgresql
-    values:
-      - ../profiles/small.yaml
-    templates:
-      - templates/app.yaml
-      - templates/postgresql-statefulset.yaml
-    asserts:
-      - template: templates/app.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        equal:
-          path: spec.template.spec.containers[0].resources.requests.memory
-          value: 1Gi
-      - template: templates/postgresql-statefulset.yaml
-        documentSelector:
-          path: kind
-          value: StatefulSet
-        equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 2Gi
-
-  - it: profiles/production.yaml enables HA replicas, PDB, PgBouncer, and resources
-    values:
-      - ../profiles/production.yaml
-    templates:
-      - templates/app.yaml
-      - templates/pgbouncer.yaml
-      - templates/nginx.yaml
-    asserts:
-      - template: templates/app.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        equal:
-          path: spec.replicas
-          value: 2
-      - template: templates/pgbouncer.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-        equal:
-          path: spec.replicas
-          value: 2
-      - template: templates/nginx.yaml
-        documentSelector:
-          path: kind
-          value: Service
-        equal:
-          path: spec.externalTrafficPolicy
-          value: Local

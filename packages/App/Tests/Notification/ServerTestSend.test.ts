@@ -110,6 +110,9 @@ import ServerTestSendService, {
   SERVER_TEST_SMS_TEXT,
 } from "../../FeatureSet/Notification/Services/ServerTestSendService";
 import SmsService from "../../FeatureSet/Notification/Services/SmsService";
+import ServerTestSmsDelivery, {
+  TwilioAcceptedSms,
+} from "../../FeatureSet/Notification/Utils/ServerTestSmsDelivery";
 import UserMiddleware, {
   RequestSession,
 } from "Common/Server/Middleware/UserAuthorization";
@@ -390,7 +393,11 @@ describe("a test SMS and a test call", () => {
 
     expect(to.toString()).toBe("+14155550123");
     expect(text).toBe(SERVER_TEST_SMS_TEXT);
-    expect(options).toEqual({ failIfNotSent: true });
+    // What Twilio took is handed back, to ask how it ended (#12936).
+    expect(options).toEqual({
+      failIfNotSent: true,
+      onAccepted: expect.any(Function),
+    });
 
     const call: ServerTestSendAnswer = await ServerTestSendService.makeCall(
       new Phone("+14155550123"),
@@ -1237,5 +1244,64 @@ describe("the language of who is signed in (readSignedInUserLanguage)", () => {
       .mockRejectedValue(new Error("database is gone"));
 
     expect(await readSignedInUserLanguage(request)).toBe("en");
+  });
+});
+
+/*
+ * A test SMS Twilio took is answered with how it ended, as Twilio says it
+ * within a few seconds (#12936): a US number not registered for A2P 10DLC
+ * no longer passes the test while carriers refuse every SMS it sends.
+ */
+describe("a test SMS Twilio took", () => {
+  test("is answered with how it ended: refused by the carriers with 30034, it was not delivered, and says why", async () => {
+    config = TWILIO;
+
+    smsSend.mockImplementation((async (
+      _to: Phone,
+      _text: string,
+      options: { onAccepted?: (accepted: TwilioAcceptedSms) => void },
+    ): Promise<void> => {
+      options.onAccepted?.({
+        sid: "SM0123456789abcdef0123456789abcdef",
+        from: "+14155550100",
+        readStanding: async () => {
+          return { status: "undelivered", errorCode: 30034 };
+        },
+      });
+    }) as never);
+
+    const waitForEnd: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(ServerTestSmsDelivery, "waitForEnd")
+      .mockResolvedValue({ status: "undelivered", errorCode: 30034 });
+
+    const sms: ServerTestSendAnswer = await ServerTestSendService.sendSms(
+      new Phone("+14155550123"),
+    );
+
+    expect(waitForEnd).toHaveBeenCalledTimes(1);
+    expect(sms).toEqual({
+      channel: ServerSendingChannel.SMS,
+      result: ServerTestSendResult.Undelivered,
+      to: "+14155550123",
+      sentThrough: "Twilio",
+      message:
+        "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+    });
+  });
+
+  test("through a gateway, which says nothing more: accepted, as before, and nothing waited for", async () => {
+    config = GATEWAY;
+
+    const waitForEnd: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      ServerTestSmsDelivery,
+      "waitForEnd",
+    );
+
+    const sms: ServerTestSendAnswer = await ServerTestSendService.sendSms(
+      new Phone("+14155550123"),
+    );
+
+    expect(sms.result).toBe(ServerTestSendResult.Accepted);
+    expect(waitForEnd).not.toHaveBeenCalled();
   });
 });

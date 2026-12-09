@@ -47,14 +47,16 @@ flowchart TB
 | ステータスページ、公開ダッシュボード、フォームの IP 許可リスト | なし | あり | Scale プラン以上 |
 | ステータスページのアクセス制御: プライベートなステータスページの閲覧者がサインインしたままでいられる時間と、購読できる人 | なし | あり | Scale プラン以上 |
 | ステータスページの「Powered by OneUptime」を非表示にする | なし | あり | Scale プラン以上 |
-| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、インスタンスのログ、PostgreSQL、Valkey、ClickHouse クラスター、診断ログ、テレメトリの取り込み | なし | あり | 該当なし |
+| 管理画面の **Health** ダッシュボード: インスタンスの概要、バックグラウンドキュー、PostgreSQL、Valkey、ClickHouse クラスター、テレメトリの取り込み | なし | あり | 該当なし |
 | 管理画面の **Query Console** | なし | あり | 利用不可 |
 | PostgreSQL と Valkey (Redis) のヘルスアラート | なし | あり | 該当なし |
 | PostgreSQL と ClickHouse の自分のストレージへのスケジュール[バックアップ](/docs/installation/backups)と復元 | なし | あり | 該当なし |
 | [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels): 自社のアプリなど、独自のサービスを通じて人を呼び出す | なし | あり | 該当なし |
 | [セッションの長さ](/docs/self-hosted/session-length): サインインしたままでいられる時間と、OneUptime を使わずにいられる時間 | なし | あり | 該当なし |
+| [ヘルプとサポート](/docs/self-hosted/help-and-support): サポートメール、チャット、ヘルプリンク、フィードバック、モバイルアプリの案内、サインイン画面のメッセージを自社チーム向けに変更 | なし | あり | 該当なし |
 | ClickHouse の容量ビュー、容量アラート、ディスクの自動整理 | あり | あり | 該当なし |
-| 管理者ダッシュボードの移行ステータス、サポートバンドル、グローバルプローブ | あり | あり | 該当なし |
+| OneUptime のヘルス: 対応が必要なもの、メールアラート付きの容量、停止の通知、ヘルスログ | あり | あり | 該当なし |
+| 管理画面での、マイグレーションのステータス、サポートバンドル、診断ログ、グローバルプローブ、PostgreSQL のロック待ち、バックグラウンドジョブが失敗した理由、いつ何に対応が必要だったか、サーバーで何が変わったか | あり | あり | 該当なし |
 | Enterprise ライセンス、シート、インスタンスの管理 | なし | あり | 該当なし |
 
 どちらのエディションでも、シングルサインオンにはプロジェクト、プライベートなステータスページ、インスタンス全体の「Require SSO to sign in」が含まれます。
@@ -147,6 +149,45 @@ AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入し�
 > [!IMPORTANT]
 > **オフラインでの有効化には、OneUptime のライセンス署名鍵を信頼するリリースが必要です。** リリースにまだその鍵が含まれていない場合、有効化は「this build does not trust the key that signed this token」で失敗します。その場合はオンラインで有効化するか、鍵を含むリリースにアップグレードしてください。
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### 毎日のライセンス同期で送信されるもの
 
 オンラインで有効化したインストールは、1 日に 1 回 OneUptime にレポートを送信します。レポートには次のものが含まれます。
@@ -197,6 +238,7 @@ stateDiagram-v2
 - **ステータスページに再び Powered by OneUptime が表示されます。** この行を非表示にしているページでも、ライセンスが有効化されるまでは表示されます。設定は保持されます。
 - **スケジュールされたバックアップが止まります。** 新しいバックアップは作成されません。作成済みのバックアップは送信先に残り、引き続き復元や削除ができます。
 - **カスタムチャネルが止まります。** カスタムチャネルには呼び出しも通知も送信されず、オンコールルールにも表示されません。チャネルとそれを使うルールは保持され、チャネルの削除は引き続きできます。
+- **ヘルプとサポートは OneUptime の既定値に戻ります。** ライセンスが有効になるまで、すべてのリンクとメッセージに OneUptime の既定値が表示されます。保存済みの設定は保持されます。
 
 止まら **ない** もの:
 
@@ -223,6 +265,7 @@ stateDiagram-v2
 - **ステータスページに再び Powered by OneUptime が表示されます。** 設定はデータベースに残り、元に戻すと再びこの行を非表示にします。
 - **カスタムロール、IP 許可リスト、ステータスページのアクセス制御は引き続き適用されます。** その設定にはアップグレードの案内が、まだ設定されている内容と削除するためのボタンとともに表示されます。
 - **セッションの長さは適用されなくなります。** すべてのサインインは Community Edition と同じだけ続きます。値はデータベースに残り、元に戻すと再び適用されます。
+- **ヘルプとサポートは OneUptime の既定値に戻ります。** 保存済みの設定はデータベースに残り、元に戻すと再び適用されます。
 - **エンタープライズの設定ページにはアップグレードの案内が表示されます。** API では、エンタープライズの設定の読み取りと削除、SCIM のベアラートークンのリセットは引き続きできますが、それ以外の作成や変更はできません。監査ログの記録はオンにできません。
 - **エンタープライズの Health ダッシュボード、Query Console、PostgreSQL と Valkey のヘルスアラートが止まります。** ClickHouse の容量監視と整理、移行ステータス、サポートバンドルは引き続き動作します。
 

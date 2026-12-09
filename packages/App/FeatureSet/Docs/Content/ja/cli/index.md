@@ -100,7 +100,7 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | API キーとアドレスを検証してコンテキストとして保存します | [認証](/docs/cli/authentication#ログインする) |
 | `oneuptime context list`, `use`, `current`, `delete` | 保存したコンテキストの一覧表示、切り替え、表示、削除 | [認証](/docs/cli/authentication#コンテキスト) |
 | `oneuptime whoami` | 次のコマンドが使う URL と API キーを表示し、`--check` を付けると OneUptime がキーを受け付けるかも表示します | [認証](/docs/cli/authentication#cli-が使う値を確認する) |
-| `oneuptime doctor` | 認証情報、サーバーへの到達性、CLI バージョン一致、管理者ヘルスを確認します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 認証情報、サーバーへの到達性、CLI バージョンの一致を確認し、マスター API キーがあればサーバー自身のチェックが検出したものを一覧表示します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | サービス、重大度、期間で絞り込んでアプリケーション ログを検索または追跡します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | `bash`、`zsh`、`fish` 用のシェル補完スクリプトを出力します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | グラフと OneUptime AI のために、デプロイやその他の変更を記録します | [デプロイと変更](/docs/telemetry/change-events) |

@@ -54,6 +54,7 @@ tests:
   - it: passes every marketplace value to the app
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -82,91 +83,169 @@ tests:
           content:
             name: MICROSOFT_SIGN_IN_CLIENT_ID
             value: 6c1a8d3e-1111-4222-8333-944455556666
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MICROSOFT_SIGN_IN_CLIENT_SECRET
-            value: ms-sign-in-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: MICROSOFT_SIGN_IN_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.MICROSOFT_SIGN_IN_CLIENT_SECRET
+          value: ms-sign-in-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AWS_MARKETPLACE_ACCESS_KEY_ID
             value: AKIAEXAMPLE
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AWS_MARKETPLACE_SECRET_ACCESS_KEY
-            value: aws-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: AWS_MARKETPLACE_SECRET_ACCESS_KEY
+        template: templates/app.yaml
+      - equal:
+          path: stringData.AWS_MARKETPLACE_SECRET_ACCESS_KEY
+          value: aws-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AWS_MARKETPLACE_PRODUCT_CODE
             value: abc123productcode
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AWS_MARKETPLACE_EVENTS_SECRET
-            value: aws-events-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: AWS_MARKETPLACE_EVENTS_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.AWS_MARKETPLACE_EVENTS_SECRET
+          value: aws-events-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AZURE_MARKETPLACE_TENANT_ID
             value: 11111111-2222-3333-4444-555555555555
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AZURE_MARKETPLACE_CLIENT_ID
             value: 66666666-7777-8888-9999-000000000000
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: AZURE_MARKETPLACE_CLIENT_SECRET
-            value: azure-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: AZURE_MARKETPLACE_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.AZURE_MARKETPLACE_CLIENT_SECRET
+          value: azure-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID
             value: oneuptime-public
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
-            value: '{"client_email":"x"}'
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
+          value: '{"client_email":"x"}'
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME
             value: oneuptime.gcpmarketplace.oneuptime.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC
             value: oneuptime/usage_units
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL
             value: push@example.iam.gserviceaccount.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE
             value: oneuptime.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE
             value: https://oneuptime.com/api/marketplace/google-cloud/events
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: VERCEL_MARKETPLACE_CLIENT_ID
             value: oac_example
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: VERCEL_MARKETPLACE_CLIENT_SECRET
-            value: vercel-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: VERCEL_MARKETPLACE_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.VERCEL_MARKETPLACE_CLIENT_SECRET
+          value: vercel-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: passes them to the worker, which reports usage and syncs purchases
     templates:

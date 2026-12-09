@@ -169,6 +169,8 @@ OneUptime 發布的每個按鈕都附有一個簽章，對應其發布所在的 
 | 您看到的內容 | 處理方式 |
 | --- | --- |
 | **Mattermost did not accept the access token** | 重新複製機器人的權杖。Mattermost 只會顯示一次權杖：如有需要，請在 **Integrations** > **Bot Accounts** 下建立新的權杖。 |
+| 專案的 Mattermost 卡片顯示 **異常** | Mattermost 拒絕 OneUptime 為該專案發佈的每則訊息：機器人的存取權杖已被撤銷，或機器人帳號已停用（`401`）。卡片會顯示從何時開始，以及 Mattermost 的回應；每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。請在 **Integrations** > **Bot Accounts** 下為機器人建立新的存取權杖，然後按下卡片上的 **重新連線** 並貼上：通知規則會保留，Mattermost 連接後就會再次發佈。 |
+| 規則顯示 **異常** | Mattermost 拒絕該規則發佈到其頻道的訊息：頻道已被封存或刪除、頻道是私人頻道且機器人不在其中，或機器人已被移出頻道所屬的團隊。規則的卡片上和 **通知規則** 中會顯示此狀態，並附上 Mattermost 的回應。請將頻道解除封存、將機器人新增到該頻道或其團隊，或為規則選擇另一個頻道。下一則成功發佈到那裡的訊息會清除此狀態，編輯規則也會。Mattermost 忙碌（`429`、`503`）時不會標記任何狀態。 |
 | **The bot account is not a member of any team** | 在 Mattermost 中將機器人新增到您的團隊，然後重新連接。 |
 | 您新增了機器人的某個團隊不在 **Mattermost 團隊清單** 卡片上 | 按一下卡片上的 **重新整理**。 |
 | **OneUptime's bot is not a member of this Mattermost team** | 您選擇的團隊中已沒有該機器人。在 Mattermost 中將機器人新增到該團隊，然後按一下 **重新整理**。 |

@@ -1,12 +1,15 @@
 import GenerateText, {
   DEFAULT_WORKFLOW_AI_MAX_OUTPUT_TOKENS,
+  DEFAULT_WORKFLOW_AI_MAX_STEPS,
   DEFAULT_WORKFLOW_AI_TEMPERATURE,
   MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT,
   MAX_WORKFLOW_AI_INPUT_CHARACTERS,
   MAX_WORKFLOW_AI_MAX_OUTPUT_TOKENS,
+  MAX_WORKFLOW_AI_MAX_STEPS,
   MAX_WORKFLOW_AI_REQUEST_TIMEOUT_IN_MS,
   MAX_WORKFLOW_AI_TEMPERATURE,
   MIN_WORKFLOW_AI_MAX_OUTPUT_TOKENS,
+  MIN_WORKFLOW_AI_MAX_STEPS,
   MIN_WORKFLOW_AI_REQUEST_TIMEOUT_IN_MS,
   MIN_WORKFLOW_AI_TEMPERATURE,
 } from "../../../../../Server/Types/Workflow/Components/AI/GenerateText";
@@ -15,12 +18,21 @@ import ComponentCode, {
   RunReturnType,
 } from "../../../../../Server/Types/Workflow/ComponentCode";
 import AIService, {
+  AILogRequest,
   WORKFLOW_AI_FEATURE,
 } from "../../../../../Server/Services/AIService";
+import AIRunLimitsReader from "../../../../../Server/Utils/AI/AIRunLimitsReader";
+import AIToolbox, {
+  ToolCallOutcome,
+} from "../../../../../Server/Utils/AI/Toolbox/Index";
+import { ToolContext } from "../../../../../Server/Utils/AI/Toolbox/ToolTypes";
+import { LLMToolDefinition } from "../../../../../Server/Utils/LLM/LLMService";
+import WorkflowPrincipal from "../../../../../Server/Utils/Workflow/WorkflowPrincipal";
 import Semaphore, {
   SemaphorePermit,
 } from "../../../../../Server/Infrastructure/Semaphore";
 import LlmLog from "../../../../../Models/DatabaseModels/LlmLog";
+import AIAgentRunLimitsHelper from "../../../../../Types/AI/AIAgentRunLimits";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import Exception from "../../../../../Types/Exception/Exception";
 import { JSONObject } from "../../../../../Types/JSON";
@@ -821,5 +833,326 @@ describe("GenerateText workflow component failure routing", () => {
     expect(fixture.log).toHaveBeenCalledWith(
       "AI concurrency permit could not be released cleanly.",
     );
+  });
+});
+
+describe("GenerateText workflow component agentic observability toolbox and structured outputs", () => {
+  test("preserves zero-overhead single-turn behavior when new optional fields are unset", async () => {
+    const mocks: ReturnType<typeof mockSuccessfulExecution> =
+      mockSuccessfulExecution();
+    const principalSpy: jest.SpyInstance = jest.spyOn(
+      WorkflowPrincipal,
+      "getProps",
+    );
+    const limitsSpy: jest.SpyInstance = jest.spyOn(AIRunLimitsReader, "read");
+
+    const result: RunReturnType = await new GenerateText().run(
+      { prompt: "Summarize." },
+      makeOptions().options,
+    );
+
+    expect(result.executePort?.id).toBe("success");
+    expect(result.returnValues["tool-calls"]).toBe(0);
+    expect(result.returnValues["steps-used"]).toBe(1);
+    expect(result.returnValues["structured-output"]).toBeUndefined();
+    expect(principalSpy).not.toHaveBeenCalled();
+    expect(limitsSpy).not.toHaveBeenCalled();
+    expect(
+      (mocks.executeWithLogging.mock.calls[0]![0] as AILogRequest).tools,
+    ).toBeUndefined();
+  });
+
+  test("validates enable-observability-toolbox, max-steps, and output-schema before acquiring permits or calling AI", async () => {
+    const acquireSpy: jest.SpyInstance = jest.spyOn(Semaphore, "acquirePermit");
+
+    await expectValidationError(
+      { prompt: "ok", "enable-observability-toolbox": "true" },
+      /Use Observability Tools must be true or false/i,
+    );
+
+    await expectValidationError(
+      { prompt: "ok", "max-steps": MIN_WORKFLOW_AI_MAX_STEPS - 1 },
+      /Maximum steps must be between/i,
+    );
+    await expectValidationError(
+      { prompt: "ok", "max-steps": MAX_WORKFLOW_AI_MAX_STEPS + 1 },
+      /Maximum steps must be between/i,
+    );
+    await expectValidationError(
+      { prompt: "ok", "max-steps": 2.5 },
+      /Maximum steps must be a whole number/i,
+    );
+
+    await expectValidationError(
+      { prompt: "ok", "output-schema": "{bad json" },
+      /Output JSON Schema/i,
+    );
+    await expectValidationError(
+      { prompt: "ok", "output-schema": {} },
+      /JSON Schema keyword/i,
+    );
+    await expectValidationError(
+      { prompt: "ok", "output-schema": ["not", "an", "object"] },
+      /Output JSON Schema/i,
+    );
+
+    expect(acquireSpy).not.toHaveBeenCalled();
+  });
+
+  test("executes bounded read-only observability toolbox calls scoped to projectId and blocks mutating tools", async () => {
+    jest.spyOn(AIService, "assertProjectCanUseAI").mockResolvedValue(undefined);
+    const permit: SemaphorePermit = {} as SemaphorePermit;
+    jest.spyOn(Semaphore, "acquirePermit").mockResolvedValue(permit);
+    const releaseSpy: jest.SpyInstance = jest
+      .spyOn(Semaphore, "releasePermit")
+      .mockResolvedValue(undefined);
+    jest
+      .spyOn(AIRunLimitsReader, "read")
+      .mockResolvedValue(AIAgentRunLimitsHelper.getDefault());
+    const principalSpy: jest.SpyInstance = jest
+      .spyOn(WorkflowPrincipal, "getProps")
+      .mockResolvedValue({
+        tenantId: projectId,
+      });
+
+    const executeSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            name: "search_logs",
+            arguments: { query: "500" },
+          },
+          {
+            id: "c2",
+            name: "create_incident",
+            arguments: { title: "Should be blocked" },
+          },
+        ],
+        llmLog: successfulLlmLog({ totalTokens: 150, completionTokens: 25 }),
+      })
+      .mockResolvedValueOnce({
+        content: "Observed 500 spikes on payment-api.",
+        llmLog: successfulLlmLog({ totalTokens: 200, completionTokens: 45 }),
+      });
+
+    const seenToolContexts: Array<ToolContext> = [];
+    const toolboxSpy: jest.SpyInstance = jest
+      .spyOn(AIToolbox, "executeTool")
+      .mockImplementation(
+        async (data: {
+          name: string;
+          args: Record<string, unknown>;
+          ctx: ToolContext;
+        }): Promise<ToolCallOutcome> => {
+          seenToolContexts.push(data.ctx);
+          return {
+            success: true,
+            textForLlm: JSON.stringify({
+              logs: [{ severity: "ERROR", body: "500 upstream" }],
+            }),
+            result: {
+              dataForLlm: "",
+              rowCount: 1,
+              citationLabel: "test",
+              redactionCount: 0,
+              isTruncated: false,
+            },
+          };
+        },
+      );
+
+    const fixture: OptionsFixture = makeOptions(120_000);
+    const result: RunReturnType = await new GenerateText().run(
+      {
+        prompt: "Check payment-api errors.",
+        "enable-observability-toolbox": true,
+        "max-steps": DEFAULT_WORKFLOW_AI_MAX_STEPS,
+      },
+      fixture.options,
+    );
+
+    expect(result.executePort?.id).toBe("success");
+    expect(result.returnValues["response"]).toBe(
+      "Observed 500 spikes on payment-api.",
+    );
+    // Counts both attempted calls against the tool-call budget (1 executed + 1 blocked).
+    expect(result.returnValues["tool-calls"]).toBe(2);
+    expect(result.returnValues["steps-used"]).toBe(2);
+    expect(result.returnValues["total-tokens"]).toBe(350);
+    expect(result.returnValues["completion-tokens"]).toBe(70);
+    expect(principalSpy).toHaveBeenCalledTimes(1);
+    expect(releaseSpy).toHaveBeenCalledWith(permit);
+
+    // Only read-only search_logs executed; create_incident was blocked before AIToolbox.executeTool.
+    expect(toolboxSpy).toHaveBeenCalledTimes(1);
+    expect((toolboxSpy.mock.calls[0]![0] as { name: string }).name).toBe(
+      "search_logs",
+    );
+    expect(seenToolContexts[0]!.projectId.toString()).toBe(
+      projectId.toString(),
+    );
+    expect(seenToolContexts[0]!.props.tenantId?.toString()).toBe(
+      projectId.toString(),
+    );
+
+    // Provider received read-only tools on turn 1.
+    const offeredTools: Array<string> = (
+      (executeSpy.mock.calls[0]![0] as AILogRequest).tools || []
+    ).map((t: LLMToolDefinition): string => {
+      return t.name;
+    });
+    expect(offeredTools).toContain("search_logs");
+    expect(offeredTools).toContain("query_metrics");
+    expect(offeredTools).not.toContain("create_incident");
+  });
+
+  test("returns validated structured-output JSON directly usable by downstream branching and never logs response content", async () => {
+    const schema: JSONObject = {
+      type: "object",
+      properties: {
+        escalate: { type: "boolean" },
+        team: { type: "string", enum: ["payments", "infra"] },
+        reason: { type: "string" },
+      },
+      required: ["escalate", "team", "reason"],
+      additionalProperties: false,
+    };
+
+    jest.spyOn(AIService, "assertProjectCanUseAI").mockResolvedValue(undefined);
+    jest
+      .spyOn(Semaphore, "acquirePermit")
+      .mockResolvedValue({} as SemaphorePermit);
+    jest.spyOn(Semaphore, "releasePermit").mockResolvedValue(undefined);
+    jest.spyOn(AIService, "executeWithLogging").mockResolvedValue({
+      content:
+        '```json\n{"escalate": true, "team": "payments", "reason": "SECRET_SENTINEL_DO_NOT_LOG"}\n```',
+      llmLog: successfulLlmLog(),
+    });
+
+    const fixture: OptionsFixture = makeOptions();
+    const result: RunReturnType = await new GenerateText().run(
+      {
+        prompt: "Classify this alert.",
+        "output-schema": schema,
+      },
+      fixture.options,
+    );
+
+    expect(result.executePort?.id).toBe("success");
+    expect(result.returnValues["structured-output"]).toEqual({
+      escalate: true,
+      team: "payments",
+      reason: "SECRET_SENTINEL_DO_NOT_LOG",
+    });
+    expect(JSON.parse(result.returnValues["response"] as string)).toEqual({
+      escalate: true,
+      team: "payments",
+      reason: "SECRET_SENTINEL_DO_NOT_LOG",
+    });
+
+    // Workflow log must never leak the prompt or structured output contents.
+    const loggedText: string = fixture.log.mock.calls
+      .map((c: Array<unknown>): string => {
+        return String(c[0]);
+      })
+      .join("\n");
+    expect(loggedText).not.toContain("SECRET_SENTINEL_DO_NOT_LOG");
+  });
+
+  test("supports combined observability toolbox + output-schema with bounded schema repair and routes validation failures to error port", async () => {
+    const schema: JSONObject = {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["page", "noop"] },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    };
+
+    jest.spyOn(AIService, "assertProjectCanUseAI").mockResolvedValue(undefined);
+    jest
+      .spyOn(Semaphore, "acquirePermit")
+      .mockResolvedValue({} as SemaphorePermit);
+    jest.spyOn(Semaphore, "releasePermit").mockResolvedValue(undefined);
+    jest
+      .spyOn(AIRunLimitsReader, "read")
+      .mockResolvedValue(AIAgentRunLimitsHelper.getDefault());
+    jest.spyOn(WorkflowPrincipal, "getProps").mockResolvedValue({
+      tenantId: projectId,
+    });
+    jest.spyOn(AIToolbox, "executeTool").mockResolvedValue({
+      success: true,
+      textForLlm: '{"exceptions":[]}',
+      result: {
+        dataForLlm: "",
+        rowCount: 0,
+        citationLabel: "test",
+        redactionCount: 0,
+        isTruncated: false,
+      },
+    });
+
+    // Combined happy path: tool call -> invalid JSON -> repair turn succeeds.
+    const executeSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "executeWithLogging")
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [{ id: "t1", name: "top_exceptions", arguments: {} }],
+        llmLog: successfulLlmLog({ totalTokens: 80, completionTokens: 15 }),
+      })
+      .mockResolvedValueOnce({
+        content: '{"action": "invalid_choice"}',
+        llmLog: successfulLlmLog({ totalTokens: 70, completionTokens: 10 }),
+      })
+      .mockResolvedValueOnce({
+        content: '{"action": "noop"}',
+        llmLog: successfulLlmLog({ totalTokens: 60, completionTokens: 10 }),
+      });
+
+    const okResult: RunReturnType = await new GenerateText().run(
+      {
+        prompt: "Check exceptions and decide.",
+        "enable-observability-toolbox": true,
+        "output-schema": JSON.stringify(schema),
+      },
+      makeOptions().options,
+    );
+
+    expect(okResult.executePort?.id).toBe("success");
+    expect(okResult.returnValues["structured-output"]).toEqual({
+      action: "noop",
+    });
+    expect(okResult.returnValues["tool-calls"]).toBe(1);
+    expect(okResult.returnValues["steps-used"]).toBe(3);
+
+    // Persistent schema violation routes cleanly to the error port without throwing.
+    executeSpy.mockReset();
+    executeSpy
+      .mockResolvedValueOnce({
+        content: "Sorry, I cannot produce JSON.",
+        llmLog: successfulLlmLog(),
+      })
+      .mockResolvedValueOnce({
+        content: "Still plain text.",
+        llmLog: successfulLlmLog(),
+      });
+
+    const fixture: OptionsFixture = makeOptions();
+    const failResult: RunReturnType = await new GenerateText().run(
+      {
+        prompt: "Return JSON.",
+        "output-schema": schema,
+      },
+      fixture.options,
+    );
+
+    expect(failResult.executePort?.id).toBe("error");
+    expect(failResult.returnValues["error"]).toEqual(
+      expect.stringMatching(/structured output|JSON/i),
+    );
+    expect(fixture.onError).not.toHaveBeenCalled();
   });
 });

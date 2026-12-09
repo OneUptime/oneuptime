@@ -14,7 +14,9 @@ import path from "path";
  *
  *   - the hook is asked about the page's own kind of record;
  *   - its button is the first of the header's other actions, right after
- *     the state buttons (Acknowledge, Resolve) it is the alternative to;
+ *     the state buttons (Acknowledge, Resolve) it is the alternative to -
+ *     but for Declare Incident, which leads them on an alert's header (the
+ *     header adds it) and an alert episode's (the page does, #13428);
  *   - its dialog is drawn;
  *   - a state change from the header reads the page again, since
  *     acknowledging the record ends the reader's page;
@@ -34,14 +36,41 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const RECORD_PAGES: Array<{ file: string; recordType: string }> = [
-  { file: "Pages/Incidents/View/Index.tsx", recordType: "Incident" },
-  { file: "Pages/Alerts/View/Index.tsx", recordType: "Alert" },
+interface RecordPage {
+  file: string;
+  recordType: string;
+  // What the page hands its header before Escalate: Declare Incident alone.
+  beforeEscalate: Array<string>;
+}
+
+const RECORD_PAGES: Array<RecordPage> = [
+  {
+    file: "Pages/Incidents/View/Index.tsx",
+    recordType: "Incident",
+    beforeEscalate: [],
+  },
+  /*
+   * The alert's header puts its own Declare Incident before what the page
+   * hands it (DeclareIncidentFromAlertHeaderWiring.test.ts).
+   */
+  {
+    file: "Pages/Alerts/View/Index.tsx",
+    recordType: "Alert",
+    beforeEscalate: [],
+  },
   {
     file: "Pages/Incidents/EpisodeView/Index.tsx",
     recordType: "IncidentEpisode",
+    beforeEscalate: [],
   },
-  { file: "Pages/Alerts/EpisodeView/Index.tsx", recordType: "AlertEpisode" },
+  // An alert episode's page builds its Declare Incident itself (#13428).
+  {
+    file: "Pages/Alerts/EpisodeView/Index.tsx",
+    recordType: "AlertEpisode",
+    beforeEscalate: [
+      "...(declareIncidentAction ? [declareIncidentAction] : []),",
+    ],
+  },
 ];
 
 const HOOK_FILE: string = "Components/OnCallPolicy/PassOn/usePassOnPage.tsx";
@@ -96,66 +125,67 @@ function between(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-describe.each(RECORD_PAGES)(
-  "$file",
-  (page: { file: string; recordType: string }) => {
-    const source: string = read(page.file);
+describe.each(RECORD_PAGES)("$file", (page: RecordPage) => {
+  const source: string = read(page.file);
 
-    test("asks whether the reader is paged about this kind of record", () => {
-      const call: string = between(source, "usePassOnPage({", "});");
+  test("asks whether the reader is paged about this kind of record", () => {
+    const call: string = between(source, "usePassOnPage({", "});");
 
-      expect(call).toContain(
-        `recordType: OnCallPageRecordType.${page.recordType},`,
-      );
-      expect(call).toContain("recordId: modelId,");
-      // A page escalated is news on the record's feed.
-      expect(call).toContain("onPassedOn:");
-    });
+    expect(call).toContain(
+      `recordType: OnCallPageRecordType.${page.recordType},`,
+    );
+    expect(call).toContain("recordId: modelId,");
+    // A page escalated is news on the record's feed.
+    expect(call).toContain("onPassedOn:");
+  });
 
-    test("puts Escalate first among the header's other actions", () => {
-      const actions: string = between(source, "secondaryActions={[", "]}");
-      const first: string = actions
-        .slice("secondaryActions={[".length)
-        .trim()
-        .split("\n")[0]!
-        .trim();
+  test("puts Escalate first among the header's other actions, after Declare Incident alone", () => {
+    const actions: Array<string> = between(source, "secondaryActions={[", "]}")
+      .slice("secondaryActions={[".length)
+      .trim()
+      .split("\n")
+      .map((line: string): string => {
+        return line.trim();
+      });
 
-      expect(first).toBe("...passOn.actions,");
-    });
+    expect(actions.slice(0, page.beforeEscalate.length + 1)).toEqual([
+      ...page.beforeEscalate,
+      "...passOn.actions,",
+    ]);
+  });
 
-    test("draws the dialog", () => {
-      expect(source).toContain("{passOn.dialog}");
-    });
+  test("draws the dialog", () => {
+    expect(source).toContain("{passOn.dialog}");
+  });
 
-    test("reads the page again after a state change from the header", () => {
-      const onActionComplete: string = between(
-        source,
-        "onActionComplete={",
-        "}}",
-      );
+  test("reads the page again after a state change from the header", () => {
+    const onActionComplete: string = between(
+      source,
+      "onActionComplete={",
+      "}}",
+    );
 
-      expect(onActionComplete).toContain("passOn.refresh();");
-    });
+    expect(onActionComplete).toContain("passOn.refresh();");
+  });
 
-    /*
-     * Somebody acknowledged the record while the reader's dialog asked
-     * ("Already acknowledged"): the header still offered Acknowledge for it
-     * (#4914). The page bumps the header's refreshToken, so it reads the
-     * record's state again.
-     */
-    test("reads the header again when somebody took the record while the dialog asked", () => {
-      const call: string = between(source, "usePassOnPage({", "\n  });");
-      const onRecordChanged: string = between(
-        call,
-        "onRecordChanged: () => {",
-        "\n    },",
-      );
+  /*
+   * Somebody acknowledged the record while the reader's dialog asked
+   * ("Already acknowledged"): the header still offered Acknowledge for it
+   * (#4914). The page bumps the header's refreshToken, so it reads the
+   * record's state again.
+   */
+  test("reads the header again when somebody took the record while the dialog asked", () => {
+    const call: string = between(source, "usePassOnPage({", "\n  });");
+    const onRecordChanged: string = between(
+      call,
+      "onRecordChanged: () => {",
+      "\n    },",
+    );
 
-      expect(onRecordChanged).toContain("setHeaderRefreshToken(");
-      expect(source).toContain("refreshToken={headerRefreshToken}");
-    });
-  },
-);
+    expect(onRecordChanged).toContain("setHeaderRefreshToken(");
+    expect(source).toContain("refreshToken={headerRefreshToken}");
+  });
+});
 
 describe("nowhere else", () => {
   test("only the four record pages draw Escalate", () => {
@@ -166,7 +196,7 @@ describe("nowhere else", () => {
       .sort();
 
     expect(users).toEqual(
-      RECORD_PAGES.map((page: { file: string }): string => {
+      RECORD_PAGES.map((page: RecordPage): string => {
         return page.file;
       }).sort(),
     );

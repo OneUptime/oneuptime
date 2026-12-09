@@ -1,0 +1,205 @@
+# Breaking changes ship in minor releases as well as major ones (RELEASING.md),
+# each titled with what anyone who upgrades must do (#12885). On helm upgrade,
+# NOTES.txt lists the ones between the release the app Deployment runs and the
+# one the upgrade brings, newest first, from files/breaking-changes.json - the
+# list every chart ships, so no route to GitHub is needed
+# (templates/_breaking-changes.tpl). Nothing on a new install, for a running
+# image whose tag names no version, going back, or with none in between.
+suite: helm upgrade lists the breaking changes in between
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: lists each breaking change between the release that runs and the one the upgrade brings, newest release first
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:17.3.0
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - matchRegexRaw:
+          pattern: "BREAKING CHANGES between OneUptime 17\\.3\\.0, which this release ran, and 18\\.1\\.0: 6\\. Each title says what to do; each release's notes say more \\(https://github\\.com/OneUptime/oneuptime/releases\\)\\."
+      - matchRegexRaw:
+          pattern: "\n  18\\.1\\.0\n    - Forms: Require incident and scheduled maintenance create permissions to configure those forms \\(#11833\\)\n  18\\.0\\.0\n    - Security: OpenID Connect sign-in refuses an email address the identity provider says it has not verified"
+      - matchRegexRaw:
+          pattern: "\n    - Helm: Valkey refuses writes at a memory cap instead of growing until it is killed, and a busy Valkey is no longer restarted \\(#11421\\)"
+      # The release that runs is not in between.
+      - notMatchRegexRaw:
+          pattern: "\n  17\\.3\\.0\n"
+
+  - it: up to the newest release the chart knows, for a tag that names none, reading the enterprise edition's tags
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: istio-proxy
+                    image: docker.io/istio/proxyv2:1.20.0
+                  - name: ou-app
+                    image: registry.example.com:5000/oneuptime/app:enterprise-18.0.0
+    asserts:
+      - matchRegexRaw:
+          pattern: "BREAKING CHANGES between OneUptime 18\\.0\\.0, which this release ran, and [0-9]+\\.[0-9]+\\.[0-9]+: [0-9]+\\."
+      - matchRegexRaw:
+          pattern: "\n  18\\.1\\.0\n    - Forms: Require incident and scheduled maintenance create permissions"
+      - notMatchRegexRaw:
+          pattern: "\n  18\\.0\\.0\n"
+
+  - it: says nothing with none in between
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:18.2.0
+    set:
+      image.tag: "18.3.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+
+  - it: says nothing going back
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:18.1.0
+    set:
+      image.tag: "17.2.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+
+  - it: says nothing for a running image whose tag names no version
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:release
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+
+  - it: says nothing on a new install
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:17.3.0
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+
+  - it: says nothing where lookup finds nothing (helm template, Argo CD)
+    release:
+      upgrade: true
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"

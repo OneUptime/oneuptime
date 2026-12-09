@@ -6,11 +6,12 @@ import AlertBanner, {
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import Icon from "Common/UI/Components/Icon/Icon";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import { HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { getRunnerImage } from "Common/Types/Runner/RunnerContainer";
+import { AppVersion, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
-import { RUNNER_CONTAINER_NAME, RUNNER_IMAGE } from "./RunnerImage";
+import { RUNNER_CONTAINER_NAME } from "./RunnerImage";
 
 export interface ComponentProps {
   runnerId: ObjectID;
@@ -49,7 +50,7 @@ const RunnerInstallInstructions: FunctionComponent<ComponentProps> = (
   -e ONEUPTIME_RUNNER_ID=${props.runnerId.toString()} \\
   -e ONEUPTIME_RUNNER_KEY=${props.runnerKey} \\
   -e ONEUPTIME_URL=${host} \\
-  -d ${RUNNER_IMAGE}`;
+  -d ${getRunnerImage(AppVersion)}`;
 
   return (
     <div className="space-y-5">

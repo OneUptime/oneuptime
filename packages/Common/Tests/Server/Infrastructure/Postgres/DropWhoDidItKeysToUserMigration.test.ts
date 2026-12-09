@@ -68,6 +68,11 @@ const MADE_WITH_NO_KEY: ReadonlyArray<{
       return { table, migration: "1809189480000-AddHolidayCalendars.ts" };
     },
   ),
+  // The rules that add monitor groups to a status page (#13167, #13431).
+  {
+    table: "StatusPageMonitorGroupRule",
+    migration: "1809345000000-AddStatusPageMonitorGroupRule.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

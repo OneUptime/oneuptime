@@ -1,5 +1,5 @@
 import StartupMigrationBase from "./StartupMigrationBase";
-import HelpAndSupportSeeding from "Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding";
+import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 
 /*
  * Seeds Admin Dashboard > Settings > Help and Support from the server's
@@ -11,8 +11,11 @@ import HelpAndSupportSeeding from "Common/Server/Utils/HelpAndSupport/HelpAndSup
  * never overwritten by a restart. Each value is checked as the page checks
  * it, and one that would be refused is said in the log and left out.
  *
- * Safe on every replica at once: the write holds to nothing being saved
- * (HelpAndSupportSeeding), so one seeds and the rest find it seeded.
+ * Help and Support customisation is an Enterprise Edition feature
+ * (ee/Server/HelpAndSupport): on the Community Edition or when the license
+ * has lapsed, EnterpriseEdition.seedHelpAndSupportFromConfiguration() is a
+ * no-op. Safe on every replica at once: the write holds to nothing being
+ * saved, so one seeds and the rest find it seeded.
  */
 export default class SeedHelpAndSupportFromConfiguration extends StartupMigrationBase {
   public constructor() {
@@ -20,6 +23,6 @@ export default class SeedHelpAndSupportFromConfiguration extends StartupMigratio
   }
 
   public override async migrate(): Promise<void> {
-    await HelpAndSupportSeeding.seed();
+    await EnterpriseEdition.seedHelpAndSupportFromConfiguration();
   }
 }

@@ -14,6 +14,7 @@ import {
   TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS,
 } from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
 import TelemetryInsertBackpressure from "../../../../Server/Utils/Telemetry/TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "../../../../Server/Utils/Telemetry/TelemetryInsertRefusals";
 import { JSONObject } from "../../../../Types/JSON";
 import { ClickHouseError, type ClickHouseSettings } from "@clickhouse/client";
 import { describe, expect, test } from "@jest/globals";
@@ -1135,6 +1136,129 @@ describe("marking ClickHouse as pushing back", () => {
       expect(record).not.toHaveBeenCalled();
     } finally {
       record.mockRestore();
+    }
+  });
+});
+
+/*
+ * #12765: ClickHouse refuses every insert into a read-only table - its
+ * Keeper session lost, its disk full - and the writer gives up at once, so
+ * the backpressure flag above never saw it while no telemetry was saved.
+ * The writer keeps the refusal, by table, for OneUptime Health to say
+ * (TelemetryInsertRefusals), and clears it once the table takes its
+ * inserts again.
+ */
+describe("keeping the inserts ClickHouse refused, for OneUptime Health", () => {
+  test("an insert refused with TABLE_IS_READ_ONLY is kept, by its table, at once", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertRefusals, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const readOnly: ClickHouseError = clickHouseError(
+      "242",
+      "Table is in readonly mode: replica_path=/clickhouse/tables/0/oneuptime/LogItemV3Local",
+    );
+    const target: TestTarget = makeTarget({
+      tableName: "LogItemV3",
+      impl: failNTimesImpl(10, readOnly),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await expect(result.flushed).rejects.toThrow();
+
+      // Not retried: no retry gets past a read-only table.
+      expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith({
+        tableName: "LogItemV3",
+        error: readOnly,
+      });
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  test("every insert that gives up is handed over: only the refusals OneUptime Health says are kept", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertRefusals, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(10, clickHouseError("60", "Unknown table")),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await expect(result.flushed).rejects.toThrow();
+
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  test("a refusal a retry gets past is the backpressure flag's, not one to keep", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertRefusals, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(2, clickHouseError("252", "Too many parts")),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await result.flushed;
+
+      expect(record).not.toHaveBeenCalled();
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  test("an insert that goes through clears its table's refusal", async () => {
+    const clear: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertRefusals, "clear")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({ tableName: "SpanItemV3" });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await result.flushed;
+
+      expect(clear).toHaveBeenCalledWith("SpanItemV3");
+    } finally {
+      clear.mockRestore();
     }
   });
 });

@@ -59,6 +59,7 @@ const NODE_PACKAGES = ["App", "Home", "Nginx", "Probe", "Runner", "TestServer"];
 // What a stock install can turn on without a profile.
 const OPT_INS = {
   worker: { enabled: true },
+  criticalWorker: { enabled: true },
   telemetryWriter: { enabled: true },
   ingest: { enabled: true },
   pgbouncer: { enabled: true },
@@ -667,6 +668,7 @@ describeWithHelm(
       "globalRunner.resources": "oneuptime-global-runner",
       "migrate.resources": "oneuptime-migrate",
       "worker.resources": "oneuptime-worker",
+      "criticalWorker.resources": "oneuptime-critical-worker",
       "telemetryWriter.resources": "oneuptime-telemetry-writer",
       "ingest.resources": "oneuptime-ingest",
       "pgbouncer.resources": "oneuptime-pgbouncer",

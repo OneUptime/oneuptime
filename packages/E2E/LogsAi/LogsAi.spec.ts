@@ -492,31 +492,38 @@ test.describe("Logs → AI tab", () => {
 });
 
 test.describe("Logs → AI → Settings", () => {
-  test("the switch that is on by default, what pull requests need, and the rules folded under More settings", async ({
+  test("the switches on by default and opt-in for pull requests, what pull requests need, and the rules folded under More settings", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
     await inBothThemes(
       page,
-      `${AI}/settings?aiRules=two`,
+      `${AI}/settings?aiRules=two&fix=on`,
       async (theme: "light" | "dark"): Promise<void> => {
         const switches: Locator = page.getByTestId("telemetry-ai-switches");
 
         await expect(switches).toBeVisible({ timeout: 60000 });
         await expect(switches).toContainText(
-          "Find and fix error, missing and noisy logs",
+          "Find error, missing and noisy logs",
         );
         await expect(switches).toContainText(
-          "Every hour OneUptime checks your logs for repeated errors, unlogged failures and noisy lines.",
+          "Every hour OneUptime checks your logs for repeated errors, unlogged failures and noisy lines, and files them in Insights. Changes no code.",
         );
-        // What it fixes, not a pull request promised for every problem.
         await expect(switches).toContainText(
-          "OneUptime AI fixes what it can with pull requests.",
+          "Fix error, missing and noisy logs with pull requests",
+        );
+        await expect(switches).toContainText(
+          "OneUptime AI opens pull requests for error, missing and noisy logs it can fix. Nothing is merged automatically.",
         );
         await expect(
           page.getByRole("switch", {
-            name: "Find and fix error, missing and noisy logs",
+            name: "Find error, missing and noisy logs",
+          }),
+        ).toHaveAttribute("aria-checked", "true");
+        await expect(
+          page.getByRole("switch", {
+            name: "Fix error, missing and noisy logs with pull requests",
           }),
         ).toHaveAttribute("aria-checked", "true");
 
@@ -575,7 +582,7 @@ test.describe("Logs → AI → Settings", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?aiRules=dontfix`);
+    await page.goto(`${AI}/settings?aiRules=dontfix&fix=on`);
 
     const switches: Locator = page.getByTestId("telemetry-ai-switches");
     const warning: Locator = switches.getByTestId("ai-rules-fix-nothing");
@@ -587,7 +594,7 @@ test.describe("Logs → AI → Settings", () => {
     // The switch is still on: the rules decide what it fixes.
     await expect(
       page.getByRole("switch", {
-        name: "Find and fix error, missing and noisy logs",
+        name: "Fix error, missing and noisy logs with pull requests",
       }),
     ).toHaveAttribute("aria-checked", "true");
 
@@ -611,13 +618,13 @@ test.describe("Logs → AI → Settings", () => {
   }: {
     page: Page;
   }) => {
-    for (const query of ["?aiRules=two", ""]) {
+    for (const query of ["?aiRules=two&fix=on", "?fix=on"]) {
       await page.goto(`${AI}/settings${query}`);
 
       const switches: Locator = page.getByTestId("telemetry-ai-switches");
 
       await expect(switches).toContainText(
-        "OneUptime AI fixes what it can with pull requests.",
+        "OneUptime AI opens pull requests for error, missing and noisy logs it can fix. Nothing is merged automatically.",
         { timeout: 60000 },
       );
       await expect(switches.getByTestId("ai-rules-fix-nothing")).toHaveCount(0);
@@ -636,7 +643,7 @@ test.describe("Logs → AI → Settings", () => {
     await expect(advanced).toBeVisible({ timeout: 60000 });
     // A pull request for each problem it can fix, not for each problem.
     await expect(advanced).toContainText(
-      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix.",
+      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     await advanced.getByRole("button", { name: /More settings/ }).click();
 
@@ -644,7 +651,7 @@ test.describe("Logs → AI → Settings", () => {
     if (!isPhone(testInfo)) {
       await expect(
         page.getByText(
-          "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix.",
+          "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
           { exact: false },
         ),
       ).toBeVisible();
@@ -653,7 +660,7 @@ test.describe("Logs → AI → Settings", () => {
     // The empty table: no rules, and what that means for log problems.
     await expect(
       page.getByText(
-        "Every problem found in your logs is looked into, and a pull request opened for each one OneUptime AI can fix.",
+        "Every problem found in your logs is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
       ),
     ).toBeVisible();
     /*
@@ -711,25 +718,29 @@ test.describe("Logs → AI → Settings", () => {
     await screenshot(page, testInfo, "settings-new-rule-fix");
   });
 
-  test("with the switch off, nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
+  test("by default finding is on and fixing is off, so nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?lane=off`);
+    await page.goto(`${AI}/settings`);
 
     const switches: Locator = page.getByTestId("telemetry-ai-switches");
-    const laneSwitch: Locator = page.getByRole("switch", {
-      name: "Find and fix error, missing and noisy logs",
+    const insightsSwitch: Locator = page.getByRole("switch", {
+      name: "Find error, missing and noisy logs",
+    });
+    const fixSwitch: Locator = page.getByRole("switch", {
+      name: "Fix error, missing and noisy logs with pull requests",
     });
 
-    await expect(laneSwitch).toBeVisible({ timeout: 60000 });
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(insightsSwitch).toBeVisible({ timeout: 60000 });
+    await expect(insightsSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("telemetry-ai-readiness")).toHaveCount(0);
 
-    await laneSwitch.click();
+    await fixSwitch.click();
 
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "true");
     await expect(
       switches.getByTestId("telemetry-ai-readiness-ready"),
     ).toContainText(
@@ -738,7 +749,7 @@ test.describe("Logs → AI → Settings", () => {
 
     const { switchSaves } = await fixture(page);
 
-    // The Logs lane's own switch, and no other.
+    // The Logs lane's own fix switch, and no other.
     expect(switchSaves).toEqual([{ enableAutomaticLogRemediation: true }]);
 
     if (isPhone(testInfo)) {
@@ -751,7 +762,7 @@ test.describe("Logs → AI → Settings", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?readiness=connect`);
+    await page.goto(`${AI}/settings?fix=on&readiness=connect`);
 
     const connect: Locator = page
       .getByTestId("telemetry-ai-switches")
@@ -918,7 +929,7 @@ test.describe("Logs → AI → Insights", () => {
         ).toBeVisible({ timeout: 60000 });
         await expect(
           page.getByText(
-            "Turn on 'Find and fix error, missing and noisy logs' in AI Settings, and OneUptime looks through your services' logs every hour.",
+            "Turn on 'Find error, missing and noisy logs' in AI Settings, and OneUptime looks through your services' logs every hour.",
           ),
         ).toBeVisible();
         await expect(
@@ -936,7 +947,7 @@ test.describe("Logs → AI → Insights", () => {
     await page.getByRole("button", { name: "Go to AI Settings" }).click();
     await expect(
       page.getByRole("switch", {
-        name: "Find and fix error, missing and noisy logs",
+        name: "Find error, missing and noisy logs",
       }),
     ).toHaveAttribute("aria-checked", "false", { timeout: 60000 });
   });

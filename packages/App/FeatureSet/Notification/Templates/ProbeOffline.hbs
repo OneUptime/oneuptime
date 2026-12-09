@@ -2,24 +2,26 @@
 
 {{> Logo this}}
 
-{{> EmailTitle title=(concat "ACTION REQUIRED: " (brandName) " Probe cannot monitor your resources.") }}
+{{> EmailTitle title=(concat "ACTION REQUIRED: " (brandName) " Probe " problem ".") }}
 
-{{> InfoBlock info=(concat "We have detected that the " (brandNameHtml) " Probe is offline and cannot monitor your resources. This may be due to a network issue, a firewall blocking the probe, or the probe being powered off. Please take the necessary steps to bring the probe back online.") }}
+{{> InfoBlock info=(concat "The " (brandNameHtml) " Probe below is connected, but when it started it could not reach the internet, so the monitors it checks may report resources offline that are up. This is usually a firewall, a proxy or a DNS setting on the probe's network. Let the probe reach the internet, then restart it: it tests again each time it starts.") }}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Probe Name: " text=probeName  }}
-{{> DetailBoxField title="Probe Description: " text=probeDescription  }}
+{{> DetailBoxField title="Probe Name: " plainText=probeName  }}
+{{> DetailBoxField title="Probe Description: " plainText=probeDescription  }}
 {{#if projectId}}
-{{> DetailBoxField title="Project ID: " text=projectId  }}
+{{> DetailBoxField title="Project ID: " plainText=projectId  }}
 {{else}}
-{{> DetailBoxField title="Global Probe: " text="This is a global probe."  }}
+{{> DetailBoxField title="Global Probe: " plainText="This is a global probe."  }}
 {{/if}}
-{{> DetailBoxField title="Probe ID: " text=probeId  }}
+{{> DetailBoxField title="Probe ID: " plainText=probeId  }}
 {{#if hostname}}
-{{> DetailBoxField title="Hostname: " text=hostname  }}
+{{> DetailBoxField title="Hostname: " plainText=hostname  }}
 {{/if}}
-{{> DetailBoxField title="Issue: " text=issue  }}
+{{> DetailBoxField title="Issue: " plainText=issue  }}
 {{> DetailBoxEnd this }}
+
+{{> InfoBlock info="You get this email at most once a day for each probe." }}
 
 {{> InfoBlock info=emailReason }}
 

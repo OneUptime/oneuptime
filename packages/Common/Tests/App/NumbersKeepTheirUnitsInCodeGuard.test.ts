@@ -98,8 +98,34 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunner.ts":
     SERVER_LOG,
+  // That an upgrade's migrations wait for the backup taken before them, and how it goes (#12908).
+  "packages/Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts":
+    SERVER_LOG,
+  // That a process waits for its turn at the schema migrations (#12890).
+  "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
+    SERVER_LOG,
+  // That a process waits for its turn at the data or startup migrations, or gave up waiting (#13032).
+  "packages/Common/Server/Utils/Database/PostgresAdvisoryLock.ts": SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
+  // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).
+  "packages/Common/Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait.ts":
+    SERVER_LOG,
+  // That a process waits for PostgreSQL, Valkey or ClickHouse as it starts: npm run doctor and diagnose.sh read the line as written (#12920).
+  "packages/Common/Server/Infrastructure/DatastoreWait.ts": SERVER_LOG,
+  // That a pod which started without ClickHouse waits for it, and when it connected (#12925).
+  "packages/Common/Server/Infrastructure/ClickhouseReconnect.ts": SERVER_LOG,
+  // That a datastore did not tell its time in time, so OneUptime Health does not compare its clock (#12781).
+  "packages/Common/Server/Utils/InstanceHealth/ClockReadings.ts": SERVER_LOG,
+  // Why a process could not read or write the other processes' views in Valkey, at debug level (#12763).
+  "packages/Common/Server/Utils/InstanceHealth/ProcessRegistry.ts": SERVER_LOG,
+  // The queue jobs a shutdown waits for, or leaves to run again (#12921).
+  "packages/Common/Server/Infrastructure/QueueJobsRunning.ts": SERVER_LOG,
+  // How long each step of a shutdown took, and what it cut short (#12921).
+  "packages/Common/Server/Utils/GracefulShutdown.ts": SERVER_LOG,
+  "packages/Common/Server/Utils/HttpServerDrain.ts": SERVER_LOG,
+  // An uncaught exception, and the exit it starts (#12922).
+  "packages/Common/Server/Utils/ProcessFaults.ts": SERVER_LOG,
   // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
   "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
     SERVER_LOG,
@@ -110,6 +136,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   "packages/Common/Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate.ts":
     SERVER_LOG,
   "packages/Common/Server/Utils/Telemetry/SpanExportQueue.ts": SERVER_LOG,
+  // Why OneUptime could not send its own metrics to the project that watches it, said at most once every 10 minutes (#12833).
+  "packages/Common/Server/Utils/Telemetry/SelfMonitoringExport.ts": SERVER_LOG,
   // The alarm an App replica logs while it refuses most probe work, grepped as written.
   "packages/Common/Server/Utils/Probe/ProbeSchedulingRefusalAlarm.ts":
     SERVER_LOG,
@@ -125,6 +153,13 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an LLM provider's failure, logged and stored on the provider",
   "packages/Common/Server/Utils/AI/Mcp/McpHttpTransport.ts":
     "an external MCP server's failure, stored on the server and read by the AI agent",
+  /*
+   * The same failure reached through a project's Runner (#13206): an answer
+   * larger than OneUptime reads, worded as McpHttpTransport words it, and
+   * McpRunnerProxyClient tells it apart by its words.
+   */
+  "packages/Common/Types/AI/ExternalMcpServer/McpRunnerProxy.ts":
+    "an external MCP server's failure through a Runner, stored on the server and read by the AI agent",
   "packages/Common/Server/Types/AnalyticsDatabase/AggregateBy.ts": SQL,
   "packages/Common/Server/Types/Database/QueryHelper.ts": SQL,
   "packages/Common/Server/Utils/Monitor/CountWindowBaseline.ts": SQL,
@@ -150,6 +185,13 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a detection rule's last error, stored on the rule",
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts":
     "a production review posted as Markdown on the code host's pull request",
+  /*
+   * A regressed deploy's alert on the pull requests it shipped, its figures
+   * written as the production review's above (formatDuration, formatCount),
+   * and the evidence its Git revert task hands OneUptime AI (#13282).
+   */
+  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts":
+    "a deploy regression's alert posted as Markdown on the code host's pull request, and its Git revert task's evidence for OneUptime AI",
   "packages/Common/Server/Services/TelemetrySourceMapService.ts":
     "the source map upload API's answer to the tool that sent it",
   "packages/Common/Utils/AI/PromptText.ts": "a prompt for OneUptime AI",
@@ -1466,6 +1508,10 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a call's outcome, stored as its status message",
   "packages/Common/Types/OnCallDutyPolicy/OnCallTestPage.ts":
     "a test page's status message, stored with its run and read back by its English",
+  "packages/Common/Types/ServerSending/BackupAlerts.ts":
+    "an outage notification's title and body (#12788), sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
+  "packages/Common/Types/InstanceHealth/ValkeyCounters.ts":
+    "the reason a Master Admin Alert gives for Valkey's evicted keys (#12769), in the body sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
   "packages/Common/Types/OpenStack/OpenStackCheck.ts":
     "the API's refusal of an OpenStack check's interval",
   "packages/Common/Types/Retention/ResolvedRecordRetention.ts":

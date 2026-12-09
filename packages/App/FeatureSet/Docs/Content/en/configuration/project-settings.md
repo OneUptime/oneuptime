@@ -33,7 +33,7 @@ flowchart LR
 | Section | Pages | Where to read more |
 | --- | --- | --- |
 | **Basic** | **Project**, **Products**, **Labels**, **Connect Data Sources**, **Member Onboarding** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
-| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Video Calls](/docs/workspace-connections/video-calls) |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Matrix**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [Video Calls](/docs/workspace-connections/video-calls) |
 | **Telemetry & APM** | **Ingestion Keys**, **Data Retention**, **Privacy & Scrubbing**, **Usage** | [Ingestion Keys](/docs/telemetry/ingestion-keys), [Data Retention](/docs/telemetry/data-retention), [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetry Usage](/docs/telemetry/usage) |
 | **Notifications** | **Notification Channels**, **Notification Logs**, **Mobile Apps** | [Notifications](#notifications) |
 | **AI** | **AI Features**, **LLM Providers**, **AI Credits**, **MCP Server**, **External MCP Servers**, **AI Results**, **AI Activity** | [LLM Providers](/docs/ai/llm-provider), [External MCP Servers](/docs/ai/external-mcp-servers), [MCP Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#cost-controls) |
@@ -62,7 +62,7 @@ flowchart LR
 
 It is on in a new project. A project that existed before it came keeps it off, because the project's API clients and Terraform configurations may rely on names that repeat: turn it on when you are ready.
 
-Under the switch, the card lists each name the project already holds more than once, kind by kind, with a link to each record and the day it was made. An OpenStack budget opens on its cloud's **Spend** page, and a workspace summary on the **Summary** tab of its Slack, Microsoft Teams or Mattermost page. AI agents have no page in the dashboard, so the card names them without a link and says so. Turning the switch on refuses nothing that exists: those records keep working until someone renames them, and only a new record or a rename needs a name of its own. Saving a record with its own name again, in any case, is no rename.
+Under the switch, the card lists each name the project already holds more than once, kind by kind, with a link to each record and the day it was made. An OpenStack budget opens on its cloud's **Spend** page, and a workspace summary on the **Summary** tab of its Slack, Microsoft Teams, Mattermost or Matrix page. AI agents have no page in the dashboard, so the card names them without a link and says so. Turning the switch on refuses nothing that exists: those records keep working until someone renames them, and only a new record or a rename needs a name of its own. Saving a record with its own name again, in any case, is no rename.
 
 Each kind's own list marks those records too, with **Same name as another monitor** (or template, key and so on) and the day each was made, and says above the list how many there are. A list marks only the records you can open.
 

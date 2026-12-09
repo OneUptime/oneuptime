@@ -238,8 +238,8 @@ const setFrenchSpacing: (text: string, asWritten: RegExp) => string = (
   text: string,
   asWritten: RegExp,
 ): string => {
-  if (!text || !HAS_A_FRENCH_SPACE.test(text)) {
-    return text;
+  if (typeof text !== "string" || !text || !HAS_A_FRENCH_SPACE.test(text)) {
+    return typeof text === "string" ? text : "";
   }
 
   let result: string = replaceSpaces(
@@ -577,7 +577,7 @@ const findNumbersWithUnits: (
   english: string,
   durationWords: boolean,
 ): NumbersWithUnits | null => {
-  if (!english || !HAS_A_NUMBER.test(english)) {
+  if (typeof english !== "string" || !english || !HAS_A_NUMBER.test(english)) {
     return null;
   }
 
@@ -635,8 +635,12 @@ export const withNumbersKeptWithUnits: (
   english: string,
   options?: NumbersKeptOptions,
 ): string => {
-  if (!words || !HAS_A_BREAKING_SPACE.test(words)) {
-    return words;
+  if (
+    typeof words !== "string" ||
+    !words ||
+    !HAS_A_BREAKING_SPACE.test(words)
+  ) {
+    return typeof words === "string" ? words : "";
   }
 
   const numbers: NumbersWithUnits | null = findNumbersWithUnits(
@@ -721,8 +725,8 @@ const SPACES_BEFORE_A_DURATION_WORD: RegExp = new RegExp(
 export const withDurationWordsHeld: (text: string) => string = (
   text: string,
 ): string => {
-  if (!text || !HAS_A_BREAKING_SPACE.test(text)) {
-    return text;
+  if (typeof text !== "string" || !text || !HAS_A_BREAKING_SPACE.test(text)) {
+    return typeof text === "string" ? text : "";
   }
 
   return text.replace(SPACES_BEFORE_A_DURATION_WORD, NO_BREAK_SPACE);
@@ -741,6 +745,10 @@ const HELD_SPACES: RegExp = /[\u00A0\u202F]/g;
 export const withPlainSpaces: (text: string) => string = (
   text: string,
 ): string => {
+  if (typeof text !== "string") {
+    return "";
+  }
+
   return text ? text.replace(HELD_SPACES, " ") : text;
 };
 

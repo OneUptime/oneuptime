@@ -32,6 +32,11 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import {
+  CALL_READ_TOOL_NAME,
+  resolveReadToolCall,
+} from "../Tools/CallReadTool";
+import { isClosedLoopTool } from "../Tools/ClosedLoopTools";
 import { getFilterProblem } from "../Tools/FilterCheck";
 import { handleHelperTool, isHelperTool } from "../Tools/HelperTools";
 import {
@@ -41,16 +46,39 @@ import {
 import { generateAllTools } from "../Tools/ToolGenerator";
 import { resolveRequestTools } from "../Tools/Toolsets";
 import { isWorkflowTool } from "../Tools/WorkflowTools";
-import { McpToolInfo } from "../Types/McpTypes";
+import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
+import { JSONSchemaProperty, McpToolInfo } from "../Types/McpTypes";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import McpOAuthGrant from "Common/Models/DatabaseModels/McpOAuthGrant";
+import {
+  parseGetPullRequestVerdictInput,
+  parseWatchPullRequestInput,
+  resolveExternalWatchPlan,
+} from "Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch";
+import {
+  AGENT_WEBHOOK_DELIVERY_HEADER,
+  AGENT_WEBHOOK_EVENT_HEADER,
+  AGENT_WEBHOOK_SIGNATURE_HEADER,
+  AGENT_WEBHOOK_TIMESTAMP_HEADER,
+} from "Common/Server/Utils/Mcp/McpEventBroadcaster";
+import AIInsightHumanVerdict from "Common/Types/AI/AIInsightHumanVerdict";
+import AIInsightType from "Common/Types/AI/AIInsightType";
+import { AiOutcomesPart } from "Common/Types/AI/AiOutcomes";
+import {
+  ExternalPullRequestCheckType,
+  LogPatternFixKind,
+  MetricHealthFixKind,
+  TelemetryFixSignal,
+} from "Common/Types/AI/FixProductionBaseline";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { JSONObject, JSONValue, ObjectType } from "Common/Types/JSON";
 import LogSeverity from "Common/Types/Log/LogSeverity";
+import { MCP_CLOSED_LOOP_EVENT_TYPES } from "Common/Types/Mcp/McpClosedLoopEvent";
 import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
+import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import { getOpenTelemetryGuidesIndexUrl } from "Common/Types/Telemetry/OpenTelemetryGuides";
 import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import {
@@ -65,6 +93,7 @@ import {
   getCliResource,
   getCliResources,
 } from "Common/Utils/DeveloperDocs/CliResources";
+import { ChangeEventType } from "Common/Utils/Telemetry/ChangeEventFields";
 
 interface Skill {
   directory: string;
@@ -137,11 +166,33 @@ const NO_CREDENTIAL_NEEDED: string =
 /*
  * What a tool is called: a verb the server's tools start with, then the rest
  * of a snake_case name - Ask AI's setup tools' set_up_, publish_, who_ and
- * invite_ among them (#7241, #10041). Nothing else in a skill is lower-case
- * snake_case.
+ * invite_ among them (#7241, #10041), plus the SRE intelligence and
+ * closed-loop tool verbs (#13201, #13202, #13203, #13205).
  */
 const TOOL_NAME_PATTERN: RegExp =
-  /\b(?:acknowledge|add|count|create|delete|get|invite|list|oneuptime|publish|resolve|set|update|who)_[a-z][a-z_]*\b/g;
+  /\b(?:acknowledge|add|apply|baseline|compare|confirm|count|create|delete|draft|find|fix|get|invite|judge|list|log|lookup|oneuptime|publish|query|read|recent|record|resolve|respond|save|scrub|search|set|start|top|trigger|update|watch|who)_[a-z][a-z_]*\b/g;
+
+// Placeholder for an ObjectID in skill examples ("<service id>", "<pull request id>").
+const ID_PLACEHOLDER_PATTERN: RegExp = /<[a-z ]+ id>/g;
+
+const CORE_SKILL_NAMES: ReadonlyArray<string> = [
+  "add-opentelemetry",
+  "investigate-incident",
+  "set-up-monitoring",
+  "use-oneuptime-cli",
+];
+
+const CLOSED_LOOP_SKILL_NAMES: ReadonlyArray<string> = [
+  "fix-production-exception",
+  "optimize-hot-code-from-profile",
+  "triage-deploy-regression",
+  "verify-pr-in-production",
+];
+
+const EXPECTED_SKILL_NAMES: ReadonlyArray<string> = [
+  ...CORE_SKILL_NAMES,
+  ...CLOSED_LOOP_SKILL_NAMES,
+].sort();
 
 // A JSON example of a call: its info string names the tool after the language.
 const TOOL_EXAMPLE_PATTERN: RegExp = /```json ([a-z_]+)\n([\s\S]*?)\n```/g;
@@ -338,14 +389,150 @@ const TOOLS: Map<string, McpToolInfo> = new Map(
 const REGISTRY_TOOLSETS: string | null = new URL(REGISTRY_URL).searchParams.get(
   "toolsets",
 );
-const LISTED_TOOLS: Set<string> = new Set(
+const DEFAULT_RESOLVED_TOOLS: ReturnType<typeof resolveRequestTools> =
   resolveRequestTools(
     [...TOOLS.values()],
     REGISTRY_TOOLSETS === null ? undefined : REGISTRY_TOOLSETS,
+  );
+const LISTED_TOOLS: Set<string> = new Set(
+  DEFAULT_RESOLVED_TOOLS.listedTools.map((tool: McpToolInfo): string => {
+    return tool.name;
+  }),
+);
+const CALLABLE_TOOLS: Set<string> = new Set(
+  DEFAULT_RESOLVED_TOOLS.callableTools.map((tool: McpToolInfo): string => {
+    return tool.name;
+  }),
+);
+const CLOSED_LOOP_LISTED_TOOLS: Set<string> = new Set(
+  resolveRequestTools(
+    [...TOOLS.values()],
+    "core,sre,closed-loop",
   ).listedTools.map((tool: McpToolInfo): string => {
     return tool.name;
   }),
 );
+
+function replaceIdPlaceholders(args: JSONObject): JSONObject {
+  const ids: Map<string, string> = new Map();
+  const replaced: string = JSON.stringify(args).replace(
+    ID_PLACEHOLDER_PATTERN,
+    (placeholder: string): string => {
+      if (!ids.has(placeholder)) {
+        ids.set(placeholder, ObjectID.generate().toString());
+      }
+
+      return ids.get(placeholder)!;
+    },
+  );
+
+  return JSON.parse(replaced) as JSONObject;
+}
+
+function assertArgsMatchToolSchema(
+  toolName: string,
+  args: JSONObject,
+): McpToolInfo {
+  const tool: McpToolInfo | undefined = TOOLS.get(toolName);
+
+  expect([toolName, Boolean(tool)]).toEqual([toolName, true]);
+
+  const properties: Record<string, JSONSchemaProperty> = (tool!.inputSchema
+    .properties || {}) as Record<string, JSONSchemaProperty>;
+
+  expect([
+    toolName,
+    Object.keys(args).filter((key: string): boolean => {
+      return !(key in properties);
+    }),
+  ]).toEqual([toolName, []]);
+
+  for (const required of tool!.inputSchema.required || []) {
+    expect([toolName, required in args]).toEqual([toolName, true]);
+  }
+
+  for (const [key, value] of Object.entries(args)) {
+    const schema: JSONSchemaProperty | undefined = properties[key];
+
+    if (schema?.enum) {
+      expect([toolName, key, schema.enum.includes(value as never)]).toEqual([
+        toolName,
+        key,
+        true,
+      ]);
+    }
+
+    if (Array.isArray(value) && schema?.items?.enum) {
+      for (const item of value) {
+        expect([
+          toolName,
+          key,
+          schema.items.enum.includes(item as never),
+        ]).toEqual([toolName, key, true]);
+      }
+    }
+  }
+
+  return tool!;
+}
+
+function assertToolHasProperties(
+  toolName: string,
+  propertyNames: ReadonlyArray<string>,
+): void {
+  const tool: McpToolInfo | undefined = TOOLS.get(toolName);
+
+  expect([toolName, Boolean(tool)]).toEqual([toolName, true]);
+
+  const properties: Record<string, JSONSchemaProperty> = (tool!.inputSchema
+    .properties || {}) as Record<string, JSONSchemaProperty>;
+
+  expect([
+    toolName,
+    propertyNames.filter((prop: string): boolean => {
+      return !(prop in properties);
+    }),
+  ]).toEqual([toolName, []]);
+}
+
+function assertStepsAppearInOrder(
+  skill: Skill,
+  markers: ReadonlyArray<string>,
+): void {
+  // Check the workflow body after "## Before you start" so the toolset summary does not skew order.
+  const loopHeading: number = skill.text.indexOf("## The closed loop");
+  const numberedHeading: number = skill.text.indexOf("## 1.");
+  const startOffset: number =
+    loopHeading !== -1
+      ? loopHeading
+      : numberedHeading !== -1
+        ? numberedHeading
+        : 0;
+  const body: string = skill.text.slice(startOffset);
+
+  const places: Array<number> = markers.map((marker: string): number => {
+    const codeFenceIndex: number = body.indexOf(`json ${marker}`);
+    const backtickIndex: number = body.indexOf(`\`${marker}\``);
+    const plainIndex: number = body.indexOf(marker);
+
+    if (codeFenceIndex !== -1) {
+      return codeFenceIndex;
+    }
+
+    if (backtickIndex !== -1) {
+      return backtickIndex;
+    }
+
+    return plainIndex;
+  });
+
+  expect(places).not.toContain(-1);
+  expect(places).toEqual(
+    [...places].sort((a: number, b: number): number => {
+      return a - b;
+    }),
+  );
+}
 
 // What oneuptime_describe_resource says a resource's fields can do.
 type DescribedFields = Record<
@@ -860,6 +1047,8 @@ describe("the coding agent plugin", () => {
         REGISTRY_URL,
         "@oneuptime/cli",
         "https://oneuptime.com/otlp/v1/validate",
+        "GET /mcp/events",
+        "/mcp/webhooks",
         CLAUDE_MANIFEST["privacyPolicyUrl"] as string,
       ]) {
         expect(README).toContain(named);
@@ -868,9 +1057,12 @@ describe("the coding agent plugin", () => {
   });
 
   describe("its skills", () => {
-    test("are three to five, each in the place both clients look", () => {
-      expect(SKILLS.length).toBeGreaterThanOrEqual(3);
-      expect(SKILLS.length).toBeLessThanOrEqual(5);
+    test("include all eight core and closed-loop skills, each in the place clients look", () => {
+      expect(
+        SKILLS.map((skill: Skill): string => {
+          return skill.directory;
+        }),
+      ).toEqual(EXPECTED_SKILL_NAMES);
 
       for (const skill of SKILLS) {
         expect(README).toContain(`\`${skill.directory}\``);
@@ -904,10 +1096,10 @@ describe("the coding agent plugin", () => {
       }
     });
 
-    test("name only tools the server lists at the plugin's address", () => {
-      const named: Array<string> = SKILLS.flatMap(
-        (skill: Skill): Array<string> => {
-          return skill.text.match(TOOL_NAME_PATTERN) || [];
+    test("core skills name only tools the server lists at the plugin's default address", () => {
+      const named: Array<string> = CORE_SKILL_NAMES.flatMap(
+        (name: string): Array<string> => {
+          return skillNamed(name).text.match(TOOL_NAME_PATTERN) || [];
         },
       );
 
@@ -919,35 +1111,151 @@ describe("the coding agent plugin", () => {
       ).toEqual([]);
     });
 
-    test("show calls that fit the tools' arguments", () => {
+    test("closed-loop skills name only live tools available in core,sre,closed-loop and document toolset/write guardrails", () => {
+      const allNamed: Array<string> = [];
+
+      for (const skillName of CLOSED_LOOP_SKILL_NAMES) {
+        const skill: Skill = skillNamed(skillName);
+        const named: Array<string> = [
+          ...new Set(skill.text.match(TOOL_NAME_PATTERN) || []),
+        ];
+
+        expect([skillName, named.length >= 6]).toEqual([skillName, true]);
+        allNamed.push(...named);
+
+        for (const toolName of named) {
+          const tool: McpToolInfo | undefined = TOOLS.get(toolName);
+
+          expect([skillName, toolName, Boolean(tool)]).toEqual([
+            skillName,
+            toolName,
+            true,
+          ]);
+          expect([
+            skillName,
+            toolName,
+            CLOSED_LOOP_LISTED_TOOLS.has(toolName),
+          ]).toEqual([skillName, toolName, true]);
+          expect([skillName, toolName, CALLABLE_TOOLS.has(toolName)]).toEqual([
+            skillName,
+            toolName,
+            true,
+          ]);
+
+          if (
+            !LISTED_TOOLS.has(toolName) &&
+            tool!.annotations?.readOnlyHint === true
+          ) {
+            const dispatched: ReturnType<typeof resolveReadToolCall> =
+              resolveReadToolCall({
+                args: { tool: toolName, arguments: {} },
+                callableTools: DEFAULT_RESOLVED_TOOLS.callableTools,
+                getToolAccess: (
+                  candidate: string,
+                  catalog: Array<McpToolInfo>,
+                ): "public" | "read" | "write" => {
+                  const access: McpToolAccess = RequestGate.getToolAccess(
+                    candidate,
+                    catalog,
+                  );
+
+                  if (access === McpToolAccess.Public) {
+                    return "public";
+                  }
+
+                  return access === McpToolAccess.Read ? "read" : "write";
+                },
+                isPublicTool: isPublicStatusPageTool,
+              });
+
+            expect([skillName, toolName, dispatched.ok]).toEqual([
+              skillName,
+              toolName,
+              true,
+            ]);
+          }
+        }
+
+        const writeTools: Array<string> = named.filter(
+          (toolName: string): boolean => {
+            return TOOLS.get(toolName)?.annotations?.readOnlyHint === false;
+          },
+        );
+
+        expect([skillName, writeTools.length >= 1]).toEqual([skillName, true]);
+        expect(skill.text).toContain("?toolsets=core,sre,closed-loop");
+        expect(skill.text).toContain(CALL_READ_TOOL_NAME);
+        expect(skill.text).toContain("MCP_READ_ONLY");
+        expect(skill.text).toContain("Ask before any write");
+      }
+
+      expect(allNamed.length).toBeGreaterThan(25);
+    });
+
+    test("show calls that fit the tools' live schemas, enums and server parsers", () => {
       const examples: Array<ToolExample> = SKILLS.flatMap(
         (skill: Skill): Array<ToolExample> => {
           return toolExamplesIn(skill.text);
         },
       );
 
-      expect(examples.length).toBeGreaterThanOrEqual(5);
+      expect(examples.length).toBeGreaterThanOrEqual(20);
 
       for (const example of examples) {
-        const tool: McpToolInfo | undefined = TOOLS.get(example.tool);
-
-        expect([example.tool, Boolean(tool)]).toEqual([example.tool, true]);
-
-        const fields: JSONObject = tool!.inputSchema
-          .properties as unknown as JSONObject;
-
-        expect([
+        const tool: McpToolInfo = assertArgsMatchToolSchema(
           example.tool,
-          Object.keys(example.args).filter((key: string): boolean => {
-            return !(key in fields);
-          }),
-        ]).toEqual([example.tool, []]);
+          example.args,
+        );
 
-        for (const required of tool!.inputSchema.required || []) {
-          expect([example.tool, required in example.args]).toEqual([
-            example.tool,
-            true,
-          ]);
+        if (example.tool === CALL_READ_TOOL_NAME) {
+          const innerTool: string = example.args["tool"] as string;
+          const innerArgs: JSONObject =
+            (example.args["arguments"] as JSONObject) || {};
+          const dispatched: ReturnType<typeof resolveReadToolCall> =
+            resolveReadToolCall({
+              args: example.args,
+              callableTools: DEFAULT_RESOLVED_TOOLS.callableTools,
+              getToolAccess: (
+                candidate: string,
+                catalog: Array<McpToolInfo>,
+              ): "public" | "read" | "write" => {
+                const access: McpToolAccess = RequestGate.getToolAccess(
+                  candidate,
+                  catalog,
+                );
+
+                if (access === McpToolAccess.Public) {
+                  return "public";
+                }
+
+                return access === McpToolAccess.Read ? "read" : "write";
+              },
+              isPublicTool: isPublicStatusPageTool,
+            });
+
+          expect([innerTool, dispatched.ok]).toEqual([innerTool, true]);
+          assertArgsMatchToolSchema(innerTool, innerArgs);
+          continue;
+        }
+
+        if (example.tool === "watch_pull_request_in_production") {
+          const concrete: JSONObject = replaceIdPlaceholders(example.args);
+          const parsed: ReturnType<typeof parseWatchPullRequestInput> =
+            parseWatchPullRequestInput(concrete);
+
+          expect(
+            resolveExternalWatchPlan({
+              ...parsed,
+              postVerdictComment: parsed.postVerdictComment !== false,
+              now: new Date("2026-01-01T00:00:00.000Z"),
+            }).productionCheck,
+          ).toBeTruthy();
+        }
+
+        if (example.tool === "get_pull_request_production_verdict") {
+          const concrete: JSONObject = replaceIdPlaceholders(example.args);
+
+          expect(parseGetPullRequestVerdictInput(concrete)).toBeTruthy();
         }
 
         if (
@@ -983,7 +1291,7 @@ describe("the coding agent plugin", () => {
 
         expect([
           example.tool,
-          getFilterProblem(tool!, example.args["query"]),
+          getFilterProblem(tool, example.args["query"]),
         ]).toEqual([example.tool, null]);
       }
     });
@@ -1015,6 +1323,10 @@ describe("the coding agent plugin", () => {
         skillNamed("investigate-incident").text,
         skillNamed("set-up-monitoring").text,
         skillNamed("use-oneuptime-cli").text,
+        skillNamed("fix-production-exception").text,
+        skillNamed("optimize-hot-code-from-profile").text,
+        skillNamed("triage-deploy-regression").text,
+        skillNamed("verify-pr-in-production").text,
       ]) {
         expect(text).toContain(PLAN_REQUIREMENT);
         expect(text).toContain(NO_CREDENTIAL_NEEDED);
@@ -1567,6 +1879,520 @@ describe("the coding agent plugin", () => {
         node: ">=22",
       });
       expect(skill.text).toContain("Node.js 22 or later");
+    });
+  });
+
+  describe("the fix-production-exception skill", () => {
+    const skill: Skill = skillNamed("fix-production-exception");
+
+    test("walks the closed exception fix-and-verify loop in order", () => {
+      assertStepsAppearInOrder(skill, [
+        "oneuptime_whoami",
+        "top_exceptions",
+        "find_code_for_exception",
+        "log_histogram",
+        "search_logs",
+        "get_trace",
+        "Reproduce with a failing test first (Red-to-Green)",
+        "Implement a minimal fix and verify locally (Green)",
+        "watch_pull_request_in_production",
+        "get_pull_request_production_verdict",
+      ]);
+    });
+
+    test("references real arguments of every tool it documents", () => {
+      const documentedArgsByTool: ReadonlyArray<
+        [string, ReadonlyArray<string>]
+      > = [
+        ["top_exceptions", ["lastSeenWithinHours", "includeResolved", "limit"]],
+        ["find_code_for_exception", ["exceptionId"]],
+        [
+          "log_histogram",
+          ["startTime", "endTime", "severityTexts", "serviceId"],
+        ],
+        [
+          "search_logs",
+          [
+            "startTime",
+            "endTime",
+            "severityTexts",
+            "bodySearchText",
+            "traceId",
+            "serviceId",
+            "limit",
+          ],
+        ],
+        ["get_trace", ["traceId"]],
+        [
+          "watch_pull_request_in_production",
+          [
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+            "checkType",
+            "exceptionId",
+            "exceptionFingerprint",
+            "serviceId",
+            "insightId",
+            "postVerdictComment",
+            "source",
+          ],
+        ],
+        [
+          "get_pull_request_production_verdict",
+          [
+            "pullRequestId",
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+          ],
+        ],
+      ];
+
+      for (const [toolName, props] of documentedArgsByTool) {
+        assertToolHasProperties(toolName, props);
+
+        for (const prop of props) {
+          expect([toolName, prop, skill.text.includes(prop)]).toEqual([
+            toolName,
+            prop,
+            true,
+          ]);
+        }
+      }
+    });
+
+    test("enforces Red-to-Green reproduction, secret safety, and write-confirmation guardrails", () => {
+      expect(skill.text).toContain("Red-to-Green");
+      expect(skill.text).toContain(
+        "Never copy raw customer PII, tokens, or secrets",
+      );
+      expect(skill.text).toContain(
+        "ask the person before calling `watch_pull_request_in_production`",
+      );
+      expect(skill.text).toContain(
+        "Never tell the person the bug is fixed in production until `status` is `Verified`.",
+      );
+      expect(isClosedLoopTool("watch_pull_request_in_production")).toBe(true);
+    });
+  });
+
+  describe("the optimize-hot-code-from-profile skill", () => {
+    const skill: Skill = skillNamed("optimize-hot-code-from-profile");
+
+    test("walks the continuous-profile optimization loop in order", () => {
+      assertStepsAppearInOrder(skill, [
+        "oneuptime_whoami",
+        "lookup_context",
+        "get_profile_hotspots",
+        "compare_profiles",
+        "get_profile_function",
+        "query_traces",
+        "get_trace",
+        "baseline_anomaly",
+        "Benchmark and cover behavior locally before editing",
+        "Optimize cleanly and measure the local delta",
+        "watch_pull_request_in_production",
+        "get_pull_request_production_verdict",
+      ]);
+    });
+
+    test("references real arguments of every profiling, trace, anomaly and PR-watch tool it documents", () => {
+      const documentedArgsByTool: ReadonlyArray<
+        [string, ReadonlyArray<string>]
+      > = [
+        ["lookup_context", ["type", "nameSearch"]],
+        [
+          "get_profile_hotspots",
+          [
+            "serviceId",
+            "startTime",
+            "endTime",
+            "profileType",
+            "onlyOwnCode",
+            "limit",
+          ],
+        ],
+        [
+          "compare_profiles",
+          [
+            "serviceId",
+            "profileType",
+            "changeTime",
+            "windowMinutes",
+            "beforeStartTime",
+            "beforeEndTime",
+            "afterStartTime",
+            "afterEndTime",
+            "limit",
+          ],
+        ],
+        [
+          "get_profile_function",
+          [
+            "functionName",
+            "fileName",
+            "serviceId",
+            "profileType",
+            "startTime",
+            "endTime",
+            "beforeStartTime",
+            "beforeEndTime",
+          ],
+        ],
+        [
+          "query_traces",
+          ["serviceId", "groupBy", "metric", "startTime", "endTime", "limit"],
+        ],
+        ["get_trace", ["traceId"]],
+        [
+          "baseline_anomaly",
+          ["metricName", "entityId", "sensitivity", "windowDays"],
+        ],
+        [
+          "watch_pull_request_in_production",
+          [
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+            "checkType",
+            "serviceId",
+            "profileFunction",
+            "profileFileName",
+            "profileType",
+            "spanName",
+            "insightId",
+            "postVerdictComment",
+            "source",
+          ],
+        ],
+        [
+          "get_pull_request_production_verdict",
+          [
+            "pullRequestId",
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+          ],
+        ],
+      ];
+
+      for (const [toolName, props] of documentedArgsByTool) {
+        assertToolHasProperties(toolName, props);
+
+        for (const prop of props) {
+          expect([toolName, prop, skill.text.includes(prop)]).toEqual([
+            toolName,
+            prop,
+            true,
+          ]);
+        }
+      }
+    });
+
+    test("covers Profile and Performance checks, local benchmarking, and write guardrails", () => {
+      expect(skill.text).toContain(
+        `\`checkType: "${ExternalPullRequestCheckType.Profile}"\``,
+      );
+      expect(skill.text).toContain(
+        `\`checkType: "${ExternalPullRequestCheckType.Performance}"\``,
+      );
+      expect(skill.text).toContain(
+        "Do not optimize code without a measured hotspot and a local baseline benchmark",
+      );
+      expect(skill.text).toContain(
+        "ask the person before calling `watch_pull_request_in_production`",
+      );
+    });
+  });
+
+  describe("the triage-deploy-regression skill", () => {
+    const skill: Skill = skillNamed("triage-deploy-regression");
+
+    test("walks the deploy regression triage and recovery loop in order", () => {
+      assertStepsAppearInOrder(skill, [
+        "oneuptime_whoami",
+        "recent_changes",
+        "get_change_details",
+        "list_ai_insights",
+        "get_ai_investigation",
+        "top_exceptions",
+        "baseline_anomaly",
+        "query_slos",
+        "query_feature_flag_impact",
+        "Decide: feature flag kill-switch, rollback, or forward fix",
+        "watch_pull_request_in_production",
+        "record_deployment",
+        "confirm_or_dismiss_insight",
+        "get_pull_request_production_verdict",
+        "get_ai_outcomes",
+      ]);
+    });
+
+    test("references real arguments and live enum values across triage and verification tools", () => {
+      const documentedArgsByTool: ReadonlyArray<
+        [string, ReadonlyArray<string>]
+      > = [
+        [
+          "recent_changes",
+          ["startTime", "endTime", "serviceId", "limitPerSource"],
+        ],
+        ["get_change_details", ["changeId"]],
+        [
+          "list_ai_insights",
+          ["insightType", "serviceId", "lookbackDays", "limit"],
+        ],
+        ["get_ai_investigation", ["incidentId", "alertId"]],
+        ["list_auto_remediation_suggestions", ["incidentId", "alertId"]],
+        ["query_slos", ["sloStatus", "limit"]],
+        [
+          "query_feature_flag_impact",
+          ["startTime", "endTime", "serviceId", "onlyRegressions", "limit"],
+        ],
+        [
+          "watch_pull_request_in_production",
+          [
+            "pullRequestUrl",
+            "checkType",
+            "serviceId",
+            "insightId",
+            "guardrailWatchHours",
+            "postVerdictComment",
+            "source",
+          ],
+        ],
+        [
+          "record_deployment",
+          [
+            "title",
+            "eventType",
+            "serviceId",
+            "version",
+            "previousVersion",
+            "environment",
+          ],
+        ],
+        ["confirm_or_dismiss_insight", ["insightId", "verdict"]],
+        ["get_ai_outcomes", ["part", "outcome", "limit"]],
+      ];
+
+      for (const [toolName, props] of documentedArgsByTool) {
+        assertToolHasProperties(toolName, props);
+
+        for (const prop of props) {
+          expect([toolName, prop, skill.text.includes(prop)]).toEqual([
+            toolName,
+            prop,
+            true,
+          ]);
+        }
+      }
+
+      for (const value of [
+        AIInsightType.DeployRegression,
+        AIInsightType.FeatureFlagRegression,
+        SloStatus.AtRisk,
+        SloStatus.BudgetExhausted,
+        AIInsightHumanVerdict.Confirmed,
+        AIInsightHumanVerdict.Dismissed,
+        ChangeEventType.Rollback,
+        AiOutcomesPart.PullRequestFixes,
+      ]) {
+        expect([value, skill.text.includes(value)]).toEqual([value, true]);
+      }
+    });
+
+    test("requires human approval before rollback, PR, deployment marker, insight verdict, or watch", () => {
+      expect(skill.text).toContain(
+        "Ask before any write — never execute a rollback, open a pull request, record a deployment marker, confirm or dismiss an AI insight, or register a production watch without explicit approval",
+      );
+      expect(skill.text).toContain("Roll back / revert PR");
+      expect(skill.text).toContain("Forward fix PR");
+      expect(skill.text).toContain(
+        "Never declare production recovered until the post-deploy telemetry and verdict confirm it.",
+      );
+    });
+  });
+
+  describe("the verify-pr-in-production skill", () => {
+    const skill: Skill = skillNamed("verify-pr-in-production");
+
+    test("walks registration, deployment recording, verdict polling and live wakeups in order", () => {
+      assertStepsAppearInOrder(skill, [
+        "oneuptime_whoami",
+        "watch_pull_request_in_production",
+        "recent_changes",
+        "record_deployment",
+        "get_pull_request_production_verdict",
+        "get_ai_outcomes",
+        "GET /mcp/events",
+        "POST /mcp/webhooks",
+        "DELETE /mcp/webhooks/:id",
+      ]);
+    });
+
+    test("lists every live checkType, sub-kind, verdict status, deployment eventType, closed-loop event type and webhook header", () => {
+      for (const checkType of Object.values(ExternalPullRequestCheckType)) {
+        expect([checkType, skill.text.includes(`\`${checkType}\``)]).toEqual([
+          checkType,
+          true,
+        ]);
+      }
+
+      for (const logKind of Object.values(LogPatternFixKind)) {
+        expect([logKind, skill.text.includes(`\`${logKind}\``)]).toEqual([
+          logKind,
+          true,
+        ]);
+      }
+
+      for (const metricKind of Object.values(MetricHealthFixKind)) {
+        expect([metricKind, skill.text.includes(`\`${metricKind}\``)]).toEqual([
+          metricKind,
+          true,
+        ]);
+      }
+
+      for (const signal of Object.values(TelemetryFixSignal)) {
+        expect([signal, skill.text.includes(`\`${signal}\``)]).toEqual([
+          signal,
+          true,
+        ]);
+      }
+
+      for (const status of [
+        "NotStarted",
+        "WaitingForDeploy",
+        "Watching",
+        "Verified",
+        "Regressed",
+        "Unverifiable",
+      ]) {
+        expect([status, skill.text.includes(`\`${status}\``)]).toEqual([
+          status,
+          true,
+        ]);
+      }
+
+      for (const eventType of [
+        ChangeEventType.Deployment,
+        ChangeEventType.ConfigChange,
+        ChangeEventType.Scaling,
+        ChangeEventType.Rollback,
+        ChangeEventType.FeatureFlag,
+        ChangeEventType.Custom,
+      ]) {
+        expect([eventType, skill.text.includes(`\`${eventType}\``)]).toEqual([
+          eventType,
+          true,
+        ]);
+      }
+
+      for (const eventType of MCP_CLOSED_LOOP_EVENT_TYPES) {
+        expect([eventType, skill.text.includes(`\`${eventType}\``)]).toEqual([
+          eventType,
+          true,
+        ]);
+      }
+
+      for (const header of [
+        AGENT_WEBHOOK_SIGNATURE_HEADER,
+        AGENT_WEBHOOK_EVENT_HEADER,
+        AGENT_WEBHOOK_DELIVERY_HEADER,
+        AGENT_WEBHOOK_TIMESTAMP_HEADER,
+      ]) {
+        expect([header, skill.text.includes(`\`${header}\``)]).toEqual([
+          header,
+          true,
+        ]);
+      }
+    });
+
+    test("references real arguments of watch, deployment, verdict and outcomes tools", () => {
+      const documentedArgsByTool: ReadonlyArray<
+        [string, ReadonlyArray<string>]
+      > = [
+        [
+          "watch_pull_request_in_production",
+          [
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+            "checkType",
+            "exceptionId",
+            "exceptionFingerprint",
+            "serviceId",
+            "spanName",
+            "incidentId",
+            "alertId",
+            "monitorIds",
+            "insightId",
+            "profileFunction",
+            "profileFileName",
+            "profileType",
+            "logKind",
+            "logPattern",
+            "logSearchText",
+            "metricKind",
+            "metricName",
+            "attributeKey",
+            "namePattern",
+            "telemetrySignals",
+            "telemetryCandidates",
+            "postVerdictComment",
+            "guardrailWatchHours",
+            "source",
+          ],
+        ],
+        [
+          "record_deployment",
+          [
+            "title",
+            "eventType",
+            "serviceId",
+            "serviceName",
+            "version",
+            "previousVersion",
+            "commitSha",
+            "environment",
+            "pullRequest",
+          ],
+        ],
+        [
+          "get_pull_request_production_verdict",
+          [
+            "pullRequestId",
+            "pullRequestUrl",
+            "codeRepositoryId",
+            "pullRequestNumber",
+          ],
+        ],
+        ["get_ai_outcomes", ["part", "limit"]],
+      ];
+
+      for (const [toolName, props] of documentedArgsByTool) {
+        assertToolHasProperties(toolName, props);
+
+        for (const prop of props) {
+          expect([toolName, prop, skill.text.includes(prop)]).toEqual([
+            toolName,
+            prop,
+            true,
+          ]);
+        }
+      }
+    });
+
+    test("documents constant-time HMAC signature verification and write/destructive safety guardrails", () => {
+      expect(skill.text).toContain("sha256=<hex digest>");
+      expect(skill.text).toContain("constant-time comparison");
+      expect(skill.text).toContain("MCP_ALLOW_DESTRUCTIVE");
+      expect(skill.text).toContain(
+        "Ask the person for confirmation before calling `watch_pull_request_in_production`",
+      );
+      expect(skill.text).toContain(
+        "Ask the person before registering or deleting a webhook subscription.",
+      );
     });
   });
 });

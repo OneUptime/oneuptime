@@ -18,8 +18,12 @@ import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
 import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import CloudConnectionService from "./CloudConnectionService";
+import DashboardDomainService from "./DashboardDomainService";
+import DashboardService from "./DashboardService";
 import DataBiConnectionService from "./DataBiConnectionService";
 import DockerHostService from "./DockerHostService";
+import FormDomainService from "./FormDomainService";
+import FormService from "./FormService";
 import HostService from "./HostService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
@@ -40,9 +44,11 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "./OnCallReadinessService";
 import ProbeService from "./ProbeService";
+import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ProjectProductsService from "./ProjectProductsService";
 import ProjectService from "./ProjectService";
+import ProjectSmtpConfigService from "./ProjectSmtpConfigService";
 import RecommendationDismissalService from "./RecommendationDismissalService";
 import RunnerService from "./RunnerService";
 import SecurityEventConnectionService from "./SecurityEventConnectionService";
@@ -63,8 +69,12 @@ import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import CloudConnection from "../../Models/DatabaseModels/CloudConnection";
+import Dashboard from "../../Models/DatabaseModels/Dashboard";
+import DashboardDomain from "../../Models/DatabaseModels/DashboardDomain";
 import DataBiConnection from "../../Models/DatabaseModels/DataBiConnection";
 import DockerHost from "../../Models/DatabaseModels/DockerHost";
+import Form from "../../Models/DatabaseModels/Form";
+import FormDomain from "../../Models/DatabaseModels/FormDomain";
 import Host from "../../Models/DatabaseModels/Host";
 import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
@@ -79,6 +89,8 @@ import Probe, {
   ProbeConnectionStatus,
 } from "../../Models/DatabaseModels/Probe";
 import Project from "../../Models/DatabaseModels/Project";
+import ProjectCallSMSConfig from "../../Models/DatabaseModels/ProjectCallSMSConfig";
+import ProjectSmtpConfig from "../../Models/DatabaseModels/ProjectSmtpConfig";
 import RecommendationDismissal from "../../Models/DatabaseModels/RecommendationDismissal";
 import Runner, {
   RunnerConnectionStatus,
@@ -105,12 +117,23 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
+import { ON_CALL_METHODS_UNDELIVERED_READINESS_REASON } from "../../Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import ScheduleOnCallHours, {
+  ON_CALL_HOURS_LOOKAHEAD_DAYS,
+} from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleShiftUtil, {
   OnCallShift,
   ScheduleCoverageState,
   ScheduleCoverageStatus,
 } from "../../Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ProductKey from "../../Types/Product/ProductKey";
+import ProjectSendingHealthUtil, {
+  ProjectSenderStatus,
+  ProjectSendingHealth,
+  ProjectTwilioFailing,
+  SMTP_CONFIG_SENDING_PARTS,
+  TWILIO_CONFIG_SENDING_PARTS,
+} from "../../Types/ProjectSending/ProjectSendingHealth";
 import {
   getHiddenProducts,
   parseProjectProductSettings,
@@ -128,17 +151,22 @@ import {
   SetupHealthCollectorRecordKind,
   SetupHealthCollectorResourceFact,
   SetupHealthConnectionFact,
+  SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
+  SetupHealthCertificateEndingReason,
   SetupHealthDomainCertificateFact,
+  SetupHealthDomainCertificateNoticeFact,
   SetupHealthDomainFact,
   SetupHealthFacts,
   SetupHealthFinding,
   SetupHealthFleetFacts,
+  SetupHealthFormDomainFact,
   SetupHealthIngestionKeyFact,
   SetupHealthMonitorFact,
   SetupHealthMonitorWatch,
   SetupHealthOwnersFact,
   SetupHealthProbeFact,
+  SetupHealthProjectSenderFact,
   SetupHealthReadable,
   SetupHealthRecord,
   SetupHealthRecordAnswer,
@@ -151,6 +179,7 @@ import {
   SetupHealthStatusPageFact,
   SetupHealthSummary,
   SetupHealthWorkspaceFact,
+  SetupHealthWorkspaceRuleFact,
   applySetupHealthDismissals,
   getSetupHealthCounts,
   getSetupHealthFactsForReader,
@@ -163,6 +192,10 @@ import {
 import WorkspaceType, {
   getWorkspaceTypeDisplayName,
 } from "../../Types/Workspace/WorkspaceType";
+import CustomDomainCertificateNoticeUtil, {
+  CustomDomainCertificateNotice,
+  CustomDomainCertificateNoticeState,
+} from "../../Types/CustomDomain/CustomDomainCertificateNotice";
 
 /*
  * SETUP HEALTH (Types/SetupHealth/SetupHealth, #6812): the facts, read once
@@ -231,6 +264,34 @@ function idText(id: ObjectID | string | null | undefined): string {
   return id ? id.toString().trim() : "";
 }
 
+/*
+ * What the daily run found about to stop a domain's free certificate
+ * working (#12983, CustomDomainCertificateNotice), as Setup health says it.
+ * An uploaded certificate's is said from its expiry instead
+ * (uploadedCertificateExpiresAt).
+ */
+function certificateNoticeOf(
+  value: unknown,
+): SetupHealthDomainCertificateNoticeFact | null {
+  const notice: CustomDomainCertificateNotice | null =
+    CustomDomainCertificateNoticeUtil.parse(value);
+
+  const reason: SetupHealthCertificateEndingReason | null =
+    notice?.state === CustomDomainCertificateNoticeState.RenewalFailing
+      ? SetupHealthCertificateEndingReason.RenewalFailing
+      : notice?.state === CustomDomainCertificateNoticeState.CnameRemoved
+        ? SetupHealthCertificateEndingReason.CnameRemoved
+        : null;
+
+  return notice && reason
+    ? {
+        reason: reason,
+        why: notice.reason,
+        stopsWorkingAt: notice.stopsWorkingAt,
+      }
+    : null;
+}
+
 function isoOf(date: Date | string | null | undefined): string | null {
   if (!date) {
     return null;
@@ -246,6 +307,9 @@ function isoOf(date: Date | string | null | undefined): string | null {
  * (ScheduleShiftUtil.getCoverageState) over the days ahead, or null when
  * somebody always is. A gap is said only when the engine read every shift
  * of the window: a truncated expansion would show gaps that are not there.
+ * A schedule that covers only its layers' active hours is read against
+ * them (#12654): in its off hours nobody is meant to be on call, so only a
+ * gap inside the hours is said.
  */
 export function getScheduleReason(data: {
   coverage: ScheduleCoverageState;
@@ -264,6 +328,7 @@ export function getScheduleReason(data: {
       };
     case ScheduleCoverageStatus.UncoveredNow:
       return { reason: SetupHealthScheduleReason.NobodyNow, gapStartsAt: null };
+    case ScheduleCoverageStatus.OffHours:
     case ScheduleCoverageStatus.Covered: {
       const gap: { start: Date } | undefined = data.coverage.gaps[0];
 
@@ -350,6 +415,9 @@ export function toResponderFact(user: UserReadiness): SetupHealthResponderFact {
     reason = SetupHealthResponderReason.NotAMember;
   } else if (firstReason === INVITATION_NOT_ACCEPTED_READINESS_REASONS[0]) {
     reason = SetupHealthResponderReason.InvitationNotAccepted;
+  } else if (firstReason === ON_CALL_METHODS_UNDELIVERED_READINESS_REASON) {
+    // Their methods are verified; the last pages sent to them were not delivered (#12946).
+    reason = SetupHealthResponderReason.PagesNotDelivered;
   }
 
   const fact: SetupHealthResponderFact = {
@@ -654,6 +722,55 @@ export default class SetupHealthService {
       null,
     );
 
+    const isActiveProduct: ((product: ProductKey) => boolean) | null =
+      await this.readActiveProductChecker(projectId, project);
+
+    const rawStatusPageDomains: Array<SetupHealthDomainFact> =
+      await this.attempt(
+        "the status page domains",
+        async (): Promise<Array<SetupHealthDomainFact>> => {
+          return await this.readStatusPageDomainsRaw(projectId);
+        },
+        [],
+      );
+
+    const rawDashboardDomains: Array<SetupHealthDashboardDomainFact> =
+      isActiveProduct?.(ProductKey.Dashboards)
+        ? await this.attempt(
+            "the dashboard domains",
+            async (): Promise<Array<SetupHealthDashboardDomainFact>> => {
+              return await this.readDashboardDomainsRaw(projectId);
+            },
+            [],
+          )
+        : [];
+
+    const rawFormDomains: Array<SetupHealthFormDomainFact> = isActiveProduct?.(
+      ProductKey.Forms,
+    )
+      ? await this.attempt(
+          "the form domains",
+          async (): Promise<Array<SetupHealthFormDomainFact>> => {
+            return await this.readFormDomainsRaw(projectId);
+          },
+          [],
+        )
+      : [];
+
+    const {
+      statusPageDomains,
+      dashboardDomains,
+      formDomains,
+    }: {
+      statusPageDomains: Array<SetupHealthDomainFact>;
+      dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+      formDomains: Array<SetupHealthFormDomainFact>;
+    } = await this.attachCustomDomainCertificates({
+      statusPageDomains: rawStatusPageDomains,
+      dashboardDomains: rawDashboardDomains,
+      formDomains: rawFormDomains,
+    });
+
     return {
       projectId: projectId.toString(),
       now: now.toISOString(),
@@ -693,6 +810,13 @@ export default class SetupHealthService {
       ),
       balance: this.toBalanceFact(project),
       serverCanSendEmail: await this.readServerCanSendEmail(),
+      projectSenders: await this.attempt(
+        "the project's own Twilio configs and mail servers",
+        async (): Promise<Array<SetupHealthProjectSenderFact>> => {
+          return await this.readProjectSenders(projectId);
+        },
+        [],
+      ),
       monitors: monitors.map((monitor: Monitor): SetupHealthMonitorFact => {
         return this.toMonitorFact(monitor);
       }),
@@ -703,13 +827,9 @@ export default class SetupHealthService {
         },
         [],
       ),
-      statusPageDomains: await this.attempt(
-        "the status page domains",
-        async (): Promise<Array<SetupHealthDomainFact>> => {
-          return await this.readStatusPageDomains(projectId);
-        },
-        [],
-      ),
+      statusPageDomains: statusPageDomains,
+      dashboardDomains: dashboardDomains,
+      formDomains: formDomains,
       owners: await this.attempt(
         "the owners",
         async (): Promise<SetupHealthOwnersFact> => {
@@ -721,6 +841,13 @@ export default class SetupHealthService {
         "the chat workspaces",
         async (): Promise<Array<SetupHealthWorkspaceFact>> => {
           return await this.readWorkspaces(projectId);
+        },
+        [],
+      ),
+      brokenWorkspaceRules: await this.attempt(
+        "the notification rules whose channel refused their posts",
+        async (): Promise<Array<SetupHealthWorkspaceRuleFact>> => {
+          return await this.readBrokenWorkspaceRules(projectId);
         },
         [],
       ),
@@ -747,7 +874,7 @@ export default class SetupHealthService {
         },
         [],
       ),
-      fleet: await this.readFleet(projectId, project),
+      fleet: await this.readFleet(projectId, isActiveProduct),
     };
   }
 
@@ -1014,6 +1141,16 @@ export default class SetupHealthService {
             shifts: shifts,
             now: data.now,
             windowEnd: windowEnd,
+            // Its on-call hours, when it covers only those (#12654).
+            onCallHours: ScheduleOnCallHours.getWindowsOfSchedule({
+              coversOnlyActiveHours: schedule.schedule.coversOnlyActiveHours,
+              layers: schedule.layerProps,
+              from: data.now,
+              until: OneUptimeDate.addRemoveDurationInDays(
+                data.now,
+                ON_CALL_HOURS_LOOKAHEAD_DAYS,
+              ),
+            }),
           });
 
         const why: {
@@ -1122,7 +1259,7 @@ export default class SetupHealthService {
     });
   }
 
-  private static async readStatusPageDomains(
+  private static async readStatusPageDomainsRaw(
     projectId: ObjectID,
   ): Promise<Array<SetupHealthDomainFact>> {
     const domains: Array<StatusPageDomain> =
@@ -1135,6 +1272,8 @@ export default class SetupHealthService {
           statusPage: { name: true },
           isCnameVerified: true,
           isCustomCertificate: true,
+          customCertificateExpiresAt: true,
+          certificateNotice: true,
           createdAt: true,
         },
         skip: 0,
@@ -1142,7 +1281,7 @@ export default class SetupHealthService {
         props: { isRoot: true },
       });
 
-    const facts: Array<SetupHealthDomainFact> = domains
+    return domains
       .filter((domain: StatusPageDomain): boolean => {
         return (
           Boolean(idText(domain.id)) && Boolean(idText(domain.statusPageId))
@@ -1157,73 +1296,182 @@ export default class SetupHealthService {
           isCnameVerified: Boolean(domain.isCnameVerified),
           createdAt: isoOf(domain.createdAt),
           isCustomCertificate: Boolean(domain.isCustomCertificate),
+          uploadedCertificateExpiresAt: isoOf(
+            domain.customCertificateExpiresAt,
+          ),
+          certificateNotice: certificateNoticeOf(domain.certificateNotice),
           certificate: null,
         };
       });
-
-    return await this.withCertificates(facts);
   }
 
-  /*
-   * Where the free certificates of the verified domains stand, as the
-   * Custom Domains page's Status column reads them: one batch for every
-   * domain (CertificateOrder.getCertificateStates). Not read on an
-   * installation that issues no free certificates - its proxy, or an
-   * uploaded certificate, serves HTTPS - nor for a domain still waiting for
-   * its CNAME record, or served with an uploaded certificate. A read that
-   * fails leaves every certificate unread, so no domain is said to have one
-   * that failed.
-   */
-  private static async withCertificates(
-    facts: Array<SetupHealthDomainFact>,
-  ): Promise<Array<SetupHealthDomainFact>> {
-    const asked: Array<SetupHealthDomainFact> = facts.filter(
-      (domain: SetupHealthDomainFact): boolean => {
-        return (
-          domain.isCnameVerified &&
-          !domain.isCustomCertificate &&
-          Boolean(domain.fullDomain)
-        );
+  private static async readDashboardDomainsRaw(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthDashboardDomainFact>> {
+    const domains: Array<DashboardDomain> = await DashboardDomainService.findBy(
+      {
+        query: { projectId: projectId },
+        select: {
+          _id: true,
+          fullDomain: true,
+          dashboardId: true,
+          dashboard: { name: true },
+          isCnameVerified: true,
+          isCustomCertificate: true,
+          createdAt: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
       },
     );
 
-    if (asked.length === 0 || !issuesFreeCustomDomainCertificates()) {
-      return facts;
+    return domains
+      .filter((domain: DashboardDomain): boolean => {
+        return (
+          Boolean(idText(domain.id)) && Boolean(idText(domain.dashboardId))
+        );
+      })
+      .map((domain: DashboardDomain): SetupHealthDashboardDomainFact => {
+        return {
+          id: idText(domain.id),
+          fullDomain: domain.fullDomain?.toString() || "",
+          dashboardId: idText(domain.dashboardId),
+          dashboardName: domain.dashboard?.name?.toString() || "",
+          isCnameVerified: Boolean(domain.isCnameVerified),
+          createdAt: isoOf(domain.createdAt),
+          isCustomCertificate: Boolean(domain.isCustomCertificate),
+          certificate: null,
+        };
+      });
+  }
+
+  private static async readFormDomainsRaw(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthFormDomainFact>> {
+    const domains: Array<FormDomain> = await FormDomainService.findBy({
+      query: { projectId: projectId },
+      select: {
+        _id: true,
+        fullDomain: true,
+        formId: true,
+        form: { name: true },
+        isCnameVerified: true,
+        isCustomCertificate: true,
+        createdAt: true,
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+      props: { isRoot: true },
+    });
+
+    return domains
+      .filter((domain: FormDomain): boolean => {
+        return Boolean(idText(domain.id)) && Boolean(idText(domain.formId));
+      })
+      .map((domain: FormDomain): SetupHealthFormDomainFact => {
+        return {
+          id: idText(domain.id),
+          fullDomain: domain.fullDomain?.toString() || "",
+          formId: idText(domain.formId),
+          formName: domain.form?.name?.toString() || "",
+          isCnameVerified: Boolean(domain.isCnameVerified),
+          createdAt: isoOf(domain.createdAt),
+          isCustomCertificate: Boolean(domain.isCustomCertificate),
+          certificate: null,
+        };
+      });
+  }
+
+  /*
+   * Where the free certificates of every verified custom domain (status pages,
+   * dashboards, and forms) stand, as the Custom Domains page's Status column
+   * reads them: one batch for every domain (CertificateOrder.getCertificateStates).
+   * Not read on an installation that issues no free certificates - its proxy, or
+   * an uploaded certificate, serves HTTPS - nor for a domain still waiting for
+   * its CNAME record, or served with an uploaded certificate. A read that fails
+   * leaves every certificate unread, so no domain is said to have one that failed.
+   */
+  private static async attachCustomDomainCertificates(data: {
+    statusPageDomains: Array<SetupHealthDomainFact>;
+    dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+    formDomains: Array<SetupHealthFormDomainFact>;
+  }): Promise<{
+    statusPageDomains: Array<SetupHealthDomainFact>;
+    dashboardDomains: Array<SetupHealthDashboardDomainFact>;
+    formDomains: Array<SetupHealthFormDomainFact>;
+  }> {
+    type DomainWithCert = {
+      fullDomain: string;
+      isCnameVerified: boolean;
+      isCustomCertificate?: boolean | undefined;
+      certificate?: SetupHealthDomainCertificateFact | null | undefined;
+    };
+
+    const needsLookup: (domain: DomainWithCert) => boolean = (
+      domain: DomainWithCert,
+    ): boolean => {
+      return (
+        domain.isCnameVerified &&
+        !domain.isCustomCertificate &&
+        Boolean(domain.fullDomain)
+      );
+    };
+
+    const allDomains: Array<DomainWithCert> = [
+      ...data.statusPageDomains,
+      ...data.dashboardDomains,
+      ...data.formDomains,
+    ];
+    const askedDomains: Array<string> = allDomains
+      .filter(needsLookup)
+      .map((domain: DomainWithCert): string => {
+        return domain.fullDomain;
+      });
+
+    if (askedDomains.length === 0 || !issuesFreeCustomDomainCertificates()) {
+      return data;
     }
 
     const states: Map<string, CustomDomainCertificateState> | null =
       await this.attempt(
         "the custom domains' certificates",
         async (): Promise<Map<string, CustomDomainCertificateState>> => {
-          return await CertificateOrder.getCertificateStates(
-            asked.map((domain: SetupHealthDomainFact): string => {
-              return domain.fullDomain;
-            }),
-          );
+          return await CertificateOrder.getCertificateStates(askedDomains);
         },
         null,
       );
 
     if (!states) {
-      return facts;
+      return data;
     }
 
-    return facts.map((domain: SetupHealthDomainFact): SetupHealthDomainFact => {
-      if (!asked.includes(domain)) {
-        return domain;
-      }
+    const applyStates: <T extends DomainWithCert>(
+      domains: Array<T>,
+    ) => Array<T> = <T extends DomainWithCert>(domains: Array<T>): Array<T> => {
+      return domains.map((domain: T): T => {
+        if (!needsLookup(domain)) {
+          return domain;
+        }
 
-      const state: CustomDomainCertificateState | undefined = states.get(
-        CertificateOrder.normalizeDomain(domain.fullDomain),
-      );
+        const state: CustomDomainCertificateState | undefined = states.get(
+          CertificateOrder.normalizeDomain(domain.fullDomain),
+        );
 
-      const certificate: SetupHealthDomainCertificateFact = {
-        expiresAt: isoOf(state?.certificateExpiresAt),
-        hasOrderFailed: Boolean(state?.lastOrderError),
-      };
+        const certificate: SetupHealthDomainCertificateFact = {
+          expiresAt: isoOf(state?.certificateExpiresAt),
+          hasOrderFailed: Boolean(state?.lastOrderError),
+        };
 
-      return { ...domain, certificate: certificate };
-    });
+        return { ...domain, certificate: certificate };
+      });
+    };
+
+    return {
+      statusPageDomains: applyStates(data.statusPageDomains),
+      dashboardDomains: applyStates(data.dashboardDomains),
+      formDomains: applyStates(data.formDomains),
+    };
   }
 
   /*
@@ -1267,23 +1515,14 @@ export default class SetupHealthService {
   }
 
   /*
-   * Fleet runtimes and connections (#11670): only queried for products that
-   * are enabled on the server, visible in the project, and actually in use,
-   * so projects that do not use a product incur zero queries and zero noise.
+   * Which products are enabled on the server, visible in the project, and
+   * actually in use, so projects that do not use a product incur zero queries
+   * and zero noise.
    */
-  private static async readFleet(
+  private static async readActiveProductChecker(
     projectId: ObjectID,
     project: Project | null,
-  ): Promise<SetupHealthFleetFacts> {
-    const empty: SetupHealthFleetFacts = {
-      serverVersion: AppVersion || null,
-      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
-      probes: [],
-      runners: [],
-      resources: [],
-      connections: [],
-    };
-
+  ): Promise<((product: ProductKey) => boolean) | null> {
     const usage: ProjectUsage | null = await this.attempt(
       "the project's active products",
       async (): Promise<ProjectUsage> => {
@@ -1293,7 +1532,7 @@ export default class SetupHealthService {
     );
 
     if (!usage) {
-      return empty;
+      return null;
     }
 
     const offProducts: Array<ProductKey> = await this.attempt(
@@ -1308,15 +1547,36 @@ export default class SetupHealthService {
       parseProjectProductSettings(project?.productSettings),
     );
 
-    const isActive: (product: ProductKey) => boolean = (
-      product: ProductKey,
-    ): boolean => {
+    return (product: ProductKey): boolean => {
       return (
         usage[product] === true &&
         !offProducts.includes(product) &&
         !hiddenProducts.includes(product)
       );
     };
+  }
+
+  /*
+   * Fleet runtimes and connections (#11670): only queried for products that
+   * are enabled on the server, visible in the project, and actually in use,
+   * so projects that do not use a product incur zero queries and zero noise.
+   */
+  private static async readFleet(
+    projectId: ObjectID,
+    isActive: ((product: ProductKey) => boolean) | null,
+  ): Promise<SetupHealthFleetFacts> {
+    const empty: SetupHealthFleetFacts = {
+      serverVersion: AppVersion || null,
+      hostCollectorLatestVersion: HOST_COLLECTOR_PINNED_VERSION,
+      probes: [],
+      runners: [],
+      resources: [],
+      connections: [],
+    };
+
+    if (!isActive) {
+      return empty;
+    }
 
     const [
       probes,
@@ -1651,6 +1911,87 @@ export default class SetupHealthService {
     };
   }
 
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail, as
+   * their sending health says (#12937): only those. What the provider said
+   * is read with them, and kept to the readers who may read it
+   * (readReadable's detailIds).
+   */
+  private static async readProjectSenders(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthProjectSenderFact>> {
+    const senders: Array<SetupHealthProjectSenderFact> = [];
+
+    const twilioConfigs: Array<ProjectCallSMSConfig> =
+      await ProjectCallSMSConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, usedFor: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of twilioConfigs) {
+      const health: ProjectSendingHealth = ProjectSendingHealthUtil.readHealth(
+        config.sendingHealth,
+      );
+
+      const failing: ProjectTwilioFailing | null =
+        ProjectSendingHealthUtil.getTwilioFailing(health, config.usedFor);
+
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        health,
+        TWILIO_CONFIG_SENDING_PARTS,
+      );
+
+      if (!failing || !status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectCallSMSConfig,
+        failing: failing,
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    const smtpConfigs: Array<ProjectSmtpConfig> =
+      await ProjectSmtpConfigService.findBy({
+        query: { projectId: projectId },
+        select: { _id: true, name: true, sendingHealth: true },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    for (const config of smtpConfigs) {
+      const status: ProjectSenderStatus = ProjectSendingHealthUtil.getStatus(
+        ProjectSendingHealthUtil.readHealth(config.sendingHealth),
+        SMTP_CONFIG_SENDING_PARTS,
+      );
+
+      if (!status.failingSince) {
+        continue;
+      }
+
+      senders.push({
+        id: idText(config.id),
+        name: config.name?.toString() || "",
+        kind: SetupHealthRecordKind.ProjectSmtpConfig,
+        failing: "",
+        failingSince: status.failingSince,
+        lastFailure: status.lastFailure,
+        errorCode: status.errorCode,
+      });
+    }
+
+    return senders;
+  }
+
   // How many owners the project has, and how many members who accepted.
   private static async readOwners(
     projectId: ObjectID,
@@ -1681,14 +2022,22 @@ export default class SetupHealthService {
     };
   }
 
-  // The chat workspaces the project connected, and the rules that post to each.
+  /*
+   * The chat workspaces the project connected, the rules that post to
+   * each, and whether its connection stopped taking posts (#12939).
+   */
   private static async readWorkspaces(
     projectId: ObjectID,
   ): Promise<Array<SetupHealthWorkspaceFact>> {
     const tokens: Array<WorkspaceProjectAuthToken> =
       await WorkspaceProjectAuthTokenService.findBy({
         query: { projectId: projectId },
-        select: { workspaceType: true },
+        select: {
+          _id: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
@@ -1717,6 +2066,22 @@ export default class SetupHealthService {
 
     return connected.map(
       (workspaceType: WorkspaceType): SetupHealthWorkspaceFact => {
+        const connections: Array<WorkspaceProjectAuthToken> = tokens.filter(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return token.workspaceType === workspaceType;
+          },
+        );
+
+        // The connection that stopped taking posts, if one did.
+        const broken: WorkspaceProjectAuthToken | undefined = connections.find(
+          (token: WorkspaceProjectAuthToken): boolean => {
+            return Boolean(token.brokenSince);
+          },
+        );
+
+        const connection: WorkspaceProjectAuthToken | undefined =
+          broken || connections[0];
+
         return {
           workspaceType: workspaceType,
           workspaceName: getWorkspaceTypeDisplayName(workspaceType),
@@ -1725,9 +2090,58 @@ export default class SetupHealthService {
               return rule.workspaceType === workspaceType;
             },
           ).length,
+          connectionId: idText(connection?.id) || undefined,
+          brokenSince: broken?.brokenSince
+            ? OneUptimeDate.toString(broken.brokenSince)
+            : null,
+          brokenReason: broken?.brokenReason || null,
         };
       },
     );
+  }
+
+  /*
+   * The notification rules whose channel refused their posts (#12939), as
+   * the posts wrote them (WorkspaceBrokenState): only those.
+   */
+  private static async readBrokenWorkspaceRules(
+    projectId: ObjectID,
+  ): Promise<Array<SetupHealthWorkspaceRuleFact>> {
+    const rules: Array<WorkspaceNotificationRule> =
+      await WorkspaceNotificationRuleService.findBy({
+        query: {
+          projectId: projectId,
+          brokenSince: QueryHelper.notNull(),
+        },
+        select: {
+          _id: true,
+          name: true,
+          workspaceType: true,
+          brokenSince: true,
+          brokenReason: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    const facts: Array<SetupHealthWorkspaceRuleFact> = [];
+
+    for (const rule of rules) {
+      if (!rule.id || !rule.brokenSince || !rule.workspaceType) {
+        continue;
+      }
+
+      facts.push({
+        id: idText(rule.id),
+        name: rule.name?.toString() || "",
+        workspaceType: rule.workspaceType,
+        brokenSince: OneUptimeDate.toString(rule.brokenSince),
+        brokenReason: rule.brokenReason || null,
+      });
+    }
+
+    return facts;
   }
 
   // The project's dismissals of setup health findings.
@@ -1878,6 +2292,30 @@ export default class SetupHealthService {
           });
         },
       ),
+      dashboardIds: await readIds(
+        SetupHealthRecordKind.Dashboard,
+        async (ids: Array<ObjectID>): Promise<Array<Dashboard>> => {
+          return await DashboardService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      formIds: await readIds(
+        SetupHealthRecordKind.Form,
+        async (ids: Array<ObjectID>): Promise<Array<Form>> => {
+          return await FormService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
       ingestionKeyIds: await readIds(
         SetupHealthRecordKind.TelemetryIngestionKey,
         async (ids: Array<ObjectID>): Promise<Array<TelemetryIngestionKey>> => {
@@ -1928,6 +2366,123 @@ export default class SetupHealthService {
           });
         },
       ),
+      // A project's own Twilio configs and mail servers (#12937).
+      projectCallSmsConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectCallSMSConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectCallSMSConfig>> => {
+          return await ProjectCallSMSConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      projectSmtpConfigIds: await readIds(
+        SetupHealthRecordKind.ProjectSmtpConfig,
+        async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+          return await ProjectSmtpConfigService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      // The project's Slack and Microsoft Teams connections and rules (#12939).
+      workspaceConnectionIds: await readIds(
+        SetupHealthRecordKind.WorkspaceProjectAuthToken,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceProjectAuthToken>> => {
+          return await WorkspaceProjectAuthTokenService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      workspaceNotificationRuleIds: await readIds(
+        SetupHealthRecordKind.WorkspaceNotificationRule,
+        async (
+          ids: Array<ObjectID>,
+        ): Promise<Array<WorkspaceNotificationRule>> => {
+          return await WorkspaceNotificationRuleService.findBy({
+            query: idsQuery(ids),
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: data.props,
+          });
+        },
+      ),
+      /*
+       * What Twilio or a mail server said, for whoever may read a config's
+       * sending health - its owners and admins: asked for it, anybody else
+       * is refused, and reads none. What Slack or Microsoft Teams said of a
+       * connection or a rule's channel, for whoever may read why it broke
+       * (#12939).
+       */
+      detailIds: new Set<string>([
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectCallSMSConfig,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<ProjectCallSMSConfig>> => {
+            return await ProjectCallSMSConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.ProjectSmtpConfig,
+          async (ids: Array<ObjectID>): Promise<Array<ProjectSmtpConfig>> => {
+            return await ProjectSmtpConfigService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, sendingHealth: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceProjectAuthToken>> => {
+            return await WorkspaceProjectAuthTokenService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+        ...(await readIds(
+          SetupHealthRecordKind.WorkspaceNotificationRule,
+          async (
+            ids: Array<ObjectID>,
+          ): Promise<Array<WorkspaceNotificationRule>> => {
+            return await WorkspaceNotificationRuleService.findBy({
+              query: idsQuery(ids),
+              select: { _id: true, brokenReason: true },
+              skip: 0,
+              limit: LIMIT_PER_PROJECT,
+              props: data.props,
+            });
+          },
+        )),
+      ]),
       probeIds: await readIds(
         SetupHealthRecordKind.Probe,
         async (ids: Array<ObjectID>): Promise<Array<Probe>> => {

@@ -91,6 +91,8 @@ Runbook-körningar körs i BullMQ-kön `Runbook`. Varje Worker-process kör som 
 
 När ett manuellt steg bockas av via API:et köas körningen igen för att fortsätta från nästa steg. Den väntar som `Scheduled` tills en Worker tar den igen, och en köad körning misslyckas aldrig för att den väntar.
 
+En köad körnings jobb kan gå förlorat innan en Worker tar det: Valkey startade om utan att behålla sina data, eller jobbet misslyckades innan körningen markerades som Running. Var femte minut letar OneUptime efter jobbet för varje körning som har väntat i fem minuter eller mer. När jobbet är borta köas körningen igen, så att den startar inom tio minuter, och dess sida säger när. En körning vars jobb går förlorat igen efter att den har köats om tre gånger, eller som då hade väntat i ett dygn, misslyckas med orsaken, så att den inte längre håller upp sin runbooks schema. En körning vars jobb fortfarande finns i kön lämnas i fred, hur länge den än väntar.
+
 ## Härdningsanteckningar
 
 - **JavaScript, Bash, SSH och kubectl** körs på en Runner-värd som du styr, inte på OneUptime Worker. JavaScript körs i ett eget `isolated-vm`-isolat med 128 MB minne och utan åtkomst till Runnerns filsystem eller processer; det kan göra HTTP-begäranden med `axios`, men begäranden till privata nätverk, loopback- och link-local-adresser avvisas. Bash körs via `bash -c`, med en tidsgräns som upprätthålls på Runnern. Ett JavaScript-steg som inte väljer någon körs på projektets standard-Runner eller, om ingen är angiven, på en global Runner.

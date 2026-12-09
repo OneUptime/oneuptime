@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import IoTDeviceService from "Common/Server/Services/IoTDeviceService";
@@ -49,7 +50,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 RunCron(
   "IoT:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await IoTFleetService.markDisconnectedFleets();
@@ -57,6 +62,7 @@ RunCron(
         logger.error(
           `IoT:CleanupStaleResources: markDisconnectedFleets failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -115,6 +121,7 @@ RunCron(
             logger.error(
               `IoT:CleanupStaleResources: stale inventory cleanup failed for fleet ${fleet._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -137,6 +144,7 @@ RunCron(
       logger.error(
         `IoT:CleanupStaleResources cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

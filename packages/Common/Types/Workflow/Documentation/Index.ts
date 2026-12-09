@@ -10,7 +10,9 @@
 import ComponentMetadata, { NodeDataProp } from "../Component";
 import ComponentID from "../ComponentID";
 import { getAIGenerateTextDocumentation } from "./AIDocumentation";
+import { getRequestApprovalDocumentation } from "./ApprovalDocumentation";
 import { getOpenStackProposeFixDocumentation } from "./OpenStackDocumentation";
+import { getVerifyProductionHealthDocumentation } from "./ProductionVerifyDocumentation";
 import {
   getApiDeleteDocumentation,
   getApiGetByIdDocumentation,
@@ -106,6 +108,8 @@ export const BUILT_IN_COMPONENT_DOCUMENTATION: Record<
   [ComponentID.WorkflowRun]: getExecuteWorkflowDocumentation,
   [ComponentID.RunbookRun]: getRunRunbookDocumentation,
   [ComponentID.Sleep]: getSleepDocumentation,
+  [ComponentID.RequestApproval]: getRequestApprovalDocumentation,
+  [ComponentID.VerifyProductionHealth]: getVerifyProductionHealthDocumentation,
   [ComponentID.GetFilesFromMarkdown]: getGetFilesFromMarkdownDocumentation,
   [ComponentID.GetAttachmentsFromRecord]:
     getGetAttachmentsFromRecordDocumentation,

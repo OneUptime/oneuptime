@@ -317,7 +317,8 @@ let tables: MonitorRecordTables;
 let http: Server;
 let origin: string;
 let queue: ReturnType<typeof Queue.getQueue>;
-const workers: Array<ReturnType<typeof QueueWorker.getWorker>> = [];
+const workers: Array<NonNullable<ReturnType<typeof QueueWorker.getWorker>>> =
+  [];
 const secretKeys: Array<string> = [];
 
 function sleep(ms: number): Promise<void> {
@@ -394,7 +395,7 @@ function startWorker(concurrency: number = 1): void {
         }
       },
       { concurrency: concurrency },
-    ),
+    )!,
   );
 }
 
@@ -562,7 +563,7 @@ afterEach(async () => {
   await Promise.all(
     workers
       .splice(0)
-      .map((worker: ReturnType<typeof QueueWorker.getWorker>) => {
+      .map((worker: NonNullable<ReturnType<typeof QueueWorker.getWorker>>) => {
         return worker.close(true);
       }),
   );

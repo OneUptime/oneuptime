@@ -1,5 +1,6 @@
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { EVERY_DAY } from "Common/Utils/CronTime";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import fs from "fs";
 import path from "path";
 /*
@@ -159,6 +160,7 @@ describe("certificate cleanup job - what it runs", () => {
     expect(mockRemoveExpiredCertificatesNobodyOwns).toHaveBeenCalledTimes(1);
     expect(mockRemoveExpiredCertificatesNobodyOwns).toHaveBeenCalledWith({
       owners: OWNERS,
+      deadline: expect.any(JobDeadline),
     });
 
     const failure: Error = new Error("lookup failed");

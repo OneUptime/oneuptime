@@ -79,6 +79,8 @@ In **Permissions & events**, imposta questi **Repository permissions**:
 | Pull requests | Read and write | Aprire e aggiornare pull request, e pubblicare revisioni |
 | Issues | Read and write | Pubblicare i commenti dell'app, **anche nelle pull request**, la cui conversazione GitHub fa passare dall'API delle issue |
 | Checks | Read and write | Facoltativo. Leggere il risultato della CI delle pull request di correzione, e aggiungere un check a ogni revisione di produzione. Con Read-only il risultato della CI viene letto ma nessun check viene aggiunto; senza, lo stato di CI delle pull request di correzione resta non verificato |
+| Actions | Read-only | Facoltativo. Leggere i log dei job di GitHub Actions falliti di una pull request di correzione, per riparare la sua CI. Senza, una riparazione legge solo ciò che riportano i check falliti |
+| Deployments | Read-only | Facoltativo. Ricevere lo stato finale di ogni deployment di GitHub, per registrarlo come deploy |
 | Metadata | Read-only | Metadati di base del repository (richiesti da GitHub) |
 
 **È Issues: Read and write a rendere interattiva l'app.** Senza di esso, le menzioni vengono ricevute e poi falliscono in silenzio quando l'app prova a rispondere: GitHub serve i commenti delle conversazioni delle pull request dall'API delle issue, quindi questo solo permesso decide ogni risposta che l'app scrive. Vedi [Lavorare con OneUptime da GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ OneUptime usa due gruppi di eventi, che svolgono compiti diversi.
 
 **Sincronizzazione dei repository**: `installation` e `installation_repositories`. Le GitHub App li ricevono automaticamente; tengono l'insieme dei repository connessi allineato a dove è installata l'app.
 
-**L'app interattiva**: a questi bisogna iscriversi esplicitamente, e ognuno abilita un modo preciso di affidare lavoro all'app:
+**L'app interattiva**: a questi bisogna iscriversi esplicitamente, e ognuno abilita qualcosa di preciso:
 
 | Evento | Cosa abilita |
 | --- | --- |
+| **Check run** | riparare una pull request di correzione la cui CI fallisce: OneUptime legge ciò che riporta il check fallito e fa push di una correzione sul branch della pull request, al massimo due volte. GitHub offre questo evento solo a un'app con il permesso **Checks** |
 | **Check suite** | leggere il risultato della CI di una pull request di correzione appena la sua CI finisce. GitHub offre questo evento solo a un'app con il permesso **Checks** |
+| **Deployment status** | registrare in [Deploy e modifiche](/docs/telemetry/change-events) ogni deployment di GitHub che termina (`success`, `failure`, `error` o `inactive`). GitHub offre questo evento solo a un'app con il permesso **Deployments** |
 | **Issue comment** | i comandi `@mention` nelle issue **e** nelle pull request |
 | **Issues** | assegnare una issue all'app, e la label di attivazione del repository |
 | **Pull request** | chiedere una revisione all'app, e le revisioni di produzione delle pull request quando si aprono e cambiano |
 | **Pull request review** | una menzione scritta nel corpo di una revisione inviata |
 | **Pull request review comment** | una menzione in un commento inline nel diff |
+| **Release** | registrare in [Deploy e modifiche](/docs/telemetry/change-events) ogni release pubblicata, con il suo tag, il suo commit e le pull request che nomina |
+| **Workflow run** | riparare una pull request di correzione il cui flusso di lavoro di GitHub Actions fallisce, a partire dai log dei suoi job falliti. GitHub offre questo evento solo a un'app con il permesso **Actions** |
 
 Se nessuno di questi è sottoscritto, la GitHub App connette comunque i repository e apre comunque pull request di correzione da OneUptime, ma non risponde mai a nulla di ciò che viene scritto in GitHub. È la causa più comune di "il bot mi ignora". Vedi [Lavorare con OneUptime da GitHub](/docs/ai/github-app) per quali sono i comandi e chi può darli.
 
-Gli altri eventi (**Push**, **Workflow run**) vengono confermati e ignorati; iscriversi non abilita notifiche né automazione CI/CD.
+Gli altri eventi, come **Push**, vengono confermati e ignorati; iscriversi non abilita nulla.
 
 ### Scegli dove può essere installata l'app
 

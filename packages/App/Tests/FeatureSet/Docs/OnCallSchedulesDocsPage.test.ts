@@ -22,6 +22,7 @@ import {
 } from "Common/Types/OnCallDutyPolicy/ScheduleLayerDefaults";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ScheduleLayerChanges from "Common/Server/Utils/OnCall/ScheduleLayerChanges";
+import { ON_CALL_HOURS_LOOKAHEAD_DAYS } from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import {
   SCHEDULE_LAYERS_READ_ROUTE,
   SCHEDULE_LAYERS_SAVE_ROUTE,
@@ -288,6 +289,95 @@ const HOLIDAY_EXAMPLE_FACTS: Array<string> = [
   "(.ics)",
 ];
 
+/*
+ * "On-call hours" (#12654): a schedule that has somebody on call only
+ * during its layers' active hours, said by one switch on its Overview - each
+ * label with the file that draws it, so a renamed switch or pill fails here
+ * rather than leaving the docs naming one nobody sees.
+ */
+const SCHEDULE_OVERVIEW_FILE: string =
+  "App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Index.tsx";
+const ON_CALL_HOURS_COPY_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/ScheduleOnCallHoursCopy.ts";
+const FINAL_SCHEDULE_SUMMARY_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/FinalScheduleSummary.tsx";
+const TIMELINE_ROW_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineRow.tsx";
+const WAITING_RUN_LINE_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/WaitingRunLine.tsx";
+const LAYER_CONFIG_FORM_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx";
+const RUN_STATUS_FILE: string =
+  "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus.ts";
+
+const ON_CALL_HOURS_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
+  {
+    label: "Overview",
+    drawnBy: [SCHEDULE_SIDE_MENU_FILE, 'title: "Overview"'],
+  },
+  {
+    label: "Only during the layers' active hours",
+    drawnBy: [
+      ON_CALL_HOURS_COPY_FILE,
+      `switchTitle: translationKey("Only during the layers' active hours")`,
+    ],
+  },
+  {
+    label: "On-Call Hours",
+    drawnBy: [
+      ON_CALL_HOURS_COPY_FILE,
+      'cardTitle: translationKey("On-Call Hours")',
+    ],
+  },
+  {
+    label: "Active hours",
+    drawnBy: [
+      LAYER_CONFIG_FORM_FILE,
+      'translator.translateText("Active hours")',
+    ],
+  },
+  {
+    label: "Holidays",
+    drawnBy: [LAYER_HOLIDAYS_FIELD_FILE, 'translationKey("Holidays")'],
+  },
+  {
+    label: "Off hours",
+    drawnBy: [
+      FINAL_SCHEDULE_SUMMARY_FILE,
+      'translator.translateText("Off hours")',
+    ],
+  },
+  {
+    label: TIMELINE_PAGE_TITLE,
+    drawnBy: [ON_CALL_SIDE_MENU_FILE, `title: "${TIMELINE_PAGE_TITLE}"`],
+  },
+  {
+    label: PAGE_TITLE,
+    drawnBy: [ON_CALL_SIDE_MENU_FILE, `title: "${PAGE_TITLE}"`],
+  },
+  { label: "Waiting", drawnBy: [RUN_STATUS_FILE, 'Waiting = "Waiting"'] },
+  { label: "Layers", drawnBy: [SCHEDULE_SIDE_MENU_FILE, 'title: "Layers"'] },
+];
+
+// The sections the tests read by place: the new one before the API's.
+const ON_CALL_HOURS_SECTION: number = 4;
+const API_SECTION: number = 5;
+
+// The office of the issue, in every language.
+const ON_CALL_HOURS_EXAMPLE_FACTS: Array<string> = [
+  "08:00",
+  "16:00",
+  String(ON_CALL_HOURS_LOOKAHEAD_DAYS),
+];
+
+// The API of a schedule's on-call hours, in every language.
+const ON_CALL_HOURS_API_FACTS: Array<string> = [
+  "`coversOnlyActiveHours`",
+  "`false`",
+  "`true`",
+  "`rosterOffHoursUntil`",
+];
+
 // Persian pages write their numbers in Persian digits: read them as Latin ones.
 function withLatinDigits(text: string): string {
   return text.replace(/[\u06F0-\u06F9]/g, (digit: string): string => {
@@ -500,7 +590,7 @@ describe("the On-Call Schedules docs page", () => {
     const pageSections: Array<{ heading: string; body: string }> =
       sections(ENGLISH);
 
-    it("has its five sections and its next steps, in order", () => {
+    it("has its six sections and its next steps, in order", () => {
       expect(
         pageSections.map((section: { heading: string }): string => {
           return section.heading;
@@ -510,6 +600,7 @@ describe("the On-Call Schedules docs page", () => {
         "Layers",
         "When someone is away",
         "Holidays",
+        "On-call hours",
         "Creating schedules with the API or Terraform",
         "Next steps",
       ]);
@@ -708,7 +799,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("gives the API: the routes, the misc data keys the server reads and the rotation's shape", () => {
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       for (const fact of [
         SCHEDULES_ROUTE,
@@ -747,7 +838,7 @@ describe("the On-Call Schedules docs page", () => {
      * are quiet (#7813): the page says how long, as the server waits it.
      */
     it("gives the API that saves a schedule's layers in one call, all or nothing, held to the version read", () => {
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       for (const fact of SAVE_LAYERS_FACTS) {
         expect({ fact, found: api.includes(fact) }).toEqual({
@@ -798,7 +889,7 @@ describe("the On-Call Schedules docs page", () => {
 
     it("REGRESSION #11455: says a weekly window is on call on the days it names, and what a write, the upgrade and a new time zone do", () => {
       const layers: string = pageSections[1]!.body;
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       expect(layers).toContain("the days it shows are the days it is on call");
       expect(layers).toContain(
@@ -831,7 +922,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("REGRESSION #11456: says restictionType in answers is deprecated, and when answers stop carrying it", () => {
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       expect(api).toContain(
         "`restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.",
@@ -905,7 +996,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("gives the API of holiday calendars: their routes, a holiday's dates, the write-only link and a layer's calendar (#12639)", () => {
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       for (const fact of HOLIDAY_API_FACTS) {
         expect({ fact, found: api.includes(fact) }).toEqual({
@@ -934,7 +1025,7 @@ describe("the On-Call Schedules docs page", () => {
     });
 
     it("says a change made through the API is told once, after the quiet period the server waits", () => {
-      const api: string = pageSections[4]!.body;
+      const api: string = pageSections[API_SECTION]!.body;
 
       expect(api).toContain(
         "is told as one change: who is on call is worked out once the layers have had no change for half a minute",
@@ -945,12 +1036,108 @@ describe("the On-Call Schedules docs page", () => {
       );
       expect(ScheduleLayerChanges.QUIET_PERIOD_IN_SECONDS).toBe(30);
     });
+
+    it("REGRESSION #12654: says how a schedule covers only its layers' active hours, with the switch the Overview draws", () => {
+      const hours: string = pageSections[ON_CALL_HOURS_SECTION]!.body;
+
+      for (const entry of ON_CALL_HOURS_LABELS) {
+        expect(readRepoFile(entry.drawnBy[0]!)).toContain(entry.drawnBy[1]!);
+        expect({
+          label: entry.label,
+          found: hours.includes(`**${entry.label}**`),
+        }).toEqual({ label: entry.label, found: true });
+      }
+
+      // The card and its switch are the schedule's Overview's.
+      const overview: string = readRepoFile(SCHEDULE_OVERVIEW_FILE);
+      expect(overview).toContain(
+        "cardTitle={ScheduleOnCallHoursCopy.cardTitle}",
+      );
+      expect(overview).toContain("title={ScheduleOnCallHoursCopy.switchTitle}");
+
+      // Off hours, as the timeline's row and the schedules list say it too.
+      expect(readRepoFile(TIMELINE_ROW_FILE)).toContain(
+        'translator.translateText("Off hours")',
+      );
+      expect(readRepoFile(SCHEDULES_PAGE_FILE)).toContain('text="Off hours"');
+
+      // The issue's office: every evening and weekend was called a gap.
+      expect(hours).toContain(
+        "whose layers are active Monday to Friday from 08:00 to 16:00, that makes every evening and weekend a gap",
+      );
+
+      // Off for every schedule there is, and saved when it is switched.
+      expect(
+        new OnCallDutyPolicySchedule().getTableColumnMetadata(
+          "coversOnlyActiveHours",
+        ).defaultValue,
+      ).toBe(false);
+      expect(hours).toContain(
+        "it is off for every schedule until you turn it on",
+      );
+      expect(hours).toContain("It is saved as soon as you switch it");
+
+      // What the hours are: the layers' windows, from their start, off their holidays.
+      expect(hours).toContain(
+        "the hours at least one of its layers is active: each layer's **Active hours**, from when the layer starts, leaving out its **Holidays**",
+      );
+
+      // A gap inside the hours is still one.
+      expect(hours).toContain(
+        "A gap inside the on-call hours is still a gap, and is warned of as before.",
+      );
+    });
+
+    it("REGRESSION #12654: says a page that reaches nobody in off hours waits for the hours, and pages from the first rule", () => {
+      const hours: string = pageSections[ON_CALL_HOURS_SECTION]!.body;
+
+      expect(hours).toContain("No page is dropped because of off hours.");
+      expect(hours).toContain(
+        "its run waits as **Waiting**, says when paging starts, and pages again from the first escalation rule when the schedule's on-call hours begin",
+      );
+      expect(hours).toContain(
+        "If the incident or alert is acknowledged or resolved first, the run ends without paging.",
+      );
+      expect(hours).toContain("A test page does not wait");
+
+      // The run's status line, as the Execution Logs draw it.
+      expect(readRepoFile(WAITING_RUN_LINE_FILE)).toContain(
+        '"Waiting for on-call hours. Paging starts {{time}}."',
+      );
+
+      // Hours further off than paging looks are no off hours.
+      expect(hours).toContain(
+        `On-call hours that do not begin again within ${ON_CALL_HOURS_LOOKAHEAD_DAYS} days are not off hours`,
+      );
+    });
+
+    it("REGRESSION #12654: gives the API of a schedule's on-call hours: the switch's column, and the read-only moment they begin", () => {
+      const api: string = pageSections[API_SECTION]!.body;
+
+      for (const fact of ON_CALL_HOURS_API_FACTS) {
+        expect({ fact, found: api.includes(fact) }).toEqual({
+          fact,
+          found: true,
+        });
+      }
+
+      // The moment the hours begin is written by OneUptime only.
+      const access: { create: Array<unknown>; update: Array<unknown> } =
+        new OnCallDutyPolicySchedule().getColumnAccessControlFor(
+          "rosterOffHoursUntil",
+        ) as { create: Array<unknown>; update: Array<unknown> };
+
+      expect(access.create).toEqual([]);
+      expect(access.update).toEqual([]);
+      expect(api).toContain("`rosterOffHoursUntil` is read-only");
+    });
   });
 
   /*
-   * Each translation has the same five sections, names the form, the away
-   * section's and the holidays section's controls with the words that
-   * language's dashboard shows, and gives the same API facts.
+   * Each translation has the same six sections, names the form, the away
+   * section's, the holidays section's and the on-call hours section's
+   * controls with the words that language's dashboard shows, and gives the
+   * same API facts.
    */
   describe("in every docs language", () => {
     it("is mirrored in every docs language", () => {
@@ -972,9 +1159,9 @@ describe("the On-Call Schedules docs page", () => {
         const pageSections: Array<{ heading: string; body: string }> =
           sections(page);
 
-        expect(pageSections).toHaveLength(6);
+        expect(pageSections).toHaveLength(7);
 
-        // One title, five sections and the next steps, nothing deeper.
+        // One title, six sections and the next steps, nothing deeper.
         expect(page.match(/^# /gm)).toHaveLength(1);
         expect(page.match(/^### /gm)).toBeNull();
 
@@ -982,7 +1169,33 @@ describe("the On-Call Schedules docs page", () => {
         const layers: string = pageSections[1]!.body;
         const away: string = pageSections[2]!.body;
         const holidays: string = pageSections[3]!.body;
-        const api: string = pageSections[4]!.body;
+        const hours: string = pageSections[ON_CALL_HOURS_SECTION]!.body;
+        const api: string = pageSections[API_SECTION]!.body;
+
+        // On-call hours (#12654): the switch, its card, and what off hours look like.
+        for (const entry of ON_CALL_HOURS_LABELS) {
+          expect({
+            lang,
+            label: entry.label,
+            found: hours.includes(`**${dashboard[entry.label]}**`),
+          }).toEqual({ lang, label: entry.label, found: true });
+        }
+
+        for (const fact of ON_CALL_HOURS_EXAMPLE_FACTS) {
+          expect({
+            lang,
+            fact,
+            found: withLatinDigits(hours).includes(fact),
+          }).toEqual({ lang, fact, found: true });
+        }
+
+        for (const fact of ON_CALL_HOURS_API_FACTS) {
+          expect({ lang, fact, found: api.includes(fact) }).toEqual({
+            lang,
+            fact,
+            found: true,
+          });
+        }
 
         // Holidays (#12639): the menu, the pages' buttons and fields, the layer's choice.
         for (const entry of HOLIDAY_LABELS) {

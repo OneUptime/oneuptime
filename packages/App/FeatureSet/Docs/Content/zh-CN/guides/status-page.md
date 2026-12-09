@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 所有套餐都包含自定义域名及其免费的 SSL 证书。Free 套餐每个项目只有一个状态页面：如果你已经有一个，请打开它的 **自定义域名**，从添加域名的那一步开始。新的状态页面是公开的；要将其设为私有，需要 Growth 套餐。
 @tab 自托管
-你的服务器需要一个专属的主机名，例如 `oneuptime.example.com`，它有一条指向服务器的 A 记录，并在 80 和 443 端口上响应。在 `config.env` 中把它设为 `STATUS_PAGE_CNAME_RECORD`（在 Helm chart 中为 `statusPage.cnameRecord`），替换那里的示例值。免费证书还需要 `LETS_ENCRYPT_ACCOUNT_KEY`（`letsEncrypt.accountKey`）：一个用 openssl 生成并以 base64 编码的私钥。修改后重启 OneUptime。**添加自定义域名** 会先检查服务器，并列出仍然缺少的内容。
+你的服务器需要一个专属的主机名，例如 `oneuptime.example.com`，它有一条指向服务器的 A 记录，并在 80 和 443 端口上响应。在 `config.env` 中把它设为 `STATUS_PAGE_CNAME_RECORD`（在 Helm chart 中为 `statusPage.cnameRecord`），替换那里的示例值。免费证书由 `PROVISION_SSL=true`（`ssl.provision`）开启；在你自己的代理后面时，则由 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（`letsEncrypt.enabled: true`）开启。修改后重启 OneUptime。**添加自定义域名** 会先检查服务器，并列出仍然缺少的内容。
 :::
 
 ## 步骤
@@ -88,11 +88,11 @@ flowchart TB
 :::
 
 :::details 状态显示无法签发免费证书
-如果你的域名上有一条未包含 `letsencrypt.org` 的 CAA 记录，它会阻止签发证书。在自托管服务器上，Let's Encrypt 必须能通过 80 端口访问服务器。修复原因即可：OneUptime 会自行不断重试，**DNS 设置** 中的 **立即检查** 也会重新订购证书，每个域名每 15 分钟最多一次。
+状态中会给出 Let's Encrypt 的原因和处理方法，例如未包含 `letsencrypt.org` 的 CAA 记录，或者在自托管服务器上，80 端口未开放。修复原因即可：OneUptime 会自行不断重试，**DNS 设置** 中的 **立即检查** 也会重新订购证书，每个域名每 15 分钟最多一次。
 :::
 
 :::details 自托管：服务器尚未准备好使用自定义域名
-**添加自定义域名** 会显示 **此服务器尚未准备好使用自定义域名**，并为每项仍缺少的内容列出一行，说明要修改什么：也就是 [你需要什么](#你需要什么) 中的设置。没有 `LETS_ENCRYPT_ACCOUNT_KEY` 时，已验证的域名会显示 **已验证。正在使用您自己的代理提供的 HTTPS。** 这时请通过你自己的代理为它提供 HTTPS。[状态页品牌与域名](/docs/status-pages/branding-and-domains#开始之前) 中有详细说明。
+**添加自定义域名** 会显示 **此服务器尚未准备好使用自定义域名**，并为每项仍缺少的内容列出一行，说明要修改什么：也就是 [你需要什么](#你需要什么) 中的设置。没有免费证书时，已验证的域名会显示 **已验证。正在使用您自己的代理提供的 HTTPS。** 这时请通过你自己的代理为它提供 HTTPS。[状态页品牌与域名](/docs/status-pages/branding-and-domains#开始之前) 中有详细说明。
 :::
 
 ## 后续步骤

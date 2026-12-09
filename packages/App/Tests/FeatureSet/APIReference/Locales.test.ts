@@ -130,17 +130,52 @@ describe("locale files", () => {
     LOCALES.map((locale: LocaleFile) => {
       return [locale.code, locale] as [string, LocaleFile];
     }),
-  )("%s leaves no string empty", (_code: string, locale: LocaleFile) => {
-    const blank: Array<string> = Object.entries(locale.ui)
-      .filter(([, value]: [string, string]) => {
-        return typeof value !== "string" || value.trim() === "";
-      })
-      .map(([key]: [string, string]) => {
-        return key;
-      });
+  )(
+    "%s has every pages key English has, and no extra pages key",
+    (_code: string, locale: LocaleFile) => {
+      const englishPages: Array<string> = Object.keys(ENGLISH.pages);
+      const localePages: Array<string> = Object.keys(locale.pages);
 
-    expect(blank).toEqual([]);
-  });
+      expect(localePages).toEqual(englishPages);
+
+      for (const page of englishPages) {
+        const expectedKeys: Array<string> = Object.keys(ENGLISH.pages[page]!);
+        const actualKeys: Array<string> = Object.keys(locale.pages[page] || {});
+
+        expect({ page, keys: actualKeys }).toEqual({
+          page,
+          keys: expectedKeys,
+        });
+      }
+    },
+  );
+
+  it.each(
+    LOCALES.map((locale: LocaleFile) => {
+      return [locale.code, locale] as [string, LocaleFile];
+    }),
+  )(
+    "%s leaves no ui or pages string empty",
+    (_code: string, locale: LocaleFile) => {
+      const blank: Array<string> = Object.entries(locale.ui)
+        .filter(([, value]: [string, string]) => {
+          return typeof value !== "string" || value.trim() === "";
+        })
+        .map(([key]: [string, string]) => {
+          return `ui.${key}`;
+        });
+
+      for (const [page, entries] of Object.entries(locale.pages)) {
+        for (const [key, value] of Object.entries(entries)) {
+          if (typeof value !== "string" || value.trim() === "") {
+            blank.push(`pages.${page}.${key}`);
+          }
+        }
+      }
+
+      expect(blank).toEqual([]);
+    },
+  );
 
   it("translates the strings the new chrome introduced", () => {
     /*

@@ -1385,6 +1385,15 @@ export default class QueryHelper {
     }, {});
   }
 
+  /**
+   * A boolean column that is explicitly FALSE (excludes NULL).
+   */
+  public static isFalse(): FindWhereProperty<any> {
+    return Raw((alias: string) => {
+      return `(${alias} = FALSE)`;
+    }, {});
+  }
+
   /*
    * The SQL a condition this class builds writes for a column (a Raw's
    * generator). Any other condition cannot be written inside another one,

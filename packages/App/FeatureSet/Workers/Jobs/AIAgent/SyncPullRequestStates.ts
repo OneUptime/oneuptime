@@ -37,6 +37,8 @@ import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
+import CiFailureAutoRepair from "Common/Server/Utils/AI/CodeFix/CiFailureAutoRepair";
+import CodeRepositoryLessonStore from "Common/Server/Utils/AI/CodeFix/CodeRepositoryLessonStore";
 
 /**
  * Syncs the state of AI-agent-created pull requests from their host - GitHub,
@@ -254,6 +256,36 @@ export async function syncPullRequestOnCodeHost(data: {
       label: `${pullRequest.repoOrganizationName}/${pullRequest.repoName}#${pullRequest.pullRequestNumber}`,
       taskTypeByRunId: data.taskTypeByRunId,
     });
+
+    /*
+     * Polling backstop for GitLab/Forgejo CI auto-repair (#13179): when an
+     * open OneUptime-authored PR is observed with failing CI, ask
+     * CiFailureAutoRepair whether a bounded repair revision should be queued.
+     */
+    if (
+      read.state === PullRequestState.Open &&
+      read.ci?.conclusion === FixPullRequestCiStatus.Red
+    ) {
+      await CiFailureAutoRepair.tryEnqueueFromPolling({
+        pullRequest,
+        taskTypeByRunId: data.taskTypeByRunId,
+      });
+    }
+
+    /*
+     * Capture repository-level PR learning lessons (#13190) when a tracked AI
+     * pull request transitions to Merged or Closed. Best-effort: never throws.
+     */
+    if (
+      read.state === PullRequestState.Merged ||
+      read.state === PullRequestState.Closed
+    ) {
+      await CodeRepositoryLessonStore.captureFromPullRequestTransition({
+        pullRequest,
+        newState: read.state,
+        mergeCommitSha: read.mergeCommitSha,
+      });
+    }
   } catch (error) {
     // One unreachable pull request must not stop the sweep.
     logger.error(
@@ -291,12 +323,22 @@ RunCron(
           _id: true,
           projectId: true,
           aiRunId: true,
+          title: true,
+          carriedIncidentIds: true,
+          carriedAlertIds: true,
+          securityCaseId: true,
           pullRequestNumber: true,
+          pullRequestState: true,
+          pullRequestUrl: true,
+          codeRepositoryId: true,
           repoOrganizationName: true,
           repoName: true,
           headRefName: true,
+          baseRefName: true,
           ciStatus: true,
           ciStatusAt: true,
+          productionCheck: true,
+          productionBaseline: true,
           codeRepository: {
             _id: true,
             projectId: true,
@@ -535,6 +577,45 @@ RunCron(
           label: `${organizationName}/${repositoryName}#${pullRequest.pullRequestNumber}`,
           taskTypeByRunId: taskTypeByRunId,
         });
+
+        /*
+         * Polling backstop for missed GitHub check_run / workflow_run webhooks
+         * (#13179): when an open OneUptime-authored PR is observed with red CI,
+         * ask CiFailureAutoRepair whether a bounded repair revision is due.
+         */
+        if (
+          merge.state === PullRequestState.Open &&
+          ci?.conclusion === FixPullRequestCiStatus.Red
+        ) {
+          await CiFailureAutoRepair.tryEnqueueFromPolling({
+            pullRequest,
+            installationId,
+            organizationName,
+            repositoryName,
+            taskTypeByRunId,
+          });
+        }
+
+        /*
+         * Capture repository-level PR learning lessons (#13190) when a tracked
+         * AI pull request transitions to Merged or Closed. Best-effort: never
+         * throws.
+         */
+        if (
+          merge.state === PullRequestState.Merged ||
+          merge.state === PullRequestState.Closed
+        ) {
+          await CodeRepositoryLessonStore.captureFromPullRequestTransition({
+            pullRequest,
+            newState: merge.state,
+            mergeCommitSha: merge.mergeCommitSha,
+            gitHub: {
+              installationId,
+              organizationName,
+              repositoryName,
+            },
+          });
+        }
       } catch (error) {
         if (error instanceof GitHubInstallationNotFoundError) {
           deadInstallationIds.add(installationId);

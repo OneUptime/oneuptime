@@ -119,7 +119,7 @@ La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche at
 
 ## Migliorare le metriche e aggiungere quelle mancanti con l'IA
 
-Ogni ora OneUptime esamina le metriche che i vostri servizi hanno inviato nell'ultima ora alla ricerca di quelle che registrano troppi valori, di istogrammi i cui bucket non sono adatti e di servizi molto usati che non inviano metriche per le loro richieste. Registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni ora OneUptime esamina le metriche che i vostri servizi hanno inviato nell'ultima ora alla ricerca di quelle che registrano troppi valori, di istogrammi i cui bucket non sono adatti e di servizi molto usati che non inviano metriche per le loro richieste. Registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 OneUptime legge con attenzione le 10 metriche per cui i vostri servizi hanno inviato più punti dati nell'ora, ciascuna con almeno 1.000 punti, e registra quattro tipi di rilevamento:
 
@@ -134,13 +134,13 @@ Un rilevamento non memorizza mai i valori di un attributo: solo il nome dell'att
 
 ### Attivarlo
 
-**Metriche → IA → Impostazioni** contiene l'interruttore **Migliora le metriche e aggiungi quelle mancanti**, attivo per i nuovi progetti. Con **Abilita IA** disattivato, i problemi nelle vostre metriche vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
+**Metriche → IA → Impostazioni** contiene due interruttori: **Trova problemi nelle metriche e metriche mancanti**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Migliora le metriche e aggiungi quelle mancanti con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, i problemi nelle vostre metriche vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
 OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni problema che trova nelle vostre metriche e apre una pull request per ciascuno che può correggere. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza subito ogni problema nelle tue metriche e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |

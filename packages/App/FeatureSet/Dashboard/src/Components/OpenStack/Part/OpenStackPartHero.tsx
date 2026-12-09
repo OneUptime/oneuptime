@@ -68,12 +68,12 @@ const ICONS: Partial<Record<OpenStackResourceKind, IconProp>> = {
   [OpenStackResourceKind.Stack]: IconProp.Layers,
   [OpenStackResourceKind.ContainerCluster]: IconProp.Kubernetes,
   [OpenStackResourceKind.Share]: IconProp.Folder,
-  [OpenStackResourceKind.LoadBalancer]: IconProp.Globe,
+  [OpenStackResourceKind.LoadBalancer]: IconProp.Scale,
   [OpenStackResourceKind.LoadBalancerPool]: IconProp.Layers,
   [OpenStackResourceKind.Amphora]: IconProp.Server,
   [OpenStackResourceKind.DatabaseInstance]: IconProp.Database,
   [OpenStackResourceKind.ObjectContainer]: IconProp.Cube,
-  [OpenStackResourceKind.DnsZone]: IconProp.Globe,
+  [OpenStackResourceKind.DnsZone]: IconProp.TableCells,
 };
 
 const ACCENTS: Partial<Record<OpenStackResourceKind, ResourcePartAccent>> = {

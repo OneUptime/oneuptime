@@ -47,7 +47,7 @@ Ouvrez les **Paramètres utilisateur**, à droite de la barre située sous la ba
 | **Alertes & notifications** | **Méthodes de notification**, **Comment me joindre**, **Paramètres de notification** et **Préférences e-mail**, qui règle le nombre d'e-mails que représentent vos nouvelles |
 | **Alertes d'astreinte et appels** | **Journaux d'astreinte** : chaque fois que vous avez été alerté dans ce projet, et ce qui a été envoyé; **Numéros de téléphone entrants** : le numéro auquel une politique d'appels entrants vous appelle |
 | **Profil et calendrier** | **Flux de calendrier** : vos permanences dans votre application de calendrier, et des rappels avant qu'elles commencent; **Champs personnalisés** : les informations que votre projet demande à ses membres |
-| **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost** : votre propre compte, dans chaque espace de travail que le projet a connecté |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrix** : votre propre compte, dans chaque espace de travail que le projet a connecté |
 
 **Premiers pas** et **Alertes & notifications** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** n'apparaît que si le projet a connecté Slack, Microsoft Teams ou Mattermost.
 
@@ -69,7 +69,7 @@ Chaque méthode que vous vérifiez ensuite reçoit les mêmes règles : une règ
 
 | Section | Ce qu'elle vérifie |
 | --- | --- |
-| **So we can reach you** | Vous avez une méthode, chaque méthode ajoutée est vérifiée, et au moins l'une d'elles est sur un canal que le projet a activé |
+| **So we can reach you** | Vous avez une méthode, chaque méthode ajoutée est vérifiée, au moins l'une d'elles est sur un canal que le projet a activé, et aucune n'est un numéro ou une adresse e-mail dont les dernières alertes n'ont pas été livrées |
 | **Comment vous souhaitez être alerté** | Chaque gravité a une règle, sur chacun des quatre onglets des **Comment me joindre** |
 | **Staying informed** | Vous êtes prévenu quand une permanence commence, et chaque canal activé dans les **Paramètres de notification** a une méthode vérifiée derrière lui |
 | **Souhaitable** | Un numéro pour les appels entrants, vos comptes Slack et Microsoft Teams, un lien de calendrier et vos champs de profil |
@@ -82,18 +82,18 @@ Chaque méthode que vous vérifiez ensuite reçoit les mêmes règles : une règ
 | --- | --- |
 | **Tout est prêt** | Les alertes vous parviennent, et il ne reste rien à faire |
 | **Il reste quelques éléments à configurer** | Une gravité n'a pas de règle, ou une étape n'est pas encore faite |
-| **Rien ne peut encore vous joindre** | Aucune de vos méthodes n'est utilisable : aucune n'est vérifiée, ou chaque méthode vérifiée est sur un canal que ce projet a désactivé |
+| **Rien ne peut encore vous joindre** | Aucune de vos méthodes n'est utilisable : aucune n'est vérifiée, ou chaque méthode vérifiée est sur un canal que ce projet a désactivé ou est un numéro ou une adresse e-mail dont les dernières alertes n'ont pas été livrées |
 | **Vous êtes configuré et n'êtes pas d'astreinte en ce moment** | Tout est prêt pour le jour où une politique vous nommera |
 
 Tant qu'une étape reste à faire, les **Paramètres utilisateur** s'ouvrent sur cette liste, et sur **Méthodes de notification** une fois qu'il ne reste plus rien d'essentiel. Un lien vers une autre page des **Paramètres utilisateur** ouvre toujours cette page.
 
-Quand vous êtes dans une politique d'astreinte et que votre configuration n'est pas terminée, la cloche en haut de chaque page affiche **Terminez la configuration de vos notifications**, et pourquoi : rien ne peut vous joindre, une gravité n'a pas de règle, ou votre projet demande un moyen téléphonique que vous n'avez pas vérifié. Elle ouvre cette liste, ou **Comment me joindre** pour le téléphone. **Masquer pendant une semaine** la masque dans ce navigateur, et elle disparaît d'elle-même une fois votre configuration terminée.
+Quand vous êtes dans une politique d'astreinte et que votre configuration n'est pas terminée, la cloche en haut de chaque page affiche **Terminez la configuration de vos notifications**, et pourquoi : vos dernières alertes n'ont pas été livrées, rien ne peut vous joindre, une gravité n'a pas de règle, ou votre projet demande un moyen téléphonique que vous n'avez pas vérifié. Elle ouvre cette liste, ou **Comment me joindre** pour le téléphone. **Masquer pendant une semaine** la masque dans ce navigateur, et elle disparaît d'elle-même une fois votre configuration terminée.
 
 ## Quand aucune règle ne correspond
 
 Une alerte peut vous parvenir pour un type et une gravité pour lesquels vous n'avez pas de règle : une gravité ajoutée après votre arrivée, par exemple. OneUptime vous alerte quand même, par ce que vous avez vérifié :
 
-1. Chaque méthode gratuite que vous avez : appareils push, adresses e-mail, Slack, Microsoft Teams et Mattermost.
+1. Chaque méthode gratuite que vous avez : appareils push, adresses e-mail, Slack, Microsoft Teams et Mattermost. Slack et Microsoft Teams ne sont utilisés que tant que la connexion du projet à ceux-ci fonctionne.
 2. Si vous n'en avez aucune, une seule méthode payante, dans cet ordre : SMS, appel téléphonique, WhatsApp, Telegram. C'est la première que vous avez vérifiée, sur un canal que le projet a activé.
 3. Si vous n'en avez aucune non plus, un webhook.
 

@@ -4,14 +4,18 @@ import {
   evaluationTerm,
   evaluationTime,
   isEvaluationSentence,
+  isEvaluationTerm,
   isWhollyWorded,
   translatablePluralSentence,
   translatableSentence,
+  withCurrentTemplates,
   wordEvaluationSentence,
   wordStoredEvaluationText,
 } from "../../../Types/Monitor/EvaluationSentence";
+import { currentEvaluationTemplate } from "../../../Types/Monitor/RetiredEvaluationTemplates";
 import {
   createTranslator,
+  PluralTemplate,
   translationKey,
   Translator,
 } from "../../../Types/Translator";
@@ -439,6 +443,223 @@ describe("EvaluationSentence", () => {
           translator: throwing,
         }),
       ).toBe("Response Status Code was 200.");
+    });
+  });
+
+  describe("malformed, missing, and recursive inputs never crash (issue #13008)", () => {
+    test("evaluationTerm coerces undefined, null, and non-strings to a valid term", () => {
+      const fromUndefined: ReturnType<typeof evaluationTerm> = evaluationTerm(
+        undefined as unknown as string,
+      );
+      const fromNull: ReturnType<typeof evaluationTerm> = evaluationTerm(
+        null as unknown as string,
+      );
+      const fromNumber: ReturnType<typeof evaluationTerm> = evaluationTerm(
+        404 as unknown as string,
+      );
+
+      expect(fromUndefined).toEqual({ term: "" });
+      expect(fromNull).toEqual({ term: "" });
+      expect(fromNumber).toEqual({ term: "404" });
+      expect(isEvaluationTerm(fromUndefined)).toBe(true);
+      expect(isEvaluationTerm(fromNull)).toBe(true);
+      expect(isEvaluationTerm(fromNumber)).toBe(true);
+    });
+
+    test("nested wordless sentence with a { term: undefined } value reproduces #13008 without throwing", () => {
+      // Exact structure that previously crashed in hasWords(undefined):
+      const malformed: EvaluationSentence = {
+        template: "{{description}} condition was not met.",
+        values: {
+          description: {
+            template: "{{check}}",
+            values: {
+              check: {
+                term: undefined as unknown as string,
+              },
+            },
+          },
+        },
+      };
+
+      expect(englishOfEvaluationSentence(malformed)).toBe(
+        " condition was not met.",
+      );
+      expect(wordEvaluationSentence(malformed, chinese)).toBe(
+        " condition was not met.",
+      );
+      expect(isWhollyWorded(malformed, chinese)).toBe(false);
+      expect(withCurrentTemplates(malformed)).toBe(malformed);
+    });
+
+    test("oversized terms and invalid times do not fall through to sentence recursion", () => {
+      const longTerm: string = "x".repeat(10001);
+      const withLongTerm: EvaluationSentence = {
+        template: "{{check}} failed",
+        values: { check: { term: longTerm } },
+      };
+      const withInvalidTime: EvaluationSentence = {
+        template: "Checked at {{time}}",
+        values: { time: { time: "not-a-date" } },
+      };
+      const withUndefinedTime: EvaluationSentence = {
+        template: "Checked at {{time}}",
+        values: { time: { time: undefined as unknown as string } },
+      };
+
+      expect(englishOfEvaluationSentence(withLongTerm)).toBe(
+        `${longTerm} failed`,
+      );
+      expect(englishOfEvaluationSentence(withInvalidTime)).toBe(
+        "Checked at not-a-date",
+      );
+      expect(englishOfEvaluationSentence(withUndefinedTime)).toBe(
+        "Checked at ",
+      );
+      expect(isWhollyWorded(withLongTerm, chinese)).toBe(false);
+      expect(isWhollyWorded(withInvalidTime, chinese)).toBe(false);
+      expect(withCurrentTemplates(withLongTerm)).toBe(withLongTerm);
+      expect(withCurrentTemplates(withInvalidTime)).toBe(withInvalidTime);
+    });
+
+    test("handles undefined, null, boolean, array, and non-sentence object values safely", () => {
+      const sentence: EvaluationSentence = {
+        template: "{{a}}|{{b}}|{{c}}|{{d}}|{{e}}|{{f}}|{{g}}",
+        values: {
+          a: undefined as unknown as string,
+          b: null as unknown as string,
+          c: true as unknown as string,
+          d: false as unknown as string,
+          e: ["nested"] as unknown as string,
+          f: {} as unknown as EvaluationSentence,
+          g: { template: undefined } as unknown as EvaluationSentence,
+        },
+      };
+
+      expect(englishOfEvaluationSentence(sentence)).toBe("||true|false|||");
+      expect(wordEvaluationSentence(sentence, chinese)).toBe("||true|false|||");
+      expect(isWhollyWorded(sentence, chinese)).toBe(false);
+      expect(withCurrentTemplates(sentence)).toBe(sentence);
+    });
+
+    test("handles missing or non-string top-level sentence inputs safely", () => {
+      const invalidInputs: Array<unknown> = [
+        undefined,
+        null,
+        "plain string",
+        {},
+        { template: undefined },
+        { template: 123 },
+      ];
+
+      for (const invalid of invalidInputs) {
+        expect(englishOfEvaluationSentence(invalid as EvaluationSentence)).toBe(
+          "",
+        );
+        expect(
+          wordEvaluationSentence(invalid as EvaluationSentence, chinese),
+        ).toBe("");
+        expect(isWhollyWorded(invalid as EvaluationSentence, chinese)).toBe(
+          false,
+        );
+        expect(withCurrentTemplates(invalid as EvaluationSentence)).toBe(
+          invalid,
+        );
+      }
+
+      expect(
+        englishOfEvaluationSentence({
+          template: "x",
+          one: null as unknown as string,
+          count: 1,
+        }),
+      ).toBe("x");
+      expect(
+        englishOfEvaluationSentence({
+          template: "x",
+          one: "y",
+          count: Number.NaN,
+        }),
+      ).toBe("x");
+      expect(
+        englishOfEvaluationSentence({
+          template: "x",
+          values: ["bad"] as unknown as Record<string, string>,
+        }),
+      ).toBe("x");
+    });
+
+    test("translatableSentence, translatablePluralSentence, and currentEvaluationTemplate tolerate missing strings", () => {
+      expect(translatableSentence(undefined as unknown as string)).toEqual({
+        template: "",
+      });
+      expect(
+        translatablePluralSentence(undefined as unknown as PluralTemplate, 1),
+      ).toEqual({
+        template: "",
+        one: "",
+        count: 1,
+      });
+      expect(currentEvaluationTemplate(undefined as unknown as string)).toBe(
+        "",
+      );
+    });
+
+    test("shared non-circular sub-sentences work while circular and deeply nested sentences terminate safely", () => {
+      const shared: EvaluationSentence = translatableSentence(
+        "Response Status Code was {{code}}.",
+        { code: "503" },
+      );
+      const dag: EvaluationSentence = translatableSentence(
+        "{{first}}, {{second}}",
+        { first: shared, second: shared },
+      );
+
+      expect(englishOfEvaluationSentence(dag)).toBe(
+        "Response Status Code was 503., Response Status Code was 503.",
+      );
+      expect(wordEvaluationSentence(dag, chinese)).toBe(
+        "响应状态码为 503。，响应状态码为 503。",
+      );
+      expect(isWhollyWorded(dag, chinese)).toBe(true);
+
+      const cycle: EvaluationSentence = {
+        template: "Loop: {{self}}",
+        values: {},
+      };
+      cycle.values!["self"] = cycle;
+
+      expect(englishOfEvaluationSentence(cycle)).toBe("Loop: ");
+      expect(wordEvaluationSentence(cycle, chinese)).toBe("Loop: ");
+      expect(isWhollyWorded(cycle, chinese)).toBe(false);
+      expect(withCurrentTemplates(cycle)).toBe(cycle);
+
+      let deep: EvaluationSentence = translatableSentence("leaf");
+
+      for (let i: number = 0; i < 40; i++) {
+        deep = translatableSentence("{{part}}", { part: deep });
+      }
+
+      expect(englishOfEvaluationSentence(deep)).toBe("");
+      expect(isWhollyWorded(deep, chinese)).toBe(false);
+      expect(withCurrentTemplates(deep)).toBeDefined();
+    });
+
+    test("wordless template punctuation handles underscore locale tags and missing language", () => {
+      const sentence: EvaluationSentence = translatableSentence(
+        "{{first}}, {{second}}.",
+        { first: "A", second: "B" },
+      );
+
+      expect(
+        wordEvaluationSentence(sentence, createTranslator(undefined, "zh_CN")),
+      ).toBe("A，B。");
+      expect(
+        wordEvaluationSentence(sentence, {
+          ...english,
+          language: undefined as unknown as string,
+        }),
+      ).toBe("A, B.");
     });
   });
 });

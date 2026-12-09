@@ -6,6 +6,10 @@ import FormsCopy from "../../../FeatureSet/Dashboard/src/Components/FormBuilder/
 import { PublicAddressCopy } from "../../../FeatureSet/Dashboard/src/Components/CustomDomain/PublicAddressCopy";
 import { RECORD_CHANNEL_TEXT } from "../../../FeatureSet/Dashboard/src/Components/Workspace/RecordChannelMembers";
 import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NotificationLogsTab,
+} from "../../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
+import {
   CHOOSE_UPDATES_TITLE,
   EVERY_UPDATE_TITLE,
   KEY_UPDATES_TITLE,
@@ -203,6 +207,7 @@ const SOURCES: Record<string, string> = {
 const SLACK: string = "workspace-connections/slack";
 const TEAMS: string = "workspace-connections/microsoft-teams";
 const MATTERMOST: string = "workspace-connections/mattermost";
+const MATRIX: string = "workspace-connections/matrix";
 const VIDEO_CALLS: string = "workspace-connections/video-calls";
 const BUILDING: string = "forms/building";
 const SHARING: string = "forms/sharing-and-security";
@@ -219,6 +224,7 @@ const CHAT_PAGES: ReadonlyArray<string> = [SLACK, TEAMS];
 const CONNECT_ENTRY_PAGES: ReadonlyArray<string> = [
   ...CHAT_PAGES,
   MATTERMOST,
+  MATRIX,
   "alerts/index",
   "incidents/index",
   "on-call/index",
@@ -519,13 +525,14 @@ function sorted(values: ReadonlyArray<string>): Array<string> {
 }
 
 describe("Slack and Microsoft Teams, against the Dashboard and the server", () => {
-  it("finds the Slack, Microsoft Teams and Mattermost pages, and Video Calls, under Project Settings > Workspace, as the settings menu lists them", () => {
+  it("finds the Slack, Microsoft Teams, Mattermost and Matrix pages, and Video Calls, under Project Settings > Workspace, as the settings menu lists them", () => {
     expect(
       menuSectionItems(readSource("settingsSideMenu"), "Workspace"),
     ).toEqual([
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
       "Notification Rules",
       "Video Calls",
     ]);
@@ -541,6 +548,12 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     );
     expect(englishPage(MATTERMOST)).toContain(
       "**User Settings** > **Workspace** > **Mattermost**",
+    );
+    expect(englishPage(MATRIX)).toContain(
+      "**Project Settings** > **Workspace** > **Matrix**",
+    );
+    expect(englishPage(MATRIX)).toContain(
+      "**User Settings** > **Workspace** > **Matrix**",
     );
     expect(englishPage(VIDEO_CALLS)).toContain(
       "**Project Settings** > **Workspace** > **Video Calls**",
@@ -566,6 +579,7 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
       Slack: "Slack",
       MicrosoftTeams: "Microsoft Teams",
       Mattermost: "Mattermost",
+      Matrix: "Matrix",
       Connect: "Connect a workspace",
     });
 
@@ -598,7 +612,8 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(userSettings).toContain("useWorkspaceSideMenuSection(");
     expect(CONNECT_PAGE.test(userSettings)).toBe(false);
 
-    for (const page of CHAT_PAGES) {
+    // Matrix's page says it too, in its rule step.
+    for (const page of [...CHAT_PAGES, MATRIX]) {
       expect(englishPage(page)).toContain(
         "The **Workspace** section lists only the chat workspaces your project has connected",
       );
@@ -610,6 +625,7 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
       [SLACK, "Install OneUptime in your Slack workspace"],
       [TEAMS, "Grant admin consent"],
       [MATTERMOST, "Connect the project"],
+      [MATRIX, "Test and connect in OneUptime"],
     ];
 
     for (const [page, step] of steps) {
@@ -2250,7 +2266,13 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(
       menuSectionItems(readSource("settingsSideMenu"), "Notifications"),
     ).toContain("Notification Logs");
-    expect(readSource("notificationLogsTabs")).toContain('name: "Workspace",');
+    // Named from the list links into the page share (#13163).
+    expect(readSource("notificationLogsTabs")).toContain(
+      "name: NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Workspace],",
+    );
+    expect(NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Workspace]).toBe(
+      "Workspace",
+    );
     expect(englishPage(SLACK)).toContain(
       "is listed in **Project Settings** > **Notifications** > **Notification Logs**, on the **Workspace** tab.",
     );

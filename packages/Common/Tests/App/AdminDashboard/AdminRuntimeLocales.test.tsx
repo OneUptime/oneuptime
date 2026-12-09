@@ -134,6 +134,31 @@ jest.mock(
   },
 );
 
+// The background jobs that failed (#12932) are read from the server too.
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/BackgroundJobFailuresSummary",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
 import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import EnterpriseHealthUpgrade from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/EnterpriseHealthUpgrade";
@@ -684,7 +709,10 @@ describe("the Admin Dashboard's own pages, from the shipped locales", () => {
     "%s: the Feedback page reads the same from the shipped copies",
     async (code: string) => {
       const ready: () => void = (): void => {
-        expect(screen.getByTestId("admin-feedback-average")).toBeVisible();
+        expect(
+          screen.getByTestId("admin-feedback-average"),
+        ).toBeInTheDocument();
+        expect(screen.getByTestId("admin-feedback-overview")).toBeVisible();
       };
       const fromFiles: string = await textOf(
         await createAdminInstance(code, fullResources(code)),

@@ -133,7 +133,9 @@ tests:
       httpProtocol: https
     asserts:
       - matchRegexRaw:
-          pattern: 'Then open https://\[2001:db8::1\]:8080 and sign up\.'
+          pattern: 'Then open https://\[2001:db8::1\]:8080\. On a new install, create its admin account'
+      - matchRegexRaw:
+          pattern: 'echo "https://\[2001:db8::1\]:8080/accounts/register\?setup='
       - notMatchRegexRaw:
           pattern: 'only this computer can open OneUptime'
 

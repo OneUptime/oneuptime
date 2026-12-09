@@ -2,6 +2,7 @@ import logger from "./Logger";
 import { resolveClientIp } from "./ClientIp";
 import type { RequestBodyLimit } from "./RequestBodyLimit";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
+import HttpServerDrain from "./HttpServerDrain";
 import ExpressRouterGate from "./ExpressRouterGate";
 import ExpressRouterGroup from "./ExpressRouterGroup";
 import Dictionary from "../../Types/Dictionary";
@@ -126,6 +127,7 @@ type HeaderValue = string | Array<string> | null | undefined;
 class Express {
   private static app: express.Application;
   private static httpServer: Server;
+  private static listening: Promise<express.Application> | null = null;
 
   /*
    * A router that hands a request none of its routes can match straight
@@ -161,6 +163,15 @@ class Express {
     appName: string,
     port?: Port,
   ): Promise<express.Application> {
+    /*
+     * Once per process. The App listens before it connects to its datastores,
+     * to answer its status routes meanwhile (BootStatus), so StartServer.init
+     * finds it listening already.
+     */
+    if (this.listening) {
+      return this.listening;
+    }
+
     if (!this.app) {
       this.setupExpress();
     }
@@ -185,44 +196,50 @@ class Express {
     /*
      * On shutdown, stop accepting new connections first (before datastores are
      * drained) so in-flight requests can finish but new ones don't acquire
-     * resources we're about to tear down. closeIdleConnections() drops idle
-     * keep-alive sockets so server.close() doesn't block waiting on them; the
-     * GracefulShutdown per-handler timeout bounds anything still in flight.
+     * resources we're about to tear down. The requests still running get a
+     * few seconds; then their connections, and the websockets, are closed,
+     * so the tiers after this one start in time (HttpServerDrain, #12921).
      */
+    HttpServerDrain.track(this.httpServer);
+
     GracefulShutdown.registerHandler(
       "HttpServer",
       ShutdownPriority.HttpServer,
       () => {
-        return new Promise<void>((resolve: () => void) => {
-          if (!this.httpServer || !this.httpServer.listening) {
-            resolve();
-            return;
-          }
+        if (!this.httpServer) {
+          return Promise.resolve();
+        }
 
-          const server: Server & { closeIdleConnections?: () => void } =
-            this.httpServer;
-
-          if (typeof server.closeIdleConnections === "function") {
-            server.closeIdleConnections();
-          }
-
-          server.close(() => {
-            resolve();
-          });
-        });
+        return HttpServerDrain.close(this.httpServer);
       },
     );
 
     type ResolveFunction = (app: express.Application) => void;
+    type RejectFunction = (error: Error) => void;
 
-    return new Promise<express.Application>((resolve: ResolveFunction) => {
-      this.httpServer.listen(port?.toNumber() || this.app.get("port"), () => {
-        logger.debug(
-          `${appName} server started on port: ${port?.toNumber() || this.app.get("port")}`,
-        );
-        return resolve(this.app);
-      });
-    });
+    this.listening = new Promise<express.Application>(
+      (resolve: ResolveFunction, reject: RejectFunction) => {
+        /*
+         * A port another process holds fails the start, with its reason,
+         * rather than as an uncaught exception after it.
+         */
+        const onListenError: (error: Error) => void = (error: Error): void => {
+          reject(error);
+        };
+
+        this.httpServer.once("error", onListenError);
+
+        this.httpServer.listen(port?.toNumber() || this.app.get("port"), () => {
+          this.httpServer.removeListener("error", onListenError);
+          logger.debug(
+            `${appName} server started on port: ${port?.toNumber() || this.app.get("port")}`,
+          );
+          return resolve(this.app);
+        });
+      },
+    );
+
+    return this.listening;
   }
 }
 

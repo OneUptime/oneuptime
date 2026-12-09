@@ -244,14 +244,17 @@ const Tabs: FunctionComponent<ComponentProps> = (
           ? DEFAULT_TABS_URL_PARAM_KEY
           : null;
 
-  const hasEvaluatedUrlClaim: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
   const ownedUrlParamKeyRef: React.MutableRefObject<string | null> = useRef<
     string | null
   >(null);
 
-  if (!hasEvaluatedUrlClaim.current) {
-    hasEvaluatedUrlClaim.current = true;
+  /*
+   * Claim the URL param in an effect (never during render) so SPA route
+   * transitions from one tabbed page to another release the outgoing page's
+   * claim before the incoming page evaluates ownership, while two
+   * simultaneously mounted tab strips still avoid colliding.
+   */
+  useEffect(() => {
     if (
       requestedUrlParamKey &&
       !claimedTabUrlParams.has(requestedUrlParamKey)
@@ -259,21 +262,16 @@ const Tabs: FunctionComponent<ComponentProps> = (
       claimedTabUrlParams.add(requestedUrlParamKey);
       ownedUrlParamKeyRef.current = requestedUrlParamKey;
     }
-  }
-
-  useEffect(() => {
-    const key: string | null = ownedUrlParamKeyRef.current;
-
-    if (key) {
-      claimedTabUrlParams.add(key);
-    }
 
     return () => {
+      const key: string | null = ownedUrlParamKeyRef.current;
+
       if (key) {
         claimedTabUrlParams.delete(key);
+        ownedUrlParamKeyRef.current = null;
       }
     };
-  }, []);
+  }, [requestedUrlParamKey]);
 
   const baseId: string = useId();
 
@@ -436,7 +434,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
     return () => {
       window.removeEventListener("popstate", handlePopState);
     };
-  }, []);
+  }, [requestedUrlParamKey]);
 
   // Initialize current tab only once, or when the tab list names change
   useEffect(() => {

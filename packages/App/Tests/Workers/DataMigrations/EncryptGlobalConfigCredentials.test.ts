@@ -48,7 +48,7 @@ import {
  *      row, and before the slot AddAuditLogMcpClientColumns keeps last; the
  *      upgrade's run of it sends no statement at all;
  *   2. the pass encrypts every credential column the model declares
- *      encrypted but the four encrypted from the start;
+ *      encrypted but those encrypted from the start;
  *   3. each value is stored encrypted and decrypts to exactly the value
  *      written; nothing else of the row changes;
  *   4. a value not set (null or empty) and one already encrypted are left
@@ -79,6 +79,15 @@ const ENCRYPTED_FROM_THE_START: ReadonlyArray<string> = [
   "mailgunApiKey",
   "postmarkServerToken",
   "resendApiKey",
+  // What the mail services sign their delivery reports with (#12950).
+  "mailgunWebhookSigningKey",
+  "postmarkWebhookPassword",
+  "resendWebhookSigningSecret",
+  // Where the server's own outage alerts go (#12789).
+  "serverAlertDestinations",
+  // The server's SMS and call providers' secrets (#13334).
+  "smsProviderSecrets",
+  "callProviderSecrets",
 ];
 
 const COLUMNS: Array<string> = GLOBAL_CONFIG_COLUMNS_TO_ENCRYPT.map(
@@ -211,7 +220,7 @@ describe("EncryptGlobalConfigCredentials", () => {
     });
   });
 
-  test("encrypts every credential column the model declares encrypted, but the four encrypted from the start", () => {
+  test("encrypts every credential column the model declares encrypted, but those encrypted from the start", () => {
     const encrypted: Array<string> = new GlobalConfig().getEncryptedColumns()
       .columns;
 

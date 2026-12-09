@@ -58,6 +58,11 @@ import WorkspaceDeliveryMetrics, {
   WorkspaceChannelPost,
   WorkspaceChannelPosts,
 } from "../WorkspaceDeliveryMetrics";
+import WorkspacePostRefusalUtil, {
+  WorkspacePostRefusal,
+  WorkspacePostRefusalScope,
+} from "../WorkspacePostRefusal";
+import { MattermostChannelRefusedException } from "./MattermostRefusal";
 import WorkspaceInlineImages from "../WorkspaceInlineImages";
 import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
 import MattermostActionContext, {
@@ -1002,8 +1007,14 @@ export default class MattermostUtil extends WorkspaceBase {
       }
     };
 
-    // The first team refused the bot its channels: one it was taken out of.
-    let isBotOutOfFirstTeam: boolean = false;
+    /*
+     * The first team refused the bot its channels: one it was taken out of.
+     * What Mattermost answered is kept with OneUptime's words for it, so
+     * the rule's channel is marked for it (#13055). Set in byDisplayName,
+     * so typed as either: its check is not read as always null.
+     */
+    let firstTeamRefusal: MattermostRequestError | null =
+      null as MattermostRequestError | null;
 
     if (MattermostConnection.isChannelName(handle)) {
       const inFirstTeam: MattermostChannel | null =
@@ -1051,7 +1062,7 @@ export default class MattermostUtil extends WorkspaceBase {
           throw err;
         }
 
-        isBotOutOfFirstTeam = true;
+        firstTeamRefusal = err as MattermostRequestError;
         return null;
       }
 
@@ -1081,12 +1092,14 @@ export default class MattermostUtil extends WorkspaceBase {
       }
     }
 
-    if (isBotOutOfFirstTeam) {
-      throw new BadDataException(
-        namedTeamId
+    if (firstTeamRefusal) {
+      throw new MattermostChannelRefusedException({
+        message: namedTeamId
           ? `OneUptime's bot is not a member of the Mattermost team chosen for the channel ${typed}, so it cannot look for the channel there. Add the bot to that team in Mattermost, or choose another team, then try again.`
           : `OneUptime's bot is no longer a member of the project's default Mattermost team, so it cannot look for the channel ${typed} there, and its other teams do not have it. Add the bot back to that team in Mattermost, then try again.`,
-      );
+        statusCode: firstTeamRefusal.statusCode,
+        errorId: firstTeamRefusal.errorId,
+      });
     }
 
     return null;
@@ -1749,6 +1762,11 @@ export default class MattermostUtil extends WorkspaceBase {
               workspaceType: WorkspaceType.Mattermost,
               channelName: channelName,
             }),
+            // The rule's channel takes none of its posts (#13055), as Slack's (#12939).
+            refusal: {
+              scope: WorkspacePostRefusalScope.Channel,
+              code: "channel_not_found",
+            },
           });
         }
       } catch (err) {
@@ -1760,6 +1778,7 @@ export default class MattermostUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.Mattermost,
           },
           error: WorkspaceBase.getSendErrorMessage(err),
+          ...MattermostUtil.getPostRefusal(err),
         });
       }
     }
@@ -1782,6 +1801,7 @@ export default class MattermostUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.Mattermost,
           },
           error: WorkspaceBase.getSendErrorMessage(err),
+          ...MattermostUtil.getPostRefusal(err),
         });
       }
     }
@@ -1834,11 +1854,26 @@ export default class MattermostUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.Mattermost,
           },
           error: WorkspaceBase.getSendErrorMessage(err),
+          ...MattermostUtil.getPostRefusal(err),
         });
       }
     }
 
     return response;
+  }
+
+  /*
+   * What a refused lookup or post says of the project's connection or of
+   * the channel (#13055), as the channel's error carries it, for
+   * WorkspaceBrokenState: nothing when it says neither.
+   */
+  private static getPostRefusal(error: unknown): {
+    refusal?: WorkspacePostRefusal;
+  } {
+    const refusal: WorkspacePostRefusal | null =
+      WorkspacePostRefusalUtil.ofMattermost(error);
+
+    return refusal ? { refusal: refusal } : {};
   }
 
   /*
@@ -1865,10 +1900,13 @@ export default class MattermostUtil extends WorkspaceBase {
         throw err;
       }
 
+      // Said in OneUptime's words, with Mattermost's answer for the rule's mark (#13055).
       if (data.channel.type !== "O") {
-        throw new BadDataException(
-          `OneUptime's bot is not a member of the private Mattermost channel ${data.channel.displayName}. Add the bot to the channel in Mattermost, then try again.`,
-        );
+        throw new MattermostChannelRefusedException({
+          message: `OneUptime's bot is not a member of the private Mattermost channel ${data.channel.displayName}. Add the bot to the channel in Mattermost, then try again.`,
+          statusCode: (err as MattermostRequestError).statusCode,
+          errorId: (err as MattermostRequestError).errorId,
+        });
       }
 
       await MattermostUtil.joinChannel({

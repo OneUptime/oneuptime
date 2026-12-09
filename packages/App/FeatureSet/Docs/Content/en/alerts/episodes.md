@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **The rule's conditions** decide which alerts it applies to. A rule with none applies to every new alert.
-- **The grouping key** decides which alerts share an episode: those with the same monitor, the same severity, the same title, those on services that call each other on the Service Map, or whatever mix the rule groups by. A rule that groups by nothing puts every alert it matches into one episode.
+- **The grouping key** decides which alerts share an episode: those with the same monitor, the same affected resource, the same severity, the same title, those on services that call each other on the Service Map, or whatever mix the rule groups by. A rule that groups by nothing puts every alert it matches into one episode.
 - **The time window** decides how long an episode keeps taking alerts. With it on, an alert joins only if it arrives within the window of the episode's last alert. With it off, matching alerts keep joining until the episode is resolved.
 - **Wait for more alerts** decides when a new episode opens. Off, as a new rule starts, the first matching alert opens one. On, an alert waits on its own until the number of matching alerts of its group you set are ongoing, and then one episode opens with all of them. See [Open an episode only for several alerts](#open-an-episode-only-for-several-alerts).
 
@@ -41,11 +41,12 @@ Go to **Alerts → Rules → Grouping Rules**. The **Rules** section of the side
 
 ### Start from a template
 
-A project with no grouping rules sees five ready-made rules instead of an empty list; once you have rules, **Create from Template** on the card opens them. **Add Rule** saves one in a single click, enabled, at the end of the list, and applying to every new alert. Edit it afterwards like any other rule.
+A project with no grouping rules sees six ready-made rules instead of an empty list; once you have rules, **Create from Template** on the card opens them. **Add Rule** saves one in a single click, enabled, at the end of the list, and applying to every new alert. Edit it afterwards like any other rule.
 
 | Template                               | Groups                                                    | Time window |
 | -------------------------------------- | --------------------------------------------------------- | ----------- |
 | **Group alerts from the same monitor** | One episode per monitor                                   | 30 minutes  |
+| **Group alerts on the same affected resource** | One episode per affected resource, even across monitors | 30 minutes  |
 | **Group alerts that happen together**  | One shared episode, whatever the monitor                  | 10 minutes  |
 | **Group alerts on connected services** | One episode for services that call each other on the Service Map | 30 minutes  |
 | **Group alerts by severity**           | One episode per severity                                  | 30 minutes  |
@@ -56,7 +57,7 @@ A project with no grouping rules sees five ready-made rules instead of an empty 
 :::steps
 #### Answer how to group
 
-Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rule** on the card once you have rules. On the **Grouping** step, **Group alerts by** asks one question: **Monitor**, **Everything Together**, **Connected Services**, **Severity**, **Title** or **Custom**. The **Name** follows your answer until you type your own.
+Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rule** on the card once you have rules. On the **Grouping** step, **Group alerts by** asks one question: **Monitor**, **Affected Resource**, **Everything Together**, **Connected Services**, **Severity**, **Title** or **Custom**. The **Name** follows your answer until you type your own.
 
 #### Set the time window
 
@@ -64,7 +65,7 @@ Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rul
 
 #### Combine fields, for Custom
 
-**Custom** adds a **Group By** step with six switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels** and **Group By Connected Services**. Labels group by their exact set.
+**Custom** adds a **Group By** step with seven switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels**, **Group By Connected Services** and **Group By Affected Resource**. Labels group by their exact set.
 
 #### Narrow it down
 

@@ -9,6 +9,7 @@ import FileAttachments, { AmazonSesFileAttachment } from "./FileAttachments";
 import InlineImageRefusal from "./InlineImageRefusal";
 import formatMailbox, { toOneLine } from "./MailboxAddress";
 import MailProvider, { MailProviderSendOptions } from "./MailProvider";
+import MailProviderMessageId from "./MailProviderMessageId";
 import { isAwsRegion } from "Common/Types/Cloud/AwsRegionCode";
 import AmazonSesAuthenticationType, {
   toAmazonSesAuthenticationType,
@@ -215,7 +216,7 @@ export default class AmazonSesMailProvider implements MailProvider {
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const signsInWith: AmazonSesAuthenticationType =
       toAmazonSesAuthenticationType(emailServer.awsAuthenticationType);
     const usesServerIamRole: boolean =
@@ -270,6 +271,9 @@ export default class AmazonSesMailProvider implements MailProvider {
         inlineImages: inlineImages,
       }),
     );
+
+    // Amazon SES's MessageId, which its notifications name the email by (#12950).
+    let messageId: string | null = null;
 
     await HttpMailApi.withSendSlot(
       HttpMailApi.getSlotKey({
@@ -350,6 +354,10 @@ export default class AmazonSesMailProvider implements MailProvider {
               logger.debug(
                 `Amazon SES accepted the email (HTTP ${answer.status}).`,
               );
+              messageId = MailProviderMessageId.fromJsonAnswer(
+                answer.bodyText,
+                "MessageId",
+              );
               return;
             }
 
@@ -384,6 +392,8 @@ export default class AmazonSesMailProvider implements MailProvider {
         });
       },
     );
+
+    return messageId;
   }
 
   private getCredentialChain(): AwsDefaultCredentialChain {

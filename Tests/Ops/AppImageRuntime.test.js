@@ -195,6 +195,8 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
   // The first account's session, and the project it makes.
   let userToken = "";
   let projectId = "";
+  // The setup token config.env gives the server: its first sign-up needs it (#12837).
+  let setupToken = "";
 
   function env() {
     return {
@@ -303,6 +305,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
           : line;
       })
       .join("\n");
+    setupToken = secrets.match(/^ONEUPTIME_SETUP_TOKEN=(.+)$/m)[1];
     fs.writeFileSync(
       configFile,
       [
@@ -411,7 +414,29 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     expect(script.body.startsWith("#!")).toBe(true);
   });
 
-  test("the first account signs up and is signed in", () => {
+  test("without the setup token, the first sign-up is refused, and says where the link is", () => {
+    const signup = request("POST", "/api/identity/signup", {
+      body: {
+        data: {
+          email: { _type: "Email", value: "not-the-installer@example.com" },
+          name: { _type: "Name", value: "Not The Installer" },
+          password: {
+            _type: "HashedString",
+            value: `Runtime-${crypto.randomBytes(8).toString("hex")}!`,
+          },
+        },
+        miscDataProps: {},
+      },
+    });
+
+    expect(signup.status).toBe(400);
+    expect(signup.body).toContain("only the person who installed it");
+    expect(signup.headers.toLowerCase()).not.toContain(
+      "set-cookie: user-token=",
+    );
+  });
+
+  test("the first account signs up with the setup token and is signed in", () => {
     const signup = request("POST", "/api/identity/signup", {
       body: {
         data: {
@@ -422,7 +447,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
             value: `Runtime-${crypto.randomBytes(8).toString("hex")}!`,
           },
         },
-        miscDataProps: {},
+        miscDataProps: { setupToken: setupToken },
       },
     });
 

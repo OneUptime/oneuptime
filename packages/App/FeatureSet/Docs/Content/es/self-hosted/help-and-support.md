@@ -2,6 +2,9 @@
 
 Dirige la ayuda que ofrece OneUptime a tu propio equipo: la dirección de soporte, el chat y la página de ayuda que ve la gente, adónde va **Dar tu opinión**, lo que el inicio de sesión único le dice a quien necesita una invitación, y las sugerencias para obtener la app móvil. Cada uno puede quedarse con el de OneUptime, apuntar a una dirección o un enlace tuyos, u ocultarse.
 
+> [!NOTE]
+> La personalización de Ayuda y soporte forma parte de [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). La Community Edition no tiene la página **Ayuda y soporte** y cada lugar usa los valores predeterminados de OneUptime.
+
 :::cards
 - [Cambiar adónde lleva la ayuda](#cambiar-adónde-lleva-la-ayuda): Una sola página en el Admin Dashboard.
 - [Qué cambia cada ajuste](#qué-cambia-cada-ajuste): Cada lugar, su valor predeterminado y sus opciones.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Cada valor se comprueba igual que lo comprueba la página. Uno que se rechazaría, como un enlace `javascript:`, se omite, y la página y el log del servidor dicen por qué. Los demás se establecen igualmente.
 - Deja un valor vacío para mantener el valor predeterminado de OneUptime. `true` y `false` también sirven para los dos interruptores.
 - La página marca cada ajuste que vino de tu configuración, hasta que lo cambies.
+
+## Sin licencia
+
+Después del periodo de prueba o de gracia, sin una licencia válida o con una que no incluya estos ajustes, no se pueden cambiar y cada lugar vuelve a los valores predeterminados de OneUptime. Tus ajustes guardados se conservan y vuelven a aplicarse en cuanto se activa una licencia. En la imagen Community Edition siempre se aplican los valores predeterminados de OneUptime: los valores guardados permanecen en la base de datos y vuelven a aplicarse cuando cambias de nuevo.
 
 ## Próximos pasos
 

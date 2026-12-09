@@ -362,6 +362,10 @@ export function standInAccount(
   jest
     .spyOn(GlobalConfigService, "getMagicLinkLoginTurnedOff")
     .mockResolvedValue(false);
+  // Nor does it require two-factor authentication of every master admin (#13125).
+  jest
+    .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+    .mockResolvedValue(false);
 
   jest.spyOn(TotpAuth, "verifyToken").mockImplementation(((data: {
     token: string;

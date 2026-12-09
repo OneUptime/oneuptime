@@ -978,13 +978,15 @@ Mottakeren er slått på som standard og lytter på UDP 162. Konfigurer den på 
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hvor mange traps den videresender per minutt før den forkaster resten. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-motor-ID i hex (5 til 32 oktetter). Sett den bare for å beholde motor-ID-en til en mottaker som denne sonden erstatter. | Avledet fra sondens ID |
 
-Hvis sonden kjører i Docker, publiser UDP-porten slik at traps kan nå den:
+Med vertsnettverk, som alle oppsettene på siden [Egendefinerte sonder](/docs/probe/custom-probe) bruker, tar sonden imot traps på vertens egen adresse. Uten det publiserer du UDP-porten, slik at traps kan nå den:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Utenfor Docker krever en port under 1024 utvidede rettigheter: kjør sonden med dem, eller sett `PROBE_SNMP_TRAP_RECEIVER_PORT` til en port over 1024 og send enhetenes traps dit. En mislykket binding logges og påvirker aldri pollingen.
+
+`probe-1`, sonden en selvhostet OneUptime kjører med Docker Compose, bruker serverens eget nettverk og har ingen rettigheter til port 162. Sett `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` i `config.env`, kjør `npm start`, og send enhetenes traps til port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` slår av trapmottakeren dens.
 
 Pek deretter enhetenes trapdestinasjon mot sonden; på Cisco IOS for eksempel:
 
@@ -1062,7 +1064,7 @@ En enhet som er lagt til med DNS-navnet sitt, matches på adressen navnet slås 
 
 #### Eksempel: opprett en hendelse ved linkDown
 
-- **Filtertype**: SNMP Trap Received (Trap OID)
+- **Filtertype**: SNMP-trap mottatt (trap-OID)
 - **Filtervilkår**: Lik
 - **Verdi**: `1.3.6.1.6.3.1.1.5.3`
 

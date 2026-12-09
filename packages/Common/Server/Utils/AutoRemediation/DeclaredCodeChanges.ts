@@ -32,22 +32,32 @@ import AiResourceType, {
 } from "../../../Types/ResourceAiAgent/AiResourceType";
 import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
 import {
+  AiRemediationGitOpsLastingFixTriggerReason,
+  AiRemediationRevertWatch,
+  AiRemediationCommandGitOps,
+} from "../../../Types/AutoRemediation/AiRemediationGitOps";
+import {
   DeclaredCode,
   DeclaredCodeChangeJSON,
   DeclaredCodeChangeState,
   DeclaredCodeChangeTaskContext,
+  DeclaredCodeKind,
   DeclaredCodeOwnerCandidateJSON,
   DeclaredCodeOwnerJSON,
   DeclaredCodeOwnerReason,
   DeclaredCodePrivateRecord,
   DeclaredResourceFacts,
   LastingCloudChange,
+  LastingGitOpsChange,
   getDeclaredCodeChangeRequest,
   getDeclaredCodeTarget,
+  getGitOpsDeclaredCodeChangeRequest,
   getLastingCloudChange,
+  getLastingGitOpsChange,
   readDeclaredCode,
   readDeclaredCodeChangeTaskContext,
 } from "../../../Utils/AiRemediation/DeclaredCodeChange";
+import { describeGitOpsOwner } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import {
   getCloudOperation,
   readCloudReplacedValue,
@@ -123,14 +133,26 @@ import RemediationFixProducts from "./RemediationFixProducts";
 // The most Code tasks of one fix read at once.
 const MAX_TASKS_PER_FIX: number = 50;
 
-// What a step needs to be asked for in the code.
-interface DeclaredStep {
-  suggestion: AutoRemediationSuggestion;
-  command: AiRemediationCommand;
-  change: LastingCloudChange;
-  declaredCode: DeclaredCode;
-  resource: DeclaredResourceFacts;
-}
+// What a step needs to be asked for in the code: a cloud IaC resource or a GitOps workload.
+type DeclaredStep =
+  | {
+      kind: "cloud";
+      suggestion: AutoRemediationSuggestion;
+      command: AiRemediationCommand;
+      change: LastingCloudChange;
+      declaredCode: DeclaredCode;
+      resource: DeclaredResourceFacts;
+    }
+  | {
+      kind: "gitops";
+      suggestion: AutoRemediationSuggestion;
+      command: AiRemediationCommand;
+      change: LastingGitOpsChange;
+      declaredCode: DeclaredCode;
+      gitOps?: AiRemediationCommandGitOps | undefined;
+      revertWatch?: AiRemediationRevertWatch | undefined;
+      managedAsCode: string;
+    };
 
 export const DECLARED_CODE_NOT_DECLARED_MESSAGE: string =
   "This step's resource is not declared as code, so there is no code to change.";
@@ -241,6 +263,47 @@ export default class DeclaredCodeChanges {
       throw new BadDataException(DECLARED_CODE_STEP_NOT_FOUND_MESSAGE);
     }
 
+    if (command.stepType === RunbookStepType.Kubectl) {
+      const hasPutBack: boolean = Boolean(command.revertWatch?.putBackAt);
+      const putsBack: boolean = command.gitOps?.putsBack === true;
+
+      if (!putsBack && !hasPutBack) {
+        if (command.gitOps) {
+          throw new BadDataException(DECLARED_CODE_NOT_LASTING_MESSAGE);
+        }
+
+        throw new BadDataException(DECLARED_CODE_NOT_DECLARED_MESSAGE);
+      }
+
+      const gitOpsChange: LastingGitOpsChange | null = getLastingGitOpsChange({
+        command: command.command,
+        gitOps: command.gitOps,
+        revertWatch: command.revertWatch,
+      });
+
+      if (!gitOpsChange) {
+        throw new BadDataException(DECLARED_CODE_NOT_LASTING_MESSAGE);
+      }
+
+      const declaredCode: DeclaredCode = DeclaredCodeOwner.toGitOpsDeclaredCode(
+        command.gitOps,
+      );
+      const managedAsCode: string = command.gitOps
+        ? describeGitOpsOwner(command.gitOps)
+        : "GitOps";
+
+      return {
+        kind: "gitops",
+        suggestion,
+        command,
+        change: gitOpsChange,
+        declaredCode,
+        gitOps: command.gitOps,
+        revertWatch: command.revertWatch,
+        managedAsCode,
+      };
+    }
+
     const declaredCode: DeclaredCode | null = readDeclaredCode(
       command.managedAsCode,
     );
@@ -275,6 +338,7 @@ export default class DeclaredCodeChanges {
     const tags: Dictionary<string> = target?.cloudTags || {};
 
     return {
+      kind: "cloud",
       suggestion,
       command,
       change,
@@ -310,11 +374,17 @@ export default class DeclaredCodeChanges {
     const projectId: ObjectID = step.suggestion.projectId!;
 
     const ranked: Array<DeclaredCodeOwnerCandidate> =
-      await DeclaredCodeOwner.findCandidates({
-        projectId,
-        declaredCode: step.declaredCode,
-        resource: { name: step.resource.name, tags: step.resource.tags },
-      });
+      step.kind === "gitops"
+        ? await DeclaredCodeOwner.findGitOpsCandidates({
+            projectId,
+            gitOps: step.gitOps,
+            watch: step.revertWatch,
+          })
+        : await DeclaredCodeOwner.findCandidates({
+            projectId,
+            declaredCode: step.declaredCode,
+            resource: { name: step.resource.name, tags: step.resource.tags },
+          });
 
     /*
      * Only the repositories the reader may read are named to them: the
@@ -379,15 +449,21 @@ export default class DeclaredCodeChanges {
       // The pull request leaves a private record out (see start).
       ...(privateRecord ? { privateRecord } : {}),
       sequence: step.command.sequence,
-      managedAsCode: step.command.managedAsCode || step.declaredCode.name,
+      managedAsCode:
+        step.kind === "gitops"
+          ? step.managedAsCode
+          : step.command.managedAsCode || step.declaredCode.name,
       codeKind: step.declaredCode.kind,
       sentence: step.change.sentence,
-      target: getDeclaredCodeTarget({
-        provider: step.change.provider,
-        operation: step.change.operation,
-        kind: step.change.kind,
-        codeKind: step.declaredCode.kind,
-      }),
+      target:
+        step.kind === "gitops"
+          ? step.change.target
+          : getDeclaredCodeTarget({
+              provider: step.change.provider,
+              operation: step.change.operation,
+              kind: step.change.kind,
+              codeKind: step.declaredCode.kind,
+            }),
       candidates: candidates.map(
         (
           candidate: DeclaredCodeOwnerCandidate,
@@ -516,12 +592,24 @@ export default class DeclaredCodeChanges {
       const context: DeclaredCodeChangeTaskContext | null =
         readDeclaredCodeChangeTaskContext(task.taskContext?.declaredCodeChange);
 
-      return (
-        context?.sequence === step.command.sequence &&
-        task.status !== AIRunStatus.Error &&
-        task.status !== AIRunStatus.Stale &&
-        task.status !== AIRunStatus.Cancelled
-      );
+      if (
+        !context ||
+        task.status === AIRunStatus.Error ||
+        task.status === AIRunStatus.Stale ||
+        task.status === AIRunStatus.Cancelled
+      ) {
+        return false;
+      }
+
+      // GitOps lasting fixes dedupe to at most 1 GitOps PR per remediation suggestion.
+      if (step.kind === "gitops") {
+        return (
+          context.sequence === step.command.sequence ||
+          context.resourceType === "KubernetesCluster"
+        );
+      }
+
+      return context.sequence === step.command.sequence;
     });
 
     if (current && current.id) {
@@ -548,20 +636,6 @@ export default class DeclaredCodeChanges {
       }),
     });
 
-    const message: string = getDeclaredCodeChangeRequest({
-      change: step.change,
-      declaredCode: step.declaredCode,
-      resource: step.resource,
-      command: step.command.command,
-      replacedValue: DeclaredCodeChanges.readReplacedValue(
-        step.command,
-        step.change,
-      ),
-      hasLiveChangeRun:
-        step.command.execution?.status ===
-        AiRemediationCommandExecutionStatus.Succeeded,
-    });
-
     /*
      * The incident or alert, as the person may read it, is the task's
      * context - unless it is private (#9165). The task's pull request is
@@ -585,6 +659,35 @@ export default class DeclaredCodeChanges {
         id: step.suggestion.alertId.toString(),
       });
     }
+
+    const message: string =
+      step.kind === "gitops"
+        ? getGitOpsDeclaredCodeChangeRequest({
+            change: step.change,
+            gitOps: step.gitOps,
+            revertWatch: step.revertWatch,
+            triggerReason: step.revertWatch?.putBackAt
+              ? AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack
+              : "manual",
+            hasLiveChangeRun:
+              step.command.execution?.status ===
+              AiRemediationCommandExecutionStatus.Succeeded,
+            matchedPaths: step.command.gitOpsLastingFix?.matchedPaths,
+            isPrivateRecord: privateRecord !== null,
+          })
+        : getDeclaredCodeChangeRequest({
+            change: step.change,
+            declaredCode: step.declaredCode,
+            resource: step.resource,
+            command: step.command.command,
+            replacedValue: DeclaredCodeChanges.readReplacedValue(
+              step.command,
+              step.change,
+            ),
+            hasLiveChangeRun:
+              step.command.execution?.status ===
+              AiRemediationCommandExecutionStatus.Succeeded,
+          });
 
     let context: Array<CodeTaskContextItem> = [];
 
@@ -616,10 +719,19 @@ export default class DeclaredCodeChanges {
       declaredCodeChange: {
         suggestionId: suggestionId.toString(),
         sequence: step.command.sequence,
-        resourceType: String(step.command.resourceType),
-        resourceId: step.command.resourceId!,
+        resourceType:
+          step.kind === "gitops"
+            ? "KubernetesCluster"
+            : String(step.command.resourceType),
+        resourceId:
+          step.kind === "gitops"
+            ? step.command.kubernetesClusterId || ""
+            : step.command.resourceId!,
         command: step.command.command,
-        managedAsCode: step.command.managedAsCode || step.declaredCode.name,
+        managedAsCode:
+          step.kind === "gitops"
+            ? step.managedAsCode
+            : step.command.managedAsCode || step.declaredCode.name,
       },
     });
 
@@ -923,17 +1035,43 @@ export default class DeclaredCodeChanges {
       const declaredCode: DeclaredCode | null = readDeclaredCode(
         context.managedAsCode,
       );
+      const isGitOps: boolean =
+        context.resourceType === "KubernetesCluster" ||
+        declaredCode?.kind === DeclaredCodeKind.GitOps;
+
+      // A web address only: the Runner reports it, and it is a link where it lands.
+      const isWebAddress: boolean =
+        data.pullRequestUrl.startsWith("https://") ||
+        data.pullRequestUrl.startsWith("http://");
+      const product: string = ProductBrandingText.getProductName();
+
+      if (isGitOps) {
+        const gitOpsChange: LastingGitOpsChange | null = getLastingGitOpsChange(
+          {
+            command: context.command,
+          },
+        );
+        const targetText: string = gitOpsChange
+          ? `${gitOpsChange.objectKind}/${gitOpsChange.objectName}`
+          : "the workload";
+        const ownerLabel: string = context.managedAsCode || "GitOps";
+
+        await DeclaredCodeChanges.postFeedNote({
+          suggestion,
+          leadWithAuthor: false,
+          markdown: (isWebAddress
+            ? mdText`${product} AI opened a pull request to the ${ownerLabel} manifests that declare ${targetText}, so the next sync keeps the fix: [${data.title}](${data.pullRequestUrl})`
+            : mdText`${product} AI opened a pull request to the ${ownerLabel} manifests that declare ${targetText}, so the next sync keeps the fix: ${data.title}`
+          ).toString(),
+        });
+        return;
+      }
 
       const what: string = `${declaredCode?.name || "code"} code that declares ${
         change
           ? `the ${change.kindName} ${change.resourceName}`
           : "the resource"
       }`;
-      // A web address only: the Runner reports it, and it is a link where it lands.
-      const isWebAddress: boolean =
-        data.pullRequestUrl.startsWith("https://") ||
-        data.pullRequestUrl.startsWith("http://");
-      const product: string = ProductBrandingText.getProductName();
 
       await DeclaredCodeChanges.postFeedNote({
         suggestion,

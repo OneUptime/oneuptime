@@ -78,16 +78,17 @@ learned one can find their way around the next.
   step (#7759). Enforced by
   [HomePage](../../packages/Common/Tests/App/Dashboard/HomePage.test.tsx) for Home; elsewhere, not
   enforced: use judgement.
-- **Home filtered by owner is that owner's open work, and says so.** Teams that share a project each
-  saw every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
+- **A project teams share can show one team its own Home.** Teams that share a project each saw
+  every team's open work on Home (#12701). Home has the Owner chip every list has, right over its
   health card. Set, it narrows the headline, the strip, Needs attention and Upcoming maintenance to
   what the chip matches, and every number and View all opens its list with the same chip set, so the
   list shows what Home counted. The totals that tell an empty project from a healthy one stay the
-  project's; Setup and the products' own open work, which no owner narrows, are left out while Home
-  is filtered. The page says it is filtered, says in its own words when nothing open matches - never
-  "All systems operational" - and Clear all brings the whole project back. A role that may not filter
-  every kind Home counts gets no chip: one unfiltered number would count other teams' work (#12729).
-  Enforced by
+  project's. Setup, and the work that has no owners - the products' own, such as exceptions - are
+  left out while Home is filtered, and Needs attention says that what the filter leaves out is not
+  listed. The page says it is filtered, says in its own words when nothing open matches - never "All
+  systems operational" - and Clear all brings the whole project back. The filter lives in Home's
+  address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
+  unfiltered number would count other teams' work (#12729). Enforced by
   [HomeOwnerFilter](../../packages/Common/Tests/App/Dashboard/HomeOwnerFilter.test.tsx).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
@@ -116,6 +117,14 @@ product's own menu suite in `packages/Common/Tests/App/Dashboard` (`IncidentsSid
 `NetworkSideMenu`, `CloudSideMenus` and the other `*SideMenu*` suites) pins its order, counts, icons
 and phone summary: change the suite in the same pull request as the menu.
 
+- **Every page with a side menu highlights where the person is.** Landing on a section from the
+  navigation bar, opening a bare product index address, or opening a nested detail page must light
+  its side-menu entry and open its section so the person never sees an unhighlighted menu: Admin
+  Dashboard > Settings used to open on `/admin/settings/host` while Authentication linked to
+  `/admin/settings/authentication`, leaving every entry unlit (#13011), and bare index routes
+  (On-Call Duty, Data Security, Data Observability, Inventory, Topology) and nested rule detail
+  pages did the same. Enforced by
+  [SideMenuCurrentPageGuard](../../packages/Common/Tests/App/SideMenuCurrentPageGuard.test.tsx).
 - **Everyday sections start open; the rest start folded.** Settings, Rules, Workspace, AI, Logs,
   Advanced and Developer start collapsed, and open by themselves on their own pages, so folding never
   hides where the person is. A new section is a decision: it holds what people open the menu for, or
@@ -680,6 +689,13 @@ work out, starts from a default for everything else, and folds what most people 
 - **A bulk action shows its progress and can be stopped.** It runs through `runBulkAction`. Enforced
   by
   [BulkActionsRunThroughRunnerGuard](../../packages/Common/Tests/UI/BulkActionsRunThroughRunnerGuard.test.ts).
+- **A list's View opens a page that exists.** View, and a click on a row, open the list's view route
+  with the record's id after it. Where no page is routed there, the Dashboard draws its header and
+  side menu around nothing, with no error to say why. A list drawn as a tab of another page builds
+  View from its own route, never from the route it is shown on (`props.pageRoute`,
+  `Navigation.getCurrentRoute()`): Incidents > Settings > Templates & Notes sent View on a note or
+  postmortem template to `settings/templates-and-notes/<id>`, a blank page (#13271). Enforced by
+  [ViewPageRoutesResolveGuard](../../packages/Common/Tests/App/Dashboard/ViewPageRoutesResolveGuard.test.ts).
 - **The colours of the shared table hold in both themes.** Enforced by
   [TableSourceGuard](../../packages/Common/Tests/UI/Components/Table/TableSourceGuard.test.ts).
 - **An empty value is the quiet dash, never a hyphen a page writes.** An empty cell or detail field

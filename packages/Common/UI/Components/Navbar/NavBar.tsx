@@ -66,6 +66,18 @@ export interface MoreMenuHub {
   iconColor?: string | undefined;
 }
 
+/*
+ * How many things a product holds that need someone (#12790), drawn beside
+ * its name wherever the menu draws it: red for things to fix, amber for
+ * things to watch. OneUptime Health's findings, in the Admin Dashboard.
+ */
+export interface MoreMenuItemAttention {
+  count: number;
+  tone: "danger" | "warning";
+  // What the count is, in the reader's words already: "2 things to fix".
+  label: string;
+}
+
 export interface MoreMenuItem {
   /*
    * In English, looked up where it is drawn: the bar, its breadcrumb, a
@@ -115,6 +127,8 @@ export interface MoreMenuItem {
    * up" beside its name in the products menu.
    */
   isNotSetUp?: boolean | undefined;
+  // Things in it that need someone, counted beside its name (#12790).
+  attention?: MoreMenuItemAttention | undefined;
   /*
    * Optional hub this product belongs to inside its category (e.g. Containers
    * & Clusters inside Infrastructure). When idle, categories with hubs render

@@ -92,6 +92,8 @@ const HOOKS: Record<string, Array<string>> = {
     "BotFrameworkRouting.getConnectorClientOptions(),",
     "return { httpClient: BotFrameworkRouting.getHttpClient() };",
     "...BotFrameworkRouting.getConnectorClientOptions(),",
+    // Whether each token Teams sends is taken (#13057).
+    "return BotFrameworkIncomingTokens.watch(authentication, options);",
   ],
   [OPEN_ID_METADATA]: [
     "cache.set(url, new BotFrameworkOpenIdMetadata(url));",
@@ -383,6 +385,48 @@ describe("the SDK still reads what the routing hands it", () => {
     // The agent set on a request is the one it is sent on.
     expect(nodeClient).toContain(
       "const agent = request.agent ?? this.getOrCreateAgent(request, isInsecure);",
+    );
+  });
+
+  test("every incoming token is checked by the authentication's own authenticateRequest, which BotFrameworkIncomingTokens watches, and as it checks a refused one again (#13057)", () => {
+    const adapterBase: string = readLibrary(
+      "botbuilder-core/lib/cloudAdapterBase.js",
+    );
+    const adapter: string = readLibrary("botbuilder/lib/cloudAdapter.js");
+    const authentication: string = readLibrary(
+      "botframework-connector/lib/auth/parameterizedBotFrameworkAuthentication.js",
+    );
+    const constants: string = readLibrary(
+      "botframework-connector/lib/auth/authenticationConstants.js",
+    );
+    const extractor: string = readLibrary(
+      "botframework-connector/lib/auth/jwtTokenExtractor.js",
+    );
+
+    // The adapter asks the authentication it was made with, on the instance.
+    expect(adapterBase).toContain(
+      "? yield this.botFrameworkAuthentication.authenticateRequest(activity, authHeaderOrAuthenticateRequestResult)",
+    );
+    // A refusal is an AuthenticationError, answered with a 401 and nothing else.
+    expect(adapter).toContain(
+      "return end(err instanceof botframework_connector_1.AuthenticationError ? botbuilder_core_1.StatusCodes.UNAUTHORIZED : botbuilder_core_1.StatusCodes.INTERNAL_SERVER_ERROR",
+    );
+    // The issuer, the clock skew, the algorithms and the endorsements it checks.
+    expect(authentication).toContain(
+      "issuer: [this.toBotFromChannelTokenIssuer],",
+    );
+    expect(authentication).toContain("clockTolerance: 5 * 60,");
+    expect(authentication).toContain(
+      "throw new authenticationError_1.AuthenticationError(`Unauthorized. Invalid AppId passed on token: ${audClaim}`",
+    );
+    expect(constants).toContain(
+      "AuthenticationConstants.AllowedSigningAlgorithms = ['RS256', 'RS384', 'RS512'];",
+    );
+    expect(extractor).toContain(
+      "if (Array.isArray(endorsements) && endorsements.length !== 0) {",
+    );
+    expect(extractor).toContain(
+      "const parts = authorizationHeader.split(' ');",
     );
   });
 

@@ -75,6 +75,10 @@ const NOT_LOOKED_UP: Readonly<Record<string, string>> = {
   name: "a table filter's entity field (filterDropdownField.label), the column the picker reads each option's name from: Pages/Projects/View/UserView.tsx",
   "nginx.service.externalTrafficPolicy: Local":
     "a Helm value VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
+  "externalTrafficPolicy: Local":
+    "an ingress controller's Service setting VisitorAddressesSummary draws as code, in a <code> element of its own (Setting): never looked up",
+  "nginx.proxyProtocol.enabled: true":
+    "a Helm value VisitorAddressesSummary draws as code, in a <code> element of its own (Setting), for a load balancer that sends the PROXY protocol (#12980): never looked up",
 };
 
 /*
@@ -85,11 +89,25 @@ const NOT_LOOKED_UP: Readonly<Record<string, string>> = {
 const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   ClickHouse: "a product name",
   PostgreSQL: "a product name",
+  // Health > Diagnostic Logs' tab of PostgreSQL's own log lines (#12830).
+  Postgres: "a product name",
   Valkey: "a product name",
   Twilio: "a product name",
   SendGrid: "a product name",
   WhatsApp: "a product name",
+  "Meta WhatsApp": "a product name",
+  "Meta Business Manager": "a vendor console name",
   Telegram: "a product name",
+  // The apps a OneUptime Health finding is about (#12944).
+  Slack: "a product name",
+  "Microsoft Teams": "a product name",
+  Mattermost: "a product name",
+  // A channel notifications are delivered by, beside the three above (#13453).
+  Matrix: "a product name",
+  // Where outage notifications go (Settings > Email, ServerAlertDestinationsCard).
+  PagerDuty: "a product name",
+  Opsgenie: "a product name",
+  EU: "a PagerDuty or Opsgenie region's code, as those services name it",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",
@@ -104,13 +122,15 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",
+  // Settings > Email's SendGrid From Email.
   "email@yourcompany.com": "an example address, typed over",
-  // Settings > Help and Support's link field (#10864-#10866).
-  "https://help.yourcompany.com": "an example link, typed over",
   "internal-probe": "an example probe name, typed over",
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
   "2FA": "a security abbreviation (two-factor authentication)",
+  // Settings > Email's field for the topics Amazon SES reports to (#12950).
+  "arn:aws:sns:us-east-1:123456789012:ses-events":
+    "an example Amazon SNS topic ARN, typed over",
 };
 
 /*
@@ -121,9 +141,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
  */
 const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   de: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
-    "Mobile App",
     "Single Sign-On",
     "Feedback",
     "Version",
@@ -141,10 +158,31 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    /*
+     * OneUptime Health (#12743): words the German Dashboard says as
+     * English too (its sameAsEnglish list), and the Versions card's label
+     * for its Community or Enterprise Edition, which it keeps in English.
+     */
+    "Dashboard",
+    "Job",
+    "App",
+    "Ping",
+    "Browser",
+    "Version {{version}}",
+    "Webhook",
+    "SMS",
+    "Edition",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health (#12743): the processes' heap and Raise Log Level's
+     * worker, which the German Dashboard says as English too
+     * ("Heap-Speicher", "OneUptime-Worker").
+     */
+    "Heap",
+    "Worker",
   ],
   fr: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Question",
     "Page",
     // The Feedback page's docs pages (#7209): French says "Pages" too.
@@ -167,10 +205,33 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "**Variables ({{count}})**",
     // The project Invoices page's actions column: French says "Actions" too.
     "Actions",
+    /*
+     * OneUptime Health and Settings > Email (#12743): the French Dashboard
+     * writes each as English too (Dashboard/i18n/Progress/fr.json; SMS in
+     * Dashboard/i18n/SameAsEnglish.json).
+     */
+    "Versions",
+    "Configuration",
+    "Ping",
+    "OK",
+    "Version {{version}}",
+    "15 minutes",
+    "Services",
+    "Webhook",
+    "SMS",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health (#12743): Diagnostic Logs' application tab and a
+     * crash's signal, and Raise Log Level's worker, as the French Dashboard
+     * writes them (Application in Dashboard/i18n/Progress/fr.json, "Ajouter
+     * un signal", "Un worker OneUptime").
+     */
+    "Application",
+    "signal {{signal}}",
+    "Worker",
   ],
   es: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "No",
     "Total",
     "Enterprise",
@@ -182,10 +243,26 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     // What Give feedback was about (#8893): Spanish says "Idea" too.
     "Idea",
     "Plan",
+    /*
+     * OneUptime Health and Settings (#12743): the Spanish Dashboard writes
+     * them as English too (i18n/Progress/es.json).
+     */
+    "Ping",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Spanish Dashboard writes them
+     * ("Heap usado", "Un worker de OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   it: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     // What Give feedback was about (#8893): Italian says "Idea" too.
     "Idea",
     "Home",
@@ -203,10 +280,24 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Italian Dashboard writes these as English too (its same-as-English list).
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Italian Dashboard writes them
+     * ("Heap usato", "Un worker di OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   pt: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -217,10 +308,23 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Portuguese Dashboard writes these as English (i18n/Progress/pt.json).
+    "Webhook",
+    "Ping",
+    "OK",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Portuguese Dashboard writes
+     * them ("Heap usado", "Um worker do OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   nl: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -239,14 +343,35 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    /*
+     * The Dutch Dashboard writes these as English too (its same-as-English
+     * list, Dashboard/i18n/Progress/nl.json): a global probe's check kinds,
+     * the Network page's OK, an alert destination's kind, one monitor.
+     */
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker, Diagnostic Logs' crashes and a count of monitors, as
+     * Dutch says them ("Gebruikte heap", "Een actieve OneUptime-worker" and
+     * Crashes in its Dashboard, "projecten, monitors, incidenten" in the
+     * Admin's own).
+     */
+    "Heap",
+    "Worker",
+    "Crashes (system.crash_log)",
+    "{{count}} monitors",
+    "{{count}} monitors_one",
   ],
   da: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Version",
     "Status",
-    "Datastores",
     "{{count}} people_one",
     "Team",
     "Twilio Account SID",
@@ -263,10 +388,28 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    /*
+     * As the Danish Dashboard writes them (Dashboard/i18n/Progress/da.json):
+     * a Network & domains row's and a capacity plan fit's state, the alert
+     * destination kind (#12789), and a diagnostic log line's reference.
+     */
+    "OK",
+    "Webhook",
+    "Reference {{reference}}",
+    // Danish's one form, as the Dashboard writes "{{count}} monitors_one".
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Danish Dashboard writes them ("Brugt
+     * heap", "Tilføj signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   no: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Status",
     "{{count}} people_one",
     "Team",
@@ -279,6 +422,26 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    /*
+     * The Norwegian Dashboard says these as English too: App, OK, Webhook
+     * and {{count}} monitor in its i18n/Progress/no.json, and Global Runner
+     * in src/Locales/no.json.
+     */
+    "App",
+    "Global Runner",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Norwegian Dashboard writes them ("Brukt
+     * heap", "Legg til signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   sv: [
     "Version",
@@ -295,6 +458,20 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    // Swedish's Dashboard writes these as English too (Dashboard/i18n/Progress/sv.json).
+    "Webhook",
+    "OK",
+    "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Swedish Dashboard writes them ("Använd
+     * heap", "Lägg till signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   ru: [
     "Twilio Account SID",
@@ -302,16 +479,52 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OAuth Client ID",
     "Client ID",
     "Enterprise",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
-  ja: ["App ID", "Enterprise"],
-  ko: ["Enterprise"],
-  "zh-CN": ["Bot Token", "Facebook App Secret"],
+  ja: [
+    "App ID",
+    "Enterprise",
+    "Webhook",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
+  ],
+  ko: [
+    "Enterprise",
+    /*
+     * An alert destination's field for another OneUptime: the Korean
+     * Dashboard writes "OneUptime URL" as English in its sentences too.
+     */
+    "OneUptime URL",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+  ],
+  "zh-CN": [
+    "Bot Token",
+    "Facebook App Secret",
+    // Where outage notifications go: the zh-CN Dashboard writes Webhook too.
+    "Webhook",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
+  ],
   "zh-TW": [
     "OAuth Client ID",
     "OAuth Scope",
     "Bot Token",
     "Facebook App Secret",
     "App ID",
+    // The zh-TW Dashboard writes them as English too (i18n/Progress/zh-TW.json).
+    "Webhook",
+    "OK",
+    "Ping",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
   ],
   hi: [
     "Twilio Account SID",
@@ -321,21 +534,40 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Facebook App Secret",
     "App ID",
     "Enterprise",
+    // The capacity plan's fit (#12743): the Hindi Dashboard says "OK" too.
+    "OK",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
-  fa: [],
-  ar: [],
+  fa: [
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+  ],
+  ar: [
+    // A global probe's check on the Fleet card, as the Arabic Dashboard words it.
+    "Ping",
+  ],
 };
 
 /*
  * The Enterprise pages' names, codes and examples, read as written in every
  * language when the checkout has ee/ (a query console's example queries, an
- * example address, a channel's example name).
+ * example address, a channel's example name). A text a core page hands over
+ * too goes in READ_AS_WRITTEN: CI's App Test runs without ee/.
  */
 const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   CorpoApp: "an example custom channel's name, typed over",
+  /*
+   * The Custom Channels page's MQTT fields (#13445), kept as written as
+   * AdminSharedStringsLocales keeps them (CUSTOM_CHANNELS_AS_WRITTEN).
+   */
+  "oneuptime-notifier": "an example MQTT username, typed over",
+  "-----BEGIN CERTIFICATE-----":
+    "the PEM header a certificate starts with, pasted as written",
+  // Settings > Help and Support's link field (#10864-#10866).
+  "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
-  Postgres: "a product name",
   OneUptime: "the product's name, the product name field's example",
   'SELECT * FROM "User" ORDER BY "createdAt" DESC LIMIT 50;':
     "an example query, typed over",
@@ -352,12 +584,16 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
  * The Enterprise pages' words a language says as English does - a loanword
  * ("Backup" in German), the deliberate one forms of its same-as-English list
  * (i18n/Progress/<code>.json) - when the checkout has ee/. Each must still
- * read as English.
+ * read as English. A word a core page hands over too goes in
+ * SAME_AS_ENGLISH_IN: CI's App Test runs without ee/.
  */
 const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
   de: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
+    "Mobile App",
     "Backups",
     "{{size}} in {{duration}}",
     "Backup",
@@ -368,16 +604,15 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Deadlocks",
     "Website",
     "Logo",
-    "Worker",
     "Cluster {{cluster}}",
-    "Heap",
     "Signal",
   ],
   fr: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
     "Type",
     "Shards",
-    "Application",
     "{{count}} instances",
     "{{count}} instances_one",
     "{{count}} instance",
@@ -385,47 +620,51 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "{{count}} minutes",
     "Logo",
     "Production",
-    "Worker",
     "Cluster {{cluster}}",
-    "signal {{signal}}",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Parent",
+    // Background Queues (#12743): the French Dashboard says "Workers" too.
+    "Workers",
   ],
-  es: ["{{count}} monitors_one", "Shards", "Worker", "Heap", "⌘ / Ctrl + ↵"],
+  es: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
+    "Shards",
+    "⌘ / Ctrl + ↵",
+    "Workers",
+  ],
   it: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "Backup",
-    "{{count}} monitors_one",
     "{{count}} files_one",
     "Online",
     "Logo",
-    "Worker",
     "Shard {{shard}} · Replica {{replica}}",
     "Cluster {{cluster}}",
-    "Heap",
     "Query",
     "⌘ / Ctrl + ↵",
     "Database {{size}}",
   ],
   pt: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Backups",
     "Backup",
-    "{{count}} monitors_one",
     "Shards",
     "Online",
     "Commits",
     "Deadlocks",
-    "Worker",
     "Cluster {{cluster}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
   ],
   nl: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "{{count}} projects_one",
-    "{{count}} monitors",
-    "{{count}} monitors_one",
     "Type",
     "Shards",
     "Online",
@@ -434,20 +673,18 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Deadlocks",
     "Website",
     "Logo",
-    "Worker",
     "Shard {{shard}} · Replica {{replica}}",
     "Cluster {{cluster}}",
     "{{count}} nodes",
     "{{count}} nodes_one",
-    "Crashes (system.crash_log)",
-    "Heap",
     "Query",
     "⌘ / Ctrl + ↵",
     "Database {{size}}",
   ],
   da: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
-    "{{count}} monitors_one",
     "Send test",
     "Type",
     "Shards",
@@ -459,14 +696,13 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Upload",
     "Logo",
     "{{count}} nodes_one",
-    "signal {{signal}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Database {{size}}",
   ],
   no: [
-    "{{count}} monitors_one",
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Send test",
     "Type",
     "Shards",
@@ -474,27 +710,16 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Logo",
     "{{count}} over",
     "{{count}} nodes_one",
-    "signal {{signal}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Database {{size}}",
   ],
-  sv: [
-    "{{count}} monitors_one",
-    "Shards",
-    "Online",
-    "Commits",
-    "signal {{signal}}",
-    "Heap",
-    "⌘ / Ctrl + ↵",
-    "Signal",
-  ],
+  sv: ["Shards", "Online", "Commits", "⌘ / Ctrl + ↵", "Signal"],
   ru: ["⌘ / Ctrl + ↵"],
-  ja: ["Webhook URL", "⌘ / Ctrl + ↵"],
+  ja: ["⌘ / Ctrl + ↵"],
   ko: ["⌘ / Ctrl + ↵"],
-  "zh-CN": ["Webhook URL", "⌘ / Ctrl + ↵"],
-  "zh-TW": ["Webhook URL", "⌘ / Ctrl + ↵"],
+  "zh-CN": ["⌘ / Ctrl + ↵"],
+  "zh-TW": ["⌘ / Ctrl + ↵"],
   hi: ["⌘ / Ctrl + ↵"],
   fa: ["⌘ / Ctrl + ↵"],
   ar: ["⌘ / Ctrl + ↵"],
@@ -622,6 +847,58 @@ const englishLeftIn: (language: string, locale: LocaleTree) => Array<string> = (
     .map(([key]: [string, string]): string => {
       return key;
     });
+};
+
+/*
+ * The texts a core page hands over that an Enterprise list names, each with
+ * its list and the first place core hands it over. CI's App Test runs
+ * without ee/ (test.app.yaml), where only the core lists are read, so such a
+ * text reads as English there and nowhere else: Health's "Heap" and "Worker"
+ * and Diagnostic Logs' "Postgres" did, once core pages handed them over
+ * (#12743).
+ */
+const coreTextsInEnterpriseLists: (
+  core: Array<OwnText>,
+  readAsWritten: Readonly<Record<string, string>>,
+  sameAsEnglishIn: Readonly<Record<string, ReadonlyArray<string>>>,
+) => Array<string> = (
+  core: Array<OwnText>,
+  readAsWritten: Readonly<Record<string, string>>,
+  sameAsEnglishIn: Readonly<Record<string, ReadonlyArray<string>>>,
+): Array<string> => {
+  const firstPlace: Map<string, OwnText> = new Map<string, OwnText>();
+
+  for (const text of core) {
+    if (!firstPlace.has(text.key)) {
+      firstPlace.set(text.key, text);
+    }
+  }
+
+  const lists: Array<[string, ReadonlyArray<string>]> = [
+    ["ENTERPRISE_READ_AS_WRITTEN", Object.keys(readAsWritten)],
+    ...Object.entries(sameAsEnglishIn).map(
+      ([language, keys]: [string, ReadonlyArray<string>]): [
+        string,
+        ReadonlyArray<string>,
+      ] => {
+        return [`ENTERPRISE_SAME_AS_ENGLISH_IN.${language}`, keys];
+      },
+    ),
+  ];
+
+  const named: Array<string> = [];
+
+  for (const [list, keys] of lists) {
+    for (const key of keys) {
+      const text: OwnText | undefined = firstPlace.get(key);
+
+      if (text) {
+        named.push(`${list}: ${describeText(text)}`);
+      }
+    }
+  }
+
+  return named;
 };
 
 describe("the Admin Dashboard's own pages", () => {
@@ -858,6 +1135,16 @@ describe("the Admin Dashboard's own pages", () => {
       });
     }
   });
+
+  test("no Enterprise list names a text a core page hands over: CI's App Test runs without ee/, where only the core lists are read", () => {
+    expect(
+      coreTextsInEnterpriseLists(
+        [...OWN.texts, ...CATALOGS.texts],
+        ENTERPRISE_READ_AS_WRITTEN,
+        ENTERPRISE_SAME_AS_ENGLISH_IN,
+      ),
+    ).toEqual([]);
+  });
 });
 
 (ENTERPRISE_PRESENT ? describe : describe.skip)(
@@ -1018,6 +1305,33 @@ describe("what the guard names", () => {
 
     expect(englishLeftIn("de", locale)).toEqual(["By Question"]);
     expect(englishLeftIn("de", readAdminLocale("de"))).toEqual([]);
+  });
+
+  test("a core page's text an Enterprise list names is named, by its list and place: Health's Heap and Postgres", () => {
+    const read: { texts: Array<OwnText> } = readOwnStrings(
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/Fixture.tsx",
+      [
+        'import { translationKey } from "Common/Types/Translator";',
+        "const WORDS = {",
+        '  heap: translationKey("Heap"),',
+        '  postgres: translationKey("Postgres"),',
+        "};",
+      ].join("\n"),
+    );
+
+    expect(
+      coreTextsInEnterpriseLists(
+        read.texts,
+        {
+          Postgres: "a product name",
+          CorpoApp: "an example custom channel's name, typed over",
+        },
+        { de: ["Backup", "Heap"], fr: ["Chat"] },
+      ),
+    ).toEqual([
+      "ENTERPRISE_READ_AS_WRITTEN: Postgres (Pages/Health/Fixture.tsx:4)",
+      "ENTERPRISE_SAME_AS_ENGLISH_IN.de: Heap (Pages/Health/Fixture.tsx:3)",
+    ]);
   });
 
   test("the guard reads the locale directory the build ships from", () => {

@@ -148,7 +148,7 @@ Varje plattformssida har de h채r stegen med molnets egna kommandon och konsolsk�
 ### S채tt molnattributen p책 din telemetri
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 En extra container i uppgiften, instansen eller repliken. Applikationen exporterar till `localhost:4318`, och collectorns processor `resourcedetection` st채mplar `cloud.*` p책 allt som passerar. Collectorn har din token, och p책 ECS skickar den ocks책 CPU och minne per uppgift:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ Applikationens SDK exporterar direkt till OneUptime. Sl책 p책 plattformens resur
 ### Exportera OTLP till OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

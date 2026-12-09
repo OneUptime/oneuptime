@@ -110,6 +110,7 @@ import {
 import { GetChangeDetailsTool } from "./ChangeTools";
 import { BaselineAnomalyTool, QueryMetricsTool } from "./MetricTools";
 import { GetTraceTool, QueryTracesTool } from "./TraceTools";
+import { QueryFeatureFlagImpactTool } from "./FeatureFlagTools";
 import {
   CompareProfilesTool,
   GetProfileFunctionTool,
@@ -304,6 +305,7 @@ function buildTools(): Array<ObservabilityTool> {
     BaselineAnomalyTool,
     QueryTracesTool,
     GetTraceTool,
+    QueryFeatureFlagImpactTool,
     /*
      * Continuous profiling: where a service spends its CPU time and memory,
      * what got slower around a deploy, and one function's callers and
@@ -732,12 +734,14 @@ export default class AIToolbox {
       return refusedAsOff;
     }
 
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined = undefined;
+
     try {
       const result: ToolExecutionResult = await Promise.race([
         tool.execute(data.args, data.ctx),
         new Promise<never>(
           (_resolve: unknown, reject: (err: Error) => void) => {
-            setTimeout(() => {
+            timeoutHandle = setTimeout(() => {
               reject(new Error("Tool execution timed out."));
             }, TOOL_EXECUTION_TIMEOUT_MS);
           },
@@ -800,6 +804,10 @@ export default class AIToolbox {
         textForLlm: `Error executing ${data.name}: ${message}. Adjust the arguments and try again, or answer with the data you already have.`,
         errorMessage: message,
       };
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
     }
   }
 

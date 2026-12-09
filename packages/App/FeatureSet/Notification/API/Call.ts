@@ -1,4 +1,13 @@
 import CallService from "../Services/CallService";
+import { processTelnyxCallStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
+import { processVonageCallStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
+import {
+  processPlivoAnswerWebhook,
+  processPlivoCallStatusCallback,
+} from "../Providers/Plivo/PlivoDeliveryCallback";
+import { processAzureAcsCallEventsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
+import { processSinchVoiceCallback } from "../Providers/Sinch/SinchDeliveryCallback";
+import { processSipVoiceGatewayStatusCallback } from "../Providers/SipVoiceGateway/SipVoiceGatewayCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -18,11 +27,15 @@ import {
 } from "../Utils/VoicemailCallback";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "Common/Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import UserOnCallLogTimeline from "Common/Models/DatabaseModels/UserOnCallLogTimeline";
@@ -36,6 +49,7 @@ import {
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallStatus, {
   isCallStatusBeforeAnOutcome,
@@ -49,6 +63,11 @@ import { Translator } from "Common/Types/Translator";
 import { getProjectTestCallData } from "Common/Utils/Call/TestCall";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
+import CallAndSmsConfigJSON from "Common/Types/CallAndSMS/CallAndSmsConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioPhoneNumbers, {
   TEST_SEND_FROM_PHONE_NUMBER_FIELD,
 } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
@@ -110,6 +129,37 @@ function recordCallEnd(data: {
         data.callLog.createdAt,
       ),
     }),
+    // For the projects OneUptime Health > Delivery counts.
+    projectId: data.callLog.projectId,
+  });
+}
+
+/*
+ * How a call of the server's own Twilio account ended, for whether its
+ * calls get through (#12936): never one of a project's own account, whose
+ * calls are the project's to look into. Told where its end is counted, so
+ * once a call.
+ */
+async function recordServerCallEnd(data: {
+  query: unknown;
+  body: unknown;
+  outcome: CallOutcome;
+}): Promise<void> {
+  if (
+    getProviderConfigOfCallback(data.query) !==
+    NotificationProviderConfig.Global
+  ) {
+    return;
+  }
+
+  const body: JSONObject =
+    data.body && typeof data.body === "object" ? (data.body as JSONObject) : {};
+
+  await ServerDeliveryReports.recordCall({
+    outcome: data.outcome,
+    errorCode: body["ErrorCode"],
+    from: body["From"],
+    to: body["To"],
   });
 }
 
@@ -130,6 +180,9 @@ export const makeCallOfRequestBody: (
       (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
     // Read back with its numbers as lists (TwilioConfigJSON).
     customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    customProviderConfig: CallAndSmsConfigJSON.fromJSON(
+      body["customProviderConfig"],
+    ),
     incidentId: (body["incidentId"] as ObjectID) || undefined,
     alertId: (body["alertId"] as ObjectID) || undefined,
     scheduledMaintenanceId:
@@ -253,15 +306,17 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the call status callback for log ${callLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.CallStatus,
+          callback: `the call status callback for log ${callLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.CallStatus);
 
       const outcome: CallOutcome | null = getCallOutcome({
         providerStatus: req.body?.["CallStatus"],
@@ -328,6 +383,12 @@ router.post(
          * the callback that wrote it gets here (notification.delivery.count).
          */
         recordCallEnd({ query: req.query, callLog: callLog, outcome: outcome });
+
+        await recordServerCallEnd({
+          query: req.query,
+          body: req.body,
+          outcome: outcome,
+        });
       }
 
       /*
@@ -573,15 +634,19 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the call answering machine callback for log ${callLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.CallAnsweringMachine,
+          callback: `the call answering machine callback for log ${callLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(
+        TwilioCallbackKind.CallAnsweringMachine,
+      );
 
       const account: TwilioConfig = signed.account;
 
@@ -679,6 +744,13 @@ router.post(
        */
       if (!written.wasEndCounted) {
         recordCallEnd({ query: req.query, callLog: callLog, outcome: outcome });
+
+        // A machine answered it: it got through (#12936).
+        await recordServerCallEnd({
+          query: req.query,
+          body: req.body,
+          outcome: outcome,
+        });
       }
 
       // Not Answered, while the notification is only sent.
@@ -764,6 +836,57 @@ router.post(
           res,
           new BadDataException("toPhone is required"),
         );
+      }
+
+      const providerType: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(config.providerType);
+
+      if (providerType !== CallAndSmsProviderType.Twilio) {
+        const resolvedProvider: ResolvedCallAndSmsProviderConfig | undefined =
+          ProjectCallSMSConfigService.toResolvedProviderConfig(
+            config,
+            TwilioMessageKind.Call,
+          );
+
+        if (!resolvedProvider) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              `This ${CallAndSmsProviderTypes.getCapabilities(providerType).label} configuration cannot place voice calls.`,
+            ),
+          );
+        }
+
+        const testCallRequest: CallRequest = {
+          data: getProjectTestCallData(),
+          to: toPhone,
+        };
+
+        const inLanguage: CallInLanguage | undefined = getCallInLanguage(
+          await UserLanguage.getLanguage(caller.userId),
+          (t: Translator) => {
+            return getProjectTestCallData(t);
+          },
+        );
+
+        if (inLanguage) {
+          testCallRequest.inLanguage = inLanguage;
+        }
+
+        await CallService.makeCall(testCallRequest, {
+          projectId: config.projectId,
+          customTwilioConfig: undefined,
+          customProviderConfig: resolvedProvider,
+          failIfNotSent: true,
+        });
+
+        return Response.sendJsonObjectResponse(req, res, {
+          [TEST_SEND_FROM_PHONE_NUMBER_FIELD]:
+            typeof resolvedProvider.providerConfig?.["fromNumber"] === "string"
+              ? resolvedProvider.providerConfig["fromNumber"]
+              : null,
+        });
       }
 
       // if any of the twilio config is missing, we will not send make the call
@@ -887,6 +1010,223 @@ router.post(
           ? fromPhoneNumber.toString()
           : null,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/telnyx-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureBase64: string | undefined =
+        typeof req.headers["telnyx-signature-ed25519"] === "string"
+          ? req.headers["telnyx-signature-ed25519"]
+          : undefined;
+      const timestampHeader: string | undefined =
+        typeof req.headers["telnyx-timestamp"] === "string"
+          ? req.headers["telnyx-timestamp"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processTelnyxCallStatusCallback({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          signatureBase64,
+          timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/vonage-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string | undefined =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : undefined;
+      const authorizationHeader: string | undefined =
+        typeof req.headers["authorization"] === "string"
+          ? req.headers["authorization"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processVonageCallStatusCallback({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          authorizationHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-answer/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const outcome: { statusCode: number; xml: string } =
+        await processPlivoAnswerWebhook({ callLogIdRaw, token });
+
+      if (outcome.statusCode === 200) {
+        res.setHeader("Content-Type", "text/xml");
+      }
+
+      res.status(outcome.statusCode).send(outcome.xml);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const proto: string =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"]
+          : req.protocol || "https";
+      const host: string =
+        typeof req.headers["host"] === "string" ? req.headers["host"] : "";
+      const fullUrl: string = host
+        ? `${proto}://${host}${req.originalUrl || req.url}`
+        : req.originalUrl || req.url;
+
+      const outcome: { statusCode: number; message: string } =
+        await processPlivoCallStatusCallback({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          fullUrl,
+          body: (req.body || {}) as JSONObject,
+          signatureHeader:
+            typeof req.headers["x-plivo-signature-v3"] === "string"
+              ? req.headers["x-plivo-signature-v3"]
+              : undefined,
+          nonce:
+            typeof req.headers["x-plivo-signature-v3-nonce"] === "string"
+              ? req.headers["x-plivo-signature-v3-nonce"]
+              : undefined,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/azure-acs-events/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const events: Array<JSONObject> = Array.isArray(req.body)
+        ? (req.body as Array<JSONObject>)
+        : req.body && typeof req.body === "object"
+          ? [req.body as JSONObject]
+          : [];
+
+      const outcome: { statusCode: number; message: string } =
+        await processAzureAcsCallEventsWebhook({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          events,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sinch-voice-callback",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const contentType: string =
+        typeof req.headers["content-type"] === "string"
+          ? req.headers["content-type"]
+          : "application/json";
+      const outcome: { statusCode: number; svaml: JSONObject } =
+        await processSinchVoiceCallback({
+          path: req.originalUrl || req.url,
+          rawBody,
+          contentType,
+          timestampHeader:
+            typeof req.headers["x-timestamp"] === "string"
+              ? req.headers["x-timestamp"]
+              : undefined,
+          authorizationHeader:
+            typeof req.headers["authorization"] === "string"
+              ? req.headers["authorization"]
+              : undefined,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).json(outcome.svaml);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sip-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureHeader: string | undefined =
+        typeof req.headers["x-oneuptime-signature"] === "string"
+          ? req.headers["x-oneuptime-signature"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processSipVoiceGatewayStatusCallback({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          rawBody,
+          signatureHeader,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }

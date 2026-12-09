@@ -47,7 +47,7 @@ De er adskilt med vilje. At slå alle kanaler til i **Notifikationsindstillinger
 | **Advarsler og notifikationer** | **Notifikationsmetoder**, **Sådan når man mig**, **Notifikationsindstillinger** og **E-mailindstillinger**, hvor du bestemmer, hvor mange e-mails dine nyheder bliver til |
 | **Tilkaldelser og opkald** | **Vagtlogs**: hver gang du blev tilkaldt i dette projekt, og hvad der blev sendt; **Indgående telefonnumre**: det nummer, en politik for indgående opkald ringer dig op på |
 | **Profil og kalender** | **Kalenderfeed**: dine vagter i din kalenderapp, og påmindelser, før de starter; **Brugerdefinerede felter**: oplysninger, dit projekt beder sine medlemmer om |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: din egen konto, i hvert arbejdsområde, projektet har forbundet |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: din egen konto, i hvert arbejdsområde, projektet har forbundet |
 
 **Kom godt i gang** og **Advarsler og notifikationer** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** vises kun, når projektet har forbundet Slack, Microsoft Teams eller Mattermost.
 
@@ -69,7 +69,7 @@ Hver metode, du bekræfter senere, får de samme regler: en regel for hver alvor
 
 | Sektion | Hvad den tjekker |
 | --- | --- |
-| **So we can reach you** | Du har en metode, hver tilføjet metode er bekræftet, og mindst én af dem er på en kanal, projektet har slået til |
+| **So we can reach you** | Du har en metode, hver tilføjet metode er bekræftet, mindst én af dem er på en kanal, projektet har slået til, og ingen er et nummer eller en e-mailadresse, hvis seneste tilkald ikke blev leveret |
 | **How you want to be paged** | Hver alvorlighed har en regel, på hver af de fire faner i **Sådan når man mig** |
 | **Staying informed** | Du får besked, når en vagt starter, og bag hver kanal, du har slået til i **Notifikationsindstillinger**, står en bekræftet metode |
 | **Nice to have** | Et nummer til indgående opkald, dine Slack- og Microsoft Teams-konti, et kalenderlink og dine profilfelter |
@@ -82,18 +82,18 @@ Hver metode, du bekræfter senere, får de samme regler: en regel for hver alvor
 | --- | --- |
 | **Alt er klar** | Tilkald når dig, og der er intet tilbage at gøre |
 | **Et par ting mangler stadig at blive sat op** | En alvorlighed har ingen regel, eller et trin er ikke gjort endnu |
-| **Intet kan nå dig endnu** | Ingen af dine metoder kan bruges: ingen er bekræftet, eller hver bekræftet metode er på en kanal, dette projekt har slået fra |
+| **Intet kan nå dig endnu** | Ingen af dine metoder kan bruges: ingen er bekræftet, eller hver bekræftet metode er på en kanal, dette projekt har slået fra, eller er et nummer eller en e-mailadresse, hvis seneste tilkald ikke blev leveret |
 | **Du er sat op og har ikke vagt lige nu** | Alt er klar til den dag, en politik nævner dig |
 
 Så længe et trin mangler, åbner **Brugerindstillinger** på denne tjekliste, og på **Notifikationsmetoder**, når intet væsentligt mangler. Et link til en anden side i **Brugerindstillinger** åbner stadig den side.
 
-Når du er med i en vagtpolitik, og din opsætning ikke er færdig, viser klokken øverst på hver side **Gør opsætningen af dine notifikationer færdig**, og hvorfor: intet kan nå dig, en alvorlighed har ingen regel, eller dit projekt beder om en telefonmetode, du ikke har bekræftet. Den åbner denne tjekliste, eller **Sådan når man mig** for telefonen. **Skjul i en uge** lægger den væk i denne browser, og den forsvinder af sig selv, når din opsætning er færdig.
+Når du er med i en vagtpolitik, og din opsætning ikke er færdig, viser klokken øverst på hver side **Gør opsætningen af dine notifikationer færdig**, og hvorfor: dine seneste tilkald blev ikke leveret, intet kan nå dig, en alvorlighed har ingen regel, eller dit projekt beder om en telefonmetode, du ikke har bekræftet. Den åbner denne tjekliste, eller **Sådan når man mig** for telefonen. **Skjul i en uge** lægger den væk i denne browser, og den forsvinder af sig selv, når din opsætning er færdig.
 
 ## Når ingen regel passer
 
 Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
 
-1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost.
+1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams bruges kun, mens projektets forbindelse til dem virker.
 2. Har du ingen af dem, én betalt metode, i denne rækkefølge: sms, et telefonopkald, WhatsApp, Telegram. Det er den første, du har bekræftet, på en kanal, projektet har slået til.
 3. Har du heller ingen af dem, en webhook.
 

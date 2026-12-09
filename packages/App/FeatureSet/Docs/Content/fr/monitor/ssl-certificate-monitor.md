@@ -82,6 +82,7 @@ Les critères décident quand le certificat compte comme bon, dégradé ou défa
 | **Certificat expiré** | **Vrai**, **Faux** | La date d'expiration du certificat est passée. |
 | **Certificat révoqué** | **Vrai**, **Faux** | L'émetteur du certificat l'a révoqué. **Faux** quand l'émetteur indique qu'il n'est pas révoqué, et quand cela n'a pas pu être vérifié. |
 | **Certificat auto-signé** | **Vrai**, **Faux** | Le certificat, ou l'un de ceux de sa chaîne, est auto-signé. |
+| **Prend en charge l'échange de clés post-quantique** | **Vrai**, **Faux** | Le point de terminaison négocie un groupe hybride post-quantique d'échange de clés TLS 1.3 (`X25519MLKEM768`, `SecP256r1MLKEM768` ou `SecP384r1MLKEM1024`). Non évalué lorsque la vérification n'a pas pu s'exécuter. |
 | **Jours avant expiration** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les jours avant l'expiration du certificat. |
 | **Heures avant expiration** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Les heures avant l'expiration du certificat. |
 

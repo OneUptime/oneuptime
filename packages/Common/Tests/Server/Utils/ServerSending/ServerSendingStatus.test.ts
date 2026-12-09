@@ -66,14 +66,18 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 
 import ServerSendingStatus from "../../../../Server/Utils/ServerSending/ServerSendingStatus";
 import ServerSendingOutcomes from "../../../../Server/Utils/ServerSending/ServerSendingOutcomes";
+import ServerSendingSettings from "../../../../Server/Utils/ServerSending/ServerSendingSettings";
+import { ServerCredentialsCheckResult } from "../../../../Types/ServerSending/ServerCredentialsCheck";
 import GlobalConfig, {
   EmailServerType,
 } from "../../../../Models/DatabaseModels/GlobalConfig";
 import { ProbeConnectionStatus } from "../../../../Models/DatabaseModels/Probe";
 import PositiveNumber from "../../../../Types/PositiveNumber";
+import Phone from "../../../../Types/Phone";
 import ServerSendingStatusUtil, {
   SERVER_SENDING_THROTTLE_SUSTAINED_MS,
   ServerChannelStatus,
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingFailureScope,
   ServerSendingHealth,
@@ -85,6 +89,19 @@ const EMAIL_SET_UP: Record<string, unknown> = {
   emailServerType: EmailServerType.Resend,
   resendApiKey: "re_key",
   resendFromEmail: "alerts@example.com",
+};
+
+// The server's own Twilio account, saved in the Admin Dashboard.
+const TWILIO_SET_UP: Record<string, unknown> = {
+  twilioAccountSID: "AC11111111111111111111111111111111",
+  twilioAuthToken: "server-auth-token",
+  twilioPrimaryPhoneNumber: new Phone("+14155550100"),
+};
+
+// The server's own Telegram bot.
+const TELEGRAM_SET_UP: Record<string, unknown> = {
+  telegramBotToken: "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+  telegramBotUsername: "oneuptime_bot",
 };
 
 function row(
@@ -676,5 +693,280 @@ describe("whose failure it is (#9217)", () => {
 
     expect(emailStatus().state).toBe(ServerSendingState.Failing);
     expect(emailStatus().failingSince).toBe("2026-11-17T09:00:00.000Z");
+  });
+});
+
+describe("one recipient's refusal of SMS, calls or Telegram (#12941)", () => {
+  const STOP_REASON: string =
+    "Twilio error 21610: The recipient replied STOP, so Twilio no longer sends them SMS from this number.";
+
+  function smsStatus(): ServerChannelStatus {
+    return ServerSendingStatus.getStatusFrom(
+      storedConfig as unknown as GlobalConfig,
+      ServerSendingChannel.SMS,
+    );
+  }
+
+  test("an SMS refused with 21610 leaves SMS working, and the number is listed under the recipient refusals", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+      recipient: "+15555550100",
+    });
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      reason: STOP_REASON,
+      scope: ServerSendingFailureScope.Recipient,
+      recipient: "+15555550123",
+    });
+
+    const status: ServerChannelStatus = smsStatus();
+
+    expect(status.state).toBe(ServerSendingState.Working);
+    expect(status.failingSince).toBeNull();
+    // What each project is told: the server can send SMS (ProjectCanSend, WhoIsTold).
+    expect(ServerSendingStatusUtil.canSendNow(status)).toBe(true);
+    expect(status.recipientRefusals).toEqual([
+      expect.objectContaining({
+        recipient: "+15555550123",
+        reason: STOP_REASON,
+      }),
+    ]);
+
+    // An SMS to that number that goes out takes it off.
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+      recipient: "+15555550123",
+    });
+
+    expect(smsStatus().recipientRefusals).toBeUndefined();
+  });
+
+  test("an SMS refused with 20003 still puts SMS in Failing", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      reason: "Authenticate (Twilio error 20003)",
+      scope: ServerSendingFailureScope.Server,
+    });
+
+    expect(smsStatus().state).toBe(ServerSendingState.Failing);
+    expect(smsStatus().lastFailure).toBe("Authenticate (Twilio error 20003)");
+    expect(ServerSendingStatusUtil.canSendNow(smsStatus())).toBe(false);
+  });
+
+  test("a Telegram chat that blocked the bot leaves Telegram working; a bot token refused puts it in Failing", async () => {
+    storedConfig = row(TELEGRAM_SET_UP);
+
+    const telegram: () => string = (): string => {
+      return ServerSendingStatus.getExtendedChannelStatusFrom(
+        storedConfig as unknown as GlobalConfig,
+        ServerExtendedSendingChannel.Telegram,
+      ).state;
+    };
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: true,
+    });
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: false,
+      reason: "Forbidden: bot was blocked by the user",
+      scope: ServerSendingFailureScope.Recipient,
+      recipient: "123456789",
+    });
+
+    expect(telegram()).toBe(ServerSendingState.Working);
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerExtendedSendingChannel.Telegram,
+      succeeded: false,
+      reason: "Unauthorized",
+      scope: ServerSendingFailureScope.Server,
+    });
+
+    expect(telegram()).toBe(ServerSendingState.Failing);
+  });
+});
+
+/*
+ * #12949: what a check of the credentials found, written on the channels
+ * it speaks for, read fresh - and not on settings that changed while it
+ * ran, which it says nothing of.
+ */
+describe("a check of the credentials, without sending", () => {
+  const NOW: Date = new Date("2026-12-04T08:00:00.000Z");
+  const REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function statusOf(channel: ServerSendingChannel): ServerChannelStatus {
+    return ServerSendingStatus.getStatusFrom(
+      storedConfig as unknown as GlobalConfig,
+      channel,
+    );
+  }
+
+  function fingerprintOf(channel: ServerSendingChannel): string | null {
+    return (
+      ServerSendingSettings.getFingerprints(
+        channel,
+        storedConfig as unknown as GlobalConfig,
+      )?.current || null
+    );
+  }
+
+  test("refused: SMS and calls, which share the Twilio account, both fail, in Twilio's words, since the check", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: fingerprintOf(ServerSendingChannel.SMS),
+        },
+        {
+          channel: ServerSendingChannel.Call,
+          fingerprint: fingerprintOf(ServerSendingChannel.Call),
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    expect(writeServerSendingHealth).toHaveBeenCalledTimes(1);
+
+    for (const channel of [
+      ServerSendingChannel.SMS,
+      ServerSendingChannel.Call,
+    ]) {
+      expect(statusOf(channel)).toMatchObject({
+        state: ServerSendingState.Failing,
+        hasWorked: false,
+        failingSince: NOW.toISOString(),
+        lastFailure: REFUSED,
+        credentialsCheckedAt: NOW.toISOString(),
+        isCredentialsRefused: true,
+      });
+    }
+
+    // Email, not checked, is as it was.
+    expect(statusOf(ServerSendingChannel.Email).credentialsCheckedAt).toBe(
+      undefined,
+    );
+  });
+
+  test("a send that goes out afterwards ends the refusal at once", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: fingerprintOf(ServerSendingChannel.SMS),
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    await ServerSendingStatus.recordOutcome({
+      channel: ServerSendingChannel.SMS,
+      succeeded: true,
+    });
+
+    expect(statusOf(ServerSendingChannel.SMS).state).toBe(
+      ServerSendingState.Working,
+    );
+    expect(statusOf(ServerSendingChannel.SMS).isCredentialsRefused).toBe(
+      undefined,
+    );
+  });
+
+  test("taken: an untested channel stays untested, and says when its credentials were checked", async () => {
+    storedConfig = row(EMAIL_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.Email,
+          fingerprint: fingerprintOf(ServerSendingChannel.Email),
+        },
+      ],
+      outcome: { result: ServerCredentialsCheckResult.Accepted },
+      now: NOW,
+    });
+
+    expect(statusOf(ServerSendingChannel.Email)).toMatchObject({
+      state: ServerSendingState.Untested,
+      hasWorked: false,
+      credentialsCheckedAt: NOW.toISOString(),
+    });
+  });
+
+  test("settings that changed while the check ran: nothing is written", async () => {
+    storedConfig = row(TWILIO_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        {
+          channel: ServerSendingChannel.SMS,
+          fingerprint: "the settings before they were saved",
+        },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason: REFUSED,
+      },
+      now: NOW,
+    });
+
+    expect(writeServerSendingHealth).not.toHaveBeenCalled();
+    expect(statusOf(ServerSendingChannel.SMS).state).toBe(
+      ServerSendingState.Untested,
+    );
+  });
+
+  test("Telegram, refused: failing, and when it was checked", async () => {
+    storedConfig = row(TELEGRAM_SET_UP);
+
+    await ServerSendingStatus.recordCredentialsCheck({
+      channels: [
+        { channel: ServerExtendedSendingChannel.Telegram, fingerprint: null },
+      ],
+      outcome: {
+        result: ServerCredentialsCheckResult.Refused,
+        reason:
+          "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      },
+      now: NOW,
+    });
+
+    expect(
+      ServerSendingStatus.getExtendedChannelStatusFrom(
+        storedConfig as unknown as GlobalConfig,
+        ServerExtendedSendingChannel.Telegram,
+      ),
+    ).toMatchObject({
+      state: ServerSendingState.Failing,
+      failingSince: NOW.toISOString(),
+      lastFailure:
+        "Telegram did not accept the bot token: HTTP 401 (Unauthorized).",
+      credentialsCheckedAt: NOW.toISOString(),
+      credentialsUnchecked: null,
+      isCredentialsRefused: true,
+    });
   });
 });

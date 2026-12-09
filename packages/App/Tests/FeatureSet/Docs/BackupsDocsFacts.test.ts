@@ -34,22 +34,26 @@ import {
   getBackupName,
   isBackupName,
 } from "Common/Types/Backup/BackupManifest";
+import { BACKUP_RESTORE_PROVEN_FOR_DAYS } from "Common/Types/Backup/BackupRestoreChecks";
 import { selectBackupsToDelete } from "Common/Types/Backup/BackupRetention";
 import {
   BACKUP_STEP_KEYS,
   BackupRunKind,
   BackupRunStatus,
   BackupStepKey,
+  DRILL_STEP_KEYS,
   RESTORE_STEP_KEYS,
 } from "Common/Types/Backup/BackupRunTypes";
 import {
   AllBackupFrequencies,
   BackupFrequency,
+  DEFAULT_BACKUP_DAY_OF_WEEK,
   DEFAULT_BACKUP_RETENTION_IN_DAYS,
   DEFAULT_BACKUP_TIME_OF_DAY,
   MAX_BACKUP_RETENTION_IN_DAYS,
   MIN_BACKUP_RETENTION_IN_DAYS,
   getNextBackupAt,
+  getNextRestoreDrillAt,
 } from "Common/Types/Backup/BackupSchedule";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
 import { describe, expect, it } from "@jest/globals";
@@ -76,6 +80,9 @@ import path from "path";
  *     hours from 02:00 (getNextBackupAt), the days a backup is kept, and the
  *     rule that the newest backup that succeeded is never deleted
  *     (selectBackupsToDelete);
+ *   - the restore drills (#12907): their field under More fields, the day
+ *     and time they run (getNextRestoreDrillAt), their steps, the room
+ *     ClickHouse needs, and the days Server Setup waits for one to pass;
  *   - what a backup leaves at the destination: its folder's name and files
  *     (getBackupName and the manifest's file names);
  *   - who may set it up: master admins only, as the models and the service
@@ -107,6 +114,7 @@ const SET_UP_HEADING: string = "## Set up backups";
 const DESTINATIONS_HEADING: string = "## Destinations";
 const SCHEDULE_HEADING: string = "## Schedule and retention";
 const RESTORE_HEADING: string = "## Restore a backup";
+const RESTORE_DRILLS_HEADING: string = "## Restore drills";
 const WHEN_FAILS_HEADING: string = "## When a backup fails";
 const TROUBLESHOOTING_HEADING: string = "## Troubleshooting";
 
@@ -119,6 +127,8 @@ const ENUM_COPY_ENTRY: RegExp =
 const POSTGRES_CLIENT_PACKAGE: RegExp = /postgresql(\d+)-client/g;
 const FAILURE_INTERVAL: RegExp =
   /BACKUP_FAILURE_NOTIFICATION_INTERVAL_IN_HOURS: number = (\d+);/;
+const DRILL_ROOM_FACTOR: RegExp =
+  /RESTORE_DRILL_CLICKHOUSE_ROOM_FACTOR: number = ([\d.]+);/;
 const ARN_PREFIX: string = "arn:aws:s3:::";
 const EXAMPLE_BUCKET: string = "my-backups";
 
@@ -621,6 +631,17 @@ describe("the schedule and retention", () => {
     );
   });
 
+  it("folds the weekly restore drill under More fields, off unless turned on (#12907)", () => {
+    const drill: Array<string> = scheduleTable()[5] as Array<string>;
+
+    expect(drill[0]).toBe("**Weekly restore drill**");
+    expect(drill[1]).toContain(`Under **${MORE_FIELDS_SECTION_TITLE}**.`);
+    expect(drill[1]).toContain("Off unless you turn it on.");
+    expect(drill[1]).toContain(
+      `[Restore drills](#${slugify(RESTORE_DRILLS_HEADING.slice(3))})`,
+    );
+  });
+
   it("deletes the backups older than the retention but the newest that succeeded, as the retention does", () => {
     const now: Date = new Date(Date.UTC(2026, 9, 24, 3, 0, 0));
     const daysAgo: (days: number) => Date = (days: number): Date => {
@@ -660,6 +681,45 @@ describe("the schedule and retention", () => {
     });
     expect(section(english(), SCHEDULE_HEADING)).toContain(
       "After each backup, the backups that started more than **Keep backups for (days)** ago are deleted, at the destination and from the list, except the newest backup that succeeded, which is kept however old it is.",
+    );
+  });
+});
+
+describe("the restore drills (#12907)", () => {
+  it("run at the backups' time, on their day of the week, Sunday unless changed", () => {
+    // A Friday at 05:17 UTC; the schedule backs up every day at 02:00.
+    const next: Date = getNextRestoreDrillAt(
+      {
+        frequency: BackupFrequency.Daily,
+        timeOfDay: DEFAULT_BACKUP_TIME_OF_DAY,
+        dayOfWeek: DEFAULT_BACKUP_DAY_OF_WEEK,
+      },
+      new Date(Date.UTC(2026, 9, 23, 5, 17, 0)),
+    );
+
+    expect(DEFAULT_BACKUP_DAY_OF_WEEK).toBe(0);
+    expect(next.getUTCDay()).toBe(0);
+    expect(UTC_HOURS(next)).toBe(DEFAULT_BACKUP_TIME_OF_DAY);
+    expect(section(english(), RESTORE_DRILLS_HEADING)).toContain(
+      "The drill runs at the backups' time on their **Day of the week**, Sunday unless you set weekly backups to another day.",
+    );
+  });
+
+  it("say the backups are not proven restorable after as many days as Server Setup waits", () => {
+    expect(section(english(), RESTORE_DRILLS_HEADING)).toContain(
+      `With drills on and none passed in ${BACKUP_RESTORE_PROVEN_FOR_DAYS} days, it says the backups are not proven restorable, and OneUptime Health warns.`,
+    );
+  });
+
+  it("are what the Checked step points to for what it does not prove", () => {
+    const checked: string = section(english(), HOW_A_BACKUP_WORKS_HEADING)
+      .split("\n")
+      .find((line: string): boolean => {
+        return line.startsWith("- **Checked.**");
+      }) as string;
+
+    expect(checked).toContain(
+      `This shows the dump is a whole \`pg_dump\` archive, not that its data restores: a [restore drill](#${slugify(RESTORE_DRILLS_HEADING.slice(3))}) shows that.`,
     );
   });
 });
@@ -768,6 +828,8 @@ describeWhenEnterprisePresent(
         dayField: "Day of the week",
         retentionField: "Keep backups for (days)",
         clickhouseField: "Back up ClickHouse too",
+        drillField: "Weekly restore drill",
+        drillsTitle: "Restore Drills",
         createButton: "Start backing up",
         backUpNowButton: "Back up now",
         viewStepsButton: "View steps",
@@ -868,6 +930,47 @@ describeWhenEnterprisePresent(
         RESTORE_STEP_KEYS.map((key: BackupStepKey): string => {
           return `**${stepName(key)}**`;
         }),
+      );
+    });
+
+    it("lists a restore drill's steps in its table, as the steps dialog names them (#12907)", () => {
+      const steps: Map<string, string> = new Map(
+        enumCopy(copy(), "BACKUP_STEP_COPY"),
+      );
+      const drillTable: Array<Array<string>> = (
+        tables(section(english(), RESTORE_DRILLS_HEADING)).find(
+          (table: Array<Array<string>>): boolean => {
+            return table[0]?.[0] === "Step";
+          },
+        ) as Array<Array<string>>
+      ).slice(1);
+
+      expect(
+        drillTable.map((row: Array<string>): string => {
+          return row[0] as string;
+        }),
+      ).toEqual(
+        DRILL_STEP_KEYS.map((key: BackupStepKey): string => {
+          const member: string = Object.entries(BackupStepKey).find(
+            (entry: [string, string]): boolean => {
+              return entry[1] === key;
+            },
+          )?.[0] as string;
+
+          return `**${steps.get(member) as string}**`;
+        }),
+      );
+    });
+
+    it("restores ClickHouse in a drill only with the room the drill asks for (#12907)", () => {
+      const factor: string = (
+        DRILL_ROOM_FACTOR.exec(
+          readEe("Server/Backup/RestoreDrill.ts"),
+        ) as RegExpExecArray
+      )[1] as string;
+
+      expect(section(english(), RESTORE_DRILLS_HEADING)).toContain(
+        `ClickHouse is restored only when its disk has about ${factor} times the backup's size free.`,
       );
     });
 

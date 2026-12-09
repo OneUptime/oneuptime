@@ -2,8 +2,15 @@ import { spawn } from "child_process";
 import { runsProjectAuthoredCommands } from "../Config";
 import FixVerificationStatus from "Common/Types/AI/FixVerificationStatus";
 import { CodeAgent, CodeAgentResult } from "../CodeAgents/Index";
+import {
+  RunnerSandboxDriver,
+  RunnerSandboxManager,
+  SandboxExecutionResult,
+  SandboxNetworkPolicy,
+} from "../Sandbox/RunnerSandboxDriver";
 import { CodeRepositoryInfo } from "./BackendAPI";
 import GitPorcelain, { GIT_STATUS_PORCELAIN_ARGS } from "./GitPorcelain";
+import GlobalRunnerMode from "./GlobalRunnerMode";
 import SecretRedactor from "./SecretRedactor";
 import {
   getCodeFixCommandEnvironment,
@@ -201,12 +208,14 @@ export default class BuildVerification {
     command: VerificationCommand;
     repositoryPath: string;
     onOutput?: ((chunk: string) => void) | undefined;
+    sandboxDriver?: RunnerSandboxDriver | undefined;
+    networkPolicy?: SandboxNetworkPolicy | undefined;
   }): Promise<CommandRunResult> {
     /*
      * The spawn point holds the global-Runner rule too, not only
-     * verifyWithRepairs: a repository's command never runs on a global
-     * Runner, whoever asks (see runsProjectAuthoredCommands). Reported as
-     * not passed, so nothing can read it as a green build.
+     * verifyWithRepairs: an un-sandboxed global Runner never runs a
+     * repository's command, whoever asks (see runsProjectAuthoredCommands).
+     * Reported as not passed, so nothing can read it as a green build.
      */
     if (!runsProjectAuthoredCommands()) {
       return {
@@ -216,161 +225,85 @@ export default class BuildVerification {
       };
     }
 
-    return new Promise<CommandRunResult>(
-      (resolve: (result: CommandRunResult) => void) => {
-        let outputTail: string = "";
-        let settled: boolean = false;
-        let timedOut: boolean = false;
+    /*
+     * Build and test runs default to --network=none. Dependency install
+     * (`setup`) may request allowlisted egress, which ContainerSandboxDriver
+     * still fails closed to --network=none unless an operator explicitly
+     * configured a dedicated egress network and public host allowlist.
+     */
+    const requestedNetworkPolicy: SandboxNetworkPolicy =
+      data.networkPolicy ??
+      (data.command.label === "setup"
+        ? SandboxNetworkPolicy.AllowlistedEgress
+        : SandboxNetworkPolicy.None);
 
-        const appendOutput: (chunk: Buffer | string) => void = (
-          chunk: Buffer | string,
-        ): void => {
-          const text: string = BuildVerification.redactSecrets(
-            chunk.toString(),
-          );
-          data.onOutput?.(text);
-          outputTail = (outputTail + text).slice(-OUTPUT_TAIL_CHARS);
-        };
+    const execution: SandboxExecutionResult =
+      await RunnerSandboxManager.executeCodeFixCommand(
+        {
+          command: data.command.command,
+          workspacePath: data.repositoryPath,
+          timeoutMs: VERIFICATION_COMMAND_TIMEOUT_MS,
+          /*
+           * The Runner's environment less its own settings and the
+           * pipeline's git credentials, with CI=true: verification must
+           * never sit on an interactive prompt.
+           */
+          env: getCodeFixCommandEnvironment(),
+          networkPolicy: requestedNetworkPolicy,
+          requireIsolatedSandbox: GlobalRunnerMode.isActive(),
+          redactSecrets: true,
+          stdioDrainGraceMs: STDIO_DRAIN_GRACE_MS,
+          keepStartChars: 0,
+          keepEndChars: OUTPUT_TAIL_CHARS,
+          onOutput: data.onOutput,
+        },
+        {
+          isGlobalRunner: GlobalRunnerMode.isActive(),
+          driverOverride: data.sandboxDriver,
+        },
+      );
 
-        const child: ReturnType<typeof spawn> = spawn(
-          "bash",
-          ["-c", data.command.command],
-          {
-            cwd: data.repositoryPath,
-            detached: true,
-            stdio: ["ignore", "pipe", "pipe"],
-            /*
-             * The Runner's environment less its own settings and the
-             * pipeline's git credentials, with CI=true: verification must
-             * never sit on an interactive prompt.
-             */
-            env: getCodeFixCommandEnvironment(),
-          },
-        );
+    if (execution.refused) {
+      return {
+        passed: false,
+        failedCommand: data.command,
+        outputTail:
+          execution.refusalReason ||
+          `The ${data.command.label} command was not run: refused by sandbox policy.`,
+      };
+    }
 
-        const killProcessGroup: () => void = (): void => {
-          if (child.pid === undefined) {
-            return;
-          }
+    if (execution.spawnError) {
+      return {
+        passed: false,
+        failedCommand: data.command,
+        outputTail: `Failed to start the ${data.command.label} command: ${execution.spawnError}`,
+      };
+    }
 
-          try {
-            // Negative pid targets the whole group (detached above).
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            // Already gone, or the group outlived our permission to signal.
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // Nothing left to kill.
-            }
-          }
-        };
+    if (execution.timedOut) {
+      return {
+        passed: false,
+        failedCommand: data.command,
+        outputTail:
+          `${execution.output}\n\n(The ${data.command.label} command was killed after exceeding the ` +
+          `${Math.round(VERIFICATION_COMMAND_TIMEOUT_MS / 1000)}s verification timeout.)`,
+      };
+    }
 
-        const timer: NodeJS.Timeout = setTimeout(() => {
-          timedOut = true;
-          killProcessGroup();
-        }, VERIFICATION_COMMAND_TIMEOUT_MS);
+    if (execution.exitCode === 0) {
+      return { passed: true };
+    }
 
-        // Set once "exit" has landed but the stdio pipes have not drained yet.
-        let drainTimer: NodeJS.Timeout | undefined = undefined;
-
-        const settle: (result: CommandRunResult) => void = (
-          result: CommandRunResult,
-        ): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          if (drainTimer) {
-            clearTimeout(drainTimer);
-          }
-          resolve(result);
-        };
-
-        child.stdout?.on("data", appendOutput);
-        child.stderr?.on("data", appendOutput);
-
-        child.on("error", (error: Error) => {
-          settle({
-            passed: false,
-            failedCommand: data.command,
-            outputTail: `Failed to start the ${data.command.label} command: ${error.message}`,
-          });
-        });
-
-        /*
-         * "exit" fires when the direct child ends, even if grandchildren still
-         * hold the stdio pipes open. Killing the group above means the
-         * surviving work is already being torn down, and settling on "exit"
-         * stops one runaway daemon from hanging the whole fix run.
-         *
-         * But "exit" alone loses output. A command that writes a short line and
-         * exits at once — `echo compile blew up; exit 7` — routinely delivers
-         * its "data" event AFTER "exit", so the tail ends up holding only the
-         * exit-code note and none of the error that explains the failure. (Big
-         * writes hide this: they fill the pipe and flush long before exit.)
-         * "close" is the event that means the pipes are drained, so wait for
-         * it — but only briefly, because a lingering grandchild means it may
-         * never arrive at all.
-         */
-        let exitOutcome: { code: number | null; signal: string | null } | null =
-          null;
-        let stdioClosed: boolean = false;
-
-        const settleFromExit: () => void = (): void => {
-          if (!exitOutcome) {
-            // "close" beat "exit"; the exit handler will settle.
-            return;
-          }
-
-          const outcome: { code: number | null; signal: string | null } =
-            exitOutcome;
-
-          if (timedOut) {
-            settle({
-              passed: false,
-              failedCommand: data.command,
-              outputTail:
-                `${outputTail}\n\n(The ${data.command.label} command was killed after exceeding the ` +
-                `${Math.round(VERIFICATION_COMMAND_TIMEOUT_MS / 1000)}s verification timeout.)`,
-            });
-            return;
-          }
-
-          if (outcome.code === 0) {
-            settle({ passed: true });
-            return;
-          }
-
-          settle({
-            passed: false,
-            failedCommand: data.command,
-            outputTail:
-              `${outputTail}\n\n(The ${data.command.label} command ` +
-              (outcome.signal
-                ? `was killed by signal ${outcome.signal}.)`
-                : `exited with code ${outcome.code}.)`),
-          });
-        };
-
-        child.on("close", () => {
-          stdioClosed = true;
-          settleFromExit();
-        });
-
-        child.on("exit", (code: number | null, signal: string | null) => {
-          exitOutcome = { code, signal };
-
-          if (stdioClosed) {
-            settleFromExit();
-            return;
-          }
-
-          drainTimer = setTimeout(settleFromExit, STDIO_DRAIN_GRACE_MS);
-        });
-      },
-    );
+    return {
+      passed: false,
+      failedCommand: data.command,
+      outputTail:
+        `${execution.output}\n\n(The ${data.command.label} command ` +
+        (execution.signal
+          ? `was killed by signal ${execution.signal}.)`
+          : `exited with code ${execution.exitCode}.)`),
+    };
   }
 
   // Run every configured command in order, stopping at the first failure.
@@ -378,12 +311,14 @@ export default class BuildVerification {
     commands: Array<VerificationCommand>;
     repositoryPath: string;
     onOutput?: ((chunk: string) => void) | undefined;
+    sandboxDriver?: RunnerSandboxDriver | undefined;
   }): Promise<CommandRunResult> {
     for (const command of data.commands) {
       const result: CommandRunResult = await this.runCommand({
         command,
         repositoryPath: data.repositoryPath,
         onOutput: data.onOutput,
+        sandboxDriver: data.sandboxDriver,
       });
 
       if (!result.passed) {
@@ -501,6 +436,7 @@ export default class BuildVerification {
     originalPrompt: string;
     servicePath?: string | undefined;
     log: (message: string) => Promise<void>;
+    sandboxDriver?: RunnerSandboxDriver | undefined;
   }): Promise<VerificationOutcome> {
     const commands: Array<VerificationCommand> = this.commandsForRepository(
       data.repo,
@@ -579,6 +515,7 @@ export default class BuildVerification {
       let result: CommandRunResult = await this.runCommands({
         commands,
         repositoryPath: data.repositoryPath,
+        sandboxDriver: data.sandboxDriver,
       });
 
       let repairAttemptsUsed: number = 0;
@@ -641,6 +578,7 @@ export default class BuildVerification {
         result = await this.runCommands({
           commands,
           repositoryPath: data.repositoryPath,
+          sandboxDriver: data.sandboxDriver,
         });
       }
 

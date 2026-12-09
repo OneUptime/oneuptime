@@ -3,6 +3,7 @@ import { ENTERPRISE_FEATURE_WILDCARD } from "Common/Server/Enterprise/Enterprise
 import {
   ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS,
   ENTERPRISE_LICENSE_TRIAL_PERIOD_IN_DAYS,
+  EnterpriseLicenseEnvironment,
 } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
 import JSONWebToken from "Common/Server/Utils/JsonWebToken";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
@@ -391,6 +392,7 @@ export default class LicenseSigner {
     expiresAt: Date;
     now: Date;
     instanceId?: string | undefined;
+    environment?: EnterpriseLicenseEnvironment | undefined;
   }): LicenseTokenClaims {
     const claims: LicenseTokenClaims = {
       iss: LICENSE_TOKEN_ISSUER,
@@ -408,6 +410,13 @@ export default class LicenseSigner {
 
     if (data.subject.canBeWhiteLabelled === true) {
       claims.canBeWhiteLabelled = true;
+    }
+
+    if (
+      data.environment === "production" ||
+      data.environment === "non-production"
+    ) {
+      claims.environment = data.environment;
     }
 
     return claims;
@@ -460,6 +469,7 @@ export default class LicenseSigner {
   public static signOfflineToken(data: {
     subject: LicenseTokenSubject;
     instanceId: string;
+    environment?: EnterpriseLicenseEnvironment | undefined;
     now?: Date | undefined;
   }): string {
     const now: Date = data.now || new Date();
@@ -485,6 +495,7 @@ export default class LicenseSigner {
         expiresAt,
         now,
         instanceId: data.instanceId,
+        environment: data.environment,
       }),
       LicenseSigner.privateKey as KeyObject,
     );

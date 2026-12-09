@@ -445,6 +445,8 @@ const CustomDomainsTable: FunctionComponent<ComponentProps> = (
           isSslProvisioned: true,
           isCnameVerified: true,
           isCustomCertificate: true,
+          // The Status column says when an uploaded one expires (#12972).
+          customCertificateExpiresAt: true,
           // Read by the reissue modal to show the cooldown before it is hit.
           certificateReissueRequestedAt: true,
         }}

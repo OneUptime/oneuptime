@@ -265,6 +265,32 @@ export default class WebhookLog extends BaseModel {
   })
   @TableColumn({
     required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this webhook was sent to the webhook's address. One that never reached the webhook's address - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public attempts?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWebhookLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
     type: TableColumnType.VeryLongText,
     title: "Response Body",
     description: "Response body returned by the webhook endpoint (truncated)",

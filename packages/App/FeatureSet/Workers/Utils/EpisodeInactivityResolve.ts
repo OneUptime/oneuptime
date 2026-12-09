@@ -4,6 +4,7 @@ import {
   forEachKeysetPage,
   forEachWithConcurrency,
 } from "./BatchedWork";
+import CronRunReport from "./CronRunReport";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
@@ -32,7 +33,9 @@ import ObjectID from "Common/Types/ObjectID";
  * every due episode each run; and they are resolved a few at a time
  * (forEachWithConcurrency). Each one is read again just before it is
  * resolved, so an episode a new alert joined since its page was read stays
- * open - with its new alert.
+ * open - with its new alert. One whose resolve failed stays open, is tried
+ * again next run, and is told to the run's report: the run ends as failed
+ * (#13052).
  */
 
 export const EPISODE_INACTIVITY_RESOLVE_PAGE_SIZE: number = 200;
@@ -112,6 +115,15 @@ export interface EpisodeInactivityResolveKind {
   query: (sql: string, params: Array<unknown>) => Promise<Array<unknown>>;
   // Resolves the episode, and every member still open in it.
   resolveEpisode: (episodeId: ObjectID) => Promise<void>;
+  /*
+   * Runs `work` holding the episode's membership lock
+   * (Common/Server/Utils/Episode/EpisodeMembershipLock), the one the
+   * grouping engine holds while it adds a new member to the episode.
+   */
+  withEpisodeLock: <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ) => Promise<T>;
 }
 
 export interface EpisodeInactivityResolveResult {
@@ -133,6 +145,8 @@ export interface EpisodeInactivityResolveResult {
 export default async function runEpisodeInactivityResolve(data: {
   kind: EpisodeInactivityResolveKind;
   deadline?: JobDeadline | undefined;
+  // The run's report: the episodes whose resolve failed are told to it.
+  report: CronRunReport;
 }): Promise<EpisodeInactivityResolveResult> {
   const { kind } = data;
 
@@ -171,33 +185,51 @@ export default async function runEpisodeInactivityResolve(data: {
          * are still open, and still due, for the next run.
          */
         deadline: data.deadline,
+        report: data.report,
+        what: "episodes",
         work: async (episode: InactiveEpisode): Promise<void> => {
           /*
            * The page was read a while ago - up to a page of resolves, each
            * cascading to its members. An alert that joined the episode
-           * since must not be resolved with it.
+           * since must not be resolved with it. So it is read again, and
+           * resolved, holding the membership lock the grouping engine holds
+           * while it adds an alert to the episode (EpisodeMembershipLock,
+           * #13294): one that joins it meanwhile waits for the resolve, and
+           * then finds it resolved, rather than being resolved with it.
            */
-          const [current]: Array<InactiveEpisode> = await readInactiveEpisodes({
-            kind,
-            read: "one-episode",
-            id: episode.id,
-            limit: 1,
-          });
+          const resolved: boolean = await kind.withEpisodeLock(
+            episode.id,
+            async (): Promise<boolean> => {
+              const [current]: Array<InactiveEpisode> =
+                await readInactiveEpisodes({
+                  kind,
+                  read: "one-episode",
+                  id: episode.id,
+                  limit: 1,
+                });
 
-          if (!current) {
-            result.episodesNoLongerDue++;
-            return;
-          }
+              if (!current) {
+                return false;
+              }
 
-          logger.info(
-            `${kind.jobName} - Resolving episode ${current.id.toString()} due to inactivity (no new ${kind.memberName} for ${OneUptimeDate.getDifferenceInMinutes(
-              current.lastMemberAddedAt,
-              OneUptimeDate.getCurrentDate(),
-            )} minutes, timeout: ${current.inactivityTimeoutMinutes} minutes)`,
+              logger.info(
+                `${kind.jobName} - Resolving episode ${current.id.toString()} due to inactivity (no new ${kind.memberName} for ${OneUptimeDate.getDifferenceInMinutes(
+                  current.lastMemberAddedAt,
+                  OneUptimeDate.getCurrentDate(),
+                )} minutes, timeout: ${current.inactivityTimeoutMinutes} minutes)`,
+              );
+
+              await kind.resolveEpisode(current.id);
+
+              return true;
+            },
           );
 
-          await kind.resolveEpisode(current.id);
-          result.episodesResolved++;
+          if (resolved) {
+            result.episodesResolved++;
+          } else {
+            result.episodesNoLongerDue++;
+          }
         },
         onError: (episode: InactiveEpisode, error: unknown): void => {
           logger.error(

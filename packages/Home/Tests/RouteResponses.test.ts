@@ -2,6 +2,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
+import fs from "fs";
 import http from "http";
 import { AddressInfo } from "net";
 import path from "path";
@@ -82,6 +83,12 @@ jest.mock("../Utils/Config", () => {
       "..",
       "..",
       "compose.quickstart.yml",
+    ),
+    ComposeQuickstartSeccompProfilePath: nodePath.join(
+      homeFolder,
+      "..",
+      "..",
+      "compose.quickstart.seccomp.json",
     ),
   };
 });
@@ -698,6 +705,44 @@ describe("the route table over HTTP", () => {
       expect(answer.location).toBe(
         "/docs/static/scripts/infrastructure-agent/install.sh",
       );
+    });
+  });
+
+  /*
+   * The quickstart's two files: compose.quickstart.yml, and the probe's
+   * seccomp profile its probe-1 reads from the same folder (#12838). Both
+   * come from this image, as they are in the repository.
+   */
+  describe("the Docker Compose quickstart", () => {
+    test.each([
+      ["/compose.quickstart.yml", "compose.quickstart.yml"],
+      ["/compose.quickstart.seccomp.json", "compose.quickstart.seccomp.json"],
+    ])(
+      "%s answers 200 with the repository's %s",
+      async (url: string, file: string) => {
+        const answer: Answer = await home.request("GET", url);
+
+        expect([url, answer.status, answer.location]).toEqual([
+          url,
+          200,
+          undefined,
+        ]);
+        expect(answer.body).toBe(
+          fs.readFileSync(path.join(__dirname, "..", "..", "..", file), "utf8"),
+        );
+      },
+    );
+
+    test("the seccomp profile is JSON, as Docker reads it", async () => {
+      const answer: Answer = await home.request(
+        "GET",
+        "/compose.quickstart.seccomp.json",
+      );
+
+      expect(answer.contentType).toContain("application/json");
+      expect(
+        (JSON.parse(answer.body) as { defaultAction: string }).defaultAction,
+      ).toBe("SCMP_ACT_ERRNO");
     });
   });
 

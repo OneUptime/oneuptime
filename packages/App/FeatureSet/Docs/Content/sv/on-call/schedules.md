@@ -10,6 +10,7 @@ Ett jourschema bestämmer vem som har jour vid varje tidpunkt. Personer turas om
 - [Lager](#lager): Stapla rotationer, begränsa jourtiderna och lägg till reservtäckning.
 - [När någon är borta](#när-någon-är-borta): Hoppa över någon i rotationen tills hen är tillbaka.
 - [Helgdagar](#helgdagar): Lägg in ditt teams helgdagar en gång och låt ett lager vara ledigt på dem.
+- [Jourtider](#jourtider): Ange att ett schema bara ska ha någon i jour under lagrens aktiva tider.
 - [API och Terraform](#skapa-scheman-med-apiet-eller-terraform): Skapa scheman och deras rotationer som kod.
 :::
 
@@ -132,6 +133,21 @@ På varje helgdag, från dagens början till dess slut enligt schemats klocka, h
 
 Ett lager med jour måndag till fredag från 08:00 till 16:00 i Europe/Copenhagen, som är ledigt på helgdagarna i en kalender med 25 december, har till exempel ingen med jour fredag den 25 december 2026 och har jour igen från 08:00 måndag den 28 december. En jourregel som bara larmar under arbetstid kan utelämna samma helgdagar: se [Larmregler och inställningar](/docs/alerts/settings) och [Incidentinställningar och automatisering](/docs/incidents/settings).
 
+## Jourtider
+
+Ett schema täcker dygnet runt om inget annat anges: all tid då ingen har jour i det är en täckningslucka. För ett team som bara har jour under kontorstid, med lager som är aktiva måndag till fredag från 08:00 till 16:00, blir då varje kväll och varje helg en lucka.
+
+För att bara ha någon i jour under lagrens aktiva tider öppnar du schemats **Översikt** och slår på **Bara under lagrens aktiva tider** på kortet **Jourtider**. Inställningen sparas så fort du slår om den, och den är avstängd för alla scheman tills du slår på den. Schemats jourtider är då de timmar då minst ett av dess lager är aktivt: varje lagers **Aktiva tider**, från lagrets start, utan dess **Helgdagar**. Utanför dem är det utanför jourtid, och ingen ska ha jour:
+
+- Det slutliga schemat visar **Utanför jourtid** och till när, i stället för en lucka, och räknar bara jourtiderna när det säger hur mycket som är täckt.
+- **Tidslinje för jourscheman** ritar ingen lucka utanför jourtiderna och visar **Utanför jourtid** under schemats namn.
+- Listan **Jourscheman** och jourpolicyerna som larmar via schemat visar också **Utanför jourtid**, och inställningarnas hälsa räknar det inte som ett schema där ingen har jour.
+- En lucka inom jourtiderna är fortfarande en lucka och varnas för som tidigare.
+
+Ingen larmning går förlorad på grund av tid utanför jourtid. När en larmning går igenom alla eskaleringsregler utan att nå någon medan ett schema som reglerna larmar via är utanför jourtid, väntar körningen som **Väntar**, säger när larmningen börjar och larmar igen från den första eskaleringsregeln när schemats jourtid börjar. Bekräftas eller löses incidenten eller larmet först avslutas körningen utan larm. En testlarmning väntar inte: den visar vad en larmning skulle göra nu.
+
+Jourtider som inte börjar igen inom 62 dagar är inte tid utanför jourtid: har ingen jour då är det en lucka. Så länge ett schema täcker dygnet runt säger dess slutliga schema och dess sida **Lager** när dess luckor ligger utanför lagrens aktiva tider, med en länk till reglaget.
+
 ## Skapa scheman med API:et eller Terraform
 
 Jourscheman är resursen `/api/on-call-duty-policy-schedule`; deras lager och personerna i dem är resurserna `/api/on-call-duty-schedule-layer` och `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Jourscheman är resursen `/api/on-call-duty-policy-schedule`; deras lager och pe
 - Ett schema som skapas utan dem har inga lager, som tidigare; Terraforms resurs för scheman skickar dem inte.
 - Ett lager som skapas utan `rotation` lämnar över varje vecka, och ett utan `restrictionTimes` har jour dygnet runt, som ett nytt lager i instrumentpanelen börjar.
 - Helgdagskalendrar är resursen `/api/holiday-calendar`, och deras helgdagar resursen `/api/holiday`: en helgdags `startsOn` och `endsOn` är datum som `2026-12-25`, och en kalenders `calendarUrl`, dess iCal-länk, kan skrivas men läses aldrig tillbaka. Ett lagers `holidayCalendarId` är kalendern vars helgdagar det är ledigt på; `null` ger det jour på helgdagar igen.
+- Ett schemas `coversOnlyActiveHours`, `false` om det inte anges, är `true` när någon bara ska ha jour under lagrens aktiva tider. `rosterOffHoursUntil` är skrivskyddat: medan schemat är utanför jourtid anger det när dess jourtid börjar.
 - Ett lagers `restrictionTimes`, dess aktiva tider, anger typen under `restrictionType`: `None` (jour dygnet runt), `Daily` eller `Weekly`. `restictionType`, den äldre stavningen utan det andra "r", läses också, och varje svar har typen under båda, så att en klient eller en Terraform-konfiguration skriven med någon av dem fortsätter att fungera; lagret sparas med `restrictionType`. `restictionType` i svar är inaktuell: svar har den fram till den första huvudversionen som släpps den 1 juni 2027 eller senare, och skrivningar kommer alltid att läsa den. Skriv `restrictionType`.
 - Ett `Weekly`-fönster, `{"startDay", "startTime", "endDay", "endTime"}`, har jour de dagar det nämner: dess `startTime` och `endTime` måste infalla på dess `startDay` och `endDay` i schemats tidszon. Ett fönster vars tid infaller på en annan dag avvisas med en `400` som nämner fönstret, dagen tiden infaller på och en tid på den nämnda dagen att skicka i stället. En dag som utelämnas är dagen tiden infaller på. Ett fönster som skickas tillbaka exakt som lagret har det bedöms inte på nytt, så en klient som läser ett lager och skriver tillbaka det avvisas inte för det. I ett schema utan tidszon, vars tider läses i serverns, avvisas en tid bara när den inte infaller på sin dag i någon tidszon.
 - En uppgradering av OneUptime flyttar varje sparat fönster vars tider infaller på andra dagar än dem det nämner, och inte på de dagarna i någon tidszon, till dagarna det nämner, vid samma tid på dygnet, och räknar på nytt ut vem som har jour. Ett fönster vars tider infaller på dess dagar i en annan tidszon, som de kan för ett fönster som satts i en annan zon eller sparats innan schemats tidszon ändrades, lämnas orört, så att det larmar som förut, och markeras med **Aktiva tider att kontrollera**.

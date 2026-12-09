@@ -69,6 +69,7 @@ export enum GroupingRuleKind {
  */
 export enum GroupingMode {
   Monitor = "monitor",
+  AffectedResource = "affected-resource",
   Severity = "severity",
   Title = "title",
   Everything = "everything",
@@ -140,6 +141,7 @@ export type GroupingRuleValues = Record<string, unknown>;
 
 export interface GroupByFieldNames {
   monitor: string;
+  affectedResource: string;
   severity: string;
   title: string;
   labels: string;
@@ -152,6 +154,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
   {
     [GroupingRuleKind.Incident]: {
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByIncidentTitle",
       labels: "groupByIncidentLabels",
@@ -160,6 +163,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
     },
     [GroupingRuleKind.Alert]: {
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByAlertTitle",
       labels: "groupByAlertLabels",
@@ -473,6 +477,17 @@ export const GROUPING_MODE_OPTIONS: Array<GroupingModeOption> = [
     },
   },
   {
+    mode: GroupingMode.AffectedResource,
+    icon: IconProp.Cube,
+    title: "Affected Resource",
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.",
+      [GroupingRuleKind.Alert]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.",
+    },
+  },
+  {
     mode: GroupingMode.Everything,
     icon: IconProp.Bolt,
     title: "Everything Together",
@@ -560,6 +575,23 @@ export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
     },
   },
   {
+    id: "same-affected-resource",
+    mode: GroupingMode.AffectedResource,
+    icon: IconProp.Cube,
+    timeWindowMinutes: 30,
+    name: {
+      [GroupingRuleKind.Incident]:
+        "Group incidents on the same affected resource",
+      [GroupingRuleKind.Alert]: "Group alerts on the same affected resource",
+    },
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors, while they arrive within 30 minutes of each other. Incidents with no affected resources are grouped by monitor.",
+      [GroupingRuleKind.Alert]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors, while they arrive within 30 minutes of each other. Alerts with no affected resources are grouped by monitor.",
+    },
+  },
+  {
     id: "happen-together",
     mode: GroupingMode.Everything,
     icon: IconProp.Bolt,
@@ -628,12 +660,14 @@ export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
 // The phrases the list's Grouping column is built from.
 export const GROUPING_SUMMARY_COPY: {
   perMonitor: string;
+  perAffectedResource: string;
   perSeverity: string;
   perTitle: string;
   everything: KindCopy;
   connectedServices: KindCopy;
   perCombination: string;
   fieldMonitor: string;
+  fieldAffectedResource: string;
   fieldSeverity: string;
   fieldTitle: string;
   fieldLabels: KindCopy;
@@ -657,6 +691,7 @@ export const GROUPING_SUMMARY_COPY: {
   days: string;
 } = {
   perMonitor: "One episode per monitor",
+  perAffectedResource: "One episode per affected resource",
   perSeverity: "One episode per severity",
   perTitle: "One episode per title",
   everything: {
@@ -676,6 +711,7 @@ export const GROUPING_SUMMARY_COPY: {
    */
   perCombination: "One episode per combination of: {{fields}}",
   fieldMonitor: "Monitor",
+  fieldAffectedResource: "Affected Resource",
   fieldSeverity: "Severity",
   fieldTitle: "Title",
   fieldLabels: {
@@ -753,6 +789,7 @@ export const getGroupingMode: (
 ): GroupingMode => {
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
   const monitor: boolean = isOn(values, names.monitor);
+  const affectedResource: boolean = isOn(values, names.affectedResource);
   const severity: boolean = isOn(values, names.severity);
   const title: boolean = isOn(values, names.title);
   const labels: boolean = isOn(values, names.labels);
@@ -761,6 +798,7 @@ export const getGroupingMode: (
 
   const switchedOn: number = [
     monitor,
+    affectedResource,
     severity,
     title,
     labels,
@@ -774,6 +812,10 @@ export const getGroupingMode: (
 
   if (switchedOn === 1 && monitor) {
     return GroupingMode.Monitor;
+  }
+
+  if (switchedOn === 1 && affectedResource) {
+    return GroupingMode.AffectedResource;
   }
 
   if (switchedOn === 1 && severity) {
@@ -840,6 +882,7 @@ export const getGroupByValuesForMode: (
 
   return {
     [names.monitor]: mode === GroupingMode.Monitor,
+    [names.affectedResource]: mode === GroupingMode.AffectedResource,
     [names.severity]: mode === GroupingMode.Severity,
     [names.title]: mode === GroupingMode.Title,
     [names.labels]: false,
@@ -1299,6 +1342,9 @@ export const getGroupingRuleSummary: (data: {
     case GroupingMode.Monitor:
       grouping = translate(GROUPING_SUMMARY_COPY.perMonitor);
       break;
+    case GroupingMode.AffectedResource:
+      grouping = translate(GROUPING_SUMMARY_COPY.perAffectedResource);
+      break;
     case GroupingMode.Severity:
       grouping = translate(GROUPING_SUMMARY_COPY.perSeverity);
       break;
@@ -1316,6 +1362,10 @@ export const getGroupingRuleSummary: (data: {
 
       if (isOn(rule, names.monitor)) {
         fields.push(translate(GROUPING_SUMMARY_COPY.fieldMonitor));
+      }
+
+      if (isOn(rule, names.affectedResource)) {
+        fields.push(translate(GROUPING_SUMMARY_COPY.fieldAffectedResource));
       }
 
       if (isOn(rule, names.severity)) {
@@ -1469,6 +1519,7 @@ export const getGroupingRuleSummarySelect: (
 
   const select: Record<string, unknown> = {
     [names.monitor]: true,
+    [names.affectedResource]: true,
     [names.severity]: true,
     [names.title]: true,
     [names.labels]: true,

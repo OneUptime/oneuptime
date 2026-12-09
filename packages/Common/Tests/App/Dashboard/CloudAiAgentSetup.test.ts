@@ -370,6 +370,45 @@ describe("the setup command's options", () => {
       expect(getCloudAiAgentSetupCommand(built).length).toBeGreaterThan(100);
     }
   });
+
+  /*
+   * The agent registers with this OneUptime's API and checks every command
+   * against its policy, so each cloud's command starts the release this
+   * OneUptime runs, never the newest, which can be newer (#13276).
+   */
+  test("each cloud's command starts the agent of the release this OneUptime runs", () => {
+    for (const provider of Object.values(CloudProvider)) {
+      const built: CloudAiAgentSetupOptions = getCloudAiAgentSetupOptions({
+        provider,
+        choices: getDefaultCloudAiAgentSetupChoices({ provider }),
+        oneuptimeUrl: "https://oneuptime.example.com",
+        agentKey: AGENT_KEY,
+        cloudAccountId: ACCOUNT_ROW_ID,
+        accountId: options(
+          provider,
+          getDefaultCloudAiAgentSetupChoices({ provider }),
+        ).accountId,
+        serverVersion: "18.3.0",
+      });
+
+      expect(built.imageTag).toBe("18.3.0");
+      expect(describeCloudAiAgentSetupProblem(built)).toBeNull();
+      expect(getCloudAiAgentSetupCommand(built)).toContain(
+        "oneuptime/resource-ai-agent:18.3.0",
+      );
+      expect(getCloudAiAgentSetupCommand(built)).not.toContain(
+        "resource-ai-agent:release",
+      );
+    }
+
+    // A build that runs no release: the newest.
+    expect(
+      options(
+        CloudProvider.GCP,
+        getDefaultCloudAiAgentSetupChoices({ provider: CloudProvider.GCP }),
+      ).imageTag,
+    ).toBe("release");
+  });
 });
 
 describe("the dialog's pieces", () => {

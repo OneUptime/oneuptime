@@ -300,6 +300,33 @@ describe("a record that changed while some of its runs wait", () => {
     );
   });
 
+  test("a run waiting for a schedule's on-call hours (#12654) is not started early: it found nobody on call, and would find nobody again", async () => {
+    const heldForOnCallHours: OnCallDutyPolicyExecutionLog = waitingRun({
+      id: "6a000000-0000-4000-8000-0000000000b3",
+      policyId: PAYMENTS,
+    });
+    heldForOnCallHours.statusMessage =
+      "Waiting for on-call hours. Paging starts Mon 08:00 (Europe/Copenhagen).";
+
+    const world: World = stubWorld({
+      runs: [heldForOnCallHours, PLATFORM_RUN],
+      pagingNow: new Map<string, Array<string>>([
+        [PAYMENTS, ["Payments P1"]],
+        [PLATFORM, ["P1 alerts"]],
+      ]),
+    });
+
+    await expect(
+      WaitingRunsOnRecordChange.startForAlert(RECORD_ID),
+    ).resolves.toBe(1);
+
+    expect(
+      world.starts.map((call: StartCall): unknown => {
+        return call.run;
+      }),
+    ).toEqual([PLATFORM_RUN]);
+  });
+
   test("a change no right-away rule matches: every run goes on waiting", async () => {
     const world: World = stubWorld({ runs: [PLATFORM_RUN] });
 

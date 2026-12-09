@@ -25,6 +25,7 @@ import React, {
   useState,
 } from "react";
 import PageMap from "../../../Utils/PageMap";
+import CompactStackTrace from "../../Exceptions/CompactStackTrace";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { buildExceptionsGroupRoute } from "../../../Utils/TraceCorrelatedSignals";
 import {
@@ -256,14 +257,10 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
           </div>
         </div>
         {exception.stackTrace && (
-          <details className="mt-2">
-            <summary className="cursor-pointer text-xs font-medium text-red-700">
-              {translator.translateText("Stack trace")}
-            </summary>
-            <pre className="mt-1 max-h-60 overflow-auto whitespace-pre rounded bg-white p-2 font-mono text-[11px] text-gray-800">
-              {exception.stackTrace.replace(/\\n/g, "\n")}
-            </pre>
-          </details>
+          <CompactStackTrace
+            stackTrace={exception.stackTrace}
+            isMuted={!isDuringSpan}
+          />
         )}
       </li>
     );

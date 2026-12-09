@@ -4,6 +4,7 @@ import path from "path";
 import yaml from "js-yaml";
 import {
   DOCKER_COMPOSE_INSTALL_MARK,
+  DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK,
   getServerInstallKind,
 } from "../../../../Server/Utils/ServerSetup/ServerInstallKind";
 import { ServerInstallKind } from "../../../../Types/ServerSetup/ServerSetupChecklist";
@@ -37,6 +38,22 @@ describe("how the server was installed", () => {
     expect(getServerInstallKind({ INSTALLED_WITH: " Docker-Compose " })).toBe(
       ServerInstallKind.DockerCompose,
     );
+  });
+
+  test("with the standalone quickstart's mark: the quickstart, which has no npm run backup (#12839)", () => {
+    expect(
+      getServerInstallKind({ INSTALLED_WITH: "docker-compose-quickstart" }),
+    ).toBe(ServerInstallKind.DockerComposeQuickstart);
+    expect(
+      getServerInstallKind({ INSTALLED_WITH: " Docker-Compose-Quickstart " }),
+    ).toBe(ServerInstallKind.DockerComposeQuickstart);
+    // In a Kubernetes pod as well: both, so unknown.
+    expect(
+      getServerInstallKind({
+        INSTALLED_WITH: "docker-compose-quickstart",
+        POD_NAME: "oneuptime-app-6d4f8b9c7d-x2k9p",
+      }),
+    ).toBe(ServerInstallKind.Unknown);
   });
 
   test("neither, both, or a mark it does not know: unknown - never a guess", () => {
@@ -87,6 +104,35 @@ describe("how the server was installed", () => {
     ).toMatch(
       /\n {2}app:\n(?: {4}.*\n)*? {4}extends:\n {6}file: \.\/docker-compose\.base\.yml\n {6}service: app\n/,
     );
+  });
+
+  test("the standalone quickstart sets its own mark on its app, and on nothing else", () => {
+    // js-yaml merges the anchors the services' settings are written in.
+    const quickstart: {
+      services: Record<string, { environment?: Record<string, unknown> }>;
+    } = yaml.load(
+      fs.readFileSync(path.join(REPOSITORY, "compose.quickstart.yml"), "utf8"),
+    ) as {
+      services: Record<string, { environment?: Record<string, unknown> }>;
+    };
+
+    expect(DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.name).toBe(
+      DOCKER_COMPOSE_INSTALL_MARK.name,
+    );
+    expect(
+      quickstart.services["app"]!.environment![
+        DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.name
+      ],
+    ).toBe(DOCKER_COMPOSE_QUICKSTART_INSTALL_MARK.value);
+    expect(
+      Object.keys(quickstart.services).filter((name: string): boolean => {
+        return Boolean(
+          quickstart.services[name]!.environment?.[
+            DOCKER_COMPOSE_INSTALL_MARK.name
+          ],
+        );
+      }),
+    ).toEqual(["app"]);
   });
 
   test("the Helm chart's app pod is handed POD_NAME, the sign the server reads", () => {

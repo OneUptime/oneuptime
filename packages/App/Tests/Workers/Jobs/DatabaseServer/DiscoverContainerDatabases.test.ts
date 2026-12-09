@@ -51,7 +51,10 @@ import {
  * and pinned in Common); only the services are replaced.
  */
 
-type CronHandler = (deadline?: JobDeadline) => Promise<void>;
+type CronHandler = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -189,6 +192,7 @@ import {
   parentRotationKey,
   toKubernetesPodLike,
 } from "../../../../FeatureSet/Workers/Jobs/DatabaseServer/DiscoverContainerDatabases";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 import {
   CAPTURED_CONTAINERS,
   CAPTURE_OBSERVED_AT,
@@ -952,12 +956,15 @@ function queriesTagged(tag: string): Array<RawQueryCall> {
   });
 }
 
-async function runTick(deadline?: JobDeadline | undefined): Promise<void> {
+async function runTick(
+  deadline?: JobDeadline | undefined,
+  report?: CronRunReport | undefined,
+): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs[JOB_NAME];
   if (!handler) {
     throw new Error(`Cron handler ${JOB_NAME} was not registered.`);
   }
-  await handler(deadline);
+  await handler(deadline, report);
 }
 
 function allLoggedText(): string {
@@ -1129,7 +1136,7 @@ describe("one run at a time (#8864)", () => {
     ).toEqual([CLUSTER_B, "66666666-6666-4666-8666-666666666666", CLUSTER_A]);
   });
 
-  test("a run that blows up is only logged, never thrown", async () => {
+  test("a run that blows up is logged, and fails the job", async () => {
     arrange({
       clusters: [
         cluster({ id: CLUSTER_A }),
@@ -1147,7 +1154,7 @@ describe("one run at a time (#8864)", () => {
       throw new Error("logger exploded");
     });
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("logger exploded");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("logger exploded"),
@@ -1292,8 +1299,9 @@ describe("which parents are scanned", () => {
       },
     });
     clusterService.findBy.mockRejectedValue(new Error("clusters unavailable"));
+    const report: CronRunReport = new CronRunReport();
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick(undefined, report)).resolves.toBeUndefined();
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("clusters unavailable"),
@@ -1301,6 +1309,11 @@ describe("which parents are scanned", () => {
     expect(
       upsertFor("postgresql|docker:docker-host-1/shop-postgres"),
     ).toBeDefined();
+    /*
+     * And the run ends as failed, once the hosts were worked on, where it
+     * used to end as one that went fine (#13052).
+     */
+    expect(report.getFailure()?.message).toBe("clusters unavailable");
   });
 
   test("a failing Docker host listing never stops Podman", async () => {

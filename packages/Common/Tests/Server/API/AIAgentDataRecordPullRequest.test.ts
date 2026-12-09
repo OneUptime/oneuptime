@@ -23,6 +23,7 @@ import CodeRepository from "../../../Models/DatabaseModels/CodeRepository";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
 import { CODE_TASK_LIMITS } from "../../../Types/AI/CodeTask";
 import FixVerificationStatus from "../../../Types/AI/FixVerificationStatus";
+import FixReproductionStatus from "../../../Types/AI/FixReproductionStatus";
 import PullRequestState from "../../../Types/CodeRepository/PullRequestState";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
@@ -575,6 +576,41 @@ describe("POST /ai-agent-data/record-pull-request", () => {
 
     expect(rows).toHaveLength(1);
     expect(rows[0]!.runnerVerificationStatus).toBeUndefined();
+  });
+
+  test("stores validated reproductionEvidence in productionBaseline.reproduction on record-pull-request", async () => {
+    await record(
+      recordBody({
+        reproductionEvidence: {
+          status: FixReproductionStatus.VerifiedRedToGreen,
+          reproductionTestFile: "tests/cart.test.ts",
+          reproductionCommand: "npx jest tests/cart.test.ts",
+          redPhase: {
+            confirmed: true,
+            exitCode: 1,
+            summary: "TypeError",
+            ranOnBaseCode: true,
+          },
+          greenPhase: {
+            confirmed: true,
+            exitCode: 0,
+            summary: "1 passed",
+          },
+          testWeakeningCheck: {
+            passed: true,
+            findings: [],
+          },
+        },
+      }),
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.productionBaseline?.reproduction?.status).toBe(
+      FixReproductionStatus.VerifiedRedToGreen,
+    );
+    expect(
+      rows[0]!.productionBaseline?.reproduction?.reproductionTestFile,
+    ).toBe("tests/cart.test.ts");
   });
 
   test("cuts the title and texts to what their columns hold", async () => {

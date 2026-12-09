@@ -7,6 +7,11 @@ import ProjectService from "../../../Services/ProjectService";
 import AIRunService from "../../../Services/AIRunService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import ImpactPriorityScorer, {
+  ImpactPriorityInput,
+  ImpactPriorityScorerOptions,
+  RankedImpactItem,
+} from "../../../../Utils/AI/ImpactPriorityScorer";
 
 /*
  * Per-project daily fix-run limit (Preventive-lane X guardrail, G11), opt-in.
@@ -44,6 +49,15 @@ export interface FixRunBudgetDecision {
 export interface FixRunBudgetSubject {
   incidentId?: ObjectID | undefined;
   alertId?: ObjectID | undefined;
+}
+
+export interface FixRunBudgetAllocation<T> {
+  // Highest-impact candidates granted today's remaining budget slots, in priority order.
+  selected: Array<RankedImpactItem<T>>;
+  // Lower-impact candidates deferred until more budget slots are available.
+  deferred: Array<RankedImpactItem<T>>;
+  // Null when the budget is unlimited; otherwise a non-negative integer.
+  remainingSlots: number | null;
 }
 
 type FixRunBudgetLane = "incident" | "alert" | "other";
@@ -84,6 +98,64 @@ export default class FixRunBudget {
       limit,
       paused: false,
       runsToday: data.runsToday,
+    };
+  }
+
+  /*
+   * How many fix-run slots remain today under a budget decision:
+   *   - null  => unlimited
+   *   - 0     => paused or exhausted
+   *   - N > 0 => N remaining slots
+   */
+  public static getRemainingSlots(
+    decision: FixRunBudgetDecision,
+  ): number | null {
+    if (decision.paused) {
+      return 0;
+    }
+
+    if (decision.limit === null) {
+      return null;
+    }
+
+    const safeRunsToday: number =
+      Number.isFinite(decision.runsToday) && decision.runsToday > 0
+        ? Math.floor(decision.runsToday)
+        : 0;
+
+    return Math.max(0, Math.floor(decision.limit) - safeRunsToday);
+  }
+
+  /*
+   * Pure budget-constrained priority allocation: rank candidate work items by
+   * unified business & user impact priority and award today's remaining
+   * fix-run budget slots to the highest-impact findings first.
+   */
+  public static selectByImpactPriority<T>(data: {
+    decision: FixRunBudgetDecision;
+    items: ReadonlyArray<T>;
+    getInput: (item: T) => ImpactPriorityInput;
+    scorerOptions?: ImpactPriorityScorerOptions | undefined;
+  }): FixRunBudgetAllocation<T> {
+    const ranked: Array<RankedImpactItem<T>> = ImpactPriorityScorer.rank(
+      data.items,
+      data.getInput,
+      data.scorerOptions,
+    );
+    const remainingSlots: number | null = this.getRemainingSlots(data.decision);
+
+    if (remainingSlots === null) {
+      return {
+        selected: ranked,
+        deferred: [],
+        remainingSlots: null,
+      };
+    }
+
+    return {
+      selected: ranked.slice(0, remainingSlots),
+      deferred: ranked.slice(remainingSlots),
+      remainingSlots,
     };
   }
 

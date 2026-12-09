@@ -283,3 +283,75 @@ describe("QueueWorker takes no job until its process has started", () => {
     expect(mockInfo).not.toHaveBeenCalled();
   });
 });
+
+/*
+ * #12927: OneUptime Health tells a server that works the queues itself
+ * from one that leaves them to worker containers or pods, and says which
+ * releases work each queue, from the name each worker's connection has.
+ */
+describe("QueueWorker says which queues this process works, and names its workers", () => {
+  const withRelease: (release: string | undefined, run: () => void) => void = (
+    release: string | undefined,
+    run: () => void,
+  ): void => {
+    const previous: string | undefined = process.env["APP_VERSION"];
+
+    if (release === undefined) {
+      delete process.env["APP_VERSION"];
+    } else {
+      process.env["APP_VERSION"] = release;
+    }
+
+    try {
+      run();
+    } finally {
+      if (previous === undefined) {
+        delete process.env["APP_VERSION"];
+      } else {
+        process.env["APP_VERSION"] = previous;
+      }
+    }
+  };
+
+  test("every queue it built a worker for, started or still waiting to start, each once", () => {
+    const queueWorker: QueueWorkerClass = freshQueueWorker();
+
+    expect(queueWorker.getQueuesWorkedHere()).toEqual([]);
+
+    build(queueWorker, QueueName.Telemetry);
+    build(queueWorker, QueueName.Worker);
+
+    expect(queueWorker.getQueuesWorkedHere()).toEqual([
+      QueueName.Telemetry,
+      QueueName.Worker,
+    ]);
+
+    queueWorker.startProcessingJobs();
+    build(queueWorker, QueueName.Worker);
+    build(queueWorker, QueueName.Workflow);
+
+    expect(queueWorker.getQueuesWorkedHere()).toEqual([
+      QueueName.Telemetry,
+      QueueName.Worker,
+      QueueName.Workflow,
+    ]);
+  });
+
+  test("each worker is named by its release", () => {
+    withRelease("14.0.108", () => {
+      build(freshQueueWorker(), QueueName.WorkerCritical);
+    });
+
+    expect(workerOf(QueueName.WorkerCritical).options["name"]).toBe("14.0.108");
+  });
+
+  test("a server that does not know its release leaves its workers unnamed, and still counted", () => {
+    withRelease(undefined, () => {
+      build(freshQueueWorker(), QueueName.WorkerNotifications);
+    });
+
+    expect(workerOf(QueueName.WorkerNotifications).options).not.toHaveProperty(
+      "name",
+    );
+  });
+});

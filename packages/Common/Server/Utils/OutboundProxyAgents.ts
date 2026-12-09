@@ -4,6 +4,7 @@ import net from "net";
 import type { AxiosRequestConfig } from "axios";
 import BadDataException from "../../Types/Exception/BadDataException";
 import OutboundProxy from "./OutboundProxy";
+import OwnServiceHosts from "./OwnServiceHosts";
 
 /*
  * THE AGENTS A SERVER REQUEST GOES OUT ON: THROUGH THE OUTBOUND PROXY, OR
@@ -158,8 +159,16 @@ export default class OutboundProxyAgents {
    * (a "%" not written "%25") is refused too, before anything is sent:
    * Node's agents and undici, which Node's fetch goes through, both decode
    * them, and would fail every request with a bare "URI malformed".
+   *
+   * A request to one of OneUptime's own services goes directly whatever
+   * NO_PROXY says, and so does one to this machine when the proxy runs on
+   * another (OwnServiceHosts, #12973).
    */
   public static getProxyFor(url: URL): URL | null {
+    if (OwnServiceHosts.isOwnService(url)) {
+      return null;
+    }
+
     let proxy: URL | null;
 
     try {
@@ -168,6 +177,10 @@ export default class OutboundProxyAgents {
       throw new BadDataException(
         "The outbound proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY is not a URL.",
       );
+    }
+
+    if (proxy && OwnServiceHosts.isThisMachineBeyond(url, proxy)) {
+      return null;
     }
 
     if (proxy && proxy.protocol !== "http:" && proxy.protocol !== "https:") {

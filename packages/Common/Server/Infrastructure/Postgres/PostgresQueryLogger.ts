@@ -11,6 +11,7 @@ import Telemetry from "../../Utils/Telemetry";
 import AppMetrics from "../../Utils/Telemetry/AppMetrics";
 import { DatabaseSystemName } from "../../Utils/Telemetry/DatabaseClientSpan";
 import TelemetryContext from "../../Utils/Telemetry/TelemetryContext";
+import PostgresDiskFullWrites from "../../Utils/InstanceHealth/PostgresDiskFullWrites";
 
 /*
  * TYPEORM'S SLOW-QUERY LOG, SAYING WHAT WAS SLOW (issue #10108).
@@ -68,6 +69,23 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
     }
 
     super.logQuery(query, parameters, queryRunner);
+  }
+
+  /*
+   * Called for every statement that failed, logged or not: one PostgreSQL
+   * refused because its disk is full is kept for OneUptime Health to say
+   * (PostgresDiskFullWrites, #12766). Never waits, and never throws. TypeORM
+   * hands the error itself, though AbstractLogger types it as a string.
+   */
+  public override logQueryError(
+    error: string,
+    query: string,
+    parameters?: Array<unknown>,
+    queryRunner?: QueryRunner,
+  ): void {
+    PostgresDiskFullWrites.record({ error: error });
+
+    super.logQueryError(error, query, parameters, queryRunner);
   }
 
   public override logQuerySlow(

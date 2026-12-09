@@ -413,5 +413,32 @@ describe("Workflow component registry parity", () => {
 
       expect(collisions).toEqual([]);
     });
+
+    test("IncidentVideoCall exposes create, read, and delete workflow components (and not update)", () => {
+      const entry: ModelComponents | undefined = editorModelComponents.find(
+        (item: ModelComponents) => {
+          return item.modelName === "IncidentVideoCall";
+        },
+      );
+
+      expect(entry).toBeDefined();
+      expect(entry!.enableWorkflowOn).toEqual({
+        create: true,
+        read: true,
+        delete: true,
+        update: false,
+      });
+      expect(entry!.componentIds).toContain("incident-video-call-create-one");
+      expect(entry!.componentIds).toContain("incident-video-call-find-many");
+      expect(entry!.componentIds).toContain("incident-video-call-delete-one");
+      expect(entry!.componentIds).toContain("incident-video-call-on-create");
+      expect(entry!.componentIds).not.toContain(
+        "incident-video-call-update-one",
+      );
+
+      for (const componentId of entry!.componentIds) {
+        expect(RuntimeComponents[componentId]).toBeInstanceOf(ComponentCode);
+      }
+    });
   });
 });

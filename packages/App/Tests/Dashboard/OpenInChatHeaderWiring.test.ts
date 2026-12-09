@@ -59,7 +59,8 @@ interface RecordPage {
 
 /*
  * Pass it on (#4914) puts its actions first on the incident and alert pages
- * and their episodes; the chat links still reach the header after them.
+ * and their episodes - after Declare Incident alone, on an alert episode's
+ * (#13428); the chat links still reach the header after them.
  */
 const PAGES: Array<RecordPage> = [
   {
@@ -93,7 +94,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...(declareIncidentAction ? [declareIncidentAction] : []), ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/AlertEpisode/ChangeState.tsx",
   },
   {

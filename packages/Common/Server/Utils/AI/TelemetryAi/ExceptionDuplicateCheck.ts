@@ -8,6 +8,11 @@ import {
   readDuplicateVerdicts,
   SimilarException,
 } from "../../../../Types/Telemetry/SimilarExceptions";
+import {
+  TelemetryAiProgressCallback,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../../Types/Telemetry/TelemetryAiProgress";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import AiAnswerCache from "./AiAnswerCache";
 import AIService, {
@@ -72,7 +77,13 @@ export default class ExceptionDuplicateChecker {
   public static async check(data: {
     telemetryExceptionId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    onProgress?: TelemetryAiProgressCallback | undefined;
   }): Promise<ExceptionDuplicateCheckResult> {
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadSimilarExceptions,
+      status: TelemetryAiStepStatus.Running,
+    });
+
     const found: SimilarExceptionsWithEvidence =
       await SimilarExceptionsReader.findWithEvidence(data);
 
@@ -82,7 +93,20 @@ export default class ExceptionDuplicateChecker {
       },
     );
 
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadSimilarExceptions,
+      status: TelemetryAiStepStatus.Done,
+      detail: {
+        count: similar.length,
+      },
+    });
+
     if (similar.length === 0) {
+      data.onProgress?.({
+        id: TelemetryAiStepId.CompareExceptions,
+        status: TelemetryAiStepStatus.Skipped,
+      });
+
       return {
         similar,
         verdicts: [],
@@ -113,20 +137,38 @@ export default class ExceptionDuplicateChecker {
         }),
       );
       const generatedAt: Date = new Date(String(cached["generatedAt"] || ""));
+      const cachedVerdicts: Array<DuplicateVerdict> = readDuplicateVerdicts(
+        cached["verdicts"],
+      ).filter((verdict: DuplicateVerdict): boolean => {
+        return ids.has(verdict.telemetryExceptionId);
+      });
+
+      data.onProgress?.({
+        id: TelemetryAiStepId.CompareExceptions,
+        status: TelemetryAiStepStatus.Done,
+        detail: {
+          count: cachedVerdicts.length,
+          fromCache: true,
+        },
+      });
 
       return {
         similar,
         // Only about the exceptions listed now.
-        verdicts: readDuplicateVerdicts(cached["verdicts"]).filter(
-          (verdict: DuplicateVerdict): boolean => {
-            return ids.has(verdict.telemetryExceptionId);
-          },
-        ),
+        verdicts: cachedVerdicts,
         generatedAt: Number.isNaN(generatedAt.getTime())
           ? OneUptimeDate.getCurrentDate()
           : generatedAt,
       };
     }
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.CompareExceptions,
+      status: TelemetryAiStepStatus.Running,
+      detail: {
+        count: similar.length,
+      },
+    });
 
     const candidates: Array<DuplicateCheckException> = found.similar.map(
       (entry: { exception: TelemetryException }): DuplicateCheckException => {
@@ -185,6 +227,14 @@ export default class ExceptionDuplicateChecker {
         generatedAt: generatedAt.toISOString(),
       },
       expiresInSeconds: EXCEPTION_DUPLICATE_CHECK_CACHE_SECONDS,
+    });
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.CompareExceptions,
+      status: TelemetryAiStepStatus.Done,
+      detail: {
+        count: verdicts.length,
+      },
     });
 
     return {

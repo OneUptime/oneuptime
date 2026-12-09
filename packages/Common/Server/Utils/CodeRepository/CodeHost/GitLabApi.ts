@@ -1,3 +1,4 @@
+import logger from "../../Logger";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import {
@@ -41,9 +42,16 @@ import {
   CodeHostPullRequestSummary,
   CodeHostRepository,
   CodeHostRepositoryPage,
+  CodeHostReviewerRequestResult,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
 import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
+import CiFailureLogSanitizer, {
+  CiFailureSection,
+  DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+  DEFAULT_CI_LOG_TAIL_MAX_CHARS,
+  DEFAULT_CI_LOG_TAIL_MAX_LINES,
+} from "../../AI/CodeFix/CiFailureLogSanitizer";
 
 /*
  * What GitLab says when it refuses a commit held to the files as they
@@ -128,6 +136,28 @@ export interface GitLabDiscussion {
   discussionId: string;
   isOnItsLine: boolean;
 }
+
+// One failed job in a GitLab merge request's head pipeline (allow_failure excluded).
+export interface GitLabFailingJob {
+  jobId: number;
+  name: string;
+  stage: string;
+  status: string;
+  failureReason?: string | undefined;
+  webUrl?: string | undefined;
+  logTail?: string | undefined;
+}
+
+// Bounded, redacted failing-pipeline report for a GitLab merge request.
+export interface GitLabFailingPipelineReport {
+  pipelineId: number | null;
+  headSha?: string | undefined;
+  failingJobNames: Array<string>;
+  failingJobs: Array<GitLabFailingJob>;
+  summaryText: string;
+}
+
+const MAX_GITLAB_FAILING_JOBS: number = 3;
 
 export default class GitLabApi {
   private client: CodeHostApiClient;
@@ -544,6 +574,224 @@ export default class GitLabApi {
   }
 
   /*
+   * Lists failed (non-allow_failure) jobs on a merge request's head pipeline.
+   * Returns an empty list when the merge request has no failed head pipeline
+   * (e.g. canceled, running, or passing).
+   */
+  public async getMergeRequestFailingPipelineJobs(data: {
+    project: string;
+    iid: number;
+    maxJobs?: number | undefined;
+  }): Promise<{
+    pipelineId: number | null;
+    headSha?: string | undefined;
+    jobs: Array<GitLabFailingJob>;
+  }> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}`,
+    );
+
+    const mergeRequest: JSONObject = GitLabApi.asObject(
+      answer.json,
+      "the merge request",
+    );
+    const headPipeline: JSONObject | null =
+      mergeRequest["head_pipeline"] &&
+      typeof mergeRequest["head_pipeline"] === "object" &&
+      !Array.isArray(mergeRequest["head_pipeline"])
+        ? (mergeRequest["head_pipeline"] as JSONObject)
+        : null;
+
+    const pipelineId: number = Number(headPipeline?.["id"]);
+    const pipelineStatus: string = CodeHostText.readString(
+      headPipeline?.["status"],
+    ).toLowerCase();
+    const headSha: string =
+      CodeHostText.readString(headPipeline?.["sha"]) ||
+      CodeHostText.readString(mergeRequest["sha"]);
+
+    if (
+      !headPipeline ||
+      !Number.isSafeInteger(pipelineId) ||
+      pipelineId <= 0 ||
+      pipelineStatus !== "failed"
+    ) {
+      return {
+        pipelineId:
+          Number.isSafeInteger(pipelineId) && pipelineId > 0
+            ? pipelineId
+            : null,
+        ...(headSha ? { headSha } : {}),
+        jobs: [],
+      };
+    }
+
+    const jobsAnswer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/pipelines/${pipelineId}/jobs`,
+      {
+        per_page: GITLAB_PAGE_SIZE,
+      },
+    );
+
+    const rawJobs: JSONArray = Array.isArray(jobsAnswer.json)
+      ? (jobsAnswer.json as JSONArray)
+      : [];
+    const maxJobs: number = Math.max(
+      1,
+      Math.min(10, data.maxJobs ?? MAX_GITLAB_FAILING_JOBS),
+    );
+    const jobs: Array<GitLabFailingJob> = [];
+
+    for (const entry of rawJobs) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const job: JSONObject = entry as JSONObject;
+      const status: string = CodeHostText.readString(
+        job["status"],
+      ).toLowerCase();
+
+      if (status !== "failed" || job["allow_failure"] === true) {
+        continue;
+      }
+
+      const jobId: number = Number(job["id"]);
+
+      if (!Number.isSafeInteger(jobId) || jobId <= 0) {
+        continue;
+      }
+
+      const name: string =
+        CiFailureLogSanitizer.redactText(
+          CodeHostText.readString(job["name"]),
+        ).trim() || `Job #${jobId}`;
+      const stage: string =
+        CiFailureLogSanitizer.redactText(
+          CodeHostText.readString(job["stage"]),
+        ).trim() || "test";
+      const failureReason: string = CiFailureLogSanitizer.redactText(
+        CodeHostText.readString(job["failure_reason"]),
+      ).trim();
+      const webUrl: string = CodeHostText.readString(job["web_url"]);
+
+      jobs.push({
+        jobId,
+        name,
+        stage,
+        status,
+        ...(failureReason ? { failureReason } : {}),
+        ...(webUrl ? { webUrl } : {}),
+      });
+
+      if (jobs.length >= maxJobs) {
+        break;
+      }
+    }
+
+    return {
+      pipelineId,
+      ...(headSha ? { headSha } : {}),
+      jobs,
+    };
+  }
+
+  /*
+   * Reads one GitLab CI job's trace log and returns a bounded, redacted tail
+   * with ANSI codes, section markers, and secrets removed.
+   */
+  public async getJobLogTail(data: {
+    project: string;
+    jobId: number;
+    maxChars?: number | undefined;
+    maxLines?: number | undefined;
+  }): Promise<string> {
+    const answer: CodeHostApiAnswer = await this.client.getText(
+      `${GitLabApi.projectPath(data.project)}/jobs/${Math.floor(data.jobId)}/trace`,
+    );
+
+    const cleaned: string = this.client.clean(answer.text || "");
+
+    return CiFailureLogSanitizer.extractRedactedLogTail(cleaned, {
+      maxChars: data.maxChars ?? DEFAULT_CI_LOG_TAIL_MAX_CHARS,
+      maxLines: data.maxLines ?? DEFAULT_CI_LOG_TAIL_MAX_LINES,
+    }).text;
+  }
+
+  /*
+   * Builds a bounded, redacted failure report for a merge request's failing
+   * head pipeline: lists failed jobs and reads each job's trace tail
+   * (degrading gracefully if an individual trace cannot be read).
+   */
+  public async getFailingPipelineReport(data: {
+    project: string;
+    iid: number;
+    maxJobs?: number | undefined;
+    maxChars?: number | undefined;
+    maxLines?: number | undefined;
+  }): Promise<GitLabFailingPipelineReport> {
+    const discovered: {
+      pipelineId: number | null;
+      headSha?: string | undefined;
+      jobs: Array<GitLabFailingJob>;
+    } = await this.getMergeRequestFailingPipelineJobs({
+      project: data.project,
+      iid: data.iid,
+      maxJobs: data.maxJobs,
+    });
+
+    const sections: Array<CiFailureSection> = [];
+
+    for (const job of discovered.jobs) {
+      try {
+        const logTail: string = await this.getJobLogTail({
+          project: data.project,
+          jobId: job.jobId,
+          maxChars: data.maxChars,
+          maxLines: data.maxLines,
+        });
+
+        if (logTail) {
+          job.logTail = logTail;
+        }
+      } catch {
+        // Erased logs or missing trace scope still leave job name/stage/reason.
+      }
+
+      const lines: Array<string> = [
+        `Stage: ${job.stage}`,
+        `Status: ${job.status}`,
+      ];
+
+      if (job.failureReason) {
+        lines.push(`Failure reason: ${job.failureReason}`);
+      }
+
+      if (job.logTail) {
+        lines.push("Log tail:", "```text", job.logTail, "```");
+      }
+
+      sections.push({
+        title: `GitLab Job: ${job.name}`,
+        body: lines.join("\n"),
+      });
+    }
+
+    return {
+      pipelineId: discovered.pipelineId,
+      ...(discovered.headSha ? { headSha: discovered.headSha } : {}),
+      failingJobNames: discovered.jobs.map((job: GitLabFailingJob): string => {
+        return job.name;
+      }),
+      failingJobs: discovered.jobs,
+      summaryText: CiFailureLogSanitizer.formatFailureSummary(
+        sections,
+        data.maxChars ?? DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+      ),
+    };
+  }
+
+  /*
    * Whether `containing` already holds `commit` - the deploy a fix shipped
    * in: GitLab's compare from `containing` to `commit` lists the commits
    * `commit` has since their merge base, and none means `containing`
@@ -809,6 +1057,79 @@ export default class GitLabApi {
     return Number.isFinite(level) ? level : -1;
   }
 
+  /*
+   * Fallback role lookup by username when a webhook payload does not carry
+   * a numeric user id: queries inherited memberships and matches the exact
+   * username case-insensitively, ignoring inactive or blocked memberships.
+   */
+  public async getMemberAccessLevelByUsername(data: {
+    project: string;
+    username: string;
+  }): Promise<number> {
+    const wanted: string = data.username.trim().toLowerCase();
+
+    if (!wanted) {
+      return -1;
+    }
+
+    let answer: CodeHostApiAnswer;
+
+    try {
+      answer = await this.client.getJson(
+        `${GitLabApi.projectPath(data.project)}/members/all`,
+        {
+          query: wanted,
+          per_page: GITLAB_PAGE_SIZE,
+          page: 1,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof CodeHostHttpError &&
+        error.kind === CodeHostHttpErrorKind.NotFound
+      ) {
+        return -1;
+      }
+
+      throw error;
+    }
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+
+    let highestLevel: number = -1;
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const member: JSONObject = entry as JSONObject;
+      const username: string = CodeHostText.readString(
+        member["username"],
+      ).toLowerCase();
+
+      if (username !== wanted) {
+        continue;
+      }
+
+      const state: string = CodeHostText.readString(member["state"]);
+
+      if (state && state !== "active") {
+        continue;
+      }
+
+      const level: number = Number(member["access_level"]);
+
+      if (Number.isFinite(level) && level > highestLevel) {
+        highestLevel = level;
+      }
+    }
+
+    return highestLevel;
+  }
+
   // Whether a role may push to the project: Developer or more.
   public static canPush(accessLevel: number): boolean {
     return accessLevel >= DEVELOPER_ACCESS_LEVEL;
@@ -827,6 +1148,21 @@ export default class GitLabApi {
     );
 
     return GitLabApi.readNote(answer.json, data.mergeRequestUrl);
+  }
+
+  // A note (comment) on an issue, written as the token's account.
+  public async createIssueNote(data: {
+    project: string;
+    iid: number;
+    body: string;
+    issueUrl: string;
+  }): Promise<CodeHostComment> {
+    const answer: CodeHostApiAnswer = await this.client.postJson(
+      `${GitLabApi.projectPath(data.project)}/issues/${Math.floor(data.iid)}/notes`,
+      { body: data.body },
+    );
+
+    return GitLabApi.readNote(answer.json, data.issueUrl);
   }
 
   /*
@@ -1120,6 +1456,157 @@ export default class GitLabApi {
   }
 
   /*
+   * Look up GitLab numeric user IDs for usernames (best-effort, exact
+   * case-insensitive match, active accounts only). Used before assigning
+   * `reviewer_ids` on a merge request.
+   */
+  public async resolveUserIdsByUsernames(
+    usernames: ReadonlyArray<string>,
+  ): Promise<Array<{ username: string; id: number }>> {
+    const cleaned: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const raw of usernames) {
+      const handle: string = (raw || "").trim().replace(/^@+/, "");
+
+      if (!handle) {
+        continue;
+      }
+
+      const key: string = handle.toLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        cleaned.push(handle);
+      }
+
+      if (cleaned.length >= 15) {
+        break;
+      }
+    }
+
+    const resolved: Array<{ username: string; id: number }> = [];
+
+    for (const username of cleaned) {
+      try {
+        const answer: CodeHostApiAnswer = await this.client.getJson("/users", {
+          username,
+        });
+
+        const entries: JSONArray = Array.isArray(answer.json)
+          ? (answer.json as JSONArray)
+          : [];
+        const wanted: string = username.toLowerCase();
+
+        for (const entry of entries) {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            continue;
+          }
+
+          const user: JSONObject = entry as JSONObject;
+          const matchedUsername: string = CodeHostText.readString(
+            user["username"],
+          );
+
+          if (matchedUsername.toLowerCase() !== wanted) {
+            continue;
+          }
+
+          const state: string = CodeHostText.readString(user["state"]);
+
+          if (state && state !== "active") {
+            continue;
+          }
+
+          const id: number = Number(user["id"]);
+
+          if (Number.isSafeInteger(id) && id > 0) {
+            resolved.push({ username: matchedUsername, id });
+            break;
+          }
+        }
+      } catch (error) {
+        logger.debug(
+          `GitLabApi: could not resolve username "${username}": ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
+    return resolved;
+  }
+
+  /*
+   * Best-effort request for GitLab merge request reviewers via
+   * `PUT /projects/{id}/merge_requests/{iid}` with `reviewer_ids` looked up
+   * from usernames. Non-blocking: never throws on lookup or update errors.
+   */
+  public async requestPullRequestReviewers(data: {
+    project: string;
+    iid: number;
+    reviewers: ReadonlyArray<string>;
+  }): Promise<CodeHostReviewerRequestResult> {
+    const iid: number = Math.floor(data.iid);
+
+    if (
+      !Number.isSafeInteger(iid) ||
+      iid <= 0 ||
+      !data.reviewers ||
+      data.reviewers.length === 0
+    ) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+      };
+    }
+
+    try {
+      const users: Array<{ username: string; id: number }> =
+        await this.resolveUserIdsByUsernames(data.reviewers);
+
+      if (users.length === 0) {
+        return {
+          requestedReviewers: [],
+          requestedTeamReviewers: [],
+        };
+      }
+
+      await this.client.request({
+        method: "PUT",
+        path: `${GitLabApi.projectPath(data.project)}/merge_requests/${iid}`,
+        body: {
+          reviewer_ids: users.map((user: { username: string; id: number }) => {
+            return user.id;
+          }),
+        },
+      });
+
+      return {
+        requestedReviewers: users.map(
+          (user: { username: string; id: number }) => {
+            return user.username;
+          },
+        ),
+        requestedTeamReviewers: [],
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      logger.warn(
+        `GitLab did not assign reviewers for merge request !${iid} in ${data.project}: ${message}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: message,
+      };
+    }
+  }
+
+  /*
    * The open merge request from one branch into another, or null when there
    * is none: what OneUptime finds when GitLab says one is open already
    * (409), so asking again for a fix's merge request answers with the one
@@ -1337,6 +1824,90 @@ export default class GitLabApi {
     };
   }
 
+  // One commit, and the files it changed with unified diff patches when available.
+  public async getCommitWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<{
+    commit: CodeHostCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const path: string = `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}`;
+    const answer: CodeHostApiAnswer = await this.client.getJson(path);
+    const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(
+      answer.json,
+    );
+
+    if (!commit) {
+      throw GitLabApi.badAnswer("the commit");
+    }
+
+    const diff: CodeHostApiAnswer = await this.client.getJson(`${path}/diff`, {
+      per_page: GITLAB_PAGE_SIZE,
+      page: 1,
+    });
+
+    const entries: JSONArray = Array.isArray(diff.json)
+      ? (diff.json as JSONArray)
+      : [];
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of entries) {
+      const parsed: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (parsed) {
+        files.push(parsed);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return { commit, files };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  public async listCommitsForFile(data: {
+    project: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<CodeHostCommitSummary>> {
+    const perPage: number = Math.max(
+      1,
+      Math.min(CODE_HOST_MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits`,
+      {
+        path: data.filePath,
+        per_page: perPage,
+        page: 1,
+        ...(data.ref && data.ref.trim() ? { ref_name: data.ref.trim() } : {}),
+      },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<CodeHostCommitSummary> = [];
+
+    for (const entry of entries) {
+      const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(entry);
+
+      if (commit) {
+        commits.push(commit);
+      }
+
+      if (commits.length >= perPage) {
+        break;
+      }
+    }
+
+    return commits;
+  }
+
   // The merge requests a commit is in, as GitLab lists them.
   public async listMergeRequestsOfCommit(data: {
     project: string;
@@ -1379,6 +1950,202 @@ export default class GitLabApi {
     }
 
     return mergeRequests;
+  }
+
+  /*
+   * Chronological commits on a merge request (oldest first), with author email
+   * for distinguishing OneUptime AI commits from human follow-up commits.
+   */
+  public async listMergeRequestCommits(data: {
+    project: string;
+    iid: number;
+  }): Promise<
+    Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }>
+  > {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/commits`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const sha: string = CodeHostText.readString(obj["id"]);
+
+      if (!CodeHostText.isCommitSha(sha)) {
+        continue;
+      }
+
+      const message: string =
+        CodeHostText.readString(obj["message"]) ||
+        CodeHostText.readString(obj["title"]);
+      const authorEmail: string = CodeHostText.readString(obj["author_email"]);
+
+      commits.push({
+        sha,
+        message: (message.split("\n")[0] || "").trim(),
+        authorName: CodeHostText.readString(obj["author_name"]) || "unknown",
+        ...(authorEmail ? { authorEmail } : {}),
+      });
+    }
+
+    // GitLab returns merge request commits newest first; reverse to chronological.
+    return commits.reverse();
+  }
+
+  // Compares two commits on GitLab and preserves unified diff patches.
+  public async compareCommitsWithPatches(data: {
+    project: string;
+    base: string;
+    head: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const forward: JSONObject = await this.readCompare({
+      project: data.project,
+      from: data.base,
+      to: data.head,
+    });
+    const rawDiffs: unknown = forward["diffs"];
+
+    if (!Array.isArray(rawDiffs)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of rawDiffs as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // One commit's changed files with unified diff patches.
+  public async getCommitFilesWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}/diff`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    if (!Array.isArray(answer.json)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of answer.json as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // Non-system notes (review & discussion comments) on a merge request.
+  public async listMergeRequestNotes(data: {
+    project: string;
+    iid: number;
+    maxNotes?: number | undefined;
+  }): Promise<
+    Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }>
+  > {
+    const limit: number = Math.min(Math.max(data.maxNotes ?? 50, 1), 100);
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/notes`,
+      { sort: "desc", order_by: "created_at", per_page: limit },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const notes: Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+
+      if (obj["system"] === true) {
+        continue;
+      }
+
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const author: JSONObject = (obj["author"] as JSONObject) || {};
+      const position: JSONObject | undefined =
+        obj["position"] && typeof obj["position"] === "object"
+          ? (obj["position"] as JSONObject)
+          : undefined;
+      const filePath: string = CodeHostText.readString(
+        position?.["new_path"] || position?.["old_path"],
+      );
+
+      notes.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: CodeHostText.readString(author["username"]),
+        isBot: author["bot"] === true,
+        ...(filePath ? { filePath } : {}),
+        createdAt: CodeHostText.readString(obj["created_at"]),
+      });
+    }
+
+    return notes.reverse().slice(0, limit);
   }
 
   // GitLab's compare of two commits, as it answers it.

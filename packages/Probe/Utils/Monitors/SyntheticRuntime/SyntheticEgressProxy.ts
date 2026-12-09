@@ -9,7 +9,6 @@ import DataSourceEgressGuard, {
   EgressGuardOptions,
   ResolvedAddress,
 } from "Common/Server/Utils/DataSource/EgressGuard";
-import OutboundProxy from "Common/Server/Utils/OutboundProxy";
 import EgressGuardException, {
   EgressFailureReason,
 } from "Common/Types/Exception/EgressGuardException";
@@ -21,6 +20,7 @@ import MonitorEgressGuardOptions, {
 } from "../MonitorEgressGuardOptions";
 import { MAX_SANDBOX_LOG_BYTES, MAX_SANDBOX_LOG_MESSAGES } from "./RpcProtocol";
 import { SyntheticMonitorWorkerProxy } from "./SyntheticMonitorWorkerTypes";
+import NoProxyList from "../../NoProxyList";
 
 /*
  * THE ONLY WAY A SYNTHETIC MONITOR'S REQUESTS LEAVE THE PROBE
@@ -358,7 +358,7 @@ export default class SyntheticEgressProxy {
   private readonly guardOptions: EgressGuardOptions;
   private readonly upstream: URL | null;
   private readonly upstreamAuthorization: string | null;
-  private readonly upstreamNoProxy: string;
+  private readonly upstreamNoProxy: Array<string>;
   private readonly connectTimeoutInMs: number;
   private readonly refusalMarkerToken: string = crypto
     .randomBytes(12)
@@ -394,7 +394,7 @@ export default class SyntheticEgressProxy {
     this.upstreamAuthorization = upstream
       ? SyntheticEgressProxy.readUpstreamAuthorization(upstream)
       : null;
-    this.upstreamNoProxy = upstream?.bypass || "";
+    this.upstreamNoProxy = NoProxyList.parse(upstream?.bypass);
     this.connectTimeoutInMs =
       options.connectTimeoutInMs || SYNTHETIC_EGRESS_CONNECT_TIMEOUT_IN_MS;
   }
@@ -1357,14 +1357,15 @@ export default class SyntheticEgressProxy {
 
   /*
    * The outbound proxy a request to `url` goes through, or null to go
-   * directly: no proxy is set, or NO_PROXY names the host.
+   * directly: no proxy is set, or NO_PROXY names the host, as it names it
+   * for every other monitor of the probe (NoProxyList, #12965).
    */
   private getUpstreamFor(url: URL): URL | null {
     if (!this.upstream) {
       return null;
     }
 
-    if (OutboundProxy.isNamedByNoProxy(url, this.upstreamNoProxy)) {
+    if (NoProxyList.findEntry(url, this.upstreamNoProxy) !== null) {
       return null;
     }
 

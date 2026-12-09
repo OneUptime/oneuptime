@@ -357,6 +357,16 @@ describe("AI Insights entity titles", () => {
         await PageContextUtil.resolveEntityTitle(contextFor(type, ENTITY_ID)),
       ).toBe(title);
     }
+
+    const whitespaceException: TelemetryException = new TelemetryException();
+    whitespaceException.message = "   ";
+    whitespaceException.exceptionType = "NullPointerException";
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue(whitespaceException);
+    expect(
+      await PageContextUtil.resolveEntityTitle(
+        contextFor(AIChatPageContextType.Exception, ENTITY_ID),
+      ),
+    ).toBe("NullPointerException");
   });
 });
 

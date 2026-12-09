@@ -864,10 +864,10 @@ describe("when something fails", () => {
     );
   });
 
-  test("a failure to read the rules is logged, and the handler still resolves", async () => {
+  test("a failure to read the rules is logged, and fails the run", async () => {
     ruleService.findBy.mockRejectedValue(new Error("Postgres unavailable"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("Postgres unavailable");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("Postgres unavailable"),

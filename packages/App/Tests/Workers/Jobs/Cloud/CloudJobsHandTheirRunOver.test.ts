@@ -241,16 +241,21 @@ describe("a loop that throws", () => {
     EVALUATE_CLOUD_BUDGETS_JOB_NAME,
     EVALUATE_CLOUD_COMMITMENTS_JOB_NAME,
     MAKE_CLOUD_COST_GROUPS_JOB_NAME,
-  ])("%s logs it, and its next run comes as usual", async (jobName: string) => {
-    const failure: Error = new Error("Postgres went away");
-    evaluateBudgets.mockRejectedValue(failure as never);
-    evaluateCommitments.mockRejectedValue(failure as never);
-    makeGroups.mockRejectedValue(failure as never);
+  ])(
+    "%s logs it, and fails the run: its next run comes as usual",
+    async (jobName: string) => {
+      const failure: Error = new Error("Postgres went away");
+      evaluateBudgets.mockRejectedValue(failure as never);
+      evaluateCommitments.mockRejectedValue(failure as never);
+      makeGroups.mockRejectedValue(failure as never);
 
-    await expect(
-      mockCapturedJobs[jobName]!(new JobDeadline()),
-    ).resolves.toBeUndefined();
+      await expect(mockCapturedJobs[jobName]!(new JobDeadline())).rejects.toBe(
+        failure,
+      );
 
-    expect(logger.error).toHaveBeenCalledWith(`${jobName}: Postgres went away`);
-  });
+      expect(logger.error).toHaveBeenCalledWith(
+        `${jobName}: Postgres went away`,
+      );
+    },
+  );
 });

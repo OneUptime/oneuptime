@@ -44,6 +44,7 @@ RunCron(
       logger.error(
         `${RECORD_MISSED_JOB_NAME}: recording the images shown by records saved while the upgrade rolled out failed; the next run tries again, and their uploaders keep seeing them meanwhile: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

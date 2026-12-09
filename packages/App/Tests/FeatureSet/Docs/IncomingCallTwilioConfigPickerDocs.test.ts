@@ -5,6 +5,7 @@ import {
   IncomingCallTwilioConfigCopy,
   isIncomingCallTwilioConfig,
 } from "../../../FeatureSet/Dashboard/src/Components/IncomingCallPolicy/IncomingCallTwilioConfigCopy";
+import CallAndSmsProviderTypes from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import {
   LOCALES_DIRECTORY,
   TRANSLATED_LOCALES,
@@ -106,12 +107,16 @@ describe("the configs the picker lists", () => {
     const query: Record<string, unknown> =
       getIncomingCallTwilioConfigQuery() as Record<string, unknown>;
 
-    expect(Object.keys(query)).toEqual(["usedFor"]);
+    expect(Object.keys(query)).toEqual(["usedFor", "providerType"]);
     expect(query["usedFor"]).toBeInstanceOf(Includes);
     expect((query["usedFor"] as Includes).values).toEqual([
       TwilioConfigUse.CallsAndSms,
       TwilioConfigUse.CallsOnly,
     ]);
+    expect(query["providerType"]).toBeInstanceOf(Includes);
+    expect((query["providerType"] as Includes).values).toEqual(
+      CallAndSmsProviderTypes.getIncomingCallProviders(),
+    );
   });
 
   it("a new query each time: the page's picker cannot change what the next one asks", () => {

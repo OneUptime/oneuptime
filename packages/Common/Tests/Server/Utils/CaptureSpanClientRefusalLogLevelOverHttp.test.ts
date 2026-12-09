@@ -45,6 +45,7 @@ import {
   stopExportingSpans,
 } from "../../Helpers/ExportedSpans";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 import {
   BodyServer,
   SentRequest,
@@ -213,7 +214,10 @@ const callsOf: (method: string) => Array<Array<unknown>> = (
   return consoleSpies[method]!.mock.calls as Array<Array<unknown>>;
 };
 
-// A console line's text: an Exception arrives as the logger copies it to redact it.
+/*
+ * A console line's text, after the time, level and reference it starts
+ * with: an Exception arrives as the logger copies it to redact it.
+ */
 const lineOf: (call: Array<unknown>) => string = (
   call: Array<unknown>,
 ): string => {
@@ -221,7 +225,9 @@ const lineOf: (call: Array<unknown>) => string = (
     return call[0].message;
   }
 
-  return typeof call[0] === "string" ? call[0] : JSON.stringify(call[0]);
+  return typeof call[0] === "string"
+    ? messageOfPrintedLine(call[0])
+    : JSON.stringify(call[0]);
 };
 
 const counted: () => Counted = (): Counted => {

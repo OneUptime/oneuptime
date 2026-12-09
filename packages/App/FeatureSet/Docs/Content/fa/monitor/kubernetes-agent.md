@@ -3,7 +3,7 @@
 عامل Kubernetes در OneUptime یک چارت Helm است که متریک‌ها، رویدادها و لاگ‌های پاد خوشه شما، ترِیس‌های برنامه که با eBPF گرفته می‌شوند، و متریک‌های سیستم‌عامل هر گره را جمع می‌کند و به OneUptime می‌فرستد. یک `helm install` آن را سر جایش می‌گذارد، بی‌آنکه کد برنامه‌هایتان تغییر کند. [مانیتورهای Kubernetes](/docs/monitor/kubernetes-monitor) بر پایه آنچه می‌فرستد هشدار می‌دهند.
 
 > [!NOTE]
-> این صفحه و عامل Kubernetes هر دو همان Helm chart عامل Kubernetes وان‌آپتایم را نصب می‌کنند. از این صفحه برای نصب سریع و مرحله‌به‌مرحله با Helm و پیش‌تنظیم پلتفرم خود استفاده کنید، یا برای مرجع کامل اصلی (همه گزینه‌ها، افزونه Amazon EKS، OpenShift و عامل هوش مصنوعی Kubernetes) به [عامل Kubernetes](/docs/telemetry/kubernetes-agent) بروید.
+> این صفحه و عامل Kubernetes هر دو همان Helm chart عامل Kubernetes OneUptime را نصب می‌کنند. از این صفحه برای نصب سریع و مرحله‌به‌مرحله با Helm و پیش‌تنظیم پلتفرم خود استفاده کنید، یا برای مرجع کامل اصلی (همه گزینه‌ها، افزونه Amazon EKS، OpenShift و عامل هوش مصنوعی Kubernetes) به [عامل Kubernetes](/docs/telemetry/kubernetes-agent) بروید.
 
 :::cards
 - [نصب عامل](#نصب-عامل): چهار گام با Helm.
@@ -390,7 +390,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `kubeStateMetrics.enabled` | `false` | وضعیت خوشه از kube-state-metrics. |
 | `aiAgent.enabled` | `false` | عامل AI در Kubernetes. برای اینکه چه کارهایی می‌تواند بکند، [عامل هوش مصنوعی Kubernetes](/docs/telemetry/kubernetes-agent#عامل-هوش-مصنوعی-kubernetes) را ببینید. |
 
-[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
+[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
 
 ## ارتقا
 

@@ -866,6 +866,14 @@ export interface OnCallTestPagePreviewMethod {
    * method for a person with no rule.
    */
   isFallback?: boolean | undefined;
+  /*
+   * An SMS or WhatsApp number whose last pages were not delivered, as On-Call
+   * Readiness marks it (ReadinessMethod.isUndelivered, #12946): still paged,
+   * but counted as reaching nobody. Said only when the reader asked
+   * (getPreviewMethodsOfRule's undeliveredMethodIds): the view of who would
+   * be told does (#13085); a test's own preview does not.
+   */
+  isUndelivered?: boolean | undefined;
 }
 
 /*
@@ -944,6 +952,12 @@ export enum OnCallTestPageNotPagedCode {
   NobodyNextInRotation = "NobodyNextInRotation",
   // A schedule it names has nobody on call now.
   NobodyOnCall = "NobodyOnCall",
+  /*
+   * A schedule it names is in its off hours (#12654): it covers only its
+   * layers' active hours, and nobody is meant to be on call now. A page
+   * that reaches nobody waits until its on-call hours begin.
+   */
+  OffHours = "OffHours",
   // Somebody it names is away, and nobody covers for them.
   AwayWithNobodyCovering = "AwayWithNobodyCovering",
   // Somebody it names is not a member of the project.
@@ -956,8 +970,10 @@ export interface OnCallTestPageNotPaged {
   levelOrder?: number | undefined;
   // TeamHasNoMembers.
   teamName?: string | undefined;
-  // NobodyNextInRotation, NobodyOnCall.
+  // NobodyNextInRotation, NobodyOnCall, OffHours.
   scheduleName?: string | undefined;
+  // OffHours: when the schedule's on-call hours begin, as an ISO date.
+  onCallHoursBeginAt?: string | undefined;
   // AwayWithNobodyCovering, NotProjectMember.
   userName?: string | undefined;
   // AwayWithNobodyCovering: when they are back, as an ISO date.

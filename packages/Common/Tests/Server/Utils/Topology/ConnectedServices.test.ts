@@ -416,6 +416,57 @@ describe("the services connected on the Service Map", () => {
     expect(services.connectedServiceIds.size).toBe(0);
     expect(itemFind).not.toHaveBeenCalled();
   });
+
+  test("readAdjacentServiceIdsByServiceId returns per-service 1-hop adjacency without 2-hop bleed or non-Service nodes", async () => {
+    const { relationshipReads } = stubMap();
+
+    const adjacency: Map<
+      string,
+      Set<string>
+    > = await ConnectedServices.readAdjacentServiceIdsByServiceId({
+      projectId: PROJECT_ID,
+      serviceIds: [CHECKOUT, ORDERS, PAYMENTS, SEARCH],
+    });
+
+    // checkout -> orders -> payments (and checkout -> postgres non-Service is excluded).
+    expect(Array.from(adjacency.get(CHECKOUT) || []).sort()).toEqual([ORDERS]);
+    expect(Array.from(adjacency.get(ORDERS) || []).sort()).toEqual(
+      [CHECKOUT, PAYMENTS].sort(),
+    );
+    expect(Array.from(adjacency.get(PAYMENTS) || []).sort()).toEqual([ORDERS]);
+    // Isolated search service has no entry; 2-hop checkout <-> payments is NOT adjacent.
+    expect(adjacency.has(SEARCH)).toBe(false);
+    expect(adjacency.get(CHECKOUT)?.has(PAYMENTS)).toBe(false);
+
+    for (const read of relationshipReads) {
+      const query: JSONObject = read.query as unknown as JSONObject;
+      expect(query["projectId"]).toBe(PROJECT_ID);
+      expect(read.props).toEqual({ isRoot: true });
+    }
+  });
+
+  test("readAdjacentServiceIdsByServiceId returns empty map for isolated or empty service sets", async () => {
+    const { itemReads } = stubMap();
+
+    expect(
+      (
+        await ConnectedServices.readAdjacentServiceIdsByServiceId({
+          projectId: PROJECT_ID,
+          serviceIds: [],
+        })
+      ).size,
+    ).toBe(0);
+    expect(itemReads).toHaveLength(0);
+
+    expect(
+      (
+        await ConnectedServices.readAdjacentServiceIdsByServiceId({
+          projectId: PROJECT_ID,
+          serviceIds: [SEARCH],
+        })
+      ).size,
+    ).toBe(0);
+  });
 });
 
 describe("the services of episodes", () => {

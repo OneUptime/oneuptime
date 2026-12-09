@@ -47,7 +47,7 @@ De är åtskilda med flit. Att slå på alla kanaler i **Aviseringsinställninga
 | **Larm och aviseringar** | **Aviseringsmetoder**, **Så når man mig**, **Aviseringsinställningar** och **E-postinställningar**, där du bestämmer hur många e-postmeddelanden dina uppdateringar blir |
 | **Jourlarm och samtal** | **Jourloggar**: varje gång du larmades i det här projektet, och vad som skickades; **Inkommande telefonnummer**: numret som en policy för inkommande samtal ringer dig på |
 | **Profil och kalender** | **Kalenderflöde**: dina jourpass i din kalenderapp, och påminnelser innan de börjar; **Anpassade fält**: uppgifter som ditt projekt ber sina medlemmar om |
-| **Arbetsyta** | **Slack**, **Microsoft Teams** och **Mattermost**: ditt eget konto, i varje arbetsyta som projektet har anslutit |
+| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**: ditt eget konto, i varje arbetsyta som projektet har anslutit |
 
 **Kom igång** och **Larm och aviseringar** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på en av dess sidor. **Arbetsyta** visas bara när projektet har anslutit Slack, Microsoft Teams eller Mattermost.
 
@@ -69,7 +69,7 @@ Varje metod som du verifierar senare får samma regler: en regel för varje allv
 
 | Avsnitt | Vad det kontrollerar |
 | --- | --- |
-| **So we can reach you** | Du har en metod, varje metod du har lagt till är verifierad, och minst en av dem ligger på en kanal som projektet har slagit på |
+| **So we can reach you** | Du har en metod, varje metod du har lagt till är verifierad, minst en av dem ligger på en kanal som projektet har slagit på, och ingen är ett nummer eller en e-postadress vars senaste larm inte levererades |
 | **How you want to be paged** | Varje allvarlighetsgrad har en regel, på var och en av de fyra flikarna i **Så når man mig** |
 | **Staying informed** | Du får veta när ett jourpass börjar, och bakom varje kanal som du har slagit på i **Aviseringsinställningar** finns en verifierad metod |
 | **Nice to have** | Ett nummer för inkommande samtal, dina Slack- och Microsoft Teams-konton, en kalenderlänk och dina profilfält |
@@ -82,18 +82,18 @@ Varje metod som du verifierar senare får samma regler: en regel för varje allv
 | --- | --- |
 | **Allt är klart** | Larm når dig, och det finns inget kvar att göra |
 | **Några saker behöver fortfarande konfigureras** | En allvarlighetsgrad saknar regel, eller ett steg är inte gjort än |
-| **Inget kan nå dig än** | Ingen av dina metoder kan användas: ingen är verifierad, eller varje verifierad metod ligger på en kanal som det här projektet har stängt av |
+| **Inget kan nå dig än** | Ingen av dina metoder kan användas: ingen är verifierad, eller varje verifierad metod ligger på en kanal som det här projektet har stängt av eller är ett nummer eller en e-postadress vars senaste larm inte levererades |
 | **Du är konfigurerad och har inte jour just nu** | Allt är klart för den dag en policy nämner dig |
 
 Så länge ett steg återstår öppnas **Användarinställningar** på den här checklistan, och på **Aviseringsmetoder** när inget väsentligt återstår. En länk till en annan sida i **Användarinställningar** öppnar fortfarande den sidan.
 
-När du ingår i en jourpolicy och din konfiguration inte är klar visar klockan högst upp på varje sida **Slutför inställningen av dina aviseringar**, och varför: inget kan nå dig, en allvarlighetsgrad saknar regel, eller ditt projekt ber om en telefonmetod som du inte har verifierat. Den öppnar den här checklistan, eller **Så når man mig** för telefonen. **Dölj i en vecka** lägger undan den i den här webbläsaren, och den försvinner av sig själv när din konfiguration är klar.
+När du ingår i en jourpolicy och din konfiguration inte är klar visar klockan högst upp på varje sida **Slutför inställningen av dina aviseringar**, och varför: dina senaste larm levererades inte, inget kan nå dig, en allvarlighetsgrad saknar regel, eller ditt projekt ber om en telefonmetod som du inte har verifierat. Den öppnar den här checklistan, eller **Så når man mig** för telefonen. **Dölj i en vecka** lägger undan den i den här webbläsaren, och den försvinner av sig själv när din konfiguration är klar.
 
 ## När ingen regel matchar
 
 Ett larm kan nå dig för en typ och en allvarlighetsgrad som du inte har någon regel för, till exempel en allvarlighetsgrad som lades till efter att du gick med. OneUptime larmar dig ändå, via det du har verifierat:
 
-1. Varje kostnadsfri metod du har: push-enheter, e-postadresser, Slack, Microsoft Teams och Mattermost.
+1. Varje kostnadsfri metod du har: push-enheter, e-postadresser, Slack, Microsoft Teams och Mattermost. Slack och Microsoft Teams används bara så länge projektets anslutning till dem fungerar.
 2. Har du ingen av dem, en betald metod, i den här ordningen: SMS, ett telefonsamtal, WhatsApp, Telegram. Det är den första som du har verifierat, på en kanal som projektet har slagit på.
 3. Har du ingen av dem heller, en webhook.
 

@@ -267,7 +267,9 @@ function numberConstants(source: string): Record<string, number> {
 }
 
 const FLUSH_INTERVAL: RegExp = /const FLUSH_INTERVAL_MS: number = (\d+);/;
-const SYSLOG_ENV_READ: RegExp = /process\.env\["(PROBE_SYSLOG_[A-Z_]+)"\]/g;
+// Read as it is, or by one of the shared parsers (#12876).
+const SYSLOG_ENV_READ: RegExp =
+  /(?:process\.env\[|\bparse[A-Za-z]+EnvVar\(\s*)"(PROBE_SYSLOG_[A-Z_]+)"/g;
 // The TCP listener is given the receiver's port, as the UDP socket is.
 const TCP_LISTENS_ON_THE_PORT: RegExp =
   /server\.listen\(\{\s*port: PROBE_SYSLOG_RECEIVER_PORT,/;
@@ -649,8 +651,9 @@ describe("the Network Events page: setting it up", () => {
       ),
     );
 
+    // On unless set to false, in any case (#12876).
     expect(PROBE_CONFIG).toContain(
-      'process.env["PROBE_SYSLOG_RECEIVER_ENABLED"] !== "false"',
+      'parseBooleanEnvVar(\n  "PROBE_SYSLOG_RECEIVER_ENABLED",\n  true,\n);',
     );
     expect(PROBE_CONFIG).toContain(
       "defaultValue: DEFAULT_SYSLOG_RATE_LIMIT_PER_MINUTE,",

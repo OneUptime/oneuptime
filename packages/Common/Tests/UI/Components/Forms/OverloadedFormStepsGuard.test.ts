@@ -146,7 +146,7 @@ export const LONG_STEPS_ALLOWED: Array<ListedStep> = [
       form: `ModelTable: Settings > ${kind} Grouping Rules`,
       step: "group-by",
       reason:
-        "Six checkboxes that answer one question - which of these split the rule's episodes - in two columns of three rows: monitor, severity, title, the two label sets and connected services. The step shows only for a Custom mix; a split would ask one question on two pages.",
+        "Seven checkboxes that answer one question - which of these split the rule's episodes: monitor, affected resource, severity, title, the two label sets and connected services. The step shows only for a Custom mix; a split would ask one question on two pages.",
     };
   }),
   /*

@@ -1,4 +1,6 @@
 import ClickhouseReadResult, {
+  CLICKHOUSE_AWAY_MESSAGE,
+  CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
   ClickhouseErrorDetails,
   ClickhouseReadLimits,
 } from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
@@ -8,6 +10,7 @@ import QueryTooLargeException, {
 } from "../../../../Types/Exception/QueryTooLargeException";
 import TimeoutException from "../../../../Types/Exception/TimeoutException";
 import ServerException from "../../../../Types/Exception/ServerException";
+import ServiceUnavailableException from "../../../../Types/Exception/ServiceUnavailableException";
 import ExceptionCode from "../../../../Types/Exception/ExceptionCode";
 import ErrorClass, {
   declaredErrorClass,
@@ -319,6 +322,57 @@ describe("ClickhouseReadResult.toReadError", () => {
     );
 
     expect(ClickhouseReadResult.toReadError(already)).toBe(already);
+  });
+
+  /*
+   * #12798: with ClickHouse stopped, a Logs page's reads answered 500
+   * "Server Error", which nothing tries again. A ClickHouse that does not
+   * answer is a 503 with Retry-After, in words a project member may read.
+   */
+  test("a ClickHouse that does not answer becomes a 503 with Retry-After, naming no datastore", () => {
+    const refused: Error & { code?: string } = new Error(
+      "connect ECONNREFUSED 10.0.0.9:8123",
+    );
+    refused.code = "ECONNREFUSED";
+    const unknownHost: Error & { code?: string } = new Error(
+      "getaddrinfo ENOTFOUND clickhouse",
+    );
+    unknownHost.code = "ENOTFOUND";
+    // Node tries each address of the host: an AggregateError of each failure.
+    const everyAddress: Error = Object.assign(new Error(""), {
+      errors: [
+        refused,
+        Object.assign(new Error("connect ECONNREFUSED ::1:8123"), {
+          code: "ECONNREFUSED",
+        }),
+      ],
+    });
+    const causedBy: Error = Object.assign(new Error("fetch failed"), {
+      cause: refused,
+    });
+
+    for (const error of [refused, unknownHost, everyAddress, causedBy]) {
+      const answer: unknown = ClickhouseReadResult.toReadError(error);
+
+      expect(answer).toBeInstanceOf(ServiceUnavailableException);
+      expect((answer as ServiceUnavailableException).code).toBe(
+        ExceptionCode.ServiceUnavailableException,
+      );
+      expect((answer as ServiceUnavailableException).retryAfterSeconds).toBe(
+        CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
+      );
+      expect((answer as ServiceUnavailableException).message).toBe(
+        CLICKHOUSE_AWAY_MESSAGE,
+      );
+      expect(CLICKHOUSE_AWAY_MESSAGE).not.toMatch(/clickhouse/i);
+    }
+  });
+
+  test("a connection that failed for another reason is left as it was", () => {
+    const tls: Error & { code?: string } = new Error("certificate has expired");
+    tls.code = "CERT_HAS_EXPIRED";
+
+    expect(ClickhouseReadResult.toReadError(tls)).toBe(tls);
   });
 
   test("any other error is left exactly as it was", () => {

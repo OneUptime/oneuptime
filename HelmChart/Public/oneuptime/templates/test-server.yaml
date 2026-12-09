@@ -3,9 +3,10 @@
 # OneUptime test-server Deployment
 {{- $testServerPorts := $.Values.testServer.ports -}}
 {{- $testServerEnv := dict "PORT"  $.Values.testServer.ports.http  "DISABLE_TELEMETRY" $.Values.testServer.disableTelemetryCollection  "ENABLE_PROFILING" $.Values.testServer.enableProfiling -}}
-{{- $testServerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.testServer.extraEnv) | fromYamlArray -}}
-{{- $testServerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.testServer.extraVolumes) | fromYamlArray -}}
-{{- $testServerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.testServer.extraVolumeMounts) | fromYamlArray -}}
+{{- /* Given Root, the lists start from ssl.trustedCaBundle's volume, mount and NODE_EXTRA_CA_CERTS (templates/_trusted-ca.tpl). */}}
+{{- $testServerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.testServer.extraEnv "Root" $) | fromYamlArray -}}
+{{- $testServerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.testServer.extraVolumes "Root" $) | fromYamlArray -}}
+{{- $testServerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.testServer.extraVolumeMounts "Root" $) | fromYamlArray -}}
 {{- /* What testServer.resources set, or the stock request and limit (oneuptime.stockResources, #12530). */}}
 {{- $testServerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "testServer" "Configured" $.Values.testServer.resources) | fromYaml -}}
 {{- $testServerDeploymentArgs :=dict "IsUI" true "ExportsTelemetry" true "ServiceName" "test-server" "Ports" $testServerPorts "Release" $.Release "Values" $.Values "Env" $testServerEnv "Resources" $testServerEffResources "NodeSelector" $.Values.testServer.nodeSelector "Affinity" $.Values.testServer.affinity "TopologySpreadConstraints" $.Values.testServer.topologySpreadConstraints "Capabilities" $.Capabilities "PodSecurityContext" $.Values.testServer.podSecurityContext "ContainerSecurityContext" $.Values.testServer.containerSecurityContext "DisableAutoscaler" $.Values.testServer.disableAutoscaler "AutoscalingOverride" $.Values.testServer.autoscaling "ReplicaCount" $.Values.testServer.replicaCount "ExtraEnv" $testServerExtraEnv "ExtraVolumes" $testServerExtraVolumes "ExtraVolumeMounts" $testServerExtraVolumeMounts -}}

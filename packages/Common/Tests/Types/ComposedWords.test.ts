@@ -138,4 +138,21 @@ describe("a Translator words composed words", () => {
 
     expect(translator.translateText(english)).toBe("Eigene Worte");
   });
+
+  test("missing or non-string templates and terms do not throw", () => {
+    expect(fillComposedWords(undefined as unknown as string, {})).toBe("");
+    expect(
+      fillComposedWords(
+        "{{a}} and {{b}}",
+        undefined as unknown as Record<string, string>,
+      ),
+    ).toBe("{{a}} and {{b}}");
+    expect(
+      fillComposedWords("{{a}} and {{b}}", {
+        a: undefined as unknown as string,
+        b: null as unknown as string,
+      }),
+    ).toBe(" and ");
+    expect(composeWords(undefined as unknown as string, {})).toBe("");
+  });
 });

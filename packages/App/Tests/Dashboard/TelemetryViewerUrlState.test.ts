@@ -98,6 +98,8 @@ describe("buildTelemetryViewerUrlParams", () => {
       "end",
       "page",
       "pageSize",
+      "sortBy",
+      "sortOrder",
       "view",
       // The traces explorer's Span Type, and the param links used before it.
       "spanType",

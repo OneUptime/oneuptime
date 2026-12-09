@@ -160,8 +160,18 @@ describe("config.example.env", () => {
 });
 
 describe("the Helm chart", () => {
+  /*
+   * files/setting-names.txt names every setting OneUptime reads, for the
+   * chart's warning about an extraEnv name it does not (#12879): it sets
+   * none of them.
+   */
+  const settingNames = path.join(
+    "HelmChart/Public/oneuptime",
+    "files",
+    "setting-names.txt",
+  );
   const files = filesUnder("HelmChart/Public/oneuptime").filter((file) => {
-    return /\.(ya?ml|tpl|txt)$/.test(file);
+    return /\.(ya?ml|tpl|txt)$/.test(file) && file !== settingNames;
   });
 
   test("is read: its values and templates", () => {

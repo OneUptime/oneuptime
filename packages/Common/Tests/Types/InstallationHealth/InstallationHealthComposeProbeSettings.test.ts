@@ -8,6 +8,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthProbeBehind,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX } from "../../../Types/InstallationHealth/ProbeFixOnDeployment";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import ProbeDevicePollCapacityUtil, {
   ProbeDevicePollCapacity,
@@ -25,9 +26,11 @@ import { describe, expect, test } from "@jest/globals";
  * server whose probe-2 was behind changed probe-1, and probe-2 stayed
  * behind. Each bundled probe now says whose settings it runs by
  * (PROBE_CONFIG_ENV_PREFIX), and the fix names its own. When OneUptime
- * cannot tell - the Helm chart's probes, a probe run by hand, one from
- * before - the fix names the Helm value and both probes' settings, each
- * with the GLOBAL_PROBE_n_NAME it goes with, so it never names the wrong one.
+ * cannot tell - no copy of it heard from lately, a reader from before - the
+ * fix names the Helm value and both probes' settings, each with the
+ * GLOBAL_PROBE_n_NAME it goes with, so it never names the wrong one. The
+ * Helm chart's probes and probes run by hand say how they are run, and get
+ * their own (ProbeFixOnDeployment, #12962).
  */
 
 const ONE_COPY: ProbeDevicePollCapacity = ProbeDevicePollCapacityUtil.assess({
@@ -166,15 +169,32 @@ describe("a Docker Compose probe that says whose settings it runs by", () => {
     expect(finding.fixSentence).not.toContain("GLOBAL_PROBE_2_");
   });
 
-  test("more copies than one is the Helm chart's to run: it names no config.env setting, so none of another probe's", () => {
+  /*
+   * #12962: Docker Compose runs one copy of it, on the host's network and
+   * one port, so the Helm chart's replicaCount was advice it could not
+   * follow. Its own setting goes as high as one copy takes, and the rest
+   * are custom probes with its ID and key, on other hosts.
+   */
+  test("more copies than one: its own setting on its one copy, and the rest as custom probes on other hosts, never a Helm value", () => {
     const finding: InstallationHealthFinding = findingFor({
       configEnvPrefix: "GLOBAL_PROBE_2",
       capacity: FIVE_COPIES,
     });
 
-    expect(finding.fix).toBe(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies);
-    expect(finding.values["setting"]).toBeUndefined();
-    expect(finding.fixSentence).not.toContain("GLOBAL_PROBE_1_");
+    expect(finding.fix).toBe(
+      INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX.devicePollsCopies,
+    );
+    expect(finding.values["setting"]).toBe(
+      "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+    );
+    expect(finding.values["copies"]).toBe(String(FIVE_COPIES.suggestedCopies));
+    expect(finding.fixSentence).toContain(
+      `set GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to ${FIVE_COPIES.suggestedPollsAtOnceEach}`,
+    );
+    expect(finding.fixSentence).toContain("custom probes with its ID and key");
+    expect(finding.fixSentence).not.toMatch(
+      /Helm|replicaCount|GLOBAL_PROBE_1_/,
+    );
   });
 });
 

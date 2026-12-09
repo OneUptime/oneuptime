@@ -118,7 +118,7 @@ data "oneuptime_team_member" "alice" {
 
 ## Iemand laten vertrekken
 
-Verwijder de lidmaatschappen van de persoon uit je configuratie en pas die toe. Uit het laatste team van het project is hij uit het project, en OneUptime haalt hem uit elk bereikbaarheidsrooster, elke escalatieregel en elke vervanging, en van wat hij in eigendom heeft: alles, behalve de incidenten, meldingen en onderhoudsgebeurtenissen die voorbij zijn. Verwijder in dezelfde wijziging de blokken die hem noemen, anders maakt het volgende plan ze opnieuw aan voor iemand die niet meer in het project zit.
+Verwijder de lidmaatschappen van de persoon uit je configuratie en pas die toe. Uit het laatste team van het project is hij uit het project, en OneUptime haalt hem uit elk bereikbaarheidsrooster, elke escalatieregel en elke vervanging, en van wat hij in eigendom heeft: alles, behalve de incidenten, waarschuwingen en onderhoudsgebeurtenissen die voorbij zijn. Verwijder in dezelfde wijziging de blokken die hem noemen, anders maakt het volgende plan ze opnieuw aan voor iemand die niet meer in het project zit.
 
 Zijn OneUptime-account blijft van hem: alleen het project verlaat hij. Een team dat een lid moet houden, laat zijn laatste lid dat heeft geaccepteerd niet gaan.
 

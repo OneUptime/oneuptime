@@ -3,16 +3,21 @@ import { AzureArmError } from "../../../../Server/Utils/CloudConnection/Azure/Az
 import {
   AZURE_ALL_BATCHES_KEY,
   AZURE_MAX_METRIC_STATUSES,
+  AZURE_MAX_RESOURCES_WITHOUT_METRICS,
   AZURE_METRIC_STATUS_MAX_AGE_MS,
   describeAzureMetricNotRead,
   describeAzureMetricReadFailure,
+  describeAzureUnresolvedResources,
   getAzureMetricBatchOffKeys,
   getNextAzureMetricStatus,
   isAzureMetricBatchOff,
   isAzureMetricUnsupportedNow,
+  keepAzureResourcesWithoutMetrics,
+  nameAzureResources,
   pruneAzureMetricStatuses,
   readAzureMetricBatchesOff,
   readAzureMetricStatuses,
+  readAzureResourcesWithoutMetrics,
   rememberAzureMetricBatchRefusals,
 } from "../../../../Server/Utils/CloudConnection/Azure/AzureMetricMemory";
 import {
@@ -33,6 +38,7 @@ import {
   FAKE_SUBSCRIPTION,
   SERVER_BUSY,
   armIdOf,
+  couldNotResolve,
   samplingTypeNotFound,
 } from "./FakeAzureMonitor";
 
@@ -616,5 +622,218 @@ describe("the read's warnings", () => {
     expect(describeAzureMetricReadFailure(new CloudReadBudgetSpent())).toBe(
       "The read reached its limit for this run.",
     );
+  });
+});
+
+/*
+ * ---- Resources Azure Monitor cannot resolve (#12990) -------------------
+ */
+
+const NIC_TYPE: string = "Microsoft.Network/networkInterfaces";
+const ENDPOINT_NIC: string = armIdOf({
+  type: NIC_TYPE,
+  name: "pe-orders-db.nic.0f3c5d2e-7a41-4b8e-9c6d-2e1f0a9b8c7d",
+});
+const NIC_METRICS: Array<AzureMetricToRead> = [
+  "BytesReceivedRate",
+  "BytesSentRate",
+  "PacketsReceivedRate",
+  "PacketsSentRate",
+].map((name: string): AzureMetricToRead => {
+  return { name, aggregation: "Total" };
+});
+
+describe("a resource Azure Monitor could not resolve", () => {
+  test("every metric asked of it is kept as not served, with Azure's words, and left out for a day - the resource itself not failed, though no call of it was answered", () => {
+    const said: string = couldNotResolve(ENDPOINT_NIC).errorMessage;
+    const status: CloudResourceMetricStatus | null = getNextAzureMetricStatus({
+      previous: undefined,
+      read: readOf({
+        place: { ...PLACE, armId: ENDPOINT_NIC, type: NIC_TYPE },
+        answeredCalls: 0,
+        notRead: NIC_METRICS.map((metric: AzureMetricToRead) => {
+          return {
+            metric,
+            kind: CloudMetricNotReadKind.Unsupported,
+            code: "404",
+            message: said,
+            isUnresolved: true,
+          };
+        }),
+      }),
+      now: NOW,
+    });
+
+    // Azure's words are longer than a status keeps.
+    expect(said.length).toBeGreaterThan(300);
+    expect(status?.failed).toBeUndefined();
+    expect(Object.keys(status?.metrics || {})).toEqual([
+      "bytesreceivedrate",
+      "bytessentrate",
+      "packetsreceivedrate",
+      "packetssentrate",
+    ]);
+
+    for (const metric of NIC_METRICS) {
+      const kept: CloudResourceMetricStatus["metrics"] = status?.metrics;
+
+      expect(kept?.[metric.name.toLowerCase()]).toEqual({
+        name: metric.name,
+        kind: CloudMetricNotReadKind.Unsupported,
+        // Kept on one line, 300 characters at most.
+        error: `${said.slice(0, 299)}…`,
+        since: NOW.toISOString(),
+        at: NOW.toISOString(),
+        until: new Date(NOW.getTime() + DAY_MS).toISOString(),
+      });
+      expect(
+        isAzureMetricUnsupportedNow({
+          status: status!,
+          metricName: metric.name,
+          now: new Date(NOW.getTime() + DAY_MS - 1),
+        }),
+      ).toBe(true);
+      expect(
+        isAzureMetricUnsupportedNow({
+          status: status!,
+          metricName: metric.name,
+          now: new Date(NOW.getTime() + DAY_MS),
+        }),
+      ).toBe(false);
+    }
+
+    // A day on, asked again and answered: nothing is left to say of it.
+    expect(
+      getNextAzureMetricStatus({
+        previous: status!,
+        read: readOf({
+          place: { ...PLACE, armId: ENDPOINT_NIC, type: NIC_TYPE },
+          read: NIC_METRICS,
+        }),
+        now: new Date(NOW.getTime() + DAY_MS + 60 * 1000),
+      }),
+    ).toBeNull();
+  });
+
+  test("still not resolved a day on: kept since it first was, left out another day", () => {
+    const said: string = couldNotResolve(ENDPOINT_NIC).errorMessage;
+    const notRead: Array<{
+      metric: AzureMetricToRead;
+      kind: CloudMetricNotReadKind;
+      code: string;
+      message: string;
+      isUnresolved: boolean;
+    }> = NIC_METRICS.map((metric: AzureMetricToRead) => {
+      return {
+        metric,
+        kind: CloudMetricNotReadKind.Unsupported,
+        code: "ResourceNotFound",
+        message: said,
+        isUnresolved: true,
+      };
+    });
+    const first: CloudResourceMetricStatus | null = getNextAzureMetricStatus({
+      previous: undefined,
+      read: readOf({ notRead }),
+      now: NOW,
+    });
+    const tomorrow: Date = new Date(NOW.getTime() + DAY_MS + 60 * 1000);
+    const second: CloudResourceMetricStatus | null = getNextAzureMetricStatus({
+      previous: first!,
+      read: readOf({ notRead }),
+      now: tomorrow,
+    });
+
+    expect(second?.metrics?.["bytesreceivedrate"]).toEqual(
+      expect.objectContaining({
+        since: NOW.toISOString(),
+        at: tomorrow.toISOString(),
+        until: new Date(tomorrow.getTime() + DAY_MS).toISOString(),
+      }),
+    );
+  });
+});
+
+describe("the read's one warning about the resources Azure Monitor could not resolve", () => {
+  test("names them - three, then how many more - says what Azure said, as a sentence, and when they are asked again", () => {
+    const said: string = couldNotResolve(ENDPOINT_NIC).errorMessage;
+
+    expect(
+      describeAzureUnresolvedResources({
+        names: ["pe-orders-db.nic.0f3c"],
+        said,
+        now: NOW,
+      }),
+    ).toBe(
+      `Azure Monitor could not resolve 1 resource, so it has no metrics of it: pe-orders-db.nic.0f3c. ${said} Its metrics are not asked for again until 2026-10-22.`,
+    );
+    expect(
+      describeAzureUnresolvedResources({
+        names: ["pe-a-nic", "pe-b-nic", "pe-c-nic", "pe-d-nic", "pe-e-nic"],
+        said: "Failed to find resource mapping for provider: Microsoft.Network",
+        now: NOW,
+      }),
+    ).toBe(
+      "Azure Monitor could not resolve 5 resources, so it has no metrics of them: pe-a-nic, pe-b-nic, pe-c-nic and 2 more. Failed to find resource mapping for provider: Microsoft.Network. Their metrics are not asked for again until 2026-10-22.",
+    );
+  });
+
+  test("names read as a sentence would: one, two, three, then how many more", () => {
+    expect(nameAzureResources([])).toBe("");
+    expect(nameAzureResources(["a"])).toBe("a");
+    expect(nameAzureResources(["a", "b"])).toBe("a and b");
+    expect(nameAzureResources(["a", "b", "c"])).toBe("a, b and c");
+    expect(nameAzureResources(["a", "b", "c", "d"])).toBe("a, b, c and 1 more");
+  });
+});
+
+describe("the resources a connection keeps as having no metrics", () => {
+  test("read defensively: ids in lower case, anything else dropped", () => {
+    expect(
+      Array.from(
+        readAzureResourcesWithoutMetrics([
+          ENDPOINT_NIC,
+          " ",
+          7,
+          null,
+          ENDPOINT_NIC.toUpperCase(),
+        ]),
+      ),
+    ).toEqual([ENDPOINT_NIC.toLowerCase()]);
+    expect(readAzureResourcesWithoutMetrics(undefined).size).toBe(0);
+    expect(readAzureResourcesWithoutMetrics({ id: ENDPOINT_NIC }).size).toBe(0);
+  });
+
+  test("an inventory that listed every resource replaces them - one it no longer finds is read again - one that stopped part way adds to them", () => {
+    const kept: Array<string> = [
+      armIdOf({ type: NIC_TYPE, name: "pe-old-nic" }),
+    ];
+
+    expect(
+      keepAzureResourcesWithoutMetrics({
+        kept,
+        found: [ENDPOINT_NIC],
+        isComplete: true,
+      }),
+    ).toEqual([ENDPOINT_NIC.toLowerCase()]);
+    expect(
+      keepAzureResourcesWithoutMetrics({
+        kept,
+        found: [ENDPOINT_NIC],
+        isComplete: false,
+      }),
+    ).toEqual([ENDPOINT_NIC.toLowerCase(), kept[0]!.toLowerCase()]);
+    expect(
+      keepAzureResourcesWithoutMetrics({
+        kept: undefined,
+        found: Array.from(
+          { length: AZURE_MAX_RESOURCES_WITHOUT_METRICS + 5 },
+          (_: unknown, index: number): string => {
+            return armIdOf({ type: NIC_TYPE, name: `pe-${index}-nic` });
+          },
+        ),
+        isComplete: true,
+      }),
+    ).toHaveLength(AZURE_MAX_RESOURCES_WITHOUT_METRICS);
   });
 });

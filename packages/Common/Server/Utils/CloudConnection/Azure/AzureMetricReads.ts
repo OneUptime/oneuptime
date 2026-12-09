@@ -65,6 +65,17 @@ import AzureArm, {
  *      remembers it (CloudMetricNotReadKind.Unsupported) - unless it was
  *      asked with other aggregations than its own, when it is asked again
  *      with its own alone first.
+ *   5. A resource Azure Monitor cannot resolve (#12990): "The request
+ *      includes a resource that could not be resolved, so no metrics could
+ *      be returned ... Resource: <its id>", each metric's own error in a
+ *      batch's answer, or "Failed to find resource mapping" refusing a
+ *      whole call. Asking again does not change that, so its metrics are
+ *      not served (Unsupported, as above) and the read says it could not
+ *      be resolved (isUnresolved). One resource must not cost the others of
+ *      its batch their metrics: a resource the error does not name - Azure
+ *      may answer every resource of the batch with it - is asked again on
+ *      its own, whose answer is its own; and a batch refused for one it
+ *      names is no refusal of the type's batches.
  *
  * Each call is a request of the read's budget; a spent budget stops the
  * calls not made yet (isCutShort).
@@ -137,6 +148,12 @@ export interface AzureMetricNotRead<T extends AzureMetricToRead> {
   kind: CloudMetricNotReadKind;
   code: string;
   message: string;
+  /*
+   * Azure Monitor could not resolve the resource at all
+   * (isAzureUnresolvedResourceFailure): not served, as every metric of it
+   * it was asked for.
+   */
+  isUnresolved?: boolean | undefined;
 }
 
 // What a read got of one resource.
@@ -238,6 +255,70 @@ export function classifyAzureMetricFailure(
   return UNSUPPORTED_PATTERN.test(text)
     ? CloudMetricNotReadKind.Unsupported
     : CloudMetricNotReadKind.Failed;
+}
+
+/*
+ * Azure Monitor's words for a resource it cannot find the metrics of
+ * (#12990): a metric's own error in a batch's answer, "The request includes
+ * a resource that could not be resolved, so no metrics could be returned.
+ * The resource type may not be onboarded to Azure Monitor metrics, its
+ * resource provider may not be registered for this subscription, or the
+ * resource metadata may be unavailable. ... Resource: <its id>." - or a
+ * whole call's, "Failed to find resource mapping for provider: <provider>,
+ * id: <its id>".
+ */
+const UNRESOLVED_PATTERN: RegExp =
+  /could not be resolved|failed to find resource mapping/i;
+
+export function isAzureUnresolvedResourceFailure(failure: {
+  code?: string | undefined;
+  message: string;
+}): boolean {
+  return UNRESOLVED_PATTERN.test(`${failure.code || ""} ${failure.message}`);
+}
+
+/*
+ * An ARM resource id in a cloud's words: up to the space, quote, comma or
+ * bracket after it. A name has dots ("pe-1.nic.6f1c"), but never ends in
+ * one, so a sentence's full stop after it is not its.
+ */
+const NAMED_RESOURCE_ID: RegExp =
+  /\/subscriptions\/[^\s/]+\/resourcegroups\/[^\s/]+\/providers\/[^\s,;'"()<>[\]{}]+/gi;
+
+// The resources an error names, as their lowercased ARM ids.
+export function getAzureResourceIdsNamed(text: string): Array<string> {
+  const ids: Set<string> = new Set<string>();
+
+  for (const match of text.match(NAMED_RESOURCE_ID) || []) {
+    const id: string = match.replace(/[./]+$/, "").toLowerCase();
+
+    if (id) {
+      ids.add(id);
+    }
+  }
+
+  return Array.from(ids);
+}
+
+// A whole call's failure, as a metric's own: its status, and Azure's words.
+function getCallFailure(error: unknown): AzureMetricFailure {
+  return {
+    metricName: "",
+    code:
+      error instanceof LlmProviderError && error.statusCode
+        ? String(error.statusCode)
+        : "",
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+// All a call's failure says: its message, and the answer's body it came from.
+function getCallFailureText(error: unknown): string {
+  return error instanceof LlmProviderError
+    ? `${error.responseBody || ""} ${error.message}`
+    : error instanceof Error
+      ? error.message
+      : String(error);
 }
 
 // Whether a metric's own error is worth asking again in this read.
@@ -988,31 +1069,60 @@ export class AzureMetricReader {
       }
 
       if (outcome.kind === "failed") {
-        if (call.isBatch && !outcome.isThrottle) {
-          // Refused: its resources are asked one at a time, now.
-          data.result.batchRefusals.push({
-            place: data.requests[call.indexes[0]!]!.place,
-            error: outcome.error,
+        const callFailure: AzureMetricFailure = getCallFailure(outcome.error);
+        const isUnresolved: boolean =
+          !outcome.isThrottle &&
+          isAzureUnresolvedResourceFailure({
+            message: getCallFailureText(outcome.error),
           });
 
+        if (call.isBatch && !outcome.isThrottle) {
+          /*
+           * Refused: its resources are asked one at a time, now - but one
+           * the refusal names as not resolved, whose metrics are not
+           * served. A batch refused for one is not refused for the type.
+           */
+          const named: Set<string> = new Set<string>(
+            isUnresolved
+              ? getAzureResourceIdsNamed(getCallFailureText(outcome.error))
+              : [],
+          );
+          const isForOne: boolean = call.pieces.some(
+            (piece: AzureMetricPiece<T>): boolean => {
+              return named.has(
+                data.result.reads[piece.index]!.place.armId.toLowerCase(),
+              );
+            },
+          );
+
+          if (!isForOne) {
+            data.result.batchRefusals.push({
+              place: data.requests[call.indexes[0]!]!.place,
+              error: outcome.error,
+            });
+          }
+
           for (const piece of call.pieces) {
+            const read: AzureMetricResourceRead<T> =
+              data.result.reads[piece.index]!;
+
             for (const metric of call.metrics) {
+              if (named.has(read.place.armId.toLowerCase())) {
+                read.notRead.push({
+                  metric,
+                  kind: CloudMetricNotReadKind.Unsupported,
+                  code: callFailure.code,
+                  message: callFailure.message,
+                  isUnresolved: true,
+                });
+                continue;
+              }
+
               askAgain({
                 piece,
                 metric,
                 isSingle: true,
-                failure: {
-                  metricName: metric.name,
-                  code:
-                    outcome.error instanceof LlmProviderError &&
-                    outcome.error.statusCode
-                      ? String(outcome.error.statusCode)
-                      : "",
-                  message:
-                    outcome.error instanceof Error
-                      ? outcome.error.message
-                      : String(outcome.error),
-                },
+                failure: { ...callFailure, metricName: metric.name },
               });
             }
           }
@@ -1028,6 +1138,21 @@ export class AzureMetricReader {
             isAzureUnsupportedMetricsRefusal(outcome.error)
           ) {
             read.refusal = read.refusal || outcome.error;
+            continue;
+          }
+
+          // Asked on its own, so what Azure could not resolve is the resource.
+          if (!call.isBatch && isUnresolved) {
+            for (const metric of call.metrics) {
+              read.notRead.push({
+                metric,
+                kind: CloudMetricNotReadKind.Unsupported,
+                code: callFailure.code,
+                message: callFailure.message,
+                isUnresolved: true,
+              });
+            }
+
             continue;
           }
 
@@ -1047,15 +1172,8 @@ export class AzureMetricReader {
               kind: outcome.isThrottle
                 ? CloudMetricNotReadKind.Throttled
                 : CloudMetricNotReadKind.Failed,
-              code:
-                outcome.error instanceof LlmProviderError &&
-                outcome.error.statusCode
-                  ? String(outcome.error.statusCode)
-                  : "",
-              message:
-                outcome.error instanceof Error
-                  ? outcome.error.message
-                  : String(outcome.error),
+              code: callFailure.code,
+              message: callFailure.message,
             });
           }
         }
@@ -1115,6 +1233,44 @@ export class AzureMetricReader {
 
           if (!failure) {
             read.read.push(metric);
+            continue;
+          }
+
+          if (isAzureUnresolvedResourceFailure(failure)) {
+            /*
+             * Azure could not resolve the resource it names - this one, or
+             * this one alone in the call - so it serves none of its
+             * metrics. One of a batch it does not name is asked on its own:
+             * its own answer says whether it is the one.
+             */
+            if (
+              !call.isBatch ||
+              getAzureResourceIdsNamed(failure.message).includes(
+                read.place.armId.toLowerCase(),
+              )
+            ) {
+              read.notRead.push({
+                metric,
+                kind: CloudMetricNotReadKind.Unsupported,
+                code: failure.code,
+                message: failure.message,
+                isUnresolved: true,
+              });
+              continue;
+            }
+
+            if (!data.isLastRound) {
+              askAgain({ piece, metric, isSingle: true, failure });
+              continue;
+            }
+
+            // No round left to ask it alone: not read, and asked at the next.
+            read.notRead.push({
+              metric,
+              kind: CloudMetricNotReadKind.Failed,
+              code: failure.code,
+              message: failure.message,
+            });
             continue;
           }
 

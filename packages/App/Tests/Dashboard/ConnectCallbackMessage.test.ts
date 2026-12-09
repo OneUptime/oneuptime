@@ -131,6 +131,7 @@ describe("what a code reads as", () => {
       "Slack was not connected",
       "Microsoft Teams was not connected",
       "Mattermost was not connected",
+      "Matrix was not connected",
       "GitHub was not connected",
       "Zoom was not connected",
       "Google Meet was not connected",
@@ -150,6 +151,7 @@ describe("what a code reads as", () => {
       "You do not have permission to connect this project to Slack.",
       "You do not have permission to connect this project to Microsoft Teams.",
       "You do not have permission to connect this project to Mattermost.",
+      "You do not have permission to connect this project to Matrix.",
       "You do not have permission to add code repositories to this project.",
       // Zoom, Google Meet and Microsoft Teams meetings share one question.
       "You do not have permission to connect video call providers in this project.",
@@ -531,6 +533,13 @@ describe("the pages the callbacks send the browser to are the Dashboard's", () =
           PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
         [ConnectStartPage.MemberOnboarding]:
           PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+      },
+      [ConnectProvider.Matrix]: {
+        [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_MATRIX_INTEGRATION,
+        [ConnectStartPage.UserSettings]:
+          PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]:
+          PageMap.SETTINGS_MATRIX_INTEGRATION,
       },
       [ConnectProvider.GitHub]: {
         [ConnectStartPage.ProjectSettings]: PageMap.CODE,

@@ -2,11 +2,12 @@ import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
-import { DOCS_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { AppVersion, DOCS_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
+  ProbeRunCommandData,
   getProbeDockerRunCommand,
   getProbeDockerRunCommandsThroughProxy,
 } from "./ProbeRunCommand";
@@ -14,6 +15,11 @@ import {
 export interface ComponentProps {
   probeKey: string;
   probeId: ObjectID;
+  /*
+   * The release this OneUptime runs: APP_VERSION, as env.js hands it to
+   * the page ("" in development). Tests hand their own.
+   */
+  serverVersion?: string | undefined;
 }
 
 export const CUSTOM_PROBE_SETUP_TEST_ID: string = "custom-probe-setup";
@@ -27,7 +33,8 @@ export const CUSTOM_PROBE_SETUP_TEST_ID: string = "custom-probe-setup";
  * The commands are the ones the Network area's "Add a probe" dialog prints
  * and the docs show (ProbeRunCommand): one option a line, so the whole
  * command reads without scrolling sideways. It was one long line here, its
- * key and address off the edge of the block.
+ * key and address off the edge of the block. They start the release this
+ * OneUptime runs (#12960).
  *
  * The commands are the card's body, not its description. A card draws its
  * description in a <p>, and the commands' blocks and heading inside one
@@ -39,14 +46,12 @@ const CustomProbeDocumentation: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const host: string = `${HTTP_PROTOCOL}${HOST}`;
-  const command: {
-    probeId: string;
-    probeKey: string;
-    oneUptimeUrl: string;
-  } = {
+  const command: ProbeRunCommandData = {
     probeId: props.probeId.toString(),
     probeKey: props.probeKey.toString(),
     oneUptimeUrl: host.toString(),
+    serverVersion:
+      props.serverVersion === undefined ? AppVersion : props.serverVersion,
   };
 
   return (

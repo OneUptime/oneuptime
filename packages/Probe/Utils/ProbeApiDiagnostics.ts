@@ -9,6 +9,7 @@ import {
 } from "../Config";
 import ProxyConfig, { ProxyAgents } from "./ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./PrivateNetworkMonitorPolicy";
+import ProbeRecentProblems from "./ProbeRecentProblems";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import API, { RequestOutcome } from "Common/Utils/API";
@@ -233,6 +234,8 @@ export default class ProbeApiDiagnostics {
   private static recordServerContact(): void {
     this.consecutiveFailureCount = 0;
     this.lastSuccessfulContactAtInMs = Date.now();
+    // A time it could not reach OneUptime is over, for its page (#12964).
+    ProbeRecentProblems.recordServerContact(this.lastSuccessfulContactAtInMs);
   }
 
   private static recordTransportFailure(outcome: RequestOutcome): void {
@@ -247,6 +250,13 @@ export default class ProbeApiDiagnostics {
     );
 
     const report: JSONObject = this.buildFailureReport(outcome);
+
+    // Where it stalled and why, for the probe's page once it is back (#12964).
+    ProbeRecentProblems.recordRequestFailure({
+      startedAtMs: Date.now() - outcome.elapsedInMs,
+      stalledAt: String(report["stalledAt"]),
+      error: outcome.error?.message || null,
+    });
 
     logger.error(
       `Request to the OneUptime server FAILED: ${outcome.method} ${outcome.url} after ${outcome.elapsedInMs}ms — ${
@@ -653,7 +663,9 @@ export default class ProbeApiDiagnostics {
       return;
     }
 
-    this.lastSelfTestAtInMs = Date.now();
+    const startedAtInMs: number = Date.now();
+
+    this.lastSelfTestAtInMs = startedAtInMs;
     this.isSelfTestRunning = true;
 
     this.runConnectivitySelfTest()
@@ -662,6 +674,11 @@ export default class ProbeApiDiagnostics {
           `Connectivity self-test against ${PROBE_INGEST_URL.toString()} (run after ${this.consecutiveFailureCount} consecutive failures):`,
         );
         logger.error(JSON.stringify(result, null, 2));
+        // Its stages, for the probe's page once it is back (#12964).
+        ProbeRecentProblems.recordSelfTest({
+          result,
+          startedAtMs: startedAtInMs,
+        });
       })
       .catch((err: unknown): void => {
         logger.error("Connectivity self-test could not be completed");
@@ -1003,5 +1020,8 @@ export default class ProbeApiDiagnostics {
 
     logger.info("Probe environment (include this when reporting an issue):");
     logger.info(JSON.stringify(environment, null, 2));
+
+    // And on the probe's page, under Startup Settings (#12964).
+    ProbeRecentProblems.recordStartupSettings(environment);
   }
 }

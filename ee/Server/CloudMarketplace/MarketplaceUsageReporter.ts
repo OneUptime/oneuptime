@@ -15,8 +15,10 @@ import MarketplaceUsageReportStatus from "Common/Types/Marketplace/MarketplaceUs
 import ObjectID from "Common/Types/ObjectID";
 import { getAllEnvVars } from "Common/Server/EnvironmentConfig";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import MarketplaceChargeService, {
   ClaimedMarketplaceCharge,
 } from "Common/Server/Services/MarketplaceChargeService";
@@ -29,7 +31,10 @@ import TelemetryUsageBillingService, {
 } from "Common/Server/Services/TelemetryUsageBillingService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import ActiveMonitorLimit from "Common/Server/Utils/Billing/ActiveMonitorLimit";
-import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
+import JobRotation, {
+  JobRotationResult,
+  JobRun,
+} from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
@@ -114,6 +119,18 @@ const MONTH_ABBREVIATIONS: Array<string> = [
   "dec",
 ];
 
+/*
+ * How a run of reportAll went (#13242): the purchases whose report was
+ * started, how many of them an error stopped - Valkey not reached for one's
+ * lock (RunLockUnavailableError), the database, a marketplace - and the
+ * first of the errors. The job's run ends as failed, saying how many.
+ */
+export interface MarketplaceUsageRunResult {
+  started: number;
+  failed: number;
+  firstError: unknown;
+}
+
 export default class MarketplaceUsageReporter {
   /*
    * The hourly job: every purchase that bills a project now, and every
@@ -131,8 +148,13 @@ export default class MarketplaceUsageReporter {
    * operation ID, whatever its hour. Called without a job's run (by a test,
    * say), it goes through every purchase in the order read, and keeps no
    * place.
+   *
+   * A purchase whose report failed does not stop the others; the run is
+   * told how many failed, and ends as failed (#13242).
    */
-  public static async reportAll(jobRun?: JobRun | undefined): Promise<void> {
+  public static async reportAll(
+    jobRun?: JobRun | undefined,
+  ): Promise<MarketplaceUsageRunResult> {
     const purchases: Array<MarketplaceSubscription> =
       await MarketplaceSubscriptionService.findBy({
         query: {
@@ -180,7 +202,12 @@ export default class MarketplaceUsageReporter {
       }
     }
 
-    await JobRotation.forEach({
+    const failures: { first: unknown; count: number } = {
+      first: undefined,
+      count: 0,
+    };
+
+    const rotation: JobRotationResult = await JobRotation.forEach({
       jobName: jobRun?.jobName || "MarketplaceUsageReporter",
       keepPlace: Boolean(jobRun),
       deadline: jobRun?.deadline,
@@ -192,12 +219,23 @@ export default class MarketplaceUsageReporter {
         await MarketplaceUsageReporter.reportForPurchase(purchase);
       },
       onError: (purchase: MarketplaceSubscription, err: unknown): void => {
+        if (failures.count === 0) {
+          failures.first = err;
+        }
+
+        failures.count++;
         logger.error(
           `Marketplace usage report failed for purchase ${purchase.id?.toString()} (${purchase.marketplace}).`,
         );
         logger.error(err);
       },
     });
+
+    return {
+      started: rotation.started,
+      failed: rotation.failed,
+      firstError: failures.first,
+    };
   }
 
   /*
@@ -265,27 +303,41 @@ export default class MarketplaceUsageReporter {
         report: null,
       };
 
-      const isLocked: boolean = await MarketplaceUsageReporter.underLock(
-        purchase,
-        async (
-          current: MarketplaceSubscription,
-          adapter: MarketplaceAdapter,
-        ): Promise<void> => {
-          // Read again under the lock: a webhook may have just ended it.
-          if (!isBilling(current)) {
-            return;
-          }
+      let isLocked: boolean;
 
-          written.report = await MarketplaceUsageReporter.writeNextReport(
-            current,
-            adapter,
-            {
-              isFinal: true,
-              chargesOnly: current.isUsageMetered === false,
-            },
-          );
-        },
-      );
+      try {
+        isLocked = await MarketplaceUsageReporter.underLock(
+          purchase,
+          async (
+            current: MarketplaceSubscription,
+            adapter: MarketplaceAdapter,
+          ): Promise<void> => {
+            // Read again under the lock: a webhook may have just ended it.
+            if (!isBilling(current)) {
+              return;
+            }
+
+            written.report = await MarketplaceUsageReporter.writeNextReport(
+              current,
+              adapter,
+              {
+                isFinal: true,
+                chargesOnly: current.isUsageMetered === false,
+              },
+            );
+          },
+        );
+      } catch (err) {
+        if (!(err instanceof RunLockUnavailableError)) {
+          throw err;
+        }
+
+        // Not another report: Valkey could not be asked for the lock (#13242).
+        logger.error(
+          `Marketplace usage of project ${projectId.toString()} since its last report was NOT billed: Valkey could not be reached for the report lock of purchase ${purchase.id?.toString()} (${purchase.marketplace}) when the project was deleted: ${err.reason}`,
+        );
+        return;
+      }
 
       if (!isLocked) {
         logger.error(
@@ -374,7 +426,9 @@ export default class MarketplaceUsageReporter {
    * purchase's report lock, as the period moves with every report - and its
    * marketplace's adapter. Returns false without running it when this server
    * is not set up for the marketplace, or another report of the purchase
-   * holds the lock.
+   * holds the lock. Throws RunLockUnavailableError when Valkey could not be
+   * asked for the lock (#13242): then nobody reports the purchase, which
+   * "already running" would have said.
    */
   private static async underLock(
     purchase: MarketplaceSubscription,
@@ -400,12 +454,20 @@ export default class MarketplaceUsageReporter {
         lockTimeout: 120_000,
         acquireTimeout: 30_000,
       });
-    } catch {
-      // Another report for this purchase is running.
-      logger.debug(
-        `Marketplace usage report for ${purchase.id?.toString()} is already running.`,
-      );
-      return false;
+    } catch (error) {
+      if (error instanceof SemaphoreLockTimeoutError) {
+        // Another report for this purchase is running.
+        logger.debug(
+          `Marketplace usage report for ${purchase.id?.toString()} is already running.`,
+        );
+        return false;
+      }
+
+      throw new RunLockUnavailableError({
+        lock: `the report lock of purchase ${purchase.id?.toString()}`,
+        left: "its usage was not reported",
+        error: error,
+      });
     }
 
     try {

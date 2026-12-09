@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
 import XcpNgResourceService from "Common/Server/Services/XcpNgResourceService";
@@ -36,7 +37,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 RunCron(
   "XcpNg:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await XcpNgPoolService.markDisconnectedPools();
@@ -44,6 +49,7 @@ RunCron(
         logger.error(
           `XcpNg:CleanupStaleResources: markDisconnectedPools failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -100,6 +106,7 @@ RunCron(
             logger.error(
               `XcpNg:CleanupStaleResources: stale inventory delete failed for XCP-ng pool ${pool._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
             );
+            report.failed(err);
           }
         }
 
@@ -122,6 +129,7 @@ RunCron(
       logger.error(
         `XcpNg:CleanupStaleResources cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

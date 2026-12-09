@@ -2,6 +2,7 @@
 import "./API/BlogAPI";
 import {
   ComposeQuickstartPath,
+  ComposeQuickstartSeccompProfilePath,
   InfrastructureAgentInstallScriptPath,
   InstallScriptPath,
   StaticPath,
@@ -630,6 +631,17 @@ const HomeFeatureSet: FeatureSet = {
          * the standalone Compose quickstart directly from oneuptime.com.
          */
         res.sendFile(ComposeQuickstartPath);
+      },
+    );
+
+    app.get(
+      "/compose.quickstart.seccomp.json",
+      (_req: ExpressRequest, res: ExpressResponse) => {
+        /*
+         * The probe's seccomp profile, which the quickstart's probe-1 reads
+         * from the folder compose.quickstart.yml is downloaded to.
+         */
+        res.sendFile(ComposeQuickstartSeccompProfilePath);
       },
     );
 

@@ -22,6 +22,9 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
+import FixReproductionStatus, {
+  FixReproductionEvidence,
+} from "Common/Types/AI/FixReproductionStatus";
 
 const postMock: jest.Mock = jest.fn();
 
@@ -108,6 +111,22 @@ describe("BackendAPI.recordPullRequest", () => {
       ...RunnerAPIRequest.getDefaultRequestBody(),
       ...RECORD,
     });
+  });
+
+  test("forwards reproductionEvidence when provided", async () => {
+    const reproductionEvidence: FixReproductionEvidence = {
+      status: FixReproductionStatus.Skipped,
+      reason: "Global Runner without sandbox.",
+    };
+
+    await new BackendAPI().recordPullRequest({
+      ...RECORD,
+      reproductionEvidence,
+    });
+
+    expect(postCall().data["reproductionEvidence"]).toEqual(
+      reproductionEvidence,
+    );
   });
 
   // The row the server answers with — the existing one on a retry.

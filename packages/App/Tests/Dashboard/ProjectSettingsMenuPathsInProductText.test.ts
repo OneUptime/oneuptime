@@ -178,12 +178,14 @@ describe("the menu the paths are held to, read from its source", () => {
         "Member Onboarding",
       ],
     ],
+    // The chat workspaces, Matrix since #13453, then their rules and video calls.
     [
       "Workspace",
       [
         "Slack",
         "Microsoft Teams",
         "Mattermost",
+        "Matrix",
         "Notification Rules",
         "Video Calls",
       ],

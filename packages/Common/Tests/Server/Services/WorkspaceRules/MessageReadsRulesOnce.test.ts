@@ -597,9 +597,13 @@ describe("the project's connections could not be read", () => {
 
     expect(world.slackMessagesIn(INCIDENTS_CHANNEL_ID)).toHaveLength(1);
 
-    // Not known which are connected: each workspace is asked, as before.
+    /*
+     * Not known which are connected: each workspace is asked, as before -
+     * Matrix too, since #13453.
+     */
     expect(Array.from(new Set(workspacesAskedOf(findBy))).sort()).toEqual(
       [
+        WorkspaceType.Matrix,
         WorkspaceType.Mattermost,
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Slack,

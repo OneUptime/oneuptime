@@ -1,5 +1,6 @@
 import RunCron from "../../Utils/Cron";
 import { forEachWithConcurrency } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -17,6 +18,7 @@ import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import ProbeStatusMonitorEvaluator from "Common/Server/Utils/Monitor/ProbeStatusMonitorEvaluator";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import Probe, {
   ProbeConnectionStatus,
@@ -69,14 +71,17 @@ type ProbeWithLateWork = Pick<
 
 /*
  * Each probe's longest-waiting due time, or null when the read failed: the
- * probes then keep what they had of that work this minute.
+ * probes then keep what they had of that work this minute, and the run
+ * ends as failed once the rest is done (#13052).
  */
 const readOldestDueAt: (data: {
   work: string;
   read: () => Promise<Map<string, Date | null>>;
+  report: CronRunReport;
 }) => Promise<Map<string, Date | null> | null> = async (data: {
   work: string;
   read: () => Promise<Map<string, Date | null>>;
+  report: CronRunReport;
 }): Promise<Map<string, Date | null> | null> => {
   try {
     return await data.read();
@@ -85,6 +90,7 @@ const readOldestDueAt: (data: {
       `${PROBE_BEHIND_JOB_NAME}: could not read how long the probes' ${data.work} have waited; they keep what they had until the next reading.`,
     );
     logger.error(err);
+    data.report.failed(err);
     return null;
   }
 };
@@ -166,9 +172,11 @@ const getProbeRawQueryRunner: () =>
 const writeLateWorkBatch: (data: {
   updates: Array<PendingProbeLateWorkUpdate>;
   errorVerb: "keep" | "clear";
+  report: CronRunReport;
 }) => Promise<Set<string>> = async (data: {
   updates: Array<PendingProbeLateWorkUpdate>;
   errorVerb: "keep" | "clear";
+  report: CronRunReport;
 }): Promise<Set<string>> => {
   const succeededIds: Set<string> = new Set<string>();
 
@@ -271,6 +279,12 @@ const writeLateWorkBatch: (data: {
         }
       }
 
+      data.report.partial({
+        failed: 0,
+        done: succeededIds.size,
+        what: "probes",
+      });
+
       return succeededIds;
     } catch (err) {
       logger.error(
@@ -279,6 +293,17 @@ const writeLateWorkBatch: (data: {
       logger.error(err);
     }
   }
+
+  /*
+   * The probes the bulk update wrote before it failed are counted with the
+   * ones written one at a time below, so that a run says how many of all the
+   * probes it wrote failed.
+   */
+  data.report.partial({
+    failed: 0,
+    done: succeededIds.size,
+    what: "probes",
+  });
 
   const remaining: Array<PendingProbeLateWorkUpdate> = data.updates.filter(
     (item: PendingProbeLateWorkUpdate): boolean => {
@@ -289,6 +314,9 @@ const writeLateWorkBatch: (data: {
   await forEachWithConcurrency<PendingProbeLateWorkUpdate>({
     items: remaining,
     concurrency: PROBE_BEHIND_WRITE_CONCURRENCY,
+    // A probe whose write failed fails the run, once the others are written (#13052).
+    report: data.report,
+    what: "probes",
     work: async (item: PendingProbeLateWorkUpdate): Promise<void> => {
       await writeLateWork({
         probeId: item.probeId,
@@ -364,10 +392,14 @@ const forEachProbePage: (data: {
 
 export const updateProbesBehind: (options?: {
   now?: Date | undefined;
+  // The run's report, as RunCron hands it to the run function.
+  report?: CronRunReport | undefined;
 }) => Promise<void> = async (options?: {
   now?: Date | undefined;
+  report?: CronRunReport | undefined;
 }): Promise<void> => {
   const now: Date = options?.now || OneUptimeDate.getCurrentDate();
+  const report: CronRunReport = options?.report || new CronRunReport();
 
   await forEachProbePage({
     baseQuery: {
@@ -395,6 +427,7 @@ export const updateProbesBehind: (options?: {
         probeIds.length > 0
           ? await readOldestDueAt({
               work: "monitor checks",
+              report: report,
               read: (): Promise<Map<string, Date | null>> => {
                 return MonitorProbeService.getOldestWaitingCheckDueAt({
                   probeIds: probeIds,
@@ -408,6 +441,7 @@ export const updateProbesBehind: (options?: {
         probeIds.length > 0
           ? await readOldestDueAt({
               work: "network device polls",
+              report: report,
               read: (): Promise<Map<string, Date | null>> => {
                 return NetworkDeviceService.getOldestWaitingPollDueAt({
                   probeIds: probeIds,
@@ -481,6 +515,7 @@ export const updateProbesBehind: (options?: {
       const succeededIds: Set<string> = await writeLateWorkBatch({
         updates: pendingUpdates,
         errorVerb: "keep",
+        report: report,
       });
 
       const watchersToNotify: Array<ObjectID> = pendingUpdates
@@ -502,6 +537,8 @@ export const updateProbesBehind: (options?: {
         await forEachWithConcurrency<ObjectID>({
           items: watchersToNotify,
           concurrency: PROBE_BEHIND_WRITE_CONCURRENCY,
+          report: report,
+          what: "Probe Status monitor evaluations",
           work: async (probeId: ObjectID): Promise<void> => {
             await ProbeStatusMonitorEvaluator.evaluateMonitorsWatchingProbe(
               probeId,
@@ -550,6 +587,7 @@ export const updateProbesBehind: (options?: {
     await writeLateWorkBatch({
       updates: clearUpdates,
       errorVerb: "clear",
+      report: report,
     });
   }
 };
@@ -557,7 +595,10 @@ export const updateProbesBehind: (options?: {
 RunCron(
   PROBE_BEHIND_JOB_NAME,
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
-    await updateProbesBehind();
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    await updateProbesBehind({ report: report });
   },
 );

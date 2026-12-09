@@ -13,7 +13,10 @@ import ObjectID from "../ObjectID";
  * project's Email Logs all along. Now the lists ask the server about the
  * pending people they show (POST /team-member/invitation-emails-not-sent),
  * and say Email Not Sent for each one whose latest invitation email failed,
- * with the mail service's answer as the Email Log words it.
+ * with the mail service's answer as the Email Log words it - or Email
+ * Bounced, for one the mail service took and the person's own mail server
+ * then refused for good (#13093): email works, and the address is what to
+ * check.
  *
  * The server reads the project's Email Logs with the caller's own
  * permissions, so nobody is told a failure, or its reason, that they could
@@ -40,6 +43,14 @@ export interface InvitationEmailNotSent {
    * row says nothing.
    */
   statusMessage: string;
+  /*
+   * The mail service took it, and the person's own mail server then refused
+   * it for good - an address that does not exist, a closed mailbox - so the
+   * Email Log says Bounced (MailStatus.Bounced, #12950), and statusMessage
+   * is that server's answer (#13093). Said only when it is so: an answer
+   * from an older server reads as it always did.
+   */
+  isBounced?: boolean | undefined;
 }
 
 // A user id as both sides compare it.
@@ -108,6 +119,7 @@ export function toInvitationEmailsNotSentAnswerJSON(
       return {
         userId: toUserIdText(person.userId),
         statusMessage: person.statusMessage,
+        ...(person.isBounced === true ? { isBounced: true } : {}),
       };
     }),
   };
@@ -155,6 +167,7 @@ export function readInvitationEmailsNotSentAnswer(
         typeof person["statusMessage"] === "string"
           ? person["statusMessage"].trim()
           : "",
+      ...(person["isBounced"] === true ? { isBounced: true } : {}),
     });
   }
 
@@ -190,6 +203,8 @@ export interface ProjectInvitee {
 export interface ProjectInvitationEmailNotSent extends ProjectInvitee {
   // Why, as the project's Email Log holds it (InvitationEmailNotSent).
   statusMessage: string;
+  // Their own mail server refused it (InvitationEmailNotSent, #13093).
+  isBounced?: boolean | undefined;
 }
 
 // A project invitee as both sides compare them: "<project id>/<user id>".
@@ -298,6 +313,7 @@ export function toInvitationEmailsNotSentInProjectsAnswerJSON(
           projectId: toUserIdText(invitee.projectId),
           userId: toUserIdText(invitee.userId),
           statusMessage: invitee.statusMessage,
+          ...(invitee.isBounced === true ? { isBounced: true } : {}),
         };
       },
     ),
@@ -361,6 +377,7 @@ export function readInvitationEmailsNotSentInProjectsAnswer(
         typeof invitee["statusMessage"] === "string"
           ? invitee["statusMessage"].trim()
           : "",
+      ...(invitee["isBounced"] === true ? { isBounced: true } : {}),
     });
   }
 

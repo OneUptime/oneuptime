@@ -978,13 +978,15 @@ Der Empfänger ist standardmäßig an und lauscht auf UDP 162. Konfigurieren Sie
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Wie viele Traps er pro Minute weiterleitet, bevor er den Rest verwirft. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Die SNMPv3-Engine-ID der Sonde, in Hex (5 bis 32 Oktette). Setzen Sie sie nur, um die Engine-ID eines Empfängers zu behalten, den diese Sonde ersetzt. | Aus der ID der Sonde abgeleitet |
 
-Wenn die Sonde in Docker läuft, veröffentlichen Sie den UDP-Port, damit Traps sie erreichen:
+Mit Host-Networking, das jede Einrichtung auf der Seite [Benutzerdefinierte Sonden](/docs/probe/custom-probe) verwendet, empfängt die Sonde Traps unter der eigenen Adresse des Hosts. Ohne Host-Networking veröffentlichen Sie den UDP-Port, damit Traps die Sonde erreichen:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Außerhalb von Docker braucht ein Port unter 1024 erhöhte Rechte: Führen Sie die Sonde mit ihnen aus, oder setzen Sie `PROBE_SNMP_TRAP_RECEIVER_PORT` auf einen Port über 1024 und senden Sie die Traps Ihrer Geräte dorthin. Ein fehlgeschlagenes Binden wird protokolliert und beeinträchtigt die Abfrage nie.
+
+`probe-1`, die Sonde, die ein selbst gehostetes OneUptime mit Docker Compose betreibt, nutzt das eigene Netzwerk des Servers und hat keine Rechte für Port 162. Setzen Sie `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, führen Sie `npm start` aus, und senden Sie die Traps Ihrer Geräte an Port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` schaltet ihren Trap-Empfänger aus.
 
 Richten Sie dann das Trap-Ziel Ihrer Geräte auf die Sonde, auf Cisco IOS zum Beispiel:
 

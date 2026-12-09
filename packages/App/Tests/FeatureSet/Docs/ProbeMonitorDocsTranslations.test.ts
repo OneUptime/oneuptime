@@ -47,10 +47,12 @@ import { describe, expect, it } from "@jest/globals";
  *     runbook, workflow and introduction pages (drawnActionLabel). Menu
  *     paths ("A → B → C") are drawn segment by segment.
  *   - The If No Data options (Ignore, Treat As Zero) and the HTTP methods
- *     have no Dashboard locale key at all: every language's Dashboard shows
- *     them in English, so every translation names them in English
- *     (SHOWN_IN_ENGLISH). When the Dashboard gains a key for one, a test
- *     below fails until the pages name it as drawn. The comparisons
+ *     PATCH, DELETE and HEAD have no Dashboard locale key at all: every
+ *     language's Dashboard shows them in English, so every translation names
+ *     them in English (SHOWN_IN_ENGLISH). When the Dashboard gains a key for
+ *     one, a test below fails until the pages name it as drawn. GET, POST
+ *     and PUT gained theirs with the SMS and call providers' forms (#13352),
+ *     drawn the same in every language: they are labels now. The comparisons
  *     (Greater Than, Equal To, Not Contains) gained theirs in adc8421a1b,
  *     and the criteria filters (Is Online, Response Header, Packet Loss
  *     (in %)), their window aggregates and the rest of their conditions
@@ -138,10 +140,7 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
   [WEBSITE_MONITOR]: CRITERIA_NAMES_IN_ENGLISH,
   [API_MONITOR]: [
     ...CRITERIA_NAMES_IN_ENGLISH,
-    // The API Request Type's options: HTTP methods.
-    "GET",
-    "POST",
-    "PUT",
+    // The API Request Type's options: the HTTP methods with no key.
     "PATCH",
     "DELETE",
     "HEAD",

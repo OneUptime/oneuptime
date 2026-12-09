@@ -297,6 +297,16 @@ export interface WorkspacePayloadButtons extends WorkspaceMessageBlock {
 // The most items Slack's overflow menu holds.
 export const SLACK_OVERFLOW_MENU_MAX_ITEMS: number = 5;
 
+/*
+ * A notification rule that posts in a payload's channel, and whether the
+ * channel had refused its posts already (WorkspaceNotificationRule's
+ * brokenSince, #12939).
+ */
+export interface WorkspacePayloadRule {
+  id: string;
+  isBroken: boolean;
+}
+
 export default interface WorkspaceMessagePayload {
   _type: "WorkspaceMessagePayload";
   channelNames: Array<string>; // Channel ids to send message to.
@@ -322,4 +332,10 @@ export default interface WorkspaceMessagePayload {
    * message is in, where it would only repeat it.
    */
   exceptChannelIds?: Array<string> | undefined;
+  /*
+   * The notification rules whose channel this is - an existing channel
+   * two rules name is posted in once for both: how the post went is
+   * written on them (WorkspaceBrokenState, #12939). Left out, no rule's.
+   */
+  notificationRules?: Array<WorkspacePayloadRule> | undefined;
 }

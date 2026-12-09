@@ -198,7 +198,7 @@ const CloudResourceViewSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Terminal}
+            icon={IconProp.Logs}
           />
         ) : (
           <></>
@@ -231,7 +231,7 @@ const CloudResourceViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
       </SideMenuSection>
 

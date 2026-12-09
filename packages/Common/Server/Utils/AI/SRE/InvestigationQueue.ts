@@ -15,6 +15,7 @@ import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import Queue, { QueueJob, QueueName } from "../../../Infrastructure/Queue";
 import QueueWorker from "../../../Infrastructure/QueueWorker";
+import WorkerQueues from "../../../Infrastructure/WorkerQueues";
 import { JSONObject } from "../../../../Types/JSON";
 import GracefulShutdown, { ShutdownPriority } from "../../GracefulShutdown";
 import logger from "../../Logger";
@@ -580,7 +581,9 @@ export default class AIInvestigationQueue {
    * queue that runs up to `concurrency` runs at once, and the hand-back of
    * those still running when the server shuts down. Workers starts it on
    * worker-role servers only (not with DISABLE_QUEUE_WORKERS), so an API
-   * server never runs an investigation.
+   * server never runs an investigation. A server that leaves the queue to
+   * others (WORKER_QUEUES, #12914) runs none either, and has none to hand
+   * back.
    */
   public static startWorker(options: { concurrency: number }): void {
     QueueWorker.getWorker(
@@ -594,6 +597,11 @@ export default class AIInvestigationQueue {
         lockDuration: AIInvestigationQueue.WORKER_LOCK_DURATION_MS,
       },
     );
+
+    // No worker was built for the queue here, so no run to hand back.
+    if (!WorkerQueues.isWorkedHere(QueueName.AIInvestigation)) {
+      return;
+    }
 
     GracefulShutdown.registerHandler(
       "AIInvestigationQueue:HandBackRunsInFlight",

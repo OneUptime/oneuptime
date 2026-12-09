@@ -47,14 +47,16 @@ Denne siden beskriver hva hver utgave inneholder, hvordan du kjører Enterprise 
 | IP-tillatelseslister for statussider, offentlige dashbord og skjemaer | Nei | Ja | Abonnementet Scale og høyere |
 | Tilgangskontroll for statussider: hvor lenge lesere av en privat statusside forblir pålogget, og hvem som kan abonnere | Nei | Ja | Abonnementet Scale og høyere |
 | Skjule "Powered by OneUptime" på statussider | Nei | Ja | Abonnementet Scale og høyere |
-| Administrasjonens **Health**-dashbord: oversikt over instansen, bakgrunnskøer, instanslogger, PostgreSQL, Valkey, ClickHouse-klynge, diagnoselogger og telemetriinntak | Nei | Ja | Ikke aktuelt |
+| Administrasjonens **Health**-dashbord: oversikt over instansen, bakgrunnskøer, PostgreSQL, Valkey, ClickHouse-klynge og telemetriinntak | Nei | Ja | Ikke aktuelt |
 | Administrasjonens **Query Console** | Nei | Ja | Ikke tilgjengelig |
 | Helsevarsler for PostgreSQL og Valkey (Redis) | Nei | Ja | Ikke aktuelt |
 | [Sikkerhetskopier](/docs/installation/backups) av PostgreSQL og ClickHouse til din egen lagring, etter en tidsplan, med gjenoppretting | Nei | Ja | Ikke aktuelt |
 | [Egendefinerte varslingskanaler](/docs/self-hosted/custom-notification-channels): varsle folk gjennom din egen tjeneste, for eksempel bedriftens egen app | Nei | Ja | Ikke aktuelt |
 | [Øktlengde](/docs/self-hosted/session-length): hvor lenge folk forblir pålogget, og hvor lenge uten å bruke OneUptime | Nei | Ja | Ikke aktuelt |
+| [Hjelp og støtte](/docs/self-hosted/help-and-support): pek støtte-e-post, chat, hjelpelenker, tilbakemeldinger, mobilapp-meldinger og påloggingsmeldinger mot ditt eget team | Nei | Ja | Ikke aktuelt |
 | Kapasitetsvisning for ClickHouse, kapasitetsvarsler og automatisk opprydding av disken | Ja | Ja | Ikke aktuelt |
-| Migreringsstatus, støttepakke og globale sonder i Admin-dashbordet | Ja | Ja | Ikke aktuelt |
+| OneUptime-tilstand: hva som krever oppmerksomhet, kapasitet med e-postvarsler, varsler om driftsavbrudd og helseloggen | Ja | Ja | Ikke aktuelt |
+| Migreringsstatus, støttepakke, diagnoselogger, globale sonder, låsventing i PostgreSQL, hvorfor bakgrunnsjobber feilet, hva som krevde oppmerksomhet og når, og hva som ble endret på serveren, i Admin-dashbordet | Ja | Ja | Ikke aktuelt |
 | Administrasjon av Enterprise-lisens, plasser og instanser | Nei | Ja | Ikke aktuelt |
 
 Enkel pålogging omfatter "Require SSO to sign in" for prosjekter, private statussider og hele instansen, i begge utgavene.
@@ -147,6 +149,45 @@ Installasjonen verifiserer tokenet selv, mot OneUptimes signeringsnøkler som er
 > [!IMPORTANT]
 > **Offline aktivering krever en release som stoler på OneUptimes lisenssigneringsnøkkel.** Hvis releasen din ennå ikke inneholder den nøkkelen, mislykkes aktiveringen med "this build does not trust the key that signed this token". Aktiver i så fall nettbasert, eller oppgrader til en release som inneholder nøkkelen.
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### Hva den daglige lisenssynkroniseringen sender
 
 En nettbasert aktivert installasjon sender én rapport til OneUptime om dagen. Den inneholder:
@@ -197,6 +238,7 @@ Hva som stopper når en lisens utløper:
 - **Statussider viser Powered by OneUptime igjen.** En side som skjuler linjen, viser den til en lisens aktiveres. Innstillingen beholdes.
 - **Planlagte sikkerhetskopier stopper.** Ingen ny sikkerhetskopi lages. Sikkerhetskopier som allerede er laget, blir værende på målet sitt, og du kan fortsatt gjenopprette og slette dem.
 - **Egendefinerte kanaler stopper.** Ingen vaktvarslinger eller andre varslinger sendes til en egendefinert kanal, og ingen tilbys i vaktregler. Kanalene og reglene som bruker dem, beholdes, og du kan fortsatt slette en kanal.
+- **Hjelp og støtte går tilbake til OneUptimes standardinnstillinger.** Hver lenke og melding viser OneUptimes standard inntil en lisens aktiveres. De lagrede innstillingene dine beholdes.
 
 Hva som **ikke** stopper:
 
@@ -223,6 +265,7 @@ Konfigurasjonen din blir værende i databasen. Et bytte tilbake til Enterprise-i
 - **Statussider viser Powered by OneUptime igjen.** Innstillingen blir værende i databasen og skjuler linjen igjen når du bytter tilbake.
 - **Egendefinerte roller, IP-tillatelseslister og tilgangskontroll for statussider gjelder fortsatt.** Innstillingene deres viser en oppfordring til å oppgradere, med det som fortsatt er angitt og en knapp for å fjerne det.
 - **Øktlengder slutter å gjelde.** Hver pålogging varer som i Community Edition. Lengdene blir liggende i databasen og gjelder igjen når du bytter tilbake.
+- **Hjelp og støtte går tilbake til OneUptimes standardinnstillinger.** De lagrede innstillingene dine blir værende i databasen og gjelder igjen når du bytter tilbake.
 - **Enterprise-innstillingssider viser en oppfordring til å oppgradere.** Via API-et kan du fortsatt lese og slette enterprise-konfigurasjon og tilbakestille et SCIM-bærertoken, men ikke opprette eller endre noe annet. Revisjonslogging kan ikke slås på.
 - **Enterprise-dashbordene under Health, Query Console og helsevarslene for PostgreSQL og Valkey stopper.** Kapasitetsovervåking og opprydding for ClickHouse, migreringsstatus og støttepakken fortsetter å virke.
 

@@ -32,6 +32,10 @@ import {
 } from "Common/UI/Components/SmtpConfig/SmtpConfigFormFields";
 import EmailProviderSummary from "./EmailProviderSummary";
 import AmazonSesRoleSetupPanel from "./AmazonSesRoleSetupPanel";
+import ProjectSenderStatus, {
+  getProjectSenderStatus,
+  ProjectSenderKind,
+} from "../NotificationMethods/ProjectSenderStatus";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -265,6 +269,33 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
             },
             title: "From Email",
             type: FieldType.Email,
+          },
+          {
+            /*
+             * How the email sent through it went (#12937): failing since
+             * when, with the mail server's own words folded under Details.
+             * Its column is read by the project's owners and admins only,
+             * so for anyone else the table leaves it out.
+             */
+            field: {
+              sendingHealth: true,
+            },
+            title: "Status",
+            type: FieldType.Element,
+            getElement: (item: ProjectSmtpConfig): ReactElement => {
+              return (
+                <ProjectSenderStatus
+                  kind={ProjectSenderKind.Smtp}
+                  sendingHealth={item.sendingHealth}
+                />
+              );
+            },
+            getExportValue: (item: ProjectSmtpConfig): string => {
+              return getProjectSenderStatus({
+                kind: ProjectSenderKind.Smtp,
+                sendingHealth: item.sendingHealth,
+              }).state;
+            },
           },
         ]}
       />

@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { EncryptionSecret } from "../../EnvironmentConfig";
+import PreviousEncryptionSecret from "../EncryptionSecretRotation/PreviousEncryptionSecret";
 import ObjectID from "../../../Types/ObjectID";
 import {
   SESSION_REPLAY_MAX_USER_REF_LENGTH,
@@ -36,6 +37,15 @@ import {
  * is application-scoped and prefixed for a Redis keyspace. Both are HMACs of
  * a user reference, and conflating them would tie an erasure lookup to the
  * shape of a Redis key.
+ *
+ * AN ENCRYPTION_SECRET ROTATION (#12875, #13027) re-encrypts what PostgreSQL
+ * holds, and leaves the keys stored in ClickHouse as they are: a person's
+ * sessions recorded before it carry the key the previous secret made, those
+ * recorded after it the new one. So a search by reference matches every key
+ * the person has under a secret OneUptime still holds (buildUserKeys) - the
+ * previous one while ENCRYPTION_SECRET_PREVIOUS is set - and an erasure by
+ * key also finds the person's sessions under an older key through the
+ * reference stored beside it (ProcessSessionErasureRequests).
  */
 
 export interface SessionReplayUserKeyInput {
@@ -97,7 +107,38 @@ export default class SessionReplayIdentity {
    * references at all, at any work factor.
    */
   public static buildUserKey(data: SessionReplayUserKeyInput): string {
-    const projectKey: string = `${EncryptionSecret.toString()}:${data.projectId.toString()}`;
+    return SessionReplayIdentity.buildUserKeyWith(
+      EncryptionSecret.toString(),
+      data,
+    );
+  }
+
+  /*
+   * Every key the reference has under a secret OneUptime holds, the one
+   * buildUserKey makes first: while a rotation keeps
+   * ENCRYPTION_SECRET_PREVIOUS, also the key that secret made, which the
+   * person's sessions and product analytics rows from before the rotation
+   * carry. What a search by reference, and an erasure, match. One key on an
+   * install that is not part way through a rotation.
+   */
+  public static buildUserKeys(data: SessionReplayUserKeyInput): Array<string> {
+    const keys: Array<string> = [SessionReplayIdentity.buildUserKey(data)];
+    const previousSecret: ObjectID | null = PreviousEncryptionSecret.get();
+
+    if (previousSecret) {
+      keys.push(
+        SessionReplayIdentity.buildUserKeyWith(previousSecret.toString(), data),
+      );
+    }
+
+    return keys;
+  }
+
+  private static buildUserKeyWith(
+    secret: string,
+    data: SessionReplayUserKeyInput,
+  ): string {
+    const projectKey: string = `${secret}:${data.projectId.toString()}`;
 
     return crypto
       .createHmac("sha256", projectKey)

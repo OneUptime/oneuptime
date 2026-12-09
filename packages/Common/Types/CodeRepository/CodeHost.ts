@@ -281,9 +281,43 @@ export class CodeHost {
   }
 
   /*
+   * A validated full or abbreviated commit SHA (7 to 64 hex characters),
+   * trimmed and lower-cased, or null when the input is not a commit SHA.
+   * Rejects branch names, path traversal, whitespace and non-hex text.
+   */
+  public static normalizeCommitSha(
+    value: string | null | undefined,
+  ): string | null {
+    const trimmed: string = (value || "").trim();
+
+    if (trimmed.length < 7 || trimmed.length > 64) {
+      return null;
+    }
+
+    for (let index: number = 0; index < trimmed.length; index++) {
+      const code: number = trimmed.charCodeAt(index);
+      const isDigit: boolean = code >= 48 && code <= 57;
+      const isHexLetter: boolean =
+        (code >= 97 && code <= 102) || (code >= 65 && code <= 70);
+
+      if (!isDigit && !isHexLetter) {
+        return null;
+      }
+    }
+
+    return trimmed.toLowerCase();
+  }
+
+  public static isCommitSha(value: string | null | undefined): boolean {
+    return CodeHost.normalizeCommitSha(value) !== null;
+  }
+
+  /*
    * A repository's file, at its line, on the host's web pages - or null
    * where there is no page for it (a Git server OneUptime does not know).
    * `webUrl` is the repository's own page (CodeHostUrl.getRepositoryWebUrl).
+   * When a valid `commitSha` is supplied, the link pins to that commit
+   * instead of the moving branch.
    */
   public static getFileWebUrl(data: {
     type: CodeRepositoryType | string | null | undefined;
@@ -291,6 +325,7 @@ export class CodeHost {
     branchName: string;
     path: string;
     lineNumber?: number | undefined;
+    commitSha?: string | undefined;
   }): string | null {
     const web: string | null = CodeHostUrl.trimTrailingSlashes(
       data.webUrl || "",
@@ -300,22 +335,27 @@ export class CodeHost {
       return null;
     }
 
-    const branch: string = CodeHostUrl.encodePath(data.branchName || "main");
+    const commitSha: string | null = CodeHost.normalizeCommitSha(
+      data.commitSha,
+    );
+    const ref: string = CodeHostUrl.encodePath(
+      commitSha || data.branchName || "main",
+    );
     const path: string = CodeHostUrl.encodePath(data.path);
     const line: number =
       data.lineNumber && data.lineNumber > 0 ? Math.floor(data.lineNumber) : 0;
 
     switch (CodeHost.getWebFlavor(data.type, web)) {
       case CodeHostWebFlavor.GitHub:
-        return `${web}/blob/${branch}/${path}${line ? `#L${line}` : ""}`;
+        return `${web}/blob/${ref}/${path}${line ? `#L${line}` : ""}`;
       case CodeHostWebFlavor.GitLab:
-        return `${web}/-/blob/${branch}/${path}${line ? `#L${line}` : ""}`;
+        return `${web}/-/blob/${ref}/${path}${line ? `#L${line}` : ""}`;
       case CodeHostWebFlavor.Forgejo:
-        return `${web}/src/branch/${branch}/${path}${line ? `#L${line}` : ""}`;
+        return `${web}/src/${commitSha ? "commit" : "branch"}/${ref}/${path}${line ? `#L${line}` : ""}`;
       case CodeHostWebFlavor.Bitbucket:
-        return `${web}/src/${branch}/${path}${line ? `#lines-${line}` : ""}`;
+        return `${web}/src/${ref}/${path}${line ? `#lines-${line}` : ""}`;
       case CodeHostWebFlavor.AzureDevOps:
-        return `${CodeHostUrl.getAzureDevOpsWebUrl(web)}?path=${encodeURIComponent(`/${data.path}`)}&version=${encodeURIComponent(`GB${data.branchName}`)}${line ? `&line=${line}` : ""}`;
+        return `${CodeHostUrl.getAzureDevOpsWebUrl(web)}?path=${encodeURIComponent(`/${data.path}`)}&version=${encodeURIComponent(commitSha ? `GC${commitSha}` : `GB${data.branchName}`)}${line ? `&line=${line}` : ""}`;
       default:
         return null;
     }

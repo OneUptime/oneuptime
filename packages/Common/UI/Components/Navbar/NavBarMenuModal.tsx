@@ -869,6 +869,28 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                   className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-indigo-500"
                 />
               )}
+              {item.attention && item.attention.count > 0 ? (
+                /*
+                 * What needs someone in it (#12790): OneUptime Health's
+                 * findings to fix, in red, or to watch, in amber - the
+                 * count drawn, what it counts said.
+                 */
+                <span
+                  data-testid="navbar-menu-attention"
+                  data-tone={item.attention.tone}
+                  title={item.attention.label}
+                  className={`flex-shrink-0 rounded-full px-1.5 text-xs font-semibold leading-4 ring-1 ring-inset ${
+                    item.attention.tone === "danger"
+                      ? "bg-red-50 text-red-700 ring-red-200"
+                      : "bg-amber-50 text-amber-800 ring-amber-200"
+                  }`}
+                >
+                  <span aria-hidden="true">
+                    {translator.formatNumber(item.attention.count)}
+                  </span>
+                  <span className="sr-only">{item.attention.label}</span>
+                </span>
+              ) : null}
               {item.neededPlan ? (
                 /*
                  * Said before the click (#6814): a product the project's

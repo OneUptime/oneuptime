@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### अपनी टेलीमेट्री पर क्लाउड एट्रिब्यूट लगाएं
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 टास्क, इंस्टेंस या रेप्लिका में एक दूसरा कंटेनर। एप्लिकेशन `localhost:4318` पर एक्सपोर्ट करता है, और कलेक्टर का `resourcedetection` प्रोसेसर उससे गुज़रने वाली हर चीज़ पर `cloud.*` लगाता है। टोकन कलेक्टर के पास रहता है, और ECS पर यह हर टास्क का CPU और मेमोरी भी भेजता है:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ processors:
 ### OneUptime पर OTLP एक्सपोर्ट करें
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

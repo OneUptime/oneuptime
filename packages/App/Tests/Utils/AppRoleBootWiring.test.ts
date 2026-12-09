@@ -32,6 +32,12 @@ const TELEMETRY_INDEX: string = path.join(
   "Telemetry",
   "Index.ts",
 );
+const RUNBOOK_INDEX: string = path.join(
+  APP_ROOT,
+  "FeatureSet",
+  "Runbook",
+  "Index.ts",
+);
 
 function parse(filePath: string): ts.SourceFile {
   return ts.createSourceFile(
@@ -188,14 +194,74 @@ describe("a worker installs what Notification and Docs install besides their rou
     );
   });
 
+  /*
+   * A critical worker (#12914): its jobs create incidents and alerts, which
+   * start the runbooks their rules name, and a run is queued only through
+   * Runbook's hooks - without them it was failed as it started.
+   */
+  test("Runbook's hooks, where the Runbook feature set is not started", () => {
+    const runbook: ts.IfStatement = ifOn(
+      source,
+      'isFeatureSetEnabled("runbook")',
+    );
+
+    expect(
+      callsOf(runbook.thenStatement, source, "RunbookRoutes.init"),
+    ).toHaveLength(1);
+
+    const otherwise: ts.Statement | undefined = runbook.elseStatement;
+
+    expect(otherwise && ts.isIfStatement(otherwise)).toBe(true);
+    expect(
+      callsOf(
+        (otherwise as ts.IfStatement).expression,
+        source,
+        "AppRole.needsRunbookHooks",
+      ),
+    ).toHaveLength(1);
+    expect(
+      callsOf(
+        (otherwise as ts.IfStatement).thenStatement,
+        source,
+        "RunbookProcessHooks.start",
+      ),
+    ).toHaveLength(1);
+    expect(callsOf(source, source, "RunbookProcessHooks.start")).toHaveLength(
+      1,
+    );
+  });
+
   test("before the queue workers take their first job", () => {
     expect(startJobs).toBeDefined();
 
     for (const call of [
       callsOf(source, source, "NotificationProcessHooks.start")[0]!,
       callsOf(source, source, "AIDocsLibrary.setReader")[0]!,
+      callsOf(source, source, "RunbookProcessHooks.start")[0]!,
     ]) {
       expect(call.getStart(source)).toBeLessThan(startJobs.getStart(source));
+    }
+  });
+});
+
+describe("the Runbook feature set starts the same hooks", () => {
+  const source: ts.SourceFile = parse(RUNBOOK_INDEX);
+
+  test("once", () => {
+    expect(callsOf(source, source, "RunbookProcessHooks.start")).toHaveLength(
+      1,
+    );
+  });
+
+  test("and installs none of them itself, so the two can never drift apart", () => {
+    for (const hook of [
+      "RunbookRuleEngineService.registerExecutionEnqueuer",
+      "RunnerJobServiceClass.registerRunbookStepJobFinishedListener",
+    ]) {
+      expect({ hook, calls: callsOf(source, source, hook).length }).toEqual({
+        hook,
+        calls: 0,
+      });
     }
   });
 });

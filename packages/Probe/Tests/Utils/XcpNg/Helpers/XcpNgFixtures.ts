@@ -7,7 +7,7 @@ import path from "path";
  * (packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg, whose
  * README says how they were made): what Xen Orchestra's OpenMetrics plugin
  * served at two scrapes, a minute apart, and what the XCP-ng Agent's real
- * collector (otel-collector-contrib 0.165.0, with the shipped config) sent
+ * collector (otel-collector-contrib 0.166.0, with the shipped config) sent
  * OneUptime for each. The probe is held to those: what it sends for the
  * same scrape is what the agent sent.
  */

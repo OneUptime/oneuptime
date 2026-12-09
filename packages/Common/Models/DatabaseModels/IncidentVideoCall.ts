@@ -13,6 +13,7 @@ import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
+import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -100,6 +101,12 @@ const deletePermissions: Array<Permission> = [
 @OwnedThrough("incidentId", Incident)
 @Entity({
   name: "IncidentVideoCall",
+})
+@EnableWorkflow({
+  create: true,
+  delete: true,
+  update: false,
+  read: true,
 })
 @TableMetadata({
   tableName: "IncidentVideoCall",

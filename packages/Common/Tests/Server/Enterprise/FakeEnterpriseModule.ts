@@ -15,6 +15,7 @@ import EnterpriseServerModule, {
 import type BillingProvider from "../../../Server/Types/Billing/BillingProvider";
 import type { ExpressRouter } from "../../../Server/Utils/Express";
 import type { ProductBranding } from "../../../Types/Branding/ProductBranding";
+import type { HelpAndSupportSettings } from "../../../Types/HelpAndSupport/HelpAndSupport";
 import type { SessionLengths } from "../../../Types/UserSession/SessionLength";
 import { setTestBillingEnabled } from "./TestBillingFlag";
 
@@ -211,6 +212,11 @@ export interface FakeEnterpriseModuleOptions {
    * to null (none set, every sign-in as on the Community Edition).
    */
   userSessionLengths?: SessionLengths | null | undefined;
+  /*
+   * What getHelpAndSupportSettings() answers: custom help and support
+   * settings. Defaults to null (OneUptime's defaults).
+   */
+  helpAndSupportSettings?: HelpAndSupportSettings | null | undefined;
 }
 
 class FakeLicensingProvider implements EnterpriseLicensingProvider {
@@ -304,6 +310,14 @@ export default class FakeEnterpriseModule implements EnterpriseServerModule {
   public userSessionLengthsError: Error | undefined = undefined;
   public userSessionLengthsReads: number = 0;
   public forgetUserSessionLengthsCount: number = 0;
+  public helpAndSupportSettings: HelpAndSupportSettings | null;
+  // When set, getHelpAndSupportSettings rejects with it.
+  public helpAndSupportSettingsError: Error | undefined = undefined;
+  public helpAndSupportSettingsReads: number = 0;
+  public forgetHelpAndSupportSettingsCount: number = 0;
+  public seedHelpAndSupportCount: number = 0;
+  // When set, seedHelpAndSupportFromConfiguration rejects with it.
+  public seedHelpAndSupportError: Error | undefined = undefined;
   public initCount: number = 0;
   public registerWorkerJobsCount: number = 0;
 
@@ -322,6 +336,7 @@ export default class FakeEnterpriseModule implements EnterpriseServerModule {
     this.billingProvider = options.billingProvider || null;
     this.projectBillingHooks = options.projectBillingHooks || null;
     this.userSessionLengths = options.userSessionLengths || null;
+    this.helpAndSupportSettings = options.helpAndSupportSettings || null;
   }
 
   public async getUserSessionLengths(): Promise<SessionLengths | null> {
@@ -336,6 +351,28 @@ export default class FakeEnterpriseModule implements EnterpriseServerModule {
 
   public forgetUserSessionLengths(): void {
     this.forgetUserSessionLengthsCount++;
+  }
+
+  public async getHelpAndSupportSettings(): Promise<HelpAndSupportSettings | null> {
+    this.helpAndSupportSettingsReads++;
+
+    if (this.helpAndSupportSettingsError) {
+      throw this.helpAndSupportSettingsError;
+    }
+
+    return this.helpAndSupportSettings;
+  }
+
+  public forgetHelpAndSupportSettings(): void {
+    this.forgetHelpAndSupportSettingsCount++;
+  }
+
+  public async seedHelpAndSupportFromConfiguration(): Promise<void> {
+    this.seedHelpAndSupportCount++;
+
+    if (this.seedHelpAndSupportError) {
+      throw this.seedHelpAndSupportError;
+    }
   }
 
   public getProductBranding(): ProductBranding | null {

@@ -147,7 +147,7 @@ flowchart TB
 
 | Estado | Qué significa |
 | --- | --- |
-| **Esperando** | Una regla de guardia configurada como **Solo en horario laboral** hace esperar la ejecución hasta que empieza ese horario: dice cuándo empiezan los avisos, y hasta entonces no avisa a nadie. Termina sin avisar si el incidente o la alerta se reconoce o se resuelve antes. Empieza a avisar en ese momento si el incidente o la alerta cambia y ahora coincide con una regla de guardia que avisa de inmediato. |
+| **Esperando** | Una regla de guardia configurada como **Solo en horario laboral** hace esperar la ejecución hasta que empieza ese horario: dice cuándo empiezan los avisos, y hasta entonces no avisa a nadie. Termina sin avisar si el incidente o la alerta se reconoce o se resuelve antes. Empieza a avisar en ese momento si el incidente o la alerta cambia y ahora coincide con una regla de guardia que avisa de inmediato. Una ejecución que pasó por todas las reglas de escalado sin llegar a nadie mientras una programación a la que avisa estaba fuera de horario también espera, hasta que empieza el [horario de guardia](/docs/on-call/schedules#horario-de-guardia) de la programación, y entonces vuelve a avisar desde la primera regla. |
 | **Programado**, **Iniciado** | La ejecución se está preparando. Una que sigue aquí al cabo de 5 minutos no terminó de iniciarse: pasa a **Ejecutándose** y avisa desde donde se detuvo su inicio. Un aviso directo o un aviso de prueba que sigue aquí se detiene como **Error**. |
 | **Ejecutándose** | La ejecución está avisando. OneUptime la hace avanzar cada minuto. Un paso que falla un momento, por ejemplo porque no se pudo llegar a la base de datos, se vuelve a intentar un minuto después, luego a los 2 y a los 4 minutos, y después cada 5 minutos. |
 | **Ejecución completada** | Alguien lo reconoció, el incidente o la alerta se resolvió, se usaron todas las reglas y repeticiones, o la política se archivó. |
@@ -160,7 +160,7 @@ Encontrarás registros de ejecución en tres lugares:
 - en **Guardia → Avanzado → Registros de ejecución**, para todas las políticas, donde los avisos directos desde workflows y chat aparecen como **Aviso directo**;
 - en la página **Ejecuciones de guardia** de un incidente o de una alerta.
 
-Cada fila muestra qué desencadenó la ejecución, cuándo, su **Estado** y quién la reconoció. **Ver cronología** abre su **Cronología de ejecución**: cada regla de escalado, a quién avisó, a través de qué programación y cómo terminó cada aviso. **Notificado por** muestra cómo llegó cada aviso a su persona: llamada telefónica, SMS, correo electrónico, notificación push, etc. Una programación sin nadie de guardia muestra **Nadie estaba de guardia** en lugar de una persona. Un nivel que no avisó a nadie dice por qué, con **Continuó sin esperar** debajo: la política no lo esperó. Alguien a quien otra política, o un aviso enviado directamente, ya estaba avisando muestra **Ya avisado**: consulta [Cuando avisan varias políticas](#cuando-avisan-varias-políticas). En OneUptime Cloud, los registros de ejecución necesitan el plan **Growth**.
+Cada fila muestra qué desencadenó la ejecución, cuándo, su **Estado** y quién la reconoció. **Ver cronología** abre su **Cronología de ejecución**: cada regla de escalado, a quién avisó, a través de qué programación y cómo terminó cada aviso. **Notificado por** muestra cómo llegó cada aviso a su persona: llamada telefónica, SMS, correo electrónico, notificación push, etc. Una programación sin nadie de guardia muestra **Nadie estaba de guardia** en lugar de una persona. Un nivel que no avisó a nadie dice por qué, con **Continuó sin esperar** debajo: la política no lo esperó. Lo mismo ocurre con un nivel del que no se entregó ningún aviso, que muestra **No se entregó ningún aviso de este nivel**. Alguien a quien otra política, o un aviso enviado directamente, ya estaba avisando muestra **Ya avisado**: consulta [Cuando avisan varias políticas](#cuando-avisan-varias-políticas). En OneUptime Cloud, los registros de ejecución necesitan el plan **Growth**.
 
 ## Archivar o eliminar una política
 
@@ -209,6 +209,8 @@ OneUptime hace avanzar las políticas en curso una vez por minuto, así que un n
 
 :::details El siguiente nivel recibió el aviso de inmediato, sin esperar
 El nivel anterior no tenía a nadie a quien avisar: ningún destinatario, nadie de guardia en sus programaciones o nadie a quien se pudiera localizar. Un nivel que no avisa a nadie no tiene espera, así que se avisa al siguiente nivel en cuanto la política llega a él. **Ver cronología** muestra por qué ese nivel no avisó a nadie.
+
+O todos los avisos que envió el nivel anterior se notificaron como no entregados, como un SMS que el operador no pudo entregar, y a sus personas no les quedaba nada por enviar: nadie pudo ver el aviso para reconocerlo. El feed del incidente o de la alerta lo indica, después de una línea por cada aviso que falló, y **A quién se avisó**, en el incidente o la alerta, dice por qué falló cada uno. Consulta [Cómo avisan los niveles a las personas](/docs/on-call/escalation-rules#cómo-avisan-los-niveles-a-las-personas).
 :::
 
 :::details Un incidente muestra una política que no avisó a nadie

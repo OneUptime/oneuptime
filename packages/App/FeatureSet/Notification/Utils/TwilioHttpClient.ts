@@ -1,5 +1,12 @@
 import logger from "Common/Server/Utils/Logger";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
+import {
+  getNeverReachedWaitInMs,
+  isNeverReached,
+  NEVER_REACHED_MAX_RETRIES,
+  NEVER_REACHED_RETRY_BUDGET_IN_MS,
+} from "Common/Server/Utils/Notification/NeverReachedRequest";
+import Sleep from "Common/Types/Sleep";
 import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import ProxyTunnelRefusal from "Common/Utils/ProxyTunnelRefusal";
 import type { InternalAxiosRequestConfig } from "axios";
@@ -9,6 +16,7 @@ import http from "http";
 import https from "https";
 import type Twilio from "twilio";
 import RequestClient from "twilio/lib/base/RequestClient";
+import TwilioRequestTries from "./TwilioRequestTries";
 
 /*
  * TWILIO'S SMS AND CALLS GO THROUGH THE OUTBOUND PROXY AS EVERY OTHER
@@ -59,11 +67,21 @@ const HTTPS_DEFAULT_PORT: string = "443";
  * wait that doubles from 200 ms with full jitter, up to
  * TWILIO_MAX_RETRY_DELAY_IN_MS: 6 seconds of waiting at most, well inside
  * the 30 seconds a worker waits for the Notification service to answer.
- * Twilio's client retries nothing else - no other answer, no request that
- * failed - so no SMS or call can go out twice.
+ * Twilio's client retries nothing else. A request that never reached Twilio
+ * sent nothing either, and is sent again too (sendAgainIfNeverReached,
+ * #12947); no other answer, and no request that may have gone out, is - so
+ * no SMS or call can go out twice.
  */
 export const TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS: number = 5;
 export const TWILIO_MAX_RETRY_DELAY_IN_MS: number = 3 * 1000;
+
+// What a request keeps across its tries (sendAgainIfNeverReached).
+interface TriedRequestConfig extends InternalAxiosRequestConfig {
+  // When its first try was made.
+  oneUptimeFirstTriedAt?: number | undefined;
+  // How often it was sent again because it never reached Twilio.
+  oneUptimeNeverReachedRetries?: number | undefined;
+}
 
 export default class TwilioHttpClient {
   // Whether the HTTP_PROXY fallback was logged: once a process.
@@ -145,8 +163,10 @@ export default class TwilioHttpClient {
    * Its requests are Twilio's own - the same authentication, form encoding
    * and timeout - each on the route decided for its URL, sharing pooled
    * keep-alive agents across requests, and sent again when Twilio answers
-   * 429 (TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS); a request sent again goes
-   * through the same route.
+   * 429 (TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS) or it never reached Twilio
+   * (sendAgainIfNeverReached); a request sent again goes through the same
+   * route. Each request counts for the send it is made for
+   * (TwilioRequestTries).
    */
   public static create(): RequestClient {
     const caBundlePath: string | undefined = process.env["TWILIO_CA_BUNDLE"];
@@ -167,11 +187,25 @@ export default class TwilioHttpClient {
 
     client.axios.interceptors.request.use(
       (config: InternalAxiosRequestConfig): InternalAxiosRequestConfig => {
+        // One more request to Twilio, for the send it is made for (#12947).
+        TwilioRequestTries.countOne();
+
+        const tried: TriedRequestConfig = config as TriedRequestConfig;
+        tried.oneUptimeFirstTriedAt = tried.oneUptimeFirstTriedAt ?? Date.now();
+
         return TwilioHttpClient.route({
           config: config,
           agentOptions: agentOptions,
           caBundlePath: caBundlePath ?? "",
         });
+      },
+    );
+
+    // A request that never reached Twilio is sent again (#12947).
+    client.axios.interceptors.response.use(
+      undefined,
+      (error: unknown): Promise<unknown> => {
+        return TwilioHttpClient.sendAgainIfNeverReached(client, error);
       },
     );
 
@@ -189,6 +223,46 @@ export default class TwilioHttpClient {
     );
 
     return client;
+  }
+
+  /*
+   * A request that never reached Twilio - api.twilio.com did not resolve,
+   * or its connection was refused (NeverReachedRequest) - sent nothing, so
+   * it is sent again (#12947): at most NEVER_REACHED_MAX_RETRIES times, a
+   * second and then two after the try before, while that is inside
+   * NEVER_REACHED_RETRY_BUDGET_IN_MS of its first try - the worker waiting
+   * on the SMS or call waits 30 seconds in all. Any other failure is the
+   * request's, as it was: a reset, a hang-up or a timeout may come after
+   * Twilio took the message, and is never sent again.
+   */
+  public static async sendAgainIfNeverReached(
+    client: RequestClient,
+    error: unknown,
+  ): Promise<unknown> {
+    const config: TriedRequestConfig | undefined = (
+      error as { config?: TriedRequestConfig | undefined } | null
+    )?.config;
+
+    if (!config || !isNeverReached(error)) {
+      throw error;
+    }
+
+    const retries: number = config.oneUptimeNeverReachedRetries || 0;
+    const waitInMs: number = getNeverReachedWaitInMs(retries + 1);
+    const firstTriedAt: number = config.oneUptimeFirstTriedAt ?? Date.now();
+
+    if (
+      retries >= NEVER_REACHED_MAX_RETRIES ||
+      Date.now() - firstTriedAt + waitInMs > NEVER_REACHED_RETRY_BUDGET_IN_MS
+    ) {
+      throw error;
+    }
+
+    config.oneUptimeNeverReachedRetries = retries + 1;
+
+    await Sleep.sleep(waitInMs);
+
+    return await client.axios(config);
   }
 
   // A refused tunnel, in ProxyTunnelRefusal's words; null for another error.

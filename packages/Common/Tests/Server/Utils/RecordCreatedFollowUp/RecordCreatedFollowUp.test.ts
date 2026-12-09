@@ -40,6 +40,10 @@ import RecordCreatedFollowUp, {
 } from "../../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import ObjectID from "../../../../Types/ObjectID";
 import {
+  QUEUE_JOB_READY_AT_KEY,
+  readQueueJobReadyAt,
+} from "../../../../Types/Queue/QueueJobReadyAt";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -466,6 +470,29 @@ describe("handing the rest over", () => {
     // Marked before it may run.
     expect(job.updateData.mock.invocationCallOrder[0]!).toBeLessThan(
       job.promote.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  /*
+   * #13072: added with its lease as its delay, which the first steps put
+   * back, the job waits for a worker from its hand-over, which neither the
+   * time it was added nor its delay says. OneUptime Health reads it here.
+   */
+  test("says when it was handed over, so how long it then waits for a worker is read from then", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    const before: number = Date.now();
+
+    expect(await handle.handOver()).toBe(HandOverResult.Job);
+
+    expect(QUEUE_JOB_READY_AT_KEY).toBe("readyAt");
+    expect(job.data[QUEUE_JOB_READY_AT_KEY]).toBeGreaterThanOrEqual(before);
+    expect(job.data[QUEUE_JOB_READY_AT_KEY]).toBeLessThanOrEqual(Date.now());
+    expect(readQueueJobReadyAt(JSON.stringify(job.data))).toBe(
+      job.data[QUEUE_JOB_READY_AT_KEY],
     );
   });
 

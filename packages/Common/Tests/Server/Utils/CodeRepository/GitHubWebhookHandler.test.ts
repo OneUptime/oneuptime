@@ -22,6 +22,8 @@ import ProductionReviewQueue, {
 } from "../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewQueue";
 import { ProductionReviewTrigger } from "../../../../Types/CodeRepository/ProductionReview";
 import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import ChangeEventService from "../../../../Server/Services/ChangeEventService";
+import TelemetryFanInWriter from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
 import logger from "../../../../Server/Utils/Logger";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
@@ -2919,6 +2921,311 @@ describe("GitHubWebhookHandler", () => {
 
       expect(result.outcome).toBe("no-mention");
       expectNoRunAndNoWrites();
+    });
+  });
+
+  describe("deployment_status and release webhooks", () => {
+    let resolveConnectedRepositorySpy: jest.SpyInstance;
+    let fanInSubmitSpy: jest.SpyInstance;
+    let deleteKeySpy: jest.SpyInstance;
+    let submittedRows: Array<{
+      service: unknown;
+      rows: Array<JSONObject>;
+      dedupToken?: string | undefined;
+    }>;
+
+    const DEPLOY_SHA: string = "0123456789abcdef0123456789abcdef01234567";
+
+    function deploymentStatusPayload(overrides?: {
+      state?: string;
+      action?: string;
+      deploymentStatusId?: number;
+      isRollback?: boolean;
+      environment?: string;
+      senderType?: string;
+    }): JSONObject {
+      return {
+        repository: {
+          full_name: REPOSITORY_FULL_NAME,
+          html_url: `https://github.com/${REPOSITORY_FULL_NAME}`,
+        },
+        installation: { id: INSTALLATION_ID_NUMBER },
+        sender: {
+          login: "github-actions[bot]",
+          type: overrides?.senderType ?? "Bot",
+        },
+        action: overrides?.action ?? "created",
+        deployment_status: {
+          id: overrides?.deploymentStatusId ?? 99001,
+          state: overrides?.state ?? "success",
+          environment: overrides?.environment ?? "production",
+          description: "Deployed v2.8.0 (PR #512)",
+          target_url: `https://github.com/${REPOSITORY_FULL_NAME}/actions/runs/99001`,
+          created_at: "2026-10-19T14:00:00.000Z",
+        },
+        deployment: {
+          id: 88001,
+          sha: DEPLOY_SHA,
+          ref: "main",
+          task: overrides?.isRollback ? "deploy:rollback" : "deploy",
+          environment: overrides?.environment ?? "production",
+          payload: {
+            version: "2.8.0",
+            pull_requests: [512, 513],
+            ...(overrides?.isRollback ? { is_rollback: true } : {}),
+          },
+        },
+      };
+    }
+
+    function releasePayload(overrides?: {
+      action?: string;
+      releaseId?: number;
+      tagName?: string;
+      draft?: boolean;
+    }): JSONObject {
+      return {
+        repository: {
+          full_name: REPOSITORY_FULL_NAME,
+          html_url: `https://github.com/${REPOSITORY_FULL_NAME}`,
+        },
+        installation: { id: INSTALLATION_ID_NUMBER },
+        sender: { login: "release-bot[bot]", type: "Bot" },
+        action: overrides?.action ?? "published",
+        release: {
+          id: overrides?.releaseId ?? 44001,
+          tag_name: overrides?.tagName ?? "v2.9.0",
+          name: "Release v2.9.0",
+          target_commitish: DEPLOY_SHA,
+          body: "Includes #601 and https://github.com/acme/checkout/pull/602",
+          draft: overrides?.draft ?? false,
+          prerelease: false,
+          html_url: `https://github.com/${REPOSITORY_FULL_NAME}/releases/tag/${overrides?.tagName ?? "v2.9.0"}`,
+          published_at: "2026-10-19T15:00:00.000Z",
+        },
+      };
+    }
+
+    beforeEach(() => {
+      submittedRows = [];
+      resolveConnectedRepositorySpy = jest
+        .spyOn(GitHubCommandAuthorizer, "resolveConnectedRepository")
+        .mockResolvedValue(connectedRepository());
+      deleteKeySpy = jest
+        .spyOn(GlobalCache, "deleteKey")
+        .mockResolvedValue(undefined);
+      fanInSubmitSpy = jest
+        .spyOn(TelemetryFanInWriter, "submit")
+        .mockImplementation((async (
+          service: unknown,
+          rows: Array<JSONObject>,
+          options?: { dedupToken?: string | undefined },
+        ) => {
+          submittedRows.push({
+            service,
+            rows,
+            dedupToken: options?.dedupToken,
+          });
+          return { flushed: Promise.resolve() };
+        }) as never);
+    });
+
+    test("records a successful deployment_status webhook as a structured ChangeEvent even for Bot senders", async () => {
+      const result: GitHubWebhookHandlingResult = await handle({
+        event: "deployment_status",
+        deliveryId: "deploy-delivery-1",
+        payload: deploymentStatusPayload({ state: "success" }),
+      });
+
+      expect(result).toEqual({
+        handled: true,
+        outcome: "deployment-status-recorded",
+      });
+      expect(authorizeSpy).not.toHaveBeenCalled();
+      expect(resolveConnectedRepositorySpy).toHaveBeenCalledWith({
+        organizationName: ORGANIZATION_NAME,
+        repositoryName: REPOSITORY_NAME,
+        installationId: INSTALLATION_ID,
+      });
+      expect(fanInSubmitSpy).toHaveBeenCalledTimes(1);
+      expect(submittedRows[0]!.service).toBe(ChangeEventService);
+
+      const row: JSONObject = submittedRows[0]!.rows[0]!;
+      expect(row["projectId"]).toBe(projectId.toString());
+      expect(row["eventType"]).toBe("deployment");
+      expect(row["title"]).toBe("Deployed checkout 2.8.0 in production");
+      expect(row["attributes"]).toMatchObject({
+        "oneuptime.change.source": "github",
+        "oneuptime.change.status": "succeeded",
+        "service.version": "2.8.0",
+        "vcs.ref.head.revision": DEPLOY_SHA,
+        "deployment.environment.name": "production",
+        "vcs.change.id": "512,513",
+        "oneuptime.github.deployment_state": "success",
+        "oneuptime.github.deployment_id": "88001",
+        "oneuptime.github.delivery_id": "deploy-delivery-1",
+      });
+    });
+
+    test("records failed and inactive deployment_status events with matching statuses", async () => {
+      const failedResult: GitHubWebhookHandlingResult = await handle({
+        event: "deployment_status",
+        deliveryId: "deploy-fail-1",
+        payload: deploymentStatusPayload({
+          state: "failure",
+          deploymentStatusId: 99002,
+        }),
+      });
+      const inactiveResult: GitHubWebhookHandlingResult = await handle({
+        event: "deployment_status",
+        deliveryId: "deploy-inactive-1",
+        payload: deploymentStatusPayload({
+          state: "inactive",
+          deploymentStatusId: 99003,
+        }),
+      });
+
+      expect(failedResult.handled).toBe(true);
+      expect(inactiveResult.handled).toBe(true);
+      expect(submittedRows).toHaveLength(2);
+      expect(
+        (submittedRows[0]!.rows[0]!["attributes"] as JSONObject)[
+          "oneuptime.change.status"
+        ],
+      ).toBe("failed");
+      expect(
+        (submittedRows[1]!.rows[0]!["attributes"] as JSONObject)[
+          "oneuptime.change.status"
+        ],
+      ).toBe("cancelled");
+    });
+
+    test("records a published release webhook with tag, commit SHA, and linked PR metadata", async () => {
+      const result: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "release-delivery-1",
+        payload: releasePayload({ action: "published" }),
+      });
+
+      expect(result).toEqual({
+        handled: true,
+        outcome: "release-recorded",
+      });
+      expect(submittedRows).toHaveLength(1);
+
+      const row: JSONObject = submittedRows[0]!.rows[0]!;
+      expect(row["projectId"]).toBe(projectId.toString());
+      expect(row["eventType"]).toBe("deployment");
+      expect(row["title"]).toBe("Released checkout v2.9.0");
+      expect(row["attributes"]).toMatchObject({
+        "oneuptime.change.source": "github",
+        "service.version": "v2.9.0",
+        "oneuptime.release.tag": "v2.9.0",
+        "vcs.ref.head.revision": DEPLOY_SHA,
+        "vcs.change.id": "601,602",
+        "oneuptime.github.release_id": "44001",
+      });
+    });
+
+    test("deduplicates paired published + released deliveries for the same GitHub release ID", async () => {
+      const claimedKeys: Set<string> = new Set<string>();
+      setStringIfNotExistsSpy.mockImplementation(
+        async (namespace: string, key: string): Promise<boolean> => {
+          const full: string = `${namespace}:${key}`;
+          if (claimedKeys.has(full)) {
+            return false;
+          }
+          claimedKeys.add(full);
+          return true;
+        },
+      );
+
+      const first: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "release-del-published",
+        payload: releasePayload({ action: "published", releaseId: 55111 }),
+      });
+      const second: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "release-del-released",
+        payload: releasePayload({ action: "released", releaseId: 55111 }),
+      });
+
+      expect(first).toEqual({ handled: true, outcome: "release-recorded" });
+      expect(second).toEqual({
+        handled: false,
+        outcome: "duplicate-release",
+      });
+      expect(submittedRows).toHaveLength(1);
+    });
+
+    test("fails closed when repository installation is not bound to any project", async () => {
+      resolveConnectedRepositorySpy.mockResolvedValue(null);
+
+      const deployRes: GitHubWebhookHandlingResult = await handle({
+        event: "deployment_status",
+        deliveryId: "unbound-deploy-1",
+        payload: deploymentStatusPayload(),
+      });
+      const releaseRes: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "unbound-release-1",
+        payload: releasePayload(),
+      });
+
+      expect(deployRes).toEqual({
+        handled: false,
+        outcome: "repository-not-connected",
+      });
+      expect(releaseRes).toEqual({
+        handled: false,
+        outcome: "repository-not-connected",
+      });
+      expect(fanInSubmitSpy).not.toHaveBeenCalled();
+    });
+
+    test("ignores non-actionable pending deployment_status and draft/edited releases without DB lookups", async () => {
+      const pendingRes: GitHubWebhookHandlingResult = await handle({
+        event: "deployment_status",
+        deliveryId: "pending-1",
+        payload: deploymentStatusPayload({ state: "pending" }),
+      });
+      const draftRes: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "draft-1",
+        payload: releasePayload({ draft: true }),
+      });
+      const editedRes: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "edited-1",
+        payload: releasePayload({ action: "edited" }),
+      });
+
+      expect(pendingRes.outcome).toBe("deployment-status-not-actionable");
+      expect(draftRes.outcome).toBe("release-not-actionable");
+      expect(editedRes.outcome).toBe("release-not-actionable");
+      expect(resolveConnectedRepositorySpy).not.toHaveBeenCalled();
+      expect(fanInSubmitSpy).not.toHaveBeenCalled();
+    });
+
+    test("swallows ChangeEvent write errors and releases both delivery and semantic fences for retry", async () => {
+      fanInSubmitSpy.mockRejectedValue(new Error("ClickHouse write failed"));
+
+      const result: GitHubWebhookHandlingResult = await handle({
+        event: "release",
+        deliveryId: "retryable-release-1",
+        payload: releasePayload({ releaseId: 88999 }),
+      });
+
+      expect(result).toEqual({ handled: false, outcome: "error" });
+      expect(deleteKeySpy).toHaveBeenCalledWith(
+        "github-release-event",
+        `${projectId.toString()}:88999`,
+      );
+      expect(deleteKeySpy).toHaveBeenCalledWith(
+        "github-webhook-delivery",
+        "retryable-release-1",
+      );
     });
   });
 });

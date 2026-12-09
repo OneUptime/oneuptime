@@ -47,7 +47,7 @@ De er atskilt med vilje. Å slå på alle kanaler i **Varslingsinnstillinger** t
 | **Varsler og varslinger** | **Varslingsmetoder**, **Slik når man meg**, **Varslingsinnstillinger** og **E-postinnstillinger**, der du bestemmer hvor mange e-poster oppdateringene dine blir til |
 | **Tilkallinger og anrop** | **Vaktlogger**: hver gang du ble tilkalt i dette prosjektet, og hva som ble sendt; **Innkommende telefonnumre**: nummeret en policy for innkommende anrop ringer deg på |
 | **Profil og kalender** | **Kalenderfeed**: vaktene dine i kalenderappen din, og påminnelser før de starter; **Egendefinerte felt**: opplysninger prosjektet ditt ber medlemmene om |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: din egen konto, i hvert arbeidsområde prosjektet har koblet til |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: din egen konto, i hvert arbeidsområde prosjektet har koblet til |
 
 **Kom i gang** og **Varsler og varslinger** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene dens. **Arbeidsområde** vises bare når prosjektet har koblet til Slack, Microsoft Teams eller Mattermost.
 
@@ -69,7 +69,7 @@ Hver metode du verifiserer senere, får de samme reglene: en regel for hver alvo
 
 | Seksjon | Hva den sjekker |
 | --- | --- |
-| **So we can reach you** | Du har en metode, hver metode du har lagt til er verifisert, og minst én av dem er på en kanal prosjektet har slått på |
+| **So we can reach you** | Du har en metode, hver metode du har lagt til er verifisert, minst én av dem er på en kanal prosjektet har slått på, og ingen er et nummer eller en e-postadresse der de siste tilkallingene ikke ble levert |
 | **How you want to be paged** | Hver alvorlighetsgrad har en regel, på hver av de fire fanene i **Slik når man meg** |
 | **Staying informed** | Du får vite når en vakt starter, og bak hver kanal du har slått på i **Varslingsinnstillinger**, står en verifisert metode |
 | **Nice to have** | Et nummer for innkommende anrop, Slack- og Microsoft Teams-kontoene dine, en kalenderlenke og profilfeltene dine |
@@ -82,18 +82,18 @@ Hver metode du verifiserer senere, får de samme reglene: en regel for hver alvo
 | --- | --- |
 | **Alt er klart** | Tilkallinger når deg, og det er ingenting igjen å gjøre |
 | **Noen ting må fortsatt settes opp** | En alvorlighetsgrad har ingen regel, eller et steg er ikke gjort ennå |
-| **Ingenting kan nå deg ennå** | Ingen av metodene dine kan brukes: ingen er verifisert, eller hver verifisert metode er på en kanal dette prosjektet har slått av |
+| **Ingenting kan nå deg ennå** | Ingen av metodene dine kan brukes: ingen er verifisert, eller hver verifisert metode er på en kanal dette prosjektet har slått av, eller er et nummer eller en e-postadresse der de siste tilkallingene ikke ble levert |
 | **Du er satt opp og har ikke vakt akkurat nå** | Alt er klart for dagen en policy nevner deg |
 
 Så lenge et steg gjenstår, åpner **Brukerinnstillinger** på denne sjekklisten, og på **Varslingsmetoder** når ingenting vesentlig gjenstår. En lenke til en annen side i **Brukerinnstillinger** åpner fortsatt den siden.
 
-Når du står i en vaktpolicy og oppsettet ditt ikke er ferdig, viser bjellen øverst på hver side **Fullfør oppsettet av varslingene dine**, og hvorfor: ingenting kan nå deg, en alvorlighetsgrad har ingen regel, eller prosjektet ditt ber om en telefonmetode du ikke har verifisert. Den åpner denne sjekklisten, eller **Slik når man meg** for telefonen. **Skjul i en uke** legger den bort i denne nettleseren, og den forsvinner av seg selv når oppsettet ditt er ferdig.
+Når du står i en vaktpolicy og oppsettet ditt ikke er ferdig, viser bjellen øverst på hver side **Fullfør oppsettet av varslingene dine**, og hvorfor: de siste tilkallingene dine ble ikke levert, ingenting kan nå deg, en alvorlighetsgrad har ingen regel, eller prosjektet ditt ber om en telefonmetode du ikke har verifisert. Den åpner denne sjekklisten, eller **Slik når man meg** for telefonen. **Skjul i en uke** legger den bort i denne nettleseren, og den forsvinner av seg selv når oppsettet ditt er ferdig.
 
 ## Når ingen regel passer
 
 En tilkalling kan nå deg for en type og en alvorlighetsgrad du ikke har noen regel for, for eksempel en alvorlighetsgrad som ble lagt til etter at du ble medlem. OneUptime tilkaller deg likevel, via det du har verifisert:
 
-1. Hver gratis metode du har: push-enheter, e-postadresser, Slack, Microsoft Teams og Mattermost.
+1. Hver gratis metode du har: push-enheter, e-postadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams brukes bare mens prosjektets tilkobling til dem fungerer.
 2. Har du ingen av dem, én betalt metode, i denne rekkefølgen: SMS, et telefonanrop, WhatsApp, Telegram. Det er den første du har verifisert, på en kanal prosjektet har slått på.
 3. Har du heller ingen av dem, en webhook.
 

@@ -197,6 +197,8 @@ describe("getCloudAiAgentOrganizationSetupOptions", () => {
     expect(options).toEqual({
       oneuptimeUrl: "https://oneuptime.example.com",
       fixesMode: "RequireApproval",
+      // A build that runs no release: the newest (#13276).
+      imageTag: "release",
       requiredTag: null,
       managementAccountId: "111111111111",
       accounts: [
@@ -236,6 +238,24 @@ describe("getCloudAiAgentOrganizationSetupOptions", () => {
     expect(options.enabledOperations).toEqual(some);
     expect(options.protectedTargets).toEqual(["*prod-db*", "*billing*"]);
     expect(options.requiredTag).toBe(CLOUD_AI_DEFAULT_REQUIRED_TAG);
+    expect(describeCloudAiAgentOrganizationSetupProblem(options)).toBeNull();
+  });
+
+  /*
+   * Every account's agent registers with this OneUptime's API and checks
+   * every command against its policy: it runs the release this OneUptime
+   * runs, never the newest, which can be newer (#13276).
+   */
+  test("every account's agent runs the release this OneUptime runs", () => {
+    const options: CloudAiAgentOrganizationSetupOptions =
+      getCloudAiAgentOrganizationSetupOptions({
+        choices: defaults,
+        oneuptimeUrl: "https://oneuptime.example.com",
+        keys: KEYS,
+        serverVersion: "18.3.0",
+      });
+
+    expect(options.imageTag).toBe("18.3.0");
     expect(describeCloudAiAgentOrganizationSetupProblem(options)).toBeNull();
   });
 });

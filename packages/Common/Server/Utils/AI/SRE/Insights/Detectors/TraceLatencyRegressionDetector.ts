@@ -142,7 +142,14 @@ export default class TraceLatencyRegressionDetector implements InsightDetector {
     recentP99Ms: number;
     priorP99Ms: number;
     priorSampleCount: number;
+    sensitivityMultiplier?: number | undefined;
   }): LatencyRegressionDecision {
+    const effectiveSensitivity: number =
+      input.sensitivityMultiplier !== undefined &&
+      Number.isFinite(input.sensitivityMultiplier) &&
+      input.sensitivityMultiplier > 1
+        ? input.sensitivityMultiplier
+        : 1;
     const multiplier: number =
       input.priorP99Ms > 0 ? input.recentP99Ms / input.priorP99Ms : 0;
 
@@ -150,7 +157,7 @@ export default class TraceLatencyRegressionDetector implements InsightDetector {
       input.recentP99Ms >= LATENCY_MIN_RECENT_P99_MS &&
       input.priorSampleCount >= LATENCY_MIN_PRIOR_SAMPLE_COUNT &&
       input.priorP99Ms > 0 &&
-      multiplier >= LATENCY_MIN_REGRESSION_MULTIPLIER;
+      multiplier >= LATENCY_MIN_REGRESSION_MULTIPLIER * effectiveSensitivity;
 
     return {
       isRegression,
@@ -341,6 +348,7 @@ export default class TraceLatencyRegressionDetector implements InsightDetector {
           recentP99Ms: windows.recentP99Ms,
           priorP99Ms: windows.priorP99Ms,
           priorSampleCount: windows.priorSampleCount,
+          sensitivityMultiplier: context.sensitivityMultiplier,
         });
 
       if (!decision.isRegression) {

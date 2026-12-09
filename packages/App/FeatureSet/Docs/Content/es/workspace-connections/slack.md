@@ -346,6 +346,7 @@ Cuando las notas públicas de tu proyecto necesitan aprobación y activas Slack 
 
 - **Desconectar** desvincula solo tu propia cuenta de Slack, y elimina con ella tu método de notificación de Slack.
 - **Desinstalar OneUptime de Slack**, en **Ajustes del proyecto** > **Espacio de trabajo** > **Slack**, desconecta el proyecto. OneUptime deja de publicar en Slack, y los menús **Espacio de trabajo** dejan de listarlo. Las reglas de notificación y los resúmenes se conservan para cuando vuelvas a conectar.
+- Cuando un administrador de Slack desinstala OneUptime del espacio de trabajo o revoca su acceso, no se desconecta nada en OneUptime. La tarjeta de Slack del proyecto dice **No funciona** al momento, y los Propietarios del proyecto y los Administradores del proyecto reciben un correo. Pulsa **Volver a conectar** en la tarjeta para instalarlo de nuevo: las reglas de notificación y los resúmenes se conservan.
 
 > [!WARNING]
 > Desinstalar también desvincula la cuenta de Slack de cada miembro del proyecto, y elimina los métodos de notificación de Slack y las reglas de guardia que los usaban. Quienes recibían avisos en Slack los reciben en sus otros métodos de notificación hasta que vuelvan a añadir Slack.
@@ -366,6 +367,12 @@ Lo que OneUptime guarda de todo ello — el nombre del espacio de trabajo, sus c
 
 :::details Una regla no publica nada
 Comprueba las condiciones de la regla con **Probar regla**: si la prueba llega, las condiciones de la regla no coincidieron con el evento. Si no llega, **La prueba falló** dice por qué. Para un canal privado, invita primero a la app de OneUptime al canal en Slack. Cada mensaje que publica OneUptime, y cada uno que Slack rechazó, aparece en **Ajustes del proyecto** > **Notificaciones** > **Registros de notificación**, en la pestaña **Espacio de trabajo**. Para un mensaje que Slack rechazó, **Motivo** dice por qué y qué hacer.
+:::
+
+:::details La tarjeta de Slack o una regla dice «No funciona»
+La tarjeta de Slack del proyecto dice **No funciona**, desde cuándo y qué respondió Slack, cuando Slack rechaza todas las publicaciones que OneUptime hace para el proyecto: se desinstaló la app (`app_uninstalled`), se revocó su token (`token_revoked`) o se desactivó el espacio de trabajo (`account_inactive`). Los Propietarios del proyecto y los Administradores del proyecto reciben un correo una vez cada vez que ocurre, y **Salud de la configuración** lo enumera. Pulsa **Volver a conectar** en la tarjeta: las reglas de notificación se conservan y vuelven a publicar en cuanto Slack esté conectado.
+
+Una regla cuyo canal rechaza sus publicaciones dice **No funciona** en su tarjeta y en **Reglas de notificación**, con el canal y lo que respondió Slack: `is_archived`, `channel_not_found` o `not_in_channel`, o `team_access_not_granted` para un espacio de trabajo de tu organización del que se quitó OneUptime. Desarchiva el canal, vuelve a invitar a la app de OneUptime o elige otro canal en la regla. La siguiente publicación que sale allí lo resuelve, y también editar la regla. Que Slack esté ocupado (`ratelimited`, `service_unavailable`) no marca nada.
 :::
 
 :::details Falta alguien en el canal de una regla

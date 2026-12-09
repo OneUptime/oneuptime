@@ -150,6 +150,8 @@ Die Audit-Protokollierung ist anfangs aus und erfasst nichts von vor ihrem Einsc
 
 :::details Eine Änderung fehlt im Audit-Protokoll
 Prüfen Sie, ob die Ressource unter [Was erfasst wird](#was-erfasst-wird) steht und ob die Änderung nach dem Einschalten der Audit-Protokollierung vorgenommen wurde. Eine Änderung, die OneUptime selbst vorgenommen hat, wird nur mit **Systemereignisse speichern** erfasst.
+
+Wenn Sie OneUptime selbst hosten, wird ein Eintrag, den ClickHouse nicht speichern konnte, aufbewahrt, bis ein Master-Admin ihn wiederholt: Die erste Seite von „OneUptime-Zustand“ im Admin Dashboard sagt, wie viele es sind, und bietet an, sie zu wiederholen. Siehe [Wenn Einträge des Audit-Protokolls nicht gespeichert werden konnten](/docs/self-hosted/architecture#wenn-einträge-des-audit-protokolls-nicht-gespeichert-werden-konnten).
 :::
 
 ## Nächste Schritte

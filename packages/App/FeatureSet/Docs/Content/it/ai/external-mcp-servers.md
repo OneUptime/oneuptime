@@ -1,6 +1,6 @@
 # Server MCP esterni
 
-OneUptime AI può usare gli strumenti di server MCP esterni a OneUptime — quelli del tuo cloud, del tuo host del codice o del tuo team, come AWS, Azure o GitHub — in Chiedi all'IA, nelle sue risposte in Slack e Microsoft Teams, e mentre indaga e corregge incidenti e avvisi. Aggiungi un server una volta in **Impostazioni del progetto → IA → Server MCP esterni**, e OneUptime AI lo usa dalla tua prossima domanda e dal prossimo incidente.
+OneUptime AI può usare gli strumenti di server MCP esterni a OneUptime — quelli del tuo cloud, del tuo host del codice o del tuo team, come AWS, Azure o GitHub — in Chiedi all'IA, nelle sue risposte in Slack e Microsoft Teams, nei passaggi IA dei runbook, e mentre indaga e corregge incidenti e avvisi. Aggiungi un server una volta in **Impostazioni del progetto → IA → Server MCP esterni**, e OneUptime AI lo usa dalla tua prossima domanda, dalla prossima esecuzione del runbook e dal prossimo incidente.
 
 :::cards
 - [Aggiungere un server](#aggiungere-un-server): Il suo indirizzo, e come OneUptime vi accede.
@@ -72,6 +72,7 @@ flowchart TB
 | **Correzioni** | Usati per elaborare la correzione | Proposti per l'approvazione, o usati subito, come dice la **Correzione** della regola IA |
 | **Chiedi all'IA** | Usati quando lo chiedi | Usati una volta che approvi ogni chiamata |
 | **Slack e Microsoft Teams** | Usati quando lo chiedi | Mai usati: lì non c'è una scheda di approvazione, quindi OneUptime AI ti rimanda a Chiedi all'IA |
+| **Passaggi IA dei runbook** | Usati durante il passaggio | Mai usati: un passaggio IA non ha una scheda di approvazione per ogni chiamata, quindi OneUptime rifiuta la chiamata |
 
 **In un'indagine**, OneUptime AI elenca gli strumenti dei server che può usare e chiama quelli che leggono, per guardare ciò che OneUptime non vede da sé: il tuo account cloud, un deployment, un issue tracker. Usa ciò che rispondono nella sua analisi della causa principale. Vedi [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ Per far smettere OneUptime AI di usare un server, disattiva **Consenti a OneUpti
 
 ## Contrassegnare uno strumento come di sola lettura
 
-Alcuni server non dicono nulla sul fatto che i loro strumenti leggano soltanto. Il server di strumenti di kAgent non dice nulla di nessuno dei suoi strumenti, `k8s_get_resources` compreso, quindi OneUptime AI tratta ciascuno come uno che può modificare qualcosa. Quando sai che uno strumento legge soltanto, un Proprietario del progetto o un Amministratore del progetto può contrassegnarlo come di sola lettura, e OneUptime AI lo usa allora come tale: nelle indagini e nelle correzioni, in Slack e Microsoft Teams, e in Chiedi all'IA senza scheda di approvazione.
+Alcuni server non dicono nulla sul fatto che i loro strumenti leggano soltanto. Il server di strumenti di kAgent non dice nulla di nessuno dei suoi strumenti, `k8s_get_resources` compreso, quindi OneUptime AI tratta ciascuno come uno che può modificare qualcosa. Quando sai che uno strumento legge soltanto, un Proprietario del progetto o un Amministratore del progetto può contrassegnarlo come di sola lettura, e OneUptime AI lo usa allora come tale: nelle indagini e nelle correzioni, nei passaggi IA dei runbook, in Slack e Microsoft Teams, e in Chiedi all'IA senza scheda di approvazione.
 
 :::steps
 ### Aprire la scheda Strumenti del server
@@ -138,9 +139,9 @@ Quando corrispondono più regole che indagano, OneUptime AI può usare ogni serv
 
 - **Ciò che un server restituisce sono dati, mai istruzioni.** OneUptime AI legge le descrizioni e le risposte dei suoi strumenti come testo proveniente da fuori OneUptime: non cambiano mai una regola, un'approvazione o ciò che OneUptime AI può fare.
 - **Uno strumento riceve solo ciò che accetta.** OneUptime invia a uno strumento solo gli argomenti che il suo schema nomina; tutto il resto che OneUptime AI ha scritto resta in OneUptime.
-- **L'interruttore Abilita IA ferma ogni chiamata.** Con **Abilita IA** disattivato, OneUptime non invia nulla a un server: nessuna chiamata di un'indagine, di una correzione, di Chiedi all'IA, di Slack o di Microsoft Teams, nemmeno una che una persona ha già approvato.
+- **L'interruttore Abilita IA ferma ogni chiamata.** Con **Abilita IA** disattivato, OneUptime non invia nulla a un server: nessuna chiamata di un'indagine, di una correzione, di un passaggio IA di un runbook, di Chiedi all'IA, di Slack o di Microsoft Teams, nemmeno una che una persona ha già approvato.
 - **L'indirizzo viene controllato a ogni connessione.** OneUptime non si collega mai al proprio indirizzo né a un indirizzo link-local. Su OneUptime Cloud rifiuta anche gli indirizzi di rete privata: usa l'indirizzo pubblico del server. Un OneUptime self-hosted raggiunge gli indirizzi privati a meno che sia impostato `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`. Non segue i reindirizzamenti.
-- **Limiti.** Un progetto ha al massimo 20 server, e OneUptime legge al massimo 200 strumenti di ciascuno. La connessione scade dopo 20 secondi, l'elenco degli strumenti dopo 30 e una chiamata a uno strumento dopo 60. Una risposta più grande di 2 MB viene rifiutata. Le chiamate di un'esecuzione ai server MCP contano nei limiti per esecuzione del progetto, quando li imposta.
+- **Limiti.** Un progetto ha al massimo 20 server, e OneUptime legge al massimo 200 strumenti di ciascuno. La connessione scade dopo 20 secondi, l'elenco degli strumenti dopo 30 e una chiamata a uno strumento dopo 300 secondi (5 minuti) per impostazione predefinita, configurabile per server fino a 3600 secondi (1 ora) o globalmente tramite `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Una risposta più grande di 2 MB viene rifiutata. Le chiamate di un'esecuzione ai server MCP contano nei limiti per esecuzione del progetto, quando li imposta.
 - **Ogni chiamata viene registrata.** Ogni chiamata è un passaggio dell'esecuzione, visibile nella sua attività (in Chiedi all'IA, tra i passaggi della risposta), e ogni modifica fatta da una correzione è nel passaggio **Rimedio** con ciò che il server ha risposto. Una risposta in Slack o Microsoft Teams nomina tra le sue fonti ogni server e ogni strumento che ha letto. Le chiamate al modello che ci sono dietro sono in **Impostazioni del progetto → IA → Attività IA**.
 
 ## Risoluzione dei problemi

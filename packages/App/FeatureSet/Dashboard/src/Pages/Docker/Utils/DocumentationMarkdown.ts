@@ -12,6 +12,11 @@ import {
   translateTemplate,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getResourceAiAgentImage,
+  getResourceAiAgentImageMoveCommand,
+  joinCommandLines,
+} from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The Docker agent install guide. The agent is one container
@@ -36,9 +41,20 @@ export const DOCKER_AGENT_CONTAINER_NAME: string = "oneuptime-docker-agent";
  */
 export const DOCKER_AGENT_MEMORY_LIMIT: string = "640m";
 
-// The OneUptime AI agent, which runs beside the collector.
+/*
+ * The OneUptime AI agent, which runs beside the collector: the newest
+ * release, which the agent's install.sh starts unless ONEUPTIME_AI_AGENT_IMAGE
+ * names another. The guide's commands start the release this OneUptime runs
+ * (getDockerAiAgentImage, #13276).
+ */
 export const DOCKER_AI_AGENT_IMAGE: string =
   "oneuptime/resource-ai-agent:release";
+
+// The AI agent's image of the release this OneUptime runs (APP_VERSION), the newest without one.
+export function getDockerAiAgentImage(serverVersion?: unknown): string {
+  return getResourceAiAgentImage(serverVersion);
+}
+
 export const DOCKER_AI_AGENT_CONTAINER_NAME: string =
   "oneuptime-docker-ai-agent";
 
@@ -97,6 +113,8 @@ export interface DockerSetupGuideOptions {
    * the product pages, where the guide suggests a name instead.
    */
   hostName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): the AI agent's image (#13276).
+  serverVersion?: unknown;
 }
 
 interface HostName {
@@ -122,6 +140,7 @@ interface GuideData {
   apiKey: string;
   method: DockerInstallMethod;
   hostName: HostName;
+  serverVersion: unknown;
 }
 
 function isCli(data: GuideData): boolean {
@@ -157,6 +176,7 @@ export function getDockerComposeFile(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return `services:
   ${DOCKER_AGENT_CONTAINER_NAME}:
@@ -194,14 +214,21 @@ ${getDockerAiAgentComposeService(data)}`;
  */
 export function getDockerAgentUpgradeCommand(
   method: DockerInstallMethod,
+  // The release this OneUptime runs (APP_VERSION): the AI agent's image (#13276).
+  serverVersion?: unknown,
 ): string {
   if (method === "docker-cli") {
     return `docker pull ${DOCKER_AGENT_IMAGE}
-docker pull ${DOCKER_AI_AGENT_IMAGE}
+docker pull ${getDockerAiAgentImage(serverVersion)}
 docker stop ${DOCKER_AGENT_CONTAINER_NAME} ${DOCKER_AI_AGENT_CONTAINER_NAME}
 docker rm ${DOCKER_AGENT_CONTAINER_NAME} ${DOCKER_AI_AGENT_CONTAINER_NAME}`;
   }
-  return "docker compose pull\ndocker compose up -d";
+  // Compose pulls the image the file names: the AI agent's moves to that release first.
+  return joinCommandLines([
+    getResourceAiAgentImageMoveCommand(serverVersion),
+    "docker compose pull",
+    "docker compose up -d",
+  ]);
 }
 
 // The OneUptime AI agent, started beside the collector with the same values.
@@ -209,6 +236,7 @@ export function getDockerAiAgentRunCommand(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return [
     "docker run -d",
@@ -221,7 +249,7 @@ export function getDockerAiAgentRunCommand(data: {
     `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     "  -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker",
     `  -e DOCKER_HOST_NAME="${data.hostName}"`,
-    `  ${DOCKER_AI_AGENT_IMAGE}`,
+    `  ${getDockerAiAgentImage(data.serverVersion)}`,
   ].join(" \\\n");
 }
 
@@ -230,9 +258,10 @@ export function getDockerAiAgentComposeService(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return `  ${DOCKER_AI_AGENT_CONTAINER_NAME}:
-    image: ${DOCKER_AI_AGENT_IMAGE}
+    image: ${getDockerAiAgentImage(data.serverVersion)}
     container_name: ${DOCKER_AI_AGENT_CONTAINER_NAME}
     user: "0:0"
     restart: unless-stopped
@@ -311,10 +340,16 @@ function getInstallSteps(data: GuideData): Array<SetupGuideStep> {
     getHostNameNote(data.hostName),
     ...getKeyNotes(data.apiKey),
   ];
-  const values: { oneuptimeUrl: string; apiKey: string; hostName: string } = {
+  const values: {
+    oneuptimeUrl: string;
+    apiKey: string;
+    hostName: string;
+    serverVersion: unknown;
+  } = {
     oneuptimeUrl: data.oneuptimeUrl,
     apiKey: data.apiKey,
     hostName: data.hostName.name,
+    serverVersion: data.serverVersion,
   };
 
   if (isCli(data)) {
@@ -469,7 +504,7 @@ ${
       markdown: cli
         ? `**Upgrade** — pull the latest image and remove the running agent:
 
-${codeBlock("bash", getDockerAgentUpgradeCommand("docker-cli"))}
+${codeBlock("bash", getDockerAgentUpgradeCommand("docker-cli", data.serverVersion))}
 
 Then run both \`docker run\` commands from step 2 again.
 
@@ -482,7 +517,7 @@ docker rm -f ${DOCKER_AI_AGENT_CONTAINER_NAME}`,
 )}`
         : `**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:
 
-${codeBlock("bash", getDockerAgentUpgradeCommand("docker-compose"))}
+${codeBlock("bash", getDockerAgentUpgradeCommand("docker-compose", data.serverVersion))}
 
 **Uninstall** — stop and remove everything the file started:
 
@@ -643,6 +678,7 @@ export function getDockerSetupGuide(
     apiKey: options.apiKey,
     method: options.method,
     hostName: resolveHostName(options.hostName),
+    serverVersion: options.serverVersion,
   };
 
   return {

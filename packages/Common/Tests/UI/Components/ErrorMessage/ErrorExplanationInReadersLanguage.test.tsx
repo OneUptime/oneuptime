@@ -4,6 +4,7 @@ import NewVersion, {
 } from "../../../../UI/Utils/NewVersion/NewVersion";
 import {
   getExplanationWords,
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
@@ -207,6 +208,15 @@ const MESSAGES: Array<string> = [
   UNEXPLAINED_ERROR_MESSAGES.tooLarge,
   // OneUptime's own 413 (#8567), with no proxy to look at.
   UNEXPLAINED_ERROR_MESSAGES.tooLargeForOneUptime,
+  /*
+   * A failure the server explained, in its own words, with its reference
+   * (#12828): what is said around the words is in the reader's language.
+   */
+  getServerMessageWithReference({
+    message: "The mail provider did not answer.",
+    reference: REFERENCE,
+    isCloud: false,
+  }),
 ];
 
 beforeAll(async () => {

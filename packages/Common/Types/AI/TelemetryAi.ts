@@ -54,8 +54,12 @@ import {
  *     with too many series, histograms whose buckets do not fit, and busy
  *     services that send no metrics, or none for the requests they handle
  *     (Utils/Metrics/MetricInsight);
- *   - one project switch (switchColumn), on for new projects: while it is on
- *     OneUptime looks for those problems and OneUptime AI works on them;
+ *   - two project switches: an insights switch (insightsSwitchColumn), on
+ *     by default for every project (existing and new), so OneUptime looks
+ *     for those problems and OneUptime AI looks into them read-only without
+ *     changing any code; and a fix switch (fixSwitchColumn), off by default
+ *     (for new projects too), which opts into OneUptime AI opening pull
+ *     requests automatically;
  *   - AI rules of its own: the one AI rule (AutoRemediationRule) with the
  *     lane's triggerEntityType, in the shape incidents' rules have - Match
  *     (which services), Investigate (right away, or only if the problem is
@@ -72,15 +76,16 @@ import {
  * The code is changed on the Runner the repository picks in Code: only that
  * Runner is ever handed the repository (Types/Runner/CodeRepositoryRunner).
  *
- * With the switch on and no rule, OneUptime AI investigates every problem
- * and opens a pull request for each, in any connected repository - the rule
- * "turned on by default". With rules, only the problems a rule matches are
+ * With the insights switch on and no rule, OneUptime AI investigates every
+ * problem right away, and opens a pull request for each only while the fix
+ * switch is also on. With rules, only the problems a rule matches are
  * worked on, each as its rules say:
  *
  *   - investigated when a matching rule investigates;
- *   - fixed when a matching rule fixes - asking first when any of them asks
- *     (the careful answer wins) - in the repositories those rules name, or
- *     any connected one when one of them names none;
+ *   - fixed only while the fix switch is on and a matching rule fixes -
+ *     asking first when any of them asks (the careful answer wins) - in the
+ *     repositories those rules name, or any connected one when one of them
+ *     names none;
  *   - after the shortest wait of the matching rules, counted from when the
  *     problem was first found, and only while it is still being found;
  *   - with the LLM provider of the first of them by name that picks one.
@@ -114,13 +119,26 @@ export enum TelemetryAiLane {
   Metric = "Metric",
 }
 
-// The project switch of each lane.
-export type TelemetryAiSwitchColumn =
+// The project switch that finds a lane's insights (read-only, on by default).
+export type TelemetryAiInsightsSwitchColumn =
+  | "enableProfileInsights"
+  | "enableTraceInsights"
+  | "enableExceptionInsights"
+  | "enableLogInsights"
+  | "enableMetricInsights";
+
+// The project switch that opens pull requests for a lane (opt-in, off by default).
+export type TelemetryAiFixSwitchColumn =
   | "enableAutomaticProfileRemediation"
   | "enableAutomaticTraceRemediation"
   | "enableAutomaticExceptionRemediation"
   | "enableAutomaticLogRemediation"
   | "enableAutomaticMetricRemediation";
+
+// Any project switch of a lane.
+export type TelemetryAiSwitchColumn =
+  | TelemetryAiInsightsSwitchColumn
+  | TelemetryAiFixSwitchColumn;
 
 export interface TelemetryAiLaneDefinition {
   lane: TelemetryAiLane;
@@ -128,8 +146,10 @@ export interface TelemetryAiLaneDefinition {
   triggerEntityType: AutoRemediationTriggerEntity;
   // The problems OneUptime files for it (AIInsight.insightType).
   insightTypes: ReadonlyArray<AIInsightType>;
-  // On: OneUptime looks for those problems, and OneUptime AI works on them.
-  switchColumn: TelemetryAiSwitchColumn;
+  // On (default): OneUptime looks for those problems and investigates them read-only.
+  insightsSwitchColumn: TelemetryAiInsightsSwitchColumn;
+  // On (opt-in): OneUptime AI opens pull requests for what it can fix.
+  fixSwitchColumn: TelemetryAiFixSwitchColumn;
   /*
    * How often its detector looks, in minutes. A problem not found again for
    * longer than STILL_FOUND_TICKS of these is no longer being found: it is
@@ -178,7 +198,8 @@ export const TELEMETRY_AI_LANES: Readonly<
     lane: TelemetryAiLane.Profile,
     triggerEntityType: AutoRemediationTriggerEntity.Profile,
     insightTypes: [AIInsightType.ProfileHotspot],
-    switchColumn: "enableAutomaticProfileRemediation",
+    insightsSwitchColumn: "enableProfileInsights",
+    fixSwitchColumn: "enableAutomaticProfileRemediation",
     scanEveryMinutes: 60,
     dashboardPath: "profiles",
     fixAfterVerdictInsightTypes: [],
@@ -191,7 +212,8 @@ export const TELEMETRY_AI_LANES: Readonly<
       AIInsightType.TraceFailingOperation,
       AIInsightType.TraceMissingTracing,
     ],
-    switchColumn: "enableAutomaticTraceRemediation",
+    insightsSwitchColumn: "enableTraceInsights",
+    fixSwitchColumn: "enableAutomaticTraceRemediation",
     scanEveryMinutes: 60,
     dashboardPath: "traces",
     fixAfterVerdictInsightTypes: [AIInsightType.TraceFailingOperation],
@@ -216,7 +238,8 @@ export const TELEMETRY_AI_LANES: Readonly<
       AIInsightType.ExceptionSpike,
       AIInsightType.ExceptionMissingStackTrace,
     ],
-    switchColumn: "enableAutomaticExceptionRemediation",
+    insightsSwitchColumn: "enableExceptionInsights",
+    fixSwitchColumn: "enableAutomaticExceptionRemediation",
     scanEveryMinutes: 15,
     dashboardPath: "exceptions",
     fixAfterVerdictInsightTypes: [
@@ -252,7 +275,8 @@ export const TELEMETRY_AI_LANES: Readonly<
       AIInsightType.LogMissingLogging,
       AIInsightType.LogNoisyPattern,
     ],
-    switchColumn: "enableAutomaticLogRemediation",
+    insightsSwitchColumn: "enableLogInsights",
+    fixSwitchColumn: "enableAutomaticLogRemediation",
     scanEveryMinutes: 60,
     dashboardPath: "logs",
     fixAfterVerdictInsightTypes: [AIInsightType.LogErrorPattern],
@@ -275,7 +299,8 @@ export const TELEMETRY_AI_LANES: Readonly<
       AIInsightType.MetricMissingMetrics,
       AIInsightType.MetricMissingRequestMetrics,
     ],
-    switchColumn: "enableAutomaticMetricRemediation",
+    insightsSwitchColumn: "enableMetricInsights",
+    fixSwitchColumn: "enableAutomaticMetricRemediation",
     scanEveryMinutes: 60,
     dashboardPath: "metrics",
     fixAfterVerdictInsightTypes: [],
@@ -637,13 +662,17 @@ const NOTHING: (skip: TelemetryAiSkip) => TelemetryAiWork = (
 
 /*
  * What OneUptime AI does with one problem a lane found, from the project's
- * two switches and the lane's rules (see the module comment). `rules` is
- * null when they could not be read; `rulesSetUp` is whether the lane has any
+ * switches (Enable AI, the lane's insights switch, and the lane's fix
+ * switch) and the lane's rules (see the module comment). `rules` is null
+ * when they could not be read; `rulesSetUp` is whether the lane has any
  * enabled rule, and `matchingRules` the enabled ones the problem matches.
+ * While `isFixOn` is false, OneUptime AI still investigates (read-only)
+ * and never opens pull requests on its own.
  */
 export function decideTelemetryAiWork(data: {
   isAiEnabled: boolean;
-  isLaneOn: boolean;
+  isInsightsOn: boolean;
+  isFixOn: boolean;
   rules: {
     rulesSetUp: boolean;
     matchingRules: ReadonlyArray<TelemetryAiRuleFacts>;
@@ -653,7 +682,7 @@ export function decideTelemetryAiWork(data: {
     return NOTHING(TelemetryAiSkip.AiOff);
   }
 
-  if (!data.isLaneOn) {
+  if (!data.isInsightsOn) {
     return NOTHING(TelemetryAiSkip.LaneOff);
   }
 
@@ -661,16 +690,16 @@ export function decideTelemetryAiWork(data: {
     return NOTHING(TelemetryAiSkip.RulesUnreadable);
   }
 
-  // The rule turned on by default: investigate and fix, anywhere, now.
+  // With no rule: investigate right away, and fix only while fixing is on.
   if (!data.rules.rulesSetUp) {
     return {
       skip: null,
       investigate: true,
-      fix: AiRuleFix.WithoutAsking,
+      fix: data.isFixOn ? AiRuleFix.WithoutAsking : AiRuleFix.DoNotFix,
       waitMinutes: 0,
       investigationRepositories: EVERY_CODE_REPOSITORY,
       mcpServers: EVERY_EXTERNAL_MCP_SERVER,
-      repositories: EVERY_CODE_REPOSITORY,
+      repositories: data.isFixOn ? EVERY_CODE_REPOSITORY : NO_CODE_REPOSITORY,
       llmProviderId: "",
       rules: [],
     };
@@ -688,11 +717,12 @@ export function decideTelemetryAiWork(data: {
     },
   );
 
-  const fixing: Array<TelemetryAiRuleFacts> = matching.filter(
-    (rule: TelemetryAiRuleFacts): boolean => {
-      return doesAiRuleFix(rule);
-    },
-  );
+  // Automatic fixing runs only while the lane's fix switch is on.
+  const fixing: Array<TelemetryAiRuleFacts> = data.isFixOn
+    ? matching.filter((rule: TelemetryAiRuleFacts): boolean => {
+        return doesAiRuleFix(rule);
+      })
+    : [];
 
   const asksFirst: boolean = fixing.some(
     (rule: TelemetryAiRuleFacts): boolean => {

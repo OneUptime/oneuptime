@@ -834,6 +834,59 @@ describe("metered billing payment protection", () => {
       expect(report).toHaveBeenCalled();
     });
 
+    /*
+     * A project whose subscription the payment provider no longer has: its
+     * cutoff cannot be read. Its usage used to go unstaged every day, so the
+     * usage pages never showed what it sent.
+     */
+    it("stages usage, and charges none, when the billing cutoff cannot be read", async () => {
+      getJestSpyOn(
+        PayAsYouGoBillingService,
+        "getTelemetryBillingStartDate",
+      ).mockRejectedValue(new Error("No such subscription: 'sub_gone'"));
+      getJestSpyOn(logger, "warn").mockImplementation((() => {
+        return undefined;
+      }) as never);
+
+      await expect(
+        plan.reportQuantityToBillingProvider(PROJECT_ID),
+      ).rejects.toThrow("No such subscription: 'sub_gone'");
+
+      expect(stage).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        productType: ProductType.Logs,
+        authorization: expect.objectContaining({
+          liveAuthorization: expect.objectContaining({
+            projectId: PROJECT_ID.toString(),
+          }),
+          telemetryBillingStartsAt: undefined,
+          telemetryBillingStartError: expect.any(Error),
+        }),
+      });
+      expect(waive).not.toHaveBeenCalled();
+      expect(readUsage).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it("reports the unreadable cutoff, not a day that failed to stage", async () => {
+      getJestSpyOn(
+        PayAsYouGoBillingService,
+        "getTelemetryBillingStartDate",
+      ).mockRejectedValue(new Error("No such subscription: 'sub_gone'"));
+      getJestSpyOn(logger, "warn").mockImplementation((() => {
+        return undefined;
+      }) as never);
+      stage.mockRejectedValue(
+        new Error("Timeout exceeded: elapsed 120 seconds"),
+      );
+
+      await expect(
+        plan.reportQuantityToBillingProvider(PROJECT_ID),
+      ).rejects.toThrow("No such subscription: 'sub_gone'");
+      expect(report).not.toHaveBeenCalled();
+    });
+
     it("does not waive debt or stage usage during a payment-provider outage", async () => {
       canUse.mockRejectedValue(new Error("Provider unavailable"));
       await expect(
@@ -1020,6 +1073,28 @@ describe("metered billing payment protection", () => {
           projectId: PROJECT_ID,
           productType: ProductType.Logs,
           usageDate: CUTOFF,
+          authorization,
+        });
+        expect(canUse).not.toHaveBeenCalled();
+        expect(billingStart).not.toHaveBeenCalled();
+        expect(aggregation).toHaveBeenCalledTimes(1);
+      });
+
+      it("stages every day, reading no cutoff, when the report could not read one", async () => {
+        billingStart.mockRejectedValue(
+          new Error("No such subscription: 'sub_gone'"),
+        );
+        getJestSpyOn(logger, "warn").mockImplementation((() => {
+          return undefined;
+        }) as never);
+        const authorization: MeteredReportAuthorization =
+          await authorize(PROJECT_ID);
+        expect(authorization.telemetryBillingStartError).toBeInstanceOf(Error);
+
+        await TelemetryUsageBillingService.stageTelemetryUsageForProject({
+          projectId: PROJECT_ID,
+          productType: ProductType.Logs,
+          usageDate: new Date("2026-09-07T12:00:00Z"),
           authorization,
         });
         expect(canUse).not.toHaveBeenCalled();

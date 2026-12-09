@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   HOSTNAME,
   PROBE_CONFIG_ENV_PREFIX,
+  PROBE_HELM_DEPLOYMENT,
   PROBE_MONITORING_WORKERS,
   PROBE_MONITOR_FETCH_LIMIT,
   isInvertedMonitorBatching,
@@ -23,6 +24,8 @@ import ProbeApiDiagnostics from "./ProbeApiDiagnostics";
 import ProbeCapabilityCheck, {
   ProbeCapabilitySnapshot,
 } from "./ProbeCapabilityCheck";
+import ProbeEgress from "./ProbeEgress";
+import { ProbeEgress as ProbeEgressReport } from "Common/Types/Probe/ProbeEgress";
 import { AppVersion } from "Common/Server/EnvironmentConfig";
 import { ProbeReplicaDiagnostics } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
@@ -53,6 +56,7 @@ export function collectProbeReplicaDiagnostics(
     getNetworkDevicePollConcurrencyStatus();
   const capability: ProbeCapabilitySnapshot =
     ProbeCapabilityCheck.getSnapshot();
+  const egress: ProbeEgressReport | undefined = ProbeEgress.getReport();
 
   const devicePollSaturated: boolean =
     deviceStatus.saturatedForMs > 0 ||
@@ -76,6 +80,8 @@ export function collectProbeReplicaDiagnostics(
     ...(PROBE_CONFIG_ENV_PREFIX
       ? { configEnvPrefix: PROBE_CONFIG_ENV_PREFIX }
       : {}),
+    // How the Helm chart runs it, when it does (#12962).
+    ...(PROBE_HELM_DEPLOYMENT ? { helmDeployment: PROBE_HELM_DEPLOYMENT } : {}),
     monitorSlotsUsed: monitorSlots.getInUse(),
     monitorSlotsTotal: monitorSlots.getCapacity(),
     syntheticSlotsUsed: syntheticSlots.getInUse(),
@@ -98,5 +104,7 @@ export function collectProbeReplicaDiagnostics(
     playwrightReady: capability.playwrightReady,
     playwrightError: capability.playwrightError,
     devShmFreeBytes: capability.devShmFreeBytes,
+    // Whether it reaches the internet, once it has asked (#12957).
+    ...(egress ? { egress: egress } : {}),
   };
 }

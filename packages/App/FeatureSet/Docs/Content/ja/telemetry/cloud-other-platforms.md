@@ -215,7 +215,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host` 検出器の `host.name` (コンテナーグループのホスト名) がインスタンスの名前になります。コンテナーグループは ECS タスクと同じように複数のコンテナを実行するので、ここでもサイドカー Collector が使えます。[Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) の `detectors: [env]` と `OTEL_RESOURCE_ATTRIBUTES` の組み合わせを使ってください。グループの識別子を持つ `container.cpu.utilization` と `container.memory.usage` を送れば、**CPU** と **メモリ** のタイルもこのサイドカーで埋まります。
+`host` 検出器の `host.name` (コンテナーグループのホスト名) がインスタンスの名前になります。コンテナーグループは ECS タスクと同じように複数のコンテナを実行するので、ここでもサイドカーのコレクターが使えます。[Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) の `detectors: [env]` と `OTEL_RESOURCE_ATTRIBUTES` の組み合わせを使ってください。グループの識別子を持つ `container.cpu.utilization` と `container.memory.usage` を送れば、**CPU** と **メモリ** のタイルもこのサイドカーで埋まります。
 
 :::steps
 1. **Azure portal → Container Instances → + Create**。**Basics** タブで、リソースグループ、名前、リージョン、イメージを入力します。

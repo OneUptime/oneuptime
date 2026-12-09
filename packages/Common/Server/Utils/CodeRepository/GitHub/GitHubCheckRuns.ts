@@ -39,11 +39,24 @@ export enum GitHubCheckConclusion {
   Failure = "failure",
 }
 
+/*
+ * Opt-in GitHub check conclusion used when a repository or PR explicitly
+ * enforces SLO error-budget deploy freezes without failing the check outright.
+ */
+export type GitHubCheckActionRequiredConclusion = "action_required";
+
+export const GITHUB_CHECK_CONCLUSION_ACTION_REQUIRED: GitHubCheckActionRequiredConclusion =
+  "action_required";
+
+export type GitHubCheckRunConclusion =
+  | GitHubCheckConclusion
+  | GitHubCheckActionRequiredConclusion;
+
 export interface GitHubCheckRunContent {
   // The check's name in the pull request's checks list.
   name: string;
   headSha: string;
-  conclusion: GitHubCheckConclusion;
+  conclusion: GitHubCheckRunConclusion;
   title: string;
   // Markdown, as GitHub draws a check's summary.
   summary: string;

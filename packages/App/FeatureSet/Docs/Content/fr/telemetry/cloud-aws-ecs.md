@@ -47,7 +47,7 @@ La clé d'environnement est `aws_ecs|123456789012|us-east-1`. L'ID de tâche nom
 
 ## Choisir comment la télémétrie quitte la tâche
 
-| | Sidecar collector | SDK direct |
+| | Collecteur sidecar | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | Conteneur supplémentaire | `otel-collector` dans chaque tâche | Aucun |
 | CPU et mémoire par tâche | Oui, du récepteur `awsecscontainermetrics` | Non |
@@ -65,7 +65,7 @@ La plupart des équipes utilisent le collecteur sidecar : il place les attributs
 > Le jeton est un secret. Gardez-le dans AWS Secrets Manager et référencez-le depuis la définition de tâche avec `secrets` et `valueFrom`. Un jeton dans une simple entrée `environment` est visible par quiconque peut lire la définition de tâche, et il apparaît dans chaque sortie de `describe-task-definition` et chaque diff CloudFormation.
 
 :::tabs
-@tab Sidecar collector
+@tab Collecteur sidecar
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ Si une clé KMS gérée par le client chiffre le secret, le rôle a aussi besoin
 ### Ajouter les réglages à la définition de tâche
 
 :::tabs
-@tab Sidecar collector
+@tab Collecteur sidecar
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → sélectionnez la famille → **Create new revision**.
 2. Sous **Container - 1** (votre application), développez **Environment variables** et ajoutez les variables d'application ci-dessous.
 3. **+ Add container** : nom `otel-collector`, image `otel/opentelemetry-collector-contrib:latest` (fixez une version une fois que cela fonctionne), **Essential container: No**. Sous **Docker configuration → Command**, saisissez `--config=env:OTEL_COLLECTOR_CONFIG`.

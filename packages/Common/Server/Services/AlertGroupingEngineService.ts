@@ -34,6 +34,11 @@ import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedF
 import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+  EpisodeOpenState,
+  getEpisodeOpenState,
+} from "../Utils/Episode/EpisodeMembershipLock";
 import { Red500 } from "../../Types/BrandColors";
 import AlertFeedService from "./AlertFeedService";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
@@ -46,6 +51,7 @@ import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
+import AffectedResourceGroupingKey from "../Utils/Rules/AffectedResourceGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
@@ -148,6 +154,7 @@ const GROUPING_RULE_SELECT: Select<AlertGroupingRule> = {
   groupByAlertLabels: true,
   groupByMonitorLabels: true,
   groupByConnectedServices: true,
+  groupByAffectedResource: true,
   // Time settings
   enableTimeWindow: true,
   timeWindowMinutes: true,
@@ -685,16 +692,48 @@ class AlertGroupingEngineServiceClass {
           connectedServiceIds,
         );
 
-      if (existingEpisode && existingEpisode.id) {
-        // Add alert to existing episode
-        await this.addAlertToEpisode(
-          alert,
-          existingEpisode.id,
-          AlertEpisodeMemberAddedBy.Rule,
-          rule.id!,
-          postAfterRelease,
-        );
+      /*
+       * Joined holding the episode's membership lock, once it is read open
+       * again there (EpisodeMembershipLock, #13294): an episode the
+       * auto-resolve jobs (AlertEpisode:AutoResolve and the inactivity job)
+       * resolved since it was found is not joined, to sit open in a
+       * resolved episode. The alert then goes on as if there were no open
+       * episode: it reopens it, if the rule reopens episodes, or opens a
+       * new one.
+       */
+      const joinedExistingEpisode: boolean =
+        Boolean(existingEpisode && existingEpisode.id) &&
+        (await EpisodeMembershipLock.run({
+          kind: EpisodeMembershipLockKind.Alert,
+          episodeId: existingEpisode!.id!,
+          work: async (): Promise<boolean> => {
+            const episodeState: EpisodeOpenState =
+              await this.readEpisodeOpenState(
+                alert.projectId!,
+                existingEpisode!.id!,
+              );
 
+            if (episodeState !== EpisodeOpenState.Open) {
+              logger.debug(
+                `Episode ${existingEpisode!.id} is ${episodeState} since alert ${alert.id} found it open: not joined`,
+                { projectId: alert.projectId?.toString() } as LogAttributes,
+              );
+              return false;
+            }
+
+            await this.addAlertToEpisode(
+              alert,
+              existingEpisode!.id!,
+              AlertEpisodeMemberAddedBy.Rule,
+              rule.id!,
+              postAfterRelease,
+            );
+
+            return true;
+          },
+        }));
+
+      if (existingEpisode && existingEpisode.id && joinedExistingEpisode) {
         // Update episode severity if alert has higher severity
         if (alert.alertSeverityId) {
           await AlertEpisodeService.updateEpisodeSeverity({
@@ -758,23 +797,61 @@ class AlertGroupingEngineServiceClass {
               connectedServiceIds,
             );
 
-          if (recentlyResolvedEpisode && recentlyResolvedEpisode.id) {
-            // Reopen the episode
-            await AlertEpisodeService.reopenEpisode(
-              recentlyResolvedEpisode.id,
-              undefined,
-              EPISODE_REOPENED_BY_NEW_ALERT,
-            );
+          /*
+           * Reopened and joined under the episode's membership lock, as one
+           * step: AlertEpisode:AutoResolve, which resolves an open episode whose
+           * alerts are all resolved, never finds it reopened without this
+           * alert in it - so it never resolves it again, and the alert with
+           * it, seconds after the alert was created (EpisodeMembershipLock,
+           * #13294).
+           */
+          const reopenedEpisodeState: EpisodeOpenState | null =
+            recentlyResolvedEpisode && recentlyResolvedEpisode.id
+              ? await EpisodeMembershipLock.run({
+                  kind: EpisodeMembershipLockKind.Alert,
+                  episodeId: recentlyResolvedEpisode.id,
+                  work: async (): Promise<EpisodeOpenState> => {
+                    const episodeState: EpisodeOpenState =
+                      await this.readEpisodeOpenState(
+                        alert.projectId!,
+                        recentlyResolvedEpisode.id!,
+                      );
 
-            // Add alert to reopened episode
-            await this.addAlertToEpisode(
-              alert,
-              recentlyResolvedEpisode.id,
-              AlertEpisodeMemberAddedBy.Rule,
-              rule.id!,
-              postAfterRelease,
-            );
+                    if (episodeState === EpisodeOpenState.Missing) {
+                      return episodeState;
+                    }
 
+                    /*
+                     * Still resolved: reopened for it. Reopened another way
+                     * since it was found: just joined.
+                     */
+                    if (episodeState === EpisodeOpenState.Resolved) {
+                      await AlertEpisodeService.reopenEpisode(
+                        recentlyResolvedEpisode.id!,
+                        undefined,
+                        EPISODE_REOPENED_BY_NEW_ALERT,
+                      );
+                    }
+
+                    await this.addAlertToEpisode(
+                      alert,
+                      recentlyResolvedEpisode.id!,
+                      AlertEpisodeMemberAddedBy.Rule,
+                      rule.id!,
+                      postAfterRelease,
+                    );
+
+                    return episodeState;
+                  },
+                })
+              : null;
+
+          if (
+            recentlyResolvedEpisode &&
+            recentlyResolvedEpisode.id &&
+            reopenedEpisodeState &&
+            reopenedEpisodeState !== EpisodeOpenState.Missing
+          ) {
             // Update episode severity if alert has higher severity
             if (alert.alertSeverityId) {
               await AlertEpisodeService.updateEpisodeSeverity({
@@ -788,7 +865,7 @@ class AlertGroupingEngineServiceClass {
               grouped: true,
               episodeId: recentlyResolvedEpisode.id,
               isNewEpisode: false,
-              wasReopened: true,
+              wasReopened: reopenedEpisodeState === EpisodeOpenState.Resolved,
             };
           }
         }
@@ -957,6 +1034,15 @@ class AlertGroupingEngineServiceClass {
         ConnectedServices.getGroupingKeyPart({
           services: services,
           monitorId: alert.monitorId,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
+    if (rule.groupByAffectedResource) {
+      parts.push(
+        await AffectedResourceGroupingKey.getKeyPartForAlert({
+          alert: alert,
           groupsByMonitor: Boolean(rule.groupByMonitor),
         }),
       );
@@ -1166,6 +1252,33 @@ class AlertGroupingEngineServiceClass {
     });
 
     return episode;
+  }
+
+  /*
+   * Whether the episode is open, resolved or gone, read again under its
+   * membership lock (EpisodeMembershipLock): what the rule found a moment
+   * ago, before the lock, may have changed since.
+   */
+  @CaptureSpan()
+  private async readEpisodeOpenState(
+    projectId: ObjectID,
+    episodeId: ObjectID,
+  ): Promise<EpisodeOpenState> {
+    const episode: AlertEpisode | null = await AlertEpisodeService.findOneBy({
+      query: {
+        _id: episodeId,
+        projectId: projectId,
+      },
+      select: {
+        _id: true,
+        resolvedAt: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return getEpisodeOpenState(episode);
   }
 
   @CaptureSpan()
@@ -1644,6 +1757,9 @@ class AlertGroupingEngineServiceClass {
     }
     if (rule.groupByConnectedServices) {
       groupByParts.push("Connected Services");
+    }
+    if (rule.groupByAffectedResource) {
+      groupByParts.push("Affected Resource");
     }
 
     const groupByDescription: string =

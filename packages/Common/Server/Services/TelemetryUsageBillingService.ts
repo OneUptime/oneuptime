@@ -524,9 +524,11 @@ export class Service extends DatabaseService<Model> {
    *
    * A day counts as staged once it has any usage row; staging a day again
    * would only skip the resources already staged for it. Only days that hold
-   * telemetry are scanned (getDaysWithRows reads just projectId and the
-   * timestamp), so a project with nothing to bill costs one cheap query per
-   * product rather than a usage scan per day.
+   * telemetry the product bills are scanned (getDaysWithTelemetry asks each
+   * unstaged day for its first such row), so a project with nothing to bill
+   * costs one cheap query per table rather than a usage scan per day, and a
+   * project that sends a lot costs no more to ask about than one that sends
+   * a little.
    *
    * A day that fails stays unstaged for the next run to retry, and the other
    * days still stage. The first failure is thrown once the loop is done, so
@@ -675,14 +677,11 @@ export class Service extends DatabaseService<Model> {
       return;
     }
 
+    // Only the unstaged days: never the staged ones between them.
     const daysWithTelemetry: Set<string> = await this.getDaysWithTelemetry({
       projectId: data.projectId,
       productType: data.productType,
-      startDate: OneUptimeDate.getStartOfDay(unstagedDays[0]!, "UTC"),
-      endDate: OneUptimeDate.getEndOfDay(
-        unstagedDays[unstagedDays.length - 1]!,
-        "UTC",
-      ),
+      days: unstagedDays,
     });
 
     let firstFailure: unknown = null;
@@ -762,9 +761,12 @@ export class Service extends DatabaseService<Model> {
    *
    * Exception rows are read whole, without the attribute filter that tells
    * the ones logs bill from the ones traces bill: a project with either is
-   * found. Metric rows never billed (TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES)
-   * are left out, as staging leaves them out. A read that fails throws: it
-   * is never taken for no telemetry.
+   * found. Rows never billed - metric names
+   * (TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES) and resource types
+   * (TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES) - are left out, as staging
+   * leaves them out: a project whose only rows are its monitors' readings
+   * has no telemetry to stage. A read that fails throws: it is never taken
+   * for no telemetry.
    */
   @CaptureSpan()
   public async getProjectIdsWithTelemetry(
@@ -804,17 +806,23 @@ export class Service extends DatabaseService<Model> {
   private getBilledTelemetryTableReads(): Array<
     (window: ProjectsInWindow) => Promise<Set<string>>
   > {
+    const excludeEntityTypes: Array<string> = [
+      ...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
+    ];
+
     return [
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return LogService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "time",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return SpanService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "startTime",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
@@ -822,36 +830,42 @@ export class Service extends DatabaseService<Model> {
           ...window,
           timestampColumnName: "time",
           excludeNames: [...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES],
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return ExceptionInstanceService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "time",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return SecurityEventService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "time",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return RumSessionService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "startTime",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return ProfileService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "startTime",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
       (window: ProjectsInWindow): Promise<Set<string>> => {
         return ProfileSampleService.getProjectIdsWithRows({
           ...window,
           timestampColumnName: "time",
+          excludeEntityTypes: excludeEntityTypes,
         });
       },
     ];
@@ -863,20 +877,32 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
-   * The UTC days (YYYY-MM-DD) in a window on which a project has rows this
-   * product bills, read from the same tables stageTelemetryUsageForProject
-   * scans.
+   * Which of `days` (as UTC days, YYYY-MM-DD) a project has rows on that
+   * this product bills, read from the same tables
+   * stageTelemetryUsageForProject scans, with the same rows left out: the
+   * metric names and the resource types never billed. Each day is asked on
+   * its own, and answered by the first such row of it (getDaysWithRows), so
+   * the answer costs the same however much a project sends.
+   *
+   * A day whose rows are all ones billing leaves out - the readings of a
+   * project's monitors, incidents and SLOs, which every project with a
+   * monitor writes - has nothing to stage. It is not scanned: it used to
+   * be, every run while it was in the window, and the scan staged nothing,
+   * so the day was never staged and was scanned again the next run.
    */
   private async getDaysWithTelemetry(data: {
     projectId: ObjectID;
     productType: ProductType;
-    startDate: Date;
-    endDate: Date;
+    days: Array<Date>;
   }): Promise<Set<string>> {
-    const window: { projectId: ObjectID; startDate: Date; endDate: Date } = {
+    const ask: {
+      projectId: ObjectID;
+      days: Array<Date>;
+      excludeEntityTypes: Array<string>;
+    } = {
       projectId: data.projectId,
-      startDate: data.startDate,
-      endDate: data.endDate,
+      days: data.days,
+      excludeEntityTypes: [...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES],
     };
 
     let dayLists: Array<Array<string>> = [];
@@ -884,11 +910,11 @@ export class Service extends DatabaseService<Model> {
     if (data.productType === ProductType.Traces) {
       dayLists = [
         await SpanService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "startTime",
         }),
         await ExceptionInstanceService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
           attributeFilter: getBilledExceptionsFilter(ProductType.Traces),
         }),
@@ -896,11 +922,11 @@ export class Service extends DatabaseService<Model> {
     } else if (data.productType === ProductType.Logs) {
       dayLists = [
         await LogService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
         }),
         await ExceptionInstanceService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
           attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
         }),
@@ -908,7 +934,7 @@ export class Service extends DatabaseService<Model> {
     } else if (data.productType === ProductType.Metrics) {
       dayLists = [
         await MetricService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
           excludeNames: [...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES],
         }),
@@ -916,25 +942,25 @@ export class Service extends DatabaseService<Model> {
     } else if (data.productType === ProductType.SecurityEvents) {
       dayLists = [
         await SecurityEventService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
         }),
       ];
     } else if (data.productType === ProductType.SessionReplay) {
       dayLists = [
         await RumSessionService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "startTime",
         }),
       ];
     } else if (data.productType === ProductType.Profiles) {
       dayLists = [
         await ProfileService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "startTime",
         }),
         await ProfileSampleService.getDaysWithRows({
-          ...window,
+          ...ask,
           timestampColumnName: "time",
         }),
       ];

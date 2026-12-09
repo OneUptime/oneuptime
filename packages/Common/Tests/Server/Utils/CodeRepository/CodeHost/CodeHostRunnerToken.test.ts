@@ -25,7 +25,7 @@ import { CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE } from "../../../../../Se
 import {
   GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL,
   GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL,
-  GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL,
+  getGlobalRunnerTooOldForGitLabRefusal,
 } from "../../../../../Types/Runner/GlobalRunnerRepositoryTokens";
 import RunnerCodeFixCapability from "../../../../../Types/Runner/RunnerCodeFixCapability";
 import CodeRepository from "../../../../../Models/DatabaseModels/CodeRepository";
@@ -221,17 +221,34 @@ describe("handing a Runner the token of a repository off GitHub", () => {
     expect(CodeRepositoryConnectionService.markAccepted).toHaveBeenCalled();
   });
 
-  test("a Runner older than the host is told to update, and handed nothing", async () => {
+  test("a Runner older than the host is told to update to the release OneUptime runs, and handed nothing", async () => {
     const decision: CodeHostRunnerDecision = await CodeHostRunnerToken.decide({
       repository: makeRepository(),
       worker: PROJECT_RUNNER,
       supportedCodeHosts: [],
+      serverVersion: "18.3.0",
     });
 
     expect(decision.grant).toBeUndefined();
+    // The release the server runs, never "the latest version" (#13275).
     expect(decision.refusal).toBe(
-      "This Runner is older than GitLab repositories in Code. Update it to the latest version to work in this repository.",
+      "This Runner is older than GitLab repositories in Code. To work in this repository, update it to OneUptime 18.3.0, the release this OneUptime runs.",
     );
+    // A development or pre-release build names the latest release.
+    for (const serverVersion of ["1.0.0", "18.4.0-rc.1", "unknown"]) {
+      expect(
+        (
+          await CodeHostRunnerToken.decide({
+            repository: makeRepository(),
+            worker: PROJECT_RUNNER,
+            supportedCodeHosts: [],
+            serverVersion,
+          })
+        ).refusal,
+      ).toBe(
+        "This Runner is older than GitLab repositories in Code. To work in this repository, update it to the latest release.",
+      );
+    }
     expect(CodeHostRunnerToken.readSupportedCodeHosts(undefined)).toEqual([]);
     expect(
       CodeHostRunnerToken.readSupportedCodeHosts(["GitLab", "Nope", 3, "Git"]),
@@ -460,11 +477,14 @@ describe("a global Runner on OneUptime Cloud", () => {
           capabilities: asked.capabilities,
           runId: asked.runId,
           transport: server.transport,
+          serverVersion: "18.3.0",
         },
       );
 
       expect(decision.grant).toBeUndefined();
-      expect(decision.refusal).toBe(GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL);
+      expect(decision.refusal).toBe(
+        getGlobalRunnerTooOldForGitLabRefusal("18.3.0"),
+      );
     }
 
     expect(CodeHostAccess.readConnections).not.toHaveBeenCalled();

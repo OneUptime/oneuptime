@@ -58,6 +58,15 @@ const FAILED_TEMPLATE: string = translationKey("Failed {{time}}");
 // How many of each kind one read lists: the newest.
 export const FAILED_SUBSCRIBER_SENDS_LIMIT: number = 50;
 
+/*
+ * The email statuses the count counts as failed (WhoWasToldService): not
+ * sent, or bounced for good as the mail service reported later (#12950).
+ */
+export const FAILED_EMAIL_STATUSES: Array<MailStatus> = [
+  MailStatus.Error,
+  MailStatus.Bounced,
+];
+
 // The SMS statuses the count counts as failed (WhoWasToldService).
 export const FAILED_SMS_STATUSES: Array<SmsStatus> = [
   SmsStatus.Error,
@@ -155,7 +164,7 @@ export async function loadFailedSubscriberSends(data: {
       query: {
         [recordColumn]: data.recordId,
         statusPageId: new NotNull(),
-        status: MailStatus.Error,
+        status: new Includes(FAILED_EMAIL_STATUSES),
       } as Query<EmailLog>,
       limit: FAILED_SUBSCRIBER_SENDS_LIMIT,
       skip: 0,

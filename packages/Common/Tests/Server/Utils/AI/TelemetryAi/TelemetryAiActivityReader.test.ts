@@ -955,6 +955,7 @@ describe("TelemetryAiActivityReader.readReadiness", () => {
   beforeEach(() => {
     project = new Project();
     project.enableAi = true;
+    project.enableProfileInsights = true;
     project.enableAutomaticProfileRemediation = true;
     repositories = [
       {
@@ -1004,7 +1005,8 @@ describe("TelemetryAiActivityReader.readReadiness", () => {
     expect(await read()).toEqual({
       lane: TelemetryAiLane.Profile,
       isAiEnabled: true,
-      isLaneOn: true,
+      isInsightsOn: true,
+      isFixOn: true,
       connectedRepositoryCount: 1,
       blocker: null,
       automaticFixesToday: 2,
@@ -1057,14 +1059,23 @@ describe("TelemetryAiActivityReader.readReadiness", () => {
     expect(readiness.blocker).toBeNull();
   });
 
-  test("the lane off, and a project that cannot be read, read as off", async () => {
+  test("each switch reads independently, and a project that cannot be read reads as off", async () => {
     project!.enableAutomaticProfileRemediation = false;
-    expect((await read()).isLaneOn).toBe(false);
+    const insightsOnly: TelemetryAiReadinessJSON = await read();
+    expect(insightsOnly.isInsightsOn).toBe(true);
+    expect(insightsOnly.isFixOn).toBe(false);
+
+    project!.enableProfileInsights = false;
+    project!.enableAutomaticProfileRemediation = true;
+    const fixWithoutInsights: TelemetryAiReadinessJSON = await read();
+    expect(fixWithoutInsights.isInsightsOn).toBe(false);
+    expect(fixWithoutInsights.isFixOn).toBe(true);
 
     project = null;
     const unread: TelemetryAiReadinessJSON = await read();
 
     expect(unread.isAiEnabled).toBe(false);
-    expect(unread.isLaneOn).toBe(false);
+    expect(unread.isInsightsOn).toBe(false);
+    expect(unread.isFixOn).toBe(false);
   });
 });

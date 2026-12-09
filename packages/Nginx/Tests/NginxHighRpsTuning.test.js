@@ -16,6 +16,7 @@ const {
   readTemplate,
   resolveLocation,
   stripComments,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 
 const REPO_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
@@ -32,7 +33,8 @@ const IRONBANK_DOCKERFILE_PATH = path.join(
   "Dockerfile",
 );
 
-const template = readTemplate();
+// OneUptime's own server blocks: the OTLP over gRPC port's is not one (#12977).
+const template = withoutOtlpGrpcPort(readTemplate());
 const serverBlocks = getServerBlocks(template);
 const primaryServerBlock = serverBlocks.find((block) => {
   return /server_name\s+localhost\s+ingress/.test(block.body);

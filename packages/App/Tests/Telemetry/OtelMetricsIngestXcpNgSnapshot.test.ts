@@ -750,14 +750,14 @@ describe("XCP-ng ingest - the name Xen Orchestra gives a pool", () => {
 
 /*
  * What the real collector sends: the agent's shipped config on
- * otel/opentelemetry-collector-contrib 0.165.0, scraping the recorded lab
+ * otel/opentelemetry-collector-contrib 0.166.0, scraping the recorded lab
  * from a stand-in Xen Orchestra, as its own exporter sent it
  * (Fixtures/XcpNg/AgentOtlpScrape1.json and 2.json, written and held to
  * the collector by Tests/Ops/xcp-ng-agent-scrape-behaviour.sh). The ingest
  * reads it exactly as it reads the recorded scrape turned into OTLP here:
  * the same inventory, the same rows.
  */
-describe("XCP-ng ingest - what collector 0.165.0 really sends", () => {
+describe("XCP-ng ingest - what collector 0.166.0 really sends", () => {
   function agentOutput(which: 1 | 2): Array<JSONObject> {
     const request: JSONObject = JSON.parse(
       fs.readFileSync(

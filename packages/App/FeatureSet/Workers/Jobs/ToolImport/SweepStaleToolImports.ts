@@ -19,7 +19,7 @@ RunCron(
       await ToolImportRunExecutor.sweepStaleRuns();
     } catch (error) {
       logger.error("ToolImport: the stale import sweep failed.");
-      logger.error(error);
+      throw error;
     }
   },
 );

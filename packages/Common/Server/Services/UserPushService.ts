@@ -29,7 +29,7 @@ import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import Includes from "../../Types/BaseDatabase/Includes";
 import {
   EXPO_PUSH_DEVICE_TYPES,
-  isExpoPushDeviceType,
+  isMobilePushDeviceType,
 } from "../../Types/PushNotification/ExpoPushDeviceType";
 
 export class Service extends DatabaseService<UserPush> {
@@ -271,7 +271,7 @@ export class Service extends DatabaseService<UserPush> {
       data.isCriticalAlertEnabled === undefined ||
       data.isCriticalAlertEnabled === stored ||
       !device._id ||
-      !isExpoPushDeviceType(device.deviceType)
+      !isMobilePushDeviceType(device.deviceType)
     ) {
       return stored;
     }
@@ -375,10 +375,7 @@ export class Service extends DatabaseService<UserPush> {
 
     const mobileDeviceIds: Array<string> = devices
       .filter((device: UserPush) => {
-        return (
-          device.deviceType === PushDeviceType.iOS ||
-          device.deviceType === PushDeviceType.Android
-        );
+        return isMobilePushDeviceType(device.deviceType);
       })
       .map((device: UserPush) => {
         return device._id!.toString();
@@ -512,6 +509,121 @@ export class Service extends DatabaseService<UserPush> {
       ...data,
       deviceType: new Includes([...EXPO_PUSH_DEVICE_TYPES]),
     });
+  }
+
+  /**
+   * A UnifiedPush endpoint that is gone: its distributor answered a send to it
+   * with HTTP 404 or 410 (PushNotificationService). The devices registered with
+   * it stop being verified while keeping their on-call notification rules, so
+   * opening the mobile app again renews or re-verifies the device cleanly.
+   */
+  @CaptureSpan()
+  public async markUnifiedPushSubscriptionAsGone(data: {
+    deviceToken: string;
+    userId?: ObjectID | undefined;
+  }): Promise<number> {
+    return await this.markPushTokenAsGone({
+      ...data,
+      deviceType: PushDeviceType.UnifiedPush,
+    });
+  }
+
+  @CaptureSpan()
+  public async verifyUnifiedPushDeviceRegisteredAgain(
+    deviceId: ObjectID,
+  ): Promise<boolean> {
+    const verifiedCount: number = await this.updateOneBy({
+      query: {
+        _id: deviceId.toString(),
+        deviceType: PushDeviceType.UnifiedPush,
+        isVerified: false,
+      },
+      data: {
+        isVerified: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return verifiedCount > 0;
+  }
+
+  @CaptureSpan()
+  public async renewUnifiedPushDevice(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    previousDeviceToken: string;
+    deviceToken: string;
+    deviceName: string;
+    isCriticalAlertEnabled?: boolean | undefined;
+    criticalAlertSound?: CriticalAlertSound | undefined;
+    criticalAlertVolume?: number | undefined;
+  }): Promise<UserPush | null> {
+    if (
+      !data.previousDeviceToken ||
+      data.previousDeviceToken === data.deviceToken
+    ) {
+      return null;
+    }
+
+    const previous: UserPush | null = await this.findOneBy({
+      query: {
+        userId: data.userId,
+        projectId: data.projectId,
+        deviceToken: data.previousDeviceToken,
+        deviceType: PushDeviceType.UnifiedPush,
+        isVerified: false,
+      },
+      select: {
+        _id: true,
+        isCriticalAlertEnabled: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!previous?._id) {
+      return null;
+    }
+
+    const renewedCount: number = await this.updateOneBy({
+      query: {
+        _id: previous._id.toString(),
+        userId: data.userId,
+        deviceToken: data.previousDeviceToken,
+        isVerified: false,
+      },
+      data: {
+        deviceToken: data.deviceToken,
+        deviceType: PushDeviceType.UnifiedPush,
+        deviceName: data.deviceName,
+        isVerified: true,
+        ...(data.isCriticalAlertEnabled !== undefined
+          ? { isCriticalAlertEnabled: data.isCriticalAlertEnabled }
+          : {}),
+        ...(data.criticalAlertSound !== undefined
+          ? { criticalAlertSound: data.criticalAlertSound }
+          : {}),
+        ...(data.criticalAlertVolume !== undefined
+          ? { criticalAlertVolume: data.criticalAlertVolume }
+          : {}),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (renewedCount === 0) {
+      return null;
+    }
+
+    previous.isCriticalAlertEnabled = Boolean(
+      data.isCriticalAlertEnabled ?? previous.isCriticalAlertEnabled,
+    );
+
+    return previous;
   }
 
   /**

@@ -435,7 +435,7 @@ describe("buildPageSearchCommandDescriptors", () => {
       areaId: "project-settings",
       isAction: false,
       iconColor: "slate",
-      icon: IconProp.Terminal,
+      icon: IconProp.Key,
       titleAliases: [],
     });
   });

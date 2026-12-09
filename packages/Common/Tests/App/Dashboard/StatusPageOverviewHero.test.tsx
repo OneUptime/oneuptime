@@ -146,7 +146,13 @@ import StatusPageOverviewHero, {
   STATUS_PAGE_OVERVIEW_STATUS_PILL_TEST_ID,
   STATUS_PAGE_OVERVIEW_SUBSCRIBERS_TILE_TEST_ID,
   computeStatusPageAggregateStatus,
+  getStatusPageDomainTileDisplay,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/StatusPageOverviewHero";
+import { CustomDomainState } from "../../../../App/FeatureSet/Dashboard/src/Components/CustomDomain/CustomDomainCopy";
+import {
+  PublicAddress,
+  PublicAddressKind,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/CustomDomain/PublicAddressCopy";
 import {
   RESOURCE_HERO_CONTROLS_TEST_ID,
   RESOURCE_HERO_IDENTITY_TEST_ID,
@@ -158,6 +164,7 @@ import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import StatusPageDomain from "../../../Models/DatabaseModels/StatusPageDomain";
 import StatusPageResource from "../../../Models/DatabaseModels/StatusPageResource";
 import Color from "../../../Types/Color";
+import { CustomDomainCertificate } from "../../../Types/CustomDomain/CustomDomainCertificates";
 import ObjectID from "../../../Types/ObjectID";
 import { StatusPageAccess } from "../../../Types/StatusPage/StatusPageAccess";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -579,6 +586,237 @@ describe("StatusPageOverviewHero", () => {
       getItemMock.mockResolvedValue(page);
       await advance(MINUTE);
       expect(getItemMock).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("custom domain SSL certificate state in hero (#13012)", () => {
+    function makeAddress(
+      state: CustomDomainState,
+      isLive: boolean,
+    ): PublicAddress<StatusPageDomain> {
+      return {
+        kind: PublicAddressKind.CustomDomain,
+        url: "https://status.company.com",
+        host: "status.company.com",
+        path: "",
+        isLive,
+        state,
+      };
+    }
+
+    test("getStatusPageDomainTileDisplay distinguishes expired, failed, renewal failing, issuing, DNS pending, and live domains", () => {
+      expect(
+        getStatusPageDomainTileDisplay({
+          pendingCustomDomain: makeAddress(
+            CustomDomainState.CertificateExpired,
+            false,
+          ),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "SSL certificate expired",
+        tone: "danger",
+      });
+
+      expect(
+        getStatusPageDomainTileDisplay({
+          pendingCustomDomain: makeAddress(
+            CustomDomainState.CertificateFailed,
+            false,
+          ),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "SSL certificate failed",
+        tone: "danger",
+      });
+
+      expect(
+        getStatusPageDomainTileDisplay({
+          liveCustomDomain: makeAddress(CustomDomainState.RenewalFailed, true),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "SSL renewal failing",
+        tone: "warning",
+      });
+
+      expect(
+        getStatusPageDomainTileDisplay({
+          pendingCustomDomain: makeAddress(
+            CustomDomainState.IssuingCertificate,
+            false,
+          ),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "Issuing SSL certificate",
+        tone: "neutral",
+      });
+
+      expect(
+        getStatusPageDomainTileDisplay({
+          pendingCustomDomain: makeAddress(
+            CustomDomainState.WaitingForDns,
+            false,
+          ),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "DNS verification pending",
+        tone: "warning",
+      });
+
+      expect(
+        getStatusPageDomainTileDisplay({
+          liveCustomDomain: makeAddress(
+            CustomDomainState.CertificateIssued,
+            true,
+          ),
+          hasCnameRecord: true,
+        }),
+      ).toMatchObject({
+        headline: "status.company.com",
+        subtextKey: "Verified custom domain",
+        tone: "neutral",
+      });
+    });
+
+    test("shows SSL certificate expired in danger tone and falls back Open Status Page to OneUptime URL when certificate expired", async () => {
+      const page: StatusPage = new StatusPage();
+      page._id = STATUS_PAGE_ID.toString();
+      page.name = "Acme Status";
+
+      const expiredDomain: StatusPageDomain = new StatusPageDomain();
+      expiredDomain._id = "dom-expired";
+      expiredDomain.fullDomain = "status.company.com";
+      expiredDomain.isCnameVerified = true;
+      expiredDomain.isSslOrdered = true;
+      expiredDomain.isSslProvisioned = true;
+
+      getItemMock.mockResolvedValue(page);
+      countMock.mockResolvedValue(10);
+      getListMock.mockImplementation(
+        async (params: { modelType: unknown }): Promise<unknown> => {
+          if (params.modelType === StatusPageDomain) {
+            return { data: [expiredDomain], count: 1, skip: 0, limit: 100 };
+          }
+          return { data: [], count: 0, skip: 0, limit: 100 };
+        },
+      );
+
+      const certs: Map<string, CustomDomainCertificate> = new Map<
+        string,
+        CustomDomainCertificate
+      >([
+        [
+          "dom-expired",
+          {
+            domainId: "dom-expired",
+            expiresAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+            lastOrderError: "DNS problem: NXDOMAIN looking up CNAME",
+          },
+        ],
+      ]);
+
+      render(
+        <StatusPageOverviewHero
+          statusPageId={STATUS_PAGE_ID}
+          domainCertificates={certs}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(STATUS_PAGE_OVERVIEW_DOMAIN_TILE_TEST_ID),
+        ).toHaveTextContent("SSL certificate expired");
+      });
+
+      const tile: HTMLElement = screen.getByTestId(
+        STATUS_PAGE_OVERVIEW_DOMAIN_TILE_TEST_ID,
+      );
+
+      expect(tile).toHaveAttribute("data-domain-tone", "danger");
+      expect(tile).not.toHaveTextContent("Verified custom domain");
+
+      // Open Status Page should fall back to the working OneUptime URL instead of an expired cert host.
+      fireEvent.click(
+        screen.getByTestId(STATUS_PAGE_OVERVIEW_OPEN_BUTTON_TEST_ID),
+      );
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        `${STATUS_PAGE_URL.toString()}/${STATUS_PAGE_ID.toString()}`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+    });
+
+    test("shows SSL renewal failing in warning tone while keeping Open Status Page on the live custom domain", async () => {
+      const page: StatusPage = new StatusPage();
+      page._id = STATUS_PAGE_ID.toString();
+      page.name = "Acme Status";
+
+      const renewingDomain: StatusPageDomain = new StatusPageDomain();
+      renewingDomain._id = "dom-renew";
+      renewingDomain.fullDomain = "status.company.com";
+      renewingDomain.isCnameVerified = true;
+      renewingDomain.isSslOrdered = true;
+      renewingDomain.isSslProvisioned = true;
+
+      getItemMock.mockResolvedValue(page);
+      countMock.mockResolvedValue(10);
+      getListMock.mockImplementation(
+        async (params: { modelType: unknown }): Promise<unknown> => {
+          if (params.modelType === StatusPageDomain) {
+            return { data: [renewingDomain], count: 1, skip: 0, limit: 100 };
+          }
+          return { data: [], count: 0, skip: 0, limit: 100 };
+        },
+      );
+
+      const certs: Map<string, CustomDomainCertificate> = new Map<
+        string,
+        CustomDomainCertificate
+      >([
+        [
+          "dom-renew",
+          {
+            domainId: "dom-renew",
+            expiresAt: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000),
+            lastOrderError: "Timeout during HTTP-01 challenge",
+          },
+        ],
+      ]);
+
+      render(
+        <StatusPageOverviewHero
+          statusPageId={STATUS_PAGE_ID}
+          domainCertificates={certs}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(STATUS_PAGE_OVERVIEW_DOMAIN_TILE_TEST_ID),
+        ).toHaveTextContent("SSL renewal failing");
+      });
+
+      expect(
+        screen.getByTestId(STATUS_PAGE_OVERVIEW_DOMAIN_TILE_TEST_ID),
+      ).toHaveAttribute("data-domain-tone", "warning");
+
+      fireEvent.click(
+        screen.getByTestId(STATUS_PAGE_OVERVIEW_OPEN_BUTTON_TEST_ID),
+      );
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        "https://status.company.com",
+        "_blank",
+        "noopener,noreferrer",
+      );
     });
   });
 });

@@ -88,10 +88,12 @@ function criteria(
 function decide(
   rules: Array<AutoRemediationRule> | null,
   serviceIds: Array<string> = [CHECKOUT, BILLING],
+  isFixOn: boolean = true,
 ): Map<string, TelemetryAiWork> {
   return TelemetryAiRules.decideForServices({
     isAiEnabled: true,
-    isLaneOn: true,
+    isInsightsOn: true,
+    isFixOn,
     rules,
     serviceIds,
     services: SERVICES,
@@ -306,11 +308,12 @@ describe("decideForServices - the decision", () => {
     expect(work.get(CHECKOUT)!.skip).toBeNull();
   });
 
-  test("Enable AI and the lane's switch come before any rule", () => {
+  test("Enable AI and the lane's insights switch come before any rule", () => {
     expect(
       TelemetryAiRules.decideForServices({
         isAiEnabled: false,
-        isLaneOn: true,
+        isInsightsOn: true,
+        isFixOn: true,
         rules: [rule()],
         serviceIds: [CHECKOUT],
         services: SERVICES,
@@ -319,7 +322,8 @@ describe("decideForServices - the decision", () => {
     expect(
       TelemetryAiRules.decideForServices({
         isAiEnabled: true,
-        isLaneOn: false,
+        isInsightsOn: false,
+        isFixOn: true,
         rules: [rule()],
         serviceIds: [CHECKOUT],
         services: SERVICES,
@@ -328,65 +332,117 @@ describe("decideForServices - the decision", () => {
   });
 });
 
-describe("the lane's switch", () => {
-  test("is the project's column, read strictly", () => {
-    const on: Project = new Project();
-    on.enableAutomaticProfileRemediation = true;
-    const off: Project = new Project();
-    off.enableAutomaticProfileRemediation = false;
-    const unread: Project = new Project();
+describe("the lane's two switches", () => {
+  test("insights and fix switches are the project's columns, read strictly, and fixing requires both", () => {
+    const insightsOnly: Project = new Project();
+    insightsOnly.enableProfileInsights = true;
+    insightsOnly.enableAutomaticProfileRemediation = false;
 
-    expect(TelemetryAiRules.isLaneOn(on, TelemetryAiLane.Profile)).toBe(true);
-    expect(TelemetryAiRules.isLaneOn(off, TelemetryAiLane.Profile)).toBe(false);
-    expect(TelemetryAiRules.isLaneOn(unread, TelemetryAiLane.Profile)).toBe(
-      false,
-    );
-    expect(TelemetryAiRules.getLanesOn(on)).toEqual([TelemetryAiLane.Profile]);
-    expect(TelemetryAiRules.getLanesOn(off)).toEqual([]);
-  });
-
-  test("each lane has its own: Traces' switch is not the Profiler's", () => {
-    const traces: Project = new Project();
-    traces.enableAutomaticTraceRemediation = true;
     const both: Project = new Project();
-    both.enableAutomaticTraceRemediation = true;
+    both.enableProfileInsights = true;
     both.enableAutomaticProfileRemediation = true;
 
-    expect(TelemetryAiRules.isLaneOn(traces, TelemetryAiLane.Trace)).toBe(true);
-    expect(TelemetryAiRules.isLaneOn(traces, TelemetryAiLane.Profile)).toBe(
+    const fixWithoutInsights: Project = new Project();
+    fixWithoutInsights.enableProfileInsights = false;
+    fixWithoutInsights.enableAutomaticProfileRemediation = true;
+
+    const unread: Project = new Project();
+
+    expect(
+      TelemetryAiRules.isInsightsOn(insightsOnly, TelemetryAiLane.Profile),
+    ).toBe(true);
+    expect(
+      TelemetryAiRules.isFixSwitchOn(insightsOnly, TelemetryAiLane.Profile),
+    ).toBe(false);
+    expect(
+      TelemetryAiRules.isFixOn(insightsOnly, TelemetryAiLane.Profile),
+    ).toBe(false);
+
+    expect(TelemetryAiRules.isInsightsOn(both, TelemetryAiLane.Profile)).toBe(
+      true,
+    );
+    expect(TelemetryAiRules.isFixOn(both, TelemetryAiLane.Profile)).toBe(true);
+
+    expect(
+      TelemetryAiRules.isInsightsOn(
+        fixWithoutInsights,
+        TelemetryAiLane.Profile,
+      ),
+    ).toBe(false);
+    expect(
+      TelemetryAiRules.isFixSwitchOn(
+        fixWithoutInsights,
+        TelemetryAiLane.Profile,
+      ),
+    ).toBe(true);
+    expect(
+      TelemetryAiRules.isFixOn(fixWithoutInsights, TelemetryAiLane.Profile),
+    ).toBe(false);
+
+    expect(TelemetryAiRules.isInsightsOn(unread, TelemetryAiLane.Profile)).toBe(
       false,
     );
-    expect(TelemetryAiRules.getLanesOn(traces)).toEqual([
+    expect(TelemetryAiRules.getLanesWithInsightsOn(insightsOnly)).toEqual([
+      TelemetryAiLane.Profile,
+    ]);
+    expect(TelemetryAiRules.getLanesWithInsightsOn(fixWithoutInsights)).toEqual(
+      [],
+    );
+  });
+
+  test("each lane has its own: Traces' insights switch is not the Profiler's", () => {
+    const traces: Project = new Project();
+    traces.enableTraceInsights = true;
+    const both: Project = new Project();
+    both.enableTraceInsights = true;
+    both.enableProfileInsights = true;
+
+    expect(TelemetryAiRules.isInsightsOn(traces, TelemetryAiLane.Trace)).toBe(
+      true,
+    );
+    expect(TelemetryAiRules.isInsightsOn(traces, TelemetryAiLane.Profile)).toBe(
+      false,
+    );
+    expect(TelemetryAiRules.getLanesWithInsightsOn(traces)).toEqual([
       TelemetryAiLane.Trace,
     ]);
-    expect(TelemetryAiRules.getLanesOn(both)).toEqual([
+    expect(TelemetryAiRules.getLanesWithInsightsOn(both)).toEqual([
       TelemetryAiLane.Profile,
       TelemetryAiLane.Trace,
     ]);
   });
 
-  test("Logs' switch is its own too", () => {
+  test("Logs' insights switch is its own too", () => {
     const logs: Project = new Project();
-    logs.enableAutomaticLogRemediation = true;
+    logs.enableLogInsights = true;
     const all: Project = new Project();
-    all.enableAutomaticProfileRemediation = true;
-    all.enableAutomaticTraceRemediation = true;
-    all.enableAutomaticLogRemediation = true;
+    all.enableProfileInsights = true;
+    all.enableTraceInsights = true;
+    all.enableLogInsights = true;
 
-    expect(TelemetryAiRules.isLaneOn(logs, TelemetryAiLane.Log)).toBe(true);
-    expect(TelemetryAiRules.isLaneOn(logs, TelemetryAiLane.Trace)).toBe(false);
-    expect(TelemetryAiRules.getLanesOn(logs)).toEqual([TelemetryAiLane.Log]);
-    expect(TelemetryAiRules.getLanesOn(all)).toEqual([
+    expect(TelemetryAiRules.isInsightsOn(logs, TelemetryAiLane.Log)).toBe(true);
+    expect(TelemetryAiRules.isInsightsOn(logs, TelemetryAiLane.Trace)).toBe(
+      false,
+    );
+    expect(TelemetryAiRules.getLanesWithInsightsOn(logs)).toEqual([
+      TelemetryAiLane.Log,
+    ]);
+    expect(TelemetryAiRules.getLanesWithInsightsOn(all)).toEqual([
       TelemetryAiLane.Profile,
       TelemetryAiLane.Trace,
       TelemetryAiLane.Log,
     ]);
   });
 
-  test("the project select reads Enable AI and every lane's switch", () => {
+  test("the project select reads Enable AI and every lane's insights and fix switches", () => {
     expect(TELEMETRY_AI_PROJECT_SELECT).toEqual({
       _id: true,
       enableAi: true,
+      enableProfileInsights: true,
+      enableTraceInsights: true,
+      enableExceptionInsights: true,
+      enableLogInsights: true,
+      enableMetricInsights: true,
       enableAutomaticProfileRemediation: true,
       enableAutomaticTraceRemediation: true,
       enableAutomaticExceptionRemediation: true,
@@ -560,6 +616,7 @@ describe("readRules and readServices", () => {
 
     const project: Project = new Project();
     project.enableAi = true;
+    project.enableProfileInsights = true;
     project.enableAutomaticProfileRemediation = true;
 
     const work: TelemetryAiWork | null =
@@ -590,37 +647,53 @@ describe("the Exceptions lane, and the kinds it shares with AI Insights", () => 
     jest.restoreAllMocks();
   });
 
-  function exceptionsProject(isOn: boolean | undefined): Project {
+  function exceptionsProject(
+    isOn: boolean | undefined,
+    isFixOn: boolean = false,
+  ): Project {
     const project: Project = new Project();
     project.enableAi = true;
     if (isOn !== undefined) {
-      project.enableAutomaticExceptionRemediation = isOn;
+      project.enableExceptionInsights = isOn;
     }
+    project.enableAutomaticExceptionRemediation = isFixOn;
     return project;
   }
 
-  test("its switch is the project's own column, read strictly", () => {
+  test("its insights and fix switches are the project's own columns, read strictly", () => {
     expect(
-      TelemetryAiRules.isLaneOn(
+      TelemetryAiRules.isInsightsOn(
         exceptionsProject(true),
         TelemetryAiLane.Exception,
       ),
     ).toBe(true);
     expect(
-      TelemetryAiRules.isLaneOn(
+      TelemetryAiRules.isInsightsOn(
         exceptionsProject(false),
         TelemetryAiLane.Exception,
       ),
     ).toBe(false);
     expect(
-      TelemetryAiRules.isLaneOn(
+      TelemetryAiRules.isInsightsOn(
         exceptionsProject(undefined),
         TelemetryAiLane.Exception,
       ),
     ).toBe(false);
-    expect(TelemetryAiRules.getLanesOn(exceptionsProject(true))).toEqual([
-      TelemetryAiLane.Exception,
-    ]);
+    expect(
+      TelemetryAiRules.getLanesWithInsightsOn(exceptionsProject(true)),
+    ).toEqual([TelemetryAiLane.Exception]);
+
+    // Shared exception types yield to AI Insights' fix sweep while Exceptions PR fixing is off.
+    expect(
+      TelemetryAiRules.getInsightTypesFixedByLanes(
+        exceptionsProject(true, false),
+      ),
+    ).not.toContain(AIInsightType.NewException);
+    expect(
+      TelemetryAiRules.getInsightTypesFixedByLanes(
+        exceptionsProject(true, true),
+      ),
+    ).toContain(AIInsightType.NewException);
   });
 
   test("a new or rising exception is the lane's while its switch is on, and AI Insights' while it is off", () => {
@@ -756,11 +829,21 @@ describe("the Exceptions lane, and the kinds it shares with AI Insights", () => 
     const work: TelemetryAiWork | null =
       await TelemetryAiRules.decideForInsight({
         insight,
-        project: exceptionsProject(true),
+        project: exceptionsProject(true, true),
       });
 
     expect(work?.skip).toBeNull();
     expect(work?.fix).toBe(AiRuleFix.AskFirst);
+
+    const insightsOnlyWork: TelemetryAiWork | null =
+      await TelemetryAiRules.decideForInsight({
+        insight,
+        project: exceptionsProject(true, false),
+      });
+
+    expect(insightsOnlyWork?.skip).toBeNull();
+    expect(insightsOnlyWork?.investigate).toBe(true);
+    expect(insightsOnlyWork?.fix).toBe(AiRuleFix.DoNotFix);
     expect(
       (
         (readRules.mock.calls[0]![0] as unknown as JSONObject)[

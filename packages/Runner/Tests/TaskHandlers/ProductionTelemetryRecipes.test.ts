@@ -24,6 +24,7 @@
 import FixExceptionTaskHandler from "../../TaskHandlers/FixExceptionTaskHandler";
 import FixFromIncidentTaskHandler from "../../TaskHandlers/FixFromIncidentTaskHandler";
 import FixPerformanceTaskHandler from "../../TaskHandlers/FixPerformanceTaskHandler";
+import FixRumUxTaskHandler from "../../TaskHandlers/FixRumUxTaskHandler";
 import FixSensitiveDataInTelemetryTaskHandler from "../../TaskHandlers/FixSensitiveDataInTelemetryTaskHandler";
 import GitHubPullRequestReviewTaskHandler from "../../TaskHandlers/GitHubPullRequestReviewTaskHandler";
 import ImproveExceptionHandlingTaskHandler from "../../TaskHandlers/ImproveExceptionHandlingTaskHandler";
@@ -319,6 +320,7 @@ describe("the recipes that ask for production telemetry", () => {
       "FixSensitiveDataInTelemetry",
       new FixSensitiveDataInTelemetryTaskHandler(),
     ],
+    ["FixRumUx", new FixRumUxTaskHandler()],
   ])("%s does not ask", (_name: string, handler: BaseTaskHandler) => {
     expect(
       (handler as unknown as { usesProductionTelemetry: boolean })

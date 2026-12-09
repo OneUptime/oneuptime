@@ -3,11 +3,25 @@ import CertificateOrderLock from "./CertificateOrderLock";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import OneUptimeDate from "../../../Types/Date";
+import CertificateOrderFailureCauseUtil, {
+  CertificateOrderFailureCause,
+} from "../../../Types/CustomDomain/CertificateOrderFailureCause";
 
 export interface CertificateOrderFailure {
   // What the order threw, as the person who placed it was told.
   error: string;
+  /*
+   * What OneUptime read in the failure (CertificateOrderError, #12969), so
+   * whose move it is can be told (CertificateOrderFailureCauseUtil). Left
+   * out of a record kept before it was recorded.
+   */
+  cause?: CertificateOrderFailureCause | undefined;
   failedAt: Date;
+  /*
+   * When the first of the failures in a row happened (#12983); a record
+   * kept before it was recorded has only failedAt.
+   */
+  firstFailedAt?: Date | undefined;
   // How many orders for the name have failed in a row.
   failures: number;
 }
@@ -112,6 +126,7 @@ export default class CertificateOrderFailures {
   public static async record(data: {
     domain: string;
     error: string;
+    cause?: CertificateOrderFailureCause | undefined;
     now: Date;
   }): Promise<void> {
     const name: string = CertificateOrderFailures.normalizeDomain(data.domain);
@@ -127,6 +142,9 @@ export default class CertificateOrderFailures {
           data.error.trim() ||
           "We could not order an SSL certificate for this domain.",
         failedAt: data.now,
+        firstFailedAt: previous
+          ? previous.firstFailedAt || previous.failedAt
+          : data.now,
         failures: (previous?.failures || 0) + 1,
       };
 
@@ -135,7 +153,9 @@ export default class CertificateOrderFailures {
         name,
         JSON.stringify({
           error: failure.error,
+          ...(data.cause ? { cause: data.cause } : {}),
           failedAt: failure.failedAt.toISOString(),
+          firstFailedAt: failure.firstFailedAt!.toISOString(),
           failures: failure.failures,
         }),
         {
@@ -264,7 +284,9 @@ export default class CertificateOrderFailures {
     try {
       const json: {
         error?: unknown;
+        cause?: unknown;
         failedAt?: unknown;
+        firstFailedAt?: unknown;
         failures?: unknown;
       } = JSON.parse(value);
 
@@ -275,10 +297,17 @@ export default class CertificateOrderFailures {
       }
 
       const failures: number = Number(json.failures);
+      const cause: CertificateOrderFailureCause | null =
+        CertificateOrderFailureCauseUtil.read(json.cause);
+      const firstFailedAt: Date = new Date(String(json.firstFailedAt));
 
       return {
         error: json.error,
+        ...(cause ? { cause: cause } : {}),
         failedAt: failedAt,
+        ...(isNaN(firstFailedAt.getTime())
+          ? {}
+          : { firstFailedAt: firstFailedAt }),
         failures: Number.isFinite(failures) && failures > 0 ? failures : 1,
       };
     } catch {

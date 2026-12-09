@@ -214,6 +214,50 @@ export default class Phone extends DatabaseProperty {
     return "US"; // Default to US if unknown
   }
 
+  /*
+   * E.164's two-digit country calling codes: +1 and +7 are one digit, and
+   * every code not listed here is three (+353, +880).
+   */
+  private static readonly TWO_DIGIT_CALLING_CODES: ReadonlyArray<string> = (
+    "20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 " +
+    "56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98"
+  ).split(" ");
+
+  /*
+   * The country calling code a number is written with (#13031): "+1" for
+   * "+14155550100", "+44" for "+447700900100", "+353" for an Irish number;
+   * null for one not written with its "+" and country code, which does not
+   * say. +1 is the North American Numbering Plan as a whole: the US,
+   * Canada and much of the Caribbean.
+   */
+  public static getCallingCode(
+    phoneNumber: Phone | string | null | undefined,
+  ): string | null {
+    const written: string = (phoneNumber || "").toString().trim();
+
+    if (!written.startsWith("+")) {
+      return null;
+    }
+
+    const digits: string = written.slice(1).replace(/[\s().-]/g, "");
+    // E.164: a country code, which never starts with 0, and 15 digits at most.
+    const e164Digits: RegExp = /^[1-9]\d{6,14}$/;
+
+    if (!e164Digits.test(digits)) {
+      return null;
+    }
+
+    if (digits.startsWith("1") || digits.startsWith("7")) {
+      return `+${digits.slice(0, 1)}`;
+    }
+
+    const twoDigits: string = digits.slice(0, 2);
+
+    return Phone.TWO_DIGIT_CALLING_CODES.includes(twoDigits)
+      ? `+${twoDigits}`
+      : `+${digits.slice(0, 3)}`;
+  }
+
   /**
    * Extract area code from a phone number
    * Currently only supports US/Canada (+1) numbers

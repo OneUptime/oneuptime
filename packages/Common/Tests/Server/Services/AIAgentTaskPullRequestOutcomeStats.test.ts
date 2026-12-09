@@ -249,11 +249,11 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
   test("tells each kind of fix apart, the exception fixes being what the others leave", async () => {
     mockCounts({
       open: 0,
-      merged: 30,
+      merged: 52,
       closed: 0,
-      verifiedInProduction: 12,
-      regressedInProduction: 5,
-      unverifiableInProduction: 9,
+      verifiedInProduction: 24,
+      regressedInProduction: 11,
+      unverifiableInProduction: 15,
       byCheck: {
         [FixProductionCheck.Performance]: {
           [FixProductionStatus.Verified]: 3,
@@ -275,6 +275,40 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         },
         [FixProductionCheck.StoreConfiguration]: {
           [FixProductionStatus.Verified]: 1,
+        },
+        // Telemetry AI lane checks (#13177).
+        [FixProductionCheck.Profile]: {
+          [FixProductionStatus.Verified]: 2,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        [FixProductionCheck.LogPattern]: {
+          [FixProductionStatus.Verified]: 3,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        [FixProductionCheck.MetricHealth]: {
+          [FixProductionStatus.Verified]: 1,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // RUM UX regression checks (#13208).
+        [FixProductionCheck.RumUx]: {
+          [FixProductionStatus.Verified]: 2,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // FinOps-to-Code right-sizing check (#13211).
+        [FixProductionCheck.CostOptimization]: {
+          [FixProductionStatus.Verified]: 2,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // Self-improving AI app LLM quality check (#13210).
+        [FixProductionCheck.LlmQuality]: {
+          [FixProductionStatus.Verified]: 2,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
         },
       },
     });
@@ -316,9 +350,39 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         regressed: 0,
         unverifiable: 0,
       },
+      [FixProductionCheck.Profile]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
+      [FixProductionCheck.LogPattern]: {
+        verified: 3,
+        regressed: 1,
+        unverifiable: 1,
+      },
+      [FixProductionCheck.MetricHealth]: {
+        verified: 1,
+        regressed: 1,
+        unverifiable: 1,
+      },
+      [FixProductionCheck.RumUx]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
+      [FixProductionCheck.CostOptimization]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
+      [FixProductionCheck.LlmQuality]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
     });
-    expect(stats.verifiedInProduction).toBe(12);
-    expect(stats.regressedInProduction).toBe(5);
+    expect(stats.verifiedInProduction).toBe(24);
+    expect(stats.regressedInProduction).toBe(11);
   });
 
   test("throws without a tenant", async () => {

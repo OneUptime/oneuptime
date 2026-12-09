@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-Agenten läser ett PowerStore-kluster genom Dells PowerStore Metrics Exporter, version `powerstore-metrics-exporter_v1.0.3`. Dell publicerar den som binärfil, inte som avbild, så tjänsten `powerstore-exporter` bygger vid första starten den avbild Dell dokumenterar från `powerstore-exporter.Dockerfile` och kontrollerar binärfilens SHA-256; det bygget behöver `quay.io` och `github.com` en gång.
+Agenten läser ett PowerStore-kluster genom Dells PowerStore Metrics Exporter, version `powerstore-metrics-exporter_v1.0.3`. Dell publicerar den som binärfil, inte som avbild, så tjänsten `powerstore-exporter` bygger vid första starten den avbild Dell dokumenterar från `powerstore-exporter.Dockerfile` och kontrollerar binärfilens SHA-256; det bygget behöver `public.ecr.aws` och `github.com` en gång.
 
 Dells exportör loggar in med användarnamn och lösenord, eftersom PowerStore inte har API-token. Lägg i PowerStore Manager under _Settings → Users_ till en lokal användare enbart för agenten, med rollen **Storage Operator**: exportören läser prestandan från PowerStores femminutersarkiv med massmätvärden, som den själv slår på och som PowerStoreOS 4.1 och senare kräver, och enligt Dells README kan rollen Operator inte slå på det. På en äldre PowerStoreOS räcker den skrivskyddade rollen **Operator** med `POWERSTORE_BULK_METRICS=false`. Bara exportören läser lösenordet, från `.env`.
 

@@ -14,8 +14,10 @@ import path from "path";
  * look up, read from them here:
  *
  *   - in TypeScript, a translationKey("...") marker, a translateText("..."),
- *     translateTemplate("...") call, and a translatePlural({ one: "...",
- *     other: "..." }) call, in double quotes or single ones;
+ *     translateTemplate("...") call, a translatePlural({ one: "...",
+ *     other: "..." }) call, and a plural a module keeps with its two forms
+ *     marked, { one: translationKey("..."), other: translationKey("...") },
+ *     in double quotes or single ones;
  *   - in an email template, the email language helpers
  *     (Notification/Utils/EmailLanguage): t, tHtml, tt, ttHtml, ttMailtoHtml
  *     and tp.
@@ -244,6 +246,15 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * asked, what can be undone - and the answer to their press.
    */
   "packages/Common/Utils/SecurityPlaybook/SecurityPlaybookApprovalWords.ts",
+  /*
+   * What a capacity check found (#12803), in the email that tells each
+   * master admin of it in the language on their account
+   * (Workers/Jobs/InstanceHealth/InstanceCapacityNotification): what is
+   * running out, how close it is, when it runs out, its limit and the
+   * setting that gives it more room, as OneUptime Health > Capacity says.
+   */
+  "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
+  "packages/Common/Types/InstanceCapacity/QueueWait.ts",
   "packages/App/FeatureSet/Workers/Jobs",
   "packages/App/FeatureSet/Notification/Templates",
   // Sentences the Dashboard writes too, worded as it words them (above).
@@ -312,6 +323,27 @@ const TYPESCRIPT_KEY_CALL: RegExp = new RegExp(
 
 const TYPESCRIPT_PLURAL_CALL: RegExp = new RegExp(
   `\\btranslatePlural\\(\\s*\\{\\s*one:\\s*${TYPESCRIPT_STRING_LITERAL},\\s*other:\\s*${TYPESCRIPT_STRING_LITERAL}`,
+  "g",
+);
+
+/*
+ * A plural a module keeps as a constant, its two forms marked as keys as
+ * the frontends write them (#13096):
+ *
+ *   { one: translationKey("{{count}} second"),
+ *     other: translationKey("{{count}} seconds") }
+ *
+ * It is one sentence: the key "{{count}} seconds", its one form under the
+ * key plus "_one", which the translator reads for a count the language
+ * calls one - never two keys of their own, as the Dashboard's extractor
+ * reads it too (ExtractStrings' getPluralForms). Read with either form
+ * first, across lines and with the trailing commas Prettier writes. Three
+ * groups a form: its name, then TYPESCRIPT_STRING_LITERAL's two.
+ */
+const TYPESCRIPT_MARKED_FORM: string = `(one|other):\\s*translationKey\\(\\s*${TYPESCRIPT_STRING_LITERAL}\\s*,?\\s*\\)`;
+
+const TYPESCRIPT_MARKED_PLURAL: RegExp = new RegExp(
+  `\\{\\s*${TYPESCRIPT_MARKED_FORM}\\s*,\\s*${TYPESCRIPT_MARKED_FORM}\\s*,?\\s*\\}`,
   "g",
 );
 
@@ -386,7 +418,42 @@ export const findKeysInSource: (data: {
     ? TEMPLATE_PLURAL_CALL
     : TYPESCRIPT_PLURAL_CALL;
 
+  // The plurals kept with their forms marked, and where each is written.
+  const markedPlurals: Array<ServerTextKey> = [];
+  const markedSpans: Array<{ start: number; end: number }> = [];
+
+  if (!isTemplate) {
+    for (const match of data.text.matchAll(TYPESCRIPT_MARKED_PLURAL)) {
+      // { one: ..., one: ... } is no plural: its forms stay keys of their own.
+      if (match[1] === match[4]) {
+        continue;
+      }
+
+      const first: string = readTypeScriptLiteral(match, 2);
+      const second: string = readTypeScriptLiteral(match, 5);
+      const start: number = match.index || 0;
+
+      markedPlurals.push({
+        key: match[1] === "other" ? first : second,
+        one: match[1] === "one" ? first : second,
+        file: data.file,
+      });
+      markedSpans.push({ start: start, end: start + match[0].length });
+    }
+  }
+
   for (const match of data.text.matchAll(keyCall)) {
+    const at: number = match.index || 0;
+
+    // A marked plural's form is read with its plural, not as a key.
+    if (
+      markedSpans.some((span: { start: number; end: number }): boolean => {
+        return at >= span.start && at < span.end;
+      })
+    ) {
+      continue;
+    }
+
     keys.push({
       key: isTemplate
         ? readLiteral(match[1] || "")
@@ -406,6 +473,8 @@ export const findKeysInSource: (data: {
       file: data.file,
     });
   }
+
+  keys.push(...markedPlurals);
 
   return keys;
 };
@@ -590,26 +659,55 @@ export const withDashboardWordings: (data: {
 /*
  * Writes en.json from the sources and every other language aligned to it,
  * the sentences shared with the Dashboard worded as the Dashboard words
- * them. Returns the files that changed.
+ * them. When dryRun is true, nothing is written; the returned list names
+ * every file that would change.
  */
-export const syncServerLocales: () => Array<string> = (): Array<string> => {
+export interface SyncServerLocalesOptions {
+  dryRun?: boolean | undefined;
+  localesDirectory?: string | undefined;
+}
+
+export const syncServerLocales: (
+  options?: SyncServerLocalesOptions,
+) => Array<string> = (options?: SyncServerLocalesOptions): Array<string> => {
+  const dryRun: boolean = Boolean(options?.dryRun);
+  const localesDirectory: string =
+    options?.localesDirectory || SERVER_LOCALES_DIRECTORY;
   const keys: Array<ServerTextKey> = findServerTextKeys();
   const english: LocaleDictionary = buildEnglishLocale(keys);
   const sharedKeys: Set<string> = getDashboardSharedKeys(keys);
   const changed: Array<string> = [];
 
+  const fileFor: (language: string) => string = (language: string): string => {
+    return path.join(localesDirectory, `${language}.json`);
+  };
+
+  const readExisting: (language: string) => LocaleDictionary = (
+    language: string,
+  ): LocaleDictionary => {
+    const file: string = fileFor(language);
+
+    if (!fs.existsSync(file)) {
+      return {};
+    }
+
+    return JSON.parse(fs.readFileSync(file, "utf8")) as LocaleDictionary;
+  };
+
   const write: (language: string, dictionary: LocaleDictionary) => void = (
     language: string,
     dictionary: LocaleDictionary,
   ): void => {
-    const file: string = getLocalePath(language);
+    const file: string = fileFor(language);
     const text: string = toLocaleText(dictionary);
     const before: string | null = fs.existsSync(file)
       ? fs.readFileSync(file, "utf8")
       : null;
 
     if (before !== text) {
-      fs.writeFileSync(file, text);
+      if (!dryRun) {
+        fs.writeFileSync(file, text);
+      }
       changed.push(path.relative(REPOSITORY_ROOT, file));
     }
   };
@@ -623,7 +721,7 @@ export const syncServerLocales: () => Array<string> = (): Array<string> => {
         english: english,
         locale: withDashboardWordings({
           english: english,
-          locale: readLocale(language),
+          locale: readExisting(language),
           dashboard: readDashboardLocale(language),
           sharedKeys: sharedKeys,
         }),

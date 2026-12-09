@@ -2,6 +2,9 @@
 
 Point the help OneUptime offers at your own team: the support address, chat and help page people see, where **Give feedback** goes, what single sign-on says to someone who needs an invitation, and the prompts to get the mobile app. Each one can stay on OneUptime's own, point at an address or link of yours, or be hidden.
 
+> [!NOTE]
+> Help and Support customisation is part of the [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). The Community Edition has no **Help and Support** page, and every place uses OneUptime's defaults.
+
 :::cards
 - [Change where help goes](#change-where-help-goes): One page in the Admin Dashboard.
 - [What each setting changes](#what-each-setting-changes): Every place, its default and its choices.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Each value is checked as the page checks it. One that would be refused, such as a `javascript:` link, is left out, and the page and the server's log say why. The others are still set.
 - Leave a value empty to keep OneUptime's default. `true` and `false` work for the two switches too.
 - The page marks each setting that came from your configuration, until you change it.
+
+## Without a License
+
+After the trial or the grace period, with no valid license or one that leaves help and support settings out, the settings cannot be changed and every place returns to OneUptime's defaults. Your saved settings are kept and apply again as soon as a license is activated. On the Community Edition image, OneUptime's defaults always apply: saved values stay in the database and apply again when you switch back.
 
 ## Next Steps
 

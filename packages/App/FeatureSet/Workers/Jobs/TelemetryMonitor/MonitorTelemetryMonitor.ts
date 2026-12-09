@@ -146,6 +146,7 @@ import MetricType from "Common/Models/DatabaseModels/MetricType";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import Dictionary from "Common/Types/Dictionary";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
+import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
 import MetricZeroFill, {
   MetricZeroFillOptions,
@@ -254,6 +255,7 @@ import {
   forEachKeysetPage,
   forEachWithConcurrency,
 } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 import TelemetryQueueService, {
   TelemetryMonitorEvaluationJobData,
 } from "../../../Telemetry/Services/Queue/TelemetryQueueService";
@@ -266,6 +268,7 @@ import {
 } from "./MetricSeriesArrivals";
 import { readResourceStillReporting } from "./ResourceStillReporting";
 import { monitorPromQLMetric } from "./PromQLMetricMonitor";
+import { getPromQLMonitorExpressionProblem } from "Common/Utils/PromQL/PromQLMonitorExpression";
 
 /*
  * How a VMware, Storage Array or XCP-ng step's resource filters become
@@ -469,12 +472,16 @@ const waitUntil: (data: {
 /*
  * Queues one step's evaluations: stamps its monitors (those another run
  * has queued since are left out), queues the evaluation of each one
- * stamped, and makes due again any whose job the queue refused.
+ * stamped, and makes due again any whose job the queue refused. Those are
+ * told to the run's report: the run ends as failed (#13052), and a queue
+ * that refuses every evaluation is not a scheduler that runs fine.
  */
 const dispatchTelemetryStep: (
   step: Array<TelemetryDispatch>,
+  report: CronRunReport,
 ) => Promise<number> = async (
   step: Array<TelemetryDispatch>,
+  report: CronRunReport,
 ): Promise<number> => {
   const dispatchedAt: Date = OneUptimeDate.getCurrentDate();
 
@@ -566,6 +573,8 @@ const dispatchTelemetryStep: (
     await forEachWithConcurrency<TelemetryDispatch>({
       items: toQueue,
       concurrency: TELEMETRY_SCHEDULE_ENQUEUE_CONCURRENCY,
+      report: report,
+      what: "telemetry monitor evaluations to queue",
       work: (entry: TelemetryDispatch): Promise<void> => {
         return TelemetryQueueService.addTelemetryMonitorEvaluationJob({
           monitorId: entry.monitor.id!,
@@ -637,8 +646,10 @@ const dispatchTelemetryStep: (
  */
 export const enqueueDueTelemetryMonitorEvaluationJobs: (
   deadline?: JobDeadline,
+  report?: CronRunReport,
 ) => Promise<void> = async (
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<void> => {
   logger.debug("Checking TelemetryMonitor:MonitorTelemetryMonitor", {
     service: "workers",
@@ -756,7 +767,7 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
         readyNow.sort((a: TelemetryDispatch, b: TelemetryDispatch): number => {
           return a.queueAtMs - b.queueAtMs;
         });
-        queued += await dispatchTelemetryStep(readyNow);
+        queued += await dispatchTelemetryStep(readyNow, report);
         steps++;
       }
     },
@@ -806,7 +817,7 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
       break;
     }
 
-    queued += await dispatchTelemetryStep(step);
+    queued += await dispatchTelemetryStep(step, report);
     steps++;
   }
 
@@ -852,6 +863,142 @@ export const getTelemetryEvaluationWindowEnd: (data: {
   return data.now;
 };
 
+/*
+ * Resolves a safe MetricsViewConfig for any metric-backed monitor step.
+ * Persisted step JSON is not schema-checked, so a step written by the API,
+ * Terraform, or an older build can carry a config whose `metricViewConfig`
+ * or `queryConfigs` is missing or null. Normalizing here prevents uncaught
+ * TypeErrors inside every metric-backed evaluator.
+ */
+const getNormalizedMetricViewConfig: (
+  metricViewConfig: MetricsViewConfig | undefined | null,
+) => MetricsViewConfig = (
+  metricViewConfig: MetricsViewConfig | undefined | null,
+): MetricsViewConfig => {
+  if (
+    metricViewConfig &&
+    Array.isArray(metricViewConfig.queryConfigs) &&
+    Array.isArray(metricViewConfig.formulaConfigs) &&
+    metricViewConfig.queryConfigs.every(Boolean) &&
+    metricViewConfig.formulaConfigs.every(Boolean)
+  ) {
+    return metricViewConfig;
+  }
+
+  return {
+    queryConfigs: Array.isArray(metricViewConfig?.queryConfigs)
+      ? metricViewConfig.queryConfigs.filter(
+          (
+            queryConfig: MetricQueryConfigData | null | undefined,
+          ): queryConfig is MetricQueryConfigData => {
+            return Boolean(queryConfig);
+          },
+        )
+      : [],
+    formulaConfigs: Array.isArray(metricViewConfig?.formulaConfigs)
+      ? metricViewConfig.formulaConfigs.filter(
+          (
+            formulaConfig: MetricFormulaConfigData | null | undefined,
+          ): formulaConfig is MetricFormulaConfigData => {
+            return Boolean(formulaConfig);
+          },
+        )
+      : [],
+  };
+};
+
+/*
+ * Checks whether a telemetry monitor step has a permanently un-evaluable
+ * configuration problem — e.g. a metric-backed monitor saved without its
+ * type-specific sub-config (issue #13009), or a PromQL step saved with an
+ * empty or unparseable expression. Signal types with meaningful default
+ * queries (Logs, Traces, Exceptions, Profiles, SecurityEvents, Llm) fall back
+ * to their defaults inside their evaluators and always return null here.
+ *
+ * Used by processTelemetryMonitorEvaluationFromQueue to skip cleanly instead
+ * of throwing, retrying 3 times every evaluation cycle, and filling the
+ * TelemetryMonitorEvaluation failed queue with unrecoverable errors.
+ */
+export const getTelemetryMonitorStepConfigProblem: (data: {
+  monitorType: MonitorType;
+  monitorStep: MonitorStep;
+}) => string | null = (data: {
+  monitorType: MonitorType;
+  monitorStep: MonitorStep;
+}): string | null => {
+  const stepData: MonitorStep["data"] = data.monitorStep.data;
+
+  switch (data.monitorType) {
+    case MonitorType.Logs:
+    case MonitorType.SecurityEvents:
+    case MonitorType.Llm:
+    case MonitorType.Traces:
+    case MonitorType.Exceptions:
+    case MonitorType.Profiles:
+      return null;
+    case MonitorType.Metrics: {
+      const metricMonitorConfig: MonitorStepMetricMonitor | undefined =
+        stepData?.metricMonitor;
+
+      if (!metricMonitorConfig) {
+        return "Metric config is missing";
+      }
+
+      if (MonitorStepMetricMonitorUtil.isPromQL(metricMonitorConfig)) {
+        return getPromQLMonitorExpressionProblem(
+          MonitorStepMetricMonitorUtil.getPromQLQuery(metricMonitorConfig),
+        );
+      }
+
+      return null;
+    }
+    case MonitorType.Kubernetes:
+      return stepData?.kubernetesMonitor
+        ? null
+        : "Kubernetes monitor config is missing";
+    case MonitorType.Docker:
+      return stepData?.dockerMonitor
+        ? null
+        : "Docker monitor config is missing";
+    case MonitorType.Host:
+      return stepData?.hostMonitor ? null : "Host monitor config is missing";
+    case MonitorType.Podman:
+      return stepData?.podmanMonitor
+        ? null
+        : "Podman monitor config is missing";
+    case MonitorType.Proxmox:
+      return stepData?.proxmoxMonitor
+        ? null
+        : "Proxmox monitor config is missing";
+    case MonitorType.OpenStack:
+      return stepData?.openstackMonitor
+        ? null
+        : "OpenStack monitor config is missing";
+    case MonitorType.VMware:
+      return stepData?.vmwareMonitor
+        ? null
+        : "VMware monitor config is missing";
+    case MonitorType.XcpNg:
+      return stepData?.xcpNgMonitor
+        ? null
+        : "This XCP-ng monitor step has no XCP-ng settings. Edit the monitor and pick its XCP-ng pool.";
+    case MonitorType.IoTDevice:
+      return stepData?.iotMonitor ? null : "IoT monitor config is missing";
+    case MonitorType.DockerSwarm:
+      return stepData?.dockerSwarmMonitor
+        ? null
+        : "Docker Swarm monitor config is missing";
+    case MonitorType.Ceph:
+      return stepData?.cephMonitor ? null : "Ceph monitor config is missing";
+    case MonitorType.StorageArray:
+      return stepData?.storageArrayMonitor
+        ? null
+        : "Storage Array monitor config is missing";
+    default:
+      return "Monitor type is not supported";
+  }
+};
+
 export const processTelemetryMonitorEvaluationFromQueue: (
   data: TelemetryMonitorEvaluationJobData,
 ) => Promise<void> = async (
@@ -890,12 +1037,63 @@ export const processTelemetryMonitorEvaluationFromQueue: (
     return;
   }
 
+  if (!monitor.projectId) {
+    logger.warn(
+      `Telemetry monitor ${data.monitorId} has no projectId. Skipping evaluation.`,
+      {
+        service: "workers",
+        monitorId: monitor.id.toString(),
+      },
+    );
+    return;
+  }
+
+  // Monitor type changed to a non-telemetry type (or is missing) since the job was queued.
   if (
-    !monitor.monitorSteps ||
-    !monitor.monitorSteps.data?.monitorStepsInstanceArray?.length ||
-    monitor.monitorSteps.data.monitorStepsInstanceArray.length === 0
+    !monitor.monitorType ||
+    !MonitorTypeHelper.isTelemetryMonitor(monitor.monitorType)
   ) {
+    logger.debug(
+      `Telemetry monitor ${data.monitorId} has unsupported telemetry monitor type "${String(monitor.monitorType)}". Skipping evaluation.`,
+      {
+        service: "workers",
+        projectId: monitor.projectId.toString(),
+        monitorId: monitor.id.toString(),
+      },
+    );
+    return;
+  }
+
+  const firstStep: MonitorStep | undefined =
+    monitor.monitorSteps?.data?.monitorStepsInstanceArray?.[0];
+
+  if (!firstStep || !firstStep.data) {
     logger.debug(`Telemetry monitor ${data.monitorId} has no steps. Skipping.`);
+    return;
+  }
+
+  /*
+   * A metric-backed monitor saved without its type-specific sub-config (or
+   * a PromQL monitor saved with an empty/unparseable expression) has nothing
+   * valid to evaluate. Throwing here would fail the BullMQ job, retry it 3
+   * times every interval, and fill the TelemetryMonitorEvaluation failed
+   * queue indefinitely (issue #13009). Skip cleanly and leave the monitor's
+   * status and open records untouched until the monitor is configured.
+   */
+  const configProblem: string | null = getTelemetryMonitorStepConfigProblem({
+    monitorType: monitor.monitorType,
+    monitorStep: firstStep,
+  });
+
+  if (configProblem) {
+    logger.warn(
+      `Telemetry monitor ${data.monitorId} (${monitor.monitorType}) cannot be evaluated: ${configProblem}. Skipping evaluation until the monitor is configured.`,
+      {
+        service: "workers",
+        projectId: monitor.projectId.toString(),
+        monitorId: monitor.id.toString(),
+      },
+    );
     return;
   }
 
@@ -906,9 +1104,9 @@ export const processTelemetryMonitorEvaluationFromQueue: (
    */
   const monitorStep: MonitorStep =
     await InfrastructureResourceBinding.resolveForEvaluation({
-      projectId: monitor.projectId!,
-      monitorType: monitor.monitorType!,
-      monitorStep: monitor.monitorSteps.data.monitorStepsInstanceArray[0]!,
+      projectId: monitor.projectId,
+      monitorType: monitor.monitorType,
+      monitorStep: firstStep,
     });
 
   /*
@@ -2855,8 +3053,12 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
   // Where a read was cut at its row limit - see getCutReadCompleteFrom.
   let dataCompleteFrom: Date | undefined = undefined;
 
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    metricMonitorConfig.metricViewConfig,
+  );
+
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    metricMonitorConfig.metricViewConfig.queryConfigs,
+    metricViewConfig.queryConfigs,
   );
 
   /*
@@ -2877,11 +3079,11 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
   const aggregatesWholeWindow: boolean =
     MonitorStepMetricMonitorUtil.aggregatesWholeWindow(metricMonitorConfig);
 
-  for (const queryConfig of metricMonitorConfig.metricViewConfig.queryConfigs) {
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const query: Query<Metric> = {
       projectId: data.projectId,
       time: startAndEndDate,
-      name: queryConfig.metricQueryData.filterData.metricName,
+      name: queryConfig.metricQueryData?.filterData?.metricName,
     };
 
     if (
@@ -2904,8 +3106,8 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     /*
@@ -2945,7 +3147,7 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
       // A row per series and bucket when grouped (GROUPED_READ_ROW_LIMIT).
       limit: readRowLimit,
       skip: 0,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       groupByAttributeKeys:
         groupByAttributeKeys.length > 0 ? groupByAttributeKeys : undefined,
       /*
@@ -3015,7 +3217,7 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
    * than silently summing bytes with kilobytes.
    */
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -3031,7 +3233,7 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
@@ -3045,9 +3247,8 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices(
       {
-        queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
-        formulaConfigs:
-          metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+        queryConfigs: metricViewConfig.queryConfigs,
+        formulaConfigs: metricViewConfig.formulaConfigs || [],
         aggregatedResults: resultsInDisplayUnit,
         projectId: data.projectId,
         zeroFill: zeroFill,
@@ -3059,9 +3260,8 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices(
           {
-            queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
-            formulaConfigs:
-              metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+            queryConfigs: metricViewConfig.queryConfigs,
+            formulaConfigs: metricViewConfig.formulaConfigs || [],
             perQueryResults: resultsInDisplayUnit,
             perQueryArrivals: perQueryArrivals,
             attributeKeys: groupByAttributeKeys,
@@ -3102,8 +3302,8 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     monitorStep: data.monitorStep,
     seriesBreakdown,
     groupByAttributeKeys,
-    queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
-    formulaConfigs: metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+    queryConfigs: metricViewConfig.queryConfigs,
+    formulaConfigs: metricViewConfig.formulaConfigs || [],
     projectId: data.projectId,
   });
 
@@ -3111,8 +3311,8 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     monitorStep: data.monitorStep,
     seriesBreakdown,
     groupByAttributeKeys,
-    queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
-    formulaConfigs: metricMonitorConfig.metricViewConfig.formulaConfigs || [],
+    queryConfigs: metricViewConfig.queryConfigs,
+    formulaConfigs: metricViewConfig.formulaConfigs || [],
     projectId: data.projectId,
   });
 
@@ -3125,13 +3325,13 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
    */
   return {
     projectId: data.projectId,
-    metricViewConfig: metricMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: metricMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     // An ungrouped step that asks is judged on its latest reading too.
@@ -3154,7 +3354,7 @@ export const monitorMetric: MonitorMetricFunction = async (data: {
     seriesBreakdown: seriesBreakdown,
     nativeUnitsByMetricName: buildNativeUnitsByMetricName({
       monitorType: MonitorType.Metrics,
-      queryConfigs: metricMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       declaredUnitsByMetricName: nativeUnitsByMetricName,
     }),
   };
@@ -3296,18 +3496,20 @@ type MonitorProfileFunction = (data: {
   evaluateUntil?: Date | undefined;
 }) => Promise<ProfileMonitorResponse>;
 
-const monitorProfile: MonitorProfileFunction = async (data: {
+export const monitorProfile: MonitorProfileFunction = async (data: {
   monitorStep: MonitorStep;
   monitorId: ObjectID;
   projectId: ObjectID;
   evaluateUntil?: Date | undefined;
 }): Promise<ProfileMonitorResponse> => {
-  const profileMonitorConfig: MonitorStepProfileMonitor | undefined =
-    data.monitorStep.data?.profileMonitor;
-
-  if (!profileMonitorConfig) {
-    throw new BadDataException("Profile monitor config is missing");
-  }
+  /*
+   * Fall back to the default config when the step was saved without a
+   * profileMonitor sub-config (see the equivalent note in monitorLogs). A
+   * missing config previously threw every cycle and left the monitor inert.
+   */
+  const profileMonitorConfig: MonitorStepProfileMonitor =
+    data.monitorStep.data?.profileMonitor ||
+    MonitorStepProfileMonitorUtil.getDefault();
 
   const analyticsQuery: Query<Profile> = MonitorStepProfileMonitorUtil.toQuery(
     profileMonitorConfig,
@@ -3405,8 +3607,12 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
     () => Promise<KubernetesResourceBreakdown | undefined>
   > = [];
 
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    kubernetesMonitorConfig.metricViewConfig,
+  );
+
   const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+    metricViewConfig.queryConfigs,
   );
 
   /*
@@ -3417,10 +3623,9 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
    */
   let finishedPodUids: Array<string> | undefined = undefined;
 
-  for (const queryConfig of kubernetesMonitorConfig.metricViewConfig
-    .queryConfigs) {
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -3503,15 +3708,15 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -3579,7 +3784,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -3594,7 +3799,7 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.Kubernetes,
-    queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -3605,16 +3810,15 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        kubernetesMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -3623,9 +3827,8 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            kubernetesMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -3640,22 +3843,21 @@ export const monitorKubernetes: MonitorKubernetesFunction = async (data: {
       monitorType: MonitorType.Kubernetes,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        kubernetesMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: kubernetesMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: kubernetesMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: kubernetesMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -3723,13 +3925,17 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
   // Where a read was cut at its row limit - see getCutReadCompleteFrom.
   let dataCompleteFrom: Date | undefined = undefined;
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    dockerMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    dockerMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of dockerMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -3779,15 +3985,15 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -3807,7 +4013,7 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -3822,15 +4028,15 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: dockerMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -3839,9 +4045,8 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            dockerMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -3856,21 +4061,21 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
       monitorType: MonitorType.Docker,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: dockerMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   return {
     projectId: data.projectId,
-    metricViewConfig: dockerMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: dockerMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -3879,7 +4084,7 @@ export const monitorDocker: MonitorDockerFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: buildNativeUnitsByMetricName({
       monitorType: MonitorType.Docker,
-      queryConfigs: dockerMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       declaredUnitsByMetricName: nativeUnitsByMetricName,
     }),
   };
@@ -3922,13 +4127,17 @@ export const monitorHost: MonitorHostFunction = async (data: {
   // Where a read was cut at its row limit - see getCutReadCompleteFrom.
   let dataCompleteFrom: Date | undefined = undefined;
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    hostMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    hostMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of hostMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -3965,15 +4174,15 @@ export const monitorHost: MonitorHostFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -3993,7 +4202,7 @@ export const monitorHost: MonitorHostFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -4008,15 +4217,15 @@ export const monitorHost: MonitorHostFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: hostMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -4025,9 +4234,8 @@ export const monitorHost: MonitorHostFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            hostMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -4050,21 +4258,21 @@ export const monitorHost: MonitorHostFunction = async (data: {
       monitorStep: data.monitorStep,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: hostMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   return {
     projectId: data.projectId,
-    metricViewConfig: hostMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: hostMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -4073,7 +4281,7 @@ export const monitorHost: MonitorHostFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: buildNativeUnitsByMetricName({
       monitorType: MonitorType.Host,
-      queryConfigs: hostMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       declaredUnitsByMetricName: nativeUnitsByMetricName,
     }),
   };
@@ -4116,13 +4324,17 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
   // Where a read was cut at its row limit - see getCutReadCompleteFrom.
   let dataCompleteFrom: Date | undefined = undefined;
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    podmanMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    podmanMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of podmanMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -4172,15 +4384,15 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -4200,7 +4412,7 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -4215,15 +4427,15 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: podmanMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -4232,9 +4444,8 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            podmanMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -4249,21 +4460,21 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
       monitorType: MonitorType.Podman,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: podmanMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   return {
     projectId: data.projectId,
-    metricViewConfig: podmanMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: podmanMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -4272,7 +4483,7 @@ export const monitorPodman: MonitorPodmanFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: buildNativeUnitsByMetricName({
       monitorType: MonitorType.Podman,
-      queryConfigs: podmanMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       declaredUnitsByMetricName: nativeUnitsByMetricName,
     }),
   };
@@ -4331,14 +4542,17 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
     () => Promise<ProxmoxResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    proxmoxMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of proxmoxMonitorConfig.metricViewConfig
-    .queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -4407,15 +4621,15 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -4473,7 +4687,7 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -4488,7 +4702,7 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.Proxmox,
-    queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -4499,16 +4713,15 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        proxmoxMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -4517,9 +4730,8 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            proxmoxMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -4534,22 +4746,21 @@ export const monitorProxmox: MonitorProxmoxFunction = async (data: {
       monitorType: MonitorType.Proxmox,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        proxmoxMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: proxmoxMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: proxmoxMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: proxmoxMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -4617,14 +4828,17 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
     () => Promise<OpenStackResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    openstackMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    openstackMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of openstackMonitorConfig.metricViewConfig
-    .queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -4674,8 +4888,8 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Max;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
@@ -4685,7 +4899,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
         metricName: metricName,
         groupByAttributeKeys: groupByAttributeKeys,
       }),
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -4752,7 +4966,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -4767,7 +4981,7 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.OpenStack,
-    queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -4778,16 +4992,15 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        openstackMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -4796,9 +5009,8 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
   const allSeries: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            openstackMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -4823,22 +5035,21 @@ export const monitorOpenStack: MonitorOpenStackFunction = async (data: {
       monitorType: MonitorType.OpenStack,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        openstackMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: openstackMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: openstackMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: openstackMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -4914,13 +5125,17 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
     () => Promise<VMwareResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    vmwareMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    vmwareMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of vmwareMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -4965,15 +5180,15 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -5035,7 +5250,7 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -5050,7 +5265,7 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.VMware,
-    queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -5061,15 +5276,15 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: vmwareMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -5078,9 +5293,8 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            vmwareMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -5095,21 +5309,21 @@ export const monitorVMware: MonitorVMwareFunction = async (data: {
       monitorType: MonitorType.VMware,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: vmwareMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: vmwareMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: vmwareMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: vmwareMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -5201,18 +5415,22 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
     xcpNgMonitorConfig.poolIdentifier,
   );
 
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    xcpNgMonitorConfig.metricViewConfig,
+  );
+
   const queryConfigs: Array<MetricQueryConfigData> =
-    xcpNgMonitorConfig.metricViewConfig?.queryConfigs || [];
+    metricViewConfig.queryConfigs;
 
   const formulaConfigs: Array<MetricFormulaConfigData> =
-    xcpNgMonitorConfig.metricViewConfig?.formulaConfigs || [];
+    metricViewConfig.formulaConfigs;
 
   const groupByAttributeKeys: Array<string> =
     collectGroupByAttributeKeys(queryConfigs);
 
   for (const queryConfig of queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -5250,15 +5468,15 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -5388,7 +5606,7 @@ export const monitorXcpNg: MonitorXcpNgFunction = async (data: {
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: xcpNgMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
@@ -5460,13 +5678,17 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
   // Where a read was cut at its row limit - see getCutReadCompleteFrom.
   let dataCompleteFrom: Date | undefined = undefined;
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    iotMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    iotMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of iotMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -5548,15 +5770,15 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -5576,7 +5798,7 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -5591,15 +5813,15 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: iotMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -5608,9 +5830,8 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            iotMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -5653,8 +5874,8 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
       monitorStep: data.monitorStep,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: iotMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
       fleetIdentifier: iotMonitorConfig.fleetIdentifier,
     });
@@ -5662,13 +5883,13 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
 
   return {
     projectId: data.projectId,
-    metricViewConfig: iotMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: iotMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -5677,7 +5898,7 @@ export const monitorIoT: MonitorIoTFunction = async (data: {
     monitorId: data.monitorId,
     nativeUnitsByMetricName: buildNativeUnitsByMetricName({
       monitorType: MonitorType.IoTDevice,
-      queryConfigs: iotMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       declaredUnitsByMetricName: nativeUnitsByMetricName,
     }),
   };
@@ -5728,14 +5949,17 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
     () => Promise<DockerSwarmResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    dockerSwarmMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of dockerSwarmMonitorConfig.metricViewConfig
-    .queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -5862,15 +6086,15 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -5937,7 +6161,7 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -5952,7 +6176,7 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.DockerSwarm,
-    queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -5963,16 +6187,15 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -5981,9 +6204,8 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -5998,22 +6220,21 @@ export const monitorDockerSwarm: MonitorDockerSwarmFunction = async (data: {
       monitorType: MonitorType.DockerSwarm,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: dockerSwarmMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: dockerSwarmMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: dockerSwarmMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -6089,13 +6310,17 @@ export const monitorCeph: MonitorCephFunction = async (data: {
     () => Promise<CephResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    cephMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    cephMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of cephMonitorConfig.metricViewConfig.queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -6154,15 +6379,15 @@ export const monitorCeph: MonitorCephFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -6220,7 +6445,7 @@ export const monitorCeph: MonitorCephFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -6235,7 +6460,7 @@ export const monitorCeph: MonitorCephFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.Ceph,
-    queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -6246,15 +6471,15 @@ export const monitorCeph: MonitorCephFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       nativeUnitByMetricName: nativeUnitsByMetricName,
     });
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: cephMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -6263,9 +6488,8 @@ export const monitorCeph: MonitorCephFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            cephMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -6280,21 +6504,21 @@ export const monitorCeph: MonitorCephFunction = async (data: {
       monitorType: MonitorType.Ceph,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: cephMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: cephMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: cephMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: cephMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,
@@ -6369,14 +6593,17 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
     () => Promise<StorageArrayResourceBreakdown | undefined>
   > = [];
 
-  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
-    storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+  const metricViewConfig: MetricsViewConfig = getNormalizedMetricViewConfig(
+    storageArrayMonitorConfig.metricViewConfig,
   );
 
-  for (const queryConfig of storageArrayMonitorConfig.metricViewConfig
-    .queryConfigs) {
+  const groupByAttributeKeys: Array<string> = collectGroupByAttributeKeys(
+    metricViewConfig.queryConfigs,
+  );
+
+  for (const queryConfig of metricViewConfig.queryConfigs) {
     const metricName: string =
-      (queryConfig.metricQueryData.filterData.metricName as string) || "";
+      (queryConfig.metricQueryData?.filterData?.metricName as string) || "";
 
     const query: Query<Metric> = {
       projectId: data.projectId,
@@ -6422,15 +6649,15 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
     }
 
     const aggregationType: MetricsAggregationType =
-      (queryConfig.metricQueryData.filterData
-        .aggegationType as MetricsAggregationType) ||
+      (queryConfig.metricQueryData?.filterData
+        ?.aggegationType as MetricsAggregationType) ||
       MetricsAggregationType.Avg;
 
     const dataPoints: QueryDataPoints = await readQueryDataPoints({
       query: query,
       aggregationType: aggregationType,
       groupByAttributeKeys: groupByAttributeKeys,
-      groupBy: queryConfig.metricQueryData.groupBy,
+      groupBy: queryConfig.metricQueryData?.groupBy,
       startAndEndDate: startAndEndDate,
       judgesFreshness: judgesFreshness,
     });
@@ -6494,7 +6721,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
   }
 
   const metricCatalog: QueryMetricCatalog = await loadQueryMetricCatalog({
-    queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     projectId: data.projectId,
   });
 
@@ -6509,7 +6736,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
 
   const unitsByMetricName: Dictionary<string> = buildNativeUnitsByMetricName({
     monitorType: MonitorType.StorageArray,
-    queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+    queryConfigs: metricViewConfig.queryConfigs,
     declaredUnitsByMetricName: nativeUnitsByMetricName,
   });
 
@@ -6520,7 +6747,7 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
 
   const resultsInDisplayUnit: Array<AggregatedResult> =
     MetricResultUnitConverter.convertQueryResultsToDisplayUnit({
-      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
       results: finalResult,
       /*
        * The values are in the catalog's units, which the catalog knows per
@@ -6537,9 +6764,8 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
 
   const resultsWithFormulas: Array<AggregatedResult> =
     await appendFormulaResultsInSlices({
-      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        storageArrayMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       aggregatedResults: resultsInDisplayUnit,
       projectId: data.projectId,
       zeroFill: zeroFill,
@@ -6548,9 +6774,8 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
   let seriesBreakdown: Array<MetricSeriesResult> | undefined =
     groupByAttributeKeys.length > 0
       ? await buildSeriesBreakdownInSlices({
-          queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
-          formulaConfigs:
-            storageArrayMonitorConfig.metricViewConfig.formulaConfigs || [],
+          queryConfigs: metricViewConfig.queryConfigs,
+          formulaConfigs: metricViewConfig.formulaConfigs || [],
           perQueryResults: resultsInDisplayUnit,
           perQueryArrivals: perQueryArrivals,
           attributeKeys: groupByAttributeKeys,
@@ -6565,22 +6790,21 @@ export const monitorStorageArray: MonitorStorageArrayFunction = async (data: {
       monitorType: MonitorType.StorageArray,
       seriesBreakdown,
       groupByAttributeKeys,
-      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs:
-        storageArrayMonitorConfig.metricViewConfig.formulaConfigs || [],
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs || [],
       projectId: data.projectId,
     });
   }
 
   const response: MetricMonitorResponse = {
     projectId: data.projectId,
-    metricViewConfig: storageArrayMonitorConfig.metricViewConfig,
+    metricViewConfig: metricViewConfig,
     startAndEndDate: startAndEndDate,
     dataCompleteFrom: dataCompleteFrom,
     metricResultArrivals: getSlotArrivals({
       perQueryArrivals: perQueryArrivals,
-      queryConfigs: storageArrayMonitorConfig.metricViewConfig.queryConfigs,
-      formulaConfigs: storageArrayMonitorConfig.metricViewConfig.formulaConfigs,
+      queryConfigs: metricViewConfig.queryConfigs,
+      formulaConfigs: metricViewConfig.formulaConfigs,
       zeroFill: zeroFill,
     }),
     metricResult: resultsWithFormulas,

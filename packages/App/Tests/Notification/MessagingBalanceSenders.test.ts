@@ -4,6 +4,7 @@ import CallService, {
 import SmsService from "../../FeatureSet/Notification/Services/SmsService";
 import TelegramService from "../../FeatureSet/Notification/Services/TelegramService";
 import WhatsAppService from "../../FeatureSet/Notification/Services/WhatsAppService";
+import TwilioRequestTries from "../../FeatureSet/Notification/Utils/TwilioRequestTries";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import Project from "Common/Models/DatabaseModels/Project";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
@@ -20,8 +21,16 @@ import SmsLogService from "Common/Server/Services/SmsLogService";
 import TelegramLogService from "Common/Server/Services/TelegramLogService";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import WhatsAppLogService from "Common/Server/Services/WhatsAppLogService";
+import MessagingBalance from "Common/Server/Utils/Billing/MessagingBalance";
+import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import {
+  isNeverReached,
+  NEVER_REACHED_MAX_RETRIES,
+} from "Common/Server/Utils/Notification/NeverReachedRequest";
 import logger from "Common/Server/Utils/Logger";
-import API from "Common/Utils/API";
+import API, { RequestOptions } from "Common/Utils/API";
+import HTTPMethod from "Common/Types/API/HTTPMethod";
+import URL from "Common/Types/API/URL";
 import CallRequest from "Common/Types/Call/CallRequest";
 import CallStatus from "Common/Types/Call/CallStatus";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
@@ -806,5 +815,272 @@ describe("a paging storm that finds the balance low", () => {
       BillingService.generateInvoiceAndChargeCustomer,
     ).toHaveBeenCalledTimes(1);
     expect(row.smsOrCallCurrentBalanceInUSDCents).toBe(900 - 5 * 7);
+  });
+});
+
+/*
+ * A message the provider took went out, whatever fails after (#12947): its
+ * log says it was sent, at its cost, and the send says nothing failed. A
+ * message said not sent might be sent again, and one a provider took is
+ * never sent twice. Here the payment itself throws, which it never does
+ * (MessagingBalance.payForSentMessage): it stands for anything that could.
+ */
+describe("a message the provider took stays sent, whatever fails after", () => {
+  beforeEach(() => {
+    jest
+      .spyOn(MessagingBalance, "payForSentMessage")
+      .mockRejectedValue(new Error("connection lost") as never);
+    jest
+      .spyOn(ServerSendingOutcomes, "recordFailed")
+      .mockResolvedValue(undefined as never);
+  });
+
+  function saidItWentOut(): void {
+    expect(
+      errors.some((line: string) => {
+        return line.includes("went out");
+      }),
+    ).toBe(true);
+    // Never a refusal of the server's own channel.
+    expect(ServerSendingOutcomes.recordFailed).not.toHaveBeenCalled();
+    expect(UserOnCallLogTimelineService.markNotSent).not.toHaveBeenCalled();
+  }
+
+  test("an SMS", async () => {
+    await expect(
+      SmsService.sendSms(TO, "Incident Checkout down.", {
+        projectId: PROJECT_ID,
+      }),
+    ).resolves.toBeUndefined();
+
+    const update: { data: { smsCostInUSDCents: number; status: string } } = (
+      SmsLogService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as {
+      data: { smsCostInUSDCents: number; status: string };
+    };
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    // Twilio queued it: Sending, until its status callback says more.
+    expect(update.data.status).toBe(SmsStatus.Sending);
+    expect(update.data.smsCostInUSDCents).toBe(7);
+    saidItWentOut();
+  });
+
+  test("an SMS whose waiter fails once Twilio took it", async () => {
+    jest.spyOn(MessagingBalance, "payForSentMessage").mockResolvedValue(0);
+
+    await expect(
+      SmsService.sendSms(TO, "Incident Checkout down.", {
+        projectId: PROJECT_ID,
+        onAccepted: (): void => {
+          throw new Error("The test SMS's waiter is gone.");
+        },
+      }),
+    ).resolves.toBeUndefined();
+
+    const update: { data: { status: string } } = (
+      SmsLogService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as { data: { status: string } };
+
+    expect(update.data.status).toBe(SmsStatus.Sending);
+    saidItWentOut();
+  });
+
+  test("a call", async () => {
+    await expect(
+      CallService.makeCall(call(), { projectId: PROJECT_ID }),
+    ).resolves.toBeUndefined();
+
+    const log: CallLog = logged<CallLog>(CallLogService)[0]!;
+
+    expect(createCall).toHaveBeenCalledTimes(1);
+    expect([CallStatus.Calling, CallStatus.Success]).toContain(log.status);
+    expect(log.callCostInUSDCents).toBe(57);
+    saidItWentOut();
+  });
+
+  test("a WhatsApp message", async () => {
+    await expect(
+      WhatsAppService.sendWhatsApp(whatsApp(), { projectId: PROJECT_ID }),
+    ).resolves.toBeUndefined();
+
+    const update: {
+      data: { whatsAppCostInUSDCents: number; status: string };
+    } = (
+      WhatsAppLogService.updateColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as {
+      data: { whatsAppCostInUSDCents: number; status: string };
+    };
+
+    expect(API.post).toHaveBeenCalledTimes(1);
+    expect(update.data.status).toBe(WhatsAppStatus.Sent);
+    expect(update.data.whatsAppCostInUSDCents).toBe(29);
+    saidItWentOut();
+  });
+
+  test("a Telegram message", async () => {
+    await expect(
+      TelegramService.sendTelegram(
+        { to: "123456789", body: "Incident Checkout down." },
+        { projectId: PROJECT_ID },
+      ),
+    ).resolves.toBeUndefined();
+
+    const log: TelegramLog = logged<TelegramLog>(TelegramLogService).pop()!;
+
+    expect(API.post).toHaveBeenCalledTimes(1);
+    expect(log.status).toBe(TelegramStatus.Sent);
+    expect(log.telegramCostInUSDCents).toBe(29);
+    saidItWentOut();
+  });
+});
+
+/*
+ * Each log says how many tries it took to hand the message over (#12947).
+ * Twilio's client counts the requests a send makes (TwilioRequestTries,
+ * held to the real client in TwilioAutoRetry.test.ts) - one that never
+ * reached Twilio is made again - and Common's API says how many attempts a
+ * WhatsApp or Telegram post took, of which only one that never reached the
+ * provider is made again.
+ */
+describe("each log says how many tries it took", () => {
+  // Twilio's client made `requests` requests for the send, as TwilioHttpClient counts them.
+  function twilioAnsweringAfter(
+    requests: number,
+    answer: unknown,
+  ): () => Promise<unknown> {
+    return async (): Promise<unknown> => {
+      for (let request: number = 0; request < requests; request++) {
+        TwilioRequestTries.countOne();
+      }
+
+      if (answer instanceof Error) {
+        throw answer;
+      }
+
+      return answer;
+    };
+  }
+
+  // Common's API took `attempts` attempts for the post, and says so.
+  function postAnsweredAfter(attempts: number): void {
+    jest.spyOn(API, "post").mockImplementation((async (data: {
+      url: URL;
+      options?: RequestOptions | undefined;
+    }) => {
+      data.options?.onRequestComplete?.({
+        method: HTTPMethod.POST,
+        url: data.url.toString(),
+        elapsedInMs: 0,
+        attempts: attempts,
+        statusCode: 200,
+      });
+
+      return {
+        jsonData: {
+          ok: true,
+          result: { message_id: "telegram-message-id" },
+          messages: [{ id: "wamid-1" }],
+        },
+      };
+    }) as never);
+  }
+
+  // What the post was sent with: tried again only when it never reached the provider.
+  function expectRetriedOnlyWhenNeverReached(): void {
+    const options: RequestOptions | undefined = (
+      (API.post as unknown as jest.Mock).mock.calls[0]![0] as {
+        options?: RequestOptions | undefined;
+      }
+    ).options;
+
+    expect(options?.retries).toBe(NEVER_REACHED_MAX_RETRIES);
+    expect(options?.retryOnlyWhen).toBe(isNeverReached);
+  }
+
+  test("an SMS whose first request never reached Twilio: sent once, its log says 2", async () => {
+    createMessage.mockImplementation(
+      twilioAnsweringAfter(2, { status: "queued", sid: "SM-1" }),
+    );
+
+    await SmsService.sendSms(TO, "Incident Checkout down.", {
+      projectId: PROJECT_ID,
+    });
+
+    const update: { data: { status: string; attempts?: number } } = (
+      SmsLogService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as { data: { status: string; attempts?: number } };
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(update.data.status).toBe(SmsStatus.Sending);
+    expect(update.data.attempts).toBe(2);
+  });
+
+  test("an SMS Twilio refused: its log says the refusal, and 1", async () => {
+    createMessage.mockImplementation(
+      twilioAnsweringAfter(
+        1,
+        Object.assign(new Error("The 'To' number is not valid."), {
+          code: 21211,
+          status: 400,
+        }),
+      ),
+    );
+
+    await expect(
+      SmsService.sendSms(TO, "Incident Checkout down.", {
+        projectId: PROJECT_ID,
+      }),
+    ).rejects.toThrow("Twilio error 21211");
+
+    const update: { data: { status: string; attempts?: number } } = (
+      SmsLogService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as { data: { status: string; attempts?: number } };
+
+    expect(update.data.status).toBe(SmsStatus.Error);
+    expect(update.data.attempts).toBe(1);
+  });
+
+  test("a call whose first request never reached Twilio: placed once, its log says 2", async () => {
+    createCall.mockImplementation(
+      twilioAnsweringAfter(2, { sid: "CA-1", duration: "0" }),
+    );
+
+    await CallService.makeCall(call(), { projectId: PROJECT_ID });
+
+    const log: CallLog = logged<CallLog>(CallLogService)[0]!;
+
+    expect(createCall).toHaveBeenCalledTimes(1);
+    expect([CallStatus.Calling, CallStatus.Success]).toContain(log.status);
+    expect(log.attempts).toBe(2);
+  });
+
+  test("a WhatsApp message: as many as its post took", async () => {
+    postAnsweredAfter(3);
+
+    await WhatsAppService.sendWhatsApp(whatsApp(), { projectId: PROJECT_ID });
+
+    const update: { data: { status: string; attempts?: number } } = (
+      WhatsAppLogService.updateColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as { data: { status: string; attempts?: number } };
+
+    expectRetriedOnlyWhenNeverReached();
+    expect(update.data.status).toBe(WhatsAppStatus.Sent);
+    expect(update.data.attempts).toBe(3);
+  });
+
+  test("a Telegram message: as many as its post took", async () => {
+    postAnsweredAfter(2);
+
+    await TelegramService.sendTelegram(
+      { to: "123456789", body: "Incident Checkout down." },
+      { projectId: PROJECT_ID },
+    );
+
+    const log: TelegramLog = logged<TelegramLog>(TelegramLogService).pop()!;
+
+    expectRetriedOnlyWhenNeverReached();
+    expect(log.status).toBe(TelegramStatus.Sent);
+    expect(log.attempts).toBe(2);
   });
 });

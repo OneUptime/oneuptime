@@ -570,21 +570,21 @@ describe("useBulkIncidentLinkActions", () => {
   });
 
   describe("Link to Incident", () => {
-    test("opens the dialog and lists recent incidents by number and title", async () => {
+    test("opens the dialog, lists recent incidents by number and title, and searches every incident by title and by number", async () => {
+      const databaseIsDown: Incident = makeIncident({
+        id: "44444444-4444-4444-8444-000000000001",
+        title: "Database is down",
+        incidentNumber: 42,
+        incidentNumberWithPrefix: "INC-42",
+      });
+      const checkoutErrors: Incident = makeIncident({
+        id: "44444444-4444-4444-8444-000000000002",
+        title: "Checkout errors",
+        incidentNumber: 41,
+      });
+
       getListMock.mockResolvedValue(
-        listResult([
-          makeIncident({
-            id: "44444444-4444-4444-8444-000000000001",
-            title: "Database is down",
-            incidentNumber: 42,
-            incidentNumberWithPrefix: "INC-42",
-          }),
-          makeIncident({
-            id: "44444444-4444-4444-8444-000000000002",
-            title: "Checkout errors",
-            incidentNumber: 41,
-          }),
-        ]),
+        listResult([databaseIsDown, checkoutErrors]),
       );
       renderHarness();
 
@@ -617,10 +617,28 @@ describe("useBulkIncidentLinkActions", () => {
       expect(field["title"]).toBe("Incident");
       expect(field["placeholder"]).toBe("Select an incident");
       expect(field["required"]).toBe(true);
+      // A typed search reads newest first, and its finds read by number.
       expect(field["dropdownModal"]).toEqual({
         type: Incident,
         labelField: "title",
         valueField: "_id",
+        searchFields: ["title", "incidentNumberWithPrefix"],
+        extraSelect: { incidentNumber: true, incidentNumberWithPrefix: true },
+        sort: { createdAt: SortOrder.Descending },
+        formatOption: expect.any(Function),
+      });
+      expect(
+        field["dropdownModal"].formatOption(
+          {
+            label: "Checkout errors",
+            value: "44444444-4444-4444-8444-000000000002",
+          },
+          checkoutErrors,
+        ),
+      ).toEqual({
+        label: "#41: Checkout errors",
+        value: "44444444-4444-4444-8444-000000000002",
+        isUserContent: true,
       });
       expect(field["dropdownOptions"]).toEqual([
         {

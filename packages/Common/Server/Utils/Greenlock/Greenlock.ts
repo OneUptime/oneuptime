@@ -1,4 +1,5 @@
 import {
+  CustomDomainCertificatesFromLetsEncrypt,
   Host,
   IsBillingEnabled,
   LetsEncryptAccountKey,
@@ -16,6 +17,9 @@ import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import Exception from "../../../Types/Exception/Exception";
 import ServerException from "../../../Types/Exception/ServerException";
+import TimeoutException from "../../../Types/Exception/TimeoutException";
+import JobDeadline from "../JobDeadline";
+import QueueJobContext from "../QueueJobContext";
 import Text from "../../../Types/Text";
 import AcmeCertificate from "../../../Models/DatabaseModels/AcmeCertificate";
 import AcmeChallenge from "../../../Models/DatabaseModels/AcmeChallenge";
@@ -36,6 +40,18 @@ import CertificateOrderFailures, {
   CertificateOrderFailure,
 } from "./CertificateOrderFailures";
 import { CertificateOrderOutcome } from "./CertificateOrderOutcome";
+import CertificateOrderError, {
+  CertificateOrderErrorAnswer,
+} from "./CertificateOrderError";
+import CertificateOrderTrace, {
+  CertificateOrderTraceData,
+} from "./CertificateOrderTrace";
+// Your own ACME server, and DNS-01 for HOST (#12984).
+import AcmeServer, { AcmeServerSettings } from "./AcmeServer";
+import AcmeDnsChallenge from "./Dns01/AcmeDnsChallenge";
+import CertificateLifetime from "./CertificateLifetime";
+import { AcmeDnsProvider, AcmeDnsRecord } from "./Dns01/AcmeDnsProvider";
+import { CertificateOrderFailureCause } from "../../../Types/CustomDomain/CertificateOrderFailureCause";
 
 export type TlsCertificateHealthStatus =
   | "healthy"
@@ -50,6 +66,20 @@ export interface TlsCertificateDiagnosticItem {
   status: TlsCertificateHealthStatus;
   recentOrderFailures: number;
   lastOrderError?: string | undefined;
+  // What OneUptime read in the last failure (#12969).
+  lastOrderCause?: CertificateOrderFailureCause | undefined;
+  lastOrderFailedAt?: Date | undefined;
+}
+
+/*
+ * HOST's first certificate, while no order of it has succeeded and one has
+ * failed (#12970): the ingress serves its temporary certificate meanwhile.
+ */
+export interface TlsCertificateNotIssuedItem {
+  domain: string;
+  recentOrderFailures: number;
+  lastOrderError?: string | undefined;
+  lastOrderCause?: CertificateOrderFailureCause | undefined;
   lastOrderFailedAt?: Date | undefined;
 }
 
@@ -64,6 +94,8 @@ export interface TlsCertificateExpirySummary {
   repeatedFailureCount: number;
   primaryHostDomain: string | null;
   primaryHostCertificate: TlsCertificateDiagnosticItem | null;
+  // Null unless PROVISION_SSL=true and HOST's first order failed (#12970).
+  primaryHostNotIssued: TlsCertificateNotIssuedItem | null;
   expiringSoon: Array<TlsCertificateDiagnosticItem>;
   expired: Array<TlsCertificateDiagnosticItem>;
   repeatedFailures: Array<TlsCertificateDiagnosticItem>;
@@ -213,13 +245,15 @@ export default class GreenlockUtil {
 
   /*
    * Resolves the base64-encoded ACME account key. When LETS_ENCRYPT_ACCOUNT_KEY
-   * is configured, that key is always used. When PROVISION_SSL=true and no key
-   * is configured (for example on Helm/Kubernetes or a direct `docker compose
-   * up` that skipped `npm start`), OneUptime generates a valid RSA private key
-   * on first use, persists it durably (encrypted at rest via AcmeCertificate)
-   * in Postgres, and caches it encrypted in Valkey (GlobalCache) so Valkey
-   * restarts or evictions never regenerate the ACME account key and burn
-   * Let's Encrypt account rate limits.
+   * is configured, that key is always used. When PROVISION_SSL=true or
+   * CUSTOM_DOMAIN_CERTIFICATES=letsencrypt and no key is configured (for
+   * example on Helm/Kubernetes or a direct `docker compose up` that skipped
+   * `npm start`), OneUptime generates a valid RSA private key on first use,
+   * persists it durably (encrypted at rest via AcmeCertificate) in Postgres,
+   * and caches it encrypted in Valkey (GlobalCache) so Valkey restarts or
+   * evictions never regenerate the ACME account key and burn Let's Encrypt
+   * account rate limits. EnvironmentConfig.issuesFreeCustomDomainCertificates
+   * answers by the same condition.
    */
   public static async getOrCreateAcmeAccountKeyInBase64(): Promise<string> {
     const configured: string = (LetsEncryptAccountKey || "").trim();
@@ -228,9 +262,9 @@ export default class GreenlockUtil {
       return configured;
     }
 
-    if (!ProvisionSsl) {
+    if (!ProvisionSsl && !CustomDomainCertificatesFromLetsEncrypt) {
       throw new ServerException(
-        "No lets encrypt account key found in environment variables. Please add one.",
+        "No Let's Encrypt account key found in environment variables. Set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) to have OneUptime create one, or set LETS_ENCRYPT_ACCOUNT_KEY.",
       );
     }
 
@@ -349,19 +383,211 @@ export default class GreenlockUtil {
 
     GreenlockUtil.cachedAutoGeneratedAcmeAccountKey = acmeAccountKeyInBase64;
     logger.info(
-      "GreenlockUtil: LETS_ENCRYPT_ACCOUNT_KEY was not set while PROVISION_SSL=true; auto-generated and persisted an ACME account key. Set LETS_ENCRYPT_ACCOUNT_KEY in config.env or your deployment environment to pin a permanent key.",
+      `GreenlockUtil: LETS_ENCRYPT_ACCOUNT_KEY was not set while ${
+        ProvisionSsl
+          ? "PROVISION_SSL=true"
+          : "CUSTOM_DOMAIN_CERTIFICATES=letsencrypt"
+      }; auto-generated and persisted an ACME account key. Set LETS_ENCRYPT_ACCOUNT_KEY in config.env or your deployment environment to pin a permanent key.`,
     );
 
     return acmeAccountKeyInBase64;
   }
 
+  private static buildTlsCertificateDiagnosticItem(data: {
+    domain: string;
+    expiresAt: Date;
+    // When it was issued, for the lead time of a shorter life (#12984).
+    issuedAt?: Date | null | undefined;
+    now: Date;
+    warningWindowMs: number;
+    primaryHostDomain: string | null;
+    failure?: CertificateOrderFailure | undefined;
+  }): TlsCertificateDiagnosticItem {
+    const msUntilExpiry: number = data.expiresAt.getTime() - data.now.getTime();
+    const daysUntilExpiry: number = Math.floor(msUntilExpiry / MS_PER_DAY);
+    // The same share of a shorter life (an ACME server of your own, #12984).
+    const warningWindowMs: number = CertificateLifetime.leadTimeInMs({
+      leadTimeInMs: data.warningWindowMs,
+      issuedAt: data.issuedAt,
+      expiresAt: data.expiresAt,
+    });
+    const status: TlsCertificateHealthStatus =
+      msUntilExpiry <= 0
+        ? "expired"
+        : msUntilExpiry <= warningWindowMs
+          ? "expiring_soon"
+          : "healthy";
+
+    return {
+      domain: data.domain,
+      isPrimaryHost: Boolean(
+        data.primaryHostDomain && data.domain === data.primaryHostDomain,
+      ),
+      expiresAt: data.expiresAt,
+      daysUntilExpiry: daysUntilExpiry,
+      status: status,
+      recentOrderFailures: data.failure?.failures ?? 0,
+      ...(data.failure?.error ? { lastOrderError: data.failure.error } : {}),
+      ...(data.failure?.cause ? { lastOrderCause: data.failure.cause } : {}),
+      ...(data.failure?.failedAt
+        ? { lastOrderFailedAt: data.failure.failedAt }
+        : {}),
+    };
+  }
+
+  /*
+   * Read-only diagnostic for ONLY the installation's own primary HOST TLS
+   * certificate stored in AcmeCertificate (and any recent ACME order/renewal
+   * failures recorded for it in Valkey).
+   *
+   * Used by Admin Health Doctor (`/api/admin/health/doctor`): tenant custom
+   * domains (status pages, public dashboards, forms) and orphaned certificates
+   * belong to their respective projects and resources, never to the server's
+   * master admin health dashboard (#13012). Querying only the primary host
+   * also avoids scanning the full AcmeCertificate table on every health check.
+   */
+  @CaptureSpan()
+  public static async getPrimaryHostTlsCertificateDiagnostic(options?: {
+    warningThresholdDays?: number | undefined;
+    now?: Date | undefined;
+    primaryHost?: string | undefined;
+  }): Promise<TlsCertificateDiagnosticItem | null> {
+    const now: Date = options?.now || OneUptimeDate.getCurrentDate();
+    const warningThresholdDays: number = Math.max(
+      0,
+      Math.floor(
+        options?.warningThresholdDays ??
+          GreenlockUtil.DEFAULT_EXPIRY_WARNING_DAYS,
+      ),
+    );
+    const rawPrimaryHost: string =
+      options?.primaryHost !== undefined ? options.primaryHost : Host;
+    const primaryHostDomain: string | null =
+      HostAddressUtil.stripPort(rawPrimaryHost.trim().toLowerCase()).trim() ||
+      null;
+
+    if (
+      !primaryHostDomain ||
+      AcmeCertificate.isInternalRecordDomain(primaryHostDomain)
+    ) {
+      return null;
+    }
+
+    const rows: Array<AcmeCertificate> = await AcmeCertificateService.findBy({
+      query: {
+        domain: QueryHelper.findWithSameText(primaryHostDomain),
+      },
+      select: {
+        domain: true,
+        expiresAt: true,
+        issuedAt: true,
+      },
+      sort: {
+        expiresAt: SortOrder.Descending,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let latestExpiresAt: Date | null = null;
+    let latestIssuedAt: Date | null = null;
+
+    for (const row of rows) {
+      const normalizedDomain: string = (row.domain || "").trim().toLowerCase();
+
+      if (
+        normalizedDomain !== primaryHostDomain ||
+        !row.expiresAt ||
+        AcmeCertificate.isInternalRecordDomain(normalizedDomain)
+      ) {
+        continue;
+      }
+
+      const expiresAt: Date =
+        row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+
+      if (Number.isNaN(expiresAt.getTime())) {
+        continue;
+      }
+
+      if (!latestExpiresAt || expiresAt.getTime() > latestExpiresAt.getTime()) {
+        latestExpiresAt = expiresAt;
+        latestIssuedAt = row.issuedAt || null;
+      }
+    }
+
+    if (!latestExpiresAt) {
+      return null;
+    }
+
+    const failuresByDomain: Map<string, CertificateOrderFailure> =
+      await CertificateOrderFailures.get([primaryHostDomain]);
+
+    return GreenlockUtil.buildTlsCertificateDiagnosticItem({
+      domain: primaryHostDomain,
+      expiresAt: latestExpiresAt,
+      issuedAt: latestIssuedAt,
+      now: now,
+      warningWindowMs: warningThresholdDays * MS_PER_DAY,
+      primaryHostDomain: primaryHostDomain,
+      failure: failuresByDomain.get(primaryHostDomain),
+    });
+  }
+
+  /*
+   * HOST's first certificate, while no order of it has succeeded and one has
+   * failed (#12970): with PROVISION_SSL=true the ingress serves its
+   * temporary certificate meanwhile. Null otherwise, and when HOST has a
+   * certificate (getPrimaryHostTlsCertificateDiagnostic speaks for it).
+   */
+  @CaptureSpan()
+  public static async getPrimaryHostTlsCertificateNotIssued(options?: {
+    primaryHost?: string | undefined;
+    provisionSsl?: boolean | undefined;
+  }): Promise<TlsCertificateNotIssuedItem | null> {
+    if (!(options?.provisionSsl ?? ProvisionSsl)) {
+      return null;
+    }
+
+    const rawPrimaryHost: string =
+      options?.primaryHost !== undefined ? options.primaryHost : Host;
+    const primaryHostDomain: string | null =
+      HostAddressUtil.stripPort(rawPrimaryHost.trim().toLowerCase()).trim() ||
+      null;
+
+    if (
+      !primaryHostDomain ||
+      AcmeCertificate.isInternalRecordDomain(primaryHostDomain)
+    ) {
+      return null;
+    }
+
+    const failure: CertificateOrderFailure | undefined = (
+      await CertificateOrderFailures.get([primaryHostDomain])
+    ).get(primaryHostDomain);
+
+    if (!failure) {
+      return null;
+    }
+
+    return {
+      domain: primaryHostDomain,
+      recentOrderFailures: failure.failures,
+      ...(failure.error ? { lastOrderError: failure.error } : {}),
+      ...(failure.cause ? { lastOrderCause: failure.cause } : {}),
+      ...(failure.failedAt ? { lastOrderFailedAt: failure.failedAt } : {}),
+    };
+  }
+
   /*
    * Read-only diagnostic summary of every ACME TLS certificate stored in
    * Postgres (excluding internal sentinel rows) and any recent certificate
-   * order/renewal failures recorded in Valkey. Designed for Admin Health Doctor
-   * and Day 2 operations to warn when any primary or custom-domain TLS
-   * certificate is expiring within `warningThresholdDays` (default 14 days),
-   * has already expired, or has repeated renewal failures.
+   * order/renewal failures recorded in Valkey. Designed for the Admin Health
+   * support bundle to summarize primary and custom-domain TLS certificate
+   * health, expiry counts, and renewal failures.
    */
   @CaptureSpan()
   public static async getTlsCertificateExpirySummary(options?: {
@@ -369,6 +595,7 @@ export default class GreenlockUtil {
     repeatedFailureThreshold?: number | undefined;
     now?: Date | undefined;
     primaryHost?: string | undefined;
+    provisionSsl?: boolean | undefined;
   }): Promise<TlsCertificateExpirySummary> {
     const now: Date = options?.now || OneUptimeDate.getCurrentDate();
     const warningThresholdDays: number = Math.max(
@@ -410,8 +637,15 @@ export default class GreenlockUtil {
       },
     );
 
-    // Deduplicate by normalized domain, keeping the certificate that expires latest.
+    /*
+     * Deduplicate by normalized domain, keeping the certificate that expires
+     * latest, with the date it was issued (#12984).
+     */
     const latestByDomain: Map<string, Date> = new Map<string, Date>();
+    const issuedAtByDomain: Map<string, Date | null> = new Map<
+      string,
+      Date | null
+    >();
 
     for (const row of rows) {
       const normalizedDomain: string = (row.domain || "").trim().toLowerCase();
@@ -434,43 +668,45 @@ export default class GreenlockUtil {
       const existing: Date | undefined = latestByDomain.get(normalizedDomain);
       if (!existing || expiresAt.getTime() > existing.getTime()) {
         latestByDomain.set(normalizedDomain, expiresAt);
+        issuedAtByDomain.set(normalizedDomain, row.issuedAt || null);
       }
     }
 
     const domains: Array<string> = Array.from(latestByDomain.keys());
+    /*
+     * HOST's failed first order too (#12970): it has no row until an order
+     * succeeds, while people get the ingress's temporary certificate.
+     */
+    const hostWithoutCertificate: string | null =
+      (options?.provisionSsl ?? ProvisionSsl) &&
+      primaryHostDomain &&
+      !latestByDomain.has(primaryHostDomain)
+        ? primaryHostDomain
+        : null;
+    const failureDomains: Array<string> = hostWithoutCertificate
+      ? [...domains, hostWithoutCertificate]
+      : domains;
     const failuresByDomain: Map<string, CertificateOrderFailure> =
-      domains.length > 0
-        ? await CertificateOrderFailures.get(domains)
+      failureDomains.length > 0
+        ? await CertificateOrderFailures.get(failureDomains)
         : new Map<string, CertificateOrderFailure>();
+    const hostFailure: CertificateOrderFailure | undefined =
+      hostWithoutCertificate
+        ? failuresByDomain.get(hostWithoutCertificate)
+        : undefined;
 
     const warningWindowMs: number = warningThresholdDays * MS_PER_DAY;
     const items: Array<TlsCertificateDiagnosticItem> = domains
       .map((domain: string): TlsCertificateDiagnosticItem => {
-        const expiresAt: Date = latestByDomain.get(domain)!;
-        const msUntilExpiry: number = expiresAt.getTime() - now.getTime();
-        const daysUntilExpiry: number = Math.floor(msUntilExpiry / MS_PER_DAY);
-        const status: TlsCertificateHealthStatus =
-          msUntilExpiry <= 0
-            ? "expired"
-            : msUntilExpiry <= warningWindowMs
-              ? "expiring_soon"
-              : "healthy";
-
-        const failure: CertificateOrderFailure | undefined =
-          failuresByDomain.get(domain);
-
-        return {
+        return GreenlockUtil.buildTlsCertificateDiagnosticItem({
           domain: domain,
-          isPrimaryHost: Boolean(
-            primaryHostDomain && domain === primaryHostDomain,
-          ),
-          expiresAt: expiresAt,
-          daysUntilExpiry: daysUntilExpiry,
-          status: status,
-          recentOrderFailures: failure?.failures ?? 0,
-          ...(failure?.error ? { lastOrderError: failure.error } : {}),
-          ...(failure?.failedAt ? { lastOrderFailedAt: failure.failedAt } : {}),
-        };
+          expiresAt: latestByDomain.get(domain)!,
+          issuedAt: issuedAtByDomain.get(domain),
+          now: now,
+          warningWindowMs: warningWindowMs,
+          primaryHostDomain: primaryHostDomain,
+          failure: failuresByDomain.get(domain),
+        });
       })
       .sort(
         (
@@ -518,6 +754,22 @@ export default class GreenlockUtil {
       repeatedFailureCount: repeatedFailures.length,
       primaryHostDomain: primaryHostDomain,
       primaryHostCertificate: primaryHostCertificate,
+      primaryHostNotIssued:
+        hostWithoutCertificate && hostFailure
+          ? {
+              domain: hostWithoutCertificate,
+              recentOrderFailures: hostFailure.failures,
+              ...(hostFailure.error
+                ? { lastOrderError: hostFailure.error }
+                : {}),
+              ...(hostFailure.cause
+                ? { lastOrderCause: hostFailure.cause }
+                : {}),
+              ...(hostFailure.failedAt
+                ? { lastOrderFailedAt: hostFailure.failedAt }
+                : {}),
+            }
+          : null,
       expiringSoon: expiringSoon,
       expired: expired,
       repeatedFailures: repeatedFailures,
@@ -562,14 +814,77 @@ export default class GreenlockUtil {
    * refused with 407, as axios sent the password percent-encoded (#10442).
    * Its requests go through the outbound proxy, or directly, as every
    * request of the server goes (OutboundProxyAgents), from the first order
-   * on.
+   * on. And each order keeps what its requests met - the one that got no
+   * answer, Let's Encrypt's last problem - for its error (#12969,
+   * CertificateOrderTrace).
    */
+  /*
+   * Hard bounds on ACME HTTP requests and per-domain certificate orders (#13007).
+   *
+   * acme-client's bundled axios instance defaults to timeout=0 (infinite) and
+   * retryMaxAttempts=5, and AcmeClient defaults to backoffAttempts=10 with up
+   * to 30s between attempts. When a customer domain's port 80 silently drops
+   * packets or returns 5xx/429 during HTTP-01 self-verification, those nested
+   * retries multiply into 30+ minutes for a single domain, exhausting the
+   * entire Worker job timeout. Bounding HTTP timeout, retry/backoff counts,
+   * and total per-domain order time lets a broken domain fail fast into
+   * CertificateOrderFailures backoff without starving the rest of the batch.
+   */
+  public static readonly ACME_HTTP_TIMEOUT_IN_MS: number = 20 * 1000;
+  public static readonly ACME_RETRY_MAX_ATTEMPTS: number = 2;
+  public static readonly ACME_RETRY_DEFAULT_DELAY_IN_SECONDS: number = 2;
+  public static readonly ACME_BACKOFF_ATTEMPTS: number = 4;
+  public static readonly ACME_BACKOFF_MIN_IN_MS: number = 2 * 1000;
+  public static readonly ACME_BACKOFF_MAX_IN_MS: number = 10 * 1000;
+  public static readonly ORDER_TIMEOUT_IN_MS: number = 90 * 1000;
+  /*
+   * A dns-01 order's limit (HOST through ACME_DNS_PROVIDER, #12984): Amazon
+   * Route 53 alone may take 3 minutes (ROUTE53_CHANGE_WAIT_MS) to serve the
+   * TXT record before the ACME server can check it.
+   */
+  public static readonly DNS_ORDER_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
+
   public static routeAcmeRequests(): void {
     if (GreenlockUtil.acmeRequestsRouted) {
       return;
     }
 
     acme.axios.interceptors.request.use(OutboundProxyAgents.routeAxiosRequest);
+    acme.axios.interceptors.request.use(
+      CertificateOrderTrace.traceAxiosRequest,
+    );
+
+    const axiosDefaults:
+      | {
+          timeout?: number;
+          acmeSettings?: {
+            retryMaxAttempts?: number;
+            retryDefaultDelay?: number;
+          };
+        }
+      | undefined = (
+      acme.axios as unknown as {
+        defaults?: {
+          timeout?: number;
+          acmeSettings?: {
+            retryMaxAttempts?: number;
+            retryDefaultDelay?: number;
+          };
+        };
+      }
+    )?.defaults;
+
+    if (axiosDefaults) {
+      axiosDefaults.timeout = GreenlockUtil.ACME_HTTP_TIMEOUT_IN_MS;
+
+      if (axiosDefaults.acmeSettings) {
+        axiosDefaults.acmeSettings.retryMaxAttempts =
+          GreenlockUtil.ACME_RETRY_MAX_ATTEMPTS;
+        axiosDefaults.acmeSettings.retryDefaultDelay =
+          GreenlockUtil.ACME_RETRY_DEFAULT_DELAY_IN_SECONDS;
+      }
+    }
+
     GreenlockUtil.acmeRequestsRouted = true;
   }
 
@@ -650,19 +965,31 @@ export default class GreenlockUtil {
 
   /*
    * Whether this certificate has reached its own renewal lead time. Expired
-   * certificates are due too.
+   * certificates are due too. One that lives less than 90 days - from an
+   * ACME server of your own, #12984 - is due after the same share of its
+   * life (CertificateLifetime), not on every run.
    */
   public static isDueForRenewal(
-    certificate: { domain?: string | undefined; expiresAt?: Date | undefined },
+    certificate: {
+      domain?: string | undefined;
+      expiresAt?: Date | undefined;
+      issuedAt?: Date | undefined;
+    },
     now: Date,
   ): boolean {
     if (!certificate.domain || !certificate.expiresAt) {
       return false;
     }
 
-    const renewAt: Date = OneUptimeDate.addRemoveDurationInDays(
-      certificate.expiresAt,
-      -GreenlockUtil.getRenewalLeadTimeInDays(certificate.domain),
+    const renewAt: Date = new Date(
+      new Date(certificate.expiresAt).getTime() -
+        CertificateLifetime.leadTimeInMs({
+          leadTimeInMs:
+            GreenlockUtil.getRenewalLeadTimeInDays(certificate.domain) *
+            MS_PER_DAY,
+          issuedAt: certificate.issuedAt,
+          expiresAt: certificate.expiresAt,
+        }),
     );
 
     return !OneUptimeDate.isAfter(renewAt, now);
@@ -781,6 +1108,7 @@ export default class GreenlockUtil {
         select: {
           domain: true,
           expiresAt: true,
+          issuedAt: true,
         },
         limit: LIMIT_MAX,
         skip: 0,
@@ -870,8 +1198,13 @@ export default class GreenlockUtil {
     validateCname: (domain: string) => Promise<boolean>;
     notifyDomainRemoved: (domain: string) => Promise<void>;
     maxPerRun?: number | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     try {
+      const effectiveDeadline: JobDeadline | null =
+        data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+      QueueJobContext.setPhase("Loading certificates due for renewal");
       logger.debug("Renewing all certificates");
 
       /*
@@ -892,6 +1225,7 @@ export default class GreenlockUtil {
           select: {
             domain: true,
             expiresAt: true,
+            issuedAt: true,
           },
           sort: {
             expiresAt: SortOrder.Ascending,
@@ -1017,17 +1351,41 @@ export default class GreenlockUtil {
         },
       );
 
+      QueueJobContext.log(
+        `Found ${ownedDueCertificates.length} owned certificates due for renewal (${ownedDueCertificates.length - renewableDueCertificates.length} waiting in backoff); renewing batch of ${batch.length}.`,
+      );
+
+      let renewedAttempted: number = 0;
+      let stoppedAtDeadline: boolean = false;
+
       await ArrayUtil.forEachWithConcurrency(
         batch,
         GreenlockUtil.RENEW_CONCURRENCY,
         async (certificate: AcmeCertificate): Promise<void> => {
+          if (effectiveDeadline?.hasPassed()) {
+            stoppedAtDeadline = true;
+            return;
+          }
+
+          renewedAttempted += 1;
+          QueueJobContext.setPhase(
+            `Renewing SSL for ${certificate.domain as string} (${renewedAttempted}/${batch.length})`,
+          );
+
           await GreenlockUtil.renewCertForDomain({
             domain: certificate.domain as string,
             validateCname: data.validateCname,
             notifyDomainRemoved: data.notifyDomainRemoved,
+            deadline: effectiveDeadline ?? undefined,
           });
         },
       );
+
+      if (stoppedAtDeadline) {
+        QueueJobContext.log(
+          `Time limit reached during certificate renewal after ${renewedAttempted}/${batch.length} domains; next run will continue.`,
+        );
+      }
     } catch (e) {
       logger.error("Error renewing all certificates");
       logger.error(e);
@@ -1057,7 +1415,12 @@ export default class GreenlockUtil {
       name: string;
       getOwnedDomains: (domains: Array<string>) => Promise<Array<string>>;
     }>;
+    deadline?: JobDeadline | undefined;
   }): Promise<number> {
+    const effectiveDeadline: JobDeadline | null =
+      data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+    QueueJobContext.setPhase("Finding expired unowned certificates");
     const expiredBefore: Date = OneUptimeDate.addRemoveDurationInDays(
       OneUptimeDate.getCurrentDate(),
       -GreenlockUtil.REMOVE_UNOWNED_AFTER_EXPIRY_IN_DAYS,
@@ -1124,6 +1487,13 @@ export default class GreenlockUtil {
     let removedCount: number = 0;
 
     for (const certificate of abandoned) {
+      if (effectiveDeadline?.hasPassed()) {
+        QueueJobContext.log(
+          `Time limit reached after removing ${removedCount}/${abandoned.length} expired unowned certificates; next run will continue.`,
+        );
+        break;
+      }
+
       logger.debug(
         `Deleting the certificate of ${certificate.domain}: it expired on ${certificate.expiresAt?.toISOString()} and no status page, dashboard or primary host claims it.`,
         { domain: certificate.domain } as LogAttributes,
@@ -1175,6 +1545,7 @@ export default class GreenlockUtil {
     domain: string;
     validateCname: (domain: string) => Promise<boolean>;
     notifyDomainRemoved: (domain: string) => Promise<void>;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const { domain } = data;
 
@@ -1238,6 +1609,7 @@ export default class GreenlockUtil {
           await CertificateOrderFailures.record({
             domain: domain,
             error: `We could not renew the certificate of ${lock.domain} because its CNAME record could not be verified. The certificate keeps serving until it expires; please check that the record still points to OneUptime.`,
+            cause: CertificateOrderFailureCause.CnameRemoved,
             now: now,
           });
 
@@ -1263,6 +1635,7 @@ export default class GreenlockUtil {
         // Checked a moment ago, above.
         validateCname: null,
         lock: lock,
+        deadline: data.deadline,
       });
 
       logger.debug(
@@ -1272,11 +1645,12 @@ export default class GreenlockUtil {
         certLogAttributes,
       );
     } catch (e) {
+      // The reason on the line; the stack only at debug.
       logger.error(
-        `Error renewing certificate for domain: ${domain}`,
+        `Error renewing certificate for domain: ${domain}: ${e instanceof Error ? e.message : String(e)}`,
         certLogAttributes,
       );
-      logger.error(e, certLogAttributes);
+      logger.debug(e, certLogAttributes);
     } finally {
       await CertificateOrderLock.release(lock);
     }
@@ -1346,8 +1720,18 @@ export default class GreenlockUtil {
      * record is gone. False orders nothing (LimitReached).
      */
     mayOrder?: (() => Promise<boolean>) | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<CertificateOrderOutcome> {
     const domain: string = CertificateOrderLock.normalizeDomain(data.domain);
+    const effectiveDeadline: JobDeadline | null =
+      data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+    if (effectiveDeadline?.hasPassed()) {
+      QueueJobContext.log(
+        `Skipping SSL order for ${domain}: job time limit already reached.`,
+      );
+      return CertificateOrderOutcome.NotOrderedNow;
+    }
 
     if (data.lock && !CertificateOrderLock.isHeldFor(data.lock, domain)) {
       /*
@@ -1381,6 +1765,7 @@ export default class GreenlockUtil {
         reason: data.reason,
         validateCname: data.validateCname,
         mayOrder: data.mayOrder,
+        deadline: effectiveDeadline ?? undefined,
       });
     } finally {
       if (!data.lock) {
@@ -1394,6 +1779,7 @@ export default class GreenlockUtil {
     reason: CertificateOrderReason;
     validateCname: ((domain: string) => Promise<boolean>) | null;
     mayOrder?: (() => Promise<boolean>) | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<CertificateOrderOutcome> {
     const { domain } = data;
 
@@ -1407,6 +1793,7 @@ export default class GreenlockUtil {
     );
 
     if (data.validateCname) {
+      QueueJobContext.setPhase(`Validating CNAME for ${domain}`);
       logger.debug(
         `Validating cname for domain: ${domain}`,
         orderLogAttributes,
@@ -1435,11 +1822,16 @@ export default class GreenlockUtil {
       return CertificateOrderOutcome.LimitReached;
     }
 
+    // What the order's requests meet, for its error (#12969).
+    const trace: CertificateOrderTraceData = {};
+
     try {
       const acmeAccountKeyInBase64: string =
         await GreenlockUtil.getOrCreateAcmeAccountKeyInBase64();
 
+      // The budget is Let's Encrypt's limits: another ACME server's orders take none of it (#12984).
       if (
+        AcmeServer.isLetsEncrypt() &&
         !(await CertificateOrderBudget.takeSlot({
           reason: data.reason,
           now: OneUptimeDate.getCurrentDate(),
@@ -1449,27 +1841,36 @@ export default class GreenlockUtil {
         return CertificateOrderOutcome.LimitReached;
       }
 
-      await GreenlockUtil.orderAndStoreCertificate({
-        domain: domain,
-        acmeAccountKeyInBase64: acmeAccountKeyInBase64,
-        orderLogAttributes: orderLogAttributes,
+      await CertificateOrderTrace.run(trace, async (): Promise<void> => {
+        await GreenlockUtil.orderAndStoreCertificate({
+          domain: domain,
+          acmeAccountKeyInBase64: acmeAccountKeyInBase64,
+          orderLogAttributes: orderLogAttributes,
+          deadline: data.deadline,
+        });
       });
     } catch (e) {
+      const failure: { error: Exception; cause: CertificateOrderFailureCause } =
+        GreenlockUtil.toOrderFailure(e, domain, trace);
+
+      /*
+       * One line with the reason, which a search for the domain finds; the
+       * stack, which used to come first, only at debug.
+       */
       logger.error(
-        `Error ordering certificate for domain: ${domain}`,
+        `Error ordering certificate for domain: ${domain}: ${failure.error.message}`,
         orderLogAttributes,
       );
-      logger.error(e, orderLogAttributes);
-
-      const error: Exception = GreenlockUtil.toOrderError(e, domain);
+      logger.debug(e, orderLogAttributes);
 
       await CertificateOrderFailures.record({
         domain: domain,
-        error: error.message,
+        error: failure.error.message,
+        cause: failure.cause,
         now: OneUptimeDate.getCurrentDate(),
       });
 
-      throw error;
+      throw failure.error;
     }
 
     await CertificateOrderFailures.clear(domain);
@@ -1477,27 +1878,175 @@ export default class GreenlockUtil {
     return CertificateOrderOutcome.Ordered;
   }
 
-  // What the caller of a failed order is told.
-  private static toOrderError(e: unknown, domain: string): Exception {
-    if (e instanceof Exception) {
-      return e;
+  /*
+   * What the caller of a failed order is told, and what OneUptime read in
+   * it: Let's Encrypt's own reason and its next step, a failed fetch of the
+   * order's own challenge, or Let's Encrypt out of reach
+   * (CertificateOrderError, #12969). OneUptime's own Exceptions say what
+   * they say.
+   *
+   * An order that ran out of time (runWithOrderTimeout, #13247) while its
+   * requests met no answer, or Let's Encrypt's problem, gets the cause and
+   * the words its trace gives, after the time limit's own sentence - how
+   * long it ran, and what to check - so OneUptime Health and the owners'
+   * emails can say whose move it is. With nothing in its trace, the time
+   * limit's sentence is all there is, and the cause is Other.
+   */
+  private static toOrderFailure(
+    e: unknown,
+    domain: string,
+    trace: CertificateOrderTraceData,
+  ): { error: Exception; cause: CertificateOrderFailureCause } {
+    if (e instanceof TimeoutException) {
+      const traced: Error | null = GreenlockUtil.errorOfTrace(trace);
+
+      if (traced) {
+        const answer: CertificateOrderErrorAnswer =
+          GreenlockUtil.describeOrderError(traced, domain, trace);
+        // Two messages of whole sentences: the time limit's, then the trace's.
+        const message: string = `${e.message} ${answer.message}`;
+
+        return {
+          error: new TimeoutException(message),
+          cause: answer.cause,
+        };
+      }
     }
 
-    if (IsBillingEnabled) {
-      return new ServerException(
-        `Unable to order certificate for ${domain}. Please contact support at support@oneuptime.com for more information.`,
+    if (e instanceof Exception) {
+      return { error: e, cause: CertificateOrderFailureCause.Other };
+    }
+
+    const answer: CertificateOrderErrorAnswer =
+      GreenlockUtil.describeOrderError(e, domain, trace);
+
+    return {
+      error: new ServerException(answer.message),
+      cause: answer.cause,
+    };
+  }
+
+  /*
+   * What acme-client throws when an order ends on what its trace holds: for
+   * a request that got no answer, the TypeError acme-client 5.4 hides it
+   * behind; for Let's Encrypt's problem, its detail. Null when the trace
+   * holds neither.
+   */
+  private static errorOfTrace(trace: CertificateOrderTraceData): Error | null {
+    if (trace.networkFailure) {
+      return new TypeError(
+        "Cannot read properties of undefined (reading 'config')",
       );
     }
 
-    return new ServerException(
-      `Unable to order certificate for ${domain}. Please make sure that your server can be accessed publicly over port 80 (HTTP) and port 443 (HTTPS). If the problem persists, please refer to server logs for more information. Please also set up LOG_LEVEL=DEBUG to get more detailed server logs.`,
+    if (trace.problem) {
+      return new Error(trace.problem.detail);
+    }
+
+    return null;
+  }
+
+  // CertificateOrderError's cause and words for an order's error and trace.
+  private static describeOrderError(
+    e: unknown,
+    domain: string,
+    trace: CertificateOrderTraceData,
+  ): CertificateOrderErrorAnswer {
+    const isPrimaryHost: boolean = GreenlockUtil.isPrimaryHost(domain);
+    // Another ACME server than Let's Encrypt, which the words then name (#12984).
+    let acmeServer: AcmeServerSettings | null = null;
+
+    try {
+      acmeServer = AcmeServer.read();
+    } catch {
+      acmeServer = null;
+    }
+
+    return CertificateOrderError.describe({
+      domain: domain,
+      error: e,
+      isPrimaryHost: isPrimaryHost,
+      isBillingEnabled: IsBillingEnabled,
+      networkFailure: trace.networkFailure,
+      problem: trace.problem,
+      proxyOf: (url: URL): string | null => {
+        // Its host and port: never the user name or password it holds.
+        return OutboundProxyAgents.getProxyFor(url)?.host || null;
+      },
+      certificateAuthority:
+        acmeServer && !acmeServer.isLetsEncrypt
+          ? { host: acmeServer.host, directoryUrl: acmeServer.directoryUrl }
+          : undefined,
+      dnsChallengeProvider: isPrimaryHost
+        ? AcmeDnsChallenge.providerTitle()
+        : undefined,
+    });
+  }
+
+  // HOST without its port, as CertificateOwners names the primary host.
+  private static isPrimaryHost(domain: string): boolean {
+    return (
+      domain === HostAddressUtil.stripPort(Host.trim().toLowerCase()).trim()
     );
+  }
+
+  private static resolveOrderTimeoutMs(
+    deadline: JobDeadline | undefined,
+    limitMs: number = GreenlockUtil.ORDER_TIMEOUT_IN_MS,
+  ): number {
+    const remainingMs: number | null = deadline?.getRemainingMs() ?? null;
+
+    if (remainingMs === null) {
+      return limitMs;
+    }
+
+    return Math.max(1000, Math.min(limitMs, remainingMs));
+  }
+
+  private static async runWithOrderTimeout<T>(data: {
+    domain: string;
+    timeoutMs: number;
+    // What the admin checks when the order runs out of time.
+    whatToCheck: string;
+    run: () => Promise<T>;
+  }): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const workPromise: Promise<T> = data.run();
+
+    /*
+     * If the timeout wins the race, observe any late rejection from the
+     * underlying ACME client so it never surfaces as an unhandledRejection.
+     */
+    workPromise.catch(() => {
+      // Handled when workPromise wins, or ignored after timeout wins.
+    });
+
+    const timeoutPromise: Promise<never> = new Promise<never>(
+      (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
+        timer = setTimeout(() => {
+          reject(
+            new TimeoutException(
+              `Ordering SSL certificate for ${data.domain} timed out after ${QueueJobContext.formatDuration(data.timeoutMs)}. ${data.whatToCheck}`,
+            ),
+          );
+        }, data.timeoutMs);
+      },
+    );
+
+    try {
+      return await Promise.race([workPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   private static async orderAndStoreCertificate(data: {
     domain: string;
     acmeAccountKeyInBase64: string;
     orderLogAttributes: LogAttributes;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const { domain, orderLogAttributes } = data;
 
@@ -1510,10 +2059,31 @@ export default class GreenlockUtil {
 
     GreenlockUtil.routeAcmeRequests();
 
+    // Let's Encrypt, or the ACME server ACME_DIRECTORY_URL names (#12984).
+    const acmeServer: AcmeServerSettings = AcmeServer.read();
+
     const client: acme.Client = new acme.Client({
-      directoryUrl: acme.directory.letsencrypt.production,
+      directoryUrl: acmeServer.directoryUrl,
       accountKey: acmeAccountKey,
+      ...(acmeServer.externalAccountBinding
+        ? { externalAccountBinding: acmeServer.externalAccountBinding }
+        : {}),
+      backoffAttempts: GreenlockUtil.ACME_BACKOFF_ATTEMPTS,
+      backoffMin: GreenlockUtil.ACME_BACKOFF_MIN_IN_MS,
+      backoffMax: GreenlockUtil.ACME_BACKOFF_MAX_IN_MS,
     });
+
+    /*
+     * HOST's name proved with a TXT record through the DNS provider
+     * ACME_DNS_PROVIDER names (DNS-01, #12984), so port 80 can stay closed
+     * to the internet. Custom domains stay on HTTP-01: their zones are their
+     * owners'.
+     */
+    const dnsProvider: AcmeDnsProvider | null = GreenlockUtil.isPrimaryHost(
+      domain,
+    )
+      ? await AcmeDnsChallenge.readProvider()
+      : null;
 
     const [certificateKey, certificateRequest] = await acme.crypto.createCsr({
       commonName: domain,
@@ -1527,71 +2097,161 @@ export default class GreenlockUtil {
     const notificationEmail: string | undefined =
       GreenlockUtil.getEffectiveNotificationEmail();
 
-    const certificate: string = await client.auto({
-      csr: certificateRequest,
-      ...(notificationEmail ? { email: notificationEmail } : {}),
-      termsOfServiceAgreed: true,
-      challengePriority: ["http-01"], // only http-01 challenge is supported by oneuptime
-      challengeCreateFn: async (
-        authz: acme.Authorization,
-        challenge: Challenge,
-        keyAuthorization: string,
-      ) => {
-        // Satisfy challenge here
-        /* http-01 */
-        if (challenge.type === "http-01") {
-          logger.debug(
-            `Creating challenge for domain: ${authz.identifier.value}`,
-            orderLogAttributes,
-          );
+    /*
+     * The order's time limit (#13007), or less when the job's deadline is
+     * nearer. A dns-01 order gets longer: its provider must serve the TXT
+     * record before the ACME server can check it.
+     */
+    const orderTimeoutMs: number = GreenlockUtil.resolveOrderTimeoutMs(
+      data.deadline,
+      dnsProvider
+        ? GreenlockUtil.DNS_ORDER_TIMEOUT_IN_MS
+        : GreenlockUtil.ORDER_TIMEOUT_IN_MS,
+    );
 
-          const acmeChallenge: AcmeChallenge = new AcmeChallenge();
-          acmeChallenge.challenge = keyAuthorization;
-          acmeChallenge.token = challenge.token;
-          acmeChallenge.domain = authz.identifier.value;
+    QueueJobContext.setPhase(
+      `Requesting ACME certificate for ${domain} (per-domain limit: ${QueueJobContext.formatDuration(orderTimeoutMs)})`,
+    );
 
-          await AcmeChallengeService.create({
-            data: acmeChallenge,
-            props: {
-              isRoot: true,
-            },
-          });
+    const certificate: string = await GreenlockUtil.runWithOrderTimeout({
+      domain,
+      timeoutMs: orderTimeoutMs,
+      whatToCheck: dnsProvider
+        ? `Check that ${dnsProvider.title} serves the TXT record ${AcmeDnsChallenge.recordNameFor(domain)} for DNS-01 validation.`
+        : "Verify that port 80 (HTTP) reaches OneUptime for HTTP-01 validation.",
+      run: () => {
+        return client.auto({
+          csr: certificateRequest,
+          ...(notificationEmail ? { email: notificationEmail } : {}),
+          termsOfServiceAgreed: true,
+          // http-01, or dns-01 for HOST with ACME_DNS_PROVIDER (#12984).
+          challengePriority: dnsProvider ? ["dns-01"] : ["http-01"],
+          challengeCreateFn: async (
+            authz: acme.Authorization,
+            challenge: Challenge,
+            keyAuthorization: string,
+          ) => {
+            /*
+             * dns-01: the TXT record's value is what acme-client hands in, the
+             * key authorization's digest already.
+             */
+            if (challenge.type === "dns-01" && dnsProvider) {
+              const record: AcmeDnsRecord = {
+                name: AcmeDnsChallenge.recordNameFor(authz.identifier.value),
+                value: keyAuthorization,
+              };
 
-          logger.debug(
-            `Challenge created for domain: ${authz.identifier.value}`,
-            orderLogAttributes,
-          );
-        }
+              QueueJobContext.setPhase(
+                `Completing DNS-01 challenge for ${authz.identifier.value} through ${dnsProvider.title}`,
+              );
+              logger.debug(
+                `Adding the TXT record ${record.name} through ${dnsProvider.title}`,
+                orderLogAttributes,
+              );
+
+              await dnsProvider.addTxtRecord(record);
+
+              logger.debug(
+                `TXT record ${record.name} added through ${dnsProvider.title}`,
+                orderLogAttributes,
+              );
+
+              return;
+            }
+
+            // Satisfy challenge here
+            /* http-01 */
+            if (challenge.type === "http-01") {
+              QueueJobContext.setPhase(
+                `Completing HTTP-01 challenge for ${authz.identifier.value}`,
+              );
+              logger.debug(
+                `Creating challenge for domain: ${authz.identifier.value}`,
+                orderLogAttributes,
+              );
+
+              const acmeChallenge: AcmeChallenge = new AcmeChallenge();
+              acmeChallenge.challenge = keyAuthorization;
+              acmeChallenge.token = challenge.token;
+              acmeChallenge.domain = authz.identifier.value;
+
+              await AcmeChallengeService.create({
+                data: acmeChallenge,
+                props: {
+                  isRoot: true,
+                },
+              });
+
+              logger.debug(
+                `Challenge created for domain: ${authz.identifier.value}`,
+                orderLogAttributes,
+              );
+            }
+          },
+          challengeRemoveFn: async (
+            authz: acme.Authorization,
+            challenge: Challenge,
+            keyAuthorization: string,
+          ) => {
+            // Clean up challenge here
+
+            logger.debug(
+              `Removing challenge for domain: ${authz.identifier.value}`,
+              orderLogAttributes,
+            );
+
+            /*
+             * acme-client goes on whatever this throws, and says nothing: a
+             * record left behind is said here, and does no harm.
+             */
+            if (challenge.type === "dns-01" && dnsProvider) {
+              const recordName: string = AcmeDnsChallenge.recordNameFor(
+                authz.identifier.value,
+              );
+
+              try {
+                await dnsProvider.removeTxtRecord({
+                  name: recordName,
+                  value: keyAuthorization,
+                });
+              } catch (err) {
+                const reason: string = (
+                  err instanceof Error ? err.message : String(err)
+                ).trim();
+
+                logger.warn(
+                  `Could not remove the TXT record ${recordName} through ${dnsProvider.title} after the order: ${reason.replace(/\.?$/, ".")} It does no harm: remove it by hand when you like.`,
+                  orderLogAttributes,
+                );
+              }
+
+              return;
+            }
+
+            if (challenge.type === "http-01") {
+              await AcmeChallengeService.deleteBy({
+                query: {
+                  domain: authz.identifier.value,
+                },
+                limit: 1,
+                skip: 0,
+                props: {
+                  isRoot: true,
+                },
+              });
+            }
+
+            logger.debug(
+              `Challenge removed for domain: ${authz.identifier.value}`,
+              orderLogAttributes,
+            );
+          },
+        });
       },
-      challengeRemoveFn: async (
-        authz: acme.Authorization,
-        challenge: Challenge,
-      ) => {
-        // Clean up challenge here
+    });
 
-        logger.debug(
-          `Removing challenge for domain: ${authz.identifier.value}`,
-          orderLogAttributes,
-        );
-
-        if (challenge.type === "http-01") {
-          await AcmeChallengeService.deleteBy({
-            query: {
-              domain: authz.identifier.value,
-            },
-            limit: 1,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
-        }
-
-        logger.debug(
-          `Challenge removed for domain: ${authz.identifier.value}`,
-          orderLogAttributes,
-        );
-      },
+    QueueJobContext.setPhase(`Storing issued certificate for ${domain}`, {
+      log: false,
     });
 
     logger.debug(

@@ -12,6 +12,13 @@ import {
 } from "../../../Types/TwoFactorAuthSetup";
 import UserTwoFactorBackupCodeService from "../../../Server/Services/UserTwoFactorBackupCodeService";
 import logger from "../../../Server/Utils/Logger";
+import MasterAdminTwoFactorRequirement from "../../../Server/Utils/MasterAdminTwoFactorRequirement";
+import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
+import Reauthentication from "../../../Server/Utils/Reauthentication/Reauthentication";
+import {
+  MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE,
+  MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE,
+} from "../../../Types/Accounts/MasterAdminTwoFactorRequirement";
 import User from "../../../Models/DatabaseModels/User";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -1439,6 +1446,239 @@ describe("UserService -- admin-controlled two factor auth", () => {
 
       expect(violations).toEqual([]);
       expect(findOneBySpy).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * WHILE THE SERVER REQUIRES TWO-FACTOR AUTHENTICATION OF EVERY MASTER ADMIN
+   * (#13125). The switch is the server's requirement of each master admin it
+   * covers, so while it is on neither the master admin themselves (their
+   * profile) nor another master admin (Do Not Require) takes it off one of
+   * them: their next sign-in would ask for it all the same, and the page
+   * would say it was not required. Each is told where it is turned off.
+   * Nobody else is touched, and their changes never read the switch.
+   */
+  describe("while the server requires two-factor authentication of every master admin (#13125)", () => {
+    let switchRead: any;
+    let assertConfirmed: any;
+
+    const masterAdminRow: (data: {
+      id: ObjectID;
+      isMasterAdmin?: boolean;
+      isPasswordGenerated?: boolean;
+    }) => User = (data: {
+      id: ObjectID;
+      isMasterAdmin?: boolean;
+      isPasswordGenerated?: boolean;
+    }): User => {
+      const user: User = buildUser({ id: data.id, enableTwoFactorAuth: true });
+      user.isMasterAdmin = data.isMasterAdmin !== false;
+
+      if (data.isPasswordGenerated !== undefined) {
+        user.isPasswordGenerated = data.isPasswordGenerated;
+      }
+
+      return user;
+    };
+
+    // The person's own profile, turning their own two-factor authentication off.
+    const turnOwnOff: () => Promise<unknown> = async (): Promise<unknown> => {
+      return await (
+        UserService as unknown as {
+          onBeforeUpdate: (u: unknown) => Promise<unknown>;
+        }
+      ).onBeforeUpdate({
+        query: { _id: userId.toString() },
+        data: { enableTwoFactorAuth: false },
+        props: { userId },
+      });
+    };
+
+    beforeEach(() => {
+      switchRead = getJestSpyOn(
+        GlobalConfigService,
+        "getRequireTwoFactorAuthForMasterAdmins",
+      ).mockResolvedValue(true);
+      assertConfirmed = getJestSpyOn(
+        Reauthentication,
+        "assertConfirmed",
+      ).mockResolvedValue(undefined);
+    });
+
+    describe("their own profile", () => {
+      test("a master admin it covers cannot turn theirs off: it stays on, and they are told who can stop requiring it", async () => {
+        resolveUser(masterAdminRow({ id: userId }));
+
+        await expect(turnOwnOff()).rejects.toThrow(
+          MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE,
+        );
+        // Refused before they are asked to confirm a change that cannot happen.
+        expect(assertConfirmed).not.toHaveBeenCalled();
+      });
+
+      test("without the switch, they turn it off as before, once they confirm it's them", async () => {
+        switchRead.mockResolvedValue(false);
+        resolveUser(masterAdminRow({ id: userId }));
+
+        await expect(turnOwnOff()).resolves.toBeDefined();
+        expect(assertConfirmed).toHaveBeenCalledTimes(1);
+      });
+
+      test.each([
+        ["no master admin", { isMasterAdmin: false }],
+        ["a master admin single sign-on made", { isPasswordGenerated: true }],
+      ] as Array<
+        [string, { isMasterAdmin?: boolean; isPasswordGenerated?: boolean }]
+      >)(
+        "%s turns theirs off as anyone does, and the switch is not read",
+        async (
+          _name: string,
+          row: { isMasterAdmin?: boolean; isPasswordGenerated?: boolean },
+        ) => {
+          resolveUser(masterAdminRow({ id: userId, ...row }));
+
+          await expect(turnOwnOff()).resolves.toBeDefined();
+          expect(switchRead).not.toHaveBeenCalled();
+        },
+      );
+
+      test("a switch that cannot be read refuses the change: nothing is let through on a failed read", async () => {
+        switchRead.mockRejectedValue(new Error("connection refused"));
+        resolveUser(masterAdminRow({ id: userId }));
+
+        await expect(turnOwnOff()).rejects.toThrow("connection refused");
+        expect(assertConfirmed).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("Do Not Require, from another master admin", () => {
+      test("refused for a master admin it covers: nothing written, nobody signed out", async () => {
+        resolveUser(masterAdminRow({ id: foundUserId }));
+
+        await expect(
+          UserService.setTwoFactorAuthRequired({
+            userId: userId,
+            isRequired: false,
+          }),
+        ).rejects.toThrow(MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE);
+        expect(updateOneByIdSpy).not.toHaveBeenCalled();
+        expect(revokeSessionsSpy).not.toHaveBeenCalled();
+      });
+
+      test.each([
+        ["no master admin", { isMasterAdmin: false }],
+        ["a master admin single sign-on made", { isPasswordGenerated: true }],
+      ] as Array<
+        [string, { isMasterAdmin?: boolean; isPasswordGenerated?: boolean }]
+      >)(
+        "still stops requiring it of %s",
+        async (
+          _name: string,
+          row: { isMasterAdmin?: boolean; isPasswordGenerated?: boolean },
+        ) => {
+          resolveUser(masterAdminRow({ id: foundUserId, ...row }));
+
+          await UserService.setTwoFactorAuthRequired({
+            userId: userId,
+            isRequired: false,
+          });
+
+          expect(updateOneByIdSpy).toHaveBeenCalledTimes(1);
+          expect(updateOneByIdSpy.mock.calls[0][0].data).toEqual({
+            enableTwoFactorAuth: false,
+          });
+        },
+      );
+
+      test("without the switch, a master admin's is stopped as before", async () => {
+        switchRead.mockResolvedValue(false);
+        resolveUser(masterAdminRow({ id: foundUserId }));
+
+        await UserService.setTwoFactorAuthRequired({
+          userId: userId,
+          isRequired: false,
+        });
+
+        expect(updateOneByIdSpy).toHaveBeenCalledTimes(1);
+      });
+
+      test("Require asks nothing of the switch", async () => {
+        resolveUser(masterAdminRow({ id: foundUserId }));
+
+        await UserService.setTwoFactorAuthRequired({
+          userId: userId,
+          isRequired: true,
+        });
+
+        expect(switchRead).not.toHaveBeenCalled();
+        expect(updateOneByIdSpy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    /*
+     * Made a master admin (Admin Dashboard > Users > Master Admin Access):
+     * the accounts the write made master admins are handed over, and those
+     * the switch covers whose own is off are signed out
+     * (Utils/MasterAdminTwoFactorRequirement), so no session signed in with
+     * a password alone renews into a master admin's.
+     */
+    describe("made a master admin", () => {
+      let endSessions: any;
+
+      const saved: (data: Record<string, unknown>) => Promise<unknown> = async (
+        data: Record<string, unknown>,
+      ): Promise<unknown> => {
+        return await (
+          UserService as unknown as {
+            onUpdateSuccess: (
+              onUpdate: unknown,
+              updatedItemIds: Array<ObjectID>,
+            ) => Promise<unknown>;
+          }
+        ).onUpdateSuccess(
+          {
+            updateBy: {
+              query: { _id: foundUserId.toString() },
+              data: data,
+              props: { isRoot: true },
+            },
+            carryForward: [],
+          },
+          [foundUserId],
+        );
+      };
+
+      beforeEach(() => {
+        endSessions = getJestSpyOn(
+          MasterAdminTwoFactorRequirement,
+          "endSessionsOfNewMasterAdminsWithoutIt",
+        ).mockResolvedValue(undefined);
+        getJestSpyOn(RealtimeAccessChanges, "announce").mockImplementation(
+          (): void => {
+            return undefined;
+          },
+        );
+      });
+
+      test("hands over the accounts the write made master admins, to sign out those it covers without a second step", async () => {
+        await saved({ isMasterAdmin: true });
+
+        expect(endSessions).toHaveBeenCalledTimes(1);
+        expect(endSessions.mock.calls[0][0]).toEqual([foundUserId]);
+      });
+
+      test("no longer a master admin hands nobody over", async () => {
+        await saved({ isMasterAdmin: false });
+
+        expect(endSessions).not.toHaveBeenCalled();
+      });
+
+      test("sessions that cannot be ended are logged, and the write stands", async () => {
+        endSessions.mockRejectedValue(new Error("connection refused"));
+
+        await expect(saved({ isMasterAdmin: true })).resolves.toBeDefined();
+        expect(logger.error).toHaveBeenCalled();
+      });
     });
   });
 });

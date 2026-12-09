@@ -1,4 +1,9 @@
-import { Green500, Red500, Yellow500 } from "../../../Types/BrandColors";
+import {
+  Gray500,
+  Green500,
+  Red500,
+  Yellow500,
+} from "../../../Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
@@ -144,6 +149,12 @@ export interface OnCallHandoff {
    */
   currentUserJustJoined?: boolean | undefined;
   nextUserJustJoined?: boolean | undefined;
+  /*
+   * Nobody on call because the schedule is in its off hours (#12654): when
+   * its on-call hours begin. Nobody on call then is no gap. Left out, it
+   * covers around the clock.
+   */
+  offHoursUntil?: Date | null | undefined;
 }
 
 // What the change says, for the policy's channels.
@@ -154,6 +165,11 @@ export enum OnCallHandoffChange {
   NextOnCall = "NextOnCall",
   // Somebody was on call, and now nobody is.
   NobodyOnCall = "NobodyOnCall",
+  /*
+   * Somebody was on call, and now nobody is meant to be: the schedule's off
+   * hours (#12654). Not a gap.
+   */
+  OffHours = "OffHours",
   /*
    * Somebody else is on call now, whom nothing pages - only invited, or no
    * longer a member: alerts that reach the schedule page no one (#10586).
@@ -168,6 +184,7 @@ export enum OnCallChatLine {
   NextOnCall = "NextOnCall",
   NobodyOnCall = "NobodyOnCall",
   NobodyPaged = "NobodyPaged",
+  OffHours = "OffHours",
 }
 
 /*
@@ -220,6 +237,20 @@ export default class OnCallHandoffPosts {
   }
 
   /*
+   * Whether nobody on call is the schedule's off hours, not a gap: it
+   * covers only its layers' active hours, and they begin later (#12654).
+   */
+  public static isOffHours(handoff: OnCallHandoff): boolean {
+    const until: Date | null | undefined = handoff.offHoursUntil;
+
+    return Boolean(
+      until &&
+        !isNaN(until.getTime()) &&
+        until.getTime() > OneUptimeDate.getCurrentDate().getTime(),
+    );
+  }
+
+  /*
    * What the change says, or null when it says nothing a channel is told:
    * the same person on call and next, only a handoff time moved on.
    * Somebody else on call whom nothing pages is a gap (#10586); somebody
@@ -250,7 +281,9 @@ export default class OnCallHandoffPosts {
     }
 
     if (isNewPersonOnCall && handoff.previousUserId) {
-      return OnCallHandoffChange.NobodyOnCall;
+      return this.isOffHours(handoff)
+        ? OnCallHandoffChange.OffHours
+        : OnCallHandoffChange.NobodyOnCall;
     }
 
     if (
@@ -290,6 +323,19 @@ export default class OnCallHandoffPosts {
       return [
         {
           line: OnCallChatLine.NobodyOnCall,
+          updateKinds: [NotificationRuleUpdateKind.NobodyOnCall],
+        },
+      ];
+    }
+
+    /*
+     * Off hours (#12654): to the channels that hear when nobody is on call,
+     * said calmly - it is not a gap.
+     */
+    if (change === OnCallHandoffChange.OffHours) {
+      return [
+        {
+          line: OnCallChatLine.OffHours,
           updateKinds: [NotificationRuleUpdateKind.NobodyOnCall],
         },
       ];
@@ -412,6 +458,15 @@ export default class OnCallHandoffPosts {
         policy: data.policy,
         ...(await getNext()),
         from: handoff.nextStartsAt,
+        moment: data.moment,
+      });
+    }
+
+    if (data.line === OnCallChatLine.OffHours) {
+      return OnCallChatText.offHours({
+        policy: data.policy,
+        until: handoff.offHoursUntil || null,
+        ...(await getNext()),
         moment: data.moment,
       });
     }
@@ -592,9 +647,11 @@ export default class OnCallHandoffPosts {
         ? OnCallChatLine.NobodyOnCall
         : data.change === OnCallHandoffChange.NobodyPaged
           ? OnCallChatLine.NobodyPaged
-          : data.change === OnCallHandoffChange.NextOnCall
-            ? OnCallChatLine.NextOnCall
-            : OnCallChatLine.NowOnCallThenNext;
+          : data.change === OnCallHandoffChange.OffHours
+            ? OnCallChatLine.OffHours
+            : data.change === OnCallHandoffChange.NextOnCall
+              ? OnCallChatLine.NextOnCall
+              : OnCallChatLine.NowOnCallThenNext;
 
     // As the Dashboard names people, a link to each one's page.
     const nameOf: OnCallNameOf = async (
@@ -631,8 +688,12 @@ export default class OnCallHandoffPosts {
       data.change === OnCallHandoffChange.NobodyPaged;
 
     const isGapAhead: boolean =
-      data.change === OnCallHandoffChange.NextOnCall &&
+      (data.change === OnCallHandoffChange.NextOnCall ||
+        data.change === OnCallHandoffChange.OffHours) &&
       !this.isNextUserPaged(handoff);
+
+    // Off hours, as expected, in gray (#12654).
+    const isOffHours: boolean = data.change === OnCallHandoffChange.OffHours;
 
     // Whom the entry is about: the Dashboard's feed shows them beside it.
     const userId: ObjectID | null =
@@ -648,7 +709,13 @@ export default class OnCallHandoffPosts {
       onCallDutyPolicyFeedEventType: isGap
         ? OnCallDutyPolicyFeedEventType.CoverageGapStarted
         : OnCallDutyPolicyFeedEventType.RosterHandoff,
-      displayColor: isGap ? Red500 : isGapAhead ? Yellow500 : Green500,
+      displayColor: isGap
+        ? Red500
+        : isGapAhead
+          ? Yellow500
+          : isOffHours
+            ? Gray500
+            : Green500,
       feedInfoInMarkdown: feedInfoInMarkdown.toString(),
       userId: userId || undefined,
     });

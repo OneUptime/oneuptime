@@ -63,7 +63,7 @@ Vagter i én rotation, der har vagt samtidig, bliver hver deres egen OneUptime-v
 ## Hvad overføres ikke
 
 - **Hændelser, alarmer og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere hændelser.
-- **Integrationer, routing keys og alert rules.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
+- **Integrationer, routing keys og alert rules.** Ret i stedet dine monitorer og advarselskilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
 - **Planlagte overstyringer.** Tilføj de overstyringer, du stadig har brug for, i OneUptime efter importen.
 - **Hver persons tilkaldepolitik.** Hver person vælger, hvordan de tilkaldes, i deres egne **Brugerindstillinger**, når de har accepteret invitationen.
 - **Trin, som OneUptime ikke har et præcist modstykke til.** Et trin, der kalder en webhook eller sender videre til en anden eskaleringspolitik, udelades, og det samme gør et trin, der mailer til en adresse, som ingen af de overførte personer har. Et trin, der tilkalder den, der har vagt næste gang eller havde vagt før, tilkalder den, der har vagt nu, og forhåndsvisningen fortæller, hvad der ændres.
@@ -91,8 +91,8 @@ Vælg **Test denne politik** i rapporten for at tilkalde en overført politik é
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i Splunk On-Call: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.
 
-### Send dine alarmer til OneUptime
-Ret dine monitorer og de værktøjer, der udløser alarmer, mod OneUptime, og tilkald dig selv én gang for at teste det.
+### Send dine advarsler til OneUptime
+Ret dine monitorer og de værktøjer, der udløser advarsler, mod OneUptime, og tilkald dig selv én gang for at teste det.
 
 ### Slå tilkald fra i Splunk On-Call
 Når OneUptime tilkalder de rigtige personer, så slå notifikationerne fra i Splunk On-Call, så ingen tilkaldes to gange.

@@ -43,6 +43,7 @@ interface Product {
   slack: string;
   microsoftTeams: string;
   mattermost: string;
+  matrix: string;
   getBreadcrumbs: (path: string) => Array<Link> | undefined;
 }
 
@@ -57,6 +58,7 @@ const PRODUCTS: Array<Product> = [
     slack: "INCIDENTS_WORKSPACE_CONNECTION_SLACK",
     microsoftTeams: "INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "INCIDENTS_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getIncidentsBreadcrumbs,
   },
   {
@@ -69,6 +71,7 @@ const PRODUCTS: Array<Product> = [
     slack: "ALERTS_WORKSPACE_CONNECTION_SLACK",
     microsoftTeams: "ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "ALERTS_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "ALERTS_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getAlertsBreadcrumbs,
   },
   {
@@ -82,6 +85,7 @@ const PRODUCTS: Array<Product> = [
     microsoftTeams:
       "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getScheduleMaintenanceBreadcrumbs,
   },
   {
@@ -94,6 +98,7 @@ const PRODUCTS: Array<Product> = [
     slack: "MONITORS_WORKSPACE_CONNECTION_SLACK",
     microsoftTeams: "MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "MONITORS_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "MONITORS_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getMonitorBreadcrumbs,
   },
   {
@@ -106,6 +111,7 @@ const PRODUCTS: Array<Product> = [
     slack: "ON_CALL_DUTY_WORKSPACE_CONNECTION_SLACK",
     microsoftTeams: "ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getOnCallDutyBreadcrumbs,
   },
   // The rules that post SLOs' error budget policy changes.
@@ -119,6 +125,7 @@ const PRODUCTS: Array<Product> = [
     slack: "SLOS_WORKSPACE_CONNECTION_SLACK",
     microsoftTeams: "SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
     mattermost: "SLOS_WORKSPACE_CONNECTION_MATTERMOST",
+    matrix: "SLOS_WORKSPACE_CONNECTION_MATRIX",
     getBreadcrumbs: getSloBreadcrumbs,
   },
 ];
@@ -155,11 +162,12 @@ describe("each product's Workspace page", () => {
         product.slack,
         product.microsoftTeams,
         product.mattermost,
+        product.matrix,
       ].map((key: string): string => {
         return (RouteMap[key] as Route).toString();
       });
 
-      expect(new Set(routes).size).toBe(4);
+      expect(new Set(routes).size).toBe(5);
     },
   );
 
@@ -198,7 +206,17 @@ describe("each product's Workspace page", () => {
   );
 
   test.each(CASES)(
-    "%s: is mounted with the product's own Slack, Microsoft Teams and Mattermost pages",
+    "%s: its Matrix page lives at <product>/workspace-connection-matrix",
+    (_name: string, product: Product) => {
+      expect(Object.values(PageMap)).toContain(product.matrix);
+      expect((RouteMap[product.matrix] as Route).toString()).toBe(
+        `/dashboard/:projectId/${product.segment}/workspace-connection-matrix`,
+      );
+    },
+  );
+
+  test.each(CASES)(
+    "%s: is mounted with the product's own Slack, Microsoft Teams, Mattermost and Matrix pages",
     (_name: string, product: Product) => {
       const code: string = dense(
         fs.readFileSync(path.join(DASHBOARD_SRC, product.routesFile), "utf8"),
@@ -208,7 +226,7 @@ describe("each product's Workspace page", () => {
         'importWorkspaceConnectionsOverviewfrom"../Components/Workspace/WorkspaceConnectionsOverview";',
       );
       expect(code).toContain(
-        `path={${product.routePathTable}[PageMap.${product.connect}]||""}element={<WorkspaceConnectionsOverviewslackPage={PageMap.${product.slack}}microsoftTeamsPage={PageMap.${product.microsoftTeams}}mattermostPage={PageMap.${product.mattermost}}/>}`,
+        `path={${product.routePathTable}[PageMap.${product.connect}]||""}element={<WorkspaceConnectionsOverviewslackPage={PageMap.${product.slack}}microsoftTeamsPage={PageMap.${product.microsoftTeams}}mattermostPage={PageMap.${product.mattermost}}matrixPage={PageMap.${product.matrix}}/>}`,
       );
     },
   );

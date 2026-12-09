@@ -1,4 +1,4 @@
-import { IsBillingEnabled } from "../EnvironmentConfig";
+import { IsBillingEnabled, parseIntEnvVar } from "../EnvironmentConfig";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CallerPermission from "../Utils/Permission/CallerPermission";
@@ -34,6 +34,7 @@ import OnCallDutyPolicyScheduleService, {
   ScheduleLayerReads,
 } from "./OnCallDutyPolicyScheduleService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
+import { OffHoursAt } from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import SmsLogService from "./SmsLogService";
@@ -231,8 +232,7 @@ export const MESSAGING_PRICE_SETTINGS: {
 };
 
 const readPrice: (setting: string) => number = (setting: string): number => {
-  const value: number = parseInt(process.env[setting] || "", 10);
-  return Number.isFinite(value) && value > 0 ? value : 0;
+  return parseIntEnvVar(setting, 0, { min: 0 });
 };
 
 /*
@@ -1088,6 +1088,14 @@ export class OnCallTestPageService extends BaseService {
      * episodes, at the episode's severity - the record's it was opened for.
      */
     isEpisode?: boolean | undefined;
+    /*
+     * The person's numbers and email addresses whose last pages were not
+     * delivered, by the lower-cased id of each row, as On-Call Readiness
+     * marks them (#12946, #13086): the view of who would be told hands them
+     * over, and each method of those is marked isUndelivered (#13085). A
+     * test's preview leaves them out.
+     */
+    undeliveredMethodIds?: ReadonlySet<string> | undefined;
   }): Promise<OnCallTestPagePreviewPerson> {
     const ruleType: NotificationRuleType = getOnCallPageRuleType({
       kind: data.recordKind,
@@ -1115,6 +1123,10 @@ export class OnCallTestPageService extends BaseService {
         select: {
           _id: true,
           notifyAfterMinutes: true,
+          // Which numbers and addresses they are, to tell one whose pages fail (#13085, #13086).
+          userSmsId: true,
+          userWhatsAppId: true,
+          userEmailId: true,
           userEmail: { email: true, isVerified: true },
           userSms: { phone: true, isVerified: true, isAddedByAdmin: true },
           userCall: { phone: true, isVerified: true, isAddedByAdmin: true },
@@ -1175,6 +1187,7 @@ export class OnCallTestPageService extends BaseService {
           showAddresses: data.showAddresses,
           allowUnverifiedAdminPhoneNotifications:
             allowUnverifiedAdminPhoneNotifications,
+          undeliveredMethodIds: data.undeliveredMethodIds,
         }),
       );
     }
@@ -1230,6 +1243,7 @@ export class OnCallTestPageService extends BaseService {
             showAddresses: data.showAddresses,
             allowUnverifiedAdminPhoneNotifications:
               allowUnverifiedAdminPhoneNotifications,
+            undeliveredMethodIds: data.undeliveredMethodIds,
           }).map(
             (
               method: OnCallTestPagePreviewMethod,
@@ -1339,6 +1353,30 @@ export class OnCallTestPageService extends BaseService {
       })),
       levelCount: data.rules.length,
     };
+  }
+
+  /*
+   * Whether a schedule nobody is on call in is in its off hours (#12654):
+   * it covers only its layers' active hours, and they begin later. A
+   * schedule whose hours cannot be read is not: nobody on call in it is the
+   * gap it was always said to be.
+   */
+  private async readOffHoursOfSchedule(data: {
+    scheduleId: ObjectID;
+    layerReads: ScheduleLayerReads;
+  }): Promise<OffHoursAt> {
+    try {
+      return await OnCallDutyPolicyScheduleService.getOffHoursInSchedule(
+        data.scheduleId,
+        { layerReads: data.layerReads },
+      );
+    } catch (err) {
+      logger.error(
+        `Could not tell whether on-call schedule ${data.scheduleId.toString()} is in its off hours; taking it as not.`,
+      );
+      logger.error(err);
+      return { isOffHours: false, onCallHoursBeginAt: null };
+    }
   }
 
   /*
@@ -1483,10 +1521,27 @@ export class OnCallTestPageService extends BaseService {
         );
 
       if (!onCall) {
-        notPaged.push({
-          code: OnCallTestPageNotPagedCode.NobodyOnCall,
-          scheduleName: scheduleName,
+        /*
+         * Nobody is meant to be on call in its off hours (#12654): said as
+         * such, until when - not as the gap nobody on call is otherwise.
+         */
+        const offHours: OffHoursAt = await this.readOffHoursOfSchedule({
+          scheduleId: scheduleRow.onCallDutyPolicyScheduleId,
+          layerReads: layerReads,
         });
+
+        notPaged.push(
+          offHours.isOffHours && offHours.onCallHoursBeginAt
+            ? {
+                code: OnCallTestPageNotPagedCode.OffHours,
+                scheduleName: scheduleName,
+                onCallHoursBeginAt: offHours.onCallHoursBeginAt.toISOString(),
+              }
+            : {
+                code: OnCallTestPageNotPagedCode.NobodyOnCall,
+                scheduleName: scheduleName,
+              },
+        );
         continue;
       }
 
@@ -2561,13 +2616,23 @@ export function getDeliveryAddress(
  * The methods one rule pages by, as a preview lists them. Each is
  * `isVerified` when a page reaches it: an SMS or a call to a number an
  * administrator added counts once this server pages such numbers before
- * they are verified (#11265), as the page itself counts it.
+ * they are verified (#11265), as the page itself counts it. A number or an
+ * email address among undeliveredMethodIds - those On-Call Readiness marks
+ * as getting their pages no more (#12946, #13086) - is `isUndelivered`
+ * (#13085), told apart by the id of its row, as Readiness tells it: of two
+ * numbers on one channel, only the one whose pages fail is.
  */
 export function getPreviewMethodsOfRule(data: {
   rule: UserNotificationRule;
   showAddresses: boolean;
   // GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications: left out, no.
   allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
+  /*
+   * The ids, lower-cased as Readiness keys them, of the person's numbers
+   * and email addresses whose last pages were not delivered
+   * (ReadinessMethod.isUndelivered). Left out, nothing is said of it.
+   */
+  undeliveredMethodIds?: ReadonlySet<string> | undefined;
 }): Array<OnCallTestPagePreviewMethod> {
   const rule: UserNotificationRule = data.rule;
   const notifyAfterMinutes: number = rule.notifyAfterMinutes || 0;
@@ -2575,17 +2640,31 @@ export function getPreviewMethodsOfRule(data: {
     data.allowUnverifiedAdminPhoneNotifications,
   );
 
+  // Whether this row is a number or an address whose last pages were not delivered.
+  const isUndelivered: (
+    methodId: { toString: () => string } | null | undefined,
+  ) => boolean = (
+    methodId: { toString: () => string } | null | undefined,
+  ): boolean => {
+    const id: string = methodId?.toString().toLowerCase() || "";
+
+    return Boolean(id && data.undeliveredMethodIds?.has(id));
+  };
+
   const candidates: Array<{
     channel: OnCallPageChannel;
     isPresent: boolean;
     address?: string | undefined;
     isVerified: boolean;
+    isUndelivered?: boolean | undefined;
   }> = [
     {
       channel: OnCallPageChannel.Email,
       isPresent: Boolean(rule.userEmail),
       address: rule.userEmail?.email?.toString(),
       isVerified: Boolean(rule.userEmail?.isVerified),
+      // Its last emails bounced, as the server's own mail service reported (#13086).
+      isUndelivered: isUndelivered(rule.userEmailId || rule.userEmail?.id),
     },
     {
       channel: OnCallPageChannel.SMS,
@@ -2597,12 +2676,16 @@ export function getPreviewMethodsOfRule(data: {
         allowUnverifiedAdminPhoneNotifications:
           allowUnverifiedAdminPhoneNotifications,
       }),
+      isUndelivered: isUndelivered(rule.userSmsId || rule.userSms?.id),
     },
     {
       channel: OnCallPageChannel.WhatsApp,
       isPresent: Boolean(rule.userWhatsApp),
       address: rule.userWhatsApp?.phone?.toString(),
       isVerified: Boolean(rule.userWhatsApp?.isVerified),
+      isUndelivered: isUndelivered(
+        rule.userWhatsAppId || rule.userWhatsApp?.id,
+      ),
     },
     {
       channel: OnCallPageChannel.Telegram,
@@ -2669,6 +2752,7 @@ export function getPreviewMethodsOfRule(data: {
         channel: OnCallPageChannel;
         address?: string | undefined;
         isVerified: boolean;
+        isUndelivered?: boolean | undefined;
       }): OnCallTestPagePreviewMethod => {
         const method: OnCallTestPagePreviewMethod = {
           channel: candidate.channel,
@@ -2679,6 +2763,11 @@ export function getPreviewMethodsOfRule(data: {
 
         if (data.showAddresses && candidate.address) {
           method.address = candidate.address;
+        }
+
+        // Said only when it is so, as Readiness says it.
+        if (candidate.isUndelivered) {
+          method.isUndelivered = true;
         }
 
         return method;
@@ -2899,6 +2988,12 @@ export function getNotPagedMessage(notPaged: NotPagedValues): string {
       return `Nobody is next in the rotation of schedule ${notPaged.scheduleName || ""}.`;
     case OnCallTestPageNotPagedCode.NobodyOnCall:
       return `Nobody is on call in schedule ${notPaged.scheduleName || ""} now.`;
+    case OnCallTestPageNotPagedCode.OffHours:
+      return notPaged.onCallHoursBeginAt
+        ? `Schedule ${notPaged.scheduleName || ""} is off hours until ${OneUptimeDate.getDateAsUserFriendlyFormattedString(
+            OneUptimeDate.fromString(notPaged.onCallHoursBeginAt),
+          )}: nobody is meant to be on call in it now.`
+        : `Schedule ${notPaged.scheduleName || ""} is off hours: nobody is meant to be on call in it now.`;
     case OnCallTestPageNotPagedCode.AwayWithNobodyCovering:
       return `${notPaged.userName || "Someone"} is away until ${
         notPaged.awayUntil

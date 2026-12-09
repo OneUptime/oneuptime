@@ -380,6 +380,10 @@ describe("InProcessNotificationApi", () => {
     const refused: HTTPErrorResponse = await answerTo(turnedOff);
     expect(refused.statusCode).toBe(400);
     expect(refused.message).toBe("SMS is turned off for this project.");
+    // A refusal is the client's: it names no reference (#12828).
+    expect(refused.data).toEqual({
+      error: "SMS is turned off for this project.",
+    });
     expect(logDebug).toHaveBeenCalledWith(turnedOff);
     expect(logError).not.toHaveBeenCalled();
     // Counted by its route, as a request's refusal is: a warn line a minute at most.
@@ -395,16 +399,22 @@ describe("InProcessNotificationApi", () => {
     expect(notAllowed.statusCode).toBe(422);
     expect(notAllowed.message).toBe("Not allowed.");
 
-    // A code that is no status answers 500, with its words, at error.
+    /*
+     * A code that is no status answers 500, with its words and the send's
+     * reference, which its error line carries (#12828), at error.
+     */
     const providerDown: APIException = new APIException(
       "The mail provider timed out.",
     );
     const down: HTTPErrorResponse = await answerTo(providerDown);
     expect(down.statusCode).toBe(500);
     expect(down.message).toBe("The mail provider timed out.");
+    expect(
+      isErrorReference((down.data as JSONObject)[ERROR_REFERENCE_FIELD]),
+    ).toBe(true);
     expect(logError).toHaveBeenCalledWith(providerDown);
 
-    // Another service's answer, passed on as it came.
+    // Another service's answer, passed on as it came, with the send's reference.
     const passedOn: HTTPErrorResponse = await answerTo(
       new HTTPErrorResponse(
         502,
@@ -418,6 +428,7 @@ describe("InProcessNotificationApi", () => {
     );
     expect(passedOn.data).toEqual({
       error: "The SMTP server refused the sender address.",
+      [ERROR_REFERENCE_FIELD]: expect.stringMatching(/^[0-9a-f]{8}$/),
     });
   });
 

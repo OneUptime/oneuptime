@@ -27,6 +27,7 @@ import SlackMark from "./Marks/slack";
 import DiscordMark from "./Marks/discord";
 import TelegramMark from "./Marks/telegram";
 import MattermostMark from "./Marks/mattermost";
+import MatrixMark from "./Marks/matrix";
 import OpsgenieMark from "./Marks/opsgenie";
 import PagerDutyMark from "./Marks/pagerduty";
 import IncidentIoMark from "./Marks/incident-io";
@@ -133,6 +134,7 @@ const ALL_PROVIDER_LOGO_MARKS: Readonly<
   [ProviderLogo.Discord]: DiscordMark,
   [ProviderLogo.Telegram]: TelegramMark,
   [ProviderLogo.Mattermost]: MattermostMark,
+  [ProviderLogo.Matrix]: MatrixMark,
   [ProviderLogo.Opsgenie]: OpsgenieMark,
   [ProviderLogo.PagerDuty]: PagerDutyMark,
   [ProviderLogo.IncidentIo]: IncidentIoMark,

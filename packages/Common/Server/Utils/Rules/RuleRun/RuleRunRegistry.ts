@@ -444,6 +444,7 @@ function defineRuleRun<TResource extends BaseModel, TRule extends BaseModel>(
  */
 export type SyncRuleRunType =
   | RuleRunType.StatusPageMonitorRule
+  | RuleRunType.StatusPageMonitorGroupRule
   | RuleRunType.ServiceLevelObjectiveMonitorRule;
 
 export type ResourceRuleRunType = Exclude<RuleRunType, SyncRuleRunType>;
@@ -1080,6 +1081,7 @@ export default class RuleRunRegistry {
   ): ruleType is SyncRuleRunType {
     return (
       ruleType === RuleRunType.StatusPageMonitorRule ||
+      ruleType === RuleRunType.StatusPageMonitorGroupRule ||
       ruleType === RuleRunType.ServiceLevelObjectiveMonitorRule
     );
   }

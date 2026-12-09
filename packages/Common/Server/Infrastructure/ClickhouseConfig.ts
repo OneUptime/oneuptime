@@ -22,7 +22,12 @@ import Hostname from "../../Types/API/Hostname";
 
 export type ClickHouseClientConfigOptions = NodeClickHouseClientConfigOptions;
 
-const hostProtocol: string = ClickHouseIsHostHttps ? "https" : "http";
+/*
+ * HTTPS whenever TLS is on (#12856): a CA, or CLICKHOUSE_TLS_ENABLED, with
+ * CLICKHOUSE_IS_HOST_HTTPS false went over plain HTTP, and the CA was unused.
+ */
+const hostProtocol: string =
+  ClickHouseIsHostHttps || ShouldClickhouseSslEnable ? "https" : "http";
 
 const clickhouseHost: Hostname = ClickhouseHost || new Hostname("clickhouse");
 const clickhousePort: string = (ClickhousePort || 8123).toString();

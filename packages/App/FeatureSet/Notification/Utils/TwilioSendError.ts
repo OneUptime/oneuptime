@@ -1,5 +1,9 @@
+import TwilioSendFailure, {
+  TwilioSendFailureOutcome,
+} from "Common/Types/CallAndSMS/TwilioSendFailure";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Exception from "Common/Types/Exception/Exception";
+import { ServerSendingFailureScope } from "Common/Types/ServerSending/ServerSendingStatus";
 import ErrorClass, {
   DeclaredErrorClass,
   declaredErrorClass,
@@ -95,6 +99,33 @@ export default class TwilioSendError {
     );
 
     return exception.asUserError();
+  }
+
+  /*
+   * How a send of the server's own that failed is told to
+   * ServerSendingOutcomes (#12941): Twilio's refusal by its code - one
+   * number's (21610, its recipient replied STOP) is kept with that number,
+   * and never says the server's SMS or calls fail - and anything else, the
+   * gateway's refusal, a way to Twilio that failed, as the server's, in the
+   * words the send's log keeps.
+   */
+  public static getServerSendFailure(data: {
+    error: unknown;
+    statusMessage: string;
+    recipient: string;
+  }): TwilioSendFailureOutcome {
+    if (!TwilioSendError.isTwilioRestError(data.error)) {
+      return {
+        reason: data.statusMessage,
+        scope: ServerSendingFailureScope.Server,
+      };
+    }
+
+    return TwilioSendFailure.getOutcome({
+      code: data.error.code,
+      message: data.error.message || data.statusMessage,
+      recipient: data.recipient,
+    });
   }
 
   /*

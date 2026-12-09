@@ -150,6 +150,8 @@ La journalisation d'audit est désactivée au départ, et n'enregistre rien d'av
 
 :::details Une modification manque dans le journal d'audit
 Vérifiez que la ressource figure dans [Ce qui est enregistré](#ce-qui-est-enregistré), et que la modification a été faite après l'activation de la journalisation d'audit. Une modification que OneUptime a faite de lui-même n'est enregistrée qu'avec **Stocker les événements système** activé.
+
+Quand vous auto-hébergez, une entrée que ClickHouse n'a pas pu stocker est conservée jusqu'à ce qu'un administrateur principal la réessaie : la première page de Santé OneUptime, dans l'Admin Dashboard, indique combien il y en a et propose de les réessayer. Voir [Quand des entrées du journal d'audit n'ont pas pu être stockées](/docs/self-hosted/architecture#quand-des-entrées-du-journal-daudit-nont-pas-pu-être-stockées).
 :::
 
 ## Étapes suivantes

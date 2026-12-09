@@ -975,7 +975,8 @@ describe("describeWhoIsToldForModel: the title, the on-call rules, and why someo
       },
     );
 
-    expect(problems).toHaveLength(4);
+    // PagesNotDelivered is the fifth (#13085).
+    expect(problems).toHaveLength(5);
     for (const words of said) {
       expect(words.length).toBeGreaterThan(10);
     }

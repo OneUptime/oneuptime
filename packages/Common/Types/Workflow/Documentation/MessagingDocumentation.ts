@@ -329,7 +329,7 @@ export const getIRCDocumentation: MessagingDocumentationFunction = (
         title: "Which servers it can reach",
         paragraphs: [
           "Servers on `localhost`, link-local and cloud metadata addresses are refused. On OneUptime Cloud, servers on a private network are refused too. A self-hosted install can reach a server on its own network, unless `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` is set to `true`.",
-          `The server's TLS certificate must be one OneUptime trusts. A self-hosted install can trust its own certificate authority with \`NODE_EXTRA_CA_CERTS\`. Turn on **Disable TLS** only for a server that does not offer TLS: it then connects on port ${IRC_DEFAULT_PLAIN_TEXT_PORT}, and any password is sent unencrypted.`,
+          `The server's TLS certificate must be one OneUptime trusts. A self-hosted install can trust its own certificate authority: \`TRUSTED_CA_CERTIFICATES_FILE\` on Docker Compose, \`ssl.trustedCaBundle\` on Kubernetes. Turn on **Disable TLS** only for a server that does not offer TLS: it then connects on port ${IRC_DEFAULT_PLAIN_TEXT_PORT}, and any password is sent unencrypted.`,
         ],
       },
       whenRefusedTopic(context, "the IRC server"),
@@ -399,7 +399,7 @@ export const getMattermostDocumentation: MessagingDocumentationFunction = (
         title: "Which servers it can reach",
         paragraphs: [
           "The message is sent from OneUptime, and a redirect is not followed. Servers on `localhost`, link-local and cloud metadata addresses are refused. A server on a private network is refused too, unless a self-hosted administrator allows it with `ALLOW_PRIVATE_NETWORK_WEBHOOKS` or `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`.",
-          "The server's TLS certificate must be one OneUptime trusts. A self-hosted install can trust its own certificate authority with `NODE_EXTRA_CA_CERTS`.",
+          "The server's TLS certificate must be one OneUptime trusts. A self-hosted install can trust its own certificate authority: `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, `ssl.trustedCaBundle` on Kubernetes.",
         ],
       },
       whenRefusedTopic(context, "Mattermost"),

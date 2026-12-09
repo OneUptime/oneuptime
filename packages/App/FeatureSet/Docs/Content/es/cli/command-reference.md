@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Comprueba credenciales de la CLI, conectividad del servidor, coincidencia de versiones entre la CLI y el servidor, autenticación y `/api/admin/health/doctor` cuando se usa una clave de administrador.
+Comprueba las credenciales de la CLI, la conectividad con el servidor, la coincidencia de versiones entre la CLI y el servidor, la autenticación y, con una clave de API maestra, lo que encontraron las comprobaciones del propio servidor: los hallazgos que lista Estado de OneUptime en el Admin Dashboard, desde `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+La comprobación `server-health` falla cuando el servidor lista un hallazgo que arreglar, como que PostgreSQL no responde, y el comando termina entonces con el código 1. Avisa cuando un hallazgo solo merece un vistazo, o cuando una de las comprobaciones del servidor no pudo ejecutarse, y solo pasa cuando el servidor no encontró nada mal. Cada hallazgo se muestra bajo la comprobación, con su solución. Con cualquier otra clave de API, la comprobación se omite.
+
+Con `--json`, la comprobación `server-health` tiene una lista `findings`, cada uno con el `id` estable del servidor (como `postgres` o `setup-email`), `level` (`fix` o `warn`), `title`, `sentence`, `fix` y `link` (la página del Admin Dashboard o la guía donde se arregla), y una lista `unchecked` de las comprobaciones que no pudieron ejecutarse, cada una con `check`, `title` y `sentence`.
+
+Con `--compose` o `--kubernetes`, comprueba la propia instalación, sin clave de API. `--compose` ejecuta las comprobaciones de `npm run doctor` en la carpeta en la que se instaló OneUptime con Docker Compose, la indicada o la actual: las propias comprobaciones de esa carpeta, así que siempre las de la versión instalada allí. `--kubernetes` comprueba la release de Helm a la que llega `kubectl`, en cualquier ordenador con `kubectl`, Windows incluido, sin bash, jq ni curl: cada pod y por qué uno no arranca o se reinicia una y otra vez, los nodos en los que se ejecutan, el Job de migración de una actualización, los PersistentVolumeClaims, el escalado automático, lo que el chart encontró en tus valores, lo que OneUptime dice que le pasa, preguntado dentro del pod de la aplicación, y si la dirección que abre la gente llega a este OneUptime desde tu ordenador con un certificado en el que confía. `--context` nombra ahí el contexto de kubectl, como hace `--kube-context`. `diagnose.sh` sigue comprobando las bases de datos desde dentro de sus pods, el uso de recursos y el ingress, y escribe el paquete de soporte.
+
+Ambos imprimen primero lo peor que encontraron, cada hallazgo con su solución, con los ids que les dan `npm run doctor` y `diagnose.sh`, y lo que OneUptime dice que le pasa con las mismas palabras. Con `--json`, ambos imprimen la ejecución como un único documento JSON de una sola forma, la que describe `Scripts/Install/DoctorReport.schema.json`, cuyo `tool` es `npm-run-doctor` para `--compose` y `oneuptime-doctor` para `--kubernetes`. Con `-q` no imprimen nada cuando todo va bien, y si no, solo lo que requiere atención. Ambos terminan con `0` cuando no hay nada que arreglar y con `1` cuando sí lo hay. `--compose` termina con `2` solo cuando el propio doctor no pudo ejecutarse o terminar, como hace `npm run doctor`: una opción que no acepta, una carpeta sin ningún OneUptime instalado, un paquete de soporte que no pudo escribir o un error propio. Una comprobación del propio OneUptime que no pudo ejecutarse aparece ahí en la lista y no cambia el código. `--kubernetes` termina con `2` cuando no hay nada que arreglar pero una comprobación no pudo ejecutarse, o ninguna pudo, como hace `diagnose.sh`: recibió una opción que no acepta, no hay `kubectl`, no se puede llegar al clúster, no puede saber en qué espacio de nombres se ejecuta OneUptime, Kubernetes no dio un permiso que una comprobación necesita, `kubectl` no pudo leer lo que una comprobación necesita, `--component` nombra un componente que OneUptime no ejecuta o una comprobación del propio OneUptime no pudo ejecutarse.
+
+| Opción | Obligatorio | Qué es | Predeterminado |
+| --- | --- | --- | --- |
+| `--compose [folder]` | No | Comprobar el OneUptime instalado con Docker Compose en esta carpeta, con las comprobaciones de `npm run doctor` | La carpeta actual |
+| `--kubernetes` | No | Comprobar la release de Helm de OneUptime a la que llega `kubectl` | |
+| `-n, --namespace <namespace>` | No | Con `--kubernetes`: el espacio de nombres en el que se ejecuta OneUptime | El espacio de nombres de los pods con la etiqueta `appname=oneuptime` |
+| `-r, --release <release>` | No | Con `--kubernetes`: la release de Helm | Se lee de las etiquetas del pod de la aplicación |
+| `--kube-context <context>` | No | Con `--kubernetes`: el contexto de kubectl que usar | El contexto actual |
+| `--component <component>` | No | Con `--kubernetes`: leer solo los registros de este componente, como `app` o `nginx` | Todos los componentes |
+| `--all` | No | Listar también las comprobaciones que pasaron | |
+| `--logs` | No | Mostrar los errores que registró cada componente | |
+| `--since <duration>` | No | Con `--logs`: cuánto tiempo atrás leer, como `30m`, `6h` o `2d` | `1h` |
+| `--reference <reference>` | No | Con `--compose`: mostrar las líneas de registro que nombran la referencia que dio un mensaje de error | |
+| `--fix` | No | Con `--compose`: ofrecer cada solución que puede aplicar, y aplicarla cuando respondes que sí | |
+| `--yes` | No | Con `--fix`: aplicar todas las soluciones que ofrece sin preguntar | |
+| `--bundle` | No | Con `--compose`: escribir también un archivo para adjuntar a una solicitud de soporte. En Kubernetes, lo escribe `diagnose.sh --bundle` | |
 
 ### `oneuptime logs`
 

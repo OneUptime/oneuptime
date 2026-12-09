@@ -49,12 +49,17 @@ export default class MonitorCriteriaExpectationBuilder {
     criteriaFilter: CriteriaFilter,
     options?: CriteriaDisplayOptions,
   ): EvaluationSentence {
-    const check: EvaluationSentenceValue = evaluationTerm(
-      criteriaFilter.checkOn,
-    );
+    const checkOn: string =
+      typeof criteriaFilter?.checkOn === "string"
+        ? criteriaFilter.checkOn.trim()
+        : "";
+    const filterType: string =
+      typeof criteriaFilter?.filterType === "string"
+        ? criteriaFilter.filterType.trim()
+        : "";
 
     const hasValue: boolean =
-      criteriaFilter.value !== undefined && criteriaFilter.value !== null;
+      criteriaFilter?.value !== undefined && criteriaFilter?.value !== null;
 
     // Its end trimmed, as the English always was.
     const value: string = hasValue
@@ -66,29 +71,48 @@ export default class MonitorCriteriaExpectationBuilder {
         ).trimEnd()
       : "";
 
-    if (criteriaFilter.filterType) {
-      const condition: EvaluationSentenceValue = evaluationTerm(
-        criteriaFilter.filterType,
-      );
+    if (checkOn) {
+      const check: EvaluationSentenceValue = evaluationTerm(checkOn);
+
+      if (filterType) {
+        const condition: EvaluationSentenceValue = evaluationTerm(filterType);
+
+        return hasValue
+          ? translatableSentence("{{check}} {{condition}} {{value}}", {
+              check: check,
+              condition: condition,
+              value: value,
+            })
+          : translatableSentence("{{check}} {{condition}}", {
+              check: check,
+              condition: condition,
+            });
+      }
 
       return hasValue
-        ? translatableSentence("{{check}} {{condition}} {{value}}", {
+        ? translatableSentence("{{check}} {{value}}", {
             check: check,
+            value: value,
+          })
+        : translatableSentence("{{check}}", { check: check });
+    }
+
+    if (filterType) {
+      const condition: EvaluationSentenceValue = evaluationTerm(filterType);
+
+      return hasValue
+        ? translatableSentence("{{condition}} {{value}}", {
             condition: condition,
             value: value,
           })
-        : translatableSentence("{{check}} {{condition}}", {
-            check: check,
-            condition: condition,
-          });
+        : translatableSentence("{{condition}}", { condition: condition });
     }
 
-    return hasValue
-      ? translatableSentence("{{check}} {{value}}", {
-          check: check,
-          value: value,
-        })
-      : translatableSentence("{{check}}", { check: check });
+    if (hasValue) {
+      return translatableSentence("{{value}}", { value: value });
+    }
+
+    return translatableSentence("{{check}}", { check: "" });
   }
 
   /*
@@ -143,7 +167,11 @@ export default class MonitorCriteriaExpectationBuilder {
     criteriaFilter: CriteriaFilter,
     options?: CriteriaDisplayOptions,
   ): EvaluationSentence | null {
-    if (!criteriaFilter.filterType) {
+    if (
+      !criteriaFilter ||
+      typeof criteriaFilter.filterType !== "string" ||
+      !criteriaFilter.filterType
+    ) {
       return null;
     }
 
@@ -393,6 +421,10 @@ export default class MonitorCriteriaExpectationBuilder {
     criteriaFilter: CriteriaFilter,
     monitorType?: MonitorType | undefined,
   ): EvaluationSentence | null {
+    if (!criteriaFilter) {
+      return null;
+    }
+
     const isEvaluatedOverTime: boolean = CriteriaFilterUtil.isEvaluatedOverTime(
       criteriaFilter,
       monitorType,

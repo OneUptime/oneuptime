@@ -346,6 +346,7 @@ Når projektets offentlige noter kræver godkendelse, og du slår Slack til for 
 
 - **Afbryd forbindelse** fjerner kun tilknytningen af din egen Slack-konto og fjerner samtidig din Slack-notifikationsmetode.
 - **Afinstaller OneUptime fra Slack**, på **Projektindstillinger** > **Arbejdsområde** > **Slack**, afbryder projektets forbindelse. OneUptime holder op med at slå op i Slack, og menuerne **Arbejdsområde** holder op med at vise det. Notifikationsreglerne og opsummeringerne bevares, til du forbinder igen.
+- Når en Slack-administrator afinstallerer OneUptime fra arbejdsområdet eller tilbagekalder dens adgang, afbrydes intet i OneUptime. Projektets Slack-kort siger **Virker ikke** med det samme, og Projektejerne og Projektadministratorerne får en e-mail. Tryk på **Forbind igen** på kortet for at installere den igen: notifikationsreglerne og opsummeringerne bevares.
 
 > [!WARNING]
 > At afinstallere fjerner også tilknytningen af hvert medlems egen Slack-konto i projektet og fjerner Slack-notifikationsmetoderne og de vagtregler, der brugte dem. De, der blev tilkaldt i Slack, tilkaldes via deres andre notifikationsmetoder, indtil de tilføjer Slack igen.
@@ -366,6 +367,12 @@ Det, OneUptime gemmer af det — arbejdsområdets navn, dets kanaler, de Slack-k
 
 :::details En regel slår intet op
 Tjek reglens betingelser med **Test regel**: hvis testen ankommer, passede reglens betingelser ikke på begivenheden. Hvis den ikke gør, siger **Testen mislykkedes** hvorfor. For en privat kanal skal du først invitere OneUptime-appen ind i den i Slack. Hver besked, OneUptime slår op, og hver besked, Slack afviste, vises i **Projektindstillinger** > **Notifikationer** > **Notifikationslogs**, på fanen **Arbejdsområde**. For en besked, Slack afviste, siger **Årsag** hvorfor, og hvad du skal gøre.
+:::
+
+:::details Slack-kortet eller en regel siger Virker ikke
+Projektets Slack-kort siger **Virker ikke**, siden hvornår og hvad Slack svarede, når Slack afviser alle opslag, OneUptime laver for projektet: appen blev afinstalleret (`app_uninstalled`), dens token blev tilbagekaldt (`token_revoked`), eller arbejdsområdet blev deaktiveret (`account_inactive`). Projektejerne og Projektadministratorerne får en e-mail én gang, hver gang det sker, og **Opsætningens tilstand** viser det. Tryk på **Forbind igen** på kortet: notifikationsreglerne bevares og slår op igen, så snart Slack er forbundet.
+
+En regel, hvis kanal afviser dens opslag, siger **Virker ikke** på sit kort og under **Meddelelse Regler** med kanalen og det, Slack svarede: `is_archived`, `channel_not_found` eller `not_in_channel`, eller `team_access_not_granted` for et arbejdsområde i din organisation, som OneUptime blev fjernet fra. Gendan kanalen fra arkivet, inviter OneUptime-appen ind i den igen, eller vælg en anden kanal i reglen. Det næste opslag, der kommer igennem dér, rydder det, og det gør en redigering af reglen også. At Slack har travlt (`ratelimited`, `service_unavailable`), markerer intet.
 :::
 
 :::details Nogen mangler i en regels kanal

@@ -54,6 +54,8 @@ env:
 
 OneUptime beginnt mit dieser Aufzeichnung, wenn Sie auf eine Version aktualisieren, die sie enthält; Zeit davor wird bewertet wie immer. Solange kein Prozess aufzeichnet, dass er empfängt, gilt die Zeit seit der letzten Aufzeichnung höchstens eine Stunde lang als Lücke; danach zählt Stille wieder, sodass eine Aufzeichnung, die nicht mehr geschrieben wird, einen Ausfall Ihrer Ressourcen nicht lange verbergen kann. Aufzeichnungen werden 400 Tage aufbewahrt, und wenn OneUptime sie nicht lesen kann, bewertet es Stille so, als hätte es durchgehend empfangen.
 
+OneUptime zeichnet auch Telemetrie auf, die es angenommen und dann verloren hat, und warum: ClickHouse hat sie abgelehnt, bis OneUptime aufgegeben hat, sie hat länger in der Warteschlange gewartet, als OneUptime sie aufbewahrt, das Valkey der Warteschlange hat verloren, was es hielt, oder die Scrub-Regeln ihres Projekts konnten nicht gelesen werden. Diese Zeit wird wie die übrige ausgelassen. Wenn das Valkey der Warteschlange verloren hat, was es hielt, nennt die Aufzeichnung auch die Warteschlangen, die damals Jobs hielten, mit deren Anzahl, etwa die noch nicht gesendeten Benachrichtigungen und die Workflow-Läufe. „OneUptime-Zustand“ im Admin-Dashboard zeigt beide Aufzeichnungen der letzten Woche, jedes Mal mit Beginn, Ende, Dauer und Grund. Seine Liste dessen, was Aufmerksamkeit braucht, `npm run doctor` und `diagnose.sh` nennen jeden Fall noch einen Tag danach, und das Support-Paket enthält den letzten Monat beider Aufzeichnungen.
+
 ## Nächste Schritte
 
 :::cards

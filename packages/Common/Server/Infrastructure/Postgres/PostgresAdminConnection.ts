@@ -11,6 +11,7 @@ import {
   ShouldDatabaseSslEnable,
 } from "../../EnvironmentConfig";
 import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
+import PostgresTlsVerification from "./PostgresTlsVerification";
 
 /*
  * One connection of its own to OneUptime's PostgreSQL server, outside the
@@ -66,6 +67,8 @@ export interface PostgresConnectionTarget {
         ca?: string | undefined;
         key?: string | undefined;
         cert?: string | undefined;
+        // The IP address the certificate is checked for (PostgresTlsVerification.withHost).
+        host?: string | undefined;
       }
     | undefined;
 }
@@ -82,8 +85,10 @@ const CONNECT_TIMEOUT_IN_MS: number = 30 * 1000;
 export default class PostgresAdminConnection {
   // The app's own server, user and TLS, on `database` (the app's database by default).
   public static getAppTarget(database?: string): PostgresConnectionTarget {
+    const host: string = DatabaseHost.toString();
+
     return {
-      host: DatabaseHost.toString(),
+      host: host,
       port: DatabasePort.toNumber(),
       user: DatabaseUsername,
       /*
@@ -94,12 +99,16 @@ export default class PostgresAdminConnection {
       database: database || DatabaseName,
       ...(ShouldDatabaseSslEnable
         ? {
-            ssl: {
-              rejectUnauthorized: DatabaseRejectUnauthorized,
-              ca: DatabaseSslCa,
-              key: DatabaseSslKey,
-              cert: DatabaseSslCert,
-            },
+            // Checked for the address connected to, when it is one (#12856).
+            ssl: PostgresTlsVerification.withHost(
+              {
+                rejectUnauthorized: DatabaseRejectUnauthorized,
+                ca: DatabaseSslCa,
+                key: DatabaseSslKey,
+                cert: DatabaseSslCert,
+              },
+              host,
+            ),
           }
         : {}),
     };

@@ -166,6 +166,17 @@ html[data-status-page-theme].dark :is(
   background-color: #e2e8f0 !important;
 }
 
+/*
+ * The filter a list shows (the Requests tab's All, Open and Closed): gray-900
+ * with white words in the light theme, as its classes draw it, and as the
+ * filled controls above in the dark one, where Theme.css would draw gray-900
+ * as the slate the other filters turn on hover.
+ */
+html[data-status-page-theme].dark .status-page-filter-selected {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
 /* Subtle active tints on dark surfaces */
 html[data-status-page-theme].dark .bg-indigo-50 {
   background-color: var(--ou-surface-tertiary) !important;

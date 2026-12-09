@@ -427,11 +427,13 @@ describe("an update", () => {
     expect(error?.message).toBe(UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE);
   });
 
-  test("the rows are read with the three columns the check needs", () => {
+  test("the rows are read with the columns the check needs: the pair, the switch and the domain", () => {
     expect(UPLOADED_CERTIFICATE_SELECT).toEqual({
       isCustomCertificate: true,
       customCertificate: true,
       customCertificateKey: true,
+      // The name the certificate must cover (#12972).
+      fullDomain: true,
     });
   });
 });

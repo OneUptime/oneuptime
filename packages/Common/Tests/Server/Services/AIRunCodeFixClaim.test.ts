@@ -3,6 +3,7 @@ import AIRun from "../../../Models/DatabaseModels/AIRun";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import CodeFixTaskContext from "../../../Types/AI/CodeFixTaskContext";
+import { RumUxFixKind } from "../../../Types/AI/FixProductionBaseline";
 import ObjectID from "../../../Types/ObjectID";
 import {
   CodeWorker,
@@ -533,6 +534,70 @@ describe("AIRunService.claimNextQueuedCodeFixRun", () => {
         set: expect.objectContaining({
           status: AIRunStatus.Error,
           errorMessage: expect.stringContaining("incident or alert subject"),
+        }),
+      }),
+    );
+  });
+
+  test("a FixRumUx run with valid RUM UX evidence in taskContext is claimed — no exception, no subject", async () => {
+    const run: AIRun = fakeQueuedRun({
+      exceptionId: null,
+      codeFixTaskType: CodeFixTaskType.FixRumUx,
+      taskContext: {
+        rumUxFix: {
+          kind: RumUxFixKind.Frustration,
+          rumApplicationId: ObjectID.generate().toString(),
+          rumApplicationName: "storefront-web",
+          title: "Fix rage clicks on /checkout",
+          route: "/checkout",
+        },
+      },
+    });
+
+    jest.spyOn(AIRunService, "findOneBy").mockResolvedValue(run);
+    const transition: jest.SpyInstance = jest
+      .spyOn(AIRunService, "attemptStatusTransition")
+      .mockResolvedValue(1);
+
+    const claimed: AIRun | null = await AIRunService.claimNextQueuedCodeFixRun({
+      worker: WORKER,
+      aiAgentId: ObjectID.generate(),
+    });
+
+    expect(claimed).toBe(run);
+    expect(claimed?.codeFixTaskType).toBe(CodeFixTaskType.FixRumUx);
+    expect(transition).toHaveBeenCalledTimes(1);
+  });
+
+  test("a FixRumUx run with NO stored RUM UX evidence is finalized as Error and skipped", async () => {
+    const brokenRun: AIRun = fakeQueuedRun({
+      exceptionId: null,
+      codeFixTaskType: CodeFixTaskType.FixRumUx,
+    });
+    const goodRun: AIRun = fakeQueuedRun();
+
+    jest
+      .spyOn(AIRunService, "findOneBy")
+      .mockResolvedValueOnce(brokenRun)
+      .mockResolvedValueOnce(goodRun);
+    const transition: jest.SpyInstance = jest
+      .spyOn(AIRunService, "attemptStatusTransition")
+      .mockResolvedValue(1);
+
+    const claimed: AIRun | null = await AIRunService.claimNextQueuedCodeFixRun({
+      worker: WORKER,
+      aiAgentId: ObjectID.generate(),
+    });
+
+    expect(claimed).toBe(goodRun);
+    expect(transition).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        aiRunId: brokenRun.id,
+        fromStatus: AIRunStatus.Running,
+        set: expect.objectContaining({
+          status: AIRunStatus.Error,
+          errorMessage: expect.stringContaining("RUM UX evidence"),
         }),
       }),
     );

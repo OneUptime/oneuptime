@@ -29,8 +29,9 @@ import ts from "typescript";
  *     event is scheduled (notififySubscribersOnEventScheduled), which
  *     decides nothing itself;
  *   - every read of scheduled maintenance by the code that serves status
- *     pages - their API, their servers, the public MCP tools, the status
- *     page utilities (feeds, calendar, caches) - passes its query through
+ *     pages - their API, their servers, the public MCP tools (those the MCP
+ *     server answers without signing in), the status page utilities (feeds,
+ *     calendar, caches) - passes its query through
  *     StatusPageVisibilityQuery.shownScheduledMaintenance
  *     (StatusPageVisibilityOneRule holds StatusPageAPI.ts to it, read by
  *     read; this holds the rest of that code, where there are none today).
@@ -63,8 +64,19 @@ const PUBLIC_SOURCE_DIRS: ReadonlyArray<string> = [
   "Common/Server/Utils/StatusPage",
   "App/FeatureSet/StatusPage",
   "App/FeatureSet/Frontend",
-  "App/FeatureSet/MCP/Tools",
 ];
+
+/*
+ * The public MCP tools are those the MCP server's request gate answers
+ * without signing in (McpToolAccess.Public), read off the gate. The other
+ * tools beside them in MCP/Tools - the closed-loop, workflow and SRE
+ * intelligence tools, and the tools made for each model - answer a member
+ * of the project with the member's own permissions, and the team sees an
+ * event before it is published: starting a runbook on a maintenance event
+ * reads the event so (#13307).
+ */
+const MCP_REQUEST_GATE_FILE: string = "App/FeatureSet/MCP/OAuth/RequestGate.ts";
+const PUBLIC_MCP_ACCESS: string = "McpToolAccess.Public";
 
 // Where code that could send the 'scheduled' notification lives.
 const SERVER_SOURCE_DIRS: ReadonlyArray<string> = [
@@ -438,6 +450,79 @@ function filesSendingScheduled(): Array<string> {
   return Array.from(files).sort();
 }
 
+// Whether a statement returns McpToolAccess.Public somewhere in it.
+function returnsPublicAccess(statement: ts.Statement): boolean {
+  let found: boolean = false;
+
+  visitAll(statement, (node: ts.Node): void => {
+    if (
+      ts.isReturnStatement(node) &&
+      node.expression &&
+      ts.isPropertyAccessExpression(unwrap(node.expression)) &&
+      unwrap(node.expression).getText() === PUBLIC_MCP_ACCESS
+    ) {
+      found = true;
+    }
+  });
+
+  return found;
+}
+
+/*
+ * The files of the public MCP tools: the modules of the predicates the
+ * request gate asks before it answers McpToolAccess.Public
+ * (isPublicStatusPageTool and the like).
+ */
+function publicMcpToolFiles(): Array<string> {
+  const gate: ts.SourceFile = parse(MCP_REQUEST_GATE_FILE);
+  const predicates: Set<string> = new Set<string>();
+  const files: Set<string> = new Set<string>();
+
+  visitAll(gate, (node: ts.Node): void => {
+    if (!ts.isIfStatement(node) || !returnsPublicAccess(node.thenStatement)) {
+      return;
+    }
+
+    visitAll(node.expression, (part: ts.Node): void => {
+      if (
+        ts.isCallExpression(part) &&
+        ts.isIdentifier(unwrap(part.expression))
+      ) {
+        predicates.add((unwrap(part.expression) as ts.Identifier).text);
+      }
+    });
+  });
+
+  for (const statement of gate.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      continue;
+    }
+
+    const bindings: ts.NamedImportBindings | undefined =
+      statement.importClause?.namedBindings;
+
+    if (
+      bindings &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.some((element: ts.ImportSpecifier): boolean => {
+        return predicates.has(element.name.text);
+      })
+    ) {
+      files.add(
+        path.join(
+          path.dirname(MCP_REQUEST_GATE_FILE),
+          `${statement.moduleSpecifier.text}.ts`,
+        ),
+      );
+    }
+  }
+
+  return Array.from(files).sort();
+}
+
 describe("A scheduled maintenance event is public by one rule: visible, and published", () => {
   test.each(SUBSCRIBER_JOB_FILES)(
     "%s decides with ScheduledMaintenancePublication, never on the switch alone",
@@ -505,15 +590,31 @@ describe("A scheduled maintenance event is public by one rule: visible, and publ
     );
   });
 
+  test("the public MCP tools are those the MCP server answers without signing in", () => {
+    const files: Array<string> = publicMcpToolFiles();
+
+    expect(files).toContain(
+      "App/FeatureSet/MCP/Tools/PublicStatusPageTools.ts",
+    );
+    expect(files).not.toContain("App/FeatureSet/MCP/Tools/ClosedLoopTools.ts");
+
+    for (const file of files) {
+      expect(fs.existsSync(path.join(PACKAGES_DIR, file))).toBe(true);
+    }
+  });
+
   test("every read of scheduled maintenance by the code serving status pages holds the rule", () => {
     const withoutTheRule: Array<Finding> = [];
     let filesScanned: number = 0;
 
-    for (const dir of PUBLIC_SOURCE_DIRS) {
-      for (const file of sourceFilesUnder(dir)) {
-        filesScanned++;
-        withoutTheRule.push(...scanMaintenanceReads(file).withoutTheRule);
-      }
+    for (const file of [
+      ...PUBLIC_SOURCE_DIRS.flatMap((dir: string): Array<string> => {
+        return sourceFilesUnder(dir);
+      }),
+      ...publicMcpToolFiles(),
+    ]) {
+      filesScanned++;
+      withoutTheRule.push(...scanMaintenanceReads(file).withoutTheRule);
     }
 
     // The folders are there: the scan read the code it is about.

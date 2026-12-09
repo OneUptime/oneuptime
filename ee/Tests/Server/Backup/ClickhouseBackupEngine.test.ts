@@ -217,6 +217,46 @@ describe("the statements ClickHouse is sent", () => {
       "SELECT sum(bytes_on_disk) AS bytes FROM clusterAllReplicas('oneuptime', system.parts) WHERE active AND database = 'oneuptime'",
     );
   });
+
+  test("counts a restored copy's rows, for a restore drill (#12907)", async () => {
+    const clickhouse: RecordingClickhouse = new RecordingClickhouse();
+    clickhouse.answers.push({
+      match: "total_rows",
+      rows: [{ count: "4821" }],
+    });
+
+    expect(await engineWith(clickhouse).countRows("oneuptime_drill_1")).toBe(
+      4821,
+    );
+    expect(clickhouse.queries[0]).toBe(
+      "SELECT sum(total_rows) AS count FROM system.tables WHERE database = 'oneuptime_drill_1'",
+    );
+  });
+
+  test("reads the free space of the default disk on the replica with the least, and never takes a missing disk for none free (#12907)", async () => {
+    const clickhouse: RecordingClickhouse = new RecordingClickhouse();
+    clickhouse.answers.push({
+      match: "system.disks",
+      rows: [{ bytes: "53687091200", disks: "2" }],
+    });
+
+    expect(await engineWith(clickhouse).getFreeSpaceInBytes()).toBe(
+      53687091200,
+    );
+    expect(clickhouse.queries[0]).toBe(
+      "SELECT min(free_space) AS bytes, count() AS disks FROM clusterAllReplicas('oneuptime', system.disks) WHERE name = 'default'",
+    );
+
+    const without: RecordingClickhouse = new RecordingClickhouse();
+    without.answers.push({
+      match: "system.disks",
+      rows: [{ bytes: "0", disks: "0" }],
+    });
+
+    await expect(engineWith(without).getFreeSpaceInBytes()).rejects.toThrow(
+      "ClickHouse lists no default disk in system.disks",
+    );
+  });
 });
 
 describe("where ClickHouse writes", () => {

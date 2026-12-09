@@ -208,6 +208,7 @@ const SHARED_FORM_COLUMNS: Array<string> = [
   "monitorNamePattern",
   "monitorDescriptionPattern",
   "groupByMonitor",
+  "groupByAffectedResource",
   "groupBySeverity",
   "groupByMonitorLabels",
   // Group by connected services (issue #6798), on the Group By step.
@@ -1010,6 +1011,16 @@ describe.each(PAGES)(
       expect(stepShows("group-by", { [pageCase.labelsSwitch]: true })).toBe(
         true,
       );
+      // Affected Resource is a card of its own; mixed with another, Custom.
+      expect(stepShows("group-by", { groupByAffectedResource: true })).toBe(
+        false,
+      );
+      expect(
+        stepShows("group-by", {
+          groupByAffectedResource: true,
+          groupBySeverity: true,
+        }),
+      ).toBe(true);
       // Connected Services is a card of its own; mixed with another, Custom.
       expect(stepShows("group-by", { groupByConnectedServices: true })).toBe(
         false,
@@ -1071,7 +1082,7 @@ describe.each(PAGES)(
       expect(
         within(empty).getByRole("region", { name: "Start with a template" }),
       ).toBeInTheDocument();
-      expect(within(empty).getAllByRole("listitem")).toHaveLength(5);
+      expect(within(empty).getAllByRole("listitem")).toHaveLength(6);
       expect(
         within(empty).getByRole("button", { name: "Create Custom Rule" }),
       ).toBeInTheDocument();

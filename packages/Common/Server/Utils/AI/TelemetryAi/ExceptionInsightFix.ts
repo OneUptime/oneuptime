@@ -288,7 +288,10 @@ export default class ExceptionInsightFix {
         },
         select: {
           _id: true,
+          primaryEntityId: true,
           stackTrace: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
           isResolved: true,
           isArchived: true,
           aiFixDeclinedAt: true,
@@ -332,6 +335,10 @@ export default class ExceptionInsightFix {
         projectId: data.projectId,
         stackTrace: exception.stackTrace || null,
         serviceName: insight.serviceName || null,
+        serviceId:
+          exception.primaryEntityId || insight.telemetryServiceId || null,
+        serviceVersion: exception.lastSeenInRelease || null,
+        fallbackServiceVersion: exception.firstSeenInRelease || null,
         allowance: data.work.repositories,
       });
 
@@ -621,9 +628,12 @@ export default class ExceptionInsightFix {
         },
         select: {
           _id: true,
+          primaryEntityId: true,
           isResolved: true,
           isArchived: true,
           stackTrace: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
         },
         props: data.props,
       });
@@ -834,6 +844,10 @@ export default class ExceptionInsightFix {
         projectId: data.projectId,
         stackTrace: exception.stackTrace || null,
         serviceName: data.insight.serviceName || null,
+        serviceId:
+          exception.primaryEntityId || data.insight.telemetryServiceId || null,
+        serviceVersion: exception.lastSeenInRelease || null,
+        fallbackServiceVersion: exception.firstSeenInRelease || null,
       });
 
     if (resolution) {

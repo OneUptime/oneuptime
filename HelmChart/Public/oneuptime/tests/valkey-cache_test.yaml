@@ -250,6 +250,7 @@ tests:
   - it: ships nothing when an external cache is configured
     set:
       valkey.enabled: false
+      externalValkey.host: cache.example.com
     templates:
       - templates/valkey-statefulset.yaml
       - templates/valkey-configmap.yaml

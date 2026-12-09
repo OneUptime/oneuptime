@@ -295,6 +295,55 @@ describe("route table wiring", () => {
     expect(quickstart).not.toContain("raw.githubusercontent.com");
   });
 
+  /*
+   * The quickstart's probe-1 reads the probe's seccomp profile from the
+   * folder compose.quickstart.yml is in (#12838), so the site serves it
+   * beside the quickstart, from the same image, and the quickstart's
+   * download command fetches both.
+   */
+  test("/compose.quickstart.seccomp.json serves the probe's seccomp profile shipped beside the quickstart", () => {
+    const configSource: string = fs.readFileSync(
+      path.join(__dirname, "..", "Utils", "Config.ts"),
+      "utf-8",
+    );
+    const dockerfileTemplate: string = fs.readFileSync(
+      path.join(__dirname, "..", "Dockerfile.tpl"),
+      "utf-8",
+    );
+
+    expect(routesSource).toMatch(
+      /app\.get\(\s*"\/compose\.quickstart\.seccomp\.json",[\s\S]{0,400}?res\.sendFile\(ComposeQuickstartSeccompProfilePath\);/,
+    );
+    expect(configSource).toMatch(
+      /export const ComposeQuickstartSeccompProfilePath: string =\s+"\/usr\/src\/compose\.quickstart\.seccomp\.json";/,
+    );
+
+    // Both images, the development one and the production one, ship it.
+    const copies: (file: string) => number = (file: string): number => {
+      return (
+        dockerfileTemplate.match(
+          new RegExp(
+            `^COPY\\s+(?:--\\S+\\s+)*\\./${escapeRegExp(file)} /usr/src/${escapeRegExp(file)}$`,
+            "gm",
+          ),
+        ) || []
+      ).length;
+    };
+
+    expect(copies("compose.quickstart.yml")).toBe(2);
+    expect(copies("compose.quickstart.seccomp.json")).toBe(2);
+
+    const quickstart: string = fs.readFileSync(
+      path.join(__dirname, "..", "..", "..", "compose.quickstart.yml"),
+      "utf-8",
+    );
+
+    expect(quickstart).toContain(
+      "https://oneuptime.com/compose.quickstart.seccomp.json",
+    );
+    expect(quickstart).toContain("seccomp=./compose.quickstart.seccomp.json");
+  });
+
   test.each([
     ["/self-hosted", "/enterprise/self-hosted"],
     ["/self-hosting", "/enterprise/self-hosted"],

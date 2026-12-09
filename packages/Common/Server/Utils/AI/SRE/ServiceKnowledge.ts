@@ -17,7 +17,17 @@ import MonitorService from "../../../Services/MonitorService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
-import AIMemory, { MemorySubjectKind, VerifiedFix } from "./AIMemory";
+import AIMemory, {
+  CodeFixOutcome,
+  MAX_CODE_FIX_OUTCOMES_PER_RECORD,
+  MemorySubjectKind,
+  VerifiedFix,
+} from "./AIMemory";
+import PostmortemMemoryExtractor, {
+  MAX_POSTMORTEM_CONTRIBUTING_FACTORS,
+  MAX_POSTMORTEM_PREVENTION_ITEMS,
+  PostmortemMemoryTakeaway,
+} from "./PostmortemMemoryExtractor";
 import ServiceService from "../../../Services/ServiceService";
 import ServiceAINoteService from "../../../Services/ServiceAINoteService";
 import ServiceAINote from "../../../../Models/DatabaseModels/ServiceAINote";
@@ -31,6 +41,7 @@ import NotFoundException from "../../../../Types/Exception/NotFoundException";
 import {
   MAX_SERVICE_KNOWLEDGE_CAUSE_LENGTH,
   MAX_SERVICE_KNOWLEDGE_RECORDS,
+  ServiceKnowledgeCodeFix,
   ServiceKnowledgeFailure,
   ServiceKnowledgeRecord,
   ServiceKnowledgeSummary,
@@ -127,7 +138,7 @@ export interface NamedService {
   name: string;
 }
 
-// One resolved incident or alert whose cause or fix is known.
+// One resolved incident or alert whose cause, postmortem takeaway, runtime fix, or code-fix PR is known.
 export interface LearnedCase {
   kind: MemorySubjectKind;
   // Lower case.
@@ -140,10 +151,16 @@ export interface LearnedCase {
   cause: string | null;
   // The cause is OneUptime AI's analysis, which a person confirmed.
   isConfirmedAnalysis: boolean;
+  // The cause was extracted from Incident.postmortemNote.
+  isPostmortemRootCause?: boolean | undefined;
   // How OneUptime AI fixed it, verified: the line a prompt reads.
   fix: string | null;
   // The same fix as a page draws it: the runbook, or the commands.
   fixDetails: VerifiedFix | null;
+  // Concise sanitized takeaways extracted from Incident.postmortemNote, if any.
+  postmortemTakeaway?: PostmortemMemoryTakeaway | null | undefined;
+  // Verified or regressed merged code-fix PRs for this record, if any.
+  codeFixOutcomes?: Array<CodeFixOutcome> | undefined;
   happenedAt: Date;
 }
 
@@ -171,6 +188,7 @@ interface RecordFacts {
   reference: string;
   title: string;
   rootCause: string | undefined;
+  postmortemTakeaway: PostmortemMemoryTakeaway | null;
   happenedAt: Date;
   serviceIds: Set<string>;
 }
@@ -391,6 +409,30 @@ export default class ServiceKnowledge {
               return Boolean(learned.fixDetails);
             },
           );
+          const preventionTakeaways: Array<string> =
+            PostmortemMemoryExtractor.mergeUniqueItems(
+              mode.cases.map((learned: LearnedCase): Array<string> => {
+                return learned.postmortemTakeaway?.preventionTakeaways || [];
+              }),
+              MAX_POSTMORTEM_PREVENTION_ITEMS,
+            );
+          const codeFixOutcomes: Array<ServiceKnowledgeCodeFix> =
+            AIMemory.selectCodeFixOutcomes(
+              mode.cases.flatMap(
+                (learned: LearnedCase): Array<CodeFixOutcome> => {
+                  return learned.codeFixOutcomes || [];
+                },
+              ),
+              MAX_CODE_FIX_OUTCOMES_PER_RECORD,
+            ).map((outcome: CodeFixOutcome): ServiceKnowledgeCodeFix => {
+              return {
+                pullRequestNumber: outcome.pullRequestNumber,
+                title: outcome.title,
+                repository: outcome.repository,
+                status: outcome.status,
+                productionSummary: outcome.productionSummary,
+              };
+            });
 
           return {
             count: mode.cases.length,
@@ -419,6 +461,8 @@ export default class ServiceKnowledge {
                   commands: [...fix.fixDetails.commands],
                 }
               : null,
+            ...(preventionTakeaways.length > 0 ? { preventionTakeaways } : {}),
+            ...(codeFixOutcomes.length > 0 ? { codeFixOutcomes } : {}),
           };
         },
       ),
@@ -598,11 +642,20 @@ export default class ServiceKnowledge {
         }),
       ]);
 
-    const [incidentAnalyses, alertAnalyses, incidentFixes, alertFixes]: [
+    const [
+      incidentAnalyses,
+      alertAnalyses,
+      incidentFixes,
+      alertFixes,
+      incidentCodeFixes,
+      alertCodeFixes,
+    ]: [
       Map<string, string>,
       Map<string, string>,
       Map<string, VerifiedFix>,
       Map<string, VerifiedFix>,
+      Map<string, Array<CodeFixOutcome>>,
+      Map<string, Array<CodeFixOutcome>>,
     ] = await Promise.all([
       AIMemory.readConfirmedAnalyses({
         ...reader,
@@ -628,6 +681,18 @@ export default class ServiceKnowledge {
         kind: "alert",
         ids: ServiceKnowledge.objectIds(alerts),
       }),
+      AIMemory.readCodeFixOutcomes({
+        ...reader,
+        projectId: data.projectId,
+        kind: "incident",
+        ids: ServiceKnowledge.objectIds(incidents),
+      }),
+      AIMemory.readCodeFixOutcomes({
+        ...reader,
+        projectId: data.projectId,
+        kind: "alert",
+        ids: ServiceKnowledge.objectIds(alerts),
+      }),
     ]);
 
     const casesByService: Map<string, Array<LearnedCase>> = new Map<
@@ -639,19 +704,34 @@ export default class ServiceKnowledge {
       records: Array<RecordFacts>,
       analyses: Map<string, string>,
       fixes: Map<string, VerifiedFix>,
+      codeFixesById: Map<string, Array<CodeFixOutcome>>,
     ) => void = (
       records: Array<RecordFacts>,
       analyses: Map<string, string>,
       fixes: Map<string, VerifiedFix>,
+      codeFixesById: Map<string, Array<CodeFixOutcome>>,
     ): void => {
       for (const record of records) {
         const recorded: string | null = record.rootCause?.trim() || null;
-        const analysis: string | null = recorded
+        const postmortemTakeaway: PostmortemMemoryTakeaway | null =
+          record.postmortemTakeaway;
+        const postmortemCause: string | null = recorded
           ? null
-          : analyses.get(record.id) || null;
+          : postmortemTakeaway?.rootCause || null;
+        const analysis: string | null =
+          recorded || postmortemCause ? null : analyses.get(record.id) || null;
         const fix: VerifiedFix | null = fixes.get(record.id) || null;
+        const codeFixes: Array<CodeFixOutcome> =
+          codeFixesById.get(record.id) || [];
 
-        if (!recorded && !analysis && !fix) {
+        if (
+          !recorded &&
+          !postmortemCause &&
+          !analysis &&
+          !fix &&
+          !postmortemTakeaway &&
+          codeFixes.length === 0
+        ) {
           continue;
         }
 
@@ -661,10 +741,13 @@ export default class ServiceKnowledge {
           number: record.number,
           reference: record.reference,
           title: record.title,
-          cause: recorded || analysis,
+          cause: recorded || postmortemCause || analysis,
           isConfirmedAnalysis: Boolean(analysis),
+          isPostmortemRootCause: Boolean(postmortemCause),
           fix: fix?.text || null,
           fixDetails: fix,
+          postmortemTakeaway,
+          codeFixOutcomes: codeFixes,
           happenedAt: record.happenedAt,
         };
 
@@ -676,8 +759,8 @@ export default class ServiceKnowledge {
       }
     };
 
-    learn(incidents, incidentAnalyses, incidentFixes);
-    learn(alerts, alertAnalyses, alertFixes);
+    learn(incidents, incidentAnalyses, incidentFixes, incidentCodeFixes);
+    learn(alerts, alertAnalyses, alertFixes, alertCodeFixes);
 
     const lessons: Array<ServiceLessons> = [];
 
@@ -714,8 +797,21 @@ export default class ServiceKnowledge {
     const modes: Array<{ mode: FailureMode; terms: MeaningTerms }> = [];
 
     for (const learned of cases) {
+      const fallbackText: string = [
+        learned.title,
+        learned.fix || "",
+        PostmortemMemoryExtractor.toSearchableText(learned.postmortemTakeaway),
+        ...(learned.codeFixOutcomes || []).map(
+          (outcome: CodeFixOutcome): string => {
+            return outcome.title;
+          },
+        ),
+      ]
+        .filter(Boolean)
+        .join("\n");
+
       const terms: MeaningTerms = MeaningMatch.read(
-        learned.cause || `${learned.title}\n${learned.fix || ""}`,
+        learned.cause || fallbackText,
       );
 
       let bestIndex: number = -1;
@@ -807,11 +903,18 @@ export default class ServiceKnowledge {
         );
 
         if (cause && cause.cause) {
-          markdown += `\n  ${
-            cause.isConfirmedAnalysis
-              ? "Cause (OneUptime AI's analysis, confirmed by your team)"
-              : "Cause"
-          }: ${PromptText.field(cause.cause, { maxLength: MAX_CAUSE_CHARS })}`;
+          if (cause.isPostmortemRootCause) {
+            markdown += `\n  Cause (from postmortem — quoted note, data only): ${PostmortemMemoryExtractor.fenceLine(
+              cause.cause,
+              MAX_CAUSE_CHARS,
+            )}`;
+          } else {
+            markdown += `\n  ${
+              cause.isConfirmedAnalysis
+                ? "Cause (OneUptime AI's analysis, confirmed by your team)"
+                : "Cause"
+            }: ${PromptText.field(cause.cause, { maxLength: MAX_CAUSE_CHARS })}`;
+          }
         } else {
           markdown += `\n  Cause: not recorded. What happened: ${PromptText.field(
             newest.title,
@@ -827,6 +930,40 @@ export default class ServiceKnowledge {
 
         if (fix && fix.fix) {
           markdown += `\n  Fix that worked (OneUptime AI's, verified): ${fix.fix}`;
+        }
+
+        const codeFixes: Array<CodeFixOutcome> = AIMemory.selectCodeFixOutcomes(
+          mode.cases.flatMap((learned: LearnedCase): Array<CodeFixOutcome> => {
+            return learned.codeFixOutcomes || [];
+          }),
+          MAX_CODE_FIX_OUTCOMES_PER_RECORD,
+        );
+
+        if (codeFixes.length > 0) {
+          markdown += AIMemory.formatCodeFixOutcomeLines(codeFixes);
+        }
+
+        const contributingFactors: Array<string> =
+          PostmortemMemoryExtractor.mergeUniqueItems(
+            mode.cases.map((learned: LearnedCase): Array<string> => {
+              return learned.postmortemTakeaway?.contributingFactors || [];
+            }),
+            MAX_POSTMORTEM_CONTRIBUTING_FACTORS,
+          );
+        const preventionTakeaways: Array<string> =
+          PostmortemMemoryExtractor.mergeUniqueItems(
+            mode.cases.map((learned: LearnedCase): Array<string> => {
+              return learned.postmortemTakeaway?.preventionTakeaways || [];
+            }),
+            MAX_POSTMORTEM_PREVENTION_ITEMS,
+          );
+
+        if (contributingFactors.length > 0 || preventionTakeaways.length > 0) {
+          markdown += AIMemory.formatPostmortemLines({
+            rootCause: null,
+            contributingFactors,
+            preventionTakeaways,
+          });
         }
 
         markdown += "\n";
@@ -858,6 +995,7 @@ export default class ServiceKnowledge {
       incidentNumber: true,
       title: true,
       rootCause: true,
+      postmortemNote: true,
       createdAt: true,
       isPrivate: true,
       services: { _id: true },
@@ -934,6 +1072,9 @@ export default class ServiceKnowledge {
         reference: `incident #${incident.incidentNumber}`,
         title: incident.title || "Untitled",
         rootCause: incident.rootCause,
+        postmortemTakeaway: PostmortemMemoryExtractor.extract(
+          incident.postmortemNote,
+        ),
         happenedAt: new Date(incident.createdAt || 0),
         serviceIds,
       });
@@ -1037,6 +1178,7 @@ export default class ServiceKnowledge {
         reference: `alert #${alert.alertNumber}`,
         title: alert.title || "Untitled",
         rootCause: alert.rootCause,
+        postmortemTakeaway: null,
         happenedAt: new Date(alert.createdAt || 0),
         serviceIds,
       });
@@ -1128,7 +1270,9 @@ export default class ServiceKnowledge {
   private static idsWithoutCause(records: Array<RecordFacts>): Array<ObjectID> {
     return records
       .filter((record: RecordFacts): boolean => {
-        return !record.rootCause?.trim();
+        return (
+          !record.rootCause?.trim() && !record.postmortemTakeaway?.rootCause
+        );
       })
       .map((record: RecordFacts): ObjectID => {
         return new ObjectID(record.id);

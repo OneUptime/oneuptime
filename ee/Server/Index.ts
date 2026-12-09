@@ -6,6 +6,7 @@ import EnterpriseServerModule, {
 import type BillingProvider from "Common/Server/Types/Billing/BillingProvider";
 import type { ExpressRouter } from "Common/Server/Utils/Express";
 import { ProductBranding } from "Common/Types/Branding/ProductBranding";
+import { HelpAndSupportSettings } from "Common/Types/HelpAndSupport/HelpAndSupport";
 import { SessionLengths } from "Common/Types/UserSession/SessionLength";
 import EnterpriseArea from "./Types/EnterpriseArea";
 import AdminHealthArea, { getAdminHealthRouter } from "./AdminHealth/Index";
@@ -17,6 +18,11 @@ import CustomNotificationChannelsArea from "./CustomNotificationChannels/Index";
 import CloudMarketplaceArea, {
   getProjectBillingHooks,
 } from "./CloudMarketplace/Index";
+import HelpAndSupportArea, {
+  forgetHelpAndSupportSettings,
+  getHelpAndSupportSettings,
+  seedHelpAndSupportFromConfiguration,
+} from "./HelpAndSupport/Index";
 import IdentityArea from "./Identity/Index";
 import LicenseArea, { licensing } from "./License/Index";
 import LicenseServerArea from "./LicenseServer/Index";
@@ -60,6 +66,7 @@ export const ENTERPRISE_AREAS: ReadonlyArray<EnterpriseArea> = [
   BackupArea,
   CustomNotificationChannelsArea,
   SessionLengthArea,
+  HelpAndSupportArea,
   // OneUptime Cloud's billing areas stay last: their routers mount after every other area's.
   BillingArea,
   CloudMarketplaceArea,
@@ -159,6 +166,15 @@ const EnterpriseModule: EnterpriseServerModule = {
   },
   forgetUserSessionLengths: (): void => {
     forgetUserSessionLengths();
+  },
+  getHelpAndSupportSettings: (): Promise<HelpAndSupportSettings> => {
+    return getHelpAndSupportSettings();
+  },
+  forgetHelpAndSupportSettings: (): void => {
+    forgetHelpAndSupportSettings();
+  },
+  seedHelpAndSupportFromConfiguration: (): Promise<void> => {
+    return seedHelpAndSupportFromConfiguration();
   },
 };
 

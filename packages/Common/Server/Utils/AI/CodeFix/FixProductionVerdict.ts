@@ -330,3 +330,309 @@ export function fieldsWhenMerged(data: {
       : {}),
   };
 }
+
+// --- TraceFailingOperation (watched under FixProductionCheck.Exception) ---
+
+export const OPERATION_FAILURE_FIX_THRESHOLDS: {
+  readonly rolloutGraceMinutes: number;
+  readonly minWatchHours: number;
+  readonly maxWatchDays: number;
+  readonly baselineDays: number;
+  readonly minSpans: number;
+  readonly minFailedSpans: number;
+  // Minimum relative reduction in failure rate (0.5 = 50% lower error rate).
+  readonly minFailureReduction: number;
+} = {
+  rolloutGraceMinutes: FIX_PRODUCTION_THRESHOLDS.rolloutGraceMinutes,
+  minWatchHours: 24,
+  maxWatchDays: 7,
+  baselineDays: 7,
+  minSpans: 100,
+  minFailedSpans: 10,
+  minFailureReduction: 0.5,
+};
+
+export interface OperationFailureMeasure {
+  spanCount: number;
+  failedSpanCount: number;
+}
+
+function formatFailureRate(rate: number): string {
+  const pct: number = rate * 100;
+
+  if (!Number.isFinite(pct) || pct <= 0) {
+    return "0%";
+  }
+
+  if (pct < 0.1) {
+    return "<0.1%";
+  }
+
+  if (pct < 10) {
+    return `${pct.toFixed(1)}%`;
+  }
+
+  return `${Math.round(pct)}%`;
+}
+
+export function decideOperationFailureBaseline(data: {
+  baseline: OperationFailureMeasure;
+  operationName: string;
+}): FixProductionVerdict | null {
+  const thresholds: typeof OPERATION_FAILURE_FIX_THRESHOLDS =
+    OPERATION_FAILURE_FIX_THRESHOLDS;
+
+  if (
+    data.baseline.spanCount >= thresholds.minSpans &&
+    data.baseline.failedSpanCount >= thresholds.minFailedSpans
+  ) {
+    return null;
+  }
+
+  return fitVerdict({
+    status: FixProductionStatus.Unverifiable,
+    summary: `Operation ${quoteName(data.operationName)} had ${formatCount(
+      data.baseline.failedSpanCount,
+    )} failed spans out of ${formatCount(data.baseline.spanCount)} in the ${
+      thresholds.baselineDays
+    } days before the fix merged: too few to compare failure rates against.`,
+  });
+}
+
+export function decideOperationFailureVerdict(data: {
+  deployedAt: Date;
+  now: Date;
+  baseline: OperationFailureMeasure;
+  sinceDeploy: OperationFailureMeasure | null;
+  deployLabel: string;
+  operationName: string;
+}): FixProductionVerdict {
+  const thresholds: typeof OPERATION_FAILURE_FIX_THRESHOLDS =
+    OPERATION_FAILURE_FIX_THRESHOLDS;
+  const watched: number = watchedMilliseconds({
+    deployedAt: data.deployedAt,
+    now: data.now,
+    rolloutGraceMinutes: thresholds.rolloutGraceMinutes,
+  });
+  const isOver: boolean = watched >= thresholds.maxWatchDays * 24 * HOUR_IN_MS;
+  const opLabel: string = quoteName(data.operationName);
+  const baselineRate: number =
+    data.baseline.spanCount > 0
+      ? data.baseline.failedSpanCount / data.baseline.spanCount
+      : 0;
+
+  const watching: (reason: string) => FixProductionVerdict = (
+    reason: string,
+  ): FixProductionVerdict => {
+    return fitVerdict({
+      status: FixProductionStatus.Watching,
+      summary: `${capitalize(data.deployLabel)} shipped the fix. Operation ${opLabel} failed ${formatFailureRate(
+        baselineRate,
+      )} of the time in the ${
+        thresholds.baselineDays
+      } days before it merged; ${reason}`,
+    });
+  };
+
+  if (watched < thresholds.minWatchHours * HOUR_IN_MS || !data.sinceDeploy) {
+    return watching("it is compared again once the fix has run for a day.");
+  }
+
+  const since: OperationFailureMeasure = data.sinceDeploy;
+
+  if (since.spanCount < thresholds.minSpans) {
+    if (isOver) {
+      return fitVerdict({
+        status: FixProductionStatus.Unverifiable,
+        summary: `Operation ${opLabel} ran ${describeCount(
+          since.spanCount,
+        )} in the ${describeDuration(watched)} since ${
+          data.deployLabel
+        } shipped the fix: too few to measure its failure rate.`,
+      });
+    }
+
+    return watching("it has not run often enough since to compare.");
+  }
+
+  const sinceRate: number =
+    since.spanCount > 0 ? since.failedSpanCount / since.spanCount : 0;
+  const ratio: number = baselineRate > 0 ? sinceRate / baselineRate : 1;
+  const sinceWords: string = `in the ${describeDuration(watched)} since ${
+    data.deployLabel
+  } shipped the fix (${formatCount(since.failedSpanCount)} of ${formatCount(
+    since.spanCount,
+  )} spans)`;
+
+  if (ratio <= 1 - thresholds.minFailureReduction) {
+    return fitVerdict({
+      status: FixProductionStatus.Verified,
+      summary: `The failure rate of ${opLabel} fell from ${formatFailureRate(
+        baselineRate,
+      )} to ${formatFailureRate(sinceRate)} ${sinceWords}.`,
+    });
+  }
+
+  if (ratio >= 1) {
+    return fitVerdict({
+      status: FixProductionStatus.Regressed,
+      summary: `Operation ${opLabel} still fails ${formatFailureRate(
+        sinceRate,
+      )} of the time ${sinceWords}, against ${formatFailureRate(
+        baselineRate,
+      )} before the fix merged.`,
+    });
+  }
+
+  if (isOver) {
+    return fitVerdict({
+      status: FixProductionStatus.Unverifiable,
+      summary: `The failure rate of ${opLabel} fell from ${formatFailureRate(
+        baselineRate,
+      )} to ${formatFailureRate(sinceRate)} ${sinceWords}: ${Math.round(
+        (1 - ratio) * 100,
+      )}% lower, too little to confirm the fix.`,
+    });
+  }
+
+  return watching(
+    `its failure rate is lower since, but not yet by ${Math.round(
+      thresholds.minFailureReduction * 100,
+    )}%.`,
+  );
+}
+
+// --- ExceptionMissingStackTrace (watched under FixProductionCheck.Exception) ---
+
+export const MISSING_STACK_TRACE_FIX_THRESHOLDS: {
+  readonly rolloutGraceMinutes: number;
+  readonly minWatchHours: number;
+  readonly maxWatchDays: number;
+  readonly baselineDays: number;
+  // Minimum exceptions since deploy with 0 stack traces before calling Regressed.
+  readonly minExceptions: number;
+} = {
+  rolloutGraceMinutes: FIX_PRODUCTION_THRESHOLDS.rolloutGraceMinutes,
+  minWatchHours: 24,
+  maxWatchDays: 7,
+  baselineDays: 7,
+  minExceptions: 5,
+};
+
+export interface MissingStackTraceMeasure {
+  totalCount: number;
+  withStackTraceCount: number;
+}
+
+export function decideMissingStackTraceBaseline(data: {
+  baseline: MissingStackTraceMeasure;
+  serviceLabel: string;
+}): FixProductionVerdict | null {
+  const missing: number = Math.max(
+    0,
+    data.baseline.totalCount - data.baseline.withStackTraceCount,
+  );
+
+  if (missing > 0) {
+    return null;
+  }
+
+  return fitVerdict({
+    status: FixProductionStatus.Unverifiable,
+    summary: `${capitalize(
+      data.serviceLabel,
+    )} recorded no exceptions missing stack traces in the ${
+      MISSING_STACK_TRACE_FIX_THRESHOLDS.baselineDays
+    } days before the fix merged, so there is no baseline to compare against.`,
+  });
+}
+
+export function decideMissingStackTraceVerdict(data: {
+  deployedAt: Date;
+  now: Date;
+  baseline: MissingStackTraceMeasure;
+  sinceDeploy: MissingStackTraceMeasure | null;
+  deployLabel: string;
+  serviceLabel: string;
+}): FixProductionVerdict {
+  const thresholds: typeof MISSING_STACK_TRACE_FIX_THRESHOLDS =
+    MISSING_STACK_TRACE_FIX_THRESHOLDS;
+  const watched: number = watchedMilliseconds({
+    deployedAt: data.deployedAt,
+    now: data.now,
+    rolloutGraceMinutes: thresholds.rolloutGraceMinutes,
+  });
+  const isOver: boolean = watched >= thresholds.maxWatchDays * 24 * HOUR_IN_MS;
+
+  const watching: (reason: string) => FixProductionVerdict = (
+    reason: string,
+  ): FixProductionVerdict => {
+    return fitVerdict({
+      status: FixProductionStatus.Watching,
+      summary: `${capitalize(data.deployLabel)} shipped the fix; watching exceptions from ${
+        data.serviceLabel
+      } (${reason}).`,
+    });
+  };
+
+  if (watched < thresholds.minWatchHours * HOUR_IN_MS || !data.sinceDeploy) {
+    return watching("it is checked again once the fix has run for a day");
+  }
+
+  const since: MissingStackTraceMeasure = data.sinceDeploy;
+  const sinceWords: string = `in the ${describeDuration(watched)} since ${
+    data.deployLabel
+  } shipped the fix`;
+  const baselineShare: number =
+    data.baseline.totalCount > 0
+      ? data.baseline.withStackTraceCount / data.baseline.totalCount
+      : 0;
+  const sinceShare: number =
+    since.totalCount > 0 ? since.withStackTraceCount / since.totalCount : 0;
+
+  if (
+    since.withStackTraceCount > 0 &&
+    (baselineShare === 0 || sinceShare >= Math.min(1, baselineShare + 0.25))
+  ) {
+    return fitVerdict({
+      status: FixProductionStatus.Verified,
+      summary: `${formatCount(since.withStackTraceCount)} of ${formatCount(
+        since.totalCount,
+      )} exceptions from ${
+        data.serviceLabel
+      } carried stack traces ${sinceWords}.`,
+    });
+  }
+
+  if (
+    since.totalCount >= thresholds.minExceptions &&
+    sinceShare <= baselineShare
+  ) {
+    return fitVerdict({
+      status: FixProductionStatus.Regressed,
+      summary: `${formatCount(
+        since.totalCount - since.withStackTraceCount,
+      )} of ${formatCount(since.totalCount)} exceptions from ${
+        data.serviceLabel
+      } still arrived without stack traces ${sinceWords}.`,
+    });
+  }
+
+  if (isOver) {
+    return fitVerdict({
+      status: FixProductionStatus.Unverifiable,
+      summary:
+        since.totalCount === 0
+          ? `${capitalize(
+              data.serviceLabel,
+            )} recorded no exceptions ${sinceWords}, so whether stack traces now arrive cannot be told.`
+          : `Only ${formatCount(since.withStackTraceCount)} of ${formatCount(
+              since.totalCount,
+            )} exceptions from ${
+              data.serviceLabel
+            } carried stack traces ${sinceWords}: too little to confirm the fix.`,
+    });
+  }
+
+  return watching("waiting for more exceptions to confirm stack traces arrive");
+}

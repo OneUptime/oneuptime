@@ -531,7 +531,10 @@ export default class MonitorStep extends DatabaseProperty {
         arg.monitorType === MonitorType.Exceptions
           ? MonitorStepExceptionMonitorUtil.getDefault()
           : undefined,
-      profileMonitor: undefined,
+      profileMonitor:
+        arg.monitorType === MonitorType.Profiles
+          ? MonitorStepProfileMonitorUtil.getDefault()
+          : undefined,
       snmpMonitor: undefined,
       networkDeviceMonitor: undefined,
       dnsMonitor: undefined,
@@ -1099,20 +1102,24 @@ export default class MonitorStep extends DatabaseProperty {
     }
 
     /*
-     * A Metrics step written in PromQL needs an expression that runs at
-     * each step of its window (issue #7712): one that does not parse, or
-     * is a range vector, would never be judged.
+     * A Metrics step needs its metricMonitor config (issue #13009); when
+     * written in PromQL, it also needs an expression that runs at each step
+     * of its window (issue #7712): one that does not parse, or is a range
+     * vector, would never be judged.
      */
-    if (
-      monitorType === MonitorType.Metrics &&
-      MonitorStepMetricMonitorUtil.isPromQL(value.data.metricMonitor)
-    ) {
-      const promQLProblem: string | null = getPromQLMonitorExpressionProblem(
-        MonitorStepMetricMonitorUtil.getPromQLQuery(value.data.metricMonitor),
-      );
+    if (monitorType === MonitorType.Metrics) {
+      if (!value.data.metricMonitor) {
+        return "Metric monitor configuration is required";
+      }
 
-      if (promQLProblem) {
-        return promQLProblem;
+      if (MonitorStepMetricMonitorUtil.isPromQL(value.data.metricMonitor)) {
+        const promQLProblem: string | null = getPromQLMonitorExpressionProblem(
+          MonitorStepMetricMonitorUtil.getPromQLQuery(value.data.metricMonitor),
+        );
+
+        if (promQLProblem) {
+          return promQLProblem;
+        }
       }
     }
 

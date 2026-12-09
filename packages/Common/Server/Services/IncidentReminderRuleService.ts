@@ -262,6 +262,8 @@ export class Service extends ProjectReferencesService<Model> {
         order: true,
         reminderIntervalInMinutes: true,
         stopRemindersOnState: true,
+        reminderTarget: true,
+        reminderMessage: true,
         criteria: true,
         incidentSeverities: {
           _id: true,

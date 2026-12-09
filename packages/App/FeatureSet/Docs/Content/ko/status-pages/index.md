@@ -94,7 +94,7 @@ API나 Terraform으로 만든 페이지에도 아래에 설명하는 설정과 �
 | --- | --- |
 | **개요** | **개요**, **공지**, **소유자**. |
 | **리소스** | 하나의 **리소스** 화면(왼쪽에 그룹, 오른쪽에 선택한 그룹의 모니터). |
-| **규칙** | **모니터 규칙**: 일치하는 모든 모니터를 지금도 앞으로도 페이지에 추가하는 규칙. |
+| **규칙** | **모니터 규칙**: 일치하는 모든 모니터를 지금도 앞으로도 페이지에 추가하는 규칙. **모니터 그룹 규칙**: 모니터 그룹에 같은 일을 하며, 각 그룹을 한 행으로 추가하는 규칙(프로젝트에서 모니터 그룹이 켜져 있을 때). |
 | **구독자** | **구독자**(채널마다 탭이 있는 한 페이지: 이메일, SMS, Slack, Microsoft Teams, 웹훅), **구독자 설정**, **알림 로그**: 구독자에게 보낸 내용. |
 | **브랜딩** | **모양**(로고, 제목, 파비콘, 링크, 바닥글, 색상, 언어 및 실시간 미리보기가 있는 사용자 지정 HTML, CSS 및 JavaScript), **사용자 정의 도메인**. |
 | **개발자** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI 어시스턴트**: 코드로서의 페이지. |
@@ -119,6 +119,7 @@ API나 Terraform으로 만든 페이지에도 아래에 설명하는 설정과 �
 - `/incidents` 및 `/incidents/:id`: 인시던트 목록과 개별 인시던트.
 - `/announcements` 및 `/announcements/:id`.
 - `/scheduled-events` 및 `/scheduled-events/:id`.
+- `/requests` — **요청** 탭으로, 방문자가 페이지에 연결된 양식을 작성하고 보낸 요청의 진행 상황을 확인합니다. 페이지에 양식이 연결된 경우에만 표시됩니다.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` 및 `/unsubscribe/:token`: 구독자가 받는 메시지 속 링크.
 - `/rss`: 피드.

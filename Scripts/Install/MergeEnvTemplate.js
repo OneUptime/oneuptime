@@ -1,6 +1,8 @@
 // This script merges config.env.tpl to config.env
 
 const fs = require("fs");
+const path = require("path");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * Settings that have been RENAMED, as newName -> the name they used to have.
@@ -30,6 +32,28 @@ const RENAMED_FROM = {
   VALKEY_TLS_CERT: "REDIS_TLS_CERT",
   VALKEY_TLS_KEY: "REDIS_TLS_KEY",
   VALKEY_TLS_SENTINEL_MODE: "REDIS_TLS_SENTINEL_MODE",
+};
+
+/*
+ * Settings the template had and no longer has, because nothing reads them
+ * any more. The merge names each one a config.env still holds, so the
+ * operator can delete its line, and never deletes it; npm start and npm
+ * run doctor do not warn about them, since the line does no harm
+ * (ConfigSettings.js).
+ */
+const REMOVED_SETTINGS = [
+  {
+    name: "FLUENT_LOGS_CONCURRENCY",
+    lastShippedIn: "18.4.0",
+    why: "Nothing in OneUptime read it.",
+  },
+];
+
+// The settings among `names` a release removed, in REMOVED_SETTINGS' order.
+const removedSettingsIn = (names) => {
+  return REMOVED_SETTINGS.filter((entry) => {
+    return names.indexOf(entry.name) !== -1;
+  });
 };
 
 /*
@@ -162,11 +186,70 @@ const describeEnterpriseImageTagChanges = (changes) => {
 };
 
 /*
- * Pure: the template's and config.env's contents in, the merged config.env
- * out, plus what the merge carried over or changed. init() below does the
- * file I/O.
+ * The template's comment that explains the setting on line `index`: the
+ * run of comment lines right above it, past the settings of its group
+ * between them. { start, end }, end not included; start === end for none.
  */
-const mergeEnvTemplate = (templateContents, envContents) => {
+const commentAboveOf = (lines, index) => {
+  let at = index - 1;
+
+  while (at >= 0 && lines[at].trim() !== "" && !isCommentLine(lines[at])) {
+    at--;
+  }
+
+  const end = at + 1;
+
+  while (at >= 0 && isCommentLine(lines[at])) {
+    at--;
+  }
+
+  return { start: at + 1, end: end };
+};
+
+/*
+ * The lines the merge appends for the template's lines at `indexes`: a
+ * header naming the release, then each setting under the template's
+ * comment that explains it, said once for settings that share it.
+ */
+const addedLinesOf = (templateLines, indexes, release) => {
+  const lines = [
+    release
+      ? `# --- Added by npm run update to ${release} ---`
+      : "# --- Added from config.example.env ---",
+  ];
+  let lastComment = null;
+
+  for (const index of indexes) {
+    const comment = commentAboveOf(templateLines, index);
+    const commentKey = `${comment.start}:${comment.end}`;
+
+    if (commentKey !== lastComment) {
+      // A blank line before each group, the first one's apart from the header.
+      lines.push("");
+      lines.push.apply(lines, templateLines.slice(comment.start, comment.end));
+      lastComment = commentKey;
+    }
+
+    lines.push(templateLines[index]);
+  }
+
+  return lines;
+};
+
+/*
+ * Pure: the template's and config.env's contents in, the merged config.env
+ * out, plus what the merge carried over, added or changed. init() below
+ * does the file I/O. `options.release`: the release npm run update is
+ * updating to, which the header above the added settings names.
+ *
+ * Each setting the template gained is appended under one header, with the
+ * comment the template explains it by (#12878), and its name is returned in
+ * `added`, so npm run update can say what it added. `noLongerRead`: the
+ * settings config.env holds that a release removed (REMOVED_SETTINGS),
+ * reported and never deleted: the line is the operator's.
+ */
+const mergeEnvTemplate = (templateContents, envContents, options) => {
+  const release = (options && options.release) || null;
   const linesInTemplate = templateContents.split("\n");
   const linesInEnv = envContents.split("\n");
 
@@ -187,8 +270,12 @@ const mergeEnvTemplate = (templateContents, envContents) => {
   };
 
   const carriedOver = [];
+  const added = [];
+  const addedIndexes = [];
 
-  for (const line of linesInTemplate) {
+  for (let index = 0; index < linesInTemplate.length; index++) {
+    const line = linesInTemplate[index];
+
     // this is a comment, ignore.
     if (line.startsWith("//")) {
       continue;
@@ -203,7 +290,13 @@ const mergeEnvTemplate = (templateContents, envContents) => {
     if (line.split("=").length > 0) {
       const key = keyOf(line);
 
-      if (hasKey(key)) {
+      // A blank line, or one that sets nothing, is no setting to add.
+      if (
+        key.trim() === "" ||
+        !line.includes("=") ||
+        hasKey(key) ||
+        added.indexOf(key) !== -1
+      ) {
         continue;
       }
 
@@ -219,7 +312,40 @@ const mergeEnvTemplate = (templateContents, envContents) => {
         continue;
       }
 
-      linesInEnv.push(line);
+      added.push(key);
+      addedIndexes.push(index);
+    }
+  }
+
+  const noLongerRead = removedSettingsIn(
+    linesInEnv.map(assignedKeyOf).filter((key) => {
+      return key !== null;
+    }),
+  );
+
+  if (addedIndexes.length > 0) {
+    // After config.env's last line, with its final newline kept.
+    const endsWithNewline =
+      linesInEnv.length > 0 && linesInEnv[linesInEnv.length - 1] === "";
+
+    if (endsWithNewline) {
+      linesInEnv.pop();
+    }
+
+    if (
+      linesInEnv.length > 0 &&
+      linesInEnv[linesInEnv.length - 1].trim() !== ""
+    ) {
+      linesInEnv.push("");
+    }
+
+    linesInEnv.push.apply(
+      linesInEnv,
+      addedLinesOf(linesInTemplate, addedIndexes, release),
+    );
+
+    if (endsWithNewline) {
+      linesInEnv.push("");
     }
   }
 
@@ -232,35 +358,76 @@ const mergeEnvTemplate = (templateContents, envContents) => {
   return {
     contents: pinned.lines.join("\n"),
     carriedOver,
+    added,
+    noLongerRead,
     imageTagChanges: pinned.changes,
   };
 };
 
-const init = () => {
-  const tempate = fs.readFileSync("./config.example.env", "utf8");
-  const env = fs.readFileSync("./config.env", "utf8");
+// What the merge added, by name, for npm run update and init() to say.
+const describeAddedSettings = (added) => {
+  const names =
+    added.length <= 1
+      ? added.join("")
+      : `${added.slice(0, -1).join(", ")} and ${added[added.length - 1]}`;
 
-  const merged = mergeEnvTemplate(tempate, env);
+  return added.length === 1
+    ? `Added the setting config.example.env gained to config.env, with its default and the comment that explains it: ${names}. Your own values stay.`
+    : `Added ${added.length} settings config.example.env gained to config.env, each with its default and the comment that explains it: ${names}. Your own values stay.`;
+};
+
+// A setting config.env holds that a release removed (REMOVED_SETTINGS).
+const describeNoLongerRead = (removed) => {
+  return `${removed.name} in config.env does nothing any more: ${removed.why} ${removed.lastShippedIn} was the last release with it. You can delete its line.`;
+};
+
+/*
+ * Merges config.example.env into config.env, in `options.cwd` (the folder
+ * it runs in), and says what it added. config.env is written only when the
+ * merge changed it, and whole or not at all (WriteConfig.js, #13029): a
+ * full disk throws, and leaves it as it was.
+ */
+const init = (options) => {
+  const given = options || {};
+  const cwd = given.cwd || ".";
+  const log = given.log || console.log;
+  const configPath = path.join(cwd, "config.env");
+  const template = fs.readFileSync(
+    path.join(cwd, "config.example.env"),
+    "utf8",
+  );
+  const env = fs.readFileSync(configPath, "utf8");
+
+  const merged = mergeEnvTemplate(template, env);
 
   if (merged.carriedOver.length > 0) {
-    console.log(
+    log(
       `Kept ${merged.carriedOver.length} renamed setting(s) at their existing values: ${merged.carriedOver.join(", ")}.`,
     );
   }
 
   if (merged.imageTagChanges.length > 0) {
-    console.log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
+    log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
   }
 
-  // write the file back to disk and exit.
-  fs.writeFileSync("./config.env", merged.contents);
+  if (merged.added.length > 0) {
+    log(describeAddedSettings(merged.added));
+  }
+
+  for (const removed of merged.noLongerRead) {
+    log(describeNoLongerRead(removed));
+  }
+
+  if (merged.contents !== env) {
+    writeFileAtomically(configPath, merged.contents);
+  }
 };
 
 /*
  * Run as a script (`node ./Scripts/Install/MergeEnvTemplate.js` from the
  * repository root, by Scripts/Install/configure.sh and
  * packages/Home/Scripts/Install.sh). Requiring it, as the tests do, only
- * exports the pure functions.
+ * exports the functions.
  */
 if (require.main === module) {
   init();
@@ -268,8 +435,13 @@ if (require.main === module) {
 
 module.exports = {
   RENAMED_FROM,
+  REMOVED_SETTINGS,
+  removedSettingsIn,
   ENTERPRISE_TAG_PREFIX,
   pinEnterpriseImageTag,
   describeEnterpriseImageTagChanges,
+  describeAddedSettings,
+  describeNoLongerRead,
   mergeEnvTemplate,
+  init,
 };

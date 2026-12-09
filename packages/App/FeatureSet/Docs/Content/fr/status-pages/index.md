@@ -94,7 +94,7 @@ Une fois une page de statut ouverte, son propre menu latéral gauche est répart
 | --- | --- |
 | **Vue d'ensemble** | **Vue d'ensemble**, **Annonces**, **Propriétaires**. |
 | **Ressources** | Un seul écran **Ressources** — les groupes à gauche, les moniteurs du groupe sélectionné à droite. |
-| **Règles** | **Règles de moniteurs** — des règles qui ajoutent à la page chaque moniteur correspondant, maintenant et plus tard. |
+| **Règles** | **Règles de moniteurs** — des règles qui ajoutent à la page chaque moniteur correspondant, maintenant et plus tard. **Règles de groupes de moniteurs** — la même chose pour les groupes de moniteurs, chacun ajouté sur une seule ligne, lorsque le projet a activé les groupes de moniteurs. |
 | **Abonnés** | **Abonnés** (une seule page, avec un onglet par canal : E-mail, SMS, Slack, Microsoft Teams et Webhook), **Paramètres des abonnés**, **Journaux de notification** — ce qui a été envoyé aux abonnés. |
 | **Image de marque** | **Apparence** (logo, titre, favicon, liens, pied de page, couleurs, langues et HTML, CSS et JavaScript personnalisés avec aperçu en direct), **Domaines personnalisés**. |
 | **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistants IA** — la page en tant que code. |
@@ -119,6 +119,7 @@ La page publique est une application à part, avec un petit ensemble de routes :
 - `/incidents` et `/incidents/:id` — la liste des incidents et un incident donné.
 - `/announcements` et `/announcements/:id`.
 - `/scheduled-events` et `/scheduled-events/:id`.
+- `/requests` — l'onglet **Demandes**, où les visiteurs remplissent les formulaires que la page joint et suivent les demandes qu'ils ont envoyées. Il n'apparaît que si la page joint un formulaire.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` et `/unsubscribe/:token` — les liens des messages que reçoivent les abonnés.
 - `/rss` — le flux.

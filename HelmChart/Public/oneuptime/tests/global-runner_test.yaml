@@ -324,7 +324,9 @@ tests:
                 name: oneuptime-secrets
                 key: global-runner-key
 
-  - it: a literal key reaches the global Runner
+  # A literal key is kept in the release Secret, and read from there: no pod
+  # spec holds it (#12865). A revision of it restarts the pods when it changes.
+  - it: a literal key reaches the global Runner, from the release Secret
     templates:
       - templates/global-runner.yaml
     set:
@@ -334,9 +336,19 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: ONEUPTIME_RUNNER_KEY
-            value: a-literal-global-runner-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-secrets
+                key: global-runner-key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRETS_REVISION
+          any: true
+      - notMatchRegexRaw:
+          pattern: a-literal-global-runner-key
 
-  - it: the same literal key reaches the app
+  - it: the same literal key reaches the app, from the release Secret
     templates:
       - templates/app.yaml
     documentSelector:
@@ -349,7 +361,25 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_RUNNER_KEY
-            value: a-literal-global-runner-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-secrets
+                key: global-runner-key
+      - notMatchRegexRaw:
+          pattern: a-literal-global-runner-key
+
+  - it: the global Runner restarts only for its own key, not for the server's
+    templates:
+      - templates/global-runner.yaml
+    set:
+      oneuptimeSecret: a-literal-cluster-key
+      encryptionSecret: a-literal-encryption-key
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRETS_REVISION
+          any: true
 
   - it: a Secret of the user's serves the key to the global Runner
     templates:

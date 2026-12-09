@@ -106,6 +106,7 @@ Telegram begrenser hvor raskt én bot sender, særlig til en gruppe. En byge av 
 ## Neste trinn
 
 :::cards
+- [Telegram-integrasjon](/docs/self-hosted/telegram-integration): Koble til en Telegram-bot på en selvdriftet server for personlige vaktvarsler.
 - [Arbeidsflyt-komponenter](/docs/workflows/components#telegram): Hver innstilling i trinnet, og hva utgangene betyr.
 - [Discord](/docs/integrations/discord): Den samme ideen, i en Discord-kanal.
 - [Arbeidsflyt-kjøringer](/docs/workflows/runs-and-logs): Les hva hver kjøring av arbeidsflyten gjorde.

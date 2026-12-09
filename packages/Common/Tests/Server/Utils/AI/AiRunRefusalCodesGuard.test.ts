@@ -220,6 +220,7 @@ describe("what an AI insight's page refuses with (#8052)", () => {
     ["/ai-insight/reopen", []],
     ["/ai-insight/triage-run", []],
     ["/ai-insight/triage-try-again", []],
+    ["/ai-insight/deploy-regression-revert", []],
     // A verdict that is neither Confirmed nor Dismissed: a malformed request.
     ["/ai-insight/verdict", ["BadDataException"]],
   ])(

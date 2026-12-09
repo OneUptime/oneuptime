@@ -60,6 +60,7 @@ const SecurityEventsSideMenu: FunctionComponent = (): ReactElement => {
       microsoftTeams:
         PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTIONS,
     });
 

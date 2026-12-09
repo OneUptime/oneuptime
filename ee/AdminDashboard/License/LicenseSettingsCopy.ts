@@ -30,6 +30,11 @@ export const LicenseSettingsCopy: {
   licenseKey: string;
   activation: string;
   activatedOffline: string;
+  managedByFile: string;
+  managedByEnv: string;
+  managedDeclarativelyNotice: string;
+  environment: string;
+  nonProduction: string;
   instanceId: string;
   refreshLicense: string;
   refreshLicenseTooltip: string;
@@ -63,6 +68,13 @@ export const LicenseSettingsCopy: {
   licenseKey: translationKey("License key"),
   activation: translationKey("Activation"),
   activatedOffline: translationKey("Offline, with a signed token"),
+  managedByFile: translationKey("Managed via license token file"),
+  managedByEnv: translationKey("Managed via environment variable"),
+  managedDeclarativelyNotice: translationKey(
+    "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.",
+  ),
+  environment: translationKey("Environment"),
+  nonProduction: translationKey("Non-production"),
   instanceId: translationKey("Instance ID"),
   // The card's buttons.
   refreshLicense: translationKey("Refresh license"),

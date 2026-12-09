@@ -83,6 +83,7 @@ import {
   ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE,
 } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import { readOnCallTestPageStepLine } from "../../../Types/OnCallDutyPolicy/OnCallTestPageLine";
+import { ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE } from "../../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import { getOnCallObserverPageSeenMessage } from "../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import {
   getOnCallPageAcknowledgedByMessage,
@@ -156,6 +157,10 @@ describe("lines that are one constant each", () => {
     [
       ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE,
       OnCallLogLineCode.LevelSkippedByEscalation,
+    ],
+    [
+      ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE,
+      OnCallLogLineCode.LevelNotDelivered,
     ],
     [
       ON_CALL_PAGE_PASSED_ON_SKIP_TIMELINE_MESSAGE,

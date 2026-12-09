@@ -1618,17 +1618,78 @@ describe("where a member fixes themselves", () => {
     },
   );
 
-  test("every method rule is fixed on the notification methods page", () => {
+  test("every method rule opens the exact Notification Methods tab for its channel", () => {
+    const expectedQueryByChannel: Partial<
+      Record<ComplianceNotificationChannel, Record<string, string>>
+    > = {
+      [ComplianceNotificationChannel.Push]: { tab: "push-notifications" },
+      [ComplianceNotificationChannel.Webhook]: { tab: "webhooks" },
+      [ComplianceNotificationChannel.Slack]: { tab: "workspace-apps" },
+      [ComplianceNotificationChannel.MicrosoftTeams]: {
+        tab: "workspace-apps",
+      },
+      [ComplianceNotificationChannel.Mattermost]: { tab: "workspace-apps" },
+    };
+
     for (const definition of COMPLIANCE_RULE_DEFINITIONS) {
       if (definition.category !== ComplianceRuleCategory.NotificationMethod) {
         continue;
       }
 
+      const expectedQuery: Record<string, string> | undefined =
+        definition.methodChannel
+          ? expectedQueryByChannel[definition.methodChannel]
+          : undefined;
+
       expect(getSelfFix(definition.ruleType)).toEqual({
         page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+        ...(expectedQuery ? { query: expectedQuery } : {}),
         title: "Open my notification methods",
       });
     }
+  });
+
+  test("getSelfFixes produces separate links for method failures on different tabs and deduplicates channels on the same tab", () => {
+    const push: TeamComplianceRuleJSON = buildRule({
+      settingId: "push",
+      ruleType: ComplianceRuleType.HasNotificationPushMethod,
+    });
+    const slack: TeamComplianceRuleJSON = buildRule({
+      settingId: "slack",
+      ruleType: ComplianceRuleType.HasNotificationSlackMethod,
+    });
+    const mattermost: TeamComplianceRuleJSON = buildRule({
+      settingId: "mattermost",
+      ruleType: ComplianceRuleType.HasNotificationMattermostMethod,
+    });
+
+    expect(
+      getSelfFixes(
+        buildMember({
+          nonCompliantRules: [
+            issue(emailRule(), EMAIL_REASON),
+            issue(push, "No push device"),
+            issue(slack, "No Slack account"),
+            issue(mattermost, "No Mattermost account"),
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+        title: "Open my notification methods",
+      },
+      {
+        page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+        query: { tab: "push-notifications" },
+        title: "Open my notification methods",
+      },
+      {
+        page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+        query: { tab: "workspace-apps" },
+        title: "Open my notification methods",
+      },
+    ]);
   });
 
   /*

@@ -1,4 +1,5 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import GroupingRuleEpisodeAdditionsUtil from "../../../Server/Utils/Episode/GroupingRuleEpisodeAdditions";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "../../../Types/JSON";
@@ -348,6 +349,7 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
   let feed: Array<FeedItem> = [];
 
   beforeEach(() => {
+    readEpisodesAgainAsFound(engine.engine);
     episodes = [];
     feed = [];
     let created: number = 0;
@@ -969,7 +971,11 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
       await group({ isPrivate: false, id: LATER_RECORD_IDS[0] });
 
       const lockKey: string = `${PROJECT_ID.toString()}-${RULE_ID.toString()}-${RECORD_TITLE_IN_KEY}`;
-      expect(locks).toEqual([lockKey, lockKey]);
+      /*
+       * The second joins the episode the first opened, holding that
+       * episode's membership lock too (EpisodeMembershipLock, #13294).
+       */
+      expect(locks).toEqual([lockKey, lockKey, EPISODE_ID.toString()]);
     });
 
     test("a private one and one that is not, arriving together, open one episode between them", async () => {

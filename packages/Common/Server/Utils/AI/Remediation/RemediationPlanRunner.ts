@@ -54,7 +54,13 @@ import { CodeRepositoryAllowance } from "../../../../Types/CodeRepository/CodeRe
 import AIInvestigationQueue from "../SRE/InvestigationQueue";
 import PostedRootCause from "../SRE/PostedRootCause";
 import { ConfidenceSignal } from "../SRE/ConfidenceSignal";
-import { ObservabilityAssistantResult } from "../Chat/ObservabilityAssistant";
+import {
+  ObservabilityAssistantExtraTool,
+  ObservabilityAssistantResult,
+} from "../Chat/ObservabilityAssistant";
+import ToolOutputPager from "../Chat/ToolOutputPager";
+import McpInvestigationTools from "../Mcp/McpInvestigationTools";
+import McpRunToolkit from "../Mcp/McpRunToolkit";
 import ToolResultSerializer from "../Toolbox/Serializer";
 import logger from "../../Logger";
 import RemediationChatMessage from "../../AutoRemediation/RemediationChatMessage";
@@ -443,47 +449,76 @@ export default class RemediationPlanRunner {
       autoRemediationRuleId: suggestion!.autoRemediationRuleId,
     });
 
-    await AIInvestigationEngine.executeRun({
-      aiRunId,
-      projectId,
-      attemptCount,
-      request: {
-        feature: AI_REMEDIATION_PLANNING_FEATURE,
-        incidentId: suggestion!.incidentId,
-        alertId: suggestion!.alertId,
-        contextSummary,
-        codeRepositoryAllowance,
-        ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
-        // Why no runbook applies, for the Remediation step (#6436).
-        extraTools: [buildExplainNoFixTool()],
-        // Everyone who may see the incident or alert reads the pick (#9612).
-        readAudience: resolvedReadAudience,
-        postAnalysis: async (postData: {
-          analysisMarkdown: string;
-          confidence: ConfidenceSignal;
-          result: ObservabilityAssistantResult;
-        }): Promise<void> => {
-          const selectedId: string | null = this.parseSelectedRunbook(
-            postData.analysisMarkdown,
-            candidateIds,
-          );
+    /*
+     * Read-only access to the external MCP servers the rule allows (or every
+     * enabled project server for a project-default pick): lets the planner
+     * verify external state before picking a runbook. Enrichment only — a
+     * failure leaves the run with OneUptime's own tools.
+     */
+    const outputPager: ToolOutputPager = new ToolOutputPager();
+    const mcpToolkit: McpRunToolkit | null =
+      await McpInvestigationTools.forRemediationRule({
+        projectId,
+        autoRemediationRuleId: suggestion!.autoRemediationRuleId,
+        aiRunId,
+        outputPager,
+      });
 
-          const selectedRunbook: Runbook | null = selectedId
-            ? candidates.find((runbook: Runbook) => {
-                return runbook.id?.toString() === selectedId;
-              }) || null
-            : null;
+    const extraTools: Array<ObservabilityAssistantExtraTool> = [
+      // Why no runbook applies, for the Remediation step (#6436).
+      buildExplainNoFixTool(),
+      ...(mcpToolkit
+        ? [...mcpToolkit.buildTools(), outputPager.buildReadTool()]
+        : []),
+    ];
 
-          await this.settleSuggestion({
-            suggestion: suggestion!,
-            runbook: selectedRunbook,
-            rationaleMarkdown: postData.analysisMarkdown,
-            isQuietWhenNone: !isLegacyPick,
-            readAudience: resolvedReadAudience,
-          });
+    try {
+      await AIInvestigationEngine.executeRun({
+        aiRunId,
+        projectId,
+        attemptCount,
+        request: {
+          feature: AI_REMEDIATION_PLANNING_FEATURE,
+          incidentId: suggestion!.incidentId,
+          alertId: suggestion!.alertId,
+          contextSummary,
+          codeRepositoryAllowance,
+          ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
+          ...(mcpToolkit
+            ? { additionalInstructions: mcpToolkit.buildPersonaAddendum() }
+            : {}),
+          extraTools,
+          // Everyone who may see the incident or alert reads the pick (#9612).
+          readAudience: resolvedReadAudience,
+          postAnalysis: async (postData: {
+            analysisMarkdown: string;
+            confidence: ConfidenceSignal;
+            result: ObservabilityAssistantResult;
+          }): Promise<void> => {
+            const selectedId: string | null = this.parseSelectedRunbook(
+              postData.analysisMarkdown,
+              candidateIds,
+            );
+
+            const selectedRunbook: Runbook | null = selectedId
+              ? candidates.find((runbook: Runbook) => {
+                  return runbook.id?.toString() === selectedId;
+                }) || null
+              : null;
+
+            await this.settleSuggestion({
+              suggestion: suggestion!,
+              runbook: selectedRunbook,
+              rationaleMarkdown: postData.analysisMarkdown,
+              isQuietWhenNone: !isLegacyPick,
+              readAudience: resolvedReadAudience,
+            });
+          },
         },
-      },
-    });
+      });
+    } finally {
+      await mcpToolkit?.close();
+    }
   }
 
   /*

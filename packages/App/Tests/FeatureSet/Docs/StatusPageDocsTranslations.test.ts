@@ -264,6 +264,8 @@ const STATUS_PAGE_APP: Record<string, Array<StatusPageAppLabel>> = {
     { english: "Incidents", key: "nav.incidents" },
     { english: "Announcements", key: "nav.announcements" },
     { english: "Scheduled Maintenance", key: "nav.scheduledEvents" },
+    // The tab of the forms a page attaches (#13478), named in its route list.
+    { english: "Requests", key: "nav.requests" },
     { english: "Subscribe", key: "nav.subscribe" },
     { english: "Sign Out", key: "nav.signOut" },
     { english: "Active Incidents", key: "overview.activeIncidents" },

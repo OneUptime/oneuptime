@@ -34,6 +34,10 @@ import {
 } from "Common/Server/Utils/FrontendEnvironment";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import {
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
+import {
   getDefaultHelpAndSupportSettings,
   HELP_AND_SUPPORT_ENVIRONMENT_KEY,
   HelpAndSupportSettings,
@@ -80,12 +84,14 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  installFakeEnterpriseModule();
   jest
     .spyOn(HelpAndSupportServerSettings, "getSettings")
     .mockResolvedValue(HELP_AND_SUPPORT);
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   jest.restoreAllMocks();
 });
 
@@ -210,6 +216,19 @@ describe("the Dashboard", () => {
 
     expect(environmentJsonOf(res)[HELP_AND_SUPPORT_ENVIRONMENT_KEY]).toBe(
       toHelpAndSupportEnvironmentValue(HELP_AND_SUPPORT),
+    );
+  });
+
+  it("on Community Edition, never carries HELP_AND_SUPPORT in the Dashboard environment", async () => {
+    uninstallEnterpriseModule();
+
+    const res: FakeResponse = await renderedPage(
+      "/dashboard/*",
+      `/dashboard/${PROJECT_ID}/home`,
+    );
+
+    expect(environmentJsonOf(res)).not.toHaveProperty(
+      HELP_AND_SUPPORT_ENVIRONMENT_KEY,
     );
   });
 

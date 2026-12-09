@@ -14,6 +14,10 @@ import {
   AUDIT_LOG_MIN_RETENTION_IN_DAYS,
 } from "Common/Types/AuditLog/AuditLogRetention";
 import ColumnLength from "Common/Types/Database/ColumnLength";
+import {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import Permission, { PermissionProps } from "Common/Types/Permission";
 import { PermissionHelper } from "Common/Types/PermissionHelper";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
@@ -1629,7 +1633,13 @@ describe("Error Budgets, against the math the worker does", () => {
     expect(
       blockFrom(settings, "const monitoring: Array<SectionDef>", "];"),
     ).toContain("SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION");
-    expect(settings).toContain('name: "Monitoring"');
+    // The tab takes its name from the list links into the page share (#13163).
+    expect(settings.replace(/\s+/g, "")).toContain(
+      "name:NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Monitoring],children:renderSections(monitoring),",
+    );
+    expect(
+      NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Monitoring],
+    ).toBe("Monitoring");
 
     expect(notifications).toContain(
       "An SLO with no owners notifies the Project Owners instead.",

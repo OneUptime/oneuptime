@@ -47,14 +47,16 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | IP-toelatingslijsten voor statuspagina's, openbare dashboards en formulieren | Nee | Ja | Abonnement Scale en hoger |
 | Toegangsbeheer voor statuspagina's: hoe lang lezers van een privé-statuspagina aangemeld blijven, en wie zich kan abonneren | Nee | Ja | Abonnement Scale en hoger |
 | "Powered by OneUptime" verbergen op statuspagina's | Nee | Ja | Abonnement Scale en hoger |
-| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, instantielogs, PostgreSQL, Valkey, ClickHouse-cluster, diagnoselogs en telemetrie-inname | Nee | Ja | Niet van toepassing |
+| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, PostgreSQL, Valkey, ClickHouse-cluster en telemetrie-inname | Nee | Ja | Niet van toepassing |
 | **Query Console** van het beheer | Nee | Ja | Niet beschikbaar |
 | Health-alerts voor PostgreSQL en Valkey (Redis) | Nee | Ja | Niet van toepassing |
 | [Back-ups](/docs/installation/backups) van PostgreSQL en ClickHouse naar uw eigen opslag, volgens een schema, met terugzetten | Nee | Ja | Niet van toepassing |
 | [Aangepaste meldingskanalen](/docs/self-hosted/custom-notification-channels): mensen oproepen via uw eigen dienst, zoals de app van uw bedrijf | Nee | Ja | Niet van toepassing |
 | [Sessieduur](/docs/self-hosted/session-length): hoe lang mensen aangemeld blijven, en hoe lang zonder OneUptime te gebruiken | Nee | Ja | Niet van toepassing |
+| [Hulp en ondersteuning](/docs/self-hosted/help-and-support): richt ondersteunings-e-mail, chat, hulplinks, feedback, meldingen voor de mobiele app en aanmeldberichten op uw eigen team | Nee | Ja | Niet van toepassing |
 | Capaciteitsweergave van ClickHouse, capaciteitsalerts en automatisch opschonen van de schijf | Ja | Ja | Niet van toepassing |
-| Migratiestatus, supportbundel en globale sondes in het Admin-dashboard | Ja | Ja | Niet van toepassing |
+| OneUptime-gezondheid: wat aandacht vraagt, capaciteit met e-mailalerts, storingsmeldingen en het gezondheidslogboek | Ja | Ja | Niet van toepassing |
+| Migratiestatus, ondersteuningspakket, diagnoselogboeken, globale sondes, wachten op PostgreSQL-locks, waarom achtergrondtaken mislukten, wat wanneer aandacht vroeg, en wat er op de server is veranderd, in het Admin Dashboard | Ja | Ja | Niet van toepassing |
 | Beheer van de Enterprise-licentie, de plaatsen en de instanties | Nee | Ja | Niet van toepassing |
 
 Single sign-on omvat "Require SSO to sign in" voor projecten, privé-statuspagina's en de hele instantie, in beide edities.
@@ -147,6 +149,45 @@ De installatie verifieert het token zelf, tegen de ondertekeningssleutels van On
 > [!IMPORTANT]
 > **Offline activeren vereist een release die de licentie-ondertekeningssleutel van OneUptime vertrouwt.** Bevat uw release die sleutel nog niet, dan mislukt de activering met "this build does not trust the key that signed this token". Activeer in dat geval online, of upgrade naar een release die de sleutel bevat.
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### Wat de dagelijkse licentiesynchronisatie verstuurt
 
 Een online geactiveerde installatie stuurt OneUptime één keer per dag een rapport. Het bevat:
@@ -197,6 +238,7 @@ Wat stopt als een licentie afloopt:
 - **Statuspagina's tonen weer Powered by OneUptime.** Een pagina die de regel verbergt, toont hem tot er een licentie is geactiveerd. De instelling blijft bewaard.
 - **Geplande back-ups stoppen.** Er wordt geen nieuwe back-up gemaakt. Back-ups die al zijn gemaakt, blijven op hun bestemming, en u kunt ze nog steeds terugzetten en verwijderen.
 - **Aangepaste kanalen stoppen.** Er wordt geen oproep of melding naar een aangepast kanaal gestuurd, en in bereikbaarheidsregels wordt er geen aangeboden. De kanalen en de regels die ze gebruiken, blijven bewaard, en u kunt een kanaal nog steeds verwijderen.
+- **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Elke link en elk bericht toont de standaardwaarde van OneUptime totdat een licentie is geactiveerd. Uw opgeslagen instellingen blijven bewaard.
 
 Wat **niet** stopt:
 
@@ -223,6 +265,7 @@ Uw configuratie blijft in de database. Terugwisselen naar de Enterprise-image he
 - **Statuspagina's tonen weer Powered by OneUptime.** De instelling blijft in de database en verbergt de regel weer als u terugwisselt.
 - **Aangepaste rollen, IP-toelatingslijsten en toegangsbeheer voor statuspagina's blijven gelden.** Hun instellingen tonen een upgradeprompt, met wat nog is ingesteld en een knop om het te verwijderen.
 - **De sessieduur geldt niet meer.** Elke aanmelding duurt zo lang als in de Community Edition. De duur blijft in de database staan en geldt weer wanneer u terugschakelt.
+- **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Uw opgeslagen instellingen blijven in de database staan en gelden weer zodra u terugschakelt.
 - **Enterprise-instellingspagina's tonen een upgradeprompt.** Via de API kunt u de enterpriseconfiguratie nog lezen en verwijderen en een SCIM-bearertoken opnieuw instellen, maar niets anders aanmaken of wijzigen. Auditlogging kan niet worden ingeschakeld.
 - **De enterprise Health-dashboards, de Query Console en de Health-alerts voor PostgreSQL en Valkey stoppen.** Capaciteitsbewaking en opschoning van ClickHouse, de migratiestatus en de supportbundel blijven werken.
 

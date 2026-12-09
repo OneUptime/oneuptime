@@ -1478,6 +1478,8 @@ export class Service extends ProjectReferencesService<Model> {
         stackTrace: true,
         primaryEntityId: true,
         primaryEntityType: true,
+        firstSeenInRelease: true,
+        lastSeenInRelease: true,
       },
       props: params.props,
     });
@@ -1531,6 +1533,10 @@ export class Service extends ProjectReferencesService<Model> {
             projectId,
             stackTrace: telemetryException.stackTrace || null,
             serviceName: service?.name || null,
+            serviceId: telemetryException.primaryEntityId || null,
+            serviceVersion: telemetryException.lastSeenInRelease || null,
+            fallbackServiceVersion:
+              telemetryException.firstSeenInRelease || null,
             allowance: params.codeRepositoryAllowance,
           });
 
@@ -1617,6 +1623,9 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     stackTrace: string | null;
     serviceName: string | null;
+    serviceId?: ObjectID | null | undefined;
+    serviceVersion?: string | null | undefined;
+    fallbackServiceVersion?: string | null | undefined;
     allowance?: CodeRepositoryAllowance | undefined;
   }): Promise<ResolvedFixRepository | null> {
     const resolution: RepoResolution | null =
@@ -1624,6 +1633,11 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: data.projectId,
         stackTrace: data.stackTrace,
         serviceName: data.serviceName,
+        ...(data.serviceId ? { serviceId: data.serviceId } : {}),
+        ...(data.serviceVersion ? { serviceVersion: data.serviceVersion } : {}),
+        ...(data.fallbackServiceVersion
+          ? { fallbackServiceVersion: data.fallbackServiceVersion }
+          : {}),
         ...(data.allowance ? { allowance: data.allowance } : {}),
       });
 

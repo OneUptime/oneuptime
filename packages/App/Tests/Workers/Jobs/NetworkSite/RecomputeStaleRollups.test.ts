@@ -1,5 +1,6 @@
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
@@ -74,6 +75,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
+    SemaphoreLockTimeoutError: class SemaphoreLockTimeoutError extends Error {},
     default: {
       lock: jest.fn(),
       release: jest.fn(),
@@ -260,13 +262,33 @@ describe("one sweep at a time", () => {
   });
 
   it("does nothing at all when another sweep holds the lock", async () => {
-    semaphore.lock.mockRejectedValue(new Error("already held"));
+    semaphore.lock.mockRejectedValue(
+      new SemaphoreLockTimeoutError("already held"),
+    );
 
     await runSweep(new JobDeadline());
 
     expect(siteService.findSitesDueForRollup).not.toHaveBeenCalled();
     expect(rollupQueue.markDue).not.toHaveBeenCalled();
     expect(siteService.recomputeRollupForSite).not.toHaveBeenCalled();
+    expect(semaphore.release).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Valkey not answering is no sweep in flight: the run marked no site, and
+   * ends as failed rather than as a run that went fine (#13050).
+   */
+  it("fails the run, naming the job and its lock, when the lock cannot be taken for any other reason", async () => {
+    semaphore.lock.mockRejectedValue(
+      new Error("Redis client is not connected"),
+    );
+
+    await expect(runSweep(new JobDeadline())).rejects.toThrow(
+      "NetworkSite:RecomputeStaleRollups: could not take the sweep lock in Valkey, so this run did none of its work: Redis client is not connected",
+    );
+
+    expect(siteService.findSitesDueForRollup).not.toHaveBeenCalled();
+    expect(rollupQueue.markDue).not.toHaveBeenCalled();
     expect(semaphore.release).not.toHaveBeenCalled();
   });
 

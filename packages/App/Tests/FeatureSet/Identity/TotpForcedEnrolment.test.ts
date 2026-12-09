@@ -10,6 +10,7 @@ import {
   conformingAppCode,
   googleAuthenticatorCode,
 } from "Common/Tests/Server/TestingUtils/AuthenticatorApp";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import UserService from "Common/Server/Services/UserService";
 import PasswordHash from "Common/Server/Utils/PasswordHash";
 import TotpAuth from "Common/Server/Utils/TotpAuth";
@@ -1989,5 +1990,157 @@ describe("the enrolment while single sign-on manages the person's sign-in (#9763
       "Two factor authentication is not required for this account.",
     );
     expect(assertMayChangeLocalSignInFor).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * A MASTER ADMIN WITH NOTHING SET UP, WHILE THE SERVER REQUIRES TWO-FACTOR
+ * AUTHENTICATION OF EVERY MASTER ADMIN (#13125).
+ *
+ * The switch is the server's mandate for every master admin it covers, as
+ * Require Two Factor Auth is one person's: one with nothing set up is never
+ * locked out, but walked through this same enrolment, and signed in by it.
+ * From then on their own two-factor authentication is on, as if they had
+ * turned it on themselves. Without the switch, or for an account it leaves
+ * out - one single sign-on made - there is no mandate, and the enrolment is
+ * refused as for anyone else: a password alone never bolts a factor on.
+ * ---------------------------------------------------------------------------
+ */
+describe("a master admin the server requires two-factor authentication of", () => {
+  let getRequireTwoFactorAuthForMasterAdmins: jest.SpyInstance;
+
+  // A master admin whose own two-factor authentication is off.
+  const storedMasterAdmin: (options?: {
+    isPasswordGenerated?: boolean;
+  }) => Promise<User> = async (options?: {
+    isPasswordGenerated?: boolean;
+  }): Promise<User> => {
+    const user: User = await storedUser({ enableTwoFactorAuth: false });
+    user.isMasterAdmin = true;
+
+    if (options?.isPasswordGenerated !== undefined) {
+      user.isPasswordGenerated = options.isPasswordGenerated;
+    }
+
+    return user;
+  };
+
+  // The root write that turns the account's own two-factor authentication on.
+  const ownTwoFactorTurnedOn: (user: User) => boolean = (
+    user: User,
+  ): boolean => {
+    return (
+      UserService.updateOneById as unknown as jest.SpyInstance
+    ).mock.calls.some((call: Array<unknown>): boolean => {
+      const update: {
+        id: ObjectID;
+        data: JSONObject;
+        props: JSONObject;
+      } = call[0] as { id: ObjectID; data: JSONObject; props: JSONObject };
+
+      return (
+        update.id.toString() === user.id!.toString() &&
+        update.data["enableTwoFactorAuth"] === true &&
+        update.props["isRoot"] === true
+      );
+    });
+  };
+
+  beforeEach(() => {
+    getRequireTwoFactorAuthForMasterAdmins = jest
+      .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+      .mockResolvedValue(true);
+  });
+
+  it("POST /login walks them through enrolment, and hands out nothing", async () => {
+    const user: User = await storedMasterAdmin();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+
+    await postLogin();
+
+    expect(sessionViolations()).toEqual([]);
+    expect(responseMiscData()["twoFactorEnrolmentRequired"]).toBe(true);
+    expect(responseMiscData()["twoFactorOtpUrl"]).toBeDefined();
+    expect(responseMiscData()["accessToken"]).toBeUndefined();
+    expect(getRequireTwoFactorAuthForMasterAdmins).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST /verify-totp-enrolment signs them in once the code proves the enrolment, and turns their own two-factor authentication on", async () => {
+    const user: User = await storedMasterAdmin();
+    const enrolment: PendingEnrolment = pendingEnrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(enrolment.row as never);
+
+    await postEnrolment({ code: enrolment.codeFromTheAuthenticatorApp() });
+
+    expect(loginSucceeded()).toBe(true);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(totpUpdateOneById).toHaveBeenCalledTimes(1);
+    expect(ownTwoFactorTurnedOn(user)).toBe(true);
+  });
+
+  it("a wrong code signs nobody in, and turns nothing on", async () => {
+    const user: User = await storedMasterAdmin();
+    const enrolment: PendingEnrolment = pendingEnrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(enrolment.row as never);
+
+    await postEnrolment({ code: "000000" });
+
+    expect(sessionViolations()).toEqual([]);
+    expect(ownTwoFactorTurnedOn(user)).toBe(false);
+  });
+
+  it("without the switch there is no mandate: the enrolment is refused, as for anyone", async () => {
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
+
+    const user: User = await storedMasterAdmin();
+    const enrolment: PendingEnrolment = pendingEnrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(enrolment.row as never);
+
+    const result: InvokeResult = await postEnrolment({
+      code: enrolment.codeFromTheAuthenticatorApp(),
+    });
+
+    expect(refusalMessage(result)).toBe(
+      "Two factor authentication is not required for this account.",
+    );
+    expect(totpUpdateOneById).not.toHaveBeenCalled();
+    expect(sessionViolations()).toEqual([]);
+  });
+
+  it("a master admin whose account single sign-on made is left out: no mandate, and the switch is not read", async () => {
+    const user: User = await storedMasterAdmin({ isPasswordGenerated: true });
+    const enrolment: PendingEnrolment = pendingEnrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(enrolment.row as never);
+
+    const result: InvokeResult = await postEnrolment({
+      code: enrolment.codeFromTheAuthenticatorApp(),
+    });
+
+    expect(refusalMessage(result)).toBe(
+      "Two factor authentication is not required for this account.",
+    );
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+    expect(sessionViolations()).toEqual([]);
+  });
+
+  it("an account that is no master admin is not covered, and the switch is not read", async () => {
+    const user: User = await storedUser({ enableTwoFactorAuth: false });
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+
+    await postLogin();
+
+    expect(loginSucceeded()).toBe(true);
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
   });
 });

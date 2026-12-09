@@ -10,6 +10,7 @@ Una pianificazione di reperibilità decide chi è reperibile in ogni momento. Le
 - [Livelli](#livelli): Sovrapponi rotazioni, limita gli orari di reperibilità e aggiungi una copertura di riserva.
 - [Quando qualcuno è assente](#quando-qualcuno-è-assente): Saltare qualcuno nella rotazione finché non torna.
 - [Festività](#festività): Registra una sola volta le festività del tuo team e sospendi la reperibilità di un livello in quei giorni.
+- [Orari di reperibilità](#orari-di-reperibilità): Indica che una pianificazione deve avere qualcuno di turno solo durante le ore attive dei suoi livelli.
 - [API e Terraform](#creare-pianificazioni-con-lapi-o-terraform): Crea pianificazioni e rotazioni come codice.
 :::
 
@@ -132,6 +133,21 @@ In ogni festività, dall'inizio del giorno alla sua fine sull'orologio della pia
 
 Per esempio, un livello reperibile dal lunedì al venerdì dalle 08:00 alle 16:00 in Europe/Copenhagen, non reperibile nelle festività di un calendario che contiene il 25 dicembre, non ha nessuno reperibile venerdì 25 dicembre 2026, e torna reperibile dalle 08:00 di lunedì 28 dicembre. Una regola di reperibilità che chiama solo durante l'orario di lavoro può escludere le stesse festività: vedi [Regole e impostazioni degli avvisi](/docs/alerts/settings) e [Impostazioni e automazione degli incidenti](/docs/incidents/settings).
 
+## Orari di reperibilità
+
+Una pianificazione copre 24 ore su 24, salvo indicazione contraria: ogni momento in cui nessuno vi è di turno è un buco di copertura. Per un team di turno solo in orario d'ufficio, i cui livelli sono attivi dal lunedì al venerdì dalle 08:00 alle 16:00, ogni sera e ogni fine settimana diventa così un buco.
+
+Per avere qualcuno di turno solo durante le ore attive dei livelli, apri la **Panoramica** della pianificazione e attiva **Solo durante le ore attive dei livelli** nella scheda **Orari di reperibilità**. L'impostazione viene salvata appena la cambi, ed è disattivata per ogni pianificazione finché non la attivi. Gli orari di reperibilità della pianificazione sono allora le ore in cui almeno uno dei suoi livelli è attivo: le **Ore attive** di ogni livello, da quando il livello inizia, senza le sue **Festività**. Al di fuori è fuori orario, quando nessuno deve essere di turno:
+
+- La pianificazione finale indica **Fuori orario** e fino a quando, invece di un buco, e conta solo gli orari di reperibilità quando dice quanto è coperto.
+- La **Cronologia delle reperibilità** non disegna alcun buco fuori dagli orari di reperibilità, e indica **Fuori orario** sotto il nome della pianificazione.
+- L'elenco **Pianificazioni di reperibilità** e le policy di reperibilità che chiamano tramite la pianificazione indicano anch'essi **Fuori orario**, e lo stato della configurazione non la conta come una pianificazione senza nessuno di turno.
+- Un buco dentro gli orari di reperibilità resta un buco, segnalato come prima.
+
+Nessuna chiamata va persa per il fuori orario. Quando una chiamata passa per tutte le regole di escalation senza raggiungere nessuno mentre una pianificazione chiamata dalle sue regole è fuori orario, la sua esecuzione attende come **In attesa**, dice quando iniziano le chiamate e chiama di nuovo dalla prima regola di escalation quando iniziano gli orari di reperibilità della pianificazione. Se l'incidente o l'avviso viene riconosciuto o risolto prima, l'esecuzione termina senza chiamare. Una chiamata di prova non attende: mostra cosa farebbe una chiamata adesso.
+
+Orari di reperibilità che non ricominciano entro 62 giorni non sono fuori orario: se allora nessuno è di turno, è un buco. Finché una pianificazione copre 24 ore su 24, la sua pianificazione finale e la sua pagina **Livelli** indicano quando i suoi buchi cadono fuori dalle ore attive dei livelli, con un link all'interruttore.
+
 ## Creare pianificazioni con l'API o Terraform
 
 Le pianificazioni di reperibilità sono la risorsa `/api/on-call-duty-policy-schedule`; i loro livelli e le persone che vi appartengono sono le risorse `/api/on-call-duty-schedule-layer` e `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Le pianificazioni di reperibilità sono la risorsa `/api/on-call-duty-policy-sch
 - Una pianificazione creata senza di essi non ha livelli, come prima; la risorsa Terraform delle pianificazioni non li invia.
 - Un livello creato senza `rotation` passa il turno ogni settimana, e uno senza `restrictionTimes` è reperibile 24 ore su 24, come inizia un nuovo livello nella dashboard.
 - I calendari delle festività sono la risorsa `/api/holiday-calendar`, e le loro festività la risorsa `/api/holiday`: i campi `startsOn` e `endsOn` di una festività sono date come `2026-12-25`, e il `calendarUrl` di un calendario, il suo link iCal, si può scrivere ma non viene mai restituito in lettura. Il campo `holidayCalendarId` di un livello è il calendario nelle cui festività il livello non è reperibile; `null` lo rende di nuovo reperibile nelle festività.
+- Il campo `coversOnlyActiveHours` di una pianificazione, `false` se non impostato, è `true` quando qualcuno deve essere di turno solo durante le ore attive dei suoi livelli. `rosterOffHoursUntil` è di sola lettura: mentre la pianificazione è fuori orario, indica quando iniziano i suoi orari di reperibilità.
 - I `restrictionTimes` di un livello, le sue ore attive, indicano il tipo sotto `restrictionType`: `None` (reperibile 24 ore su 24), `Daily` o `Weekly`. Viene letto anche `restictionType`, la grafia precedente senza la seconda "r", e ogni risposta riporta il tipo sotto entrambe, così un client o una configurazione Terraform scritti con l'una o con l'altra continuano a funzionare; il livello viene salvato con `restrictionType`. `restictionType` nelle risposte è deprecato: le risposte lo riportano fino alla prima versione principale rilasciata il 1° giugno 2027 o dopo, e le scritture lo leggeranno sempre. Scrivi `restrictionType`.
 - Una fascia `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, è reperibile nei giorni che indica: i suoi `startTime` e `endTime` devono cadere nei suoi `startDay` e `endDay` nel fuso orario della pianificazione. Una fascia il cui orario cade in un altro giorno viene rifiutata con un `400` che indica la fascia, il giorno in cui cade il suo orario e un orario nel giorno indicato da inviare al suo posto. Un giorno omesso è il giorno in cui cade il suo orario. Una fascia rinviata esattamente come la contiene il livello non viene valutata di nuovo, così un client che legge un livello e lo riscrive non viene rifiutato per questo. In una pianificazione senza fuso orario, i cui orari sono letti in quello del server, un orario viene rifiutato solo se non cade nel suo giorno in nessun fuso orario.
 - L'aggiornamento di OneUptime sposta ogni fascia salvata i cui orari cadono in giorni diversi da quelli che indica, e in nessun fuso orario in quei giorni, nei giorni che indica alla stessa ora del giorno, e ricalcola chi è reperibile. Una fascia i cui orari cadono nei suoi giorni in un altro fuso orario, come può accadere a una impostata in un altro fuso o salvata prima che cambiasse il fuso orario della sua pianificazione, viene lasciata com'è, così da avvisare come prima, e contrassegnata con **Ore attive da verificare**.

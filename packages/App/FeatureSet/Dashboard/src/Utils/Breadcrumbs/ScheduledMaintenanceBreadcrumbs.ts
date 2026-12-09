@@ -110,6 +110,10 @@ export function getScheduleMaintenanceBreadcrumbs(
       ["Project", "Scheduled Maintenance", "Mattermost"],
     ),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Scheduled Maintenance", "Matrix"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS,
       ["Project", "Scheduled Maintenance", "Workspace"],
     ),

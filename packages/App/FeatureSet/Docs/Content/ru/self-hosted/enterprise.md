@@ -47,14 +47,16 @@ flowchart TB
 | Списки разрешённых IP для страниц статуса, публичных панелей и форм | Нет | Да | Тариф Scale и выше |
 | Контроль доступа к страницам статуса: как долго читатели частной страницы статуса остаются в системе и кто может подписаться | Нет | Да | Тариф Scale и выше |
 | Скрытие «Powered by OneUptime» на страницах статуса | Нет | Да | Тариф Scale и выше |
-| Панели **Health** в администрировании: обзор экземпляра, фоновые очереди, логи экземпляра, PostgreSQL, Valkey, кластер ClickHouse, диагностические логи и приём телеметрии | Нет | Да | Неприменимо |
+| Панели **Health** в администрировании: обзор экземпляра, фоновые очереди, PostgreSQL, Valkey, кластер ClickHouse, диагностические логи и приём телеметрии | Нет | Да | Неприменимо |
 | **Query Console** в администрировании | Нет | Да | Недоступно |
 | Оповещения о состоянии PostgreSQL и Valkey (Redis) | Нет | Да | Неприменимо |
 | [Резервные копии](/docs/installation/backups) PostgreSQL и ClickHouse в ваше собственное хранилище, по расписанию, с восстановлением | Нет | Да | Неприменимо |
 | [Пользовательские каналы уведомлений](/docs/self-hosted/custom-notification-channels): вызов людей через ваш собственный сервис, например приложение вашей компании | Нет | Да | Неприменимо |
 | [Длительность сеанса](/docs/self-hosted/session-length): как долго пользователи остаются в системе, в том числе без работы в OneUptime | Нет | Да | Неприменимо |
+| [Помощь и поддержка](/docs/self-hosted/help-and-support): направляйте почту поддержки, чат, ссылки помощи, отзывы, подсказки о мобильном приложении и сообщения при входе в свою команду | Нет | Да | Неприменимо |
 | Обзор ёмкости ClickHouse, оповещения о ёмкости и автоматическая очистка диска | Да | Да | Неприменимо |
-| Статус миграций, пакет поддержки и глобальные зонды в панели администратора | Да | Да | Неприменимо |
+| «Состояние OneUptime»: что требует внимания, ёмкость с оповещениями по почте, уведомления о сбоях и журнал состояния | Да | Да | Неприменимо |
+| Статус миграций, пакет поддержки, диагностические журналы, глобальные зонды, ожидания блокировок PostgreSQL, причины сбоев фоновых заданий, что требовало внимания и когда, и что изменилось на сервере, в Admin Dashboard | Да | Да | Неприменимо |
 | Управление лицензией Enterprise, местами и экземплярами | Нет | Да | Неприменимо |
 
 Единый вход включает «Require SSO to sign in» для проектов, частных страниц статуса и всего экземпляра, в обеих редакциях.
@@ -147,6 +149,45 @@ OneUptime Enterprise, купленному в AWS Marketplace, Microsoft Marketp
 > [!IMPORTANT]
 > **Для активации без подключения к сети нужен релиз, который доверяет ключу подписи лицензий OneUptime.** Если ваш релиз ещё не содержит этот ключ, активация завершается ошибкой «this build does not trust the key that signed this token». В этом случае активируйте лицензию онлайн или обновитесь до релиза, который содержит ключ.
 
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+
 ### Что отправляет ежедневная синхронизация лицензии
 
 Установка, активированная онлайн, отправляет в OneUptime один отчёт в день. Он содержит:
@@ -197,6 +238,7 @@ stateDiagram-v2
 - **Страницы статуса снова показывают Powered by OneUptime.** Страница, которая скрывает эту строку, показывает её, пока не будет активирована лицензия. Настройка сохраняется.
 - **Резервное копирование по расписанию останавливается.** Новые резервные копии не создаются. Уже созданные копии остаются в месте назначения, и их по-прежнему можно восстановить и удалить.
 - **Пользовательские каналы останавливаются.** В пользовательский канал не отправляются ни вызовы, ни уведомления, и в правилах дежурства такие каналы не предлагаются. Каналы и правила, которые их используют, сохраняются, а канал по-прежнему можно удалить.
+- **Помощь и поддержка возвращается к значениям OneUptime по умолчанию.** Все ссылки и сообщения показывают значения OneUptime по умолчанию, пока не активирована лицензия. Сохранённые настройки сохраняются.
 
 Что **не** останавливается:
 
@@ -223,6 +265,7 @@ stateDiagram-v2
 - **Страницы статуса снова показывают Powered by OneUptime.** Настройка остаётся в базе данных и снова скрывает строку, когда вы возвращаетесь.
 - **Пользовательские роли, списки разрешённых IP и контроль доступа к страницам статуса продолжают действовать.** Их настройки показывают предложение перейти на другой тариф вместе с тем, что ещё задано, и кнопкой, чтобы это удалить.
 - **Длительность сеансов перестаёт действовать.** Каждый вход длится так же, как в Community Edition. Значения остаются в базе данных и снова действуют, когда вы переключитесь обратно.
+- **Помощь и поддержка возвращается к значениям OneUptime по умолчанию.** Сохранённые настройки остаются в базе данных и снова применяются при возврате.
 - **Страницы корпоративных настроек показывают предложение перейти на другой тариф.** Через API по-прежнему можно читать и удалять корпоративную конфигурацию и сбрасывать bearer-токен SCIM, но нельзя создавать или изменять что-либо ещё. Журналирование аудита нельзя включить.
 - **Корпоративные панели Health, Query Console и оповещения о состоянии PostgreSQL и Valkey останавливаются.** Мониторинг ёмкости и очистка ClickHouse, статус миграций и пакет поддержки продолжают работать.
 

@@ -410,8 +410,14 @@ describe("a workflow that runs an agent's tests only for some pull requests", ()
   });
 
   test("the repository's own walk lists no directory git ignores", () => {
-    // Exit status 1: none of them is ignored.
-    const check = spawnSync("git", ["check-ignore", "--stdin", "--no-index"], {
+    /*
+     * Exit status 1: none of them is ignored. Asked with the index, as the
+     * walk reads it: a directory that keeps its own files out of git, as
+     * certs/ keeps the certificate authorities an install trusts
+     * (certs/.gitignore, #12974), still has the files git tracks there,
+     * where git without its index reads the directory as ignored.
+     */
+    const check = spawnSync("git", ["check-ignore", "--stdin"], {
       cwd: REPO_ROOT,
       input: TOP_LEVEL_DIRECTORIES.map((name) => {
         return `${name}/`;

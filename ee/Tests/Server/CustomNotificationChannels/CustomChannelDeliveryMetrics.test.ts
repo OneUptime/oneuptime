@@ -170,6 +170,10 @@ beforeEach(() => {
   timeline.add(TIMELINE_ID, UserNotificationStatus.Sending);
   timeline.standIn(UserOnCallLogTimelineService);
   jest.spyOn(SignedWebhookPost, "sleep").mockResolvedValue(undefined);
+  // How the channel's pages went, written on it (#12943): no database here.
+  jest
+    .spyOn(CustomNotificationChannelService, "updateColumnsByIdWithoutHooks")
+    .mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {

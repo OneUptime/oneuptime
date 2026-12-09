@@ -478,9 +478,16 @@ describe("powerstore-exporter.Dockerfile", () => {
     ]);
   });
 
-  test("pins its base by digest", () => {
+  /*
+   * Docker's official busybox, from ECR Public's copy of Docker Hub's
+   * library, which keeps an image's digest after its tag has moved. The
+   * Prometheus busybox on quay.io kept none, so the pin stopped resolving at
+   * each of Prometheus's pushes (#12999). A versioned tag, never `latest`,
+   * names what the digest holds.
+   */
+  test("pins its base by digest, on a registry that keeps the digest", () => {
     expect(dockerfile).toMatch(
-      /^FROM quay\.io\/prometheus\/busybox-linux-amd64:latest@sha256:[0-9a-f]{64}$/m,
+      /^FROM public\.ecr\.aws\/docker\/library\/busybox:\d+\.\d+\.\d+(-[a-z]+)?@sha256:[0-9a-f]{64}$/m,
     );
   });
 

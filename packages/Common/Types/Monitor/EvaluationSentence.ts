@@ -84,6 +84,7 @@ export interface EvaluationSentence {
 
 // How deep parts may nest, and how many values a sentence may hold.
 const MAX_DEPTH: number = 8;
+const MAX_WORD_DEPTH: number = 32;
 const MAX_VALUES: number = 32;
 // A stored template or value longer than this is not one OneUptime wrote.
 const MAX_TEMPLATE_LENGTH: number = 1000;
@@ -102,9 +103,11 @@ export const translatableSentence: (
   template: string,
   values?: Record<string, EvaluationSentenceValue> | undefined,
 ): EvaluationSentence => {
-  return values && Object.keys(values).length > 0
-    ? { template: template, values: values }
-    : { template: template };
+  const safeTemplate: string = typeof template === "string" ? template : "";
+
+  return isPlainObject(values) && Object.keys(values).length > 0
+    ? { template: safeTemplate, values: values }
+    : { template: safeTemplate };
 };
 
 /*
@@ -120,9 +123,12 @@ export const translatablePluralSentence: (
   count: number,
   values?: Record<string, EvaluationSentenceValue> | undefined,
 ): EvaluationSentence => {
+  const other: string = typeof forms?.other === "string" ? forms.other : "";
+  const one: string = typeof forms?.one === "string" ? forms.one : "";
+
   return {
-    ...translatableSentence(forms.other, values),
-    one: forms.one,
+    ...translatableSentence(other, values),
+    one: one,
     count: count,
   };
 };
@@ -135,9 +141,16 @@ export const evaluationTerm: (
   text: string,
   options?: { inSentence?: boolean | undefined } | undefined,
 ): EvaluationTerm => {
+  const term: string =
+    typeof text === "string"
+      ? text
+      : text === undefined || text === null
+        ? ""
+        : String(text);
+
   return options?.inSentence
-    ? { term: text, inSentence: true }
-    : { term: text };
+    ? { term: term, inSentence: true }
+    : { term: term };
 };
 
 // A time, written where the sentence is read.
@@ -280,15 +293,33 @@ export interface WordEvaluationSentenceOptions {
   writeTime?: EvaluationTimeWriter | undefined;
 }
 
+const isSentenceLike: (value: unknown) => value is EvaluationSentence = (
+  value: unknown,
+): value is EvaluationSentence => {
+  return isPlainObject(value) && typeof value["template"] === "string";
+};
+
 const toTemplateValue: (
-  value: EvaluationSentenceValue,
+  value: unknown,
   options: WordEvaluationSentenceOptions,
+  seen: Set<EvaluationSentence>,
+  depth: number,
 ) => TemplateValue = (
-  value: EvaluationSentenceValue,
+  value: unknown,
   options: WordEvaluationSentenceOptions,
+  seen: Set<EvaluationSentence>,
+  depth: number,
 ): TemplateValue => {
-  if (typeof value === "string" || typeof value === "number") {
-    return typeof value === "number" ? String(value) : value;
+  if (value === undefined || value === null) {
+    return "";
+  }
+
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
   }
 
   if (isEvaluationTerm(value)) {
@@ -317,11 +348,105 @@ const toTemplateValue: (
     });
   }
 
-  const part: EvaluationSentence = value as EvaluationSentence;
+  if (isSentenceLike(value)) {
+    const part: EvaluationSentence = value;
 
-  return composedValue((translator: Translator): string => {
-    return wordEvaluationSentence(part, translator, options);
-  });
+    return composedValue((translator: Translator): string => {
+      return wordEvaluationSentenceAtDepth(
+        part,
+        translator,
+        options,
+        seen,
+        depth + 1,
+      );
+    });
+  }
+
+  /*
+   * A term or time object that did not pass full validation (for instance a
+   * term with a missing or oversized string, or an unparseable time) is
+   * handled as that kind rather than falling through to sentence recursion.
+   */
+  if (isPlainObject(value) && "term" in value) {
+    const rawTerm: unknown = value["term"];
+    const term: string =
+      typeof rawTerm === "string"
+        ? rawTerm
+        : rawTerm === undefined || rawTerm === null
+          ? ""
+          : String(rawTerm);
+
+    return translatableTerm(term, {
+      inSentence: Boolean(value["inSentence"]),
+    });
+  }
+
+  if (isPlainObject(value) && "time" in value) {
+    return typeof value["time"] === "string" ? value["time"] : "";
+  }
+
+  return "";
+};
+
+const wordEvaluationSentenceAtDepth: (
+  sentence: EvaluationSentence,
+  translator: Translator,
+  options: WordEvaluationSentenceOptions,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+) => string = (
+  sentence: EvaluationSentence,
+  translator: Translator,
+  options: WordEvaluationSentenceOptions,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+): string => {
+  if (
+    !isSentenceLike(sentence) ||
+    depth > MAX_WORD_DEPTH ||
+    seen.has(sentence)
+  ) {
+    return "";
+  }
+
+  seen.add(sentence);
+
+  try {
+    const values: TemplateValues = {};
+    const rawValues: Record<string, EvaluationSentenceValue> | undefined =
+      isPlainObject(sentence.values) ? sentence.values : undefined;
+
+    if (rawValues) {
+      for (const key of Object.keys(rawValues)) {
+        values[key] = toTemplateValue(rawValues[key], options, seen, depth);
+      }
+    }
+
+    if (
+      typeof sentence.one === "string" &&
+      typeof sentence.count === "number" &&
+      Number.isFinite(sentence.count)
+    ) {
+      return translator.translatePlural(
+        { one: sentence.one, other: sentence.template },
+        sentence.count,
+        {
+          // The count as the engine wrote it, like every other number here.
+          count: String(sentence.count),
+          ...values,
+        },
+      );
+    }
+
+    return translator.translateTemplate(
+      hasWords(sentence.template)
+        ? sentence.template
+        : punctuateWordlessTemplate(sentence.template, translator.language),
+      values,
+    );
+  } finally {
+    seen.delete(sentence);
+  }
 };
 
 /*
@@ -334,32 +459,12 @@ export function wordEvaluationSentence(
   translator: Translator,
   options: WordEvaluationSentenceOptions = {},
 ): string {
-  const values: TemplateValues = {};
-
-  for (const key of Object.keys(sentence.values || {})) {
-    values[key] = toTemplateValue(
-      (sentence.values || {})[key] as EvaluationSentenceValue,
-      options,
-    );
-  }
-
-  if (sentence.one !== undefined && typeof sentence.count === "number") {
-    return translator.translatePlural(
-      { one: sentence.one, other: sentence.template },
-      sentence.count,
-      {
-        // The count as the engine wrote it, like every other number here.
-        count: String(sentence.count),
-        ...values,
-      },
-    );
-  }
-
-  return translator.translateTemplate(
-    hasWords(sentence.template)
-      ? sentence.template
-      : punctuateWordlessTemplate(sentence.template, translator.language),
-    values,
+  return wordEvaluationSentenceAtDepth(
+    sentence,
+    translator,
+    options,
+    new Set<EvaluationSentence>(),
+    0,
   );
 }
 
@@ -398,8 +503,15 @@ const punctuateWordlessTemplate: (
   template: string,
   language: string,
 ) => string = (template: string, language: string): string => {
+  if (typeof template !== "string") {
+    return "";
+  }
+
+  const baseLanguage: string = (typeof language === "string" ? language : "")
+    .split(/[-_]/)[0]!
+    .toLowerCase();
   const marks: ReadonlyArray<[string, string]> | undefined =
-    WORDLESS_PUNCTUATION[(language || "").split("-")[0]!.toLowerCase()];
+    WORDLESS_PUNCTUATION[baseLanguage];
 
   if (!marks) {
     return template;
@@ -446,7 +558,72 @@ const LETTER: RegExp = /\p{L}/u;
 
 // Whether a template has words of its own, besides its placeholders.
 const hasWords: (template: string) => boolean = (template: string): boolean => {
+  if (typeof template !== "string") {
+    return false;
+  }
+
   return LETTER.test(template.replace(PLACEHOLDER, ""));
+};
+
+const isWhollyWordedAtDepth: (
+  sentence: EvaluationSentence,
+  translator: Translator,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+) => boolean = (
+  sentence: EvaluationSentence,
+  translator: Translator,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+): boolean => {
+  if (
+    !isSentenceLike(sentence) ||
+    depth > MAX_WORD_DEPTH ||
+    seen.has(sentence)
+  ) {
+    return false;
+  }
+
+  if (
+    hasWords(sentence.template) &&
+    !translator.hasTranslation(sentence.template)
+  ) {
+    return false;
+  }
+
+  if (!isPlainObject(sentence.values)) {
+    return true;
+  }
+
+  seen.add(sentence);
+
+  try {
+    const rawValues: Record<string, EvaluationSentenceValue> = sentence.values;
+
+    return Object.keys(rawValues).every((key: string): boolean => {
+      const value: unknown = rawValues[key];
+
+      if (
+        value === undefined ||
+        value === null ||
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean" ||
+        isEvaluationTerm(value) ||
+        isEvaluationTime(value)
+      ) {
+        return true;
+      }
+
+      if (isSentenceLike(value)) {
+        return isWhollyWordedAtDepth(value, translator, seen, depth + 1);
+      }
+
+      return false;
+    });
+  } finally {
+    seen.delete(sentence);
+  }
 };
 
 /*
@@ -464,30 +641,70 @@ export function isWhollyWorded(
   sentence: EvaluationSentence,
   translator: Translator,
 ): boolean {
+  return isWhollyWordedAtDepth(
+    sentence,
+    translator,
+    new Set<EvaluationSentence>(),
+    0,
+  );
+}
+
+const withCurrentTemplatesAtDepth: (
+  sentence: EvaluationSentence,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+) => EvaluationSentence = (
+  sentence: EvaluationSentence,
+  seen: Set<EvaluationSentence>,
+  depth: number,
+): EvaluationSentence => {
   if (
-    hasWords(sentence.template) &&
-    !translator.hasTranslation(sentence.template)
+    !isSentenceLike(sentence) ||
+    depth > MAX_WORD_DEPTH ||
+    seen.has(sentence)
   ) {
-    return false;
+    return sentence;
   }
 
-  return Object.keys(sentence.values || {}).every((key: string): boolean => {
-    const value: EvaluationSentenceValue = (sentence.values || {})[
-      key
-    ] as EvaluationSentenceValue;
+  const template: string = currentEvaluationTemplate(sentence.template);
+  let values: Record<string, EvaluationSentenceValue> | undefined =
+    sentence.values;
 
-    if (
-      typeof value === "string" ||
-      typeof value === "number" ||
-      isEvaluationTerm(value) ||
-      isEvaluationTime(value)
-    ) {
-      return true;
+  if (isPlainObject(sentence.values)) {
+    seen.add(sentence);
+
+    try {
+      const rawValues: Record<string, EvaluationSentenceValue> =
+        sentence.values;
+
+      for (const key of Object.keys(rawValues)) {
+        const value: unknown = rawValues[key];
+
+        if (!isSentenceLike(value)) {
+          continue;
+        }
+
+        const current: EvaluationSentence = withCurrentTemplatesAtDepth(
+          value,
+          seen,
+          depth + 1,
+        );
+
+        if (current !== value) {
+          values = { ...(values || {}), [key]: current };
+        }
+      }
+    } finally {
+      seen.delete(sentence);
     }
+  }
 
-    return isWhollyWorded(value, translator);
-  });
-}
+  if (template === sentence.template && values === sentence.values) {
+    return sentence;
+  }
+
+  return { ...sentence, template: template, values: values };
+};
 
 /*
  * A stored sentence as this build words it: each template the engine has
@@ -498,36 +715,11 @@ export function isWhollyWorded(
 export function withCurrentTemplates(
   sentence: EvaluationSentence,
 ): EvaluationSentence {
-  const template: string = currentEvaluationTemplate(sentence.template);
-  let values: Record<string, EvaluationSentenceValue> | undefined =
-    sentence.values;
-
-  for (const key of Object.keys(sentence.values || {})) {
-    const value: EvaluationSentenceValue = (sentence.values || {})[
-      key
-    ] as EvaluationSentenceValue;
-
-    if (
-      typeof value === "string" ||
-      typeof value === "number" ||
-      isEvaluationTerm(value) ||
-      isEvaluationTime(value)
-    ) {
-      continue;
-    }
-
-    const current: EvaluationSentence = withCurrentTemplates(value);
-
-    if (current !== value) {
-      values = { ...(values || {}), [key]: current };
-    }
-  }
-
-  if (template === sentence.template && values === sentence.values) {
-    return sentence;
-  }
-
-  return { ...sentence, template: template, values: values };
+  return withCurrentTemplatesAtDepth(
+    sentence,
+    new Set<EvaluationSentence>(),
+    0,
+  );
 }
 
 /*

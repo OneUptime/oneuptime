@@ -36,6 +36,7 @@ flowchart LR
 | クラウドの変更 | 接続したクラウド アカウントのアクティビティ ログが変更を記録したとき: AWS CloudTrail、Azure のアクティビティ ログ、または Google Cloud の Admin Activity 監査ログ | `cloud` |
 | プロバイダーのイベント | クラウド プロバイダーがアカウントについてヘルス イベントを公開したとき: AWS Health、Azure Service Health または Resource Health、または Google Cloud Service Health | `cloud-health` |
 | OpenStack の変更 | OpenStack クラウド自身の通知が、その一部に起きたことを伝えたとき、またはプローブによる Nova の読み取りで分かったとき: [ライフサイクルイベント](/docs/telemetry/openstack#ライフサイクルイベント)を参照 | `openstack` |
+| GitHub のデプロイまたはリリース | GitHub App で接続したリポジトリが、デプロイの成功、失敗、無効化、またはリリースの公開を報告したとき | `github` |
 
 - **サービスが最初に報告したバージョンは、デプロイではなくベースラインです。** 何か月も稼働しているサービスが、OneUptime がそのテレメトリを受信し始めた瞬間にデプロイされたわけではありません。
 - **過去 30 日間に見られたバージョンへのロールバックは記録されません。** そのバージョンは新しくないからです。OneUptime AI が実行したロールバックは、修正として記録されます。

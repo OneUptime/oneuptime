@@ -978,13 +978,15 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 나머지를 버리기 전에 분당 전달하는 트랩 수입니다. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 프로브의 SNMPv3 엔진 ID로, 5에서 32옥텟의 hex 값입니다. 이 프로브가 대체하는 수신기의 엔진 ID를 유지할 때만 설정하세요. | 프로브의 ID에서 파생 |
 
-프로브가 Docker에서 실행되면 트랩이 도달할 수 있도록 UDP 포트를 게시하세요.
+[사용자 지정 프로브](/docs/probe/custom-probe) 페이지의 모든 설정이 사용하는 호스트 네트워킹에서는 프로브가 호스트 자체 주소로 트랩을 받습니다. 호스트 네트워킹을 쓰지 않는다면 트랩이 프로브에 도달할 수 있도록 UDP 포트를 게시하세요:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Docker 밖에서는 1024 미만의 포트에 상승된 권한이 필요합니다. 그 권한으로 프로브를 실행하거나, `PROBE_SNMP_TRAP_RECEIVER_PORT`를 1024보다 큰 포트로 설정하고 디바이스의 트랩을 그 포트로 보내세요. 바인드 실패는 로그에 남으며 폴링에는 영향을 주지 않습니다.
+
+자체 호스팅 OneUptime이 Docker Compose로 실행하는 프로브인 `probe-1`은 서버 자체의 네트워크를 사용하며 포트 162에 대한 권한이 없습니다. `config.env`에 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`를 설정하고 `npm start`를 실행한 다음, 디바이스의 트랩을 포트 1162로 보내세요. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false`로 설정하면 트랩 수신기가 꺼집니다.
 
 그런 다음 디바이스의 트랩 대상을 프로브로 지정합니다. 예를 들어 Cisco IOS에서는 다음과 같습니다.
 
@@ -1062,7 +1064,7 @@ DNS 이름으로 추가한 디바이스는 그 이름이 확인되는 주소로 
 
 #### 예: linkDown에서 인시던트 만들기
 
-- **필터 유형**: SNMP Trap Received (Trap OID)
+- **필터 유형**: SNMP 트랩 수신(트랩 OID)
 - **필터 조건**: 같음
 - **값**: `1.3.6.1.6.3.1.1.5.3`
 

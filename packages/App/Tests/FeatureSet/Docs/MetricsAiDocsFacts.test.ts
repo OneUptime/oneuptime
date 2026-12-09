@@ -150,10 +150,15 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
     );
   });
 
-  it("is named for the switch it is about", () => {
-    const [metricSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
+  it("is named for the fix work it describes", () => {
+    const [, fixSwitch] = TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
 
-    expect(SECTION_HEADING).toBe(`## ${metricSwitch!.title} with AI`);
+    expect(fixSwitch!.title).toBe(
+      "Improve metrics and add missing ones with pull requests",
+    );
+    expect(SECTION_HEADING).toBe(
+      "## Improve metrics and add missing ones with AI",
+    );
   });
 
   it("says OneUptime looks every hour, at the hour that ended", () => {
@@ -330,16 +335,19 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
     );
   });
 
-  it("names the switch as the Settings page draws it, on for new projects", () => {
+  it("names both switches as the Settings page draws them: read-only insights on by default, pull requests opt-in", () => {
     const switches: ReadonlyArray<{ column: string; title: string }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
 
-    expect(switches).toHaveLength(1);
+    expect(switches).toHaveLength(2);
     expect(switches[0]!.column).toBe(
-      TELEMETRY_AI_LANES[TelemetryAiLane.Metric].switchColumn,
+      TELEMETRY_AI_LANES[TelemetryAiLane.Metric].insightsSwitchColumn,
+    );
+    expect(switches[1]!.column).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Metric].fixSwitchColumn,
     );
     expect(section).toContain(
-      `**Metrics → AI → Settings** holds the switch **${switches[0]!.title}**, on for new projects`,
+      `**Metrics → AI → Settings** holds two switches: **${switches[0]!.title}**, on by default for every project (read-only; changes no code), and **${switches[1]!.title}**, off until you turn it on.`,
     );
 
     const projectService: string = readSource(
@@ -349,7 +357,7 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
       projectService.indexOf("NEW_PROJECT_AI_DEFAULT_COLUMNS"),
     );
 
-    expect(defaults).toContain('"enableAutomaticMetricRemediation"');
+    expect(defaults).not.toContain('"enableAutomaticMetricRemediation"');
   });
 
   it("says what happens with Enable AI off, as the page's notice says it", () => {
@@ -457,26 +465,27 @@ describe("the Metrics Explorer page's section on improving metrics and adding mi
     expect(section).not.toContain("Create Monitor");
   });
 
-  it("says a pull request needs a repository connected in Code, as the switch's note says", () => {
+  it("says a pull request needs a repository connected in Code, as the fix switch's note says", () => {
     const switches: ReadonlyArray<{ note?: string | undefined }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Metric];
 
-    expect(switches[0]!.note).toBe("Needs a repository connected in Code.");
+    expect(switches[0]!.note).toBeUndefined();
+    expect(switches[1]!.note).toBe("Needs a repository connected in Code.");
     expect(section).toContain(
       "OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent)",
     );
     expect(section).not.toContain("GitHub");
   });
 
-  it("says a pull request opens for each problem OneUptime AI can fix, as the settings page says it", () => {
+  it("says a pull request opens for each problem OneUptime AI can fix while fixing is on, as the settings page says it", () => {
     const copy: { advancedDefaultsSummary: string } =
       TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Metric];
 
     expect(copy.advancedDefaultsSummary).toBe(
-      "OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix.",
+      "OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     expect(section).toContain(
-      "With no rule, OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix.",
+      "With no rule, OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix while fixing is on.",
     );
   });
 

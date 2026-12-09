@@ -78,6 +78,10 @@ export default class MonitorWorkspaceMessages {
         workspaceType: WorkspaceType.Mattermost,
         messageBlocks: mattermostBlocks,
       },
+      {
+        workspaceType: WorkspaceType.Matrix,
+        messageBlocks: mattermostBlocks,
+      },
     ];
   }
 }

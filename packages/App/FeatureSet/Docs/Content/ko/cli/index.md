@@ -100,7 +100,7 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | API 키와 주소를 검증하고 컨텍스트로 저장합니다 | [인증](/docs/cli/authentication#로그인) |
 | `oneuptime context list`, `use`, `current`, `delete` | 저장된 컨텍스트를 나열, 전환, 표시, 삭제합니다 | [인증](/docs/cli/authentication#컨텍스트) |
 | `oneuptime whoami` | 다음 명령이 사용할 URL과 API 키를 보여 주며, `--check`를 붙이면 OneUptime이 키를 받아들이는지도 보여 줍니다 | [인증](/docs/cli/authentication#cli가-사용할-값-확인) |
-| `oneuptime doctor` | 자격 증명, 서버 연결성, CLI 버전 일치 및 관리자 상태를 점검합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 자격 증명, 서버 연결성, CLI 버전 일치를 점검하고, 마스터 API 키가 있으면 서버 자체 검사가 발견한 내용을 나열합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 서비스, 심각도 또는 시간별로 필터링해 애플리케이션 로그를 조회하거나 실시간 추적합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | `bash`, `zsh` 또는 `fish`용 셸 자동 완성 스크립트를 출력합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 차트와 OneUptime AI를 위해 배포나 다른 변경을 기록합니다 | [배포 및 변경 사항](/docs/telemetry/change-events) |

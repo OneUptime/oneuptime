@@ -39,7 +39,7 @@ flowchart TB
 
 ## راه‌اندازی خودمیزبان
 
-با برنامهٔ موبایل رسمی و رلهٔ پیش‌فرض، سرور به اطلاعات ورود Expo نیازی ندارد. برای تحویل مستقیم از راه Expo، `EXPO_ACCESS_TOKEN` را با اطلاعات ورودی پیکربندی کنید که برای پروژهٔ Expo برنامهٔ شما مناسب است. ‏Web Push به `VAPID_PUBLIC_KEY`، `VAPID_PRIVATE_KEY` و `VAPID_SUBJECT` نیاز دارد.
+با برنامهٔ موبایل رسمی و رلهٔ پیش‌فرض، سرور به اطلاعات ورود Expo نیازی ندارد. برای تحویل مستقیم از راه Expo، `EXPO_ACCESS_TOKEN` را با اطلاعات ورودی پیکربندی کنید که برای پروژهٔ Expo برنامهٔ شما مناسب است. ‏Web Push به یک جفت‌کلید VAPID نیاز دارد و OneUptime خودش یکی می‌سازد.
 
 | متغیر | مقدار Helm | پیش‌فرض | چه می‌کند |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ flowchart TB
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | خالی | پوش‌های موبایل سرورهای دیگر OneUptime را با `EXPO_ACCESS_TOKEN` همین سرور رله می‌کند. خالی یعنی خاموش، مگر اینکه `BILLING_ENABLED` برابر `true` باشد. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | خالی | نیمهٔ عمومی جفت‌کلیدی که مرورگرها با آن مشترک می‌شوند. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | خالی | نیمهٔ خصوصی، که هر پوش وب را امضا می‌کند. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | نشانی تماسی که سرویس‌های پوش مرورگرها می‌توانند با آن به شما برسند. |
+| `VAPID_SUBJECT` | `vapid.subject` | خالی | نشانی تماسی که سرویس‌های پوش مرورگرها می‌توانند با آن به شما برسند: یک نشانی `https://`، یا `mailto:` و یک نشانی ایمیل. خالی یعنی `https://` و `HOST` شما. |
 
-یک جفت‌کلید VAPID را یک بار با `npx web-push generate-vapid-keys` بسازید و نگهش دارید: مرورگرهایی که با یک جفت‌کلید مشترک شده‌اند، وقتی آن تغییر کند دیگر پوش دریافت نمی‌کنند.
+تا وقتی هر دو کلید خالی‌اند، OneUptime خودش جفت‌کلید را می‌سازد: `npm start` یکی را در `config.env` می‌نویسد، و هر جای دیگر، مثلاً روی Kubernetes، OneUptime در نخستین راه‌اندازی یکی می‌سازد و آن را با کلید خصوصیِ رمزگذاری‌شده در پایگاه دادهٔ خود نگه می‌دارد. برای استفاده از جفت‌کلید خودتان، هر دو کلید را تنظیم کنید. جفت‌کلید را نگه دارید: مرورگرهایی که با یک جفت‌کلید مشترک شده‌اند، وقتی آن تغییر کند دیگر پوش دریافت نمی‌کنند.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ vapid:
 - فراخوان از راه قاعدهٔ پوش فرستاده نمی‌شود. در گزارش‌های آنکالِ آن فرد نوشته می‌شود `Push notification not sent: Push notifications are turned off on this server.`
 - آمادگی کشیک دستگاه‌های پوش را غیرقابل‌استفاده به شمار می‌آورد، و ارسال جایگزین از آن‌ها می‌گذرد. کسی که تنها روش تأییدشده‌اش یک دستگاه پوش است، «در دسترس نیست» نشان داده می‌شود.
 
-برای اینکه همچنان روی گوشی به افراد برسید، یک [کانال سفارشی](/docs/self-hosted/custom-notification-channels) برای برنامه یا درگاه خودتان بیفزایید. هر سرور OneUptime ظرف 10 ثانیه پس از هر تغییر، کلید را دوباره می‌خواند. وقتی پوش دوباره روشن شود، دستگاه‌ها دفعهٔ بعد که برنامهٔ موبایل باز شود، یا از راه مرورگر، دوباره ثبت می‌شوند.
+برای اینکه همچنان روی گوشی به افراد برسید، یک [کانال سفارشی](/docs/self-hosted/custom-notification-channels) برای برنامه یا درگاه خودتان بیفزایید. هر سرور OneUptime ظرف 10 ثانیه پس از هر تغییر، کلید را دوباره می‌خواند. وقتی پوش دوباره روشن شود، دستگاه‌ها دفعهٔ بعد که برنامهٔ موبایل باز شود، یا از راه مرورگر، دوباره ثبت می‌شوند. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## هشدارهای بحرانی کشیک (نادیده گرفتن حالت بی‌صدا)
 
@@ -242,7 +242,7 @@ EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT=true npx expo prebuild
 - `DeviceNotRegistered`: برنامهٔ موبایل از دستگاه حذف شده، یا توکن پوش آن دیگر معتبر نیست. بخش بعد را ببینید.
 - `MessageRateExceeded`: در زمانی کوتاه اعلان‌های بیش از حد به دستگاه فرستاده شد. پوش‌های بعدی به آن طبق معمول فرستاده می‌شوند.
 - `MessageTooBig`: اعلان بزرگ‌تر از آن بود که سرویس‌های پوش می‌پذیرند. ‏OneUptime اعلان‌ها را کوتاه می‌کند تا جا شوند، پس این نباید رخ دهد؛ اگر رخ داد لطفاً گزارش کنید.
-- `InvalidCredentials` یا `MismatchSenderId`: اطلاعات ورود پوشِ پروژهٔ Expo که پوش را فرستاده معتبر نیست. با `EXPO_ACCESS_TOKEN`، اطلاعات ورود پوش پروژهٔ Expo خود را بررسی کنید؛ با رلهٔ پیش‌فرض، با پشتیبانی OneUptime تماس بگیرید.
+- `InvalidCredentials` یا `MismatchSenderId`: اطلاعات ورود پوشِ پروژهٔ Expo که پوش را فرستاده معتبر نیست. با `EXPO_ACCESS_TOKEN`، اطلاعات ورود پوش پروژهٔ Expo خود را بررسی کنید؛ با رلهٔ پیش‌فرض، با پشتیبانی OneUptime تماس بگیرید. آنگاه هر پوش به آن نوع گوشی ناموفق می‌شود، پس داشبورد مدیریت هم می‌گوید پوش ناموفق است.
 
 وقتی Expo پوشی را بی‌درنگ رد کند، لاگ پوش همان لحظه دلیلش را نشان می‌دهد. از راه رلهٔ پوش هم همین‌طور است: رله به‌جای پاسخ با خطای سرور، کد خطای Expo را منتقل می‌کند.
 
@@ -258,7 +258,20 @@ EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT=true npx expo prebuild
 
 ### Admin Dashboard می‌گوید پوش ناموفق است
 
-Admin Dashboard وقتی می‌گوید پوش ناموفق است که اعلان‌های پوش خود سرور دیگر فرستاده نمی‌شوند: رلهٔ پوش، Expo Push یا Web Push آن‌ها را رد کرده یا در دسترس نبوده است. می‌گوید از کی، و چه پاسخی داده شد. پوشی که فقط یک دستگاه رد کرده، مانند پوشی به اپی که حذف شده، به حساب نمی‌آید. همین که پوشی دوباره فرستاده شود، پوش کارکردنی نشان داده می‌شود. برای بررسی، یک پوش آزمایشی بفرستید.
+داشبورد مدیریت وقتی می‌گوید پوش ناموفق است که اعلان‌های پوش خود سرور دیگر فرستاده نمی‌شوند: رلهٔ پوش، Expo Push یا Web Push آن‌ها را رد کرده یا در دسترس نبوده است. همچنین وقتی رسید تحویلی بگوید Apple یا Google اطلاعات ورود پوش را رد کرده است، این را می‌گوید، هرچند Expo همچنان پوش‌ها را می‌پذیرد. می‌گوید از کی، و چه پاسخی داده شد یا چه باید کرد. پوشی که فقط یک دستگاه رد کرده، مانند پوشی به اپی که حذف شده، به حساب نمی‌آید. همین که پوشی دوباره فرستاده شود، پوش کارکردنی نشان داده می‌شود؛ پس از رد شدن اطلاعات ورود، فقط وقتی رسیدی بگوید پوشی به آن نوع گوشی، iPhone یا Android، تحویل داده شد، حدود ۱۵ دقیقه پس از فرستادنش. برای بررسی، یک پوش آزمایشی بفرستید.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## گام‌های بعدی
 

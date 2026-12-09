@@ -70,7 +70,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 
 let queue: BullQueue;
 let worker: BullWorker | null = null;
@@ -153,7 +153,7 @@ describe("a queue worker takes no job until its process has started", () => {
         processed.push(String(job.id));
       },
       { concurrency: 250 },
-    );
+    )!;
 
     // The process waits for its migrations meanwhile: nothing is taken.
     await sleep(1500);

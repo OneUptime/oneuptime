@@ -32,6 +32,7 @@ import {
 } from "@opentelemetry/sdk-logs";
 import {
   MeterProvider,
+  MetricReader,
   PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
@@ -62,13 +63,28 @@ import { getKubernetesResourceAttributes } from "./Telemetry/KubernetesResourceA
 import {
   describeSignalsExportedWithoutAHeader,
   describeUnreadableOtlpHeaders,
-  hasOtlpHeadersFor,
+  exportsOtlpSignal,
   OTLP_EXPORTER_HEADERS_SETTING,
   OTLP_SIGNALS,
   OtlpSignal,
   readOtlpExporterHeaders,
   type OtlpExporterHeaders,
 } from "./Telemetry/OtlpExporterHeaders";
+import {
+  createPrometheusMetricReader,
+  METRIC_CARDINALITY_LIMIT,
+  NOT_SERVED_WITH_TELEMETRY_OFF,
+  OneUptimePrometheusExporter,
+  PROMETHEUS_PORT_SETTING,
+  readPrometheusPort,
+  type PrometheusPortSetting,
+} from "./Telemetry/PrometheusMetricsEndpoint";
+import SelfMonitoringExport, {
+  isSameSelfMonitoringTarget,
+  markAsSelfTelemetry,
+  type SelfMonitoringTarget,
+} from "./Telemetry/SelfMonitoringExport";
+import SelfMonitoringState from "./Telemetry/SelfMonitoringState";
 import fs from "fs";
 import os from "os";
 
@@ -136,7 +152,28 @@ export default class Telemetry {
 
   public static metricReader: PeriodicExportingMetricReader | undefined;
 
+  /*
+   * The reader that serves OneUptime's own metrics to Prometheus, when
+   * OPENTELEMETRY_PROMETHEUS_PORT is set (#12831): beside metricReader, the
+   * OTLP one, or alone. See PrometheusMetricsEndpoint.
+   */
+  public static prometheusReader: OneUptimePrometheusExporter | undefined;
+
   public static serviceName: string | null = null;
+
+  /*
+   * How this process sends its own telemetry to the project that watches
+   * OneUptime (#12833), when it may: made by init for the App and the
+   * probes (selfMonitoring) when their environment names no OTLP endpoint,
+   * and switched on and off by applySelfMonitoring. Null in every other
+   * process, and in one whose environment names an endpoint: that wins.
+   */
+  private static selfMonitoring: SelfMonitoringExport | null = null;
+
+  // The change being applied: one at a time, in the order asked.
+  private static selfMonitoringApplying: Promise<void> = Promise.resolve();
+
+  private static isShutdownHandlerRegistered: boolean = false;
 
   /*
    * True only when init() installed a real OTLP span exporter. @CaptureSpan
@@ -149,11 +186,12 @@ export default class Telemetry {
   private static spanExportEnabled: boolean = false;
 
   public static isSpanExportEnabled(): boolean {
-    return this.spanExportEnabled;
+    // Or sent to the project that watches OneUptime (#12833).
+    return this.spanExportEnabled || SelfMonitoringState.isExporting();
   }
 
   public static isLogExportEnabled(): boolean {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return false;
     }
 
@@ -196,11 +234,22 @@ export default class Telemetry {
     /*
      * Logged at WARN severity, through error(): EXTERNAL_FAULT marks a
      * setting the operator wrote, so the line is a warning and never an
-     * Issue, yet it still prints under LOG_LEVEL=ERROR, the level
-     * config.example.env ships, where warn() would print nothing. The line
-     * names each header by its place only, never by a name or a value.
+     * Issue, yet it still prints under LOG_LEVEL=ERROR - the level
+     * config.example.env shipped until #12762, which installs made before
+     * then keep - where warn() would print nothing. The line names each
+     * header by its place only, never by a name or a value.
      */
     logger.error(unreadable, EXTERNAL_FAULT);
+  }
+
+  /*
+   * Whether this process's environment names an OTLP endpoint
+   * (OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT), without reading it as a URL:
+   * one that does sends there, and never to the project that watches
+   * OneUptime (#12833).
+   */
+  public static hasOtlpEndpointSetting(): boolean {
+    return Boolean(process.env["OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT"]?.trim());
   }
 
   public static getOtlpEndpoint(): URL | null {
@@ -291,10 +340,54 @@ export default class Telemetry {
 
   public static init(data: {
     serviceName: string;
+    /*
+     * Whether this process may send its own telemetry to the project that
+     * watches OneUptime, once a master admin turns it on (#12833): the App
+     * and the probes. Not when its environment names an OTLP endpoint
+     * (OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT): that wins.
+     */
+    selfMonitoring?: boolean | undefined;
   }): opentelemetry.NodeSDK | null {
     this.serviceName = data.serviceName;
 
+    const monitorsItself: boolean =
+      data.selfMonitoring === true && !this.hasOtlpEndpointSetting();
+
     if (DisableTelemetry) {
+      /*
+       * Nothing is recorded, so nothing is served: an operator who set the
+       * Prometheus port is told why it does not answer.
+       */
+      if (process.env[PROMETHEUS_PORT_SETTING]?.trim()) {
+        logger.error(NOT_SERVED_WITH_TELEMETRY_OFF, EXTERNAL_FAULT);
+      }
+
+      /*
+       * DISABLE_TELEMETRY, Docker Compose's default for OneUptime's own
+       * services, still lets a master admin turn on Monitor This OneUptime
+       * (#12833). The MeterProvider is made now, with its one reader, which
+       * sends nothing until then: a provider takes its readers only when it
+       * is made, and an instrument made before it is registered never
+       * records. The rest - the tracer provider, the logger provider, the
+       * runtime metrics - waits for it to be turned on.
+       */
+      if (monitorsItself && !this.selfMonitoring) {
+        try {
+          this.selfMonitoring = this.createSelfMonitoring(data.serviceName);
+          this.meter = null;
+          this.meterProvider = null;
+          this.getMeterProvider();
+          this.getMeter();
+          this.registerShutdownHandler();
+        } catch (err) {
+          this.selfMonitoring = null;
+          logger.error(
+            "OneUptime could not get ready to send its own telemetry to the project that watches it (Admin Dashboard > Settings > Monitor This OneUptime), so this process sends none.",
+          );
+          logger.error(err);
+        }
+      }
+
       return null;
     }
 
@@ -313,13 +406,15 @@ export default class Telemetry {
        * A signal is exported only with a header: one of OneUptime's own, or
        * one its exporter reads from OTEL_EXPORTER_OTLP_HEADERS or the
        * signal's own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, which every OTLP
-       * exporter sends under OneUptime's own headers (#8884).
+       * exporter sends under OneUptime's own headers (#8884). Or without
+       * one, when OPENTELEMETRY_EXPORTER_OTLP_HEADERS is none: for a
+       * collector that asks for no header (#12834).
        */
-      const hasHeadersFor: (signal: OtlpSignal) => boolean = (
+      const exportsSignal: (signal: OtlpSignal) => boolean = (
         signal: OtlpSignal,
       ): boolean => {
-        return hasOtlpHeadersFor({
-          ownHeaders: headers,
+        return exportsOtlpSignal({
+          read: headersRead,
           environment: process.env,
           signal: signal,
         });
@@ -327,7 +422,7 @@ export default class Telemetry {
 
       let traceExporter: SpanExporter | undefined = undefined;
 
-      if (this.getOltpTracesEndpoint() && hasHeadersFor(OtlpSignal.Traces)) {
+      if (this.getOltpTracesEndpoint() && exportsSignal(OtlpSignal.Traces)) {
         traceExporter = new OTLPTraceExporter({
           url: this.getOltpTracesEndpoint()!.toString(),
           headers: headers,
@@ -336,7 +431,7 @@ export default class Telemetry {
         this.spanExportEnabled = true;
       }
 
-      if (this.getOltpMetricsEndpoint() && hasHeadersFor(OtlpSignal.Metrics)) {
+      if (this.getOltpMetricsEndpoint() && exportsSignal(OtlpSignal.Metrics)) {
         const metricExporter: PushMetricExporter = new OTLPMetricExporter({
           url: this.getOltpMetricsEndpoint()!.toString(),
           headers: headers,
@@ -372,9 +467,37 @@ export default class Telemetry {
           exportIntervalMillis: exportIntervalMillis,
           exportTimeoutMillis: exportTimeoutMillis,
           cardinalityLimits: {
-            default: 5_000,
+            default: METRIC_CARDINALITY_LIMIT,
           },
         });
+      }
+
+      /*
+       * OneUptime's own metrics for Prometheus to scrape, on the port
+       * OPENTELEMETRY_PROMETHEUS_PORT names (#12831): a second reader, with
+       * or without the OTLP one. A setting that is not a port, or a port
+       * that is taken, is told to the operator (below, once the logger
+       * provider is in place), and nothing is served.
+       */
+      const prometheusPort: PrometheusPortSetting = readPrometheusPort(
+        process.env[PROMETHEUS_PORT_SETTING],
+      );
+
+      if (prometheusPort.port !== null) {
+        this.prometheusReader = createPrometheusMetricReader({
+          port: prometheusPort.port,
+          onServeFailure: (line: string): void => {
+            logger.error(line, EXTERNAL_FAULT);
+          },
+        });
+      }
+
+      /*
+       * A reader more for the App and the probes, which sends nothing until
+       * a master admin turns on Monitor This OneUptime (#12833).
+       */
+      if (monitorsItself && !this.selfMonitoring) {
+        this.selfMonitoring = this.createSelfMonitoring(data.serviceName);
       }
 
       /*
@@ -385,7 +508,10 @@ export default class Telemetry {
        * MeterProvider rather than a pre-init no-op meter.
        */
       this.meter = null;
-      if (this.metricReader && this.meterProvider) {
+      if (
+        (this.metricReader || this.prometheusReader || this.selfMonitoring) &&
+        this.meterProvider
+      ) {
         this.meterProvider = null;
       }
       const meterProvider: MeterProvider = this.getMeterProvider();
@@ -408,7 +534,7 @@ export default class Telemetry {
         };
       }
 
-      if (this.getOltpLogsEndpoint() && hasHeadersFor(OtlpSignal.Logs)) {
+      if (this.getOltpLogsEndpoint() && exportsSignal(OtlpSignal.Logs)) {
         const logExporter: OTLPLogExporter = new OTLPLogExporter({
           url: this.getOltpLogsEndpoint()!.toString(),
           headers: headers,
@@ -446,19 +572,24 @@ export default class Telemetry {
 
       this.warnAboutUnreadableHeaders(headersRead);
 
+      if (prometheusPort.problem) {
+        logger.error(prometheusPort.problem, EXTERNAL_FAULT);
+      }
+
       /*
-       * Every signal is exported only with a header. An endpoint set without
-       * one used to send nothing and say nothing, so the operator found an
-       * empty backend and no reason for it. With no header for any signal
-       * the line is NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some
-       * signals only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it
-       * names the others.
+       * Every signal is exported only with a header, or with headers set to
+       * none. An endpoint set without one used to send nothing and say
+       * nothing, so the operator found an empty backend and no reason for
+       * it. With no header for any signal the line is
+       * NOTHING_EXPORTED_WITHOUT_A_HEADER; with headers for some signals
+       * only, in their own OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS, it names
+       * the others.
        */
       if (this.getOtlpEndpoint()) {
         const notExported: string | null =
           describeSignalsExportedWithoutAHeader(
             OTLP_SIGNALS.filter((signal: OtlpSignal): boolean => {
-              return !hasHeadersFor(signal);
+              return !exportsSignal(signal);
             }),
           );
 
@@ -475,11 +606,13 @@ export default class Telemetry {
        * Which traces are kept (TraceSampling): every request, job and cron
        * run, and one telemetry ingest request in ten, unless the operator
        * set other ratios - or OTEL_TRACES_SAMPLER, which the SDK then reads
-       * itself. Without a trace exporter there is nothing to sample.
+       * itself. Without a trace exporter there is nothing to sample, unless
+       * the spans may go to the project that watches OneUptime (#12833).
        */
-      const sampler: Sampler | undefined = traceExporter
-        ? TraceSampling.createSampler()
-        : undefined;
+      const sampler: Sampler | undefined =
+        traceExporter || this.selfMonitoring
+          ? TraceSampling.createSampler()
+          : undefined;
 
       /*
        * Explicitly pass empty arrays for signals managed directly by
@@ -496,9 +629,15 @@ export default class Telemetry {
           idGenerator: new AWSXRayIdGenerator(),
           ...(sampler ? { sampler: sampler } : {}),
           instrumentations: [],
-          resource:
-            loggerProviderResource as unknown as opentelemetry.NodeSDKConfiguration["resource"],
-          autoDetectResources: hasAnyExporter,
+          /*
+           * A process whose spans may go to the project that watches
+           * OneUptime sends them nowhere else (its environment names no
+           * endpoint), so its tracer's resource carries the mark.
+           */
+          resource: (this.selfMonitoring
+            ? markAsSelfTelemetry(loggerProviderResource)
+            : loggerProviderResource) as unknown as opentelemetry.NodeSDKConfiguration["resource"],
+          autoDetectResources: hasAnyExporter || Boolean(this.selfMonitoring),
           metricReaders: [],
           spanProcessors: traceExporter
             ? [
@@ -508,7 +647,9 @@ export default class Telemetry {
                   meterProvider: meterProvider,
                 }),
               ]
-            : [],
+            : this.selfMonitoring
+              ? [this.selfMonitoring.spanProcessor]
+              : [],
           logRecordProcessors: [],
         };
 
@@ -524,27 +665,185 @@ export default class Telemetry {
        * metric export interval and buffered logs are lost on process exit.
        * GracefulShutdown owns process.exit — this handler must NOT call it.
        */
-      GracefulShutdown.registerHandler(
-        "Telemetry",
-        ShutdownPriority.Telemetry,
-        async (): Promise<void> => {
-          await this.shutdown();
-        },
-      );
+      this.registerShutdownHandler();
 
       sdk.start();
 
       this.sdk = sdk;
 
-      try {
-        RuntimeMetrics.init();
-      } catch (err) {
-        logger.error("Failed to initialize runtime metrics");
-        logger.error(err);
+      /*
+       * Not yet in a process whose metrics nothing reads but the project
+       * that watches OneUptime: applySelfMonitoring starts them when a
+       * master admin turns that on.
+       */
+      if (!this.selfMonitoring || this.isMetricsEnabled()) {
+        this.initRuntimeMetrics();
       }
     }
 
     return this.sdk;
+  }
+
+  private static initRuntimeMetrics(): void {
+    try {
+      RuntimeMetrics.init();
+    } catch (err) {
+      logger.error("Failed to initialize runtime metrics");
+      logger.error(err);
+    }
+  }
+
+  private static registerShutdownHandler(): void {
+    if (this.isShutdownHandlerRegistered) {
+      return;
+    }
+
+    this.isShutdownHandlerRegistered = true;
+
+    GracefulShutdown.registerHandler(
+      "Telemetry",
+      ShutdownPriority.Telemetry,
+      async (): Promise<void> => {
+        await this.shutdown();
+      },
+    );
+  }
+
+  private static createSelfMonitoring(
+    serviceName: string,
+  ): SelfMonitoringExport {
+    const exportIntervalMillis: number = this.readBoundedEnvMs(
+      "OTEL_METRIC_EXPORT_INTERVAL",
+      60_000,
+      1_000,
+      600_000,
+    );
+
+    return new SelfMonitoringExport({
+      logResource: this.getResource({ serviceName: serviceName }),
+      exportIntervalMillis: exportIntervalMillis,
+      exportTimeoutMillis: Math.min(
+        exportIntervalMillis,
+        this.readBoundedEnvMs(
+          "OTEL_METRIC_EXPORT_TIMEOUT",
+          30_000,
+          1_000,
+          300_000,
+        ),
+      ),
+      /*
+       * A warning that never becomes an Issue (EXTERNAL_FAULT), and that
+       * prints under LOG_LEVEL=ERROR too: the project's key turned off, or
+       * OneUptime's own telemetry ingest down.
+       */
+      reportFailure: (line: string): void => {
+        logger.error(line, EXTERNAL_FAULT);
+      },
+    });
+  }
+
+  /*
+   * Whether this process may send its own telemetry to the project that
+   * watches OneUptime (#12833): the App and the probes, unless their
+   * environment names an OTLP endpoint.
+   */
+  public static isSelfMonitoringAvailable(): boolean {
+    return this.selfMonitoring !== null;
+  }
+
+  /*
+   * Sends this process's own metrics, traces and logs to `target` from now
+   * on, or stops (null): Admin Dashboard > Settings > Monitor This
+   * OneUptime, as SelfMonitoringWatcher reads it in the App and the /alive
+   * answer tells a global probe (#12833). Nothing changes in a process that
+   * may not (isSelfMonitoringAvailable). One change at a time, in the order
+   * asked; it never throws.
+   */
+  public static applySelfMonitoring(
+    target: SelfMonitoringTarget | null,
+  ): Promise<void> {
+    const applying: Promise<void> = this.selfMonitoringApplying
+      .then(async (): Promise<void> => {
+        await this.applySelfMonitoringNow(target);
+      })
+      .catch((err: unknown): void => {
+        logger.error(
+          "Could not change whether OneUptime sends its own telemetry to the project that watches it (Admin Dashboard > Settings > Monitor This OneUptime).",
+        );
+        logger.error(err);
+      });
+
+    this.selfMonitoringApplying = applying;
+
+    return applying;
+  }
+
+  private static async applySelfMonitoringNow(
+    target: SelfMonitoringTarget | null,
+  ): Promise<void> {
+    const selfMonitoring: SelfMonitoringExport | null = this.selfMonitoring;
+
+    if (
+      !selfMonitoring ||
+      isSameSelfMonitoringTarget(target, selfMonitoring.getTarget())
+    ) {
+      return;
+    }
+
+    const wasOn: boolean = selfMonitoring.getTarget() !== null;
+
+    if (target && !this.sdk) {
+      this.startSelfMonitoringTracing(selfMonitoring);
+    }
+
+    await selfMonitoring.sendTo(target, this.getMeterProvider());
+
+    // Logger sends through it while it is on (getLogger).
+    this.loggerProvider = selfMonitoring.getLoggerProvider();
+
+    if (!target) {
+      logger.info(
+        "OneUptime stopped sending its own metrics, traces and logs to the project that watches it (Admin Dashboard > Settings > Monitor This OneUptime).",
+      );
+      return;
+    }
+
+    // Registered once: a second call does nothing.
+    this.initRuntimeMetrics();
+
+    logger.info(
+      wasOn
+        ? `OneUptime now sends its own metrics, traces and logs to ${target.endpoint}, with the project's current ingestion key.`
+        : `OneUptime now sends its own metrics, traces and logs (INFO and above) to the project that watches it, at ${target.endpoint} (Admin Dashboard > Settings > Monitor This OneUptime).`,
+    );
+  }
+
+  /*
+   * The tracer provider of a process that started with DISABLE_TELEMETRY,
+   * made the first time Monitor This OneUptime is on: its spans go to the
+   * project that watches OneUptime, and nowhere else.
+   */
+  private static startSelfMonitoringTracing(
+    selfMonitoring: SelfMonitoringExport,
+  ): void {
+    const sampler: Sampler | undefined = TraceSampling.createSampler();
+
+    const sdk: opentelemetry.NodeSDK = new opentelemetry.NodeSDK({
+      idGenerator: new AWSXRayIdGenerator(),
+      ...(sampler ? { sampler: sampler } : {}),
+      instrumentations: [],
+      resource: markAsSelfTelemetry(
+        this.getResource({ serviceName: this.serviceName || "default" }),
+      ) as unknown as opentelemetry.NodeSDKConfiguration["resource"],
+      autoDetectResources: true,
+      metricReaders: [],
+      spanProcessors: [selfMonitoring.spanProcessor],
+      logRecordProcessors: [],
+    });
+
+    sdk.start();
+
+    this.sdk = sdk;
   }
 
   public static async shutdown(): Promise<void> {
@@ -560,11 +859,23 @@ export default class Telemetry {
       shutdownTasks.push(this.meterProvider.shutdown());
     }
 
-    if (this.loggerProvider) {
+    // The one that sends to the project that watches OneUptime closes below.
+    if (
+      this.loggerProvider &&
+      this.loggerProvider !== this.selfMonitoring?.getLoggerProvider()
+    ) {
       shutdownTasks.push(this.loggerProvider.shutdown());
     }
 
     await Promise.allSettled(shutdownTasks);
+
+    /*
+     * After the tracer and meter providers, which send their last spans
+     * and metrics through it.
+     */
+    if (this.selfMonitoring) {
+      await this.selfMonitoring.shutdown();
+    }
   }
 
   public static getLogger(): Logger | null {
@@ -582,11 +893,30 @@ export default class Telemetry {
 
   public static getMeterProvider(): MeterProvider {
     if (!this.meterProvider) {
+      /*
+       * Every reader Telemetry.init built: the OTLP one, and the one that
+       * serves Prometheus (#12831). Each keeps its own copy of every metric.
+       */
+      const readers: Array<MetricReader> = [];
+
+      if (this.metricReader) {
+        readers.push(this.metricReader);
+      }
+
+      if (this.prometheusReader) {
+        readers.push(this.prometheusReader);
+      }
+
+      // And the one for the project that watches OneUptime (#12833).
+      if (this.selfMonitoring) {
+        readers.push(this.selfMonitoring.metricReader);
+      }
+
       this.meterProvider = new MeterProvider({
         resource: this.getResource({
           serviceName: this.serviceName || "default",
         }),
-        readers: this.metricReader ? [this.metricReader] : [],
+        readers: readers,
       });
 
       OpenTelemetryAPI.metrics.setGlobalMeterProvider(this.meterProvider);
@@ -621,7 +951,26 @@ export default class Telemetry {
     const counter: Counter<opentelemetry.api.Attributes> =
       this.getMeter().createCounter(name, metricOptions);
 
-    return counter;
+    if (!this.selfMonitoring) {
+      return counter;
+    }
+
+    /*
+     * In a process that may send its metrics to the project that watches
+     * OneUptime (#12833), its reader is there from the start: a count is
+     * made only while something reads it, not kept while nothing is sent.
+     */
+    return {
+      add: (
+        value: number,
+        attributes?: opentelemetry.api.Attributes,
+        context?: opentelemetry.api.Context,
+      ): void => {
+        if (Telemetry.isMetricsEnabled()) {
+          counter.add(value, attributes, context);
+        }
+      },
+    };
   }
 
   // guage
@@ -683,7 +1032,22 @@ export default class Telemetry {
     const histogram: Histogram<opentelemetry.api.Attributes> =
       this.getMeter().createHistogram(name, metricOptions);
 
-    return histogram;
+    if (!this.selfMonitoring) {
+      return histogram;
+    }
+
+    // Recorded only while something reads it, as getCounter's counts are.
+    return {
+      record: (
+        value: number,
+        attributes?: opentelemetry.api.Attributes,
+        context?: opentelemetry.api.Context,
+      ): void => {
+        if (Telemetry.isMetricsEnabled()) {
+          histogram.record(value, attributes, context);
+        }
+      },
+    };
   }
 
   public static getObservableGauge(data: {
@@ -753,11 +1117,31 @@ export default class Telemetry {
   }
 
   public static isMetricsEnabled(): boolean {
+    /*
+     * Read by the project that watches OneUptime (#12833), whatever
+     * DISABLE_TELEMETRY says: a master admin turned it on.
+     */
+    if (SelfMonitoringState.isExporting()) {
+      return true;
+    }
+
     if (DisableTelemetry) {
       return false;
     }
 
-    return Boolean(this.metricReader);
+    // Read by OTLP, by Prometheus (#12831), or by both.
+    return Boolean(this.metricReader || this.prometheusReader);
+  }
+
+  /*
+   * Whether an instrument registered once, at startup - an observable
+   * gauge, whose callback runs only when its metrics are read - is to be
+   * registered: when isMetricsEnabled, and in a process that may send its
+   * metrics to the project that watches OneUptime, which reads them only
+   * once a master admin turns that on (#12833).
+   */
+  public static isMetricsRegistrationEnabled(): boolean {
+    return this.isMetricsEnabled() || this.selfMonitoring !== null;
   }
 
   public static getTracer(): opentelemetry.api.Tracer {

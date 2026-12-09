@@ -220,7 +220,7 @@ In **Domain** (placeholder `status.example.com`), type the whole address people 
 
 #### Keep the free certificate, or upload your own
 
-**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong.
+**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong. So is a certificate that has expired or is not valid yet, and one whose names do not cover the domain: a wildcard certificate covers the names one level below its own.
 
 #### Continue
 
@@ -273,7 +273,9 @@ If an order fails, the domain's Status column says so, with the reason on the li
 
 If you uploaded your own certificate under **More fields**, OneUptime serves that one instead, within 15 minutes of saving. Upload its replacement before it expires by editing the domain.
 
-A self-hosted installation without a Let's Encrypt account key, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart), issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
+When a domain is about to stop opening over HTTPS for a cause only your project can fix, the Project Owners get an email naming the domain, why, the date it stops working and its **Custom Domains** page, and the project's Setup Health says so at the top. That is a free certificate that has failed to renew for a day with under three weeks left, a CNAME record that no longer points to OneUptime while the certificate still serves, or a certificate you uploaded that expires within 30 days, and again within 7. Each is told once, in one email a day at most. A self-hosted server sends no such email with `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` in the Helm chart).
+
+A self-hosted installation issues free certificates when it has a Let's Encrypt account key. With `PROVISION_SSL=true` (`ssl.provision` in the Helm chart), OneUptime makes one and keeps it. Behind a proxy of your own, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart) does the same: custom domains must then reach the server itself on ports 80 and 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` in the Helm chart) sets a key of your own instead. With none of these, it issues no free certificates. There, a domain is live as soon as its CNAME record is verified, and its Status column says so: serve its HTTPS at your own proxy or load balancer, or upload a certificate under **More fields**.
 
 ### Reissuing a certificate
 
@@ -290,7 +292,7 @@ The same button, with the same 24 hour limit, is on dashboard custom domains und
 
 ### Reading the domain Status column
 
-The **Status** column says where each domain is on its way to HTTPS, in one of eight states. When an order failed, the reason is on the line below.
+The **Status** column says where each domain is on its way to HTTPS, in one of ten states. When an order failed, the reason is on the line below.
 
 | What the Status column says | What it means |
 | --------------------------- | ------------- |
@@ -301,6 +303,8 @@ The **Status** column says where each domain is on its way to HTTPS, in one of e
 | Certificate issued, renews automatically. | Done. The domain serves its certificate over HTTPS, and OneUptime renews it. |
 | Certificate issued, but renewing it failed. We keep trying. | The domain still serves a valid certificate, but its last renewal failed, for the reason on the line below. OneUptime tries again well before the certificate expires. |
 | Uses your uploaded certificate. | The record is verified, and the domain is served with the certificate you uploaded. |
+| Uploaded certificate expires soon. Upload a renewed one. | The certificate you uploaded expires within 30 days, on the date on the line below. Edit the domain and paste its renewed certificate before then. The project's Setup health says so too. |
+| Uploaded certificate expired. Upload a renewed one. | The certificate you uploaded expired on the date on the line below, so browsers refuse the domain. Edit the domain and paste its renewed certificate. |
 | Verified. Uses your own proxy's HTTPS. | On a self-hosted installation without a Let's Encrypt account key, the record is verified and the domain is live. Its HTTPS is up to your own proxy, unless you upload a certificate. |
 
 :::details A domain stays on "Waiting for DNS" long after I added the record
@@ -308,7 +312,7 @@ Open **DNS Setup** and click **Check now**: under the record, it says what OneUp
 :::
 
 :::details The Status column says it could not issue a free certificate
-Look for a CAA record on your domain that leaves out `letsencrypt.org`, and, on a self-hosted install, check that your server answers on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
+The Status column gives Let's Encrypt's own reason and what to do about it: often a CAA record on your domain that leaves out `letsencrypt.org`, or, on a self-hosted install, a server that does not answer on port 80. Fix the cause, then click **Check now** in **DNS Setup** to order again.
 :::
 
 ### Who can check and reissue

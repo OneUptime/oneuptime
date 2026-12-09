@@ -176,6 +176,11 @@ export function getUpgradeGuideUrl(): string {
 export async function notifyOwnersOfSecurityAdvisories(data: {
   currentVersion: string;
   latestVersion: string | null | undefined;
+  /*
+   * On the stable channel (#12895) the latest release is the newest stable
+   * one: a fix released since is still the one to upgrade to.
+   */
+  isStableChannel?: boolean;
   // Every published advisory the check knows of.
   advisories: Array<SecurityAdvisory>;
   // GlobalConfig.securityAdvisoriesEmailed, as stored.
@@ -228,6 +233,7 @@ export async function notifyOwnersOfSecurityAdvisories(data: {
       currentVersion: data.currentVersion,
       latestVersion: data.latestVersion,
       advisories: data.advisories,
+      ...(data.isStableChannel ? { releasedUpTo: null } : {}),
     }),
     advisories: toTell,
     upgradeGuideUrl: getUpgradeGuideUrl(),

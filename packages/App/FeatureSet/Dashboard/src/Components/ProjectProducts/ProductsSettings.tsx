@@ -764,11 +764,13 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
             </div>
           </div>
           <div className="flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative min-w-0 flex-1 sm:max-w-xs">
-              <Icon
-                icon={IconProp.Search}
-                className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-              />
+            <div className="group relative min-w-0 flex-1 sm:max-w-xs">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+              >
+                <Icon icon={IconProp.Search} className="h-4 w-4" />
+              </span>
               <input
                 data-unsaved-changes-ignore
                 data-testid="products-settings-search"
@@ -790,7 +792,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
                   ProductsSettingsCopy.searchLabel,
                 )}
                 autoComplete="off"
-                className="w-full rounded-lg border border-gray-200 bg-white py-1.5 pe-8 ps-9 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className={`w-full rounded-lg border border-gray-200 bg-white py-1.5 ps-9 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+                  searchQuery ? "pe-8" : "pe-3"
+                }`}
               />
               {searchQuery ? (
                 <button
@@ -800,7 +804,7 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
                   onClick={() => {
                     setSearchQuery("");
                   }}
-                  className="absolute end-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
                 </button>

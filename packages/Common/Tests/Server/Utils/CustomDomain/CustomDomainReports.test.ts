@@ -25,9 +25,10 @@ import path from "path";
  *     OneUptime, and the dialog said only "CNAME is not verified". Today
  *     the CNAME record alone verifies the domain, and DNS Setup warns that
  *     requests do not reach OneUptime (the certificate cannot be issued
- *     until they do). The Helm chart no longer has a Kubernetes Ingress
- *     whose host list had to name every status page domain: OneUptime's own
- *     ingress serves every hostname.
+ *     until they do). The Helm chart's Kubernetes Ingress is off unless
+ *     turned on, so no host list has to name every status page domain:
+ *     OneUptime's own ingress serves every hostname. Turned on, an entry
+ *     of ingress.hosts without a host passes every other name on.
  *   #1664 (self-hosted, behind a Cloudflare tunnel): "I don't understand
  *     how OneUptime reads CNAME records". Cloudflare's proxy hides the
  *     CNAME (the name answers with Cloudflare's addresses), and the tunnel
@@ -228,13 +229,34 @@ describe("#1521: a right CNAME behind a proxy that answers 404 (self-hosted)", (
     const ingress: string = read(
       "HelmChart/Public/oneuptime/templates/ingress.yaml",
     );
+    const edge: string = read("HelmChart/Public/oneuptime/templates/_edge.tpl");
     const values: string = read("HelmChart/Public/oneuptime/values.yaml");
     const ingressBlock: string =
       values.split(/^ingress:\n/m)[1]?.split(/^\S/m)[0] || "";
+    // The template past the comment it opens with.
+    const ingressTemplate: string = ingress.replace(
+      /^\{\{- \/\*[\s\S]*?\*\/\}\}\n/,
+      "",
+    );
 
+    /*
+     * The whole Ingress is drawn only when oneuptime.ingress.rendered says
+     * so (_edge.tpl): with ingress.enabled or exposure: ingress, and
+     * neither is set by default.
+     */
     expect(ingressBlock).toMatch(/^ {2}enabled: false$/m);
-    expect(ingress).toMatch(
-      /^\{\{- if and \(\.Values\.ingress\)\.enabled \(not \.Values\.deployment\.disableDeployments\) \}\}/,
+    expect(values).toMatch(/^exposure: ""$/m);
+    expect(ingressTemplate).toMatch(
+      /^\{\{- if eq \(include "oneuptime\.ingress\.rendered" \.\) "true" \}\}\n/,
+    );
+    expect(edge).toContain(
+      '{{- define "oneuptime.ingress.rendered" -}}\n' +
+        '{{- if and (or (.Values.ingress).enabled (eq (include "oneuptime.exposure" .) "ingress")) (not (.Values.deployment).disableDeployments) -}}true{{- end -}}\n',
+    );
+
+    // Turned on, an entry without a host is a rule for every other name.
+    expect(ingress).toContain(
+      "    - {{- if .host }}\n      host: {{ .host | quote }}\n      {{- end }}\n",
     );
   });
 

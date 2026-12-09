@@ -1,0 +1,30 @@
+# What templates/NOTES.txt says of `helm test` (#12858): once the pods run,
+# `helm test <release> --logs` asks OneUptime what is wrong with itself, from
+# inside the cluster, and prints each problem with its fix
+# (tests/helm-test-hook_test.yaml holds the hook itself). Said only where the
+# chart renders the hook.
+suite: the notes on helm test
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/NOTES.txt
+tests:
+  - it: tells the person installing to run helm test once the pods are running
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nOnce the pods are running, this checks OneUptime from inside the cluster, and prints anything wrong with its fix:\n\n  helm test ou --namespace oneuptime --logs\n'
+
+  - it: does not mention helm test with the test hook off
+    set:
+      testHook.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'helm test'
+
+  - it: does not mention helm test without the app, which it asks
+    set:
+      app.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'helm test'

@@ -57,10 +57,10 @@ describe("the Admin Dashboard's usage pages", () => {
     const app: string = read("App.tsx").replace(/\s+/g, " ");
 
     expect(app).toContain(
-      'import TelemetryUsage from "./Pages/TelemetryUsage/Index";',
+      'const TelemetryUsage: LazyPage = lazy(() => { return import("./Pages/TelemetryUsage/Index"); });',
     );
     expect(app).toContain(
-      'import ProjectTelemetryUsage from "./Pages/Projects/View/TelemetryUsage";',
+      'const ProjectTelemetryUsage: LazyPage = lazy(() => { return import("./Pages/Projects/View/TelemetryUsage"); });',
     );
 
     const routes: Array<RouteAttributes> = pageRoutesIn(

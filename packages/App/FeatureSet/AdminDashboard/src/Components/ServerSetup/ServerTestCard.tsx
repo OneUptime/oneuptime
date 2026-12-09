@@ -7,6 +7,9 @@ import {
 import ServerEmailRecipientRefusals, {
   getEmailRecipientRefusals,
 } from "./ServerEmailRecipientRefusals";
+import ServerPhoneRecipientRefusals, {
+  getPhoneRecipientRefusals,
+} from "./ServerPhoneRecipientRefusals";
 import ServerTestSendButton, {
   describeServerTestSend,
 } from "./ServerTestSendButton";
@@ -192,6 +195,18 @@ const ServerTestCard: FunctionComponent<ComponentProps> = (
             {props.check === ServerSetupCheckId.Email ? (
               <ServerEmailRecipientRefusals
                 refusals={getEmailRecipientRefusals(props.checklist.answer)}
+              />
+            ) : (
+              <></>
+            )}
+
+            {/*
+             * Numbers Twilio could not reach while SMS and calls work
+             * (#12941): said here, never as the channel failing.
+             */}
+            {props.check === ServerSetupCheckId.SmsAndCalls ? (
+              <ServerPhoneRecipientRefusals
+                refusals={getPhoneRecipientRefusals(props.checklist.answer)}
               />
             ) : (
               <></>

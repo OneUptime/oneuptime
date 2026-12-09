@@ -2,7 +2,10 @@ import Dictionary from "../../../../Types/Dictionary";
 import {
   EXCEPTION_AI_EXPLANATION_VERSION,
   ExceptionAIExplanation,
+  ExceptionExplanationCodeOwners,
   ExceptionExplanationFrame,
+  MAX_CODE_OWNER_FILES,
+  MAX_CODE_OWNER_HANDLES,
   readExceptionAIExplanation,
 } from "../../../../Types/Telemetry/ExceptionAIExplanation";
 import StackTraceParser, {
@@ -138,6 +141,7 @@ export interface ExceptionExplanationEvidence {
   spans: Array<ExplanationSpan>;
   logs: Array<ExplanationLog>;
   changes: Array<ExplanationChange>;
+  codeOwners?: ExceptionExplanationCodeOwners | undefined;
 }
 
 // Cut first, then scrub: a value can be megabytes long.
@@ -265,6 +269,61 @@ export function buildExceptionExplanationPrompt(
           frame.functionName ? ` in ${frame.functionName}` : ""
         }`,
       );
+    }
+  }
+
+  if (evidence.codeOwners && evidence.codeOwners.owners.length > 0) {
+    lines.push("");
+    lines.push("## Code owners (from CODEOWNERS)");
+    lines.push(
+      `Repository: ${scrubbedText(evidence.codeOwners.repositoryFullName, MAX_PROMPT_TITLE_LENGTH)} (${scrubbedText(evidence.codeOwners.codeOwnersPath, MAX_PROMPT_TITLE_LENGTH)})`,
+    );
+
+    if (evidence.codeOwners.teamHandles.length > 0) {
+      lines.push(
+        `Owning teams: ${evidence.codeOwners.teamHandles
+          .slice(0, MAX_CODE_OWNER_HANDLES)
+          .map((handle: string): string => {
+            return scrubbedText(handle, MAX_PROMPT_TITLE_LENGTH);
+          })
+          .filter(Boolean)
+          .join(", ")}`,
+      );
+    }
+
+    if (evidence.codeOwners.userHandles.length > 0) {
+      lines.push(
+        `Owning individuals: ${evidence.codeOwners.userHandles
+          .slice(0, MAX_CODE_OWNER_HANDLES)
+          .map((handle: string): string => {
+            return scrubbedText(handle, MAX_PROMPT_TITLE_LENGTH);
+          })
+          .filter(Boolean)
+          .join(", ")}`,
+      );
+    }
+
+    if (evidence.codeOwners.matchedFiles.length > 0) {
+      lines.push("Matched files:");
+
+      for (const file of evidence.codeOwners.matchedFiles.slice(
+        0,
+        MAX_CODE_OWNER_FILES,
+      )) {
+        const ownersList: string = file.owners
+          .slice(0, MAX_CODE_OWNER_HANDLES)
+          .map((owner: string): string => {
+            return scrubbedText(owner, MAX_PROMPT_TITLE_LENGTH);
+          })
+          .filter(Boolean)
+          .join(", ");
+
+        if (ownersList) {
+          lines.push(
+            `- ${scrubbedText(file.filePath, MAX_PROMPT_TITLE_LENGTH)}: ${ownersList}`,
+          );
+        }
+      }
     }
   }
 

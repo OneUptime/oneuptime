@@ -2,7 +2,16 @@ import { PUSH_NOTIFICATION_SENT_MESSAGE } from "../../Types/OnCallDutyPolicy/OnC
 import PushNotificationRequest from "../../Types/PushNotification/PushNotificationRequest";
 import PushNotificationMessage from "../../Types/PushNotification/PushNotificationMessage";
 import PushDeviceType from "../../Types/PushNotification/PushDeviceType";
-import { isExpoPushDeviceType } from "../../Types/PushNotification/ExpoPushDeviceType";
+import {
+  isExpoPushDeviceType,
+  isMobilePushDeviceType,
+} from "../../Types/PushNotification/ExpoPushDeviceType";
+import UnifiedPushCrypto, {
+  UnifiedPushSubscription,
+} from "../Utils/PushNotification/UnifiedPushCrypto";
+import UnifiedPushSender, {
+  UnifiedPushHttpError,
+} from "../Utils/PushNotification/UnifiedPushSender";
 import {
   PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE,
   PUSH_NOT_SENT_TO_BROWSER_THAT_NO_LONGER_RECEIVES_MESSAGE,
@@ -13,13 +22,12 @@ import UserPushService from "./UserPushService";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import {
-  VapidPublicKey,
-  VapidPrivateKey,
   VapidSubject,
   ExpoAccessToken,
   PushNotificationRelayUrl,
   PushNotificationRelayServerEnabled,
 } from "../EnvironmentConfig";
+import VapidKeys, { VapidKeyPair } from "../Utils/VapidKeys";
 import webpush from "web-push";
 import http from "http";
 import https from "https";
@@ -260,10 +268,21 @@ export enum PushFailureOwner {
 // A device's push that failed, and whose failure it is: thrown with the words it always had.
 export class PushSendFailure extends Error {
   public readonly owner: PushFailureOwner;
+  /*
+   * Expo's code for a ticket it refused ("DeviceNotRegistered"), when it
+   * gave one: what OneUptime Health > Delivery counts the failure by
+   * (NotificationDeliveryReason, #12948).
+   */
+  public readonly expoCode: string | undefined;
 
-  public constructor(message: string, owner: PushFailureOwner) {
+  public constructor(
+    message: string,
+    owner: PushFailureOwner,
+    expoCode?: string | undefined,
+  ) {
     super(message);
     this.owner = owner;
+    this.expoCode = expoCode;
   }
 }
 
@@ -416,7 +435,7 @@ export default class PushNotificationService {
   public static getNotSentToUnverifiedDeviceMessage(
     deviceType: PushDeviceType | string | undefined,
   ): string {
-    if (isExpoPushDeviceType(deviceType)) {
+    if (isMobilePushDeviceType(deviceType)) {
       return PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE;
     }
 
@@ -695,18 +714,26 @@ export default class PushNotificationService {
       return;
     }
 
-    if (!VapidPublicKey || !VapidPrivateKey) {
+    /*
+     * VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, or the installation's own pair
+     * when neither is set (VapidKeys, #12843).
+     */
+    const keyPair: VapidKeyPair | null = VapidKeys.get();
+
+    if (!keyPair) {
       logger.warn(
         "VAPID keys not configured. Web push notifications will not work.",
       );
-      logger.warn(`VapidPublicKey present: ${Boolean(VapidPublicKey)}`);
-      logger.warn(`VapidPrivateKey present: ${Boolean(VapidPrivateKey)}`);
       logger.warn(`VapidSubject: ${VapidSubject}`);
       return;
     }
 
     logger.info(`Initializing web push with VAPID subject: ${VapidSubject}`);
-    webpush.setVapidDetails(VapidSubject, VapidPublicKey, VapidPrivateKey);
+    webpush.setVapidDetails(
+      VapidSubject,
+      keyPair.publicKey,
+      keyPair.privateKey,
+    );
     this.isWebPushInitialized = true;
     logger.info("Web push notifications initialized successfully");
   }
@@ -867,6 +894,22 @@ export default class PushNotificationService {
               },
               (): Promise<void> => {
                 return this.sendWebPushNotification(
+                  device.token,
+                  request.message,
+                  options,
+                );
+              },
+            ),
+          );
+        } else if (request.deviceType === PushDeviceType.UnifiedPush) {
+          promises.push(
+            this.measureDeviceSend(
+              {
+                provider: NotificationDeliveryProvider.UnifiedPush,
+                options: options,
+              },
+              (): Promise<void> => {
+                return this.sendUnifiedPushNotification(
                   device.token,
                   request.message,
                   options,
@@ -1039,6 +1082,7 @@ export default class PushNotificationService {
       devices: request.devices,
       pushLogIds: pushLogIds,
       userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+      deviceType: request.deviceType,
     });
 
     /*
@@ -1091,6 +1135,8 @@ export default class PushNotificationService {
         channel: NotificationDeliveryChannel.Push,
         provider: data.provider,
         isOnCallPage: Boolean(data.options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: data.options.projectId,
       },
       (): Promise<T> => {
         return send();
@@ -1261,6 +1307,8 @@ export default class PushNotificationService {
     devices: Array<{ token: string; name?: string }>;
     pushLogIds: Array<string | undefined>;
     userOnCallLogTimelineId?: ObjectID | undefined;
+    // The kind of phone the send went to, for what its receipts say of the server's pushes (#12936).
+    deviceType?: PushDeviceType | string | undefined;
   }): Promise<void> {
     const receipts: Array<PendingExpoPushReceipt> = [];
 
@@ -1302,6 +1350,10 @@ export default class PushNotificationService {
         // As measureDeviceSend said it, for the receipt's delivery metric.
         if (data.userOnCallLogTimelineId) {
           receipt.isOnCallPage = true;
+        }
+
+        if (isExpoPushDeviceType(data.deviceType)) {
+          receipt.deviceType = data.deviceType;
         }
 
         receipts.push(receipt);
@@ -1525,6 +1577,122 @@ export default class PushNotificationService {
     }
   }
 
+  private static async stopSendingToGoneUnifiedPushSubscription(
+    deviceToken: string,
+  ): Promise<void> {
+    await PushNotificationService.stopSendingToGoneDevices({
+      whatIsGone: "UnifiedPush subscription",
+      markAsGone: (): Promise<number> => {
+        return UserPushService.markUnifiedPushSubscriptionAsGone({
+          deviceToken: deviceToken,
+        });
+      },
+    });
+  }
+
+  private static async sendUnifiedPushNotification(
+    deviceToken: string,
+    message: PushNotificationMessage,
+    _options: PushNotificationOptions,
+  ): Promise<void> {
+    let subscription: UnifiedPushSubscription;
+
+    try {
+      subscription = UnifiedPushCrypto.parseSubscription(deviceToken);
+    } catch (parseError) {
+      throw new PushSendFailure(
+        (parseError as Error).message ||
+          "Invalid UnifiedPush subscription format.",
+        PushFailureOwner.Device,
+      );
+    }
+
+    const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
+      message,
+      PushDeviceType.Android,
+    );
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
+
+    const envelope: JSONObject = {
+      version: 1,
+      title: message.title || "",
+      body: message.body || "",
+      data: dataPayload,
+      channelId: delivery.channelId,
+      isCriticalAlert: Boolean(message.isCriticalAlert),
+      ...(message.criticalAlertSound
+        ? { criticalAlertSound: message.criticalAlertSound }
+        : {}),
+      ...(delivery.categoryId ? { categoryId: delivery.categoryId } : {}),
+      ...(message.url || message.clickAction
+        ? { url: message.url || message.clickAction }
+        : {}),
+    };
+
+    try {
+      await UnifiedPushSender.send({
+        subscription: subscription,
+        payload: envelope,
+        isCriticalAlert: Boolean(message.isCriticalAlert),
+      });
+
+      logger.info("UnifiedPush notification sent successfully");
+    } catch (error: unknown) {
+      if (error instanceof PushSendFailure) {
+        throw error;
+      }
+
+      if (error instanceof UnifiedPushHttpError) {
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await PushNotificationService.stopSendingToGoneUnifiedPushSubscription(
+            deviceToken,
+          );
+
+          throw new PushSendFailure(
+            `The UnifiedPush distributor no longer accepts this device's endpoint (HTTP ${error.statusCode}). The device is marked as not receiving notifications; open the mobile app on it to register it again.`,
+            PushFailureOwner.Device,
+          );
+        }
+
+        const owner: PushFailureOwner =
+          error.statusCode === 429
+            ? PushFailureOwner.Throttled
+            : error.statusCode === 413
+              ? PushFailureOwner.Message
+              : error.statusCode >= 500 || error.statusCode === 401
+                ? PushFailureOwner.Server
+                : PushFailureOwner.Device;
+
+        throw new PushSendFailure(
+          UnifiedPushSender.scrubEndpoint(error.message, subscription.endpoint),
+          owner,
+        );
+      }
+
+      const rawMessage: string =
+        ProxyTunnelRefusal.describe(error) ||
+        (error instanceof Error ? error.message : String(error)) ||
+        "Failed to send UnifiedPush notification.";
+
+      const scrubbedMessage: string = UnifiedPushSender.scrubEndpoint(
+        rawMessage,
+        subscription.endpoint,
+      );
+
+      logger.error(
+        `Failed to send UnifiedPush notification: ${scrubbedMessage}`,
+      );
+
+      throw new PushSendFailure(
+        scrubbedMessage,
+        error instanceof BadDataException
+          ? PushFailureOwner.Device
+          : PushFailureOwner.Server,
+      );
+    }
+  }
+
   /*
    * A browser push subscription as the Dashboard and its service worker send
    * it (PushSubscription.toJSON(), stringified): an endpoint at one of the
@@ -1703,6 +1871,7 @@ export default class PushNotificationService {
         throw new PushSendFailure(
           PushNotificationService.EXPO_PUSH_TOKEN_GONE_MESSAGE,
           PushFailureOwner.Device,
+          EXPO_DEVICE_NOT_REGISTERED,
         );
       }
 
@@ -1713,6 +1882,7 @@ export default class PushNotificationService {
         PushNotificationService.getExpoRefusalOwner(
           typeof code === "string" ? code : undefined,
         ),
+        typeof code === "string" && code ? code : undefined,
       );
     }
 

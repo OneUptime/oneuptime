@@ -44,6 +44,8 @@ npm start
 ```
 
 **It worked when** `npm start` ends with **OneUptime is up!** and the address to open. The first start takes several minutes, while Docker downloads the images. If `npm start` stops before that, it says what to change. [Docker Compose](/docs/installation/docker-compose) has every detail.
+
+Only to try OneUptime, the [standalone quickstart](/docs/installation/docker-compose#standalone-quickstart-no-clone-no-nodejs) starts it from one file, with no clone and no Node.js, but without the scripts that update, back up and check it.
 @tab Kubernetes
 Create a `values.yaml` with your domain name or IP address, without `http://`:
 
@@ -58,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**It worked when** `kubectl get pods` shows every pod `Running` and the address `helm install` printed opens OneUptime. The [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) has every detail.
+**It worked when** `kubectl get pods` shows every pod `Running` and the address `helm install` printed opens OneUptime. The [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) has every detail.
 :::
 
 ## Turn on HTTPS
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Already running a reverse proxy, such as Caddy, Nginx or a load balancer? Keep `PROVISION_SSL=false`, set `HTTP_PROTOCOL=https` and `TRUSTED_PROXY_HOPS=2`, and see [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Set these in `values.yaml`, then apply them:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-To end TLS at an ingress controller of your own instead, keep `ssl.provision` off and set only `httpProtocol: https`.
+To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name.
+**It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name. From then on, OneUptime Health in the Admin Dashboard checks the certificate people get at this address, whoever serves it, and emails the master admins when browsers refuse it or it is about to expire. A server that cannot open its own address, behind hairpin NAT or split DNS, says it could not check: an SSL Certificate monitor on the address, in any project, watches the certificate from outside instead.
 
 ## Create the admin account
 
-Open your address, such as `https://oneuptime.example.com`, and sign up. The first account on a new server becomes its master admin, who can open the Admin Dashboard at `/admin`.
+Open the sign-up link that holds your server's setup token, and sign up. The first account on a new server becomes its master admin, who can open the Admin Dashboard at `/admin`. Only that link can create it: a sign-up without the token is refused. With Docker Compose, `npm start` prints the link once OneUptime is up, and `npm run status-check` prints it again. With the Helm chart, `helm install` prints the command that reads it. To have OneUptime create the account as it starts instead, see [Docker Compose](/docs/installation/docker-compose) or [Kubernetes and Helm](/docs/installation/kubernetes).
 
 **It worked when** `/admin` opens the Admin Dashboard. While email, HTTPS or the choice about sign-ups is still open, it opens on **Finish setting up this server**.
 
 ## Finish setting up the server
 
-The Admin Dashboard's **Server Setup** page, at `/admin/setup`, lists what a new server needs, most important first. Email, HTTPS and who can sign up are required. SMS and calls, a global probe, backups and update checks are recommended. Each item has a button that opens the place where it is set, and `npm start` ends by printing this page's address.
+The Admin Dashboard's **Server Setup** page, at `/admin/setup`, lists what a new server needs, most important first. Email, HTTPS and who can sign up are required. Two-factor authentication for every master admin, SMS and calls, a global probe, backups and update checks are recommended: each master admin turns on two-factor authentication on their own profile in the Dashboard, and until they do, the checklist and the Health page name them. Or require it of every master admin under **Settings > Authentication**: the checklist then marks it done, and each of them sets it up at their next sign-in. Each item has a button that opens the place where it is set, and `npm start` ends by printing this page's address. Once a day, and within five minutes of their settings being saved, OneUptime asks the providers of email, SMS and calls, WhatsApp and Telegram whether they still take this server's credentials, without sending anything. This page, and the WhatsApp and Telegram settings pages, say when they were last checked, and a channel whose provider refused them reads as failing, in the provider's words, as it does in OneUptime Health.
 
 :::steps
 ### Set up email
@@ -140,10 +146,10 @@ npm run doctor
 
 It checks every container, `config.env`, that `HOST` reaches this server, the certificate and free disk, and asks OneUptime what it sees of itself, such as email and probes. Each problem comes with its fix: see [Check your installation](/docs/installation/docker-compose#check-your-installation).
 @tab Kubernetes
-Run the chart's diagnostics script against your cluster, as the [chart's troubleshooting guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) shows. It only reads, and it ends with a summary of what it found, worst first.
+Download the chart's diagnostics script from your OneUptime and run it against your cluster, as [Check your installation](/docs/installation/kubernetes#check-your-installation) shows. It only reads, and it ends with a summary of what it found, worst first.
 :::
 
-**It worked when** the doctor ends with **Everything looks right.** and exits with `0`. It exits with `1` when something needs fixing, and with `2` when it could not run its checks. On Kubernetes, the summary has no `CRITICAL` finding.
+**It worked when** the doctor ends with **Everything looks right.** and exits with `0`. It exits with `1` when something needs fixing, and with `2` when it could not run its checks. On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
 
 ## Monitor something and get paged
 

@@ -121,7 +121,7 @@ Een server waarvan het certificaat door hemzelf of door uw eigen CA is onderteke
 Als veel stappen diensten aanroepen die uw eigen CA heeft ondertekend, bewaar dan het certificaat ervan in een [runbookvariabele](/docs/runbooks/variables) en schrijf alleen `{{global.variables.INTERNAL_CA}}` in **CA-certificaat**. De stap leest de variabele bij elke uitvoering, dus als de CA verandert, wijzigt u de variabele één keer. Een gewone variabele is genoeg, want een certificaat is geen geheim; een geheime werkt ook, en wordt verborgen in wat de stap vastlegt. Een variabele die er niet is, of die geen certificaat bevat, laat de stap mislukken voordat er iets wordt verzonden, en de fout noemt de variabele. Zolang **Zelfondertekende certificaten toestaan** aan staat, leest de stap de variabele niet.
 
 > [!TIP]
-> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `NODE_EXTRA_CA_CERTS` in op haar containers.
+> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `TRUSTED_CA_CERTIFICATES_FILE` in op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Zie [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
 
 Via de API en Terraform is de schakelaar `allowSelfSignedCertificates` in de configuratie van de stap, `true` of `false`, en het CA-certificaat haar `caCertificate`: de PEM als tekst, of één variabeleverwijzing alleen. Opslaan wordt geweigerd als `caCertificate` geen van beide is, of een privésleutel bevat.
 
@@ -220,6 +220,8 @@ Laat AI halverwege de uitvoering iets analyseren, samenvatten of beslissen. Het 
 | **Triggercontext opnemen** | Als dit aan staat, ziet de AI wat de uitvoering startte: het gekoppelde incident, de waarschuwing of de onderhoudsgebeurtenis (beschrijving, ernst, huidige status, getroffen monitoren, grondoorzaak, statustijdlijn en openbare notities), of wie het runbook met de hand startte. |
 
 Om een mens erbij te houden, zet u **Goedkeuring vereisen** aan op de stap na een AI-stap: de AI analyseert, iemand leest het antwoord, en de herstelstap loopt pas zodra die persoon hem goedkeurt.
+
+Wanneer het project ingeschakelde [Externe MCP-servers](/docs/ai/external-mcp-servers) heeft, kan een AI-stap tijdens de uitvoering hun alleen-lezen tools opsommen en aanroepen – zowel tools die de server als alleen-lezen markeert als tools die een Projectbeheerder als alleen-lezen heeft gemarkeerd. Tools die iets kunnen wijzigen worden nooit in een AI-stap aangeroepen omdat er geen goedkeuringskaart per aanroep is; plaats wijzigingen in een latere stap met **Goedkeuring vereisen** aan, of keur ze goed in AI vragen.
 
 **Wat de AI nooit ziet.** Het antwoord van een AI-stap wordt als stapuitvoer op de uitvoering opgeslagen, en uitvoeringen zijn leesbaar voor iedereen met leesrechten op runbooks, een breder publiek dan dat van het incident. Daarom laat de triggercontext **privé interne notities** en **kanaalberichten uit Slack en Microsoft Teams** weg. De uitvoer van eerdere stappen wordt doorzocht op geheimen (tokens, sleutels, inloggegevens), die worden afgeschermd voordat ze naar het model gaan. Ingesloten afbeeldingen en lange gecodeerde gegevens, zoals een schermafbeelding die in de beschrijving van een incident is geplakt, worden ook weggelaten, met een korte notitie op hun plaats.
 

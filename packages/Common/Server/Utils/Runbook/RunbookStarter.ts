@@ -136,6 +136,20 @@ export class RunbookStarterClass {
   }
 
   /*
+   * Queues an existing execution to run or resume (for example, once a
+   * paused approval step is approved through the unified approval inbox).
+   */
+  public async enqueueExecution(runbookExecutionId: ObjectID): Promise<void> {
+    if (!this.enqueue) {
+      throw new Error(
+        "No runbook queue is registered in this process (the Runbook feature set has not started).",
+      );
+    }
+
+    await this.enqueue({ runbookExecutionId });
+  }
+
+  /*
    * The runbook's steps, in order, each waiting to run - with every approval
    * before the step it holds back: an approval a client still writes after
    * a step (requireApproval) is read as one before the next step, or as a

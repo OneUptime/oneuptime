@@ -50,6 +50,7 @@ const TRACE_VIEW_FILES: ReadonlyArray<string> = [
 // The rest of Traces: the list and its rows, Insights, and the older panel.
 const TRACES_LIST_FILES: ReadonlyArray<string> = [
   "Components/Traces/SpanDetailsPanel.tsx",
+  "Components/Traces/TraceListHeader.tsx",
   "Components/Traces/TraceRow.tsx",
   "Components/Traces/TraceTable.tsx",
   "Components/Traces/TracesAnalyticsView.tsx",

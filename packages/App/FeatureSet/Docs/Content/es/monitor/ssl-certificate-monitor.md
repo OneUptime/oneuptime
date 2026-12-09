@@ -82,6 +82,7 @@ Los criterios deciden cuándo el certificado cuenta como correcto, degradado o r
 | **Certificado caducado** | **Verdadero**, **Falso** | La fecha de caducidad del certificado ya pasó. |
 | **Certificado revocado** | **Verdadero**, **Falso** | El emisor del certificado lo ha revocado. **Falso** cuando el emisor dice que no está revocado, y cuando no se pudo comprobar. |
 | **Certificado autofirmado** | **Verdadero**, **Falso** | El certificado, o uno de su cadena, es autofirmado. |
+| **Admite intercambio de claves poscuántico** | **Verdadero**, **Falso** | El punto de conexión negocia un grupo híbrido poscuántico de intercambio de claves TLS 1.3 (`X25519MLKEM768`, `SecP256r1MLKEM768` o `SecP384r1MLKEM1024`). No coincide si la comprobación no pudo ejecutarse. |
 | **Días hasta la caducidad** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Los días que faltan para que caduque el certificado. |
 | **Horas hasta la caducidad** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Las horas que faltan para que caduque el certificado. |
 

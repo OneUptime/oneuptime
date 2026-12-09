@@ -91,6 +91,8 @@ Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Work
 
 Quando un passaggio manuale viene spuntato tramite l'API, l'esecuzione viene rimessa in coda per proseguire dal passaggio successivo. Attende come `Scheduled` finché un Worker non la riprende, e un'esecuzione in coda non fallisce mai per l'attesa.
 
+Il job di un'esecuzione in coda può andare perso prima che un Worker lo prenda: Valkey si è riavviato senza conservare i suoi dati, oppure il job è fallito prima che l'esecuzione fosse segnata come Running. Ogni cinque minuti, OneUptime cerca il job di ogni esecuzione che attende da cinque minuti o più. Quando il job non c'è più, l'esecuzione viene rimessa in coda, così parte entro dieci minuti, e la sua pagina dice quando. Un'esecuzione il cui job va di nuovo perso dopo essere stata rimessa in coda tre volte, o che a quel punto aveva già atteso un giorno, viene fatta fallire con il motivo, così non blocca più la pianificazione del suo runbook. Un'esecuzione il cui job è ancora in coda viene lasciata stare, per quanto a lungo attenda.
+
 ## Note di protezione
 
 - **JavaScript, Bash, SSH e kubectl** vengono eseguiti su un host Runner che controlli tu, non sul Worker di OneUptime. JavaScript gira in un isolate `isolated-vm` separato con 128 MB di memoria e senza accesso al file system o ai processi del Runner; può fare richieste HTTP con `axios`, ma le richieste verso reti private e indirizzi di loopback e link-local vengono rifiutate. Bash viene eseguito tramite `bash -c`, con il timeout applicato sul Runner. Un passaggio JavaScript che non ne sceglie nessuno viene eseguito sul Runner predefinito del progetto oppure, se non ce n'è uno, su un Runner globale.

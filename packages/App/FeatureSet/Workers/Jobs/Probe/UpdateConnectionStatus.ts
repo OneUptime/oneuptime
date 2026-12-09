@@ -1,6 +1,7 @@
 import RunCron from "../../Utils/Cron";
 import ProbeConnectionDowntimeGrace from "../../Utils/ProbeConnectionDowntimeGrace";
 import { forEachWithConcurrency } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -8,6 +9,7 @@ import ObjectID from "Common/Types/ObjectID";
 import ProbeService from "Common/Server/Services/ProbeService";
 import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Probe, {
@@ -92,7 +94,10 @@ type FlipCandidate = {
 RunCron(
   "Probe:UpdateConnectionStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     logger.debug("Checking Probe:UpdateConnectionStatus", {
       service: "workers",
     });
@@ -191,6 +196,9 @@ RunCron(
     await forEachWithConcurrency<FlipCandidate>({
       items: flips,
       concurrency: PROBE_STATUS_FLIP_CONCURRENCY,
+      // A probe left with the wrong status fails the run (#13052).
+      report: report,
+      what: "probe status changes",
       work: async (flip: FlipCandidate): Promise<void> => {
         if (!flip.probe.id) {
           return;
@@ -214,6 +222,13 @@ RunCron(
         });
       },
       onError: (flip: FlipCandidate, error: unknown): void => {
+        logger.error(
+          `Probe:UpdateConnectionStatus: could not mark probe ${flip.probe.id?.toString()} ${flip.newStatus}; the next run tries again.`,
+          {
+            service: "workers",
+            projectId: flip.probe.projectId?.toString(),
+          },
+        );
         logger.error(error, {
           service: "workers",
           projectId: flip.probe.projectId?.toString(),

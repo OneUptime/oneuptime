@@ -247,6 +247,8 @@ const PAGES: Array<RulesAuditLogsPage> = [
     leftOut: {
       StatusPageMonitorRule:
         "A status page's own monitor rules, set on the page itself: they roll up to it, on its Audit Logs page.",
+      StatusPageMonitorGroupRule:
+        "A status page's own monitor group rules, set on the page itself: they roll up to it, on its Audit Logs page.",
       StatusPageHistoryChartBarColorRule:
         "A status page's own history chart colours, set on the page itself: they roll up to it, on its Audit Logs page.",
     },

@@ -194,6 +194,9 @@ function makeIngress(options = {}) {
       }
       now += milliseconds;
     },
+    // Your own certificate for HOST, when a test gives it (#12971); never this process's.
+    ownCertificate: false,
+    ...(options.state || {}),
   });
 
   return {
@@ -994,6 +997,88 @@ test("--once copies each set once and exits 0, or 78 when the app has no route f
   assert.match(refused.stderr, /has no route for the ingress's certificates/);
 });
 
+/*
+ * The key from a file, as Docker secrets or a CSI volume mount it (#12881):
+ * ONEUPTIME_SECRET_FILE wins over ONEUPTIME_SECRET, as in the app.
+ */
+test("asks with the key in the file ONEUPTIME_SECRET_FILE names, over ONEUPTIME_SECRET", async () => {
+  freshRequests();
+  app.answer = certificatesAnswer([], "etag-1");
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "certificate-fetch-secret-"),
+  );
+  const file = path.join(directory, "oneuptime_secret");
+  fs.writeFileSync(file, `${KEY}\n`, { mode: 0o600 });
+
+  try {
+    const copied = await runScript(["--once"], {
+      SERVER_APP_HOSTNAME: "127.0.0.1",
+      APP_PORT: String(app.port),
+      ONEUPTIME_SECRET: "please-change-this-to-random-value",
+      ONEUPTIME_SECRET_FILE: file,
+    });
+
+    assert.equal(copied.code, 0, copied.stderr);
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests[0].headers.clusterkey, encodeURIComponent(KEY));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a file ONEUPTIME_SECRET_FILE names that cannot be read: said, the app not asked, and the database sidecar's work", async () => {
+  freshRequests();
+  app.answer = unchangedAnswer("etag-1");
+  const missing = path.join(os.tmpdir(), "certificate-fetch-no-such-secret");
+
+  const run = await runScript([], {
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    APP_PORT: String(app.port),
+    PORT: "0",
+    ONEUPTIME_SECRET: KEY,
+    ONEUPTIME_SECRET_FILE: missing,
+  });
+
+  assert.equal(run.code, CertificateFetch.FALL_BACK_EXIT_STATUS);
+  assert.ok(
+    run.stderr.includes(
+      `[ingress] Cannot read ONEUPTIME_SECRET_FILE, ${missing}: ENOENT`,
+    ),
+    run.stderr,
+  );
+  assert.equal(app.requests.length, 0);
+});
+
+test("readKey: the file's key, without the spaces and line breaks around it", () => {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "certificate-fetch-secret-"),
+  );
+  const file = path.join(directory, "oneuptime_secret");
+  fs.writeFileSync(file, `  ${KEY}\n`, { mode: 0o600 });
+
+  try {
+    assert.equal(CertificateFetch.readKey(file), KEY);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an ONEUPTIME_SECRET_FILE of spaces names no file: asks with ONEUPTIME_SECRET", async () => {
+  freshRequests();
+  app.answer = certificatesAnswer([], "etag-1");
+
+  const copied = await runScript(["--once"], {
+    SERVER_APP_HOSTNAME: "127.0.0.1",
+    APP_PORT: String(app.port),
+    ONEUPTIME_SECRET: KEY,
+    ONEUPTIME_SECRET_FILE: "  ",
+  });
+
+  assert.equal(copied.code, 0, copied.stderr);
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.requests[0].headers.clusterkey, encodeURIComponent(KEY));
+});
+
 async function freePort() {
   const probe = http.createServer();
   await new Promise((resolve) => {
@@ -1069,3 +1154,245 @@ test("as run.sh starts it: live at once, ready once its copies are done, and exi
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+/*
+ * Your own certificate for HOST (#12971): SSL_CERTIFICATE_FILE and
+ * SSL_CERTIFICATE_KEY_FILE name it, and the primary host's set is copied
+ * from those files every minute in place of the app's Let's Encrypt one,
+ * which is never asked for. Certificates made with openssl
+ * (TestCertificates.js).
+ */
+const HostCertificate = require("../HostCertificate");
+const { hasOpenssl, makeTestCertificates } = require("./TestCertificates");
+
+const ownCertificateSkip = hasOpenssl ? false : "openssl not on PATH";
+
+// An ingress whose own certificate is the pair of files `files` names.
+function ingressWithOwnCertificate(files, options = {}) {
+  const env = {
+    SSL_CERTIFICATE_FILE: files.certificate,
+    SSL_CERTIFICATE_KEY_FILE: files.key,
+    HOST: "oneuptime.acme.com",
+  };
+
+  return makeIngress({
+    ...options,
+    state: {
+      ownCertificate: true,
+      env,
+      // Checked against today, not the ingress's stand-in clock of 1970.
+      readOwnCertificate: () => {
+        return HostCertificate.readInIngress({ env });
+      },
+    },
+  });
+}
+
+test(
+  "your own certificate for HOST is copied from its files where nginx serves HOST, nginx is configured and reloaded, and the app is never asked",
+  { skip: ownCertificateSkip },
+  async () => {
+    const made = makeTestCertificates();
+    const files = {
+      certificate: made.path("host.crt"),
+      key: made.path("host.key"),
+    };
+    fs.copyFileSync(made.good.certificate, files.certificate);
+    fs.copyFileSync(made.good.key, files.key);
+    const ingress = ingressWithOwnCertificate(files);
+    const conf = path.join(ingress.directory, "nginx.conf");
+    freshRequests();
+    try {
+      assert.deepEqual(
+        await CertificateFetch.copyOwnCertificate(ingress.state),
+        { certificates: 1, filesWritten: 2 },
+      );
+      const served = ingress.file("ServerCerts", "oneuptime.acme.com.crt");
+      const servedKey = ingress.file("ServerCerts", "oneuptime.acme.com.key");
+      assert.equal(
+        fs.readFileSync(served, "utf8"),
+        made.read(made.good.certificate),
+      );
+      assert.equal(
+        fs.readFileSync(servedKey, "utf8"),
+        made.read(made.good.key),
+      );
+      assert.equal(modeOf(servedKey), 0o600);
+      assert.deepEqual(ingress.calls(), [
+        "envsubst oneuptime.acme.com",
+        `nginx -t -c ${conf}`,
+        `nginx -c ${conf} -s reload`,
+      ]);
+      assert.equal(ingress.logs.length, 2);
+      assert.match(
+        ingress.logs[0],
+        /^HOST \(oneuptime\.acme\.com\) is served with the certificate in .*host\.crt, issued by Acme Corp for oneuptime\.acme\.com; it expires on \d{4}-\d{2}-\d{2}\.$/,
+      );
+      assert.equal(
+        ingress.logs[1],
+        "Reloaded nginx for the certificate of oneuptime.acme.com.",
+      );
+      assert.deepEqual(ingress.errors, []);
+      assert.equal(app.requests.length, 0);
+
+      // Unchanged: nothing written, and nginx left alone.
+      assert.deepEqual(
+        await CertificateFetch.copyOwnCertificate(ingress.state),
+        { certificates: 1, filesWritten: 0 },
+      );
+      assert.equal(ingress.calls().length, 3);
+
+      // Renewed over the same files: served within the minute, with a reload.
+      fs.copyFileSync(made.other.certificate, files.certificate);
+      fs.copyFileSync(made.other.key, files.key);
+      assert.deepEqual(
+        await CertificateFetch.copyOwnCertificate(ingress.state),
+        { certificates: 1, filesWritten: 2 },
+      );
+      assert.equal(
+        fs.readFileSync(servedKey, "utf8"),
+        made.read(made.other.key),
+      );
+      assert.deepEqual(ingress.calls().slice(3), [
+        `nginx -t -c ${conf}`,
+        `nginx -c ${conf} -s reload`,
+      ]);
+      assert.equal(app.requests.length, 0);
+    } finally {
+      ingress.cleanUp();
+      made.cleanUp();
+    }
+  },
+);
+
+test(
+  "a pair that cannot be served is not copied, and is said once until what is wrong changes: nginx keeps what it has",
+  { skip: ownCertificateSkip },
+  async () => {
+    const made = makeTestCertificates();
+    const files = {
+      certificate: made.path("host.crt"),
+      key: made.path("host.key"),
+    };
+    fs.copyFileSync(made.good.certificate, files.certificate);
+    fs.copyFileSync(made.good.key, files.key);
+    const ingress = ingressWithOwnCertificate(files);
+    try {
+      await CertificateFetch.copyOwnCertificate(ingress.state);
+      const served = ingress.file("ServerCerts", "oneuptime.acme.com.crt");
+      const callsBefore = ingress.calls().length;
+
+      // A renewed certificate with the old key.
+      fs.copyFileSync(made.other.certificate, files.certificate);
+      for (let minute = 0; minute < 3; minute++) {
+        assert.deepEqual(
+          await CertificateFetch.copyOwnCertificate(ingress.state),
+          { certificates: 0, filesWritten: 0 },
+        );
+      }
+      assert.deepEqual(ingress.errors, [
+        `Not serving your own certificate for HOST: The private key in ${files.key} is not the key of the certificate in ${files.certificate}, so nginx cannot serve them. Put the key the certificate was issued with in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name: for a pair, openssl x509 -noout -pubkey -in cert.pem and openssl pkey -pubout -in key.pem print the same public key. Until it can be served, HOST keeps the certificate it has, and the files are read again every minute.`,
+      ]);
+      assert.equal(
+        fs.readFileSync(served, "utf8"),
+        made.read(made.good.certificate),
+      );
+      assert.equal(ingress.calls().length, callsBefore);
+
+      // Something else wrong: said again.
+      fs.rmSync(files.certificate);
+      await CertificateFetch.copyOwnCertificate(ingress.state);
+      assert.equal(ingress.errors.length, 2);
+      assert.match(
+        ingress.errors[1],
+        /SSL_CERTIFICATE_FILE names .*host\.crt, which does not exist\./,
+      );
+
+      // Fixed: served, and the next problem is said again.
+      fs.copyFileSync(made.other.certificate, files.certificate);
+      fs.copyFileSync(made.other.key, files.key);
+      assert.deepEqual(
+        await CertificateFetch.copyOwnCertificate(ingress.state),
+        { certificates: 1, filesWritten: 2 },
+      );
+      assert.equal(ingress.state.ownCertificateProblem, null);
+      assert.equal(
+        fs.readFileSync(served, "utf8"),
+        made.read(made.other.certificate),
+      );
+    } finally {
+      ingress.cleanUp();
+      made.cleanUp();
+    }
+  },
+);
+
+test(
+  "with your own certificate the primary host's set is read every minute, ready from the first read, and the app is never asked for it",
+  { skip: ownCertificateSkip },
+  async () => {
+    const made = makeTestCertificates();
+    const ingress = ingressWithOwnCertificate(
+      { certificate: made.path("missing.crt"), key: made.good.key },
+      {
+        onSleep: (count) => {
+          if (count === 3) {
+            throw new StopCopying();
+          }
+        },
+      },
+    );
+    freshRequests();
+    try {
+      await assert.rejects(
+        CertificateFetch.keepCopying(
+          ingress.state,
+          CertificateFetch.PRIMARY_HOST,
+        ),
+        StopCopying,
+      );
+      assert.deepEqual(ingress.sleeps, [60 * 1000, 60 * 1000, 60 * 1000]);
+      assert.ok(ingress.state.copied.has(CertificateFetch.PRIMARY_HOST));
+      assert.equal(app.requests.length, 0);
+      assert.equal(ingress.errors.length, 1);
+    } finally {
+      ingress.cleanUp();
+      made.cleanUp();
+    }
+  },
+);
+
+test(
+  "--once's copy fails while your own certificate cannot be served, and passes once it is",
+  { skip: ownCertificateSkip },
+  async () => {
+    const made = makeTestCertificates();
+    const files = {
+      certificate: made.path("host.crt"),
+      key: made.path("host.key"),
+    };
+    fs.copyFileSync(made.elsewhere.certificate, files.certificate);
+    fs.copyFileSync(made.elsewhere.key, files.key);
+    const ingress = ingressWithOwnCertificate(files);
+    freshRequests();
+    app.answer = certificatesAnswer([], "etag-1");
+    try {
+      assert.equal(await CertificateFetch.copyOnce(ingress.state), 1);
+
+      fs.copyFileSync(made.good.certificate, files.certificate);
+      fs.copyFileSync(made.good.key, files.key);
+      assert.equal(await CertificateFetch.copyOnce(ingress.state), 0);
+      // The custom domains' certificates are still the app's.
+      assert.equal(app.requests.length, 2);
+      assert.deepEqual(
+        app.requests.map((request) => {
+          return JSON.parse(request.body).set;
+        }),
+        [CertificateFetch.CUSTOM_DOMAINS, CertificateFetch.CUSTOM_DOMAINS],
+      );
+    } finally {
+      ingress.cleanUp();
+      made.cleanUp();
+    }
+  },
+);

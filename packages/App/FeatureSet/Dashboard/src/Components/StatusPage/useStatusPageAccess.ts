@@ -1,4 +1,5 @@
 import { getStatusPageAccessState } from "./StatusPageAccessCopy";
+import Select from "Common/Types/BaseDatabase/Select";
 import ObjectID from "Common/Types/ObjectID";
 import {
   getStatusPageAccess,
@@ -24,6 +25,28 @@ export interface StatusPageAccessRead {
   error: string | null;
 }
 
+/*
+ * The columns who can see a status page is read from, and who that is, read
+ * from them. A card that reads the page anyway asks for these in its own
+ * read rather than send this one beside it: the Forms card, whose notice on
+ * a form that asks visitors to sign in depends on it.
+ */
+export const STATUS_PAGE_ACCESS_SELECT: Select<StatusPage> = {
+  isPublicStatusPage: true,
+  enableMasterPassword: true,
+  masterPassword: true,
+};
+
+export const getAccessOfStatusPage: (
+  statusPage: StatusPage | null,
+) => StatusPageAccess | undefined = (
+  statusPage: StatusPage | null,
+): StatusPageAccess | undefined => {
+  return statusPage
+    ? getStatusPageAccess(getStatusPageAccessState(statusPage))
+    : undefined;
+};
+
 const useStatusPageAccess: (statusPageId: ObjectID) => StatusPageAccessRead = (
   statusPageId: ObjectID,
 ): StatusPageAccessRead => {
@@ -40,11 +63,7 @@ const useStatusPageAccess: (statusPageId: ObjectID) => StatusPageAccessRead = (
         const statusPage: StatusPage | null = await ModelAPI.getItem({
           modelType: StatusPage,
           id: statusPageId,
-          select: {
-            isPublicStatusPage: true,
-            enableMasterPassword: true,
-            masterPassword: true,
-          },
+          select: STATUS_PAGE_ACCESS_SELECT,
         });
 
         if (!isCurrent) {
@@ -52,9 +71,7 @@ const useStatusPageAccess: (statusPageId: ObjectID) => StatusPageAccessRead = (
         }
 
         setRead({
-          access: statusPage
-            ? getStatusPageAccess(getStatusPageAccessState(statusPage))
-            : undefined,
+          access: getAccessOfStatusPage(statusPage),
           error: null,
         });
       } catch (error) {

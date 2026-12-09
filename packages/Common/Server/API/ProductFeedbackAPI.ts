@@ -30,7 +30,9 @@ import {
   PRODUCT_FEEDBACK_LIST_MAX_PAGE_SIZE,
   PRODUCT_FEEDBACK_LIST_PAGE_SIZE,
   PRODUCT_FEEDBACK_ROUTE,
+  PRODUCT_FEEDBACK_SEARCH_MAX_LENGTH,
   PRODUCT_FEEDBACK_SETTINGS_ROUTE,
+  PRODUCT_FEEDBACK_TOPIC_MAX_LENGTH,
   GIVE_FEEDBACK_NOT_TAKEN_MESSAGE,
   ProductFeedbackKind,
   ProductFeedbackSettings,
@@ -411,6 +413,25 @@ router.get(
   },
 );
 
+const readOptionalBoolean: (req: ExpressRequest, name: string) => boolean = (
+  req: ExpressRequest,
+  name: string,
+): boolean => {
+  const raw: string = readQueryString(req, name).trim().toLowerCase();
+
+  if (!raw || raw === "false") {
+    return false;
+  }
+
+  if (raw === "true") {
+    return true;
+  }
+
+  throw new BadDataException(
+    `Set ${name} to true or false, or leave it out, then load the list again.`,
+  );
+};
+
 router.get(
   PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE,
   MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
@@ -436,6 +457,18 @@ router.get(
         PRODUCT_FEEDBACK_LIST_MAX_PAGE_SIZE,
       );
 
+      const topic: string = readQueryString(req, "topic")
+        .trim()
+        .slice(0, PRODUCT_FEEDBACK_TOPIC_MAX_LENGTH);
+      const onlyWithDetails: boolean = readOptionalBoolean(req, "withDetails");
+      const onlyNeedsAttention: boolean = readOptionalBoolean(
+        req,
+        "needsAttention",
+      );
+      const search: string = readQueryString(req, "search")
+        .trim()
+        .slice(0, PRODUCT_FEEDBACK_SEARCH_MAX_LENGTH);
+
       return Response.sendJsonObjectResponse(
         req,
         res,
@@ -443,6 +476,10 @@ router.get(
           kind: kind ? (kind as ProductFeedbackKind) : null,
           skip: readWholeNumber(req, "skip", 0),
           limit: limit,
+          ...(topic ? { topic } : {}),
+          ...(onlyWithDetails ? { onlyWithDetails } : {}),
+          ...(onlyNeedsAttention ? { onlyNeedsAttention } : {}),
+          ...(search ? { search } : {}),
         })) as unknown as JSONObject,
       );
     } catch (err) {

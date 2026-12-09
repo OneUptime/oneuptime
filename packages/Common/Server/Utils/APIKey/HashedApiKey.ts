@@ -71,13 +71,22 @@ export default class HashedApiKey {
 
   // The digest a key is stored as: SHA-256 of the key with ENCRYPTION_SECRET.
   public static hash(key: string | ObjectID): string {
+    return HashedApiKey.hashUnder(key, EncryptionSecret);
+  }
+
+  /*
+   * The digest of a key under `secret`: under the previous ENCRYPTION_SECRET,
+   * what a key stored before it was rotated is found by (#12875,
+   * RehashOnUse).
+   */
+  public static hashUnder(key: string | ObjectID, secret: ObjectID): string {
     const normalized: string | null = HashedApiKey.normalize(key);
 
     if (!normalized) {
       throw new BadDataException("An API key is a uuid.");
     }
 
-    return HashedString.computeHash(normalized, EncryptionSecret);
+    return HashedString.computeHash(normalized, secret);
   }
 
   /*

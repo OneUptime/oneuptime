@@ -161,6 +161,8 @@ describe("which custom domain is live", () => {
         CustomDomainState.CertificateIssued,
         CustomDomainState.RenewalFailed,
         CustomDomainState.UsesUploadedCertificate,
+        // Its uploaded certificate still serves until it expires (#12972).
+        CustomDomainState.UploadedCertificateExpiring,
         // Where the installation issues none: its own proxy's HTTPS.
         CustomDomainState.VerifiedWithoutFreeCertificate,
       ]),

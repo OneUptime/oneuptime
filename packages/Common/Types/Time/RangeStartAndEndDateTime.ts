@@ -8,10 +8,17 @@ export default interface RangeStartAndEndDateTime {
 }
 
 export class RangeStartAndEndDateTimeUtil {
+  /*
+   * `now` reads a preset as of another moment than this one: which preset
+   * reaches back to a given time (ExceptionsCoveringTimeRange).
+   */
   public static getStartAndEndDate(
     dashboardStartAndEndDate: RangeStartAndEndDateTime,
+    now?: Date | undefined,
   ): InBetween<Date> {
-    const currentDate: Date = OneUptimeDate.getCurrentDate();
+    const currentDate: Date = now
+      ? new Date(now.getTime())
+      : OneUptimeDate.getCurrentDate();
 
     // 5 mins.
     if (dashboardStartAndEndDate.range === TimeRange.PAST_FIVE_MINS) {

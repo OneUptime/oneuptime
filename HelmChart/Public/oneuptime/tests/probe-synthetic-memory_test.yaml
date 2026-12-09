@@ -130,28 +130,6 @@ tests:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 10Gi
 
-  - it: gives profiles/small.yaml's probe 2Gi
-    documentSelector:
-      path: kind
-      value: Deployment
-    values:
-      - ../profiles/small.yaml
-    asserts:
-      - equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 2Gi
-
-  - it: gives profiles/production.yaml's probes 4Gi each
-    documentSelector:
-      path: kind
-      value: Deployment
-    values:
-      - ../profiles/production.yaml
-    asserts:
-      - equal:
-          path: spec.template.spec.containers[0].resources.limits.memory
-          value: 4Gi
-
   - it: keeps a memory limit set for the probe, which the probe then fits its checks to
     documentSelector:
       path: kind

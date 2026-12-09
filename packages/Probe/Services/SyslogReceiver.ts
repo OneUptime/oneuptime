@@ -1,10 +1,12 @@
 import {
+  PROBE_CONFIG_ENV_PREFIX,
   PROBE_INGEST_URL,
   PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE,
   PROBE_SYSLOG_RECEIVER_ENABLED,
   PROBE_SYSLOG_RECEIVER_PORT,
 } from "../Config";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ReceiverPortFix from "../Utils/ReceiverPortFix";
 import ProbeUploadBody from "../Utils/ProbeUploadBody";
 import SyslogStreamFramer from "../Utils/Syslog/SyslogStreamFramer";
 import URL from "Common/Types/API/URL";
@@ -152,6 +154,20 @@ export default class SyslogReceiver {
     }, FLUSH_INTERVAL_MS);
   }
 
+  /*
+   * The fix for a port the receiver could not open, naming this probe's own
+   * settings in config.env when Docker Compose runs it (#12979); null for
+   * any other probe, whose own variables the lines below name.
+   */
+  public static portFixInConfigEnv(): string | null {
+    return ReceiverPortFix.inConfigEnv({
+      configEnvPrefix: PROBE_CONFIG_ENV_PREFIX,
+      portSettings: ["SYSLOG_RECEIVER_PORT"],
+      enabledSetting: "SYSLOG_RECEIVER_ENABLED",
+      receiver: "syslog receiver",
+    });
+  }
+
   private static startSocket(socketType: "udp4" | "udp6"): void {
     let hasLoggedBindFailure: boolean = false;
 
@@ -194,8 +210,9 @@ export default class SyslogReceiver {
               logger.error(
                 `Syslog receiver could not bind UDP port ${PROBE_SYSLOG_RECEIVER_PORT} (${errorCode}). ` +
                   `Syslog messages will not be received; monitoring checks are unaffected. ` +
-                  `Fix: run the probe with privileges for low ports, or set PROBE_SYSLOG_RECEIVER_PORT to a port above 1024, ` +
-                  `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`,
+                  (SyslogReceiver.portFixInConfigEnv() ||
+                    `Fix: run the probe with privileges for low ports, or set PROBE_SYSLOG_RECEIVER_PORT to a port above 1024, ` +
+                      `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`),
               );
             }
           }
@@ -279,8 +296,9 @@ export default class SyslogReceiver {
         logger.error(
           `Syslog receiver could not listen on TCP port ${PROBE_SYSLOG_RECEIVER_PORT} (${errorCode}). ` +
             `Syslog sent over TCP will not be received; syslog over UDP and monitoring checks are unaffected. ` +
-            `Fix: set PROBE_SYSLOG_RECEIVER_PORT to a free port above 1024, ` +
-            `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`,
+            (SyslogReceiver.portFixInConfigEnv() ||
+              `Fix: set PROBE_SYSLOG_RECEIVER_PORT to a free port above 1024, ` +
+                `or set PROBE_SYSLOG_RECEIVER_ENABLED=false to silence this.`),
         );
       });
 

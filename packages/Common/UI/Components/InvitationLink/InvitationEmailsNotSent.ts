@@ -340,6 +340,10 @@ export const useInvitationEmailsNotSent: (
                       {
                         userId: person.userId,
                         statusMessage: person.statusMessage,
+                        // Their own mail server refused it (#13093).
+                        ...(person.isBounced === true
+                          ? { isBounced: true }
+                          : {}),
                       },
                     ];
                   },

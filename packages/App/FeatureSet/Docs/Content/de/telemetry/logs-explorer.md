@@ -137,7 +137,7 @@ Wählen Sie einen der häufigsten Fehler, um zu sehen, was um ihn herum geschah:
 
 ## Fehlerprotokolle, fehlende und übermäßige Protokolle mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Protokolle jedes Dienstes aus der letzten Stunde nach Fehlern, die er immer wieder protokolliert, nach Fehlschlägen, die er nicht protokolliert, und nach Zeilen, die seine Protokolle überfluten, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Protokolle jedes Dienstes aus der letzten Stunde nach Fehlern, die er immer wieder protokolliert, nach Fehlschlägen, die er nicht protokolliert, und nach Zeilen, die seine Protokolle überfluten, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 OneUptime legt drei Arten von Befunden an:
 
@@ -153,13 +153,13 @@ OneUptime AI öffnet den Pull Request für ein Fehlerprotokoll nur dann selbstst
 
 ### Einschalten
 
-**Protokolle → KI → Einstellungen** enthält den Schalter **Fehlerprotokolle, fehlende und übermäßige Protokolle finden und beheben**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, werden Fehlerprotokolle, fehlende und übermäßige Protokolle weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Protokolle → KI → Einstellungen** enthält zwei Schalter: **Fehlerprotokolle, fehlende und übermäßige Protokolle finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Fehlerprotokolle, fehlende und übermäßige Protokolle mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, werden Fehlerprotokolle, fehlende und übermäßige Protokolle weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
 OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jedes Problem, das es in Ihren Protokollen findet, sofort und öffnet für jedes, das es beheben kann, einen Pull Request. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Protokollen sofort und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |

@@ -130,7 +130,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.NETWORK_DEVICE_TOPOLOGY] as Route,
             ),
           },
-          icon: IconProp.Graph,
+          icon: IconProp.FlowDiagram,
         },
         {
           /*
@@ -174,7 +174,7 @@ const NetworkSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.NETWORK_DEVICE_LINKS] as Route,
             ),
           },
-          icon: IconProp.Link,
+          icon: IconProp.Share,
         },
       ],
     },

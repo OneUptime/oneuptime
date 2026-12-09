@@ -86,6 +86,7 @@ import {
   WorkspaceSendMessageResponse,
   WorkspaceThread,
 } from "../../../../Server/Utils/Workspace/WorkspaceBase";
+import { WorkspacePostRefusalScope } from "../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import {
   MessageFactory,
   CardFactory,
@@ -1409,6 +1410,11 @@ describe("MicrosoftTeamsUtil.sendMessage - unresolvable channel destinations are
         },
         error:
           'Channel "deleted-channel" was not found in this Microsoft Teams team. It may have been renamed or deleted.',
+        // The rule's channel refuses its posts, and is marked so (#12939).
+        refusal: {
+          scope: WorkspacePostRefusalScope.Channel,
+          code: "ChannelNotFound",
+        },
       },
     ]);
     expect(sendSpy).not.toHaveBeenCalled();

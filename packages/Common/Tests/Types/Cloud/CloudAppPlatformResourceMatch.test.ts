@@ -60,7 +60,7 @@ import {
  * Every answer is the same whatever order the rows come in.
  */
 
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 const OTHER_SUBSCRIPTION: string = "3f1c9a52-7d4e-4b8a-9e21-6c5d0b7a2f13";
 const PROJECT: string = "shop-prod";
 const ACCOUNT: string = "123456789012";

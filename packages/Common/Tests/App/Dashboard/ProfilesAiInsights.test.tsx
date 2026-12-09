@@ -40,8 +40,9 @@ interface ListRequest {
 let listRequests: Array<ListRequest> = [];
 let countQueries: Array<Record<string, unknown>> = [];
 let rows: Array<unknown> = [];
-// Where "Find and fix slow code" stands, as POST /telemetry-ai/readiness says.
-let isLaneOn: boolean = true;
+// Where "Find slow code" and fixing stand, as POST /telemetry-ai/readiness says.
+let isInsightsOn: boolean = true;
+let isFixOn: boolean = false;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -178,7 +179,8 @@ beforeEach(() => {
   listRequests = [];
   countQueries = [];
   rows = [slowCode()];
-  isLaneOn = true;
+  isInsightsOn = true;
+  isFixOn = false;
 
   jest
     .spyOn(API, "post")
@@ -195,7 +197,8 @@ beforeEach(() => {
           {
             lane: TelemetryAiLane.Profile,
             isAiEnabled: true,
-            isLaneOn,
+            isInsightsOn,
+            isFixOn,
             connectedRepositoryCount: 1,
             blocker: null,
             automaticFixesToday: 0,
@@ -313,9 +316,9 @@ describe("Profiler → AI → Insights", () => {
     );
   });
 
-  test("with none found while Find and fix slow code is off: nothing is looked for, and the way to turn it on", async () => {
+  test("with none found while Find slow code is off: nothing is looked for, and the way to turn it on", async () => {
     rows = [];
-    isLaneOn = false;
+    isInsightsOn = false;
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {
@@ -348,8 +351,27 @@ describe("Profiler → AI → Insights", () => {
     );
   });
 
+  test("with none found while Find slow code is on and fixing is off (default): shows normal active empty state", async () => {
+    rows = [];
+    isInsightsOn = true;
+    isFixOn = false;
+
+    await renderPage();
+
+    expect(
+      await screen.findByText(
+        TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].insightsEmptyTitle,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].insightsOffEmptyTitle,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   test("the switch's state changes the empty state's words only: the list is not read again for it", async () => {
-    isLaneOn = false;
+    isInsightsOn = false;
 
     await renderPage();
 

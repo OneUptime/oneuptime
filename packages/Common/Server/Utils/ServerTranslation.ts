@@ -106,6 +106,10 @@ const lookupIn: (
   const listed: ReadonlyArray<string> = SERVER_SAME_AS_ENGLISH[code] || [];
 
   return (text: string): string | undefined => {
+    if (typeof text !== "string") {
+      return undefined;
+    }
+
     if (Object.prototype.hasOwnProperty.call(dictionary, text)) {
       return dictionary[text];
     }
@@ -149,6 +153,10 @@ export const POP_DIRECTIONAL_ISOLATE: string = "\u2069";
 const LINK_VALUE_REGEX: RegExp = /^(https?|mailto):/i;
 
 const isolate: (text: string) => string = (text: string): string => {
+  if (typeof text !== "string") {
+    return "";
+  }
+
   return text && !LINK_VALUE_REGEX.test(text)
     ? `${FIRST_STRONG_ISOLATE}${text}${POP_DIRECTIONAL_ISOLATE}`
     : text;
@@ -171,6 +179,10 @@ export const isolateValueForReader: (
   language: string | null | undefined,
   value: string,
 ) => string = (language: string | null | undefined, value: string): string => {
+  if (typeof value !== "string") {
+    return "";
+  }
+
   if (!isRightToLeftLanguage(toReaderLanguage(language))) {
     return value;
   }
@@ -193,7 +205,15 @@ const isolatedValue: (value: TemplateValue) => TemplateValue = (
 
   if (isComposedValue(value)) {
     return composedValue((translator: Translator): string => {
-      return isolate(value.compose(translator));
+      const composed: unknown = value.compose(translator);
+
+      return isolate(
+        typeof composed === "string"
+          ? composed
+          : composed === undefined || composed === null
+            ? ""
+            : String(composed),
+      );
     });
   }
 
@@ -205,6 +225,10 @@ const isolatedValues: (values: TemplateValues) => TemplateValues = (
   values: TemplateValues,
 ): TemplateValues => {
   const result: TemplateValues = {};
+
+  if (!values || typeof values !== "object") {
+    return result;
+  }
 
   for (const key of Object.keys(values)) {
     result[key] = isolatedValue(values[key] as TemplateValue);
@@ -226,6 +250,10 @@ const isolatingValues: (translator: Translator) => Translator = (
       template: string,
       values: TemplateValues = {},
     ): string => {
+      if (typeof template !== "string") {
+        return "";
+      }
+
       return translator.translateTemplate(
         template,
         translator.hasTranslation(template) ? isolatedValues(values) : values,
@@ -236,10 +264,15 @@ const isolatingValues: (translator: Translator) => Translator = (
       count: number,
       values: TemplateValues = {},
     ): string => {
+      if (!template || typeof template !== "object") {
+        return "";
+      }
+
       return translator.translatePlural(
         template,
         count,
-        translator.hasTranslation(template.other)
+        typeof template.other === "string" &&
+          translator.hasTranslation(template.other)
           ? isolatedValues(values)
           : values,
       );
@@ -418,6 +451,10 @@ export const getRecordWordsTranslator: (
 export const getEveryWordingOf: (text: string) => Array<string> = (
   text: string,
 ): Array<string> => {
+  if (typeof text !== "string") {
+    return [];
+  }
+
   const wordings: Array<string> = [text];
 
   for (const dictionary of Object.values(SERVER_LOCALES)) {

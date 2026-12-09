@@ -248,22 +248,42 @@ describe("the Docker Compose guide's Set up HTTPS", () => {
     );
   });
 
-  it("says the proxy examples send X-Forwarded-Proto - and the Nginx one does", () => {
+  it("says the proxy examples send X-Forwarded-Proto - and the Nginx, HAProxy and Apache ones do", () => {
     const nginxExample: string = section.slice(
       section.indexOf('```nginx title="/etc/nginx/conf.d/oneuptime.conf"'),
+    );
+    // The reverse-proxy recipes (#12985): the ones that send it only when told to.
+    const haproxyExample: string = section.slice(
+      section.indexOf("@tab HAProxy"),
+      section.indexOf("@tab Apache"),
+    );
+    const apacheExample: string = section.slice(
+      section.indexOf("@tab Apache"),
+      section.indexOf("@tab Cloudflare Tunnel"),
     );
 
     expect(nginxExample).toContain(
       "proxy_set_header X-Forwarded-Proto $scheme;",
     );
-    expect(section).toContain(
-      "Both send `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS.",
+    expect(haproxyExample).toContain(
+      "http-request set-header X-Forwarded-Proto https",
     );
-    // After both examples, before the step that opens the instance.
-    expect(section.indexOf("Both send `X-Forwarded-Proto`")).toBeGreaterThan(
+    expect(apacheExample).toContain(
+      'RequestHeader set X-Forwarded-Proto "https"',
+    );
+    expect(section).toContain(
+      "Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS.",
+    );
+    // After every example, the last one AWS's load balancer, before the step that opens the instance.
+    expect(
+      section.indexOf("Each of them sends `X-Forwarded-Proto`"),
+    ).toBeGreaterThan(section.indexOf("@tab AWS ALB"));
+    expect(section.indexOf("@tab AWS ALB")).toBeGreaterThan(
       section.indexOf("sudo systemctl reload nginx"),
     );
-    expect(section.indexOf("Both send `X-Forwarded-Proto`")).toBeLessThan(
+    expect(
+      section.indexOf("Each of them sends `X-Forwarded-Proto`"),
+    ).toBeLessThan(
       section.indexOf("#### Open your instance through the proxy"),
     );
   });

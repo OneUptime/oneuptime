@@ -1,4 +1,5 @@
 import logger from "../Logger";
+import { parseIntEnvVar } from "../../EnvironmentConfig";
 import Sleep from "../../../Types/Sleep";
 import { writeOwnValue } from "../../../Utils/LookupTable";
 import UUID from "../../../Utils/UUID";
@@ -14,6 +15,7 @@ import {
   UnitOfWork,
 } from "../../../Types/Telemetry/UnitOfWork";
 import TelemetryInsertBackpressure from "./TelemetryInsertBackpressure";
+import TelemetryInsertRefusals from "./TelemetryInsertRefusals";
 import {
   MERGEABLE_MAX_PARTITIONS,
   RowsPartition,
@@ -869,16 +871,16 @@ export function isRowDataError(err: unknown): boolean {
 
 type EnvIntReader = (envKey: string, defaultValue: number) => number;
 
+/*
+ * A whole number of at least 1, or the default: said in the log and on the
+ * Health page when it is not one, rather than read as parseInt reads 15m,
+ * as 15 (#12876).
+ */
 const readPositiveInt: EnvIntReader = (
   envKey: string,
   defaultValue: number,
 ): number => {
-  const raw: string | undefined = process.env[envKey];
-  if (!raw) {
-    return defaultValue;
-  }
-  const parsed: number = parseInt(raw, 10);
-  return !isNaN(parsed) && parsed > 0 ? parsed : defaultValue;
+  return parseIntEnvVar(envKey, defaultValue);
 };
 
 // As readPositiveInt, but 0 is a value (it turns a feature off).
@@ -886,12 +888,7 @@ const readNonNegativeInt: EnvIntReader = (
   envKey: string,
   defaultValue: number,
 ): number => {
-  const raw: string | undefined = process.env[envKey];
-  if (!raw) {
-    return defaultValue;
-  }
-  const parsed: number = parseInt(raw, 10);
-  return !isNaN(parsed) && parsed >= 0 ? parsed : defaultValue;
+  return parseIntEnvVar(envKey, defaultValue, { min: 0 });
 };
 
 /*
@@ -2306,6 +2303,8 @@ export class TelemetryFanInWriter {
           for (const submission of group) {
             submission.resolveAck();
           }
+          // ClickHouse takes the table's inserts again (#12765).
+          TelemetryInsertRefusals.clear(tableName);
           if (heldSinceMs !== null) {
             logger.info(
               `TelemetryFanInWriter: ClickHouse took the held insert into ${tableName} (${rowCount} rows) on attempt ${attempt}, after holding it for ${Math.round(
@@ -2334,6 +2333,16 @@ export class TelemetryFanInWriter {
           }
 
           if (!isRetryable) {
+            /*
+             * A read-only table, a full disk, Keeper out of reach, a
+             * password ClickHouse no longer takes: kept for OneUptime
+             * Health to say (TelemetryInsertRefusals, #12765), as nothing
+             * else would. Any other error marks nothing.
+             */
+            TelemetryInsertRefusals.record({
+              tableName: tableName,
+              error: err,
+            });
             break;
           }
 

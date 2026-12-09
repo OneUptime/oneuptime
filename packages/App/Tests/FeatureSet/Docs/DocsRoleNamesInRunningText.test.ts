@@ -3,6 +3,7 @@ import {
   hasPage,
   listPages,
   readPage,
+  writtenText,
 } from "./DocsContentSupport";
 import {
   BUILT_IN_ROLE_NAMES,
@@ -716,11 +717,12 @@ describe.each(TRANSLATED_LANGUAGES)(
     it("writes no built-in role in English in its running text", () => {
       const left: Array<string> = listPages(language).flatMap(
         (page: string): Array<string> => {
-          return rolesLeftInEnglish(language, readPage(language, page)).map(
-            (role: string): string => {
-              return finding(language, page, role);
-            },
-          );
+          return rolesLeftInEnglish(
+            language,
+            writtenText(readPage(language, page)),
+          ).map((role: string): string => {
+            return finding(language, page, role);
+          });
         },
       );
 
@@ -733,9 +735,10 @@ describe.each(TRANSLATED_LANGUAGES)(
           return hasPage("en", page);
         })
         .flatMap((page: string): Array<string> => {
-          const text: string = roleText(readPage(language, page));
+          // The settings reference's rows are English in every language.
+          const text: string = roleText(writtenText(readPage(language, page)));
 
-          return [...englishPageRoleCounts(readPage("en", page))]
+          return [...englishPageRoleCounts(writtenText(readPage("en", page)))]
             .filter(([role, times]: [string, number]): boolean => {
               return timesRoleNamedAsDrawn(language, text, role) < times;
             })

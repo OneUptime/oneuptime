@@ -127,6 +127,7 @@ interface LinkPageCase {
   linkedModel: string;
   singularName: string;
   columns: Array<string>;
+  exportValueCount: number;
   viewAction: string;
   linkButton: string;
   optionsLoader: string;
@@ -155,7 +156,17 @@ const LINK_PAGES: Array<LinkPageCase> = [
     linkedField: "alertId",
     linkedModel: "Alert",
     singularName: "Alert",
-    columns: ["Alert #", "Title", "Current State", "Linked At", "Linked By"],
+    columns: [
+      "Alert #",
+      "Title",
+      "Current State",
+      "Severity",
+      "Monitor",
+      "Alert Created",
+      "Linked At",
+      "Linked By",
+    ],
+    exportValueCount: 7,
     viewAction: "View Alert",
     linkButton: "Link Alert",
     optionsLoader: "fetchAlertLinkOptions",
@@ -184,6 +195,7 @@ const LINK_PAGES: Array<LinkPageCase> = [
     linkedModel: "Incident",
     singularName: "Incident",
     columns: ["Incident #", "Title", "Current State", "Linked At", "Linked By"],
+    exportValueCount: 4,
     viewAction: "View Incident",
     linkButton: "Link Incident",
     optionsLoader: "fetchIncidentLinkOptions",
@@ -384,7 +396,9 @@ describe.each(LINK_PAGES)("the $name page", (c: LinkPageCase) => {
       dense(c.page).indexOf("columns={["),
     );
 
-    expect(columns.split("getExportValue:").length - 1).toBe(4);
+    expect(columns.split("getExportValue:").length - 1).toBe(
+      c.exportValueCount,
+    );
   });
 });
 
@@ -550,12 +564,14 @@ describe("the shared link helpers and dialog", () => {
 
     expect(
       code.split("sort:{createdAt:SortOrder.Descending,}").length - 1,
-    ).toBe(2);
+    ).toBe(3);
   });
 
-  test("search every record by title on the server as the user types", () => {
-    expect(dense(LINK_DIALOG)).toContain(
-      'dropdownModal:{type:props.modelType,labelField:"title",valueField:"_id",},dropdownOptions:options,',
+  test("search every record by title and number on the server as the user types", () => {
+    const code: string = dense(LINK_DIALOG);
+
+    expect(code).toContain(
+      'dropdownModal:{type:props.modelType,labelField:"title",valueField:"_id",searchFields:dropdownConfig.searchFields,extraSelect:dropdownConfig.extraSelect,sort:dropdownConfig.sort,formatOption:dropdownConfig.formatOption,},dropdownOptions:options,',
     );
   });
 });
@@ -660,6 +676,7 @@ describe("the linked alerts lifecycle settings", () => {
   const LIFECYCLE_FIELDS: Array<string> = [
     "acknowledgeLinkedAlertsWhenIncidentAcknowledged",
     "resolveLinkedAlertsWhenIncidentResolved",
+    "resolveIncidentWhenAllLinkedAlertsResolved",
   ];
 
   const PAGE_KEY: string = "INCIDENTS_SETTINGS_LINKED_ALERTS";
@@ -673,7 +690,7 @@ describe("the linked alerts lifecycle settings", () => {
     );
   }
 
-  test("are a page holding one card of the two switches, each saving on flip", () => {
+  test("are a page holding one card of the three switches, each saving on flip", () => {
     const code: string = dense(SETTINGS_PAGE);
 
     expect(code.split("<ModelSwitchesCard<Project>").length - 1).toBe(1);
@@ -685,7 +702,7 @@ describe("the linked alerts lifecycle settings", () => {
   });
 
   /*
-   * Both switches take Project Owner or Project Admin, while the Project
+   * Each switch takes Project Owner or Project Admin, while the Project
    * table's update list also lets Edit Project and Manage Billing in, whose
    * save is refused. Each switch gates itself on its own column
    * (ModelSwitchRow, PermissionGate.checkColumnUpdate): the page never
@@ -697,21 +714,36 @@ describe("the linked alerts lifecycle settings", () => {
     expect(code).not.toContain("isEditable");
     expect(code).not.toContain("getProjectColumnsEditGate");
     expect(code).toContain(
-      `exportconstLINKED_ALERTS_FIELDS:Array<|"${LIFECYCLE_FIELDS[0]}"|"${LIFECYCLE_FIELDS[1]}">=["${LIFECYCLE_FIELDS[0]}","${LIFECYCLE_FIELDS[1]}",];`,
+      `exportconstLINKED_ALERTS_FIELDS:Array<|"${LIFECYCLE_FIELDS[0]}"|"${LIFECYCLE_FIELDS[1]}"|"${LIFECYCLE_FIELDS[2]}">=["${LIFECYCLE_FIELDS[0]}","${LIFECYCLE_FIELDS[1]}","${LIFECYCLE_FIELDS[2]}",];`,
     );
   });
 
-  test("say both are on for new projects, not that they are off by default", () => {
+  /*
+   * The card says which switches a new project has on: the first two, which
+   * carry the alerts along with their incident. The third, which resolves
+   * the incident once its alerts are, is off by default and says so under
+   * its own title. The card said "Both are on" over three switches (#13441).
+   */
+  test("say the two incident-to-alert switches are on for new projects, and only the auto-resolve one that it is off by default", () => {
     const code: string = readCode(SETTINGS_PAGE);
+    const autoResolveColumn: string = `column: "${LIFECYCLE_FIELDS[2]}"`;
+    const beforeAutoResolve: string = code.split(autoResolveColumn)[0]!;
+    const autoResolve: string = code.split(autoResolveColumn)[1]!;
+    const cardDescription: string = beforeAutoResolve
+      .split("cardDescription=")[1]!
+      .split("switches=")[0]!;
 
-    expect(code).toContain("Both are on for new projects.");
-    expect(code).not.toMatch(/off by default/i);
+    expect(cardDescription).toContain("The first two are on for new projects.");
+    expect(cardDescription).not.toMatch(/\bboth\b/i);
+    expect(beforeAutoResolve).not.toMatch(/off by default/i);
+    expect(autoResolve).toContain("Off by default");
   });
 
   /*
    * One place to change them. They used to sit on More Settings, next to
    * the number prefixes; a copy left anywhere else would be a second,
-   * unnoticed way to change how alerts are paged.
+   * unnoticed way to change how alerts are paged. ChangeState.tsx reads
+   * resolveLinkedAlertsWhenIncidentResolved only to word its resolve warning.
    */
   test("are edited on no other dashboard page", () => {
     const pages: Array<string> = [];
@@ -745,7 +777,9 @@ describe("the linked alerts lifecycle settings", () => {
 
     walk(DASHBOARD_SRC);
 
-    expect(pages).toEqual([SETTINGS_PAGE]);
+    expect(pages.sort()).toEqual(
+      [SETTINGS_PAGE, "Components/Incident/ChangeState.tsx"].sort(),
+    );
   });
 
   test("the page is declared in PageMap", () => {

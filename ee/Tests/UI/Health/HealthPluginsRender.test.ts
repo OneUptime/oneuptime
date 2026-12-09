@@ -69,7 +69,6 @@ const HEALTH_KEYS: Array<string> = [
   "HealthQueues",
   "HealthPostgres",
   "HealthRedis",
-  "HealthLogs",
   "HealthTelemetry",
   "HealthQueryConsole",
   "HealthClickhouseCluster",
@@ -91,7 +90,6 @@ const FIRST_STATE_SKELETON: Record<string, string> = {
 };
 
 const FIRST_STATE_TEXT: Record<string, string> = {
-  HealthLogs: "Diagnostic logs",
   HealthTelemetry: "By signal",
   HealthQueryConsole: "PostgreSQL",
 };

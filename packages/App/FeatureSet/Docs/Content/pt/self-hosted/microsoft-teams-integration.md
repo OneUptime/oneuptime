@@ -102,6 +102,8 @@ No registro do app, abra **Certificates & secrets** e selecione **New client sec
 > [!IMPORTANT]
 > Copie o **Value** do segredo, não o **Secret ID** dele. O valor é a cadeia mais longa.
 
+Anote quando o segredo expira e crie o próximo antes disso: um segredo expirado impede o bot de publicar em todos os projetos. A Integridade do OneUptime avisa isso em até um dia, veja [Quando a Integridade do OneUptime diz que o app do Microsoft Teams não funciona](#quando-a-integridade-do-oneuptime-diz-que-o-app-do-microsoft-teams-não-funciona).
+
 ### Passo 4: Crie um Bot Service
 
 No portal do Azure, crie um recurso **Azure Bot**:
@@ -390,6 +392,26 @@ Dois ou mais projetos do OneUptime estão conectados à mesma organização do M
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 **Baixar o zip do manifesto do app** se recusa a gerar um pacote quando `MICROSOFT_TEAMS_APP_CLIENT_ID` não é um GUID, porque o Teams exige um para o ID do app e do bot. Copie novamente o **Application (client) ID** da página de visão geral do registro do app, defina-o e aplique a configuração.
+
+### Quando a Integridade do OneUptime diz que o app do Microsoft Teams não funciona
+
+Antes de publicar para qualquer projeto, o bot entra no Microsoft Entra ID com `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` e `MICROSOFT_TEAMS_APP_TENANT_ID`. Quando o Entra recusa esse login, as publicações do Teams de todos os projetos falham de uma vez. O OneUptime percebe na primeira publicação que falha e verifica o próprio app uma vez por dia, e uma vez por hora enquanto ele falha, então a **Integridade do OneUptime** e a **Configuração do servidor** no Admin Dashboard avisam isso em até um dia, mesmo quando nada é publicado. `npm run doctor` imprime a mesma descoberta, com o código do Entra.
+
+| Código do Entra | O que significa | O que fazer |
+| --- | --- | --- |
+| `AADSTS7000222` | O segredo do cliente expirou. | No registro do app, abra **Certificates & secrets** e crie um novo segredo do cliente, como no [Passo 3](#passo-3-crie-um-segredo-do-cliente). Defina `MICROSOFT_TEAMS_APP_CLIENT_SECRET` com o **Value** dele e aplique a configuração, como no [Passo 6](#passo-6-configure-as-variáveis-de-ambiente-do-oneuptime). |
+| `AADSTS7000215` | O segredo não é um dos do app: muitas vezes o **Secret ID** dele foi copiado em vez do **Value**. | Defina `MICROSOFT_TEAMS_APP_CLIENT_SECRET` com o **Value** do segredo. |
+| `AADSTS700016` | O locatário não tem nenhum app com esse client ID. | Defina `MICROSOFT_TEAMS_APP_CLIENT_ID` com o **Application (client) ID** e `MICROSOFT_TEAMS_APP_TENANT_ID` com o **Directory (tenant) ID**, ambos da **Overview** do app. |
+| `AADSTS90002` ou `AADSTS900023` | O Entra não conhece nenhum locatário com esse ID. | Defina `MICROSOFT_TEAMS_APP_TENANT_ID` com o **Directory (tenant) ID** da **Overview** do app. |
+| `AADSTS7000112` | O app está desativado. | Em **Enterprise applications**, abra as **Properties** do app e defina **Enabled for users to sign-in?** como Yes. |
+
+Qualquer outro código é mostrado com a primeira frase do próprio Entra. A descoberta some no próximo login que funcionar: a próxima publicação, ou a próxima verificação de hora em hora.
+
+Quando a Integridade do OneUptime diz que o Bot Framework recusou o bot do Microsoft Teams, o Entra fez o login do bot, mas o Bot Framework recusou as publicações dele com `401` ou `BotNotRegistered`: o Azure Bot não aceita o app que essas configurações indicam. Abra o Azure Bot no Azure Portal: a **Configuration** dele precisa mostrar `MICROSOFT_TEAMS_APP_CLIENT_ID` como **Microsoft App ID** e `MICROSOFT_TEAMS_APP_TENANT_ID` como **App Tenant ID**, e o tipo de app precisa ser **Single Tenant**, como no [Passo 4](#passo-4-crie-um-bot-service); os **Channels** dele precisam incluir o **Microsoft Teams**, como no [Passo 5](#passo-5-adicione-o-canal-do-microsoft-teams-ao-bot). Todos os projetos publicam como este único bot, então nenhum cartão do Microsoft Teams de projeto é marcado por isso: conectar de novo não ajudaria. A descoberta some na próxima publicação que sair.
+
+Quando a Integridade do OneUptime diz que o Microsoft Teams enviou a este servidor mensagens para outro ID de app, ou do Bot Framework de outra nuvem do Azure, o bot recusa com `401` tudo o que o Teams envia a ele: um botão apertado num cartão, uma mensagem para o bot, o bot adicionado a um chat. O Entra continua fazendo o login do bot, então a verificação do app sozinha não mostra isso. O OneUptime conta apenas mensagens que o Bot Framework assinou, de uma organização do Microsoft 365 à qual um projeto daqui está conectado, e avisa quando três são recusadas sem que nenhuma tenha sido aceita desde então. Para outro ID de app, abra o Azure Bot cujo **Messaging endpoint** é este servidor: a **Configuration** dele mostra o **Microsoft App ID** a que as mensagens se destinam, o mesmo que a descoberta cita. Defina `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` e `MICROSOFT_TEAMS_APP_TENANT_ID` com o registro desse app e aplique a configuração, como no [Passo 6](#passo-6-configure-as-variáveis-de-ambiente-do-oneuptime). Para outra nuvem, defina `MICROSOFT_TEAMS_CLOUD` com a nuvem em que o seu Azure Bot está, como em [Nuvens do governo dos EUA](#nuvens-do-governo-dos-eua). A descoberta some na próxima mensagem do Teams que o bot aceitar: envie uma ao bot.
+
+Quando a Configuração do servidor diz que o OneUptime não conseguiu verificar o app do Microsoft Teams, nenhuma resposta veio do Entra: o proxy de saída ou a rede recusou a requisição, ou o Entra estava indisponível. Isso não diz nada sobre as credenciais. Verifique se o servidor alcança `login.microsoftonline.com` (`login.microsoftonline.us` em uma nuvem US Government), pelo proxy de saída quando houver um: o bot pede os tokens dele pela rota do proxy.
 
 ### A conexão não foi concluída
 

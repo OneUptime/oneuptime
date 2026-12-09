@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, jest } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import fs from "fs";
 import path from "path";
 import type {
@@ -17,6 +18,10 @@ const MANAGED_KEYS: Array<string> = [
   "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
   "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY",
   "PUBLIC_OTEL_EXPORTER_OTLP_HEADERS",
+  "CAPTCHA_ENABLED",
+  "DISABLE_INSTANCE_CHECK_IN",
+  "DISABLE_TELEMETRY",
+  "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
 ];
 
 const originalEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -553,5 +558,48 @@ describe("isEnterpriseEditionRequested", () => {
 
     expect(config.IsEnterpriseEdition).toBe(true);
     expect(config.IsEnterpriseEditionRequested).toBe(false);
+  });
+});
+
+/*
+ * The switches a frontend reads as well as the server reach it as the server
+ * reads them (#12876): the server takes true and false in any case, and a
+ * frontend only "true", so DISABLE_INSTANCE_CHECK_IN=TRUE - the check-in off
+ * - must not leave the sign-up page offering what the check-in sends.
+ */
+describe("the switches a frontend reads as the server does", () => {
+  test("TRUE reaches the frontend as true, and a value the server refuses as its default, false", async () => {
+    const warn: SpyInstance<typeof console.warn> = jest
+      .spyOn(console, "warn")
+      .mockImplementation((): void => {});
+
+    const { window } = await render({
+      DISABLE_INSTANCE_CHECK_IN: "TRUE",
+      CAPTCHA_ENABLED: " True ",
+      DISABLE_TELEMETRY: "1",
+      GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY: "false",
+    });
+
+    warn.mockRestore();
+
+    expect(window.process?.env).toMatchObject({
+      DISABLE_INSTANCE_CHECK_IN: "true",
+      CAPTCHA_ENABLED: "true",
+      DISABLE_TELEMETRY: "false",
+      GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY: "false",
+    });
+  });
+
+  test("a switch that is not set is still not handed", async () => {
+    const { window } = await render({});
+
+    for (const name of [
+      "CAPTCHA_ENABLED",
+      "DISABLE_INSTANCE_CHECK_IN",
+      "DISABLE_TELEMETRY",
+      "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+    ]) {
+      expect(window.process?.env).not.toHaveProperty(name);
+    }
   });
 });

@@ -8,6 +8,7 @@ import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
 import ProjectService from "../../../../Services/ProjectService";
 import AIInsightService from "../../../../Services/AIInsightService";
 import InsightDetectors from "./Detectors/Index";
+import InsightPriorityRanker from "./InsightPriorityRanker";
 import InsightStore, { UpsertCandidatesResult } from "./InsightStore";
 import InsightFixRouting, { InsightFixRoutingResult } from "./FixRouting";
 import InsightTriage, { InsightTriageResult } from "./Triage";
@@ -41,6 +42,10 @@ import {
 } from "../../../../../Types/AI/TelemetryAi";
 import ServerProducts from "../../../ServerProducts/ServerProducts";
 import ProductKey from "../../../../../Types/Product/ProductKey";
+import AdaptiveAutonomyEvaluator, {
+  DetectorEffectiveTuning,
+} from "../../Outcomes/AdaptiveAutonomyEvaluator";
+import InsightCorrelator from "../../../../../Utils/AI/InsightCorrelator";
 
 /*
  * A run of the scan (Workers' AIInsight:ScanForInsights, every 15 minutes)
@@ -331,11 +336,11 @@ export default class InsightScanner {
     );
   }
 
-  // Whether the scan has anything to do for the project: AI Insights, or a lane, on.
+  // Whether the scan has anything to do for the project: AI Insights, or a lane's insights, on.
   public static isScanned(project: Project): boolean {
     return (
       project.enableAiInsights === true ||
-      TelemetryAiRules.getLanesOn(project).length > 0
+      TelemetryAiRules.getLanesWithInsightsOn(project).length > 0
     );
   }
 
@@ -357,7 +362,8 @@ export default class InsightScanner {
     };
 
     for (const lane of TELEMETRY_AI_LANE_LIST) {
-      select[TELEMETRY_AI_LANES[lane].switchColumn] = true;
+      select[TELEMETRY_AI_LANES[lane].insightsSwitchColumn] = true;
+      select[TELEMETRY_AI_LANES[lane].fixSwitchColumn] = true;
     }
 
     return await ProjectService.findBy({
@@ -400,7 +406,7 @@ export default class InsightScanner {
         ? InsightDetectors.getAllDetectors()
         : [];
 
-    for (const lane of TelemetryAiRules.getLanesOn(project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(project)) {
       if (isLookDue(InsightScanner.getLaneLook(lane))) {
         detectors.push(...InsightDetectors.getTelemetryAiDetectors(lane));
       }
@@ -456,7 +462,7 @@ export default class InsightScanner {
       }
     }
 
-    for (const lane of TelemetryAiRules.getLanesOn(data.project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(data.project)) {
       addLook(InsightScanner.getLaneLook(lane));
     }
 
@@ -533,11 +539,60 @@ export default class InsightScanner {
     const detectors: Array<InsightDetector> =
       InsightScanner.getDetectorsForProject(project, now, isLookDue);
 
+    let detectorTunings: Record<AIInsightType, DetectorEffectiveTuning> | null =
+      null;
+
+    if (detectors.length > 0) {
+      try {
+        detectorTunings =
+          await AdaptiveAutonomyEvaluator.getAllDetectorTunings(projectId);
+      } catch (error) {
+        logger.debug(
+          `AI Insights: adaptive detector tuning lookup failed for project ${projectId.toString()} — falling back to baseline thresholds: ${error}`,
+        );
+      }
+    }
+
     for (const detector of detectors) {
       try {
+        const tuning: DetectorEffectiveTuning | undefined =
+          detectorTunings?.[detector.insightType];
+
+        if (tuning?.suppressed) {
+          logger.debug(
+            `AI Insights: ${detector.insightType} detector suppressed by adaptive autonomy policy for project ${projectId.toString()}.`,
+          );
+          continue;
+        }
+
+        const hasAdaptiveOverride: boolean = Boolean(
+          tuning &&
+            (tuning.sensitivityMultiplier > 1 ||
+              tuning.suppressedFingerprints.length > 0),
+        );
+        const detectorContext: InsightScanContext = hasAdaptiveOverride
+          ? {
+              ...context,
+              sensitivityMultiplier: tuning!.sensitivityMultiplier,
+              suppressedFingerprints: tuning!.suppressedFingerprints,
+            }
+          : context;
+
         const detected: Array<InsightCandidate> =
-          await detector.detect(context);
-        candidates.push(...detected);
+          await detector.detect(detectorContext);
+
+        if (tuning && tuning.suppressedFingerprints.length > 0) {
+          const suppressedSet: Set<string> = new Set(
+            tuning.suppressedFingerprints,
+          );
+          candidates.push(
+            ...detected.filter((candidate: InsightCandidate): boolean => {
+              return !suppressedSet.has(candidate.fingerprint);
+            }),
+          );
+        } else {
+          candidates.push(...detected);
+        }
       } catch (error) {
         logger.error(
           `AI Insights: ${detector.insightType} detector failed for project ${projectId.toString()} — continuing with the remaining detectors: ${error}`,
@@ -546,21 +601,42 @@ export default class InsightScanner {
     }
 
     if (candidates.length > 0) {
+      /*
+       * Rank candidates by unified business & user impact priority BEFORE
+       * InsightStore enforces MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN so
+       * customer-blocking issues survive the cap ahead of low-impact noise
+       * and carry their explainable impactPriority breakdown in evidence JSONB.
+       */
+      const rankedCandidates: Array<InsightCandidate> =
+        await InsightPriorityRanker.rankCandidatesForScan({
+          projectId: projectId,
+          candidates: candidates,
+          now: now,
+        });
+
       const upsertResult: UpsertCandidatesResult =
         await InsightStore.upsertCandidates({
           projectId: projectId,
-          candidates: candidates,
+          candidates: rankedCandidates,
           now: now,
         });
 
       /*
        * Only NEWLY created insights are routed — refreshed rows were routed
        * on the tick that created them and their status is owned by humans
-       * and the fix flow from then on.
+       * and the fix flow from then on. Track episode keys that already
+       * dispatched a fix in this tick so at most ONE coordinated fix is ever
+       * dispatched per correlated episode (#13195).
        */
+      const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
       for (const insight of upsertResult.created) {
         try {
-          await this.routeNewInsight({ insight: insight, project: project });
+          await this.routeNewInsight({
+            insight: insight,
+            project: project,
+            dispatchedFixEpisodes: dispatchedFixEpisodes,
+          });
         } catch (error) {
           logger.error(
             `AI Insights: routing failed for insight ${insight.id?.toString()} (project ${projectId.toString()}) — continuing with the remaining insights: ${error}`,
@@ -574,7 +650,7 @@ export default class InsightScanner {
      * findings: what OneUptime AI does with each open problem, as the
      * lane's AI rules say.
      */
-    for (const lane of TelemetryAiRules.getLanesOn(project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(project)) {
       if (!isLookDue(InsightScanner.getLaneLook(lane))) {
         continue;
       }
@@ -630,10 +706,14 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
           evidence: true,
+          fixAiRunId: true,
         },
         limit: LIMIT_MAX,
         skip: 0,
@@ -646,9 +726,15 @@ export default class InsightScanner {
       return;
     }
 
+    const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
     for (const insight of stranded) {
       try {
-        await this.routeNewInsight({ insight: insight, project: project });
+        await this.routeNewInsight({
+          insight: insight,
+          project: project,
+          dispatchedFixEpisodes: dispatchedFixEpisodes,
+        });
       } catch (error) {
         logger.error(
           `AI Insights: re-routing failed for stranded insight ${insight.id?.toString()} (project ${projectId.toString()}) — continuing with the remaining stranded insights: ${error}`,
@@ -700,9 +786,15 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
+          occurrenceCount: true,
+          firstSeenAt: true,
+          lastSeenAt: true,
           evidence: true,
         },
         limit: LIMIT_MAX,
@@ -710,7 +802,18 @@ export default class InsightScanner {
         props: { isRoot: true },
       });
 
-      for (const insight of untriaged) {
+      const prioritizedUntriaged: Array<AIInsight> =
+        await InsightPriorityRanker.rankInsightsForRouting({
+          projectId,
+          insights: untriaged,
+          now: OneUptimeDate.getCurrentDate(),
+        });
+
+      for (const insight of prioritizedUntriaged) {
+        if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+          continue;
+        }
+
         try {
           const failedTriageAttempts: number = (
             await AIRunService.countBy({
@@ -778,9 +881,9 @@ export default class InsightScanner {
       const unrouted: Array<AIInsight> = await AIInsightService.findBy({
         query: {
           projectId: projectId,
-          // A telemetry lane's problems are fixed as its rules say.
+          // A telemetry lane's problems are fixed by the lane while its fix switch is on.
           insightType: QueryHelper.notIn(
-            TelemetryAiRules.getInsightTypesWorkedOn(project),
+            TelemetryAiRules.getInsightTypesFixedByLanes(project),
           ),
           status: AIInsightStatus.ActionRequired,
           classification: ExceptionAIClassification.CodeFault,
@@ -796,9 +899,15 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
+          occurrenceCount: true,
+          firstSeenAt: true,
+          lastSeenAt: true,
           evidence: true,
         },
         limit: LIMIT_MAX,
@@ -806,8 +915,31 @@ export default class InsightScanner {
         props: { isRoot: true },
       });
 
-      for (const insight of unrouted) {
-        if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+      const prioritizedUnrouted: Array<AIInsight> =
+        await InsightPriorityRanker.rankInsightsForRouting({
+          projectId,
+          insights: unrouted,
+          now: OneUptimeDate.getCurrentDate(),
+        });
+
+      const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
+      for (const insight of prioritizedUnrouted) {
+        if (
+          insight.insightType === AIInsightType.TraceLatencyRegression ||
+          insight.insightType === AIInsightType.DeployRegression
+        ) {
+          continue;
+        }
+
+        if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+          continue;
+        }
+
+        const episodeKey: string | undefined =
+          insight.evidence?.correlation?.episodeKey;
+
+        if (episodeKey && dispatchedFixEpisodes.has(episodeKey)) {
           continue;
         }
 
@@ -819,6 +951,10 @@ export default class InsightScanner {
             });
 
           if (fixResult.fixAiRunId) {
+            if (episodeKey) {
+              dispatchedFixEpisodes.add(episodeKey);
+            }
+
             await AIInsightService.updateOneBy({
               query: {
                 _id: insight.id!.toString(),
@@ -868,8 +1004,9 @@ export default class InsightScanner {
   private static async routeNewInsight(data: {
     insight: AIInsight;
     project: Project;
+    dispatchedFixEpisodes?: Set<string> | undefined;
   }): Promise<void> {
-    const { insight, project } = data;
+    const { insight, project, dispatchedFixEpisodes } = data;
 
     /*
      * A telemetry lane's problem waits, ActionRequired, for its lane's look
@@ -889,17 +1026,35 @@ export default class InsightScanner {
       return;
     }
 
+    const isSuppressedSibling: boolean =
+      InsightCorrelator.isDuplicateFixSuppressed(insight.evidence);
+    const episodeKey: string | undefined =
+      insight.evidence?.correlation?.episodeKey;
+    const episodeAlreadyDispatchedFix: boolean = Boolean(
+      episodeKey && dispatchedFixEpisodes?.has(episodeKey),
+    );
+
     /*
-     * TraceLatencyRegression keeps DETERMINISTIC scan-time fix routing:
-     * its evidence is the SpanTreeAnalyzer's own findings (N+1, dominant
-     * span, sequential fan-out) — no LLM verdict adds signal there, and
-     * the exception-centric classification taxonomy would mislabel most
-     * latency regressions as "infrastructure". Exception insights go
-     * through the verdict gate instead.
+     * TraceLatencyRegression and DeployRegression keep DETERMINISTIC scan-time
+     * fix routing:
+     *   - TraceLatencyRegression carries SpanTreeAnalyzer's own findings (N+1,
+     *     dominant span, sequential fan-out) — no LLM verdict adds signal;
+     *   - DeployRegression carries measured before/after deploy telemetry and
+     *     routes immediately to DeployRegressionResponder (K8s rollback
+     *     proposal, one-click / opt-in auto Git revert PR, and opt-in
+     *     offending PR alert comments).
+     * Exception insights go through the verdict gate instead.
+     * Correlated secondary siblings skip automatic fix dispatch so only ONE
+     * coordinated fix is dispatched per Insight Episode (#13195).
      */
     let fixAiRunId: ObjectID | undefined = undefined;
 
-    if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+    if (
+      !isSuppressedSibling &&
+      !episodeAlreadyDispatchedFix &&
+      (insight.insightType === AIInsightType.TraceLatencyRegression ||
+        insight.insightType === AIInsightType.DeployRegression)
+    ) {
       try {
         const fixResult: InsightFixRoutingResult =
           await InsightFixRouting.routeInsightFix({
@@ -907,11 +1062,22 @@ export default class InsightScanner {
             project: project,
           });
         fixAiRunId = fixResult.fixAiRunId;
+
+        if (
+          episodeKey &&
+          (fixResult.fixAiRunId || fixResult.rollbackSuggestionId)
+        ) {
+          dispatchedFixEpisodes?.add(episodeKey);
+        }
       } catch (error) {
         logger.error(
-          `AI Insights: fix routing threw for latency insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
+          `AI Insights: fix routing threw for ${insight.insightType} insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
         );
       }
+    } else if (isSuppressedSibling || episodeAlreadyDispatchedFix) {
+      logger.debug(
+        `AI Insights: skipping duplicate fix dispatch for correlated sibling insight ${insight.id?.toString()} (episode ${episodeKey || "unknown"}, primary ${insight.evidence?.correlation?.primaryFingerprint || "unknown"}).`,
+      );
     }
 
     if (fixAiRunId) {
@@ -931,6 +1097,13 @@ export default class InsightScanner {
         },
         props: { isRoot: true },
       });
+    }
+
+    if (isSuppressedSibling) {
+      logger.debug(
+        `AI Insights: skipping duplicate triage enqueue for correlated secondary insight ${insight.id?.toString()} (episode ${episodeKey || "unknown"}, primary ${insight.evidence?.correlation?.primaryFingerprint || "unknown"}).`,
+      );
+      return;
     }
 
     let triageAiRunId: ObjectID | undefined = undefined;

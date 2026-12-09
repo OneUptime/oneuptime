@@ -54,6 +54,8 @@ env:
 
 O OneUptime começa a manter esse registro quando você atualiza para uma versão que o inclui; o tempo anterior é julgado como sempre foi. Enquanto nenhum processo registra que está recebendo, o tempo desde o último registro é tratado como uma interrupção por no máximo uma hora; depois disso, o silêncio volta a contar, de modo que um registro que deixou de ser escrito não consegue esconder por muito tempo uma queda dos seus recursos. Os registros são mantidos por 400 dias, e quando o OneUptime não consegue lê-los, ele julga o silêncio como se tivesse recebido o tempo todo.
 
+O OneUptime também registra a telemetria que aceitou e depois perdeu, e por quê: o ClickHouse a recusou até o OneUptime desistir, ela esperou na fila mais tempo do que o OneUptime a guarda, o Valkey da fila perdeu o que guardava, ou as regras de mascaramento do projeto dela não puderam ser lidas. Esse tempo também fica de fora, como o resto. Quando o Valkey da fila perdeu o que guardava, o registro também nomeia as filas que tinham tarefas naquele momento, com quantas, como as notificações ainda não enviadas e as execuções de workflow. A Integridade do OneUptime, no Admin Dashboard, mostra os dois registros da última semana, cada ocorrência com quando começou e terminou, quanto durou e por quê. A lista do que precisa de atenção dela, o `npm run doctor` e o `diagnose.sh` citam cada ocorrência durante um dia depois dela, e o pacote de suporte guarda o último mês dos dois.
+
 ## Próximos passos
 
 :::cards

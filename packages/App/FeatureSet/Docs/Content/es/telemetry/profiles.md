@@ -336,7 +336,7 @@ La página de una traza también enlaza al Profiler en el servicio de la traza, 
 
 ## Encontrar y corregir código lento con IA
 
-Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request que aligera el código. Nunca se fusiona nada: tu equipo revisa cada pull request.
+Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request que aligera el código cuando la corrección está activada. Nunca se fusiona nada: tu equipo revisa cada pull request.
 
 Una función de tu propio código se registra cuando su servicio envió al menos 500 muestras en la última hora, la función al menos 50 de ellas, y:
 
@@ -345,13 +345,13 @@ Una función de tu propio código se registra cuando su servicio envió al menos
 
 ### Activarlo
 
-**Productos → Perfiles → IA → Ajustes** contiene el interruptor **Encontrar y corregir código lento**, activado en los proyectos nuevos. Con **Habilitar IA** desactivado, el código lento se sigue encontrando, pero la IA de OneUptime no hace nada con él. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Productos → Perfiles → IA → Ajustes** contiene dos interruptores: **Encontrar código lento**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir código lento con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, el código lento se sigue encontrando, pero la IA de OneUptime no hace nada con él. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
 La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato todo el código lento que encuentra y abre una pull request para cada uno. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza de inmediato todo código lento que encuentra y abre una pull request para cada uno mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |

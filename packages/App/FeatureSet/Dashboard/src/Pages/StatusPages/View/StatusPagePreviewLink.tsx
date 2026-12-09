@@ -15,6 +15,7 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
+import { CustomDomainCertificate } from "Common/Types/CustomDomain/CustomDomainCertificates";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -37,6 +38,9 @@ import React, {
 
 export interface ComponentProps {
   modelId: ObjectID;
+  onCertificatesRead?:
+    | ((certificates: ReadonlyMap<string, CustomDomainCertificate>) => void)
+    | undefined;
 }
 
 /*
@@ -148,6 +152,7 @@ const StatusPagePreviewLink: FunctionComponent<ComponentProps> = (
           )}
           exampleDomain={STATUS_PAGE_EXAMPLE_DOMAIN}
           note={accessNote}
+          onCertificatesRead={props.onCertificatesRead}
         />
       </div>
     </Card>

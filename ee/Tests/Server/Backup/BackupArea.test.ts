@@ -145,7 +145,7 @@ describe("the Backup area", () => {
     ]);
   });
 
-  test("a tick that fails is logged rather than thrown", async () => {
+  test("a tick that fails is logged, and fails its job (#12930)", async () => {
     const tick: jest.SpiedFunction<typeof backupScheduler.tick> = jest
       .spyOn(backupScheduler, "tick")
       .mockResolvedValueOnce(undefined)
@@ -161,8 +161,8 @@ describe("the Backup area", () => {
     await JobDictionary.getJobFunction(JOB_NAME)();
     expect(logged).not.toHaveBeenCalled();
 
-    await expect(JobDictionary.getJobFunction(JOB_NAME)()).resolves.toBe(
-      undefined,
+    await expect(JobDictionary.getJobFunction(JOB_NAME)()).rejects.toThrow(
+      "Postgres is down",
     );
 
     expect(tick).toHaveBeenCalledTimes(2);

@@ -11,6 +11,7 @@ import {
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import { SYNTHETIC_RUNTIME_CONTROLLER_HOST } from "./ControllerOrigin";
 import SyntheticEgressProxy from "./SyntheticEgressProxy";
+import SyntheticBrowserTrust from "./SyntheticBrowserTrust";
 import SyntheticRuntimeFault from "./SyntheticRuntimeFault";
 import {
   SyntheticMonitorWorkerConfig,
@@ -421,10 +422,18 @@ export default class SyntheticBrowser {
   /*
    * Playwright gives the browser this environment instead of the worker's, so
    * it is the worker's own -- already reduced to an allowlist by ProcessRunner
-   * -- plus the preload.
+   * -- plus the preload, and the policies.json of the certificate authorities
+   * of your own the probe wrote at start (SyntheticBrowserTrust, #12974).
    */
   private static getFirefoxEnvironmentOptions(): Pick<LaunchOptions, "env"> {
-    if (!fs.existsSync(FIREFOX_NO_SYNC_LIBRARY_PATH)) {
+    const additions: Record<string, string> =
+      SyntheticBrowserTrust.getFirefoxPolicyEnvironment();
+
+    if (fs.existsSync(FIREFOX_NO_SYNC_LIBRARY_PATH)) {
+      additions["LD_PRELOAD"] = FIREFOX_NO_SYNC_LIBRARY_PATH;
+    }
+
+    if (Object.keys(additions).length === 0) {
       return {};
     }
 
@@ -434,8 +443,7 @@ export default class SyntheticBrowser {
         env[key] = value;
       }
     }
-    env["LD_PRELOAD"] = FIREFOX_NO_SYNC_LIBRARY_PATH;
 
-    return { env };
+    return { env: { ...env, ...additions } };
   }
 }

@@ -85,8 +85,9 @@ const EmailLogsTable: FunctionComponent<EmailLogsTableProps> = (
       title: "Status",
       type: FieldType.Text,
       /*
-       * What the status means: Success is the mail server's, and the last
-       * OneUptime hears of an email - it does not track delivery (#11138).
+       * What the status means: Success is the mail server's (#11138), and
+       * the last OneUptime hears of an email unless the server reads its
+       * mail service's events: Delivered, Bounced or Marked as Spam (#12950).
        */
       getElement: (item: EmailLog): ReactElement => {
         return (

@@ -150,6 +150,8 @@ Granskningsloggning är avstängd från början och registrerar ingenting från 
 
 :::details En ändring saknas i granskningsloggen
 Kontrollera att resursen finns under [Vad som registreras](#vad-som-registreras) och att ändringen gjordes efter att granskningsloggning slogs på. En ändring som OneUptime själv gjorde registreras bara med **Lagra systemhändelser** påslagen.
+
+I en självhostad installation sparas en post som ClickHouse inte kunde lagra tills en huvudadministratör försöker igen: den första sidan i OneUptime-hälsa, i administratörspanelen, visar hur många det är och erbjuder att försöka igen. Se [När poster i granskningsloggen inte kunde lagras](/docs/self-hosted/architecture#när-poster-i-granskningsloggen-inte-kunde-sparas).
 :::
 
 ## Nästa steg

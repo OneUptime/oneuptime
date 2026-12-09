@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runEpisodeInactivityResolve, {
   EpisodeInactivityResolveKind,
   EpisodeInactivityResolveResult,
@@ -6,6 +7,9 @@ import runEpisodeInactivityResolve, {
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import AlertEpisodeService from "Common/Server/Services/AlertEpisodeService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
 import { EPISODE_RESOLVED_NO_NEW_ALERT } from "Common/Utils/Monitor/StatusChangeNotes";
@@ -41,6 +45,16 @@ export const ALERT_EPISODE_RESOLVE_INACTIVE: EpisodeInactivityResolveKind = {
       EPISODE_RESOLVED_NO_NEW_ALERT,
     );
   },
+  withEpisodeLock: async <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Alert,
+      episodeId: episodeId,
+      work: work,
+    });
+  },
 };
 
 RunCron(
@@ -49,12 +63,20 @@ RunCron(
     schedule: EVERY_FIVE_MINUTE,
     runOnStartup: false,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
+      /*
+       * An episode whose resolve failed is told to the report, and the run
+       * ends as failed once every other episode was worked on (#13052).
+       */
       const result: EpisodeInactivityResolveResult =
         await runEpisodeInactivityResolve({
           kind: ALERT_EPISODE_RESOLVE_INACTIVE,
           deadline: deadline,
+          report: report,
         });
 
       logger.debug(
@@ -64,6 +86,7 @@ RunCron(
       );
     } catch (error) {
       logger.error(`AlertEpisode:ResolveInactiveEpisodes - Error: ${error}`);
+      throw error;
     }
   },
 );

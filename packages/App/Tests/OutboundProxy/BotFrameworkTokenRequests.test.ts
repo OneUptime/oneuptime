@@ -10,6 +10,14 @@ import {
   MsalAppCredentials,
   ServiceClientCredentials,
 } from "Common/Server/Utils/Workspace/MicrosoftTeams/Botbuilder";
+import MicrosoftTeamsAppCheck from "Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsAppCheck";
+import MicrosoftTeamsUtil from "Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
+import WorkspaceAppOutcomes from "Common/Server/Utils/Workspace/WorkspaceAppOutcomes";
+import WorkspaceAppHealthUtil, {
+  EntraErrorReading,
+  MicrosoftTeamsSignInOutcome,
+  WorkspaceAppProblem,
+} from "Common/Types/Workspace/WorkspaceAppHealth";
 import OutboundFetch from "Common/Server/Utils/OutboundFetch";
 import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import ProxyTunnelRefusal from "Common/Utils/ProxyTunnelRefusal";
@@ -55,6 +63,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import http from "http";
 
 jest.mock("Common/Server/Utils/Logger");
@@ -100,6 +109,26 @@ const COMMERCIAL_SETTINGS: Record<string, string> = {
 const GOVERNMENT_SETTINGS: Record<string, string> = {
   ...COMMERCIAL_SETTINGS,
   ChannelService: "https://botframework.azure.us",
+};
+
+// What Microsoft Entra ID answers a token request with an expired client secret.
+const EXPIRED_SECRET_ANSWER: Record<string, unknown> = {
+  error: "invalid_client",
+  error_description: `AADSTS7000222: The provided client secret keys for app '${APP_ID}' are expired. Visit the Azure portal to create new keys for your app: https://aka.ms/NewClientSecret, or consider using certificate credentials for added security: https://aka.ms/certCreds. Trace ID: 0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00 Correlation ID: 5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d Timestamp: 2026-12-04 08:12:00Z`,
+  error_codes: [7000222],
+  timestamp: "2026-12-04 08:12:00Z",
+  trace_id: "0c7f5c0e-8a1b-4a3e-9d2b-5f6e7a8b9c00",
+  correlation_id: "5d2c8b1a-3e4f-4a5b-8c6d-7e8f9a0b1c2d",
+  error_uri: "https://login.microsoftonline.com/error?code=7000222",
+};
+
+// How OneUptime Health reads that refusal (#12944).
+const EXPIRED_SECRET_READING: EntraErrorReading = {
+  isRefusal: true,
+  problem: WorkspaceAppProblem.SecretExpired,
+  code: "AADSTS7000222",
+  description: `AADSTS7000222: The provided client secret keys for app '${APP_ID}' are expired.`,
+  detail: null,
 };
 
 clearOutboundProxyEnvironmentForEachTest();
@@ -445,6 +474,7 @@ describe("the credentials the bot sends with", () => {
   interface StandInEntra {
     proxy: TunnellingProxy;
     seen: Array<TokenRequestSeen>;
+    server: LocalHttpsServer;
   }
 
   /*
@@ -479,7 +509,26 @@ describe("the credentials the bot sends with", () => {
       RESERVED_CHARACTER_CREDENTIALS,
     );
 
-    return { proxy, seen };
+    return { proxy, seen, server: entra };
+  }
+
+  /*
+   * Entra refusing the app's client secret as it does once the secret has
+   * expired: 401, invalid_client, AADSTS7000222, with its IDs.
+   */
+  function refuseAsExpired(entra: StandInEntra): void {
+    entra.server.handler = (
+      request: http.IncomingMessage,
+      response: http.ServerResponse,
+      body: string,
+    ): void => {
+      entra.seen.push({
+        path: new URL(request.url || "/", "http://stand-in").pathname,
+        form: Object.fromEntries(new URLSearchParams(body).entries()),
+      });
+      response.writeHead(401, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(EXPIRED_SECRET_ANSWER));
+    };
   }
 
   async function credentialsFor(
@@ -705,5 +754,141 @@ describe("the credentials the bot sends with", () => {
 
     expect(entra.proxy.connects).toEqual([]);
     expect(lookups).toContain(ENTRA_HOST);
+  });
+
+  /*
+   * What OneUptime Health learns of the app's credentials as the bot signs
+   * in for every project's posts (#12944): each token Entra gives, never
+   * one from the SDK's cache, and each refusal, with what MSAL threw - an
+   * expired client secret shows at the first post that fails.
+   */
+  describe("tell OneUptime Health how the app's sign-in went", () => {
+    test("a token Entra gives is told; the SDK's cached one is not asked for, so not told", async () => {
+      await entraBehindProxy(ENTRA_HOST);
+
+      const signedIn: SpyInstance<
+        typeof WorkspaceAppOutcomes.microsoftTeamsSignedIn
+      > = jest
+        .spyOn(WorkspaceAppOutcomes, "microsoftTeamsSignedIn")
+        .mockResolvedValue(undefined);
+      const credentials: MsalAppCredentials =
+        await credentialsFor(COMMERCIAL_SETTINGS);
+
+      expect(await credentials.getToken()).toBe(ACCESS_TOKEN);
+      expect(await credentials.getToken()).toBe(ACCESS_TOKEN);
+      expect(signedIn).toHaveBeenCalledTimes(1);
+    });
+
+    test("an expired client secret is told with Entra's error, and the request still fails as before", async () => {
+      const entra: StandInEntra = await entraBehindProxy(ENTRA_HOST);
+
+      refuseAsExpired(entra);
+
+      const failed: SpyInstance<
+        typeof WorkspaceAppOutcomes.microsoftTeamsSignInFailed
+      > = jest
+        .spyOn(WorkspaceAppOutcomes, "microsoftTeamsSignInFailed")
+        .mockResolvedValue(undefined);
+
+      const refusal: Error = await failureOf(
+        (await credentialsFor(COMMERCIAL_SETTINGS)).getToken(),
+      );
+
+      expect(refusal.message).toContain("AADSTS7000222");
+      expect(failed).toHaveBeenCalled();
+
+      for (const call of failed.mock.calls) {
+        expect(WorkspaceAppHealthUtil.readEntraError(call[0])).toEqual(
+          EXPIRED_SECRET_READING,
+        );
+      }
+    });
+  });
+
+  /*
+   * The server's own check of its Teams app (MicrosoftTeamsAppCheck,
+   * #12944): one token request with the settings the bot runs with, asked
+   * anew, on the outbound proxy's route, for the cloud the bot is in. Its
+   * outcome is the check's to write down, so it tells nothing itself.
+   */
+  describe("the server's own check of its Teams app", () => {
+    test.each([
+      ["Azure's public cloud", COMMERCIAL_SETTINGS, ENTRA_HOST],
+      ["Azure Government", GOVERNMENT_SETTINGS, GOVERNMENT_ENTRA_HOST],
+    ])(
+      "%s: a token asked for anew through the proxy signs the app in, and tells nothing",
+      async (
+        _cloud: string,
+        settings: Record<string, string>,
+        host: string,
+      ) => {
+        const entra: StandInEntra = await entraBehindProxy(host);
+
+        jest
+          .spyOn(MicrosoftTeamsUtil, "getBotAuthenticationOptions")
+          .mockReturnValue(settings);
+
+        const told: SpyInstance<typeof WorkspaceAppOutcomes.tell> = jest
+          .spyOn(WorkspaceAppOutcomes, "tell")
+          .mockResolvedValue(undefined);
+
+        expect(await MicrosoftTeamsAppCheck.requestToken()).toEqual({
+          isSignedIn: true,
+        });
+        // Asked anew, whatever a post's token the SDK keeps.
+        expect(await MicrosoftTeamsAppCheck.requestToken()).toEqual({
+          isSignedIn: true,
+        });
+        expect(entra.seen).toHaveLength(2);
+        expect(entra.proxy.connects).toContain(`${host}:443`);
+        expect(lookups).not.toContain(host);
+        expect(told).not.toHaveBeenCalled();
+      },
+    );
+
+    test("an expired client secret: Entra's refusal, read as OneUptime Health words it", async () => {
+      const entra: StandInEntra = await entraBehindProxy(ENTRA_HOST);
+
+      refuseAsExpired(entra);
+      jest
+        .spyOn(MicrosoftTeamsUtil, "getBotAuthenticationOptions")
+        .mockReturnValue(COMMERCIAL_SETTINGS);
+
+      const outcome: MicrosoftTeamsSignInOutcome =
+        await MicrosoftTeamsAppCheck.requestToken();
+
+      expect(outcome).toEqual({
+        isSignedIn: false,
+        error: EXPIRED_SECRET_READING,
+      });
+    });
+
+    test("a proxy that refuses the tunnel is no refusal of the app: the check could not ask, and says why", async () => {
+      const proxy: LocalHttpServer = await serve({ name: "proxy" });
+
+      process.env["HTTPS_PROXY"] = proxyUrlWithCredentials(
+        proxy.port,
+        RESERVED_CHARACTER_CREDENTIALS,
+      );
+      jest
+        .spyOn(MicrosoftTeamsUtil, "getBotAuthenticationOptions")
+        .mockReturnValue(COMMERCIAL_SETTINGS);
+
+      const outcome: MicrosoftTeamsSignInOutcome =
+        await MicrosoftTeamsAppCheck.requestToken();
+
+      expect(outcome.isSignedIn).toBe(false);
+
+      const error: EntraErrorReading = (
+        outcome as { isSignedIn: false; error: EntraErrorReading }
+      ).error;
+
+      expect(error.isRefusal).toBe(false);
+      expect(error.problem).toBeNull();
+      expect(error.detail).toContain(
+        `The outbound proxy did not open a connection to ${ENTRA_HOST}:443`,
+      );
+      expect(error.detail).not.toContain(String(proxy.port));
+    });
   });
 });

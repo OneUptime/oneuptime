@@ -53,6 +53,14 @@
         ]
       },
       {
+        "title": "Monitor Group Rules",
+        "section": "Rules",
+        "path": "/dashboard/:projectId/status-pages/:id/monitor-group-rules",
+        "products": [
+          "status-pages"
+        ]
+      },
+      {
         "title": "Subscribers",
         "section": "Subscribers",
         "keywords": [

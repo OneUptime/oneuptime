@@ -90,7 +90,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 | **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes**, **Remplacements d'utilisateur** : qui remplace quelqu'un pendant son absence, **Calendriers de jours fériés** : les jours fériés, enregistrés une seule fois pour les couches et les heures ouvrées qui les excluent, et **Flux de calendrier** |
 | **Avancé** | **Journaux d'exécution** et **Politiques archivées** |
 | **Rapports** | **Temps d'astreinte de l'utilisateur** : combien de temps chaque personne a été d'astreinte |
-| **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost** : des règles qui publient les événements d'astreinte dans un canal |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrix** : des règles qui publient les événements d'astreinte dans un canal |
 | **Paramètres** | **Champs personnalisés**, **Règles d'étiquettes** et **Règles de propriétaire** |
 | **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI** et **Assistants IA** : l'astreinte configurée par le code |
 
@@ -101,7 +101,7 @@ Quand vous êtes d'astreinte pour une politique, la cloche en haut à droite l'i
 ## Dépannage
 
 :::details Personne n'a été alerté pour un nouvel incident
-Ouvrez la page **Exécutions d'astreinte** de l'incident. Si elle est vide, l'incident n'avait aucune politique d'astreinte : aucune n'a été choisie sur lui, et aucune règle d'astreinte ne lui correspondait. Une exécution à l'état **Exécution terminée - personne n'a été notifié** a parcouru chaque règle d'escalade sans trouver personne : en général un planning où personne n'est d'astreinte. Voir [Journaux d'exécution](/docs/on-call/policies#journaux-dexécution). Une exécution **En attente** attend les heures ouvrées, pour une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées**, et n'alerte personne avant qu'elles commencent.
+Ouvrez la page **Exécutions d'astreinte** de l'incident. Si elle est vide, l'incident n'avait aucune politique d'astreinte : aucune n'a été choisie sur lui, et aucune règle d'astreinte ne lui correspondait. Une exécution à l'état **Exécution terminée - personne n'a été notifié** a parcouru chaque règle d'escalade sans trouver personne : en général un planning où personne n'est d'astreinte. Voir [Journaux d'exécution](/docs/on-call/policies#journaux-dexécution). Une exécution **En attente** attend les heures ouvrées, pour une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées**, et n'alerte personne avant qu'elles commencent. Une exécution qui n'a trouvé personne alors qu'un planning était hors astreinte attend plutôt les [heures d'astreinte](/docs/on-call/schedules#heures-dastreinte) de ce planning.
 :::
 
 :::details Quelqu'un a été alerté sur le mauvais canal, ou pas du tout

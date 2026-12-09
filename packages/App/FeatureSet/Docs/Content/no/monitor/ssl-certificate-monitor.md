@@ -82,6 +82,7 @@ Kriterier avgjør når sertifikatet regnes som i orden, redusert eller feil, og 
 | **Er utløpt sertifikat** | **Sann**, **Usann** | Sertifikatets utløpsdato er passert. |
 | **Er tilbakekalt sertifikat** | **Sann**, **Usann** | Utstederen av sertifikatet har tilbakekalt det. **Usann** når utstederen sier at det ikke er tilbakekalt, og når det ikke kunne sjekkes. |
 | **Er selvsignert sertifikat** | **Sann**, **Usann** | Sertifikatet, eller ett i kjeden, er selvsignert. |
+| **Støtter post-kvante nøkkelutveksling** | **Sann**, **Usann** | Endepunktet forhandler en post-kvante hybrid TLS 1.3-nøkkelutvekslingsgruppe (`X25519MLKEM768`, `SecP256r1MLKEM768` eller `SecP384r1MLKEM1024`). Ingen treff når kontrollen ikke kunne kjøres. |
 | **Dager til utløp** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Dager til sertifikatet utløper. |
 | **Timer til utløp** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Timer til sertifikatet utløper. |
 

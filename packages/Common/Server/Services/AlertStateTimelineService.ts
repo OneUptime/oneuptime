@@ -13,6 +13,7 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import ProjectReferencesService from "./ProjectReferencesService";
 import AlertService from "./AlertService";
 import AlertStateService from "./AlertStateService";
+import IncidentAlertService from "./IncidentAlertService";
 import UserService from "./UserService";
 import CreatedByUser from "../Utils/Database/CreatedByUser";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -745,6 +746,24 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
           projectId: projectId.toString(),
           alertId: alertId.toString(),
         } as LogAttributes);
+      });
+
+      /*
+       * Opt-in reverse sync (Project.resolveIncidentWhenAllLinkedAlertsResolved):
+       * when all alerts linked to an open incident are resolved, resolve the
+       * incident automatically. Off by default; fire-and-forget.
+       */
+      IncidentAlertService.resolveLinkedIncidentsIfAllAlertsResolved({
+        projectId: projectId,
+        alertId: alertId,
+      }).catch((error: Error) => {
+        logger.error(
+          `Resolving linked incidents after alert resolved failed: ${error}`,
+          {
+            projectId: projectId.toString(),
+            alertId: alertId.toString(),
+          } as LogAttributes,
+        );
       });
     }
 

@@ -84,9 +84,38 @@ const RESPOND_FIRST_SWITCHES: Array<string> = [
   "enableSecurityCaseAiRespondsFirst",
 ];
 
+/*
+ * Automatic pull request switches for AI Insights and the five telemetry AI
+ * lanes: opening pull requests writes to a repository, so every project —
+ * new ones too — opts in explicitly while read-only insights stay on by
+ * default.
+ */
+const PULL_REQUEST_FIX_SWITCHES: Array<string> = [
+  "enableInsightFixTasks",
+  "enableAutomaticProfileRemediation",
+  "enableAutomaticTraceRemediation",
+  "enableAutomaticExceptionRemediation",
+  "enableAutomaticLogRemediation",
+  "enableAutomaticMetricRemediation",
+];
+
+/*
+ * Read-only telemetry insight discovery switches: column default is true so
+ * both existing and new projects see Insights pages enabled out of the box
+ * without granting code-change or pull-request access.
+ */
+const DEFAULT_ON_TELEMETRY_INSIGHT_SWITCHES: Array<string> = [
+  "enableProfileInsights",
+  "enableTraceInsights",
+  "enableExceptionInsights",
+  "enableLogInsights",
+  "enableMetricInsights",
+];
+
 // The switches a new project starts without.
 const OFF_FOR_NEW_PROJECTS: Array<string> = [
   ...FIX_SWITCHES,
+  ...PULL_REQUEST_FIX_SWITCHES,
   ...RESPOND_FIRST_SWITCHES,
 ];
 
@@ -98,17 +127,11 @@ const OFF_FOR_NEW_PROJECTS: Array<string> = [
 const APPROVAL_RULES: Array<string> = ["requireTwoApprovalsForRiskierFixes"];
 
 /*
- * The twelve switches, written out so a column dropped from the list fails
- * here. Triaging new security cases is read-only, like investigating new
- * incidents, so it starts on too. Finding and fixing slow code (Profiles ->
- * AI -> Settings) starts on as well: its fix is a pull request, which
- * changes no infrastructure and is never merged - the rule "turned on by
- * default" (Types/AI/TelemetryAi). So does finding and fixing slow and
- * failing operations (Traces -> AI -> Settings), for the same reason,
- * finding and fixing new and rising exceptions (Exceptions -> AI ->
- * Settings), finding and fixing error, missing and noisy logs (Logs -> AI
- * -> Settings), and improving metrics and adding missing ones (Metrics ->
- * AI -> Settings).
+ * The eight per-feature AI switches turned on by ProjectService for new
+ * projects (columns whose DB default stays false so existing projects keep
+ * their choices). Read-only telemetry insight switches default to true at
+ * the column level, and every automatic fixing / pull-request switch starts
+ * off until opted in.
  */
 const AI_SWITCHES: Array<NewProjectAiDefaultColumn> = [
   "enableAutomaticIncidentInvestigation",
@@ -122,12 +145,6 @@ const AI_SWITCHES: Array<NewProjectAiDefaultColumn> = [
   "enableAutomaticSecurityCaseResponse",
   "enableAutomaticPostmortemDraft",
   "enableAiInsights",
-  "enableInsightFixTasks",
-  "enableAutomaticProfileRemediation",
-  "enableAutomaticTraceRemediation",
-  "enableAutomaticExceptionRemediation",
-  "enableAutomaticLogRemediation",
-  "enableAutomaticMetricRemediation",
   "enableAutomaticDataSecurityAi",
   "autoArchiveNonActionableExceptions",
 ];
@@ -200,6 +217,7 @@ describe("NEW_PROJECT_AI_DEFAULT_COLUMNS", () => {
       "failedAiBalanceChargeNotificationSentToOwners",
       "notEnabledAiNotificationSentToOwners",
       "notifyStatusPageSubscribersOfNewIncidentsByDefault",
+      ...DEFAULT_ON_TELEMETRY_INSIGHT_SWITCHES,
       ...OFF_FOR_NEW_PROJECTS,
       ...APPROVAL_RULES,
     ];
@@ -298,6 +316,24 @@ describe("the automatic-fix switches", () => {
       for (const retired of RETIRED_PULL_REQUEST_SWITCHES) {
         expect(description).not.toContain(retired);
       }
+    },
+  );
+});
+
+describe("the read-only telemetry insight switches", () => {
+  it.each(DEFAULT_ON_TELEMETRY_INSIGHT_SWITCHES)(
+    "%s defaults to true in the column so existing and new projects see Insights right away",
+    (column: string) => {
+      const project: Project = new Project();
+      const metadata: ReturnType<Project["getTableColumnMetadata"]> =
+        project.getTableColumnMetadata(column);
+
+      expect(metadata?.type).toBe(TableColumnType.Boolean);
+      expect(metadata?.defaultValue).toBe(true);
+      expect(metadata?.required).toBe(true);
+      expect(
+        NEW_PROJECT_AI_DEFAULT_COLUMNS as ReadonlyArray<string>,
+      ).not.toContain(column);
     },
   );
 });

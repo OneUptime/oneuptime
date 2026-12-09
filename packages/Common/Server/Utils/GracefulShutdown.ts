@@ -30,6 +30,17 @@ import logger from "./Logger";
  * Handlers in the same tier run concurrently. Each handler is bounded by a
  * per-handler timeout, and the whole sequence by an overall deadline, so a
  * single hung handler can never wedge the shutdown.
+ *
+ * The overall deadline is the time the platform gives the process: the Helm
+ * chart and the Compose files set GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS from
+ * the pod's terminationGracePeriodSeconds (less its preStop sleep) or the
+ * service's stop_grace_period, less 5 seconds (#12921). A Workers handler -
+ * a queue worker finishing the jobs it runs - may use all of it but what
+ * the tiers after it are kept (SHUTDOWN_TIER_RESERVE_MS), so a worker pod
+ * given 90 seconds finishes a 60-second job instead of leaving it to run
+ * again once its lock runs out. Every other handler keeps the per-handler
+ * timeout. The shutdown ends with one line: at INFO when every handler
+ * finished, at ERROR with what it abandoned when one did not.
  */
 export enum ShutdownPriority {
   HttpServer = 10,
@@ -52,7 +63,36 @@ export const MAX_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS: number = 120_000;
 export const MIN_GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: number = 5_000;
 export const MAX_GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: number = 300_000;
 
+/*
+ * The least time the shutdown keeps for each tier while an earlier one runs
+ * long: what that tier needs once the deadline is near - waiting for the
+ * create chains, flushing the buffers, closing the pools, sending the last
+ * telemetry. 8 seconds after the Workers tier in all.
+ */
+export const SHUTDOWN_TIER_RESERVE_MS: Readonly<Record<number, number>> = {
+  [ShutdownPriority.BackgroundWork]: 2_000,
+  [ShutdownPriority.Buffers]: 3_000,
+  [ShutdownPriority.DataStores]: 1_000,
+  [ShutdownPriority.Telemetry]: 2_000,
+};
+
+/*
+ * Kept at the very end, so the last tier is done, and the line saying how
+ * the shutdown went is written, before the deadline forces the exit.
+ */
+export const SHUTDOWN_FINAL_MARGIN_MS: number = 500;
+
+/*
+ * The least time a handler is given, however near the deadline (or the
+ * per-handler timeout, when that is shorter).
+ */
+export const MIN_SHUTDOWN_HANDLER_BUDGET_MS: number = 1_000;
+
 const INTEGER_ENV_PATTERN: RegExp = /^\d+$/;
+
+function describeSeconds(ms: number): string {
+  return `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+}
 
 function parseClampedShutdownTimeoutMs(data: {
   envVar: string;
@@ -88,10 +128,32 @@ function parseClampedShutdownTimeoutMs(data: {
 
 export type ShutdownCallback = () => Promise<void> | void;
 
+export interface ShutdownHandlerOptions {
+  /*
+   * The work the handler still waits for, one entry each - a queue's
+   * running jobs, say - for the line that says what the shutdown abandoned
+   * when it stops waiting for the handler.
+   */
+  describeUnfinished?: () => Array<string>;
+}
+
 interface RegisteredShutdownHandler {
   name: string;
   priority: ShutdownPriority;
   callback: ShutdownCallback;
+  describeUnfinished?: (() => Array<string>) | undefined;
+}
+
+/*
+ * A shutdown the process starts itself, after an uncaught exception
+ * (ProcessFaults, #12922): it finishes and flushes what it can within a
+ * shorter deadline than the platform's, then exits with code 1.
+ */
+export interface ShutdownOptions {
+  // Used when shorter than GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS.
+  overallTimeoutMs?: number | undefined;
+  // What the process exits with once every handler is done; 0 by default.
+  exitCode?: number | undefined;
 }
 
 export default class GracefulShutdown {
@@ -100,6 +162,13 @@ export default class GracefulShutdown {
   private static isShuttingDown: boolean = false;
   private static started: Promise<void> | null = null;
   private static resolveStarted: (() => void) | null = null;
+
+  // What this shutdown gave up on, and which handlers failed, for its last line.
+  private static abandoned: Array<string> = [];
+  private static failed: Array<string> = [];
+
+  // The handlers running now, abandoned ones among them.
+  private static running: Set<RegisteredShutdownHandler> = new Set();
 
   /*
    * Whether a graceful shutdown has begun. Work that may otherwise wait a
@@ -180,9 +249,9 @@ export default class GracefulShutdown {
 
   /*
    * How long a single handler may run before we give up on it and move on.
-   * Defaults to 15s (configurable via GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS)
-   * so worker pods under Kubernetes terminationGracePeriodSeconds: 60 have
-   * room to drain in-flight jobs before DB/Redis pools close.
+   * Defaults to 15s (configurable via GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS).
+   * A Workers handler is not held to it: it may use what is left of the
+   * overall deadline but the later tiers' reserve (getHandlerBudgetMs).
    *
    * Resolved lazily on first read rather than at module load time so loading
    * GracefulShutdown never touches Logger (which participates in the
@@ -194,6 +263,8 @@ export default class GracefulShutdown {
    * Hard ceiling for the entire shutdown. Defaults to 45s (configurable via
    * GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS) so we force-exit cleanly ahead of
    * Kubernetes terminationGracePeriodSeconds: 60 instead of getting SIGKILLed.
+   * The Helm chart and the Compose files set it from the time they give the
+   * process (#12921).
    */
   private static overallTimeoutMs: number | null = null;
 
@@ -227,6 +298,7 @@ export default class GracefulShutdown {
     name: string,
     priority: ShutdownPriority,
     callback: ShutdownCallback,
+    options: ShutdownHandlerOptions = {},
   ): void {
     const existingIndex: number = this.handlers.findIndex(
       (handler: RegisteredShutdownHandler) => {
@@ -234,13 +306,65 @@ export default class GracefulShutdown {
       },
     );
 
+    const handler: RegisteredShutdownHandler = {
+      name,
+      priority,
+      callback,
+      describeUnfinished: options.describeUnfinished,
+    };
+
     if (existingIndex >= 0) {
-      this.handlers[existingIndex] = { name, priority, callback };
+      this.handlers[existingIndex] = handler;
     } else {
-      this.handlers.push({ name, priority, callback });
+      this.handlers.push(handler);
     }
 
     this.installSignalListeners();
+  }
+
+  /*
+   * Work a handler cut short itself - an HTTP request still running when
+   * the server's connections were closed - said in the shutdown's last
+   * line, with what the shutdown abandoned.
+   */
+  public static noteAbandoned(description: string): void {
+    if (this.isShuttingDown) {
+      this.abandoned.push(description);
+    }
+  }
+
+  /*
+   * How long a handler of this tier, starting now, may run: until the
+   * deadline less the time kept for the tiers after it, and, but for the
+   * Workers tier, no longer than the per-handler timeout. Never less than
+   * MIN_SHUTDOWN_HANDLER_BUDGET_MS, or the per-handler timeout when that is
+   * shorter: the deadline itself still ends the process.
+   */
+  public static getHandlerBudgetMs(data: {
+    priority: number;
+    now: number;
+    deadlineAt: number;
+  }): number {
+    const perHandlerTimeoutMs: number = this.getPerHandlerTimeoutMs();
+
+    let keptForLaterTiersMs: number = SHUTDOWN_FINAL_MARGIN_MS;
+
+    for (const [tier, reserveMs] of Object.entries(SHUTDOWN_TIER_RESERVE_MS)) {
+      if (Number(tier) > data.priority) {
+        keptForLaterTiersMs += reserveMs;
+      }
+    }
+
+    const leftMs: number = data.deadlineAt - keptForLaterTiersMs - data.now;
+    const capMs: number =
+      data.priority === ShutdownPriority.Workers
+        ? Number.POSITIVE_INFINITY
+        : perHandlerTimeoutMs;
+
+    return Math.max(
+      Math.min(MIN_SHUTDOWN_HANDLER_BUDGET_MS, perHandlerTimeoutMs),
+      Math.min(capMs, leftMs),
+    );
   }
 
   private static installSignalListeners(): void {
@@ -257,7 +381,10 @@ export default class GracefulShutdown {
     });
   }
 
-  public static async shutdown(signal: string): Promise<void> {
+  public static async shutdown(
+    signal: string,
+    options: ShutdownOptions = {},
+  ): Promise<void> {
     if (this.isShuttingDown) {
       /*
        * A second signal while we're already draining means the operator (or
@@ -270,15 +397,23 @@ export default class GracefulShutdown {
     }
 
     this.isShuttingDown = true;
+    this.abandoned = [];
+    this.failed = [];
+    this.running = new Set();
     this.resolveStarted?.();
     logger.info(
       `GracefulShutdown: received ${signal}. Draining ${this.handlers.length} handler(s)...`,
     );
 
-    const overallTimeoutMs: number = this.getOverallTimeoutMs();
+    const overallTimeoutMs: number = Math.min(
+      this.getOverallTimeoutMs(),
+      options.overallTimeoutMs ?? Number.POSITIVE_INFINITY,
+    );
+    const startedAt: number = Date.now();
+    const deadlineAt: number = startedAt + overallTimeoutMs;
     const forceExitTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
       logger.error(
-        `GracefulShutdown: exceeded ${overallTimeoutMs}ms overall deadline. Forcing exit.`,
+        `GracefulShutdown: exceeded ${overallTimeoutMs}ms overall deadline. Forcing exit.${this.describeStillRunning()}`,
       );
       return process.exit(1);
     }, overallTimeoutMs);
@@ -303,19 +438,94 @@ export default class GracefulShutdown {
           return handler.priority === currentTier;
         });
 
+      const budgetMs: number = this.getHandlerBudgetMs({
+        priority: currentTier,
+        now: Date.now(),
+        deadlineAt,
+      });
+
       // Handlers within a tier are independent, so run them concurrently.
       await Promise.all(
         handlersInTier.map((handler: RegisteredShutdownHandler) => {
-          return this.runHandlerWithTimeout(handler);
+          return this.runHandlerWithTimeout(handler, budgetMs);
         }),
       );
 
       tier = this.getNextTier(currentTier);
     }
 
+    const exitCode: number = options.exitCode ?? 0;
+
     clearTimeout(forceExitTimer);
-    logger.info("GracefulShutdown: all handlers complete. Exiting cleanly.");
-    return process.exit(0);
+    this.logHowItWent(Date.now() - startedAt, exitCode);
+    return process.exit(exitCode);
+  }
+
+  /*
+   * The shutdown's last line: at INFO when every handler finished; at ERROR,
+   * with the work it abandoned and the handlers that failed, when not - a
+   * line Compose's LOG_LEVEL=ERROR still shows.
+   */
+  private static logHowItWent(tookMs: number, exitCode: number): void {
+    if (this.abandoned.length === 0 && this.failed.length === 0) {
+      logger.info(
+        `GracefulShutdown: all handlers complete in ${describeSeconds(tookMs)}. ${
+          exitCode === 0 ? "Exiting cleanly." : `Exiting with code ${exitCode}.`
+        }`,
+      );
+      return;
+    }
+
+    const parts: Array<string> = [];
+
+    if (this.abandoned.length > 0) {
+      parts.push(`abandoned ${this.abandoned.join("; ")}`);
+    }
+
+    if (this.failed.length > 0) {
+      parts.push(`failed: ${this.failed.join(", ")}`);
+    }
+
+    logger.error(
+      `GracefulShutdown: shutdown in ${describeSeconds(tookMs)}; ${parts.join("; ")}. Exiting.`,
+    );
+  }
+
+  // What a handler still waits for, as `${leadIn}a, b`, or "".
+  private static describeUnfinishedOf(
+    handler: RegisteredShutdownHandler,
+    leadIn: string,
+  ): string {
+    if (!handler.describeUnfinished) {
+      return "";
+    }
+
+    try {
+      const unfinished: Array<string> = handler.describeUnfinished();
+
+      if (unfinished.length === 0) {
+        return "";
+      }
+
+      return `${leadIn}${unfinished.join(", ")}`;
+    } catch {
+      return "";
+    }
+  }
+
+  // " Still running: a, with x, y; b." for the deadline's line, or "".
+  private static describeStillRunning(): string {
+    const stillRunning: Array<string> = [...this.running].map(
+      (handler: RegisteredShutdownHandler) => {
+        return `${handler.name}${this.describeUnfinishedOf(handler, ", with ")}`;
+      },
+    );
+
+    if (stillRunning.length === 0) {
+      return "";
+    }
+
+    return ` Still running: ${stillRunning.join("; ")}.`;
   }
 
   /*
@@ -342,19 +552,24 @@ export default class GracefulShutdown {
 
   private static async runHandlerWithTimeout(
     handler: RegisteredShutdownHandler,
+    budgetMs: number,
   ): Promise<void> {
     logger.debug(`GracefulShutdown: running handler "${handler.name}"...`);
 
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const perHandlerTimeoutMs: number = this.getPerHandlerTimeoutMs();
+    this.running.add(handler);
+
     const timeout: Promise<void> = new Promise<void>((resolve: () => void) => {
       timer = setTimeout(() => {
         logger.warn(
-          `GracefulShutdown: handler "${handler.name}" exceeded ${perHandlerTimeoutMs}ms. Moving on.`,
+          `GracefulShutdown: handler "${handler.name}" exceeded ${budgetMs}ms. Moving on.`,
+        );
+        this.abandoned.push(
+          `${handler.name} after ${describeSeconds(budgetMs)}${this.describeUnfinishedOf(handler, ", still running: ")}`,
         );
         return resolve();
-      }, perHandlerTimeoutMs);
+      }, budgetMs);
       timer.unref();
     });
 
@@ -363,8 +578,11 @@ export default class GracefulShutdown {
         await handler.callback();
         logger.debug(`GracefulShutdown: handler "${handler.name}" done.`);
       } catch (err) {
+        this.failed.push(handler.name);
         logger.error(`GracefulShutdown: handler "${handler.name}" failed:`);
         logger.error(err);
+      } finally {
+        this.running.delete(handler);
       }
     })();
 

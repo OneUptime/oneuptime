@@ -26,10 +26,12 @@ const {
   hasDirective,
   locationRegexSource,
   resolveLocation,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 
-const template = readTemplate();
+// OneUptime's own server blocks: the OTLP over gRPC port's is not one (#12977).
+const template = withoutOtlpGrpcPort(readTemplate());
 const nginxConf = readNginxConf();
 
 const serverBlocks = getServerBlocks(template);
@@ -989,9 +991,10 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
 
       checked++;
 
+      // (and the kept answer's X-Request-Id, for this request's: #12828)
       assert.deepEqual(
         getDirectives(location.body, "proxy_hide_header"),
-        ["proxy_hide_header Cache-Control;"],
+        ["proxy_hide_header Cache-Control;", "proxy_hide_header X-Request-Id;"],
         `location ${location.spec} adds an immutable Cache-Control on top of the upstream's own instead of replacing it, so browsers keep the upstream max-age=0`,
       );
     }
@@ -1822,6 +1825,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
       assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
       assert.deepEqual(getDirectives(location.body, "proxy_hide_header"), [
         "proxy_hide_header Cache-Control;",
+        "proxy_hide_header X-Request-Id;",
       ]);
       assert.deepEqual(getDirectives(location.body, "proxy_http_version"), [
         "proxy_http_version 1.1;",
@@ -1835,7 +1839,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
 // ---------------------------------------------------------------------------
 
 const AI_GENERATION_LOCATION_SPEC =
-  '~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
+  '~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
 
 const CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC =
   '~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)"';
@@ -1895,6 +1899,8 @@ test("the AI /api ingress waits out a synchronous AI generation while regular /a
     "/api/scheduled-maintenance/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
     "/api/ai-chat/send-message",
     "/api/ai-insight/triage-run",
+    "/api/external-mcp-server/test",
+    "/api/llm-provider/test",
     "/api/data-observability/checks/suggest",
     "/api/detection-rule/draft-with-ai",
     "/api/telemetry-exception/ai-explanation/00000000-0000-4000-8000-000000000000",
@@ -1907,11 +1913,17 @@ test("the AI /api ingress waits out a synchronous AI generation while regular /a
     );
   }
 
-  assert.equal(
-    resolveLocation(locations, "/api/incident/get-list").spec,
-    "/api",
-    "regular /api traffic must stay on location /api (60s default timeout)",
-  );
+  for (const regularApiPath of [
+    "/api/incident/get-list",
+    "/api/external-mcp-server/get-list",
+    "/api/llm-provider/get-list",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, regularApiPath).spec,
+      "/api",
+      `${regularApiPath} must stay on location /api (60s default timeout)`,
+    );
+  }
 
   for (const domainResource of [
     "status-page-domain",

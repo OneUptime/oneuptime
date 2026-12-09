@@ -19,7 +19,7 @@ RunCron(
       await DiscoveryImportRunner.sweep();
     } catch (error) {
       logger.error("Discovery import: the sweep of stalled imports failed.");
-      logger.error(error);
+      throw error;
     }
   },
 );

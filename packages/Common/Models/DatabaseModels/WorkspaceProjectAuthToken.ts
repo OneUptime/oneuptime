@@ -233,10 +233,34 @@ export interface MattermostMiscData extends MiscData {
   removedTeams?: Array<MattermostConnectionTeam> | undefined;
 }
 
+export type MatrixRoomVisibility = "private" | "public";
+
+/*
+ * A project's Matrix connection: the homeserver it talks to, the bot user it
+ * posts as, default visibility for auto-created war rooms, an optional web
+ * client base URL (for example Element, Tchap, or BwMessenger), and whether
+ * an Appservice HS token is configured for inbound commands. The bot's access
+ * token and Appservice HS token are NOT part of this - they live only in the
+ * server-only encrypted `authToken` column. miscData is readable by every
+ * project Viewer, so it never holds credentials.
+ */
+export interface MatrixMiscData extends MiscData {
+  // The homeserver's base URL, with no trailing slash: https://matrix.internal.gov
+  homeserverUrl: string;
+  // The bot's full Matrix user ID: @oneuptime:internal.gov
+  botUserId: string;
+  botDisplayName?: string | undefined;
+  defaultRoomVisibility?: MatrixRoomVisibility | undefined;
+  // Optional web client base URL (e.g., https://element.internal.gov) for room deep links.
+  webClientUrl?: string | undefined;
+  appserviceConfigured?: boolean | undefined;
+}
+
 export type WorkspaceMiscData =
   | SlackMiscData
   | MicrosoftTeamsMiscData
-  | MattermostMiscData;
+  | MattermostMiscData
+  | MatrixMiscData;
 
 /*
  * Keys that older releases wrote into miscData and that must never be served
@@ -512,6 +536,67 @@ class WorkspaceProjectAuthToken extends BaseModel {
     nullable: false,
   })
   public miscData?: MiscData = undefined;
+
+  /*
+   * Since when the workspace has refused every post OneUptime makes with
+   * this connection (#12939): Slack answered token_revoked, the app was
+   * uninstalled, Microsoft Teams answered 401. Written by OneUptime as it
+   * posts, or at once when Slack says the app was uninstalled; the next
+   * post that goes out, or connecting again, clears it. Read by everyone
+   * who reads the connection: the project's Slack and Microsoft Teams
+   * pages say "Not working since".
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Broken Since",
+    description:
+      "Since when the workspace has refused every post OneUptime makes with this connection, for example because the app was uninstalled or its token revoked. Empty while the connection works. Written by OneUptime; connecting again clears it.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+    unique: false,
+  })
+  public brokenSince?: Date = undefined;
+
+  // What the workspace said when it refused, in its own words: "token_revoked".
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Broken Reason",
+    description:
+      "What the workspace answered when it refused OneUptime's posts, in its own words, for example token_revoked. Empty while the connection works.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+    unique: false,
+  })
+  public brokenReason?: string = undefined;
 
   @ColumnAccessControl({
     create: [

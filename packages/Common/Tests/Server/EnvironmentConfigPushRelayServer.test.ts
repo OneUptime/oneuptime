@@ -208,8 +208,16 @@ describe("the shipped defaults", () => {
     expect(exampleEnvLine(VARIABLE)).toBe(`${VARIABLE}=`);
   });
 
-  it("config.example.env ships billing off, so a stock install is no relay", () => {
-    expect(exampleEnvLine("BILLING_ENABLED")).toBe("BILLING_ENABLED=false");
+  /*
+   * config.example.env leaves BILLING_ENABLED to config.cloud.example.env
+   * (#12851): a new config.env does not set it, and Docker Compose's
+   * default is off.
+   */
+  it("a stock install runs with billing off, so it is no relay", () => {
+    expect(exampleEnvLine("BILLING_ENABLED")).toBeNull();
+    expect(readRepoFile("docker-compose.base.yml")).toContain(
+      "BILLING_ENABLED: ${BILLING_ENABLED:-false}",
+    );
     expect(
       readPushNotificationRelayServerEnabled({
         value: "",

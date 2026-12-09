@@ -4,7 +4,7 @@
  *
  * The collector renamed seven of the components the chart's configs use, and
  * its own OTLP HTTP exporter, and keeps each old type as a deprecated alias:
- * 0.165.0, the chart's pin, warns about every one on every start, and a later
+ * 0.166.0, the chart's pin, warns about every one on every start, and a later
  * release drops it and refuses the config. A collector before a rename knows
  * only the old type and refuses a whole config that names the new one. The
  * chart renders configs for the collector it pins and for the 0.96.0 a
@@ -25,7 +25,7 @@ const TEMPLATES = path.join(
 );
 const TEMPLATE_COMMENT = /\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\}\}/g;
 
-const PINNED = "otel/opentelemetry-collector-contrib:0.165.0";
+const PINNED = "otel/opentelemetry-collector-contrib:0.166.0";
 const REUSE_VALUES = "otel/opentelemetry-collector-contrib:0.96.0";
 
 function readTemplate(file) {

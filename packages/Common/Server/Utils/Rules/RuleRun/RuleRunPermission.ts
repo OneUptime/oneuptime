@@ -3,6 +3,7 @@ import DatabaseBaseModel, {
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ServiceLevelObjectiveMonitorRule from "../../../../Models/DatabaseModels/ServiceLevelObjectiveMonitorRule";
 import StatusPageMonitorRule from "../../../../Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "../../../../Models/DatabaseModels/StatusPageMonitorGroupRule";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
@@ -61,6 +62,7 @@ import RuleRunRegistry, {
  */
 const SYNC_RULE_MODEL_TYPES: Record<SyncRuleRunType, DatabaseBaseModelType> = {
   [RuleRunType.StatusPageMonitorRule]: StatusPageMonitorRule,
+  [RuleRunType.StatusPageMonitorGroupRule]: StatusPageMonitorGroupRule,
   [RuleRunType.ServiceLevelObjectiveMonitorRule]:
     ServiceLevelObjectiveMonitorRule,
 };

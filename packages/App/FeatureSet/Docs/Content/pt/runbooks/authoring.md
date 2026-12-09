@@ -121,7 +121,7 @@ Um servidor cujo certificado ele mesmo assinou, ou que sua própria CA assinou, 
 Quando muitas etapas chamam serviços que sua própria CA assinou, guarde o certificado dela em uma [variável de runbook](/docs/runbooks/variables) e escreva apenas `{{global.variables.INTERNAL_CA}}` em **Certificado da CA**. A etapa lê a variável toda vez que é executada, então, quando a CA muda, você muda a variável uma única vez. Uma variável comum basta, pois um certificado não é um segredo; uma secreta também funciona, e fica oculta no que a etapa registra. Uma variável que não existe, ou que não contém nenhum certificado, faz a etapa falhar antes que algo seja enviado, e o erro nomeia a variável. Enquanto **Permitir certificados autoassinados** estiver ativado, a etapa não lê a variável.
 
 > [!TIP]
-> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `NODE_EXTRA_CA_CERTS` nos seus contêineres.
+> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `TRUSTED_CA_CERTIFICATES_FILE` no Docker Compose, ou `ssl.trustedCaBundle` no Kubernetes. Veja [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora).
 
 Pela API e pelo Terraform, o interruptor é o `allowSelfSignedCertificates` da configuração da etapa, `true` ou `false`, e o certificado da CA é o seu `caCertificate`: o PEM como texto, ou uma única referência de variável. Um salvamento é recusado quando `caCertificate` não é nenhum dos dois, ou contém uma chave privada.
 
@@ -220,6 +220,8 @@ Peça à IA para analisar, resumir ou decidir algo no meio da execução. A resp
 | **Incluir o contexto do gatilho** | Se ligado, a IA vê o que iniciou a execução: o incidente, alerta ou evento de manutenção vinculado (descrição, severidade, estado atual, monitores afetados, causa raiz, histórico de estados e notas públicas), ou quem executou o runbook manualmente. |
 
 Para manter uma pessoa no circuito, ligue **Exigir aprovação** na etapa que vem depois de uma etapa de IA: a IA analisa, alguém lê a resposta, e a etapa de remediação só roda depois que essa pessoa a aprova.
+
+Quando o projeto tem [Servidores MCP externos](/docs/ai/external-mcp-servers) habilitados, uma etapa de IA pode listar e chamar as ferramentas somente leitura deles — tanto as que o servidor marca como somente leitura quanto as que um Administrador do projeto marcou como somente leitura — durante a execução. Ferramentas que podem alterar algo nunca são chamadas em uma etapa de IA porque não há cartão de aprovação por chamada; coloque alterações em uma etapa posterior com **Exigir aprovação** ligado, ou aprove-as no Pergunte à IA.
 
 **O que a IA nunca vê.** A resposta de uma etapa de IA fica guardada como saída da etapa na execução, e as execuções podem ser lidas por qualquer pessoa com permissão de leitura de runbooks, um público maior que o do incidente. Por isso o contexto do gatilho deixa de fora as **notas internas privadas** e as **mensagens de canais do Slack e do Microsoft Teams**. A saída das etapas anteriores é analisada em busca de segredos (tokens, chaves, credenciais), que são ocultados antes do envio ao modelo. Imagens incorporadas e dados codificados longos, como uma captura de tela colada na descrição de um incidente, também ficam de fora, com uma nota curta no lugar.
 

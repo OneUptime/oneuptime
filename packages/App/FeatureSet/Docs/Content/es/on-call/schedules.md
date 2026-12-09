@@ -10,6 +10,7 @@ Una programación de guardia decide quién está de guardia en cada momento. Las
 - [Capas](#capas): Apila rotaciones, limita las horas de guardia y añade cobertura de respaldo.
 - [Cuando alguien está ausente](#cuando-alguien-está-ausente): Omitir a alguien en la rotación hasta que vuelva.
 - [Festivos](#festivos): Guarda los festivos de tu equipo una sola vez y deja una capa sin guardia en ellos.
+- [Horario de guardia](#horario-de-guardia): Indica que una programación solo debe tener a alguien de guardia durante las horas activas de sus capas.
 - [API y Terraform](#crear-programaciones-con-la-api-o-terraform): Crea programaciones y sus rotaciones como código.
 :::
 
@@ -132,6 +133,21 @@ En cada festivo, desde el inicio del día hasta su final en el reloj de la progr
 
 Por ejemplo, una capa de guardia de lunes a viernes de 08:00 a 16:00 en Europe/Copenhagen, sin guardia en un calendario que incluye el 25 de diciembre, no tiene a nadie de guardia el viernes 25 de diciembre de 2026, y vuelve a estar de guardia desde las 08:00 del lunes 28 de diciembre. Una regla de guardia que solo avisa en horario laboral puede dejar fuera los mismos festivos: consulta [Reglas y ajustes de alertas](/docs/alerts/settings) y [Configuración y automatización de incidentes](/docs/incidents/settings).
 
+## Horario de guardia
+
+Una programación cubre las 24 horas salvo que se indique lo contrario: cualquier momento en que nadie esté de guardia en ella es un hueco de cobertura. Para un equipo de guardia solo en horario de oficina, cuyas capas están activas de lunes a viernes de 08:00 a 16:00, eso convierte cada tarde y cada fin de semana en un hueco.
+
+Para tener a alguien de guardia solo durante las horas activas de las capas, abre la **Vista general** de la programación y activa **Solo durante las horas activas de las capas** en la tarjeta **Horario de guardia**. Se guarda en cuanto lo cambias, y está desactivado en todas las programaciones hasta que lo activas. El horario de guardia de la programación son entonces las horas en que al menos una de sus capas está activa: las **Horas activas** de cada capa, desde que empieza la capa, sin sus **Festivos**. Fuera de ellas es fuera de horario, cuando no debe haber nadie de guardia:
+
+- La programación final dice **Fuera de horario** y hasta cuándo, en lugar de un hueco, y cuenta solo el horario de guardia cuando dice cuánto está cubierto.
+- La **Cronología de la programación** no dibuja ningún hueco fuera del horario de guardia, y dice **Fuera de horario** bajo el nombre de la programación.
+- La lista **Programaciones de guardia** y las políticas de guardia que avisan a través de la programación también dicen **Fuera de horario**, y la salud de la configuración no la cuenta como una programación sin nadie de guardia.
+- Un hueco dentro del horario de guardia sigue siendo un hueco, y se avisa de él como antes.
+
+Ningún aviso se pierde por estar fuera de horario. Cuando un aviso pasa por todas las reglas de escalado sin llegar a nadie mientras una programación a la que avisan sus reglas está fuera de horario, su ejecución espera como **Esperando**, dice cuándo empiezan los avisos y vuelve a avisar desde la primera regla de escalado cuando empieza el horario de guardia de la programación. Si el incidente o la alerta se reconoce o se resuelve antes, la ejecución termina sin avisar. Un aviso de prueba no espera: muestra lo que haría un aviso ahora.
+
+Un horario de guardia que no vuelve a empezar en los próximos 62 días no es fuera de horario: si entonces no hay nadie de guardia, es un hueco. Mientras una programación cubre las 24 horas, su programación final y su página **Capas** indican cuándo sus huecos caen fuera de las horas activas de las capas, con un enlace al interruptor.
+
 ## Crear programaciones con la API o Terraform
 
 Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`; sus capas y las personas que contienen son los recursos `/api/on-call-duty-schedule-layer` y `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Las programaciones de guardia son el recurso `/api/on-call-duty-policy-schedule`
 - Una programación creada sin ellos no tiene capas, como antes; el recurso de programaciones de Terraform no los envía.
 - Una capa creada sin `rotation` hace el relevo cada semana, y una sin `restrictionTimes` está de guardia a todas horas, como empieza una capa nueva en el panel.
 - Los calendarios de festivos son el recurso `/api/holiday-calendar`, y sus festivos, el recurso `/api/holiday`: el `startsOn` y el `endsOn` de un festivo son fechas como `2026-12-25`, y el `calendarUrl` de un calendario, su enlace iCal, se puede escribir pero nunca se devuelve al leerlo. El `holidayCalendarId` de una capa es el calendario en cuyos festivos no está de guardia; `null` la vuelve a poner de guardia en festivos.
+- El `coversOnlyActiveHours` de una programación, `false` salvo que se indique, es `true` cuando solo debe haber alguien de guardia durante las horas activas de sus capas. `rosterOffHoursUntil` es de solo lectura: mientras la programación está fuera de horario, indica cuándo empieza su horario de guardia.
 - Los `restrictionTimes` de una capa, sus horas activas, nombran su tipo en `restrictionType`: `None` (de guardia a todas horas), `Daily` o `Weekly`. También se lee `restictionType`, su grafía antigua sin la segunda "r", y cada respuesta lleva el tipo en ambas, así que un cliente o una configuración de Terraform escritos con cualquiera de ellas siguen funcionando; la capa se guarda con `restrictionType`. `restictionType` en las respuestas está obsoleto: las respuestas lo llevan hasta la primera versión principal publicada el 1 de junio de 2027 o después, y las escrituras siempre lo leerán. Escribe `restrictionType`.
 - Una franja `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, está de guardia los días que nombra: su `startTime` y su `endTime` deben caer en su `startDay` y su `endDay` en la zona horaria de la programación. Una franja cuya hora cae en otro día se rechaza con un `400` que nombra la franja, el día en que cae su hora y una hora del día nombrado para enviar en su lugar. Un día que se omite es el día en que cae su hora. Una franja que se devuelve exactamente como la tiene la capa no se vuelve a juzgar, así que un cliente que lee una capa y la vuelve a escribir no se rechaza por ello. En una programación sin zona horaria, cuyas horas se leen en la del servidor, una hora solo se rechaza cuando no cae en su día en ninguna zona horaria.
 - Al actualizar OneUptime, cada franja guardada cuyas horas caen en días distintos de los que nombra, y en ninguna zona horaria en esos días, se mueve a los días que nombra a la misma hora del día, y se vuelve a calcular quién está de guardia. Una franja cuyas horas caen en sus días en otra zona horaria, como puede pasar con una fijada en otra zona o guardada antes de que cambiara la zona horaria de su programación, se deja como está, avisando como hasta ahora, y se marca con **Horas activas por revisar**.

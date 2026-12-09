@@ -47,6 +47,9 @@ const LONE_SURROGATE: RegExp =
 // A character outside base64's alphabet, before its padding.
 const NOT_BASE64: RegExp = /[^A-Za-z0-9+/]/g;
 
+// Base64 as encrypt writes it: the alphabet, then at most two "=".
+const CANONICAL_BASE64: RegExp = /^[A-Za-z0-9+/]+={0,2}$/;
+
 export default class SaltedAES {
   /*
    * The passphrase for a secret, as Encryption has always made it: the
@@ -145,6 +148,68 @@ export default class SaltedAES {
     }
 
     return utf8.toString("utf8");
+  }
+
+  /*
+   * The text `text` holds when `passphrase` is the one it was written with,
+   * or null when it is not. Never throws.
+   *
+   * decrypt reads a value as crypto-js did, and so reads a wrong key's value
+   * as "" most of the time, and now and then as a few characters of garbage
+   * (#12874): nothing in it says the key was wrong. This reads only what
+   * encrypt writes: canonical base64 of the "Salted__" header, a salt, and
+   * whole AES blocks whose PKCS#7 padding is valid and whose text is UTF-8.
+   * A wrong key's last block ends in valid padding about once in 256, and
+   * the text before it is UTF-8 far less often still, so a wrong key reads
+   * as null all but always, where the right one always reads the text.
+   *
+   * What tells whether a key is the one a value was written with
+   * (Encryption.readsWith): ENCRYPTION_SECRET's key check
+   * (EncryptionKeyCheck), and the key each value is under while a rotation
+   * re-encrypts them.
+   */
+  public static decryptStrict(text: string, passphrase: Buffer): string | null {
+    if (
+      typeof text !== "string" ||
+      text.length % 4 !== 0 ||
+      !CANONICAL_BASE64.test(text)
+    ) {
+      return null;
+    }
+
+    const data: Buffer = Buffer.from(text, "base64");
+    const ciphertextStart: number = SALTED_HEADER.length + SALT_LENGTH;
+    const ciphertextLength: number = data.length - ciphertextStart;
+
+    if (
+      ciphertextLength <= 0 ||
+      ciphertextLength % BLOCK_LENGTH !== 0 ||
+      !data.subarray(0, SALTED_HEADER.length).equals(SALTED_HEADER)
+    ) {
+      return null;
+    }
+
+    try {
+      const { key, iv }: { key: Buffer; iv: Buffer } = SaltedAES.keyAndIv(
+        passphrase,
+        data.subarray(SALTED_HEADER.length, ciphertextStart),
+      );
+      const decipher: crypto.Decipheriv = crypto.createDecipheriv(
+        "aes-256-cbc",
+        key,
+        iv,
+      );
+
+      // OpenSSL's own PKCS#7 check: final() throws on padding that is not.
+      const plain: Buffer = Buffer.concat([
+        decipher.update(data.subarray(ciphertextStart)),
+        decipher.final(),
+      ]);
+
+      return isUtf8(plain) ? plain.toString("utf8") : null;
+    } catch {
+      return null;
+    }
   }
 
   /*

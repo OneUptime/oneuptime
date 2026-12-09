@@ -139,6 +139,7 @@ const SortableHeader: FunctionComponent<{
   dotClassName?: string | undefined;
   resize?: ColumnResize | undefined;
 }): ReactElement => {
+  const translator: Translator = useTranslator();
   const alignRight: boolean = props.align !== "left";
 
   return (
@@ -169,7 +170,8 @@ const SortableHeader: FunctionComponent<{
         ) : (
           <></>
         )}
-        <span>{props.label}</span>
+        {/* "Project", each signal's name, "Last hour": in the reader's language (#12803). */}
+        <span>{translator.translateText(props.label) || props.label}</span>
         {/*
          * Geometric shapes rather than arrows: the obvious "↕" carries an
          * emoji presentation by default and renders as a full-colour glyph in

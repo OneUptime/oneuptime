@@ -115,6 +115,23 @@ beforeEach(() => {
       ];
       return new HTTPResponse(200, {}, {}) as never;
     });
+  jest
+    .spyOn(ModelAPI, "updateById")
+    .mockImplementation(async (data: { id: ObjectID; data: unknown }) => {
+      const patch: Partial<SecurityTelemetrySource> =
+        data.data as Partial<SecurityTelemetrySource>;
+      stored = stored.map((item: SecurityTelemetrySource) => {
+        if (item.id?.toString() === data.id.toString()) {
+          return source(item.kind!, {
+            ...item,
+            ...patch,
+          });
+        }
+
+        return item;
+      });
+      return new HTTPResponse(200, {}, {}) as never;
+    });
 });
 
 afterEach(() => {
@@ -158,7 +175,7 @@ describe("Your OneUptime data - Cloud audit logs", () => {
     expect(cloudSwitch()).toHaveAttribute("aria-checked", "false");
     expect(
       screen.getByText(
-        "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.",
+        "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.",
       ),
     ).toBeInTheDocument();
   });
@@ -424,5 +441,153 @@ describe("Your OneUptime data - Network flows and OneUptime's own probes", () =>
         `security-telemetry-source-own-probe-traffic-${FLOWS}`,
       ),
     ).toBeNull();
+  });
+});
+
+describe("Your OneUptime data - status pills, Turn all on and permission lock", () => {
+  test("shows status pills for Watching, Off, No cloud account, Enterprise Edition and Failed", async () => {
+    cloudConnections = 0;
+    stored = [
+      source(SecurityTelemetrySourceKind.Traces, { isEnabled: true }),
+      source(SecurityTelemetrySourceKind.NetworkFlows, {
+        isEnabled: true,
+        lastError: "ClickHouse timed out",
+      }),
+      source(SecurityTelemetrySourceKind.RumSessions, { isEnabled: false }),
+      source(SecurityTelemetrySourceKind.CloudAudit, { isEnabled: true }),
+    ];
+
+    await renderCard();
+
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-pill-${SecurityTelemetrySourceKind.Traces}`,
+      ),
+    ).toHaveTextContent("Watching");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-pill-${SecurityTelemetrySourceKind.NetworkFlows}`,
+      ),
+    ).toHaveTextContent("Failed");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-pill-${SecurityTelemetrySourceKind.AuditLog}`,
+      ),
+    ).toHaveTextContent("Enterprise Edition");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-pill-${SecurityTelemetrySourceKind.RumSessions}`,
+      ),
+    ).toHaveTextContent("Off");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-pill-${SecurityTelemetrySourceKind.CloudAudit}`,
+      ),
+    ).toHaveTextContent("No cloud account");
+  });
+
+  test("flipping a switch shows inline Saved confirmation beside its row", async () => {
+    cloudConnections = 1;
+    await renderCard();
+
+    await act(async () => {
+      fireEvent.click(cloudSwitch());
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`security-telemetry-source-saving-${CLOUD}`),
+      ).toHaveTextContent("Saved");
+    });
+    expect(
+      screen.getByTestId(`security-telemetry-source-pill-${CLOUD}`),
+    ).toHaveTextContent("Watching");
+  });
+
+  test("Turn all on enables every off available source (creating missing and updating disabled ones) and then hides itself", async () => {
+    cloudConnections = 1;
+    stored = [
+      source(SecurityTelemetrySourceKind.Traces, { isEnabled: true }),
+      source(SecurityTelemetrySourceKind.NetworkFlows, { isEnabled: false }),
+    ];
+
+    await renderCard();
+
+    const turnAllOnButton: HTMLElement = screen.getByTestId(
+      "security-telemetry-sources-turn-all-on",
+    );
+    expect(turnAllOnButton).toHaveTextContent("Turn all on");
+
+    await act(async () => {
+      fireEvent.click(turnAllOnButton);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("security-telemetry-sources-turn-all-on"),
+      ).toBeNull();
+    });
+
+    // NetworkFlows was updated; RumSessions and CloudAudit were created; Traces was already on; AuditLog is Enterprise-only.
+    expect(ModelAPI.updateById).toHaveBeenCalledTimes(1);
+    expect(ModelAPI.create).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-saving-${SecurityTelemetrySourceKind.NetworkFlows}`,
+      ),
+    ).toHaveTextContent("Saved");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-saving-${SecurityTelemetrySourceKind.RumSessions}`,
+      ),
+    ).toHaveTextContent("Saved");
+    expect(
+      screen.getByTestId(
+        `security-telemetry-source-saving-${SecurityTelemetrySourceKind.CloudAudit}`,
+      ),
+    ).toHaveTextContent("Saved");
+  });
+
+  test("Turn all on is hidden when all available sources are already on", async () => {
+    cloudConnections = 1;
+    stored = [
+      source(SecurityTelemetrySourceKind.Traces),
+      source(SecurityTelemetrySourceKind.NetworkFlows),
+      source(SecurityTelemetrySourceKind.RumSessions),
+      source(SecurityTelemetrySourceKind.CloudAudit),
+    ];
+
+    await renderCard();
+
+    expect(
+      screen.queryByTestId("security-telemetry-sources-turn-all-on"),
+    ).toBeNull();
+  });
+
+  test("shows a single top-level lock notice and hides Turn all on when the reader cannot edit", async () => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: "You need Security Admin to change this.",
+    });
+
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <SecurityTelemetrySourcesCard />
+        </MemoryRouter>,
+      );
+    });
+
+    const notice: HTMLElement = await screen.findByTestId(
+      `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-disabled-reason`,
+    );
+    expect(notice).toHaveTextContent("You need Security Admin to change this.");
+    expect(
+      screen.queryByTestId("security-telemetry-sources-turn-all-on"),
+    ).toBeNull();
+    expect(cloudSwitch()).toHaveAttribute("aria-disabled", "true");
+    expect(cloudSwitch().getAttribute("aria-describedby")).toContain(
+      `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-disabled-reason`,
+    );
   });
 });

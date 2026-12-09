@@ -1173,10 +1173,11 @@ describe("what an event affects", () => {
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
       "Connect a workspace",
     ]);
     expect(affects).toContain(
-      "the Slack, Microsoft Teams and Mattermost rules under **Workspace** post it to your channels.",
+      "the Slack, Microsoft Teams, Mattermost and Matrix rules under **Workspace** post it to your channels.",
     );
   });
 });

@@ -23,8 +23,8 @@ import { getJestSpyOn } from "../../Spy";
  * reader's language already (isPlaceholderTranslated) and the card draws
  * them as given.
  *
- * Here Settings > Telegram, with nothing set up, in the Admin Dashboard's
- * Spanish - its "Not configured" worded "Red" - shows "Red" for each empty
+ * Here Settings > Call and SMS, with nothing set up, in the Admin Dashboard's
+ * Spanish - its "None" worded "Red" - shows "Red" for each empty
  * field, never "Rojo".
  */
 
@@ -80,7 +80,7 @@ jest.mock(
   },
 );
 
-import SettingsTelegram from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Telegram/Index";
+import SettingsCallSMS from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import ObjectID from "../../../Types/ObjectID";
@@ -114,10 +114,10 @@ const SPANISH: Locale = JSON.parse(
 const ONCE: string = "Red";
 const TWICE: string = "Rojo";
 
-// The Admin Dashboard's Spanish, its "Not configured" worded "Red".
+// The Admin Dashboard's Spanish, its "None" worded "Red".
 const TEST_SPANISH: Locale = {
   ...SPANISH,
-  common: { ...(SPANISH["common"] as Locale), notConfigured: ONCE },
+  common: { ...(SPANISH["common"] as Locale), none: ONCE },
 };
 
 interface ItemCall {
@@ -125,7 +125,7 @@ interface ItemCall {
   id: ObjectID;
 }
 
-// Telegram, with nothing set up.
+// Call and SMS, with nothing set up.
 async function answerGetItem(options: unknown): Promise<unknown> {
   const call: ItemCall = options as ItemCall;
   const item: BaseModel = new call.modelType();
@@ -184,7 +184,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("Settings > Telegram, with nothing set up, in Spanish", () => {
+describe("Settings > Call and SMS, with nothing set up, in Spanish", () => {
   test("the page's word for an empty value is another English key: Red reads Rojo looked up again", () => {
     expect(
       translation.t(ONCE, {
@@ -198,12 +198,12 @@ describe("Settings > Telegram, with nothing set up, in Spanish", () => {
   test("each empty field reads the page's word, looked up once: Red, never Rojo", async () => {
     render(
       <I18nextProvider i18n={translation}>
-        <SettingsTelegram />
+        <SettingsCallSMS />
       </I18nextProvider>,
     );
     await settle();
 
-    // The bot's token, its username and the webhook's secret.
+    // The Twilio Account SID, primary phone number, and secondary phone numbers.
     await waitFor(
       () => {
         expect(
@@ -220,9 +220,9 @@ describe("Settings > Telegram, with nothing set up, in Spanish", () => {
       screen.getByText(
         (
           ((TEST_SPANISH["pages"] as Locale)["settings"] as Locale)[
-            "telegram"
+            "callSms"
           ] as Locale
-        )["configCardTitle"] as string,
+        )["cardTitle"] as string,
       ),
     ).toBeInTheDocument();
   });

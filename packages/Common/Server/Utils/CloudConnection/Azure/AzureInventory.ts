@@ -125,6 +125,8 @@ export const AZURE_NETWORK_SECURITY_GROUP_TYPE: string =
 const AZURE_MANAGED_CLUSTER_TYPE: string =
   "Microsoft.ContainerService/managedClusters";
 const AZURE_LOAD_BALANCER_TYPE: string = "Microsoft.Network/loadBalancers";
+const AZURE_PRIVATE_ENDPOINT_TYPE: string =
+  "Microsoft.Network/privateEndpoints";
 
 /*
  * The types the inventory lists that publish no metrics of their own
@@ -176,6 +178,8 @@ export function buildAzureInventoryQuery(): KqlText {
     kql`  version = tostring(properties.version),`,
     kql`  serverFarmId = tostring(properties.serverFarmId),`,
     kql`  virtualMachineId = tostring(properties.virtualMachine.id),`,
+    // A network interface's private endpoint, when it is the endpoint's own (#12990).
+    kql`  privateEndpointId = tostring(properties.privateEndpoint.id),`,
     kql`  ipConfigurationId = tostring(properties.ipConfiguration.id),`,
     kql`  ipConfigurations = properties.ipConfigurations,`,
     kql`  defaultHostName = tostring(properties.defaultHostName),`,
@@ -689,6 +693,17 @@ function relationshipsOf(row: JSONObject): Array<CloudResourceRelationship> {
       kind: CloudRelationshipKind.AttachedTo,
       target: virtualMachine,
       targetType: AZURE_VIRTUAL_MACHINE_TYPE,
+    });
+  }
+
+  // A private endpoint's own network interface, which Azure made for it.
+  const privateEndpoint: string = text(row, "privateEndpointId");
+
+  if (privateEndpoint) {
+    relationships.push({
+      kind: CloudRelationshipKind.AttachedTo,
+      target: privateEndpoint,
+      targetType: AZURE_PRIVATE_ENDPOINT_TYPE,
     });
   }
 
@@ -1216,4 +1231,33 @@ export function buildAzureInventoryItems(
         }
       : entry.item;
   });
+}
+
+/*
+ * The resources a listing found that Azure Monitor keeps no metrics of, as
+ * their lowercased ARM ids: the network interfaces of private endpoints
+ * (#12990). Azure makes one for each private endpoint and manages it; its
+ * traffic is the private endpoint's, and Azure Monitor answers every metric
+ * asked of it that it could not resolve the resource. The reads leave them
+ * out (azureResourcesWithoutMetrics).
+ */
+export function getAzureResourcesWithoutMetrics(
+  rows: ReadonlyArray<JSONObject>,
+): Array<string> {
+  const ids: Array<string> = [];
+
+  for (const row of rows) {
+    const id: string = text(row, "id");
+
+    if (
+      id &&
+      text(row, "type").toLowerCase() ===
+        AZURE_NETWORK_INTERFACE_TYPE.toLowerCase() &&
+      text(row, "privateEndpointId")
+    ) {
+      ids.push(id.toLowerCase());
+    }
+  }
+
+  return ids;
 }

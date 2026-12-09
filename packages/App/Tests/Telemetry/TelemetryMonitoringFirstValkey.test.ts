@@ -91,7 +91,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 
 let telemetryQueue: BullQueue;
 let monitorQueue: BullQueue;
@@ -167,7 +167,7 @@ async function startMonitorWorker(
       }
     },
     { concurrency: 1 },
-  );
+  )!;
 
   await monitorWorker.waitUntilReady();
 }
@@ -187,7 +187,7 @@ async function startTelemetryWorker(
       }
     },
     { concurrency: 1 },
-  );
+  )!;
 
   await telemetryWorker.waitUntilReady();
 }

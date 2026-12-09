@@ -274,6 +274,13 @@ export interface EntityDropdownProps {
    */
   marksArchivedRecords?: boolean | undefined;
   /*
+   * Extra columns to include in every server SELECT alongside _id and
+   * labelField — e.g. `incidentNumberWithPrefix` or `exceptionType` so
+   * `formatOption` can render human-readable numbered or typed labels
+   * instead of falling back to a bare title or raw UUID. Unset, none.
+   */
+  extraSelect?: Record<string, unknown> | undefined;
+  /*
    * How a record reads as an option, past the one built from labelField,
    * colorField and descriptionField: a network device named by its hostname
    * when it has no name, and without its hostname beside a name that is the
@@ -597,6 +604,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   > = useRef<Record<string, unknown> | undefined>(props.heldValueQuery);
   heldValueQueryRef.current = props.heldValueQuery;
   const descriptionField: string | undefined = props.descriptionField;
+  // Extra columns requested for formatOption, read from a ref like query/sort.
+  const extraSelectRef: React.MutableRefObject<
+    Record<string, unknown> | undefined
+  > = useRef<Record<string, unknown> | undefined>(props.extraSelect);
+  extraSelectRef.current = props.extraSelect;
+  const extraSelectKey: string = JSON.stringify(props.extraSelect || {});
   // Read from a ref, so a caller's inline function never searches again.
   const formatOptionRef: React.MutableRefObject<
     EntityDropdownProps["formatOption"]
@@ -1076,14 +1089,15 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       if (valueRaw === undefined || valueRaw === null) {
         return null;
       }
-      const label: string =
+      const label: string = (
         typeof labelRaw === "string"
           ? labelRaw
           : labelRaw &&
               typeof (labelRaw as { toString?: () => string }).toString ===
                 "function"
             ? (labelRaw as { toString: () => string }).toString()
-            : "";
+            : ""
+      ).trim();
       const valueStr: string =
         typeof valueRaw === "string"
           ? valueRaw
@@ -1175,13 +1189,14 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             searchFieldsRef.current,
             trimmed,
           ) as Query<BaseModel>;
-          const baseSelect: Record<string, true> = {
+          const baseSelect: Record<string, unknown> = {
             _id: true,
             [labelField]: true,
             ...valueSelect,
             ...sharedNameSelect,
             ...archivedSelect,
-          } as Record<string, true>;
+            ...(extraSelectRef.current || {}),
+          };
           if (colorField) {
             baseSelect[colorField] = true;
           }
@@ -1245,6 +1260,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     baseQueryKey,
     searchFieldsKey,
     sortKey,
+    extraSelectKey,
   ]);
 
   /*
@@ -1269,7 +1285,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     let cancelled: boolean = false;
     const resolve: () => Promise<void> = async (): Promise<void> => {
       try {
-        const baseSelect: Record<string, true> = {
+        const baseSelect: Record<string, unknown> = {
           _id: true,
           [labelField]: true,
           ...valueSelect,
@@ -1277,7 +1293,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
           // An archived value a record still has is marked as one.
           ...ArchivedValuePicker.getSelectedValueSelect(modelType),
           ...recordArchiveSelect,
-        } as Record<string, true>;
+          ...(extraSelectRef.current || {}),
+        };
         if (colorField) {
           baseSelect[colorField] = true;
         }
@@ -1633,11 +1650,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     setIsApplyingLabels(true);
     setLabelError("");
     try {
-      const baseSelect: Record<string, true> = {
+      const baseSelect: Record<string, unknown> = {
         _id: true,
         [labelField]: true,
         ...sharedNameSelect,
-      } as Record<string, true>;
+        ...(extraSelectRef.current || {}),
+      };
       if (colorField) {
         baseSelect[colorField] = true;
       }
@@ -1732,11 +1750,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       },
     );
     try {
-      const baseSelect: Record<string, true> = {
+      const baseSelect: Record<string, unknown> = {
         _id: true,
         [labelField]: true,
         ...sharedNameSelect,
-      } as Record<string, true>;
+        ...(extraSelectRef.current || {}),
+      };
       if (colorField) {
         baseSelect[colorField] = true;
       }

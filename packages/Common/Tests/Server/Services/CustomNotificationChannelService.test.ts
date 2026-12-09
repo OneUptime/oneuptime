@@ -1,9 +1,16 @@
 import Queue from "../../../Server/Infrastructure/Queue";
 import CustomNotificationChannelService, {
   ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME,
+  MQTT_TARGET_VALIDATION_OPTIONS,
   Service as CustomNotificationChannelServiceClass,
+  isChangingDeliveryTarget,
   isPagingEveryone,
 } from "../../../Server/Services/CustomNotificationChannelService";
+import {
+  CustomChannelTransport,
+  DEFAULT_MQTT_QOS,
+  DEFAULT_MQTT_TOPIC_TEMPLATE,
+} from "../../../Types/CustomNotificationChannel/CustomChannelTransport";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
@@ -15,6 +22,7 @@ import {
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import SSRFProtection from "../../../Server/Utils/SSRFProtection";
 import CustomNotificationChannel from "../../../Models/DatabaseModels/CustomNotificationChannel";
+import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -79,18 +87,16 @@ function channel(data: {
   name?: string;
   isEnabled?: boolean;
   pageEveryoneByDefault?: boolean;
+  // Where it delivers over MQTT (#13445), which an update is compared with.
+  transport?: CustomChannelTransport;
+  mqttBrokerUrl?: string;
+  mqttTopicTemplate?: string;
+  mqttQos?: number;
+  mqttPassword?: string;
 }): CustomNotificationChannel {
   const row: CustomNotificationChannel = new CustomNotificationChannel();
+  Object.assign(row, data);
   row._id = (data.id || ObjectID.generate()).toString();
-  if (data.name !== undefined) {
-    row.name = data.name;
-  }
-  if (data.isEnabled !== undefined) {
-    row.isEnabled = data.isEnabled;
-  }
-  if (data.pageEveryoneByDefault !== undefined) {
-    row.pageEveryoneByDefault = data.pageEveryoneByDefault;
-  }
   return row;
 }
 
@@ -431,6 +437,95 @@ describe("changing a channel", () => {
     },
   );
 
+  /*
+   * #12943: how its pages went was learned with the URL and the secret it
+   * had, so a new one starts it again, untested.
+   */
+  describe("how its pages went", () => {
+    const URL_TEXT: string = "https://push.example.com/hook";
+    const SECRET: string = "a".repeat(64);
+
+    function saved(): CustomNotificationChannel {
+      const row: CustomNotificationChannel = channel({
+        id: CHANNEL_ID,
+        name: "CorpoApp",
+      });
+      row.webhookUrl = URL_TEXT;
+      row.secret = SECRET;
+      return row;
+    }
+
+    async function written(
+      data: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> {
+      holdRows([saved()]);
+
+      const result: OnUpdate<CustomNotificationChannel> =
+        await hooks().onBeforeUpdate(updateBy(data));
+
+      return result.updateBy.data as Record<string, unknown>;
+    }
+
+    test.each([
+      ["a new URL", { webhookUrl: "https://pager.example.com/hook" }],
+      ["a new signing secret", { secret: "b".repeat(64) }],
+      [
+        "both",
+        {
+          webhookUrl: "https://pager.example.com/hook",
+          secret: "b".repeat(64),
+        },
+      ],
+    ])(
+      "%s starts it again",
+      async (_case: string, data: Record<string, unknown>) => {
+        const result: Record<string, unknown> = await written({ ...data });
+
+        expect(Object.keys(result)).toContain("deliveryHealth");
+        expect(result["deliveryHealth"]).toBeNull();
+      },
+    );
+
+    test.each([
+      ["the form saved as it was", { webhookUrl: URL_TEXT, secret: SECRET }],
+      ["the same URL with spaces around it", { webhookUrl: ` ${URL_TEXT} ` }],
+      ["a new name", { name: "CorpoApp Pager" }],
+      ["turned off", { isEnabled: false }],
+      ["no longer paging everyone", { pageEveryoneByDefault: false }],
+    ])("%s keeps it", async (_case: string, data: Record<string, unknown>) => {
+      const result: Record<string, unknown> = await written({ ...data });
+
+      expect(Object.keys(result)).not.toContain("deliveryHealth");
+    });
+
+    test("isChangingDeliveryTarget: any row the update gives another URL or secret", () => {
+      const other: CustomNotificationChannel = saved();
+      other.webhookUrl = "https://pager.example.com/hook";
+
+      expect(
+        isChangingDeliveryTarget({
+          rows: [saved(), other],
+          webhookUrl: URL_TEXT,
+          secret: undefined,
+        }),
+      ).toBe(true);
+      expect(
+        isChangingDeliveryTarget({
+          rows: [saved()],
+          webhookUrl: undefined,
+          secret: undefined,
+        }),
+      ).toBe(false);
+      expect(
+        isChangingDeliveryTarget({
+          rows: [],
+          webhookUrl: URL_TEXT,
+          secret: SECRET,
+        }),
+      ).toBe(false);
+    });
+  });
+
   test("remembers which rows did not page everyone before", async () => {
     const off: CustomNotificationChannel = channel({ isEnabled: false });
     const on: CustomNotificationChannel = channel({});
@@ -575,6 +670,25 @@ describe("the channels people are offered", () => {
     });
   });
 
+  test("how a channel's pages went is the master admins' alone (#12943): no role reads it, nor a relation", async () => {
+    await CustomNotificationChannelService.getChannelsThatAreOn();
+
+    const call: Record<string, unknown> = findBy.mock.calls[0]![0] as never;
+    expect(
+      Object.keys(call["select"] as Record<string, unknown>),
+    ).not.toContain("deliveryHealth");
+
+    const model: CustomNotificationChannel = new CustomNotificationChannel();
+    expect(model.getColumnAccessControlFor("deliveryHealth")).toEqual({
+      create: [],
+      read: [],
+      update: [],
+    });
+    expect(
+      model.getTableColumnMetadata("deliveryHealth").canReadOnRelationQuery,
+    ).toBe(false);
+  });
+
   test("the ones a person joining gets: on and paging everyone", async () => {
     await CustomNotificationChannelService.getChannelsPagingEveryone();
 
@@ -589,5 +703,146 @@ describe("the channels people are offered", () => {
     expect(
       Object.keys(call["select"] as Record<string, unknown>),
     ).not.toContain("secret");
+  });
+});
+
+describe("MQTT custom channels (#13419)", () => {
+  test("creates an MQTT channel without webhookUrl, validates broker URL, and applies defaults", async () => {
+    const result: OnCreate<CustomNotificationChannel> =
+      await hooks().onBeforeCreate(
+        createBy({
+          name: "GovMQTT",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+        }),
+      );
+
+    expect(result.createBy.data.transport).toBe(CustomChannelTransport.Mqtt);
+    expect(result.createBy.data.mqttTopicTemplate).toBe(
+      DEFAULT_MQTT_TOPIC_TEMPLATE,
+    );
+    expect(result.createBy.data.mqttQos).toBe(DEFAULT_MQTT_QOS);
+    expect(result.createBy.data.secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(ssrf).toHaveBeenCalledWith(
+      "mqtts://broker.example.com:8883",
+      MQTT_TARGET_VALIDATION_OPTIONS,
+    );
+  });
+
+  test("rejects missing broker URL, wildcard topic templates, invalid QoS, and partial mTLS pairs", async () => {
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad1",
+          transport: CustomChannelTransport.Mqtt,
+        }),
+      ),
+    ).rejects.toThrow("An MQTT broker URL is required.");
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad2",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttTopicTemplate: "oneuptime/+/pages",
+        }),
+      ),
+    ).rejects.toThrow(/wildcards/i);
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad3",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttQos: 3,
+        }),
+      ),
+    ).rejects.toThrow("MQTT QoS must be 0, 1, or 2.");
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad4",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttClientCertPem:
+            "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+        }),
+      ),
+    ).rejects.toThrow(
+      "Both a client certificate and a client private key are required for mTLS.",
+    );
+  });
+
+  test("isChangingDeliveryTarget detects changes to MQTT destination, auth, and TLS fields", () => {
+    const existing: CustomNotificationChannel = channel({
+      transport: CustomChannelTransport.Mqtt,
+      mqttBrokerUrl: "mqtts://broker-a.internal:8883",
+      mqttTopicTemplate: "oneuptime/pages/{{user.email}}",
+      mqttQos: 1,
+      mqttPassword: "old",
+    });
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { name: "Renamed Only" },
+      }),
+    ).toBe(false);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttBrokerUrl: "mqtts://broker-b.internal:8883" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttPassword: "new" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttQos: 2 },
+      }),
+    ).toBe(true);
+
+    // The channel's own broker, password and QoS again are no change.
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: {
+          mqttBrokerUrl: "mqtts://broker-a.internal:8883",
+          mqttPassword: "old",
+          mqttQos: 1,
+        },
+      }),
+    ).toBe(false);
+  });
+
+  test("every MQTT secret and endpoint column is encrypted and unreadable by non-admin roles", () => {
+    const model: CustomNotificationChannel = new CustomNotificationChannel();
+    for (const col of [
+      "mqttBrokerUrl",
+      "mqttPassword",
+      "mqttClientCertPem",
+      "mqttClientKeyPem",
+      "mqttCaCertPem",
+    ]) {
+      expect(model.getColumnAccessControlFor(col)).toEqual({
+        create: [],
+        read: [],
+        update: [],
+      });
+      const meta: TableColumnMetadata = model.getTableColumnMetadata(col);
+      expect(meta.encrypted).toBe(true);
+      expect(meta.canReadOnRelationQuery).toBe(false);
+    }
   });
 });

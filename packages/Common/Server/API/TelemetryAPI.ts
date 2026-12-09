@@ -213,7 +213,11 @@ import PaymentRequiredException from "../../Types/Exception/PaymentRequiredExcep
 import SubscriptionPlan, {
   PlanType,
 } from "../../Types/Billing/SubscriptionPlan";
-import { IsBillingEnabled, getAllEnvVars } from "../EnvironmentConfig";
+import {
+  IsBillingEnabled,
+  getAllEnvVars,
+  parseIntEnvVar,
+} from "../EnvironmentConfig";
 import RumSession from "../../Models/AnalyticsModels/RumSession";
 import ObjectID from "../../Types/ObjectID";
 import OneUptimeDate from "../../Types/Date";
@@ -8315,12 +8319,16 @@ router.post(
          * Gated on the identity permission, and validated above so an
          * unusable reference is a 400 rather than a silently unfiltered
          * list.
+         *
+         * Every key the reference has: while a rotation keeps
+         * ENCRYPTION_SECRET_PREVIOUS, the person's sessions from before it
+         * carry the key that secret made, and are theirs too (#13027).
          */
         ...(includeIdentifiedUserLabel &&
           SessionReplayIdentity.isUsableUserRef(
             rawFilters["identifiedUserRef"],
           ) && {
-            identifiedUserKey: SessionReplayIdentity.buildUserKey({
+            identifiedUserKeys: SessionReplayIdentity.buildUserKeys({
               projectId: projectId,
               userRef: rawFilters["identifiedUserRef"] as string,
             }),
@@ -8336,10 +8344,12 @@ router.post(
           !SessionReplayIdentity.isUsableUserRef(
             rawFilters["identifiedUserRef"],
           ) && {
-            identifiedUserKey: readBoundedStringFromBody(
-              rawFilters,
-              "identifiedUserKey",
-            ),
+            identifiedUserKeys: [
+              readBoundedStringFromBody(
+                rawFilters,
+                "identifiedUserKey",
+              ) as string,
+            ],
           }),
         /* Validated above; not identity-gated, for the reason given there. */
         ...(SessionIdentity.isVisitorId(rawVisitorId) && {
@@ -9912,9 +9922,10 @@ const readUserFlowScope: ReadUserFlowScopeFunction = (data: {
         );
       }
 
+      // Every key the reference has, as the session list's user filter (#13027).
       return {
         kind: "user",
-        identifiedUserKey: SessionReplayIdentity.buildUserKey({
+        identifiedUserKeys: SessionReplayIdentity.buildUserKeys({
           projectId: data.projectId,
           userRef: value,
         }),
@@ -9926,7 +9937,7 @@ const readUserFlowScope: ReadUserFlowScopeFunction = (data: {
         );
       }
 
-      return { kind: "user", identifiedUserKey: value };
+      return { kind: "user", identifiedUserKeys: [value] };
     case "visitorId":
       if (!SessionIdentity.isVisitorId(value)) {
         throw new BadDataException(
@@ -11109,15 +11120,10 @@ router.post(
        * (App Telemetry Config). The default is a shared constant so the
        * number shown here cannot drift from the number enforced there.
        */
-      const dailyCapEnv: number = parseInt(
-        process.env["SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY"] || "",
-        10,
+      const dailyByteLimit: number = parseIntEnvVar(
+        "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+        DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
       );
-
-      const dailyByteLimit: number =
-        !isNaN(dailyCapEnv) && dailyCapEnv > 0
-          ? dailyCapEnv
-          : DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY;
 
       const applicationView: JSONObject = application as unknown as JSONObject;
 

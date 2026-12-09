@@ -57,7 +57,7 @@ RunCron(
       logger.error(
         `${PUBLISH_TELEMETRY_USAGE_METRICS_JOB_NAME}: the sweep failed.`,
       );
-      logger.error(err);
+      throw err;
     }
   },
 );

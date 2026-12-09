@@ -42,7 +42,7 @@ Alt andet finder du i dashboardet.
 :::
 
 :::details Kan jeg kvittere for en alarm fra notifikationen?
-Ja. Tryk længe på notifikationen på en iPhone, eller fold den ud på Android: en vagtalarm tilbyder **Acknowledge** og **Escalate**, en alarm, der kun holder dig orienteret, tilbyder **I've seen it**, og en testalarm tilbyder **Acknowledge test page**. Hver af dem åbner appen på sagen, så snart telefonen er låst op, og gør det, sagens egen knap gør, men spørger først, før den eskalerer. Trykker du på selve notifikationen, åbner appen den hændelse, advarsel, episode eller sikkerhedssag, den handler om, i det rigtige projekt. Er appen låst, eller er du logget ud, åbner den alarmen, så snart du er inde.
+Ja. Tryk længe på notifikationen på en iPhone, eller fold den ud på Android: en vagtalarm tilbyder **Acknowledge** og **Escalate**, en advarsel, der kun holder dig orienteret, tilbyder **I've seen it**, og en testalarm tilbyder **Acknowledge test page**. Hver af dem åbner appen på sagen, så snart telefonen er låst op, og gør det, sagens egen knap gør, men spørger først, før den eskalerer. Trykker du på selve notifikationen, åbner appen den hændelse, advarsel, episode eller sikkerhedssag, den handler om, i det rigtige projekt. Er appen låst, eller er du logget ud, åbner den advarslen, så snart du er inde.
 :::
 
 :::details Er mit login sikkert på telefonen?
@@ -64,7 +64,7 @@ Det behøver den ikke. Appen henter dashboardet fra dit OneUptime, hver gang den
 :::
 
 :::details Kan den vække mig som telefonen?
-Nej. Browsere kan ikke tilsidesætte Forstyr ikke eller et Fokus, så en desktop-notifikation er kun så høj, som computeren tillader. Brug mobilappen med kritiske advarsler til alarmer, der skal vække dig.
+Nej. Browsere kan ikke tilsidesætte Forstyr ikke eller et Fokus, så en desktop-notifikation er kun så høj, som computeren tillader. Brug mobilappen med kritiske advarsler til advarsler, der skal vække dig.
 :::
 
 :::details Virker den offline?
@@ -135,7 +135,7 @@ Sæt appens batteriforbrug til **Ubegrænset** i Androids indstillinger for OneU
 :::
 
 :::details Kritiske advarsler ringer ikke igennem lydløs
-Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Sådan når man mig**, at den vagtregel, der sendte alarmen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
+Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Sådan når man mig**, at den vagtregel, der sendte advarslen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
 :::
 
 ### Desktop-app

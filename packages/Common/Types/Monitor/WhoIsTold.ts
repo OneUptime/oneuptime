@@ -4,6 +4,7 @@ import {
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import {
   OnCallTestPageNotPaged,
+  OnCallTestPageNotPagedCode,
   OnCallTestPageReachedThrough,
   OnCallTestPageRecordKind,
 } from "../OnCallDutyPolicy/OnCallTestPage";
@@ -166,6 +167,13 @@ export enum WhoIsToldPersonProblem {
   NoVerifiedMethod = "NoVerifiedMethod",
   // Every method a page would use is switched off in the project.
   ChannelsOff = "ChannelsOff",
+  /*
+   * Every method a page would use is an SMS or WhatsApp number, or an
+   * email address, whose last pages were not delivered, which On-Call
+   * Readiness counts as reaching nobody (#12946, #13085, #13086). Pages are
+   * still sent to it.
+   */
+  PagesNotDelivered = "PagesNotDelivered",
 }
 
 // One person a policy's first level reaches right now.
@@ -776,12 +784,23 @@ export function getChannelsSwitchedOff(
  * every verified method there said a person with an email, a number and a
  * phone was texted and called too, when a page only emails them. A channel
  * the project switched off sends nothing.
+ *
+ * And an SMS or WhatsApp number, or an email address, whose last pages
+ * were not delivered reaches nobody, as On-Call Readiness counts it
+ * (ReadinessMethod.isUndelivered, #12946, #13086): a page still goes to it,
+ * but nothing says it arrives (#13085). Somebody a page reaches only by
+ * such methods can't be paged (PagesNotDelivered); anybody else is reached
+ * by the rest, and only the rest is said.
  */
 export function getWhoIsToldPersonReach(data: {
-  // The verified and unverified methods their rules for the severity use.
+  /*
+   * The verified and unverified methods their rules for the severity use,
+   * each one whose last pages were not delivered or not.
+   */
   ruleMethods: ReadonlyArray<{
     channel: OnCallPageChannel;
     isVerified: boolean;
+    isUndelivered?: boolean | undefined;
   }>;
   hasNoRule: boolean;
   isOptedOut: boolean;
@@ -791,6 +810,12 @@ export function getWhoIsToldPersonReach(data: {
    * when no rule of theirs covers the severity.
    */
   fallbackChannels: ReadonlyArray<OnCallPageChannel>;
+  /*
+   * The channels of fallbackChannels by which it picks only methods whose
+   * last pages were not delivered (getFallbackRuleUndeliveredChannels).
+   * Left out, none.
+   */
+  undeliveredFallbackChannels?: ReadonlyArray<OnCallPageChannel> | undefined;
   /*
    * Every method of theirs that is verified, whatever rule uses it: when
    * the fallback picks nothing, a verified method on a channel the project
@@ -880,8 +905,45 @@ export function getWhoIsToldPersonReach(data: {
     };
   }
 
+  /*
+   * The channels a page still gets through by: one with a method whose
+   * last pages were delivered - of two numbers on one channel, one still
+   * delivered is enough (#13085).
+   */
+  const delivered: Array<OnCallPageChannel> = channels.filter(
+    (channel: OnCallPageChannel): boolean => {
+      if (data.hasNoRule) {
+        return !(data.undeliveredFallbackChannels || []).includes(channel);
+      }
+
+      return data.ruleMethods.some(
+        (method: {
+          channel: OnCallPageChannel;
+          isVerified: boolean;
+          isUndelivered?: boolean | undefined;
+        }): boolean => {
+          return (
+            method.channel === channel &&
+            method.isVerified &&
+            method.isUndelivered !== true
+          );
+        },
+      );
+    },
+  );
+
+  // Every method a page goes to has stopped getting it: the channels, to name.
+  if (delivered.length === 0) {
+    return {
+      channels: channels,
+      isFallback: data.hasNoRule,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    };
+  }
+
   return {
-    channels: channels,
+    channels: delivered,
     isFallback: data.hasNoRule,
     isReachable: true,
   };
@@ -926,6 +988,8 @@ export const WHO_IS_TOLD_PERSON_PROBLEM_CLAUSES: Readonly<
     "has no verified notification method",
   [WhoIsToldPersonProblem.ChannelsOff]:
     "is reached only by channels that are off in this project",
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    "is paged only where their last pages were not delivered",
 };
 
 /*
@@ -1069,6 +1133,24 @@ export function getWhoIsToldPagedPolicies(
   event: Pick<WhoIsToldEvent, "policies" | "groupingRule">,
 ): Array<WhoIsToldPolicy> {
   return [...event.policies, ...getWhoIsToldEpisodePolicies(event)];
+}
+
+/*
+ * Whether a level reaches nobody only because the schedules it pages are in
+ * their off hours (#12654): each target that reaches nobody is one, so
+ * nobody is meant to be on call, and a page waits for their on-call hours.
+ * Anything else that reaches nobody - an empty team, a gap - is a break.
+ */
+export function isReachingNobodyOnlyInOffHours(
+  notPagedCodes: Array<OnCallTestPageNotPaged> | null | undefined,
+): boolean {
+  return (
+    Boolean(notPagedCodes) &&
+    notPagedCodes!.length > 0 &&
+    notPagedCodes!.every((notPaged: OnCallTestPageNotPaged): boolean => {
+      return notPaged.code === OnCallTestPageNotPagedCode.OffHours;
+    })
+  );
 }
 
 // Every person a policy reaches across its first and later escalation levels.
@@ -1252,7 +1334,15 @@ export function getWhoIsToldBreaks(data: {
         continue;
       }
 
-      if (policy.people.length === 0) {
+      /*
+       * Nobody now only because its schedules are in their off hours
+       * (#12654) is no break: nobody is meant to be on call, and a page
+       * waits until their on-call hours begin.
+       */
+      if (
+        policy.people.length === 0 &&
+        !isReachingNobodyOnlyInOffHours(policy.notPagedCodes)
+      ) {
         add({
           kind: WhoIsToldBreakKind.PolicyReachesNobody,
           fix: WhoIsToldFix.OnCallPolicy,
@@ -1288,6 +1378,10 @@ export function getWhoIsToldBreaks(data: {
       // Inspect escalation levels 2+ so gaps in backup tiers surface before an outage.
       for (const laterLevel of policy.laterLevels || []) {
         if (laterLevel.people.length === 0) {
+          if (isReachingNobodyOnlyInOffHours(laterLevel.notPagedCodes)) {
+            continue;
+          }
+
           add({
             kind: WhoIsToldBreakKind.PolicyLaterLevelReachesNobody,
             fix: WhoIsToldFix.OnCallPolicy,

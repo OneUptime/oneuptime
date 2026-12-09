@@ -1785,9 +1785,10 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
    * off, held by a manual incident, in a maintenance window), and the
    * project's getActiveProjectStatusQuery: not deleted or blocked, and its
    * subscriptions not inactive. Read through LEFT JOINs a missing monitor
-   * or project is NULL here, never true.
+   * or project is NULL here, never true. OneUptime Health counts the
+   * monitors of a global probe that stopped reporting by it too (#12953).
    */
-  private static getProbeableSql(statusesParameter: string): string {
+  public static getProbeableSql(statusesParameter: string): string {
     return [
       `mp."deletedAt" IS NULL`,
       `m."isArchived" = false`,

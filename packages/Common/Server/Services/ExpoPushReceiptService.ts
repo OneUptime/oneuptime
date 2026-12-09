@@ -12,6 +12,9 @@ import DefaultExpoPushReceiptQueue, {
 } from "../Infrastructure/ExpoPushReceiptQueue";
 import logger from "../Utils/Logger";
 import { recordProviderReport } from "../Utils/OnCall/OnCallNotificationStatus";
+import ServerPushDeliveryReports, {
+  ServerPushReceiptReading,
+} from "../Utils/ServerSending/ServerPushDeliveryReports";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -19,6 +22,9 @@ import NotificationDeliveryMetrics, {
   NotificationProviderConfig,
 } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import ColumnLength from "../../Types/Database/ColumnLength";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "../../Types/NotificationDelivery/NotificationDeliveryReason";
 import ObjectID from "../../Types/ObjectID";
 import PushStatus from "../../Types/PushNotification/PushStatus";
 import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
@@ -49,6 +55,10 @@ import UserNotificationStatus from "../../Types/UserNotification/UserNotificatio
  *    InvalidCredentials, MismatchSenderId...) says nothing about the phone,
  *    which is left as it is; the error is logged for whoever runs the
  *    deployment.
+ *  - Push credentials Apple or Google refuse (InvalidCredentials,
+ *    MismatchSenderId, InvalidProviderToken) also say the server's push
+ *    fails, until a receipt says a push was delivered
+ *    (ServerPushDeliveryReports, #12936).
  *
  * Each receipt read is counted for the platform's operator
  * (notification.delivery.count): delivered, undelivered (the phone's app is
@@ -335,6 +345,9 @@ export default class ExpoPushReceiptService {
       };
     }> = [];
 
+    // What the receipts say of the server's pushes, told once a way (#12936).
+    const readings: Array<ServerPushReceiptReading> = [];
+
     for (const entry of pending) {
       const receipt: ExpoPushReceiptResult | undefined = receipts.get(
         entry.receiptId,
@@ -344,6 +357,20 @@ export default class ExpoPushReceiptService {
       if (!receipt) {
         notReadyYet.push(entry);
         continue;
+      }
+
+      // Read before and told then: one read again is not told again.
+      if (!entry.isDeliveryCounted) {
+        readings.push({
+          via: entry.via,
+          deviceType: entry.deviceType,
+          sentAt: entry.sentAt,
+          isDelivered: receipt.status === "ok",
+          code:
+            receipt.status === "ok"
+              ? undefined
+              : receipt.details?.error || undefined,
+        });
       }
 
       if (receipt.status === "ok") {
@@ -358,6 +385,15 @@ export default class ExpoPushReceiptService {
       run.summary.notDelivered++;
       notDelivered.push({ entry: entry, receipt: receipt });
     }
+
+    // Never throws: how the server's pushes go is only told.
+    await ServerPushDeliveryReports.record({
+      readings: readings,
+      // Without an Expo access token, pushes go through the relay.
+      currentVia: PushNotificationService.hasExpoAccessToken()
+        ? "expo"
+        : "relay",
+    });
 
     /*
      * Not delivered, but not written down: the push log or the page's row
@@ -428,6 +464,7 @@ export default class ExpoPushReceiptService {
       code === EXPO_DEVICE_NOT_REGISTERED
         ? NotificationDeliveryStatus.Undelivered
         : NotificationDeliveryStatus.Failed,
+      code,
     );
 
     // Expo writes the token into its messages; the logs and rows never get it.
@@ -496,11 +533,13 @@ export default class ExpoPushReceiptService {
    * and as an on-call page when it was one, as notification.send.count said
    * them. Not timed: a receipt says whether Apple or Google took the push,
    * not when, and it is read 15 minutes or more after the send. Never
-   * throws.
+   * throws. Expo's error code (DeviceNotRegistered, ...) is the reason
+   * OneUptime Health > Delivery shows for it.
    */
   private static recordDelivery(
     entry: PendingExpoPushReceipt,
     status: NotificationDeliveryStatus,
+    code?: string | undefined,
   ): void {
     if (entry.isDeliveryCounted) {
       return;
@@ -518,6 +557,10 @@ export default class ExpoPushReceiptService {
         entry.isOnCallPage || entry.userOnCallLogTimelineId,
       ),
       status: status,
+      reason: NotificationDeliveryReason.of(
+        NotificationDeliveryReasonSource.Expo,
+        code,
+      ),
     });
   }
 

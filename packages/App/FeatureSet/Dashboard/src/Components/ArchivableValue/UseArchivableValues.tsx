@@ -48,6 +48,10 @@ import Select from "Common/Types/BaseDatabase/Select";
 import OnCallRuleKind, {
   getOnCallRuleKindQuery,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
+import NotificationSettingsTab, {
+  getNotificationSettingsTabQuery,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
+import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
 import {
   ARCHIVABLE_VALUES,
@@ -184,7 +188,15 @@ export const getOwnSettingsRoute: (
   }
 
   if (tableName === "UserNotificationSetting") {
-    return RouteUtil.getPageRoute(PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS);
+    const query: Dictionary<string> =
+      type === ArchivableValueType.SecurityCasePriority
+        ? getNotificationSettingsTabQuery(NotificationSettingsTab.Security)
+        : {};
+
+    return RouteUtil.getPageRoute(
+      PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS,
+      Object.keys(query).length > 0 ? { query } : undefined,
+    );
   }
 
   return null;

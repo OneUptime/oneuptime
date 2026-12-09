@@ -11,6 +11,7 @@ import type { SignInSettingsClearedAuditEvent } from "../../Types/AuditLog/Audit
 import type { StatusPageSessionAuditEvent } from "../../Types/AuditLog/AuditLogStatusPageSession";
 import type DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import type { ProductBranding } from "../../Types/Branding/ProductBranding";
+import type { HelpAndSupportSettings } from "../../Types/HelpAndSupport/HelpAndSupport";
 import type { JSONObject } from "../../Types/JSON";
 import type CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import type ObjectID from "../../Types/ObjectID";
@@ -285,6 +286,30 @@ export default interface EnterpriseServerModule {
    * (RealtimeAccessChanges). Must not throw.
    */
   forgetUserSessionLengths?(): void;
+
+  /*
+   * Where this server sends its people for help (Types/HelpAndSupport/
+   * HelpAndSupport.ts): the support email, chat link, help link, Request
+   * Demo, GitHub link, Give feedback, mobile app download and sign-in
+   * invitation message set on Admin Dashboard > Settings > Help and Support,
+   * or null for OneUptime's defaults. Asked by env.js, invitation screens,
+   * account emails and docs, so the module answers from its own cache and
+   * reloads when forgetHelpAndSupportSettings is called.
+   */
+  getHelpAndSupportSettings?(): Promise<HelpAndSupportSettings | null>;
+
+  /*
+   * Drops the module's copy of the help and support settings so the next ask
+   * reads them again. Must not throw.
+   */
+  forgetHelpAndSupportSettings?(): void;
+
+  /*
+   * Seeds Admin Dashboard > Settings > Help and Support from the server's
+   * configuration (HELP_AND_SUPPORT_* / Helm helpAndSupport.*) at first
+   * boot, when nothing is saved yet. Must not throw.
+   */
+  seedHelpAndSupportFromConfiguration?(): Promise<void>;
 }
 
 const REQUIRED_MODULE_FUNCTIONS: ReadonlyArray<string> = [
@@ -304,6 +329,9 @@ const OPTIONAL_MODULE_FUNCTIONS: ReadonlyArray<string> = [
   "getProjectBillingHooks",
   "getUserSessionLengths",
   "forgetUserSessionLengths",
+  "getHelpAndSupportSettings",
+  "forgetHelpAndSupportSettings",
+  "seedHelpAndSupportFromConfiguration",
 ];
 
 const REQUIRED_LICENSING_FUNCTIONS: ReadonlyArray<string> = [

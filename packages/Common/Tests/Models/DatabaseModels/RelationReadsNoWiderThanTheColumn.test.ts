@@ -661,6 +661,16 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "Whether a schedule is on call only in its layers' active hours, and, while nobody is on call because it is outside them, when they begin (#12654): the rest of what its roster says, read with it. A policy's levels read them with the schedule joined to an escalation rule, to tell off hours from a coverage gap; every other relation that reaches a schedule - the notification and on-call logs, its layers and layer users, an incoming call policy's rules - already reads who is on call on it now (currentUserIdOnRoster, above), for the same readers by the same read, and these say no more than why nobody is, and until when.",
+    columns: {
+      OnCallDutyPolicySchedule: [
+        "coversOnlyActiveHours",
+        "rosterOffHoursUntil",
+      ],
+    },
+  },
+  {
+    reason:
       "The integration, agent or configuration a record runs with - an AI rule's LLM provider, runners, repositories and MCP servers, a status page's email and SMS settings, a host's collector configuration, a device's SNMP profile and OID template, a workflow's API key and role, an SSO provider's or a custom domain's domains, a video call's workspace rule - by its name and kind and whether it is working, which the record's page says. Never its credentials: an encrypted column is no relation's label (EncryptedColumnsStayOffRelations).",
     columns: {
       AIAgent: [
@@ -715,6 +725,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "Which provider an SMS and call configuration sends through - Twilio, Telnyx, Vonage, an SMPP or HTTP gateway, a SIP voice gateway (#13311): its kind, beside its name and what it is used for. A status page's and an incoming call policy's relations already read those two (above), for the same readers by the same read, and this says no more than which kind of provider it is. Never the provider's settings or secrets: providerConfig is read on the configuration alone, and providerSecrets is encrypted and write-only (EncryptedColumnsStayOffRelations).",
+    columns: {
+      ProjectCallSMSConfig: ["providerType"],
+    },
+  },
+  {
+    reason:
       "The whole a part belongs to, named by the part a custom role is given to read: a log or trace pipeline by its processors, a call - who called and when - by its steps, a call policy and its escalation rule by the calls they routed, a form by its submissions, a runbook by its runs, a grouping rule by the episodes it grouped, a RUM application by its sessions, replays and requests. A reader of the parts reads which whole they are parts of.",
     columns: {
       AlertGroupingRule: ["name"],
@@ -757,6 +774,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "name",
         "sortOrder",
       ],
+    },
+  },
+  {
+    reason:
+      "The alert incident rule that declared an incident (#13428), by its name, as an episode names the grouping rule that grouped it: the incident's readers read which rule that is on the incident itself (alertIncidentRuleId), and the Incident tiers read its name in the entry the incident's feed opens with, \"Alert Incident Rule executed: <name>\", which its Slack and Microsoft Teams channels are sent too. Nothing else of the rule: what it matches, how long it waits and how it groups alerts are no relation's label.",
+    columns: {
+      AlertIncidentRule: ["name"],
     },
   },
   {

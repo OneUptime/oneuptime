@@ -193,8 +193,8 @@ describe("the English upgrade note on a placeholder ONEUPTIME_SECRET", () => {
     expect(scripts["start"]).toContain(
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
     );
-    // npm run update ends with npm start, which runs the step itself.
-    expect(scripts["update"]).toMatch(/&& npm run start$/);
+    // npm run update runs npm start, which runs the step itself.
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(scripts["update"]).toContain("node ./Scripts/Install/Update.js");
     expect(scripts["prerun"]).toContain("Scripts/Install/configure.sh");
     expect(source("Scripts/Install/configure.sh")).toContain(

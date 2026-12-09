@@ -54,6 +54,7 @@ describe("RunbookStepType enum", () => {
         "Kubernetes",
         "Kubectl",
         "Manual",
+        "McpProxy",
         "ResourceCommand",
         "SSH",
       ]
@@ -77,6 +78,7 @@ describe("RunbookStepType enum", () => {
     expect(RunbookStepType.Kubernetes).toBe("Kubernetes");
     expect(RunbookStepType.Kubectl).toBe("Kubectl");
     expect(RunbookStepType.ResourceCommand).toBe("ResourceCommand");
+    expect(RunbookStepType.McpProxy).toBe("McpProxy");
   });
 
   test("Kubectl and Kubernetes are distinct members — one is not an alias of the other", () => {
@@ -91,7 +93,7 @@ describe("RunbookStepType enum", () => {
 });
 
 describe("RUNNER_EXECUTED_STEP_TYPES", () => {
-  test("contains exactly JavaScript, Bash, SSH, Kubernetes and Kubectl", () => {
+  test("contains exactly JavaScript, Bash, SSH, Kubernetes, Kubectl and McpProxy", () => {
     /*
      * Pinned as an exact list, order included. This array is the whole
      * definition of "work a Runner may be handed" — a silent addition would
@@ -103,24 +105,28 @@ describe("RUNNER_EXECUTED_STEP_TYPES", () => {
       RunbookStepType.SSH,
       RunbookStepType.Kubernetes,
       RunbookStepType.Kubectl,
+      RunbookStepType.McpProxy,
     ]);
   });
 
-  test("has exactly five entries and no duplicates", () => {
-    expect(RUNNER_EXECUTED_STEP_TYPES).toHaveLength(5);
+  test("has exactly six entries and no duplicates", () => {
+    expect(RUNNER_EXECUTED_STEP_TYPES).toHaveLength(6);
     expect(new Set(RUNNER_EXECUTED_STEP_TYPES).size).toBe(
       RUNNER_EXECUTED_STEP_TYPES.length,
     );
   });
 
-  test("places Kubectl last, right after the structured Kubernetes step", () => {
+  test("places Kubectl after Kubernetes and McpProxy last", () => {
     /*
-     * Kubectl was appended, not inserted: the order is part of the pinned
-     * contract above, and a Runner built before the lane existed must never
+     * New lanes are appended, not inserted: the order is part of the pinned
+     * contract above, and a Runner built before a lane existed must never
      * find it ahead of the types it does implement.
      */
-    expect(RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.Kubectl)).toBe(
+    expect(RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.McpProxy)).toBe(
       RUNNER_EXECUTED_STEP_TYPES.length - 1,
+    );
+    expect(RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.Kubectl)).toBe(
+      RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.McpProxy) - 1,
     );
     expect(RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.Kubernetes)).toBe(
       RUNNER_EXECUTED_STEP_TYPES.indexOf(RunbookStepType.Kubectl) - 1,
@@ -170,6 +176,7 @@ describe("isRunnerExecutedStepType", () => {
     RunbookStepType.SSH,
     RunbookStepType.Kubernetes,
     RunbookStepType.Kubectl,
+    RunbookStepType.McpProxy,
   ])("%s runs on a Runner", (type: RunbookStepType) => {
     expect(isRunnerExecutedStepType(type)).toBe(true);
   });
@@ -329,20 +336,24 @@ describe("isRunnerExecutedStepType", () => {
  * credential, so it carries a payload too.
  */
 describe("PAYLOAD_CARRYING_STEP_TYPES", () => {
-  test("contains exactly SSH, Kubernetes and Kubectl", () => {
+  test("contains exactly SSH, Kubernetes, Kubectl and McpProxy", () => {
     expect(PAYLOAD_CARRYING_STEP_TYPES).toEqual([
       RunbookStepType.SSH,
       RunbookStepType.Kubernetes,
       RunbookStepType.Kubectl,
+      RunbookStepType.McpProxy,
     ]);
     expect(new Set(PAYLOAD_CARRYING_STEP_TYPES).size).toBe(
       PAYLOAD_CARRYING_STEP_TYPES.length,
     );
   });
 
-  test("places Kubectl last, after Kubernetes", () => {
-    expect(PAYLOAD_CARRYING_STEP_TYPES.indexOf(RunbookStepType.Kubectl)).toBe(
+  test("places Kubectl after Kubernetes and McpProxy last", () => {
+    expect(PAYLOAD_CARRYING_STEP_TYPES.indexOf(RunbookStepType.McpProxy)).toBe(
       PAYLOAD_CARRYING_STEP_TYPES.length - 1,
+    );
+    expect(PAYLOAD_CARRYING_STEP_TYPES.indexOf(RunbookStepType.Kubectl)).toBe(
+      PAYLOAD_CARRYING_STEP_TYPES.indexOf(RunbookStepType.McpProxy) - 1,
     );
     expect(
       PAYLOAD_CARRYING_STEP_TYPES.indexOf(RunbookStepType.Kubernetes),
@@ -375,6 +386,7 @@ describe("isPayloadCarryingStepType", () => {
     RunbookStepType.SSH,
     RunbookStepType.Kubernetes,
     RunbookStepType.Kubectl,
+    RunbookStepType.McpProxy,
   ])("%s carries a payload rather than a script", (type: RunbookStepType) => {
     expect(isPayloadCarryingStepType(type)).toBe(true);
   });
@@ -529,6 +541,7 @@ describe("isAiAgentExecutedStepType", () => {
     RunbookStepType.SSH,
     RunbookStepType.Kubernetes,
     RunbookStepType.Kubectl,
+    RunbookStepType.McpProxy,
   ])("%s does not run on a resource AI agent", (type: RunbookStepType) => {
     /*
      * Kubectl included: the Kubernetes AI agent claims Kubectl jobs through

@@ -191,6 +191,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
             PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
           }
           mattermostPage={PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST}
+          matrixPage={PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX}
         />,
       );
     });
@@ -209,6 +210,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
     [WorkspaceType.Slack, "slack"],
     [WorkspaceType.MicrosoftTeams, "microsoft-teams"],
     [WorkspaceType.Mattermost, "mattermost"],
+    [WorkspaceType.Matrix, "matrix"],
   ])(
     "%s's tile shows its official logo, connected or not",
     async (workspaceType: WorkspaceType, logo: string) => {
@@ -243,7 +245,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
     ).toBeInTheDocument();
   });
 
-  test("shows Slack, then Microsoft Teams, then Mattermost, each with what it does", async () => {
+  test("shows Slack, then Microsoft Teams, then Mattermost, then Matrix, each with what it does", async () => {
     connect();
     await renderOverview();
 
@@ -259,6 +261,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
       "workspace-connection-Slack",
       "workspace-connection-MicrosoftTeams",
       "workspace-connection-Mattermost",
+      "workspace-connection-Matrix",
     ]);
     expect(
       within(tile(WorkspaceType.Slack)).getByText(
@@ -273,6 +276,11 @@ describe("the Workspace page: which is connected, and the next step for each", (
     expect(
       within(tile(WorkspaceType.Mattermost)).getByText(
         WORKSPACE_CONNECTION_COPY[WorkspaceType.Mattermost].description,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(tile(WorkspaceType.Matrix)).getByText(
+        WORKSPACE_CONNECTION_COPY[WorkspaceType.Matrix].description,
       ),
     ).toBeInTheDocument();
   });
@@ -371,7 +379,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
     }
   });
 
-  test("Slack and Microsoft Teams connected: Mattermost alone says Not connected", async () => {
+  test("Slack and Microsoft Teams connected: Mattermost and Matrix say Not connected", async () => {
     connect(WorkspaceType.Slack, WorkspaceType.MicrosoftTeams);
     await renderOverview();
 
@@ -383,9 +391,12 @@ describe("the Workspace page: which is connected, and the next step for each", (
       "href",
       routeFor(PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS),
     );
-    expect(screen.getAllByText("Not connected")).toHaveLength(1);
+    expect(screen.getAllByText("Not connected")).toHaveLength(2);
     expect(
       within(tile(WorkspaceType.Mattermost)).getByText("Not connected"),
+    ).toBeInTheDocument();
+    expect(
+      within(tile(WorkspaceType.Matrix)).getByText("Not connected"),
     ).toBeInTheDocument();
   });
 
@@ -394,6 +405,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     );
     await renderOverview();
 
@@ -407,6 +419,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
         WorkspaceType.Mattermost,
         PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
       ],
+      [WorkspaceType.Matrix, PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX],
     ];
 
     for (const [workspaceType, page] of productPages) {
@@ -425,6 +438,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     );
 
     await act(async () => {
@@ -437,6 +451,7 @@ describe("the Workspace page: which is connected, and the next step for each", (
           mattermostPage={
             PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST
           }
+          matrixPage={PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX}
         />,
       );
     });
@@ -986,6 +1001,7 @@ describe("the 'not connected' state", () => {
     [WorkspaceType.Slack, "slack"],
     [WorkspaceType.MicrosoftTeams, "microsoft-teams"],
     [WorkspaceType.Mattermost, "mattermost"],
+    [WorkspaceType.Matrix, "matrix"],
   ])(
     "%s: shows the workspace's official logo above its title, not a grey glyph",
     (workspaceType: WorkspaceType, logo: string) => {
@@ -1057,6 +1073,7 @@ describe("one answer for the page and its menu", () => {
               PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS
             }
             mattermostPage={PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST}
+            matrixPage={PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX}
           />
           <WorkspaceConnectionGate workspaceType={WorkspaceType.MicrosoftTeams}>
             <div data-testid="teams-body" />

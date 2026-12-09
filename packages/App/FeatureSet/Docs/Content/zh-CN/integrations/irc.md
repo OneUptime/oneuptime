@@ -107,7 +107,7 @@ sequenceDiagram
 - **注意 15 行的上限。** **消息文本** 的每一行都是一条单独的 IRC 消息，过长的行会被拆分以便放下，空行会被跳过。一条消息最多以 15 行 IRC 消息发出：更长的会被截断，最后一行会说明这一点。前四行立即发出，其余每秒一行，这是 IRC 客户端的节奏，所以 15 行大约需要 11 秒。
 - **把集中触发合并成一条消息。** 每次运行都是一个单独的连接，而 IRC 网络会限制同一地址连接的频率。短时间内大量运行可能会被拒绝，原因类似 `Reconnecting too fast`，并像其他拒绝一样走 **错误**。如果工作流可能每分钟触发很多次，就把要说的内容合并成一条消息，或者通过你自己的服务器发送。
 - **用 IRC 自己的代码设置格式。** IRC 没有 Markdown，所以文本会按输入的原样发送。IRC 的格式代码，比如粗体和颜色，都可以使用。
-- **没有 TLS 的服务器。** 只有在服务器不提供 TLS 时才打开 **禁用 TLS**：此时步骤连接到端口 `6667`，任何密码都会以明文发送。如果要信任由你自己的证书颁发机构签发的服务器证书，自托管安装应改为设置 `NODE_EXTRA_CA_CERTS`。
+- **没有 TLS 的服务器。** 只有在服务器不提供 TLS 时才打开 **禁用 TLS**：此时步骤连接到端口 `6667`，任何密码都会以明文发送。如果要信任由你自己的证书颁发机构签发的服务器证书，自托管安装应改为在 Docker Compose 上设置 `TRUSTED_CA_CERTIFICATES_FILE`，或在 Kubernetes 上设置 `ssl.trustedCaBundle`。两者都会为 OneUptime 设置 `NODE_EXTRA_CA_CERTS`。
 - **换一个昵称。** 除非你设置了 **昵称**，消息都来自 `OneUptime`。如果昵称已被占用，步骤会加上下划线或数字。
 
 ## 故障排查
@@ -131,7 +131,7 @@ sequenceDiagram
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-服务器的证书不在 OneUptime 信任的范围内。自托管安装可以用 `NODE_EXTRA_CA_CERTS` 信任自己的证书颁发机构。只有在服务器不提供 TLS 时才打开 **禁用 TLS**。
+服务器的证书不在 OneUptime 信任的范围内。自托管安装可以在 Docker Compose 上用 `TRUSTED_CA_CERTIFICATES_FILE`、在 Kubernetes 上用 `ssl.trustedCaBundle` 信任自己的证书颁发机构。两者都会为 OneUptime 设置 `NODE_EXTRA_CA_CERTS`。只有在服务器不提供 TLS 时才打开 **禁用 TLS**。
 :::
 
 ## 后续步骤

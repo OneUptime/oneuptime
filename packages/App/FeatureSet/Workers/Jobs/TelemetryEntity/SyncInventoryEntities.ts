@@ -75,6 +75,7 @@ RunCron(
       logger.error(
         `SyncInventoryEntities cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

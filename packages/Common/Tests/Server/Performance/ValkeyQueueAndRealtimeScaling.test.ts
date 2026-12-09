@@ -164,6 +164,7 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
         completed: number;
         failed: number;
         delayed: number;
+        scheduled: number;
         repeatable: number;
         total: number;
       } = await Queue.getQueueStats(QueueName.Telemetry);
@@ -176,7 +177,8 @@ describe("Valkey, BullMQ, Realtime Cluster, and Telemetry fence scaling optimiza
         active: 3,
         completed: 10,
         failed: 1,
-        delayed: 4,
+        delayed: 1,
+        scheduled: 3,
         repeatable: 3,
         total: 25,
       });

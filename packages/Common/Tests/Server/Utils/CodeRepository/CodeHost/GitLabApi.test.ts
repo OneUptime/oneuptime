@@ -3,9 +3,11 @@ import GitLabApi from "../../../../../Server/Utils/CodeRepository/CodeHost/GitLa
 import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
+  CodeHostHttpRequest,
 } from "../../../../../Server/Utils/CodeRepository/CodeHost/CodeHostHttp";
 import {
   CodeHostBranchNames,
+  CodeHostComment,
   CodeHostFileContent,
   CodeHostRepository,
   CodeHostRepositoryPage,
@@ -525,5 +527,67 @@ describe("GitLabApi", () => {
     await expect(api.getAccount()).rejects.toMatchObject({
       kind: CodeHostHttpErrorKind.BadResponse,
     });
+  });
+
+  test("posts an issue note and resolves member access level by username", async () => {
+    const { api } = gitLab([
+      {
+        method: "POST",
+        path: "/projects/4217/issues/9/notes",
+        answer: (req: CodeHostHttpRequest) => {
+          expect(JSON.parse(req.body || "{}")).toEqual({
+            body: "Working on this issue.",
+          });
+
+          return { status: 201, json: { id: 812 } };
+        },
+      },
+      {
+        method: "GET",
+        path: "/projects/4217/members/all",
+        answer: () => {
+          return {
+            json: [
+              { username: "alice-extra", access_level: 50, state: "active" },
+              { username: "Alice", access_level: 30, state: "active" },
+              { username: "blocked-user", access_level: 40, state: "blocked" },
+            ],
+          };
+        },
+      },
+    ]);
+
+    const note: CodeHostComment = await api.createIssueNote({
+      project: "4217",
+      iid: 9,
+      body: "Working on this issue.",
+      issueUrl: "https://gitlab.example.com/acme/api/-/issues/9",
+    });
+
+    expect(note).toEqual({
+      commentId: 812,
+      htmlUrl: "https://gitlab.example.com/acme/api/-/issues/9#note_812",
+    });
+
+    await expect(
+      api.getMemberAccessLevelByUsername({
+        project: "4217",
+        username: "alice",
+      }),
+    ).resolves.toBe(30);
+
+    await expect(
+      api.getMemberAccessLevelByUsername({
+        project: "4217",
+        username: "blocked-user",
+      }),
+    ).resolves.toBe(-1);
+
+    await expect(
+      api.getMemberAccessLevelByUsername({
+        project: "4217",
+        username: "   ",
+      }),
+    ).resolves.toBe(-1);
   });
 });

@@ -3,7 +3,9 @@ import MonitorProbeService from "../../../Server/Services/MonitorProbeService";
 import ProbeService from "../../../Server/Services/ProbeService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
-import Probe from "../../../Models/DatabaseModels/Probe";
+import Probe, {
+  ProbeConnectionStatus,
+} from "../../../Models/DatabaseModels/Probe";
 import Project from "../../../Models/DatabaseModels/Project";
 import ObjectID from "../../../Types/ObjectID";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -396,6 +398,98 @@ describe("MonitorService probe selection", () => {
       for (const call of findBySpy.mock.calls) {
         expect(call[0].query.shouldAutoEnableProbeOnNewMonitors).toBe(true);
       }
+    });
+
+    /*
+     * #12952: a global probe that came back under a new key left its old
+     * row Disconnected for good, and every new monitor was still given it.
+     * One gone for more than a day is no longer; one that never reported,
+     * one gone for less, and the project's own probes still are.
+     */
+    it("leaves out a global probe Disconnected for more than a day, and reads where each stands", async () => {
+      mockProject(false);
+
+      const DAY_MS: number = 24 * 60 * 60 * 1000;
+      const GONE_ID: ObjectID = new ObjectID(
+        "66666666-6666-4666-8666-666666666666",
+      );
+      const NEVER_STARTED_ID: ObjectID = new ObjectID(
+        "77777777-7777-4777-8777-777777777777",
+      );
+      const RECENTLY_GONE_ID: ObjectID = new ObjectID(
+        "88888888-8888-4888-8888-888888888888",
+      );
+
+      const globalProbe: (data: {
+        id: ObjectID;
+        status: ProbeConnectionStatus;
+        lastAlive?: Date | undefined;
+      }) => Probe = (data: {
+        id: ObjectID;
+        status: ProbeConnectionStatus;
+        lastAlive?: Date | undefined;
+      }): Probe => {
+        const probe: Probe = makeProbe(data.id);
+        probe.connectionStatus = data.status;
+        if (data.lastAlive) {
+          probe.lastAlive = data.lastAlive;
+        }
+        return probe;
+      };
+
+      const findBySpy: jest.SpyInstance<any, any> = getJestSpyOn(
+        ProbeService,
+        "findBy",
+      ).mockImplementation(async (findBy: any): Promise<Array<Probe>> => {
+        if (findBy.query.isGlobalProbe !== true) {
+          // The project's own probe, long gone: the project's own choice.
+          return [makeProbe(PROJECT_PROBE_ID)];
+        }
+
+        return [
+          globalProbe({
+            id: GLOBAL_PROBE_ID,
+            status: ProbeConnectionStatus.Connected,
+            lastAlive: new Date(),
+          }),
+          globalProbe({
+            id: GONE_ID,
+            status: ProbeConnectionStatus.Disconnected,
+            lastAlive: new Date(Date.now() - 3 * DAY_MS),
+          }),
+          globalProbe({
+            id: NEVER_STARTED_ID,
+            status: ProbeConnectionStatus.Disconnected,
+          }),
+          globalProbe({
+            id: RECENTLY_GONE_ID,
+            status: ProbeConnectionStatus.Disconnected,
+            lastAlive: new Date(Date.now() - 60 * 60 * 1000),
+          }),
+        ];
+      });
+
+      await MonitorService.addDefaultProbesToMonitor(PROJECT_ID, MONITOR_ID);
+
+      expect(
+        createdMonitorProbes.map((monitorProbe: MonitorProbe) => {
+          return monitorProbe.probeId?.toString();
+        }),
+      ).toEqual([
+        GLOBAL_PROBE_ID.toString(),
+        NEVER_STARTED_ID.toString(),
+        RECENTLY_GONE_ID.toString(),
+        PROJECT_PROBE_ID.toString(),
+      ]);
+
+      const globalLookup: any = findBySpy.mock.calls.find((call: any) => {
+        return call[0].query.isGlobalProbe === true;
+      })![0];
+      expect(globalLookup.select).toEqual({
+        _id: true,
+        connectionStatus: true,
+        lastAlive: true,
+      });
     });
   });
 });

@@ -20,7 +20,7 @@ import { SESSION_REPLAY_BUDGET_METRIC_INTERVAL_MINUTES } from "Common/Utils/Sess
  *   4. the sweep gets the daily limit the ingest gate enforces, a deadline
  *      inside the job timeout, and the run's deadline to check between pages
  *      - it passes at the time limit and as soon as the run's lease is lost;
- *   5. the handler never throws.
+ *   5. a sweep that throws is logged, and fails the run (#12930).
  *
  * The Cron util is mocked to capture the handler, the same recorder the
  * other App/Tests/Workers/Jobs suites use; the sweep, the Semaphore and the
@@ -261,11 +261,11 @@ describe("the sweep", () => {
   });
 });
 
-describe("the handler never throws", () => {
-  test("a sweep that throws is logged", async () => {
+describe("a sweep that throws", () => {
+  test("is logged, and fails the run: the next run tries again", async () => {
     publishAllMock.mockRejectedValue(new Error("unexpected"));
 
-    await expect(runTick(new JobDeadline())).resolves.toBeUndefined();
+    await expect(runTick(new JobDeadline())).rejects.toThrow("unexpected");
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("the sweep failed"),

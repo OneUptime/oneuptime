@@ -29,6 +29,7 @@ import CertificateOrderFailures, {
   CertificateOrderFailure,
 } from "../../../../Server/Utils/Greenlock/CertificateOrderFailures";
 import { CertificateOrderOutcome } from "../../../../Server/Utils/Greenlock/CertificateOrderOutcome";
+import { CertificateOrderFailureCause } from "../../../../Types/CustomDomain/CertificateOrderFailureCause";
 import AcmeCertificateService from "../../../../Server/Services/AcmeCertificateService";
 import OneUptimeDate from "../../../../Types/Date";
 import BadDataException from "../../../../Types/Exception/BadDataException";
@@ -554,7 +555,10 @@ describe("GreenlockUtil.orderCert", () => {
 
       expect(first).toEqual({
         error: thrown!.message,
+        // Not an answer of Let's Encrypt's that OneUptime reads (#12969).
+        cause: CertificateOrderFailureCause.Other,
         failedAt: NOW,
+        firstFailedAt: NOW,
         failures: 1,
       });
 

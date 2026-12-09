@@ -424,6 +424,73 @@ class WorkspaceNotificationRule extends BaseModel {
   })
   public workspaceType?: WorkspaceType = undefined;
 
+  /*
+   * Since when a channel the rule posts in has refused its posts (#12939):
+   * archived (is_archived), deleted (channel_not_found), or with the bot
+   * taken out of it (not_in_channel). The connection still works - its own
+   * state is on WorkspaceProjectAuthToken. Written by OneUptime as it
+   * posts; the rule's next post that goes out clears it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectAdmin,
+      Permission.ProjectOwner,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadWorkspaceNotificationRule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Broken Since",
+    description:
+      "Since when a channel this rule posts in has refused its posts, for example because it was archived or deleted. Empty while the rule's posts go out. Written by OneUptime; the rule's next post that goes out clears it.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+    unique: false,
+  })
+  public brokenSince?: Date = undefined;
+
+  // Which channel, and what the workspace said: "#incidents: is_archived".
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectAdmin,
+      Permission.ProjectOwner,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadWorkspaceNotificationRule,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Broken Reason",
+    description:
+      "The channel that refused this rule's posts and what the workspace answered, in its own words, for example #incidents: is_archived. Empty while the rule's posts go out.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+    unique: false,
+  })
+  public brokenReason?: string = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectAdmin,

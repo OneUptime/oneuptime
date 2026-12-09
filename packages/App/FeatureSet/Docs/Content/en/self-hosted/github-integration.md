@@ -79,6 +79,8 @@ Under **Permissions & events**, set these **Repository permissions**:
 | Pull requests | Read and write | Open and update pull requests, and post reviews |
 | Issues | Read and write | Post the app's comments — **including on pull requests**, whose conversation GitHub routes through the issues API |
 | Checks | Read and write | Optional. Read the CI result of fix pull requests, and add a check with each production review. Read-only reads the CI result and adds no check; without it, fix pull requests' CI status stays unverified |
+| Actions | Read-only | Optional. Read the logs of a fix pull request's failed GitHub Actions jobs, to repair its CI. Without it, a repair reads only what the failed checks report |
+| Deployments | Read-only | Optional. Receive the final status of each GitHub deployment, to record it as a deploy |
 | Metadata | Read-only | Basic repository metadata (GitHub requires it) |
 
 **Issues: Read and write is what makes the app interactive.** Without it, mentions are received and then fail silently when the app tries to answer — GitHub serves pull request conversation comments from the issues API, so this single permission gates every reply the app writes. See [Working with OneUptime from GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ OneUptime uses two sets of events, and they do different jobs.
 
 **Repository synchronisation** — `installation` and `installation_repositories`. GitHub Apps receive these automatically; they keep the set of connected repositories in step with what the app is installed on.
 
-**The interactive app** — these must be subscribed to explicitly, and each one enables a specific way of handing work to the app:
+**The interactive app** — these must be subscribed to explicitly, and each one enables something specific:
 
 | Event | What it enables |
 | --- | --- |
+| **Check run** | repairing a fix pull request whose CI fails: OneUptime reads what the failed check reports and pushes a fix to the pull request's branch, at most twice. GitHub offers this event only to an app with the **Checks** permission |
 | **Check suite** | reading a fix pull request's CI result as soon as its CI finishes. GitHub offers this event only to an app with the **Checks** permission |
+| **Deployment status** | recording each GitHub deployment that ends (`success`, `failure`, `error` or `inactive`) in [Deploys and Changes](/docs/telemetry/change-events). GitHub offers this event only to an app with the **Deployments** permission |
 | **Issue comment** | `@mention` commands on issues **and** on pull requests |
 | **Issues** | assigning an issue to the app, and the repository's trigger label |
 | **Pull request** | requesting a review from the app, and production reviews of pull requests as they open and change |
 | **Pull request review** | a mention written in the body of a submitted review |
 | **Pull request review comment** | a mention on an inline comment in the diff |
+| **Release** | recording each published release in [Deploys and Changes](/docs/telemetry/change-events), with its tag, its commit and the pull requests it names |
+| **Workflow run** | repairing a fix pull request whose GitHub Actions workflow fails, from its failed jobs' logs. GitHub offers this event only to an app with the **Actions** permission |
 
 If none of these are subscribed, the GitHub App still connects repositories and still opens fix pull requests from OneUptime — it simply never responds to anything written in GitHub. That is the most common cause of "the bot ignores me". See [Working with OneUptime from GitHub](/docs/ai/github-app) for what the commands are and who is allowed to issue them.
 
-Other events (**Push**, **Workflow run**) are acknowledged and ignored; subscribing to them does not enable notifications or CI/CD automation.
+Other events, such as **Push**, are acknowledged and ignored; subscribing to them enables nothing.
 
 ### Choose where the app can be installed
 

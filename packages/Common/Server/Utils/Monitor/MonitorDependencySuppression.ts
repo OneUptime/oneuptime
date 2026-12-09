@@ -210,11 +210,11 @@ export default class MonitorDependencySuppression {
   public static buildSuppressionReasonSentence(
     suppressingParents: Array<SuppressingParent>,
   ): EvaluationSentence {
-    const parents: Array<EvaluationSentence> = suppressingParents.map(
+    const parents: Array<EvaluationSentence> = (suppressingParents || []).map(
       (parent: SuppressingParent): EvaluationSentence => {
         return translatableSentence('"{{monitor}}" is {{status}}', {
-          monitor: parent.monitorName,
-          status: parent.statusName,
+          monitor: parent.monitorName || "",
+          status: parent.statusName || "",
         });
       },
     );
@@ -225,34 +225,36 @@ export default class MonitorDependencySuppression {
      * is. Past what a sentence holds, they are one text in English.
      */
     const list: EvaluationSentenceValue =
-      parents.length > MAX_PARENTS_AS_VALUES
-        ? parents.map(englishOfEvaluationSentence).join(", ")
-        : parents.length === 1
-          ? parents[0]!
-          : translatableSentence(
-              parents
-                .map((_parent: EvaluationSentence, index: number): string => {
-                  return `{{parent${index}}}`;
-                })
-                .join(", "),
-              Object.fromEntries(
-                parents.map(
-                  (
-                    parent: EvaluationSentence,
-                    index: number,
-                  ): [string, EvaluationSentence] => {
-                    return [`parent${index}`, parent];
-                  },
+      parents.length === 0
+        ? ""
+        : parents.length > MAX_PARENTS_AS_VALUES
+          ? parents.map(englishOfEvaluationSentence).join(", ")
+          : parents.length === 1
+            ? parents[0]!
+            : translatableSentence(
+                parents
+                  .map((_parent: EvaluationSentence, index: number): string => {
+                    return `{{parent${index}}}`;
+                  })
+                  .join(", "),
+                Object.fromEntries(
+                  parents.map(
+                    (
+                      parent: EvaluationSentence,
+                      index: number,
+                    ): [string, EvaluationSentence] => {
+                      return [`parent${index}`, parent];
+                    },
+                  ),
                 ),
-              ),
-            );
+              );
 
     return translatablePluralSentence(
       {
         one: translationKey("parent monitor {{parents}}"),
         other: translationKey("parent monitors {{parents}}"),
       },
-      suppressingParents.length,
+      parents.length,
       { parents: list },
     );
   }

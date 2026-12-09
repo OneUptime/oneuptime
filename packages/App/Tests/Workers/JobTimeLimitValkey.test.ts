@@ -107,7 +107,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 type RedisClient = Awaited<BullQueue["client"]>;
 
 // Every job name of this suite starts with it: its locks are found by it.
@@ -152,7 +152,7 @@ async function startWorker(): Promise<void> {
       await runWorkerJob(job, token);
     },
     { concurrency: 4 },
-  );
+  )!;
 
   await worker.waitUntilReady();
 }
@@ -410,7 +410,9 @@ describe("a Worker queue job at its time limit, on a real Valkey", () => {
       | QueueJob
       | undefined;
 
-    expect(failedJob?.failedReason).toBe("Job Timeout");
+    // A Job Timeout that names the job and its limit (#13247).
+    expect(failedJob?.failedReason).toMatch(/^Job Timeout: /);
+    expect(failedJob?.failedReason).toContain(jobName);
     expect(loggedFailedJobs()).toHaveLength(1);
     expect(loggedFailedJobs()[0]).toContain(jobName);
 

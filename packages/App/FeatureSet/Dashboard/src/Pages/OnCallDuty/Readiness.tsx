@@ -2260,7 +2260,18 @@ const OnCallReadinessPage: FunctionComponent<
                           <span className="text-gray-900">
                             {method.maskedIdentifier}
                           </span>
-                          {method.isVerified ? (
+                          {method.isUndelivered ? (
+                            /*
+                             * Its last pages were not delivered (#12946):
+                             * pages still go to it, and Why this status
+                             * says what became of them.
+                             */
+                            <Pill
+                              text="Not delivered"
+                              tone={PillTone.Danger}
+                              dataTestId="readiness-method-not-delivered"
+                            />
+                          ) : method.isVerified ? (
                             <Pill text="Verified" tone={PillTone.Success} />
                           ) : isPagedUnverifiedMethod(method) ? (
                             /*

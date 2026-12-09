@@ -307,5 +307,9 @@ export function getWordOfMeaningKey(
 
 // The text as English draws it: a listed key's word, any other text itself.
 export function withMeaningKeyAsItsWord(text: string): string {
+  if (typeof text !== "string") {
+    return "";
+  }
+
   return getWordOfMeaningKey(text) ?? text;
 }

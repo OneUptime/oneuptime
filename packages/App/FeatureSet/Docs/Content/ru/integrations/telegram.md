@@ -106,6 +106,7 @@ Telegram ограничивает скорость отправки одного
 ## Дальнейшие шаги
 
 :::cards
+- [Интеграция с Telegram](/docs/self-hosted/telegram-integration): Подключите бота Telegram на самостоятельно размещённом сервере для личных дежурных оповещений.
 - [Компоненты рабочего процесса](/docs/workflows/components#telegram): Каждая настройка шага и что означают его выходы.
 - [Discord](/docs/integrations/discord): Та же идея в канале Discord.
 - [Запуски рабочего процесса](/docs/workflows/runs-and-logs): Посмотрите, что сделал каждый запуск рабочего процесса.

@@ -1,0 +1,92 @@
+# An upgrade that kept an older chart's defaults (#12863).
+#
+# The published chart pins image.tag to its own version, and `helm upgrade
+# --reuse-values` keeps the previous chart's values, its image.tag included:
+# the operator "upgraded", kept running the old OneUptime under the new
+# chart's templates, and nothing said so. values.yaml carries the version of
+# the chart it comes with (chartDefaultsVersion, stamped by the release
+# workflow beside image.tag), and NOTES warns when it is not the chart's own
+# (templates/_stale-defaults.tpl), naming the image.tag left behind and the
+# upgrade that applies this chart's defaults. Tests/Ops/
+# HelmChartDefaultsVersion.test.js holds the stamp.
+#
+# The chart is given a published version here, as `helm package --version`
+# gives it, with image.tag and chartDefaultsVersion as the release stamps them.
+suite: an upgrade that kept an older chart's defaults
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+chart:
+  version: 18.1.0
+tests:
+  - it: says nothing on an install of the published chart, whose values carry its version
+    set:
+      chartDefaultsVersion: "18.1.0"
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "did not get the defaults"
+
+  - it: says nothing on an upgrade with -f or --reset-then-reuse-values, whatever image.tag it pins
+    set:
+      chartDefaultsVersion: "18.1.0"
+      image.tag: "17.2.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "did not get the defaults"
+
+  - it: after --reuse-values from the chart before, names the image.tag left behind and the upgrade that fixes it
+    set:
+      chartDefaultsVersion: "18.0.0"
+      image.tag: "18.0.0"
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nWARNING: this release did not get the defaults of this chart, 18\.1\.0\. It renders with those of chart 18\.0\.0 \(chartDefaultsVersion\)\. `helm upgrade --reuse-values` does that: it keeps the previous release''s values, that chart''s defaults included, so a default this chart added or changed never applies\.\nimage\.tag is still "18\.0\.0", so OneUptime still runs that version, not "18\.1\.0", the version of this chart\. If you set image\.tag yourself, the upgrade below keeps it\.\nTo apply this chart''s defaults and keep the values you set \(Helm 3\.14\+\):\n\n  helm repo update\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --version 18\.1\.0 --reset-then-reuse-values\n\nHelm before 3\.14:\n\n  helm get values ou --namespace oneuptime -o yaml > values\.yaml\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --version 18\.1\.0 -f values\.yaml'
+
+  - it: after --reuse-values from a chart before chartDefaultsVersion, says so
+    set:
+      chartDefaultsVersion: null
+      image.tag: "17.4.2"
+    asserts:
+      - matchRegexRaw:
+          pattern: 'WARNING: this release did not get the defaults of this chart, 18\.1\.0\. It renders with an older chart''s \(its values have no chartDefaultsVersion\)\.'
+      - matchRegexRaw:
+          pattern: 'image\.tag is still "17\.4\.2", so OneUptime still runs that version'
+
+  - it: names the Enterprise Edition's tag as the release runs it
+    set:
+      chartDefaultsVersion: "18.0.0"
+      image.tag: enterprise-18.0.0
+      image.type: enterprise-edition
+    asserts:
+      - matchRegexRaw:
+          pattern: 'image\.tag is still "enterprise-18\.0\.0", so OneUptime still runs that version'
+
+  - it: does not name an image.tag that is this chart's version, set with the rest
+    set:
+      chartDefaultsVersion: "18.0.0"
+      image.tag: "18.1.0"
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: this release did not get the defaults of this chart, 18\\.1\\.0\\."
+      - notMatchRegexRaw:
+          pattern: "image\\.tag is still"
+
+  - it: compares a published version with "+" as the image tags write it
+    chart:
+      version: 18.1.0+build.7
+    set:
+      chartDefaultsVersion: "18.1.0+build.7"
+      image.tag: 18.1.0-build.7
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "did not get the defaults"
+
+  - it: says nothing for a chart rendered from the repository, whose values carry Chart.yaml's version
+    chart:
+      version: 0.1.0
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "did not get the defaults"

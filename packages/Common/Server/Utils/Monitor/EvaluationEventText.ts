@@ -44,7 +44,7 @@ export default class EvaluationEventText {
       titleSentence: data.title,
     };
 
-    if (data.message === undefined) {
+    if (data.message === undefined || data.message === null) {
       return fields;
     }
 

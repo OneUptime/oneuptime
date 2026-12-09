@@ -1,18 +1,28 @@
-import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import Sleep from "Common/Types/Sleep";
+// The typeorm Common loads, whose DataSource the runners open for their locks.
+import { DataSource, QueryRunner } from "Common/node_modules/typeorm";
 
 /*
  * ---------------------------------------------------------------------------
  * Both migration runners are serialized across processes with distinct
- * deterministic 64-bit Postgres session advisory locks on dedicated
- * QueryRunner connections (#12028).
+ * deterministic 64-bit Postgres session advisory locks, each on a connection
+ * of its own (#12028, #13032).
  *
  * This suite verifies:
- *   1. DataMigration acquires `pg_advisory_lock($1::bigint)` with
- *      DATA_MIGRATION_ADVISORY_LOCK_ID on a dedicated QueryRunner and always
- *      unlocks + releases in `finally` (on success AND on failure).
- *   2. StartupMigration acquires `pg_advisory_lock($1::bigint)` with a
- *      distinct STARTUP_MIGRATION_ADVISORY_LOCK_ID and always unlocks +
- *      releases in `finally`.
+ *   1. DataMigration takes its lock with `pg_try_advisory_lock($1::bigint)`
+ *      and DATA_MIGRATION_ADVISORY_LOCK_ID on a connection of its own, opened
+ *      with the app's connection options, and always unlocks and closes it
+ *      (on success AND on failure).
+ *   2. StartupMigration does the same with a distinct
+ *      STARTUP_MIGRATION_ADVISORY_LOCK_ID.
  *   3. Concurrent DataMigration runners serialize cleanly so the second waits,
  *      sees the already-executed row, and never runs migrate() twice or
  *      inserts duplicate DataMigrations rows.
@@ -132,84 +142,114 @@ function buildMigration(data: {
   };
 }
 
-interface SimulatedAdvisoryLockPool {
-  dataSource: { createQueryRunner: any };
+interface SimulatedAdvisoryLocks {
+  // The app's connection, as PostgresDatabase.getDataSource() has it.
+  dataSource: { options: Record<string, unknown> };
+  // Every try of a lock, and the ones that took it.
+  tryCalls: Array<string>;
   lockCalls: Array<string>;
   unlockCalls: Array<string>;
-  releaseCalls: number;
+  // The lock's own connections: opened, connected, released and closed.
+  openCalls: number;
   connectCalls: number;
+  releaseCalls: number;
+  closeCalls: number;
+  // Queries of the blocking pg_advisory_lock, which no runner may send.
+  blockingLockCalls: number;
 }
 
 /*
- * Simulates Postgres session-level `pg_advisory_lock($1::bigint)` /
- * `pg_advisory_unlock($1::bigint)` mutex semantics across concurrent
- * QueryRunners so tests can prove mutual exclusion end to end.
+ * Simulates Postgres session-level `pg_try_advisory_lock($1::bigint)` /
+ * `pg_advisory_unlock($1::bigint)` across the connections the runners open
+ * for their locks, so tests can prove mutual exclusion end to end.
  */
-function createAdvisoryLockDataSource(): SimulatedAdvisoryLockPool {
-  const heldLocks: Map<string, Array<() => void>> = new Map();
-  const state: SimulatedAdvisoryLockPool = {
-    dataSource: { createQueryRunner: null },
+function simulateAdvisoryLocks(): SimulatedAdvisoryLocks {
+  // Which session holds each lock.
+  const heldBy: Map<string, number> = new Map();
+  let sessions: number = 0;
+
+  const state: SimulatedAdvisoryLocks = {
+    dataSource: {
+      options: { type: "postgres", host: "db", entities: [] },
+    },
+    tryCalls: [],
     lockCalls: [],
     unlockCalls: [],
-    releaseCalls: 0,
+    openCalls: 0,
     connectCalls: 0,
+    releaseCalls: 0,
+    closeCalls: 0,
+    blockingLockCalls: 0,
   };
 
-  state.dataSource.createQueryRunner = jest.fn(() => {
-    const ownedByRunner: Set<string> = new Set();
+  jest
+    .spyOn(DataSource.prototype, "initialize")
+    .mockImplementation(async function (this: DataSource) {
+      state.openCalls += 1;
+      Object.assign(this, { isInitialized: true });
+      return this;
+    });
+  jest
+    .spyOn(DataSource.prototype, "destroy")
+    .mockImplementation(async function (this: DataSource) {
+      state.closeCalls += 1;
+      Object.assign(this, { isInitialized: false });
+    });
+  jest
+    .spyOn(DataSource.prototype, "createQueryRunner")
+    .mockImplementation((): QueryRunner => {
+      const session: number = ++sessions;
 
-    return {
-      connect: jest.fn(async (): Promise<void> => {
-        state.connectCalls += 1;
-      }),
-      query: jest.fn(
-        async (sql: string, params?: Array<unknown>): Promise<unknown> => {
+      return {
+        connect: async (): Promise<void> => {
+          state.connectCalls += 1;
+        },
+        release: async (): Promise<void> => {
+          state.releaseCalls += 1;
+        },
+        query: async (
+          sql: string,
+          params?: Array<unknown>,
+        ): Promise<unknown> => {
           const lockId: string = String(params?.[0] ?? "");
 
-          if (sql.includes("pg_advisory_lock")) {
-            state.lockCalls.push(lockId);
+          if (sql.includes("pg_advisory_lock(")) {
+            state.blockingLockCalls += 1;
+            throw new Error("a runner must not wait in pg_advisory_lock");
+          }
 
-            if (heldLocks.has(lockId)) {
-              await new Promise<void>((resolve: () => void) => {
-                heldLocks.get(lockId)!.push(resolve);
-              });
-            } else {
-              heldLocks.set(lockId, []);
+          if (sql.includes("pg_try_advisory_lock")) {
+            state.tryCalls.push(lockId);
+
+            if (heldBy.has(lockId)) {
+              return [{ locked: false }];
             }
 
-            ownedByRunner.add(lockId);
-            return [{ pg_advisory_lock: "" }];
+            heldBy.set(lockId, session);
+            state.lockCalls.push(lockId);
+            return [{ locked: true }];
           }
 
           if (sql.includes("pg_advisory_unlock")) {
             state.unlockCalls.push(lockId);
-            const wasOwned: boolean = ownedByRunner.delete(lockId);
-            if (wasOwned) {
-              const waiters: Array<() => void> = heldLocks.get(lockId) || [];
-              const next: (() => void) | undefined = waiters.shift();
-              if (next) {
-                next();
-              } else {
-                heldLocks.delete(lockId);
-              }
+            const wasHeld: boolean = heldBy.get(lockId) === session;
+            if (wasHeld) {
+              heldBy.delete(lockId);
             }
-            return [{ pg_advisory_unlock: wasOwned }];
+            return [{ unlocked: wasHeld }];
           }
 
+          // The session's settings, and who holds a lock (pg_locks).
           return [];
         },
-      ),
-      release: jest.fn(async (): Promise<void> => {
-        state.releaseCalls += 1;
-      }),
-    };
-  });
+      } as unknown as QueryRunner;
+    });
 
   return state;
 }
 
 describe("migration runners are serialized with Postgres advisory locks", () => {
-  let pool: SimulatedAdvisoryLockPool;
+  let pool: SimulatedAdvisoryLocks;
 
   beforeEach(() => {
     dataMigrations.length = 0;
@@ -223,8 +263,19 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
     findOneBy.mockResolvedValue(null);
     create.mockResolvedValue(undefined);
 
-    pool = createAdvisoryLockDataSource();
+    pool = simulateAdvisoryLocks();
     dataSource = pool.dataSource;
+
+    // A runner that waits tries again on the next turn of the event loop.
+    jest.spyOn(Sleep, "sleep").mockImplementation((): Promise<void> => {
+      return new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 1);
+      });
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   test("DataMigration and StartupMigration use distinct deterministic 64-bit lock IDs", () => {
@@ -253,6 +304,7 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
 
       await RunDatabaseMigrations();
 
+      expect(pool.openCalls).toBe(1);
       expect(pool.connectCalls).toBe(1);
       expect(pool.lockCalls).toEqual([
         DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
@@ -261,6 +313,7 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
         DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
       ]);
       expect(pool.releaseCalls).toBe(1);
+      expect(pool.closeCalls).toBe(1);
       expect(migration.migrate).toHaveBeenCalledTimes(1);
       expect(create).toHaveBeenCalledTimes(1);
     });
@@ -285,10 +338,10 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
         props: { isRoot: true },
       });
       expect(findOneBy).not.toHaveBeenCalled();
-      // No lock, and no connection held for one.
+      // No lock, and no connection opened for one.
+      expect(pool.openCalls).toBe(0);
       expect(pool.connectCalls).toBe(0);
-      expect(pool.lockCalls).toEqual([]);
-      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
+      expect(pool.tryCalls).toEqual([]);
       expect(one.migrate).not.toHaveBeenCalled();
       expect(two.migrate).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
@@ -393,7 +446,7 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
 
       await expect(RunDatabaseMigrations()).resolves.toBeUndefined();
       expect(dataMigrations[0]!.migrate).not.toHaveBeenCalled();
-      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
+      expect(pool.openCalls).toBe(0);
     });
 
     test("serializes two concurrent runners so migrate() runs once and no duplicate DataMigrations row is inserted", async () => {
@@ -425,6 +478,10 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
       expect(pool.lockCalls).toHaveLength(2);
       expect(pool.unlockCalls).toHaveLength(2);
       expect(pool.releaseCalls).toBe(2);
+      expect(pool.closeCalls).toBe(2);
+      // The second tried the lock until the first gave it up (#13032).
+      expect(pool.tryCalls.length).toBeGreaterThan(2);
+      expect(pool.blockingLockCalls).toBe(0);
     });
   });
 
@@ -492,22 +549,13 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
       expect(events).toEqual(["start:1", "end:1", "start:2", "end:2"]);
       expect(pool.unlockCalls).toHaveLength(2);
       expect(pool.releaseCalls).toBe(2);
+      expect(pool.blockingLockCalls).toBe(0);
     });
 
     test("does not crash pod boot when advisory lock acquisition fails", async () => {
-      dataSource = {
-        createQueryRunner: jest.fn(() => {
-          return {
-            connect: jest.fn(async () => {
-              throw new Error("connection lost");
-            }),
-            query: jest.fn(),
-            release: jest.fn(async () => {
-              return undefined;
-            }),
-          };
-        }),
-      };
+      jest
+        .spyOn(DataSource.prototype, "initialize")
+        .mockRejectedValue(new Error("connection lost"));
       const migration: FakeMigration = buildMigration({ name: "one" });
       startupMigrations.push(migration);
 
@@ -521,7 +569,7 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
 
       await expect(RunStartupMigrations()).resolves.toBeUndefined();
       expect(startupMigrations[0]!.migrate).not.toHaveBeenCalled();
-      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
+      expect(pool.openCalls).toBe(0);
     });
   });
 });

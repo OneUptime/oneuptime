@@ -1,4 +1,5 @@
 import logger from "../../Logger";
+import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { JSONObject } from "../../../../Types/JSON";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
@@ -12,6 +13,13 @@ import GitHubCommandType, {
   isConversationalCommand,
 } from "../../../../Types/CodeRepository/GitHubCommand";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
+import ChangeEventService from "../../../Services/ChangeEventService";
+import {
+  DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+  ParsedChangeEventEntry,
+  buildChangeEventDbRow,
+} from "../../Telemetry/ChangeEventRow";
+import TelemetryFanInWriter from "../../Telemetry/TelemetryFanInWriter";
 import GitHubAgentTaskTrigger from "./GitHubAgentTaskTrigger";
 import GitHubCommandAuthorizer, {
   GitHubAuthorizationOutcome,
@@ -29,7 +37,9 @@ import GitHubReplyComposer from "./GitHubReplyComposer";
 import GitHubRunReply from "./GitHubRunReply";
 import GitHubWebhookEvents, {
   DEFAULT_GITHUB_TRIGGER_LABEL,
+  GitHubWebhookDeploymentStatus,
   GitHubWebhookEvent,
+  GitHubWebhookReleaseEvent,
   GitHubWebhookRepository,
   GitHubWebhookSender,
 } from "./GitHubWebhookEvents";
@@ -39,6 +49,9 @@ import ProductionReviewGitHubTrigger from "../ProductionReview/ProductionReviewG
 import { ProductionReviewTrigger } from "../../../../Types/CodeRepository/ProductionReview";
 import { CodeRepositorySetting } from "../../../../Types/CodeRepository/CodeRepositorySetting";
 import ProductBrandingText from "../../ProductBrandingText";
+import CiFailureAutoRepair, {
+  CiFailureAutoRepairResult,
+} from "../../AI/CodeFix/CiFailureAutoRepair";
 
 /*
  * The interactive half of the GitHub App: everything between a verified
@@ -64,6 +77,9 @@ import ProductBrandingText from "../../ProductBrandingText";
 // How long a processed delivery id is remembered, to swallow redeliveries.
 const DELIVERY_DEDUPE_SECONDS: number = 60 * 60 * 6;
 const DELIVERY_DEDUPE_NAMESPACE: string = "github-webhook-delivery";
+const DEPLOYMENT_STATUS_DEDUPE_NAMESPACE: string =
+  "github-deployment-status-event";
+const RELEASE_DEDUPE_NAMESPACE: string = "github-release-event";
 
 export interface GitHubWebhookHandlingResult {
   /*
@@ -150,6 +166,14 @@ export default class GitHubWebhookHandler {
           return await GitHubWebhookHandler.handlePullRequestEvent(data);
         case GitHubWebhookEvent.CheckSuite:
           return await GitHubWebhookHandler.handleCheckSuiteEvent(data.payload);
+        case GitHubWebhookEvent.CheckRun:
+          return await GitHubWebhookHandler.handleCheckRunEvent(data);
+        case GitHubWebhookEvent.WorkflowRun:
+          return await GitHubWebhookHandler.handleWorkflowRunEvent(data);
+        case GitHubWebhookEvent.DeploymentStatus:
+          return await GitHubWebhookHandler.handleDeploymentStatusEvent(data);
+        case GitHubWebhookEvent.Release:
+          return await GitHubWebhookHandler.handleReleaseEvent(data);
         default:
           return NOT_HANDLED("event-not-interactive");
       }
@@ -209,7 +233,11 @@ export default class GitHubWebhookHandler {
       event === GitHubWebhookEvent.PullRequest ||
       event === GitHubWebhookEvent.PullRequestReview ||
       event === GitHubWebhookEvent.PullRequestReviewComment ||
-      event === GitHubWebhookEvent.CheckSuite
+      event === GitHubWebhookEvent.CheckSuite ||
+      event === GitHubWebhookEvent.CheckRun ||
+      event === GitHubWebhookEvent.WorkflowRun ||
+      event === GitHubWebhookEvent.DeploymentStatus ||
+      event === GitHubWebhookEvent.Release
     );
   }
 
@@ -230,6 +258,278 @@ export default class GitHubWebhookHandler {
         outcome === GitHubFixPullRequestOutcome.DueForRead,
       outcome: outcome,
     };
+  }
+
+  /*
+   * A check run that completed with a failure: if it belongs to an open
+   * OneUptime-authored pull request, CiFailureAutoRepair decides whether to
+   * enqueue a bounded CI repair revision on the PR's existing branch (#13179).
+   */
+  private static async handleCheckRunEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.onGitHubCheckRunEvent({
+        payload: data.payload,
+        deliveryId: data.deliveryId,
+      });
+
+    return {
+      handled: result.enqueued,
+      outcome: result.outcome,
+      ...(result.aiRunId ? { aiRunId: result.aiRunId } : {}),
+    };
+  }
+
+  /*
+   * A GitHub Actions workflow run that completed with a failure: if it
+   * belongs to an open OneUptime-authored pull request, CiFailureAutoRepair
+   * reads bounded, redacted failing job logs and decides whether to enqueue a
+   * repair revision on the existing PR branch (#13179).
+   */
+  private static async handleWorkflowRunEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.onGitHubWorkflowRunEvent({
+        payload: data.payload,
+        deliveryId: data.deliveryId,
+      });
+
+    return {
+      handled: result.enqueued,
+      outcome: result.outcome,
+      ...(result.aiRunId ? { aiRunId: result.aiRunId } : {}),
+    };
+  }
+
+  /*
+   * A GitHub `deployment_status` webhook: records terminal deployment states
+   * ("success", "failure", "error", "inactive") as structured ChangeEvents
+   * once tenant installation binding is verified.
+   */
+  private static async handleDeploymentStatusEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const deploymentStatus: GitHubWebhookDeploymentStatus | null =
+      GitHubWebhookEvents.getDeploymentStatus(data.payload);
+
+    if (!deploymentStatus) {
+      return NOT_HANDLED("deployment-status-not-actionable");
+    }
+
+    const repository: GitHubWebhookRepository | null =
+      GitHubWebhookEvents.getRepository(data.payload);
+    const installationId: string | null = GitHubWebhookEvents.getInstallationId(
+      data.payload,
+    );
+
+    if (!repository || !installationId) {
+      return NOT_HANDLED("unresolvable-context");
+    }
+
+    const codeRepository: CodeRepository | null =
+      await GitHubCommandAuthorizer.resolveConnectedRepository({
+        organizationName: repository.organizationName,
+        repositoryName: repository.repositoryName,
+        installationId,
+      });
+
+    if (!codeRepository?.projectId) {
+      return NOT_HANDLED("repository-not-connected");
+    }
+
+    const projectId: ObjectID = codeRepository.projectId;
+    const semanticDedupeKey: string | undefined =
+      deploymentStatus.deploymentStatusId !== undefined
+        ? `${projectId.toString()}:${deploymentStatus.deploymentStatusId}`
+        : undefined;
+
+    if (
+      semanticDedupeKey &&
+      (await GitHubWebhookHandler.isDuplicateSemanticEvent(
+        DEPLOYMENT_STATUS_DEDUPE_NAMESPACE,
+        semanticDedupeKey,
+      ))
+    ) {
+      return NOT_HANDLED("duplicate-deployment-status");
+    }
+
+    const entry: ParsedChangeEventEntry =
+      GitHubWebhookEvents.buildDeploymentStatusChangeEntry({
+        repository,
+        deploymentStatus,
+        deliveryId: data.deliveryId,
+        fallbackTime: OneUptimeDate.getCurrentDate(),
+      });
+
+    const dedupToken: string = `github-deployment-status:${projectId.toString()}:${
+      deploymentStatus.deploymentStatusId ??
+      data.deliveryId ??
+      `${deploymentStatus.deploymentId ?? deploymentStatus.commitSha}:${deploymentStatus.state}`
+    }`;
+
+    try {
+      await GitHubWebhookHandler.writeChangeEvent({
+        projectId,
+        entry,
+        dedupToken,
+      });
+    } catch (error) {
+      if (semanticDedupeKey) {
+        await GitHubWebhookHandler.releaseSemanticEvent(
+          DEPLOYMENT_STATUS_DEDUPE_NAMESPACE,
+          semanticDedupeKey,
+        );
+      }
+      throw error;
+    }
+
+    return { handled: true, outcome: "deployment-status-recorded" };
+  }
+
+  /*
+   * A GitHub `release` webhook (`published` / `released`): records published
+   * non-draft releases as structured ChangeEvents with tag, commit/branch, and
+   * linked PR metadata, deduplicated per release ID so paired published +
+   * released deliveries emit one ChangeEvent.
+   */
+  private static async handleReleaseEvent(data: {
+    deliveryId: string | undefined;
+    payload: JSONObject;
+  }): Promise<GitHubWebhookHandlingResult> {
+    const release: GitHubWebhookReleaseEvent | null =
+      GitHubWebhookEvents.getReleaseEvent(data.payload);
+
+    if (!release) {
+      return NOT_HANDLED("release-not-actionable");
+    }
+
+    const repository: GitHubWebhookRepository | null =
+      GitHubWebhookEvents.getRepository(data.payload);
+    const installationId: string | null = GitHubWebhookEvents.getInstallationId(
+      data.payload,
+    );
+
+    if (!repository || !installationId) {
+      return NOT_HANDLED("unresolvable-context");
+    }
+
+    const codeRepository: CodeRepository | null =
+      await GitHubCommandAuthorizer.resolveConnectedRepository({
+        organizationName: repository.organizationName,
+        repositoryName: repository.repositoryName,
+        installationId,
+      });
+
+    if (!codeRepository?.projectId) {
+      return NOT_HANDLED("repository-not-connected");
+    }
+
+    const projectId: ObjectID = codeRepository.projectId;
+    const semanticDedupeKey: string | undefined =
+      release.releaseId !== undefined
+        ? `${projectId.toString()}:${release.releaseId}`
+        : undefined;
+
+    if (
+      semanticDedupeKey &&
+      (await GitHubWebhookHandler.isDuplicateSemanticEvent(
+        RELEASE_DEDUPE_NAMESPACE,
+        semanticDedupeKey,
+      ))
+    ) {
+      return NOT_HANDLED("duplicate-release");
+    }
+
+    const entry: ParsedChangeEventEntry =
+      GitHubWebhookEvents.buildReleaseChangeEntry({
+        repository,
+        release,
+        deliveryId: data.deliveryId,
+        fallbackTime: OneUptimeDate.getCurrentDate(),
+      });
+
+    const dedupToken: string = `github-release:${projectId.toString()}:${
+      release.releaseId ??
+      data.deliveryId ??
+      `${repository.organizationName}/${repository.repositoryName}:${release.tagName}`
+    }`;
+
+    try {
+      await GitHubWebhookHandler.writeChangeEvent({
+        projectId,
+        entry,
+        dedupToken,
+      });
+    } catch (error) {
+      if (semanticDedupeKey) {
+        await GitHubWebhookHandler.releaseSemanticEvent(
+          RELEASE_DEDUPE_NAMESPACE,
+          semanticDedupeKey,
+        );
+      }
+      throw error;
+    }
+
+    return { handled: true, outcome: "release-recorded" };
+  }
+
+  private static async isDuplicateSemanticEvent(
+    namespace: string,
+    key: string,
+  ): Promise<boolean> {
+    try {
+      const claimed: boolean = await GlobalCache.setStringIfNotExists(
+        namespace,
+        key,
+        "1",
+        { expiresInSeconds: DELIVERY_DEDUPE_SECONDS },
+      );
+
+      return !claimed;
+    } catch (error) {
+      logger.debug(
+        `Could not check the GitHub semantic event fence (${namespace}/${key}), continuing: ${error}`,
+      );
+      return false;
+    }
+  }
+
+  private static async releaseSemanticEvent(
+    namespace: string,
+    key: string,
+  ): Promise<void> {
+    try {
+      await GlobalCache.deleteKey(namespace, key);
+    } catch (error) {
+      logger.debug(
+        `Could not release the GitHub semantic event fence (${namespace}/${key}): ${error}`,
+      );
+    }
+  }
+
+  private static async writeChangeEvent(data: {
+    projectId: ObjectID;
+    entry: ParsedChangeEventEntry;
+    dedupToken: string;
+  }): Promise<void> {
+    const row: JSONObject = buildChangeEventDbRow({
+      parsed: data.entry,
+      projectId: data.projectId,
+      serviceMetadata: null,
+      retentionDays: DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+    });
+
+    const submission: { flushed: Promise<void> } =
+      await TelemetryFanInWriter.submit(ChangeEventService, [row], {
+        dedupToken: data.dedupToken,
+      });
+
+    await submission.flushed;
   }
 
   /*

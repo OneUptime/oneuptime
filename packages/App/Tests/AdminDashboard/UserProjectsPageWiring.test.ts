@@ -220,9 +220,11 @@ describe("User > Projects route", () => {
 });
 
 describe("User > Projects page registration", () => {
+  // Each page loads when it is first opened (App.tsx's lazy pages).
   test("App.tsx imports the page", () => {
+    expect(appSource).toContain("const UserProjects: LazyPage = lazy(");
     expect(appSource).toContain(
-      'import UserProjects from "./Pages/Users/View/Projects"',
+      'return import("./Pages/Users/View/Projects");',
     );
   });
 

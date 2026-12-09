@@ -49,6 +49,8 @@ export interface BackupRunFields {
   runnerState?: JSONObject | undefined;
   error?: string | undefined;
   safetyBackupRunId?: ObjectID | undefined;
+  // The backup a restore drill restores, once it has chosen it (#12907).
+  restoredBackupRunId?: ObjectID | undefined;
 }
 
 export interface BackupRunIdentity {

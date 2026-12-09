@@ -169,10 +169,8 @@ const PROMPT_BUILDERS: Record<string, string> = {
     "Postmortem drafts: IncidentEpisodeAIContextBuilder, every field a draftField or a field.",
   "packages/Common/Server/API/ScheduledMaintenanceAPI.ts":
     "Note drafts: ScheduledMaintenanceAIContextBuilder, every field a draftField.",
-  "packages/Common/Server/Types/Workflow/Components/AI/GenerateText.ts":
-    "A workflow's own prompt and context: PromptText.omitEmbeddedData before the input is measured.",
-  "packages/App/FeatureSet/Runbook/Services/AIStepExecutor.ts":
-    "The linked record through its context builder; step outputs through redactAndOmitEmbeddedData; descriptions and notes as fields.",
+  "packages/Common/Server/Utils/AI/AgenticStepRunner.ts":
+    "Shared bounded agentic loop for Runbook AI steps (context builders + redactAndOmitEmbeddedData + PromptText.field) and Workflow AI steps (PromptText.omitEmbeddedData); tool results pass through ToolResultSerializer.redactAndOmitEmbeddedData.",
   "packages/Common/Server/Utils/AI/Chat/ObservabilityAssistant.ts":
     "The agent loop of investigations and chat-ops: the seed is built through PromptText (the runners, the engine), tool results through the serializer.",
   "packages/Common/Server/Utils/AI/Chat/ChatAgentRunner.ts":

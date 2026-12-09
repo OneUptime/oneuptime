@@ -11,7 +11,8 @@ import path from "path";
  *   - the header carries facts - who runs it first: the commander and the
  *     owners - and the AI summary; directly under it sits one EventStatBar,
  *     read left to right as the response (started, acknowledged in, resolved
- *     in), and the duration is the header's alone;
+ *     in), and the duration is the header's alone; an incident's bar then
+ *     says how many alerts are linked to it, while any are (#13428);
  *   - What happened (the description and the root cause) leads the left
  *     column, then the AI investigation;
  *   - the right column opens on what the event affects, and its details
@@ -162,6 +163,12 @@ interface EventPage {
   detailsId: string;
   expectedDetailTitles: Array<string>;
   expectedFactLabels: Array<string>;
+  /*
+   * The stat bar's opening tag, and every cell it can draw: the response's
+   * three, then the page's own.
+   */
+  statBarOpening: string;
+  statBarCells: number;
   // The first tile of the stat bar: when it started, and by whom.
   startLabel: string;
   startedAt: string;
@@ -210,6 +217,12 @@ const INCIDENT_PAGE: EventPage = {
   ],
   // The commander and the owners are built by the shared fact builders.
   expectedFactLabels: [],
+  /*
+   * A fourth column for the Linked Alerts cell, while alerts are linked to
+   * the incident (#13428).
+   */
+  statBarOpening: "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
+  statBarCells: 4,
   startLabel: "Declared",
   startedAt: "incidentStartedAt",
   impactStartedAt: "incidentImpactStartedAt",
@@ -254,6 +267,8 @@ const ALERT_PAGE: EventPage = {
     "Alert ID",
   ],
   expectedFactLabels: ["Monitor", "Episode"],
+  statBarOpening: "<EventStatBar columns={3}",
+  statBarCells: 3,
   startLabel: "Created",
   startedAt: "alertStartedAt",
   impactStartedAt: "alertImpactStartedAt",
@@ -415,10 +430,7 @@ describe.each(PAGES)(
 describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
   test("the stat bar sits between the header and the grid", () => {
     const header: number = indexOfOrFail(page.view, page.changeStateElement);
-    const statBar: number = indexOfOrFail(
-      page.view,
-      "<EventStatBar columns={3}",
-    );
+    const statBar: number = indexOfOrFail(page.view, page.statBarOpening);
     const grid: number = indexOfOrFail(
       page.view,
       '<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">',
@@ -428,9 +440,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(statBar).toBeLessThan(grid);
   });
 
-  test("the stat bar has three segment cells, opening on when it started", () => {
-    expect(countOccurrences(page.view, 'variant="segment"')).toBe(3);
-    expect(countOccurrences(page.view, "<EventStatTile")).toBe(3);
+  test("the stat bar's cells are segments, opening on when it started", () => {
+    expect(countOccurrences(page.view, 'variant="segment"')).toBe(
+      page.statBarCells,
+    );
+    expect(countOccurrences(page.view, "<EventStatTile")).toBe(
+      page.statBarCells,
+    );
     expect(page.view).toContain(
       `ariaLabel="${page.noun === "incident" ? "Incident" : "Alert"} response times"`,
     );
@@ -834,6 +850,48 @@ describe("incident-only layout", () => {
     expect(view).toContain(
       "const isResolved: boolean = Boolean(durationEndDate);",
     );
+  });
+
+  test("the stat bar says how many alerts are linked, after the response and only while any are (#13428)", () => {
+    const view: string = INCIDENT_PAGE.view;
+    const statBar: string = tight(
+      view.slice(
+        indexOfOrFail(view, "<EventStatBar"),
+        indexOfOrFail(view, "</EventStatBar>"),
+      ),
+    );
+    const linkedAlertsCell: string = statBar.slice(
+      indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("),
+    );
+
+    // The fourth column is there only with its cell.
+    expect(statBar).toContain(
+      "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
+    );
+    // The last cell: the response, read left to right, comes first.
+    expect(
+      indexOfOrFail(statBar, 'fallbackStateName: "Resolved"'),
+    ).toBeLessThan(indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("));
+    expect(countOccurrences(linkedAlertsCell, "<EventStatTile")).toBe(1);
+    expect(linkedAlertsCell).toContain(
+      '<EventStatTile variant="segment" label="Linked Alerts" icon={IconProp.Link} value={linkedAlertCount.toString()}',
+    );
+    // Its note opens the incident's Linked Alerts page, in the reader's language.
+    expect(linkedAlertsCell).toContain(
+      "to={RouteUtil.populateRouteParams(RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route, { modelId: modelId })}",
+    );
+    expect(linkedAlertsCell).toContain(
+      'translator.translateText("View linked alerts")',
+    );
+
+    // The count is the incident's own column, read with the page's row.
+    const fetchBody: string = arrowBodyAfter(
+      view,
+      "const fetchData: (options: FetchDataOptions) => Promise<void> =",
+    );
+
+    expect(fetchBody).toContain("linkedAlertCount: true,");
+    expect(fetchBody).toContain("setLinkedAlertCount(");
   });
 
   test("resolved incidents prompt the responder to write or open the postmortem", () => {

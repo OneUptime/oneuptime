@@ -39,7 +39,7 @@ OneUptime मोबाइल ऐप बैकएंड के पास एक E
 
 ## सेल्फ-होस्टेड सेटअप
 
-आधिकारिक मोबाइल ऐप और डिफ़ॉल्ट रिले के साथ सर्वर पर Expo क्रेडेंशियल की ज़रूरत नहीं होती। सीधे Expo से डिलीवरी के लिए, `EXPO_ACCESS_TOKEN` को अपने ऐप के Expo प्रोजेक्ट के उपयुक्त क्रेडेंशियल से कॉन्फ़िगर करें। Web Push के लिए `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` और `VAPID_SUBJECT` चाहिए।
+आधिकारिक मोबाइल ऐप और डिफ़ॉल्ट रिले के साथ सर्वर पर Expo क्रेडेंशियल की ज़रूरत नहीं होती। सीधे Expo से डिलीवरी के लिए, `EXPO_ACCESS_TOKEN` को अपने ऐप के Expo प्रोजेक्ट के उपयुक्त क्रेडेंशियल से कॉन्फ़िगर करें। Web Push के लिए एक VAPID कुंजी जोड़ी चाहिए, और OneUptime अपनी जोड़ी ख़ुद बनाता है।
 
 | वेरिएबल | Helm मान | डिफ़ॉल्ट | यह क्या करता है |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ OneUptime मोबाइल ऐप बैकएंड के पास एक E
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | खाली | इस सर्वर के `EXPO_ACCESS_TOKEN` से दूसरे OneUptime सर्वरों के मोबाइल पुश रिले करता है। खाली का मतलब बंद है, जब तक `BILLING_ENABLED` `true` न हो। |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | खाली | कुंजी जोड़ी का सार्वजनिक आधा हिस्सा, जिससे ब्राउज़र सब्सक्राइब करते हैं। |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | खाली | निजी आधा हिस्सा, जो हर वेब पुश पर हस्ताक्षर करता है। |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | एक संपर्क पता जिस पर ब्राउज़र की पुश सेवाएँ आपसे संपर्क कर सकें। |
+| `VAPID_SUBJECT` | `vapid.subject` | खाली | एक संपर्क पता जिस पर ब्राउज़र की पुश सेवाएँ आपसे संपर्क कर सकें: एक `https://` पता, या `mailto:` और एक ईमेल पता। खाली का मतलब है `https://` और आपका `HOST`। |
 
-`npx web-push generate-vapid-keys` से एक बार VAPID कुंजी जोड़ी बनाएँ, और उसे सँभालकर रखें: जिन ब्राउज़रों ने किसी कुंजी जोड़ी से सब्सक्राइब किया है, वे उसके बदलने पर पुश पाना बंद कर देते हैं।
+जब तक दोनों कुंजियाँ खाली हैं, OneUptime जोड़ी ख़ुद बनाता है: `npm start` एक जोड़ी `config.env` में लिखता है, और बाकी हर जगह, जैसे Kubernetes पर, OneUptime पहली बार शुरू होने पर एक जोड़ी बनाता है और उसे निजी कुंजी एन्क्रिप्ट करके अपने डेटाबेस में रखता है। अपनी ख़ुद की जोड़ी इस्तेमाल करने के लिए दोनों कुंजियाँ सेट करें। जोड़ी को सँभालकर रखें: जिन ब्राउज़रों ने किसी कुंजी जोड़ी से सब्सक्राइब किया है, वे उसके बदलने पर पुश पाना बंद कर देते हैं।
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ Web Push के लिए, आपकी टीम जिन ब्राउज�
 - पुश नियम के ज़रिए जाने वाला पेज नहीं भेजा जाता। उस व्यक्ति के ऑन-कॉल लॉग में लिखा होता है `Push notification not sent: Push notifications are turned off on this server.`
 - ऑन-कॉल तैयारी पुश डिवाइस को अनुपयोगी मानती है, और फ़ॉलबैक उन्हें छोड़ देता है। जिस व्यक्ति की एकमात्र सत्यापित विधि कोई पुश डिवाइस है, वह पहुँच से बाहर दिखता है।
 
-फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं।
+फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं। Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## गंभीर ऑन-कॉल अलर्ट (साइलेंट मोड को ओवरराइड करना)
 
@@ -242,7 +242,7 @@ Expo का कोई पुश स्वीकार करना यह नह
 - `DeviceNotRegistered`: मोबाइल ऐप डिवाइस से हटा दिया गया है, या उसका पुश टोकन अब मान्य नहीं है। अगला भाग देखें।
 - `MessageRateExceeded`: कम समय में डिवाइस को बहुत अधिक सूचनाएँ भेजी गईं। उस पर बाद के पुश सामान्य रूप से भेजे जाते हैं।
 - `MessageTooBig`: सूचना पुश सेवाओं की स्वीकार्य सीमा से बड़ी थी। OneUptime सूचनाओं को फ़िट करने के लिए छोटा करता है, इसलिए ऐसा नहीं होना चाहिए; अगर हो, तो कृपया बताएँ।
-- `InvalidCredentials` या `MismatchSenderId`: पुश भेजने वाले Expo प्रोजेक्ट के पुश क्रेडेंशियल मान्य नहीं हैं। `EXPO_ACCESS_TOKEN` के साथ अपने Expo प्रोजेक्ट के पुश क्रेडेंशियल जाँचें; डिफ़ॉल्ट रिले के साथ OneUptime सहायता से संपर्क करें।
+- `InvalidCredentials` या `MismatchSenderId`: पुश भेजने वाले Expo प्रोजेक्ट के पुश क्रेडेंशियल मान्य नहीं हैं। `EXPO_ACCESS_TOKEN` के साथ अपने Expo प्रोजेक्ट के पुश क्रेडेंशियल जाँचें; डिफ़ॉल्ट रिले के साथ OneUptime सहायता से संपर्क करें। तब उस तरह के फ़ोन पर हर पुश विफल होता है, इसलिए Admin Dashboard भी बताता है कि पुश विफल हो रहा है।
 
 जब Expo किसी पुश को तुरंत अस्वीकार कर देता है, तो पुश लॉग तुरंत कारण बताता है। पुश रिले के ज़रिए भी यही होता है: रिले सर्वर त्रुटि से जवाब देने के बजाय Expo का त्रुटि कोड आगे भेजता है।
 
@@ -258,7 +258,20 @@ Expo `DeviceNotRegistered` तब बताता है जब मोबाइ�
 
 ### Admin Dashboard कहता है कि पुश विफल हो रहा है
 
-Admin Dashboard तब कहता है कि पुश विफल हो रहा है जब सर्वर की अपनी पुश सूचनाएँ जाना बंद हो गई हों: पुश रिले, Expo Push या Web Push ने उन्हें अस्वीकार किया, या उन तक पहुँचा नहीं जा सका। यह बताता है कि कब से, और क्या जवाब मिला। किसी एक डिवाइस का अस्वीकार किया गया पुश, जैसे अनइंस्टॉल किए गए ऐप को भेजा गया, नहीं गिना जाता। जैसे ही कोई पुश फिर से जाता है, पुश काम करता दिखता है। जाँचने के लिए एक टेस्ट पुश भेजें।
+Admin Dashboard तब कहता है कि पुश विफल हो रहा है जब सर्वर की अपनी पुश सूचनाएँ जाना बंद हो गई हों: पुश रिले, Expo Push या Web Push ने उन्हें अस्वीकार किया, या उन तक पहुँचा नहीं जा सका। यह तब भी ऐसा कहता है जब कोई डिलीवरी रसीद बताती है कि Apple या Google ने पुश क्रेडेंशियल अस्वीकार कर दिए, भले ही Expo पुश स्वीकार करता रहे। यह बताता है कि कब से, और क्या जवाब मिला या क्या करना है। किसी एक डिवाइस का अस्वीकार किया गया पुश, जैसे अनइंस्टॉल किए गए ऐप को भेजा गया, नहीं गिना जाता। जैसे ही कोई पुश फिर से जाता है, पुश काम करता दिखता है; क्रेडेंशियल अस्वीकार होने के बाद, केवल तब जब कोई रसीद बताए कि उस तरह के फ़ोन, iPhone या Android, पर कोई पुश डिलीवर हुआ, जो उसके भेजे जाने के लगभग 15 मिनट बाद होता है। जाँचने के लिए एक टेस्ट पुश भेजें।
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## अगले कदम
 

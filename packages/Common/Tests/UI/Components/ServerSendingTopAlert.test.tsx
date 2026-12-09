@@ -448,3 +448,159 @@ describe("who it is read for", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+/*
+ * #12938: the server's own SMS, calls and push, set up and failing, are
+ * said after email and before the global probes, each with since when,
+ * what the provider said and where it is fixed.
+ */
+describe("SMS, calls and push failing", () => {
+  function failing(
+    sendingChannel: ServerSendingChannel,
+    overrides: Partial<ServerChannelStatus> = {},
+  ): ServerSendingStatusAnswer {
+    const value: ServerSendingStatusAnswer = answer({
+      email: ServerSendingState.Working,
+      probes: { total: 3, reporting: 0 },
+    });
+
+    value.channels = value.channels.map(
+      (status: ServerChannelStatus): ServerChannelStatus => {
+        return status.channel === sendingChannel
+          ? channel(sendingChannel, ServerSendingState.Failing, {
+              hasWorked: true,
+              failingSince: "2026-12-04T09:00:00.000Z",
+              lastFailure: "Authenticate (Twilio error 20003)",
+              ...overrides,
+            })
+          : status;
+      },
+    );
+
+    return value;
+  }
+
+  const CALL_AND_SMS: Route = new Route("/admin/settings/call-and-sms");
+  const PUSH: Route = new Route("/admin/settings/push-notifications");
+
+  function drawWithLinks(value: ServerSendingStatusAnswer): void {
+    render(
+      <ServerSendingTopAlert
+        emailSettingsLink={EMAIL_SETTINGS}
+        globalProbesLink={PROBES}
+        callAndSmsSettingsLink={CALL_AND_SMS}
+        pushSettingsLink={PUSH}
+        answer={value}
+      />,
+    );
+  }
+
+  test.each([
+    [ServerSendingChannel.SMS, ServerSendingAlertKind.SmsFailing],
+    [ServerSendingChannel.Call, ServerSendingAlertKind.CallFailing],
+    [ServerSendingChannel.Push, ServerSendingAlertKind.PushFailing],
+  ])(
+    "%p failing is said before silent probes",
+    (sendingChannel: ServerSendingChannel, kind: ServerSendingAlertKind) => {
+      expect(getServerSendingAlert(failing(sendingChannel))?.kind).toBe(kind);
+    },
+  );
+
+  test("email still comes first", () => {
+    const value: ServerSendingStatusAnswer = failing(ServerSendingChannel.SMS);
+
+    value.channels[0] = channel(
+      ServerSendingChannel.Email,
+      ServerSendingState.NotSetUp,
+    );
+
+    expect(getServerSendingAlert(value)?.kind).toBe(
+      ServerSendingAlertKind.EmailNotSetUp,
+    );
+  });
+
+  test("SMS failing: 'SMS is failing', since when, Twilio's words and Check call and SMS settings", () => {
+    drawWithLinks(failing(ServerSendingChannel.SMS));
+
+    const banner: HTMLElement = screen.getByTestId("server-sending-alert");
+
+    expect(banner).toHaveAttribute(
+      "data-kind",
+      ServerSendingAlertKind.SmsFailing,
+    );
+    expect(banner).toHaveTextContent("SMS is failing");
+    expect(banner).toHaveTextContent(
+      "No SMS has gone out through this server's Twilio account since",
+    );
+    expect(banner).toHaveTextContent("2026");
+    expect(banner).toHaveTextContent(
+      "Twilio said: Authenticate (Twilio error 20003)",
+    );
+
+    const action: HTMLElement = screen.getByTestId(
+      "server-sending-alert-action",
+    );
+
+    expect(action).toHaveTextContent(
+      SERVER_SENDING_ALERT_COPY.checkCallAndSmsSettings,
+    );
+    expect(action.getAttribute("href")).toContain(
+      "/admin/settings/call-and-sms",
+    );
+  });
+
+  test("push failing names the push service and opens Settings > Push Notifications", () => {
+    drawWithLinks(
+      failing(ServerSendingChannel.Push, {
+        lastFailure: "The push relay could not be reached.",
+      }),
+    );
+
+    const banner: HTMLElement = screen.getByTestId("server-sending-alert");
+
+    expect(banner).toHaveTextContent("Push notifications are failing");
+    expect(banner).toHaveTextContent(
+      "The push service said: The push relay could not be reached.",
+    );
+    expect(
+      screen.getByTestId("server-sending-alert-action").getAttribute("href"),
+    ).toContain("/admin/settings/push-notifications");
+  });
+
+  test("SMS sent and not delivered says so, not that nothing went out", () => {
+    drawWithLinks(
+      failing(ServerSendingChannel.SMS, {
+        isUndelivered: true,
+        lastFailure:
+          "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+      }),
+    );
+
+    const banner: HTMLElement = screen.getByTestId("server-sending-alert");
+
+    expect(banner).toHaveTextContent(
+      "SMS this server sent have not been delivered since",
+    );
+    expect(banner).not.toHaveTextContent("No SMS has gone out");
+  });
+
+  test("calls failing with no reason kept say since when, and no provider", () => {
+    drawWithLinks(failing(ServerSendingChannel.Call, { lastFailure: null }));
+
+    const banner: HTMLElement = screen.getByTestId("server-sending-alert");
+
+    expect(banner).toHaveTextContent("Phone calls are failing");
+    expect(banner).not.toHaveTextContent("Twilio said");
+  });
+
+  test("SMS and calls not set up, and push untested, say nothing", () => {
+    expect(
+      getServerSendingAlert(
+        answer({
+          email: ServerSendingState.Working,
+          probes: { total: 3, reporting: 3 },
+        }),
+      ),
+    ).toBeNull();
+  });
+});

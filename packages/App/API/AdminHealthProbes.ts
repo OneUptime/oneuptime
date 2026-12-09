@@ -5,13 +5,24 @@ import Queue, {
   QueueName,
   QueueStats,
 } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+  QueueWorkerRelease,
+} from "Common/Server/Infrastructure/QueueLiveness";
+import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
+import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import {
+  getSecretTextPattern,
+  getStatementSecretPatterns,
+} from "Common/Server/Utils/SecretPatternRules";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
-  getClickhouseDiskSnapshots,
+  getClickhouseDiskSnapshotsOfAnsweringReplicas,
   getClickhouseLocalTableSizes,
+  ClickhouseAnsweringDiskSnapshots,
   ClickhouseLocalTableSize,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import {
@@ -20,6 +31,58 @@ import {
   RedisInfoSnapshot,
 } from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
+import FleetLogStream, {
+  FleetLogReadOptions,
+} from "Common/Server/Utils/Fleet/FleetLogStream";
+import {
+  DEFAULT_FLEET_LOG_QUERY,
+  FleetLogAnswer,
+  FleetLogQuery,
+  FleetLogRecord,
+  FleetLogSource,
+} from "Common/Types/Fleet/FleetLog";
+import {
+  PostgresConnectionCounts,
+  PostgresQuery,
+  PostgresWraparoundAges,
+  readPostgresBloatedTable,
+  readPostgresConnectionCounts,
+  readPostgresDatabasesSize,
+  readPostgresIdleSlot,
+  readPostgresLockWaits,
+  readPostgresVacuumHolders,
+  readPostgresWalSize,
+  readPostgresWraparoundAges,
+} from "Common/Server/Utils/InstanceHealth/PostgresReadings";
+import {
+  InstallationHealthPostgresBloatedTable,
+  InstallationHealthPostgresLockWaits,
+  InstallationHealthPostgresVacuumHolders,
+} from "Common/Types/InstallationHealth/PostgresFindings";
+import {
+  InstallationHealthPostgresDisk,
+  InstallationHealthPostgresIdleSlot,
+  InstallationHealthPostgresVolume,
+  readPostgresVolume,
+} from "Common/Types/InstallationHealth/PostgresDisk";
+import {
+  ClickhouseReplicationReading,
+  readClickhouseReplicationHealth,
+} from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReplicationReader";
+import { readClickhouseRetentionBacklog } from "Common/Server/Utils/AnalyticsDatabase/ClickhousePartitionFootprint";
+import { addClickhouseDiskOutlooks } from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
+import { ClickhouseRetentionBacklog } from "Common/Types/AnalyticsDatabase/ClickhouseRetention";
+import {
+  classifyQueueJobFailure,
+  computeQueueJobTimings,
+  extractLastExecutionStep,
+  extractQueueJobRepeatInfo,
+  isSyntheticTimerStackTrace,
+  QueueJobFailureCategory,
+  QueueJobRepeatInfo,
+  QueueJobTimingSummary,
+} from "Common/Types/InstallationHealth/QueueFailureDiagnostics";
+import JobDictionary from "../FeatureSet/Workers/Utils/JobDictionary";
 
 /*
  * ---------------------------------------------------------------------------
@@ -42,6 +105,446 @@ import { getTelemetryIngestionBySignal } from "Common/Server/Utils/InstanceHealt
  */
 
 export type ClickhouseJsonResult = { data: Array<JSONObject> };
+
+export type ClickhouseDiskTier = "hot" | "cold" | "cache";
+
+export interface ClickhouseTieredStorageDisk {
+  host: string;
+  name: string;
+  type: string;
+  tier: ClickhouseDiskTier;
+  path: string;
+  cachePath: string | null;
+  bytesOnDisk: number;
+  activeParts: number;
+  freeInBytes: number | null;
+  totalInBytes: number | null;
+  keepFreeInBytes: number | null;
+}
+
+export interface ClickhouseTieredStoragePolicy {
+  policyName: string;
+  volumeName: string;
+  volumePriority: number | null;
+  disks: Array<string>;
+  moveFactor: number | null;
+}
+
+export interface ClickhouseTieredStorageWarning {
+  code: "hot-disk-near-move-threshold" | "cold-disk-unavailable";
+  diskName: string;
+  host: string;
+  message: string;
+}
+
+export interface ClickhouseTieredStorageSummary {
+  hasObjectStorage: boolean;
+  hotBytesInBytes: number;
+  coldBytesInBytes: number;
+  cacheUsedInBytes: number | null;
+  cacheTotalInBytes: number | null;
+  disks: Array<ClickhouseTieredStorageDisk>;
+  policies: Array<ClickhouseTieredStoragePolicy>;
+  warnings: Array<ClickhouseTieredStorageWarning>;
+}
+
+const URL_CREDENTIALS_PATTERN: RegExp = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+// ClickHouse reports UInt64 max (~18.4 EB) as free/total space on unbounded S3/object-storage disks.
+const REMOTE_UNBOUNDED_SPACE_THRESHOLD: number = 1e18;
+
+export function scrubClickhouseDiskPath(rawPath: string): string {
+  if (!rawPath) {
+    return "";
+  }
+
+  return scrubSecretsFromMessage(
+    rawPath.replace(URL_CREDENTIALS_PATTERN, "$1***REDACTED***@"),
+  );
+}
+
+export function classifyClickhouseDiskTier(
+  diskName: string,
+  diskType: string,
+): ClickhouseDiskTier {
+  const lowerType: string = diskType.trim().toLowerCase();
+  const lowerName: string = diskName.trim().toLowerCase();
+
+  if (lowerType === "cache" || lowerType.includes("cache")) {
+    return "cache";
+  }
+
+  if (
+    lowerType === "s3" ||
+    lowerType === "s3_plain" ||
+    lowerType === "s3_plain_rewritable" ||
+    lowerType === "object_storage" ||
+    lowerType === "azure_blob_storage" ||
+    lowerType === "gcs" ||
+    lowerType === "hdfs" ||
+    lowerType === "web" ||
+    lowerType.includes("s3") ||
+    lowerType.includes("object") ||
+    lowerType.includes("azure") ||
+    lowerType.includes("gcs")
+  ) {
+    return "cold";
+  }
+
+  if (lowerType === "local" && lowerName.includes("cache")) {
+    return "cache";
+  }
+
+  return "hot";
+}
+
+function normalizeSpaceBytes(
+  value: unknown,
+  tier: ClickhouseDiskTier,
+): number | null {
+  const parsed: number | null = toNumberOrNull(value);
+
+  if (parsed === null || parsed < 0) {
+    return null;
+  }
+
+  if (
+    tier === "cold" &&
+    (parsed === 0 || parsed >= REMOTE_UNBOUNDED_SPACE_THRESHOLD)
+  ) {
+    return null;
+  }
+
+  return parsed;
+}
+
+export function buildClickhouseTieredStorageSummary(data: {
+  diskRows: Array<JSONObject>;
+  policyRows: Array<JSONObject>;
+  perNodePartRows: Array<JSONObject>;
+  clusterPartRows?: Array<JSONObject> | undefined;
+}): ClickhouseTieredStorageSummary {
+  const partsByHostDisk: Map<string, { bytes: number; parts: number }> =
+    new Map();
+
+  for (const row of data.perNodePartRows) {
+    if (typeof row["disk_name"] !== "string" || !row["disk_name"]) {
+      continue;
+    }
+
+    const hostKey: string = normalizeHostLabel(String(row["host"] || "local"));
+    const diskName: string = String(row["disk_name"]);
+    const mapKey: string = `${hostKey}::${diskName}`;
+    const existing: { bytes: number; parts: number } = partsByHostDisk.get(
+      mapKey,
+    ) || { bytes: 0, parts: 0 };
+
+    existing.bytes += toNumberOrNull(row["bytes_on_disk"]) || 0;
+    existing.parts += toNumberOrNull(row["parts"]) || 0;
+    partsByHostDisk.set(mapKey, existing);
+  }
+
+  const disks: Array<ClickhouseTieredStorageDisk> = [];
+  const tierByDiskName: Map<string, ClickhouseDiskTier> = new Map();
+  const seenDiskNames: Set<string> = new Set();
+
+  for (const row of data.diskRows) {
+    if (typeof row["name"] !== "string" || !row["name"]) {
+      continue;
+    }
+
+    const name: string = String(row["name"]);
+    const type: string = String(row["type"] || "local");
+    const host: string = String(row["host"] || "local");
+    const tier: ClickhouseDiskTier = classifyClickhouseDiskTier(name, type);
+    const partKey: string = `${normalizeHostLabel(host)}::${name}`;
+    const partStats: { bytes: number; parts: number } | undefined =
+      partsByHostDisk.get(partKey);
+
+    seenDiskNames.add(name);
+    if (!tierByDiskName.has(name)) {
+      tierByDiskName.set(name, tier);
+    }
+
+    const rawCachePath: string =
+      typeof row["cache_path"] === "string" ? row["cache_path"].trim() : "";
+
+    disks.push({
+      host,
+      name,
+      type,
+      tier,
+      path: scrubClickhouseDiskPath(String(row["path"] || "")),
+      cachePath: rawCachePath ? scrubClickhouseDiskPath(rawCachePath) : null,
+      bytesOnDisk: partStats?.bytes ?? 0,
+      activeParts: partStats?.parts ?? 0,
+      freeInBytes: normalizeSpaceBytes(row["free_space"], tier),
+      totalInBytes: normalizeSpaceBytes(row["total_space"], tier),
+      keepFreeInBytes: toNumberOrNull(row["keep_free_space"]),
+    });
+  }
+
+  const policies: Array<ClickhouseTieredStoragePolicy> = [];
+  const policySeen: Set<string> = new Set();
+
+  for (const row of data.policyRows) {
+    if (typeof row["policy_name"] !== "string" || !row["policy_name"]) {
+      continue;
+    }
+
+    const policyName: string = String(row["policy_name"]);
+    const volumeName: string = String(row["volume_name"] || "");
+    const dedupKey: string = `${policyName}::${volumeName}`;
+
+    if (policySeen.has(dedupKey)) {
+      continue;
+    }
+    policySeen.add(dedupKey);
+
+    const rawDisks: unknown = row["disks"];
+    const policyDisks: Array<string> = Array.isArray(rawDisks)
+      ? rawDisks.map((d: unknown): string => {
+          return String(d);
+        })
+      : typeof rawDisks === "string" && rawDisks.trim()
+        ? rawDisks
+            .split(",")
+            .map((d: string): string => {
+              return d.trim();
+            })
+            .filter(Boolean)
+        : [];
+
+    policies.push({
+      policyName,
+      volumeName,
+      volumePriority: toNumberOrNull(row["volume_priority"]),
+      disks: policyDisks,
+      moveFactor: toNumberOrNull(row["move_factor"]),
+    });
+  }
+
+  const hasObjectStorage: boolean = disks.some(
+    (disk: ClickhouseTieredStorageDisk): boolean => {
+      return disk.tier === "cold";
+    },
+  );
+
+  /*
+   * Logical hot vs. cold footprint: prefer per-shard cluster() totals when available
+   * so replicated shards are not double-counted; otherwise fall back to disk sums.
+   */
+  let hotBytesInBytes: number = 0;
+  let coldBytesInBytes: number = 0;
+
+  const clusterPartRows: Array<JSONObject> = (
+    data.clusterPartRows || []
+  ).filter((row: JSONObject): boolean => {
+    return typeof row["disk_name"] === "string" && Boolean(row["disk_name"]);
+  });
+
+  if (clusterPartRows.length > 0) {
+    for (const row of clusterPartRows) {
+      const diskName: string = String(row["disk_name"]);
+      const bytes: number = toNumberOrNull(row["bytes_on_disk"]) || 0;
+      const tier: ClickhouseDiskTier = tierByDiskName.get(diskName) || "hot";
+
+      if (tier === "cold") {
+        coldBytesInBytes += bytes;
+      } else if (tier === "hot") {
+        hotBytesInBytes += bytes;
+      }
+    }
+  } else {
+    for (const disk of disks) {
+      if (disk.tier === "cold") {
+        coldBytesInBytes += disk.bytesOnDisk;
+      } else if (disk.tier === "hot") {
+        hotBytesInBytes += disk.bytesOnDisk;
+      }
+    }
+  }
+
+  let cacheUsedSum: number = 0;
+  let cacheTotalSum: number = 0;
+  let hasCacheMetrics: boolean = false;
+
+  for (const disk of disks) {
+    if (
+      disk.tier === "cache" &&
+      disk.totalInBytes !== null &&
+      disk.freeInBytes !== null &&
+      disk.totalInBytes > 0
+    ) {
+      hasCacheMetrics = true;
+      cacheTotalSum += disk.totalInBytes;
+      cacheUsedSum += Math.max(0, disk.totalInBytes - disk.freeInBytes);
+    }
+  }
+
+  const warnings: Array<ClickhouseTieredStorageWarning> = [];
+
+  if (hasObjectStorage) {
+    // Check for any policy disk missing from system.disks (unreachable / misconfigured cold disk).
+    const moveFactorByHotDisk: Map<string, number> = new Map();
+
+    for (const policy of policies) {
+      for (const diskName of policy.disks) {
+        if (!seenDiskNames.has(diskName)) {
+          warnings.push({
+            code: "cold-disk-unavailable",
+            diskName,
+            host: "cluster",
+            message: `Storage policy "${policy.policyName}" references disk "${diskName}", which is not reported in system.disks.`,
+          });
+        } else if (
+          tierByDiskName.get(diskName) === "hot" &&
+          policy.moveFactor !== null &&
+          policy.moveFactor > 0 &&
+          policy.moveFactor < 1
+        ) {
+          const prev: number = moveFactorByHotDisk.get(diskName) ?? 0;
+          moveFactorByHotDisk.set(diskName, Math.max(prev, policy.moveFactor));
+        }
+      }
+    }
+
+    // Warn if a hot disk in a tiered policy is at or below its moveFactor free threshold.
+    for (const disk of disks) {
+      if (
+        disk.tier === "hot" &&
+        disk.totalInBytes !== null &&
+        disk.freeInBytes !== null &&
+        disk.totalInBytes > 0
+      ) {
+        const threshold: number = moveFactorByHotDisk.get(disk.name) ?? 0.15;
+        const freeRatio: number = disk.freeInBytes / disk.totalInBytes;
+
+        if (freeRatio <= threshold) {
+          const freePercent: number = Math.round(freeRatio * 100);
+          const thresholdPercent: number = Math.round(threshold * 100);
+          warnings.push({
+            code: "hot-disk-near-move-threshold",
+            diskName: disk.name,
+            host: disk.host,
+            message: `Hot disk "${disk.name}" on ${disk.host} has ${freePercent}% free space (move threshold ${thresholdPercent}%).`,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    hasObjectStorage,
+    hotBytesInBytes,
+    coldBytesInBytes,
+    cacheUsedInBytes: hasCacheMetrics ? cacheUsedSum : null,
+    cacheTotalInBytes: hasCacheMetrics ? cacheTotalSum : null,
+    disks,
+    policies,
+    warnings,
+  };
+}
+
+export async function getClickhouseTieredStorage(data: {
+  client: NonNullable<ReturnType<typeof ClickhouseAppInstance.getDataSource>>;
+  clusterNameLiteral: string;
+  databaseNameLiteral: string;
+}): Promise<ClickhouseTieredStorageSummary> {
+  const { client, clusterNameLiteral, databaseNameLiteral } = data;
+  let diskRows: Array<JSONObject> = [];
+  let policyRows: Array<JSONObject> = [];
+  let perNodePartRows: Array<JSONObject> = [];
+  let clusterPartRows: Array<JSONObject> = [];
+
+  // 1. system.disks across replicas (with cache_path; fallback without cache_path or standalone).
+  const diskQueries: Array<string> = [
+    `SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM clusterAllReplicas('${clusterNameLiteral}', system.disks) ORDER BY host ASC, name ASC`,
+    `SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM clusterAllReplicas('${clusterNameLiteral}', system.disks) ORDER BY host ASC, name ASC`,
+    "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM system.disks ORDER BY name ASC",
+    "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM system.disks ORDER BY name ASC",
+  ];
+
+  for (const query of diskQueries) {
+    try {
+      const res: ClickhouseJsonResult = (await (
+        await client.query({
+          query: query + CH_DIAG_QUERY_SETTINGS,
+          format: "JSON",
+        })
+      ).json()) as ClickhouseJsonResult;
+
+      if (Array.isArray(res.data)) {
+        diskRows = res.data;
+        break;
+      }
+    } catch {
+      // Try next fallback query.
+    }
+  }
+
+  // 2. system.storage_policies.
+  try {
+    const res: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          "SELECT policy_name, volume_name, volume_priority, disks, move_factor FROM system.storage_policies ORDER BY policy_name ASC, volume_priority ASC" +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+    policyRows = res.data || [];
+  } catch {
+    logger.debug("AdminHealth: system.storage_policies unavailable");
+  }
+
+  // 3. Per-node per-disk active part bytes.
+  const perNodePartQueries: Array<string> = [
+    `SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM clusterAllReplicas('${clusterNameLiteral}', system.parts) WHERE active AND database = '${databaseNameLiteral}' GROUP BY host, disk_name`,
+    `SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY host, disk_name`,
+  ];
+
+  for (const query of perNodePartQueries) {
+    try {
+      const res: ClickhouseJsonResult = (await (
+        await client.query({
+          query: query + CH_DIAG_QUERY_SETTINGS,
+          format: "JSON",
+        })
+      ).json()) as ClickhouseJsonResult;
+
+      if (Array.isArray(res.data)) {
+        perNodePartRows = res.data;
+        break;
+      }
+    } catch {
+      // Try standalone fallback.
+    }
+  }
+
+  // 4. Cluster-wide (one replica per shard) logical bytes per disk_name.
+  try {
+    const res: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          `SELECT disk_name, sum(bytes_on_disk) AS bytes_on_disk FROM cluster('${clusterNameLiteral}', system.parts) WHERE active AND database = '${databaseNameLiteral}' GROUP BY disk_name` +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+    clusterPartRows = res.data || [];
+  } catch {
+    logger.debug(
+      "AdminHealth: per-shard ClickHouse disk bytes unavailable; falling back to per-node disk sums",
+    );
+  }
+
+  return buildClickhouseTieredStorageSummary({
+    diskRows,
+    policyRows,
+    perNodePartRows,
+    clusterPartRows,
+  });
+}
 
 // Per-node ClickHouse storage: data footprint (bytes_on_disk) + disk capacity.
 type HostStorage = {
@@ -103,23 +606,88 @@ export function toIsoOrNull(value: unknown): string | null {
  * engines can embed credentials, so we redact defensively to keep the bundle's
  * "no secrets" guarantee.
  */
-const DDL_SECRET_PATTERN: RegExp =
-  /(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)(\s*=\s*|\s+)('(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)/gi;
+const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
+// AWS-style access keys (AKIA and 16 more): masked after the settings.
+const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
+/*
+ * The key of an Azure connection string (AccountKey=, SharedAccessSignature=,
+ * SharedAccessKey=), masked after the AWS keys, up to the ";" or the quote
+ * that ends it, so the string's other parts and its quotes stay (#13408).
+ */
+const AZURE_CONNECTION_STRING_KEY_PATTERN: RegExp = getSecretTextPattern(
+  "azureConnectionStringKey",
+);
+
+/*
+ * Where a statement writes a secret (#13399, #13408), hidden before any
+ * keyword's value:
+ *
+ *   - a ClickHouse user's password: IDENTIFIED [WITH <type>] BY 'x',
+ *     <type> BY 'x', and each further one of its list, ", BY 'x'";
+ *   - the secret access key an S3 table function or engine is called with
+ *     (s3, s3Cluster, S3, gcs, cosn, oss and the like), the argument after
+ *     the access key id, and the session token after it - unless that is
+ *     letters and digits alone, as a format or a compression is ('CSV',
+ *     'gzip');
+ *   - an Azure storage account's key, after the account's name
+ *     (azureBlobStorage, azureBlobStorageCluster, AzureQueue, icebergAzure,
+ *     deltaLakeAzure), unless letters and digits alone, as the compression
+ *     a connection string's call has there is;
+ *   - the password of mysql(), postgresql(), mongodb() and redis() and of
+ *     the MySQL, PostgreSQL, MaterializedPostgreSQL, MongoDB, Redis and
+ *     ExternalDistributed table engines, after the user; of a MySQL or
+ *     PostgreSQL database engine, after CREATE DATABASE or as the last of
+ *     its four arguments; of remote() and remoteSecure(), after the user
+ *     that follows a db.table, a table function, or a database and a table.
+ *
+ * A host and its port, a database, a table, a user, a schema and a format
+ * stay. A message that quotes a statement hides them too.
+ */
+const STATEMENT_SECRET_PATTERNS: Array<RegExp> = getStatementSecretPatterns();
+
+/*
+ * credentialSetting reads a keyword that is a word of its own, so the
+ * "password" of ClickHouse's sha256_password BY is none (#13399). A keyword
+ * that ends a longer name hides its value as before, after "="
+ * (DATABASE_PASSWORD=x, apiToken=x) or a space (DATABASE_PASSWORD hunter2):
+ * but for the BY of sha256_password BY 'x', whose password userPassword
+ * hides.
+ */
+const DDL_SECRET_PATTERNS: Array<RegExp> = [
+  ...STATEMENT_SECRET_PATTERNS,
+  DDL_SECRET_PATTERN,
+  getSecretTextPattern("credentialNameSetting"),
+  getSecretTextPattern("credentialNameValue"),
+];
+
+/*
+ * A credential's value, after what the rule that found it keeps: " = "
+ * after an equals sign and " " after anything else, then the mask.
+ */
+function hideCredentialValue(
+  _match: string,
+  kept: string,
+  separator: string,
+): string {
+  const joiner: string = separator.includes("=") ? " = " : " ";
+  return `${kept}${joiner}'***REDACTED***'`;
+}
+
+// The text with what each pattern finds, in turn, hidden by hideCredentialValue.
+function hideWith(text: string, patterns: Array<RegExp>): string {
+  return patterns.reduce((hidden: string, pattern: RegExp): string => {
+    return hidden.replace(pattern, hideCredentialValue);
+  }, text);
+}
 
 export function redactDdlSecrets(ddl: string): string {
   if (!ddl) {
     return ddl;
   }
 
-  return ddl
-    .replace(
-      DDL_SECRET_PATTERN,
-      (_match: string, keyword: string, separator: string): string => {
-        const joiner: string = separator.includes("=") ? " = " : " ";
-        return `${keyword}${joiner}'***REDACTED***'`;
-      },
-    )
-    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "***REDACTED***");
+  return hideWith(ddl, DDL_SECRET_PATTERNS)
+    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***")
+    .replace(AZURE_CONNECTION_STRING_KEY_PATTERN, "$1***REDACTED***");
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -157,6 +725,10 @@ export async function getClickhouseStats(): Promise<JSONObject> {
     diskFreeInBytes: null,
     diskTotalInBytes: null,
     diskByNode: [],
+    // The replicas that did not answer, whose disks are not listed (#12759).
+    unansweredReplicas: [],
+    // The telemetry kept past its retention on every disk (#12779); null when unread.
+    pastRetentionInBytes: null,
     topTables: [],
     localTableSizesByShard: [],
   };
@@ -216,7 +788,14 @@ export async function getClickhouseStats(): Promise<JSONObject> {
       let totalSum: number = 0;
       let freeSum: number = 0;
 
-      for (const disk of await getClickhouseDiskSnapshots()) {
+      /*
+       * The replicas that answer, so one that does not hides only its own
+       * disks, and is named (#12759).
+       */
+      const read: ClickhouseAnsweringDiskSnapshots =
+        await getClickhouseDiskSnapshotsOfAnsweringReplicas();
+
+      for (const disk of read.disks) {
         const totalInBytes: number = disk.totalInBytes;
         const freeInBytes: number = disk.freeInBytes;
         nodes.push({
@@ -233,12 +812,34 @@ export async function getClickhouseStats(): Promise<JSONObject> {
         freeSum += freeInBytes;
       }
 
+      // Each disk's forecast and its last 30 days (#12799); left out where unread.
+      await addClickhouseDiskOutlooks(nodes);
+
       result["connected"] = true;
       result["diskByNode"] = nodes;
+      result["unansweredReplicas"] = read.unansweredReplicas;
       result["diskTotalInBytes"] = nodes.length > 0 ? totalSum : null;
       result["diskFreeInBytes"] = nodes.length > 0 ? freeSum : null;
     } catch (err) {
       logger.error("AdminHealth: failed to read ClickHouse disk capacity");
+      logger.error(err);
+    }
+
+    /*
+     * What of the disks is telemetry ClickHouse should have deleted at least
+     * two days ago (#12779): every replica's copy, as the disks hold them.
+     * Unknown when the cluster could not be asked.
+     */
+    try {
+      const retention: ClickhouseRetentionBacklog | null =
+        await readClickhouseRetentionBacklog(client);
+
+      result["connected"] = true;
+      result["pastRetentionInBytes"] = retention ? retention.bytes : null;
+    } catch (err) {
+      logger.error(
+        "AdminHealth: failed to read the ClickHouse telemetry past its retention",
+      );
       logger.error(err);
     }
 
@@ -385,10 +986,52 @@ export async function getQueueRedisStats(): Promise<JSONObject | null> {
   }
 }
 
+/*
+ * Each queue's counts, and whether anything works it (#12927): its workers
+ * - null when Valkey would not say, as where CLIENT LIST is refused - with
+ * the release each runs, and its scheduled jobs overdue by more than five
+ * minutes (QueueLiveness). A queue whose counts could not be read is
+ * { name, error: true, errorMessage }, with what was read of its workers.
+ *
+ * And its jobs that failed in the last hour, counted by name (#12932,
+ * QueueJobFailures): recentFailures, with the latest failure's job and
+ * reason - secrets taken out - or null when they could not be read. Read
+ * for every queue in one round trip.
+ */
 export async function getQueueStats(): Promise<JSONArray> {
   const stats: JSONArray = [];
 
-  for (const queueName of SUPPORT_QUEUE_NAMES) {
+  const liveness: Array<QueueLivenessAnswer> = await QueueLiveness.read({
+    queueNames: SUPPORT_QUEUE_NAMES,
+  });
+
+  const recentFailures: Map<string, InstallationHealthQueueFailures> | null =
+    await QueueJobFailures.readQueues(SUPPORT_QUEUE_NAMES);
+
+  for (const [index, queueName] of SUPPORT_QUEUE_NAMES.entries()) {
+    const read: QueueLivenessAnswer | undefined = liveness[index];
+    const workers: JSONObject = {
+      workers: read ? read.workers : null,
+      workerReleases: (read ? read.releases : []).map(
+        (entry: QueueWorkerRelease): JSONObject => {
+          return { release: entry.release, workers: entry.workers };
+        },
+      ),
+      overdue: read ? read.overdue : null,
+    };
+    const failed: InstallationHealthQueueFailures | undefined =
+      recentFailures?.get(queueName);
+    const failures: JSONObject = {
+      recentFailures: failed
+        ? {
+            ...failed,
+            reason: failed.reason
+              ? scrubSecretsFromMessage(failed.reason)
+              : null,
+          }
+        : null,
+    };
+
     try {
       const queueStats: QueueStats = await Queue.getQueueStats(queueName);
 
@@ -399,14 +1042,26 @@ export async function getQueueStats(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        scheduled: queueStats.scheduled,
         repeatable: queueStats.repeatable,
         total: queueStats.total,
+        ...workers,
+        ...failures,
         error: false,
       });
     } catch (err) {
       logger.error(`AdminHealth: failed to read queue stats for ${queueName}`);
       logger.error(err);
-      stats.push({ name: queueName, error: true });
+      stats.push({
+        name: queueName,
+        ...workers,
+        ...failures,
+        error: true,
+        // Why, for OneUptime Health's doctor (#12759).
+        errorMessage: scrubSecretsFromMessage(
+          err instanceof Error ? err.message : String(err),
+        ),
+      });
     }
   }
 
@@ -452,11 +1107,13 @@ const MAX_REDACT_OBJECT_KEYS: number = 200;
 const MAX_JOB_VALUE_BYTES: number = 32768;
 
 /*
- * Mask credentials in free-form text we now surface (job bodies, log lines, DB
- * error messages). Reuses the DDL credential scrubber (keyword='value' + AWS
- * keys) and additionally masks the password in `scheme://user:pass@host`
- * connection strings. Best-effort — it is the second line of defence behind the
- * key-name redaction in deepRedactValue, not a guarantee that all data is safe.
+ * Mask credentials in free-form text we now surface: job bodies, log lines
+ * and SQL (scrubSecretsFromText), and the messages a person reads, such as
+ * DB error messages (scrubSecretsFromMessage). Reuses the DDL credential
+ * scrubber (keyword='value' + AWS keys), or its rule for a message, and
+ * additionally masks the password in `scheme://user:pass@host` connection
+ * strings. Best-effort — it is the second line of defence behind the key-name
+ * redaction in deepRedactValue, not a guarantee that all data is safe.
  */
 /*
  * Mask the password in `scheme://user:pass@host`. The password class allows `@`
@@ -470,7 +1127,7 @@ const MAX_JOB_VALUE_BYTES: number = 32768;
  * text reads exactly as it did.
  */
 const CONNECTION_STRING_SECRET_PATTERN: RegExp =
-  /([a-z][a-z0-9+.-]{0,63}:\/\/[^:@\s/]+):[^\s/]+@/gi;
+  getSecretTextPattern("connectionString");
 
 /*
  * Auth material that the keyword='value' DDL scrubber misses: HTTP auth headers
@@ -478,9 +1135,8 @@ const CONNECTION_STRING_SECRET_PATTERN: RegExp =
  * raw JWTs (three base64url segments starting `eyJ`). These commonly show up in
  * job stack traces and log lines from failed outbound HTTP calls.
  */
-const AUTH_HEADER_SECRET_PATTERN: RegExp =
-  /\b(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token)\b(\s*[:=]\s*)(bearer\s+|basic\s+|token\s+)?([^\s,;"']+)/gi;
-const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
+const AUTH_HEADER_SECRET_PATTERN: RegExp = getSecretTextPattern("authHeader");
+const BEARER_TOKEN_PATTERN: RegExp = getSecretTextPattern("bearerToken");
 /*
  * A JWT, looked for once per run of the characters it is made of, at the
  * first place in the run one may begin (the run's start, or just after a "-"
@@ -489,15 +1145,112 @@ const BEARER_TOKEN_PATTERN: RegExp = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
  * from every word boundary, while each run is read a bounded number of
  * times: in time in line with the text's length.
  */
-const JWT_PATTERN: RegExp =
-  /(?<![A-Za-z0-9_-])(?=((?:[A-Za-z0-9_-]*?-)??)eyJ)\1eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
 
-export function scrubSecretsFromText(text: string): string {
-  if (!text) {
-    return text;
-  }
+/*
+ * ---------------------------------------------------------------------------
+ * A MESSAGE KEEPS ITS WORDS (#13393).
+ *
+ * credentialSetting hides what follows one of its keywords - "password",
+ * "secret", "token", "credential" and the like - and a space, as SQL writes
+ * a value: PASSWORD 'x'. In a sentence that is the next word:
+ * "ENCRYPTION_SECRET is not set" read "ENCRYPTION_SECRET '***REDACTED***'
+ * not set". So a message a person reads - a failure reason, an error, a
+ * Let's Encrypt order's error, the reason an action records to the Health
+ * log - goes through scrubSecretsFromMessage, which hides a value after the
+ * same keywords when it:
+ *
+ *   - follows "=", whatever it is (password=hunter2), as credentialSetting
+ *     reads it;
+ *   - is quoted (password 'hunter2', "password": "hunter2");
+ *   - follows ":" or a space and looks like a secret: it holds a digit or
+ *     a symbol (token: abc123, password hunter2).
+ *
+ * A word of the sentence is no value: letters of any script, with a
+ * hyphen, an underscore, a dot or an apostrophe between them (self-signed,
+ * invalid_grant, isn't), an opening bracket before them and punctuation
+ * after them; or punctuation alone, as a dash. After ":" too, which in a
+ * message opens the cause as often as a value: "did not accept the bot
+ * token: HTTP 401", "could not refresh the token: socket hang up".
+ *
+ * Nor is what opens with "(" after a space a value, when the keyword ends a
+ * longer word, after a letter or a digit: "at validateToken (/app/x.js:1:2)"
+ * keeps the stack frame's location (#13400), "githubToken ghp_x1" does not
+ * keep its token. And "Bearer" hides what follows it when that reads as a
+ * token, not as a word: "A Bearer token is required" reads as written,
+ * "Bearer 3f9a..." does not.
+ *
+ * Text that may hold SQL, a command or data keeps credentialSetting as it
+ * is (scrubSecretsFromText, redactDdlSecrets): a query's text, a table's
+ * DDL, a server's log, a job's data.
+ * ---------------------------------------------------------------------------
+ */
 
-  return redactDdlSecrets(text)
+// credentialSetting's keywords: AdminHealthMessageScrub.test.ts holds them to SecretPatterns.json's.
+const CREDENTIAL_KEYWORDS: string =
+  "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential";
+
+// A value in quotes, as credentialSetting reads one: 'it''s', "two words", `x`.
+const QUOTED_VALUE: string = "'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`";
+
+// Any other value, as credentialSetting reads one: up to a space, a comma or a ")".
+const UNQUOTED_VALUE: string = "[^\\s,)]+";
+
+/*
+ * A word of a sentence, up to where a value would end. A hyphen,
+ * underscore, dot or apostrophe inside it has a letter after it, so where
+ * its letters end is plain, and a value that is no word is read once: in
+ * time in line with its length (AdminHealthScrubLinearTime.test.ts).
+ */
+const WORD_OF_A_SENTENCE: string =
+  "(?:[(\\[{]?[\\p{L}\\p{M}]+(?:['._-]+[\\p{L}\\p{M}]+)*[.,;:!?'\")\\]}-]*|[^\\p{L}\\p{M}\\p{N}\\s]+)(?![^\\s,)])";
+
+/*
+ * The keyword, then "=" and any value (group 2, the "="), or ":" - after
+ * the quote that closed the keyword's name, if any (group 3, "" when there
+ * is none) - or a space, and a value in quotes or no word of a sentence;
+ * after a space, none that opens with "(". Or the keyword not after a
+ * letter or a digit (group 4: a word of its own, or a name's end after "_",
+ * as ENCRYPTION_SECRET), a space and no word of a sentence, "(" or not.
+ */
+const MESSAGE_CREDENTIAL_PATTERN: RegExp = new RegExp(
+  `(${CREDENTIAL_KEYWORDS})(?:(\\s*=\\s*)(?:${QUOTED_VALUE}|${UNQUOTED_VALUE})|(["'\`]?)\\s*:\\s*(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE})|\\s+(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE}|\\()${UNQUOTED_VALUE}))|(?<![\\p{L}\\p{M}\\p{N}])(${CREDENTIAL_KEYWORDS})\\s+(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE}`,
+  "giu",
+);
+
+// The characters a bearer token is made of, as bearerToken reads them.
+const BEARER_TOKEN_CHARACTERS: string = "[A-Za-z0-9._~+/=-]";
+
+/*
+ * A word as a sentence writes it after "Bearer": lower case, capitalised or
+ * in capitals, a hyphen or an apostrophe and more lower case letters in it,
+ * punctuation after it. A token of letters alone has its capitals among
+ * them (dXNlcjpwYXNz), so it is none. Matched with no "i" flag, under which
+ * \p{Lu} matches lower case too.
+ */
+const PLAIN_WORD: string =
+  "(?:\\p{Lu}?[\\p{Ll}\\p{M}]+|[\\p{Lu}\\p{M}]+)(?:['-][\\p{Ll}\\p{M}]+)*[.,;:!?'\")\\]}-]*(?![^\\s,)])";
+
+/*
+ * In a message, "Bearer" (group 1) and a token: at least eight of its
+ * characters, and no plain word (#13400).
+ */
+const MESSAGE_BEARER_TOKEN_PATTERN: RegExp = new RegExp(
+  `\\b([Bb][Ee][Aa][Rr][Ee][Rr])\\s+(?=${BEARER_TOKEN_CHARACTERS}{8})(?!${PLAIN_WORD})${BEARER_TOKEN_CHARACTERS}+`,
+  "gu",
+);
+
+/*
+ * What both scrubs hide besides a credential setting, an AWS access key
+ * and an Azure connection string's key: a connection string's password, an
+ * auth header's value, a bearer token - as the pattern given reads one: a
+ * message's (#13400) or text's - and a JWT.
+ */
+function scrubSecretsBesidesSettings(
+  text: string,
+  bearerTokenPattern: RegExp,
+): string {
+  return text
     .replace(
       CONNECTION_STRING_SECRET_PATTERN,
       (_match: string, prefix: string): string => {
@@ -515,10 +1268,68 @@ export function scrubSecretsFromText(text: string): string {
         return `${name}${separator}${scheme || ""}***REDACTED***`;
       },
     )
-    .replace(BEARER_TOKEN_PATTERN, (_match: string, scheme: string): string => {
+    .replace(bearerTokenPattern, (_match: string, scheme: string): string => {
       return `${scheme} ***REDACTED***`;
     })
     .replace(JWT_PATTERN, "$1***REDACTED-JWT***");
+}
+
+/*
+ * Text that may hold SQL, a command or data - a query, a server's log, a
+ * job's data and logs - with every secret SecretPatterns.json's
+ * secretsInText finds hidden, as the command-line support bundles hide
+ * them: the word after a keyword and a space too. A message a person reads
+ * goes through scrubSecretsFromMessage.
+ */
+export function scrubSecretsFromText(text: string): string {
+  if (!text) {
+    return text;
+  }
+
+  return scrubSecretsBesidesSettings(
+    redactDdlSecrets(text),
+    BEARER_TOKEN_PATTERN,
+  );
+}
+
+/*
+ * A message a person reads - a failure reason, an error, a Let's Encrypt
+ * order's error, what an action records to the Health log - with its
+ * secrets hidden as scrubSecretsFromText hides them, but for the words of
+ * its sentences (MESSAGE_CREDENTIAL_PATTERN, MESSAGE_BEARER_TOKEN_PATTERN):
+ * "the token is invalid" reads as it was written, "token: abc123" does not.
+ */
+export function scrubSecretsFromMessage(text: string): string {
+  if (!text) {
+    return text;
+  }
+
+  return scrubSecretsBesidesSettings(
+    hideWith(text, STATEMENT_SECRET_PATTERNS)
+      .replace(
+        MESSAGE_CREDENTIAL_PATTERN,
+        (
+          _match: string,
+          keyword: string | undefined,
+          equals: string | undefined,
+          quote: string | undefined,
+          spacedKeyword: string | undefined,
+        ): string => {
+          let joiner: string = " ";
+
+          if (equals !== undefined) {
+            joiner = " = ";
+          } else if (quote !== undefined) {
+            joiner = `${quote}: `;
+          }
+
+          return `${keyword ?? spacedKeyword}${joiner}'***REDACTED***'`;
+        },
+      )
+      .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***")
+      .replace(AZURE_CONNECTION_STRING_KEY_PATTERN, "$1***REDACTED***"),
+    MESSAGE_BEARER_TOKEN_PATTERN,
+  );
 }
 
 /*
@@ -629,6 +1440,21 @@ function capSerializedSize(
   return value;
 }
 
+/*
+ * Any value for the support bundle, redacted as a failed job's body is and
+ * capped at its size: an instance health log entry's metadata (#12796).
+ */
+export function redactValueForSupportBundle(
+  value: unknown,
+  label: string,
+): JSONValue {
+  return capSerializedSize(
+    deepRedactValue(value, 0),
+    MAX_JOB_VALUE_BYTES,
+    label,
+  );
+}
+
 // Redacted, size-capped representation of one BullMQ failed job (with body).
 function redactFullFailedJob(job: {
   id: string;
@@ -668,9 +1494,44 @@ function redactFullFailedJob(job: {
         : scrubbed;
     });
 
-  const stackTrace: string = scrubSecretsFromText(
+  const stackTrace: string = scrubSecretsFromMessage(
     (job.stackTrace || []).join("\n"),
   ).substring(0, MAX_STACK_TRACE_LENGTH);
+
+  const failedReason: string = scrubSecretsFromMessage(
+    job.failedReason || "",
+  ).substring(0, MAX_FAILED_REASON_LENGTH);
+
+  const redactedOptions: JSONValue = capSerializedSize(
+    deepRedactValue(job.opts, 0),
+    MAX_JOB_VALUE_BYTES,
+    "Job options",
+  );
+
+  const failureCategory: QueueJobFailureCategory = classifyQueueJobFailure({
+    failedReason,
+    stackTrace,
+    stalledCounter: job.stalledCounter,
+  });
+
+  const timings: QueueJobTimingSummary = computeQueueJobTimings({
+    createdAt: job.createdAt,
+    processedAt: job.processedOn,
+    finishedAt: job.finishedOn,
+    delayMs: job.delay,
+  });
+
+  const repeatInfo: QueueJobRepeatInfo | null =
+    extractQueueJobRepeatInfo(redactedOptions);
+
+  const lastStep: string | null = extractLastExecutionStep({
+    logs,
+    failedReason,
+  });
+
+  const configuredTimeoutMs: number | null = JobDictionary.has(job.name)
+    ? JobDictionary.getTimeoutInMs(job.name)
+    : null;
 
   return {
     id: job.id,
@@ -680,10 +1541,17 @@ function redactFullFailedJob(job: {
     stalledCounter: job.stalledCounter,
     priority: job.priority,
     delayMs: job.delay,
-    failedReason: scrubSecretsFromText(job.failedReason || "").substring(
-      0,
-      MAX_FAILED_REASON_LENGTH,
-    ),
+    failedReason: failedReason,
+    failureCategory: failureCategory,
+    isSyntheticTimerStackTrace: isSyntheticTimerStackTrace(stackTrace),
+    lastStep: lastStep,
+    waitDurationMs: timings.waitDurationMs,
+    runDurationMs: timings.runDurationMs,
+    totalDurationMs: timings.totalDurationMs,
+    configuredTimeoutMs: configuredTimeoutMs,
+    repeatPattern: repeatInfo?.pattern ?? null,
+    repeatEveryMs: repeatInfo?.everyMs ?? null,
+    repeatCount: repeatInfo?.count ?? null,
     stackTrace: stackTrace || null,
     logs: logs,
     progress: deepRedactValue(job.progress, 0),
@@ -701,11 +1569,7 @@ function redactFullFailedJob(job: {
       MAX_JOB_VALUE_BYTES,
       "Job body",
     ),
-    options: capSerializedSize(
-      deepRedactValue(job.opts, 0),
-      MAX_JOB_VALUE_BYTES,
-      "Job options",
-    ),
+    options: redactedOptions,
     returnValue: capSerializedSize(
       deepRedactValue(job.returnValue, 0),
       MAX_JOB_VALUE_BYTES,
@@ -751,6 +1615,7 @@ export async function getQueueDiagnostics(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        scheduled: queueStats.scheduled,
         repeatable: queueStats.repeatable,
         total: queueStats.total,
         recentFailedJobsReturned: recentFailedJobs.length,
@@ -1347,6 +2212,16 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       unhealthyReplicas: [],
       replicationQueue: [],
       keeperConnection: [],
+      tieredStorage: {
+        hasObjectStorage: false,
+        hotBytesInBytes: 0,
+        coldBytesInBytes: 0,
+        cacheUsedInBytes: null,
+        cacheTotalInBytes: null,
+        disks: [],
+        policies: [],
+        warnings: [],
+      },
     },
   };
 
@@ -1434,7 +2309,7 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
             createTime: toIsoOrNull(row["create_time"]),
             latestFailTime: toIsoOrNull(row["latest_fail_time"]),
             latestFailReason: row["latest_fail_reason"]
-              ? scrubSecretsFromText(
+              ? scrubSecretsFromMessage(
                   String(row["latest_fail_reason"]),
                 ).substring(0, 500)
               : null,
@@ -1495,6 +2370,16 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       unhealthyReplicas: [],
       replicationQueue: [],
       keeperConnection: [],
+      tieredStorage: {
+        hasObjectStorage: false,
+        hotBytesInBytes: 0,
+        coldBytesInBytes: 0,
+        cacheUsedInBytes: null,
+        cacheTotalInBytes: null,
+        disks: [],
+        policies: [],
+        warnings: [],
+      },
     };
 
     /*
@@ -1641,10 +2526,9 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
               status: String(row["status"]),
               exceptionCode: toNumberOrNull(row["exception_code"]),
               exceptionText: row["exception_text"]
-                ? scrubSecretsFromText(String(row["exception_text"])).substring(
-                    0,
-                    500,
-                  )
+                ? scrubSecretsFromMessage(
+                    String(row["exception_text"]),
+                  ).substring(0, 500)
                 : null,
               queryDurationMs: toNumberOrNull(row["query_duration_ms"]),
             };
@@ -1698,10 +2582,9 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
               isBlocked: toNumberOrNull(row["is_blocked"]),
               errorCount: toNumberOrNull(row["error_count"]),
               lastException: row["last_exception"]
-                ? scrubSecretsFromText(String(row["last_exception"])).substring(
-                    0,
-                    500,
-                  )
+                ? scrubSecretsFromMessage(
+                    String(row["last_exception"]),
+                  ).substring(0, 500)
                 : null,
               lastExceptionTime: toIsoOrNull(row["last_exception_time"]),
               dataFiles: toNumberOrNull(row["data_files"]),
@@ -1794,6 +2677,25 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       logger.debug("AdminHealth: system.zookeeper_connection unavailable");
     }
 
+    // 7. Hot / cold tiered object storage (system.disks, system.storage_policies, system.parts).
+    try {
+      const databaseNameLiteral: string = ClickhouseDatabaseName.replace(
+        /'/g,
+        "''",
+      );
+      const tieredStorage: ClickhouseTieredStorageSummary =
+        await getClickhouseTieredStorage({
+          client,
+          clusterNameLiteral,
+          databaseNameLiteral,
+        });
+      clusterHealth["tieredStorage"] = tieredStorage as unknown as JSONObject;
+    } catch {
+      logger.debug(
+        "AdminHealth: ClickHouse tiered storage summary unavailable",
+      );
+    }
+
     result["clusterHealth"] = clusterHealth;
   } catch (err) {
     logger.error("AdminHealth: failed to read ClickHouse diagnostics");
@@ -1804,83 +2706,163 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
 }
 
 export interface PostgresDoctorHealthSnapshot {
+  // Every role's backends (pg_stat_database.numbackends, #12770).
   totalConnections: number | null;
-  activeConnections: number | null;
   maxConnections: number | null;
-  blockedQueries: number | null;
-  waitingOnLock: number | null;
+  // max_connections less the slots reserved for superusers (#12770).
+  usableConnections: number | null;
+  // The lock waits that last, and who they wait for (#12780).
+  lockWaits: InstallationHealthPostgresLockWaits | null;
+  // What holds vacuum back, and the table it has not cleaned (#12771).
+  vacuumHolders: InstallationHealthPostgresVacuumHolders | null;
+  bloatedTable: InstallationHealthPostgresBloatedTable | null;
   maxXidAge: number | null;
+  // The largest multixact ID age (#12770).
+  maxMultiXactIdAge: number | null;
+  /*
+   * PostgreSQL's volume and what fills it (#12766): null where the install
+   * does not tell the size of the volume.
+   */
+  disk: InstallationHealthPostgresDisk | null;
+  // The replication slot nothing uses that keeps the most WAL (#12766).
+  idleSlot: InstallationHealthPostgresIdleSlot | null;
+  /*
+   * The queries that failed, each with why: the checks they feed did not
+   * run, and the doctor says so (#12759).
+   */
+  failures: Array<string>;
 }
 
 /*
  * Lightweight, bounded PostgreSQL health snapshot for /api/admin/health/doctor:
- * connection saturation, blocked lock waits, and transaction-ID wraparound age
- * in two fast aggregate queries (no query text or table-size scans).
+ * connection saturation, the lock waits that last (#12780), what holds
+ * vacuum back and the table it has not cleaned (#12771), and
+ * transaction-ID wraparound age in fast queries (no query text or
+ * table-size scans). Connections and wraparound are read as Capacity, the
+ * master admins' alerts and the Enterprise check read them
+ * (PostgresReadings, #12770). And what fills PostgreSQL's volume, where the
+ * install tells its size - its databases and its WAL - and the replication
+ * slot nothing uses that keeps the most WAL (#12766).
  */
-export async function getPostgresDoctorHealth(): Promise<PostgresDoctorHealthSnapshot | null> {
+export async function getPostgresDoctorHealth(
+  // The doctor's own connection, while OneUptime's pool is full (#12767).
+  outsidePool?: PostgresQuery,
+): Promise<PostgresDoctorHealthSnapshot | null> {
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
     PostgresAppInstance.getDataSource();
+  const query: PostgresQuery | null =
+    outsidePool ||
+    (dataSource
+      ? (sql: string): Promise<unknown> => {
+          return dataSource.query(sql);
+        }
+      : null);
 
-  if (!dataSource) {
+  if (!query) {
     return null;
   }
 
   const snapshot: PostgresDoctorHealthSnapshot = {
     totalConnections: null,
-    activeConnections: null,
     maxConnections: null,
-    blockedQueries: null,
-    waitingOnLock: null,
+    usableConnections: null,
+    lockWaits: null,
+    vacuumHolders: null,
+    bloatedTable: null,
     maxXidAge: null,
+    maxMultiXactIdAge: null,
+    disk: null,
+    idleSlot: null,
+    failures: [],
+  };
+
+  // A query that failed: the checks it feeds did not run, and the doctor says why (#12759).
+  const failed: (what: string, err: unknown) => void = (
+    what: string,
+    err: unknown,
+  ): void => {
+    logger.debug(`AdminHealth: postgres doctor could not read ${what}`);
+    logger.debug(err);
+    snapshot.failures.push(
+      `${what}: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
+    );
   };
 
   try {
-    const connectionRows: Array<{
-      max_connections: string;
-      total: string;
-      active: string;
-      waiting_on_lock: string;
-      blocked: string;
-    }> = await dataSource.query(
-      `SELECT
-         (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
-         count(*) FILTER (WHERE backend_type = 'client backend') AS total,
-         count(*) FILTER (WHERE backend_type = 'client backend' AND state = 'active') AS active,
-         count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting_on_lock,
-         count(*) FILTER (WHERE cardinality(pg_blocking_pids(pid)) > 0) AS blocked
-       FROM pg_stat_activity`,
-    );
+    const counts: PostgresConnectionCounts =
+      await readPostgresConnectionCounts(query);
 
-    const conn: (typeof connectionRows)[number] | undefined =
-      connectionRows?.[0];
-
-    if (conn) {
-      snapshot.maxConnections = toNumberOrNull(conn.max_connections);
-      snapshot.totalConnections = toNumberOrNull(conn.total);
-      snapshot.activeConnections = toNumberOrNull(conn.active);
-      snapshot.waitingOnLock = toNumberOrNull(conn.waiting_on_lock);
-      snapshot.blockedQueries = toNumberOrNull(conn.blocked);
-    }
+    snapshot.maxConnections = counts.maxConnections;
+    snapshot.usableConnections = counts.usableConnections;
+    snapshot.totalConnections = counts.backends;
   } catch (err) {
-    logger.debug("AdminHealth: postgres doctor connection probe failed");
-    logger.debug(err);
+    failed("the connections", err);
   }
 
   try {
-    const wraparoundRows: Array<{ max_xid_age: string | null }> =
-      await dataSource.query(
-        "SELECT max(age(datfrozenxid)) AS max_xid_age FROM pg_database",
-      );
-
-    const wrap: (typeof wraparoundRows)[number] | undefined =
-      wraparoundRows?.[0];
-
-    if (wrap) {
-      snapshot.maxXidAge = toNumberOrNull(wrap.max_xid_age);
-    }
+    snapshot.lockWaits = await readPostgresLockWaits(query);
   } catch (err) {
-    logger.debug("AdminHealth: postgres doctor wraparound probe failed");
-    logger.debug(err);
+    failed("the lock waits", err);
+  }
+
+  try {
+    snapshot.vacuumHolders = await readPostgresVacuumHolders(query);
+  } catch (err) {
+    failed("the open transactions", err);
+  }
+
+  try {
+    snapshot.bloatedTable = await readPostgresBloatedTable(query);
+  } catch (err) {
+    failed("the dead rows", err);
+  }
+
+  try {
+    const ages: PostgresWraparoundAges =
+      await readPostgresWraparoundAges(query);
+
+    snapshot.maxXidAge = ages.transactionIdAge;
+    snapshot.maxMultiXactIdAge = ages.multiXactIdAge;
+  } catch (err) {
+    failed("the transaction ID age", err);
+  }
+
+  /*
+   * What fills PostgreSQL's volume, where the install tells its size
+   * (#12766): its databases, and its WAL, which a role without pg_monitor
+   * may not read - said as not checked (#12759), and counted as none.
+   */
+  const volume: InstallationHealthPostgresVolume | null = readPostgresVolume(
+    process.env,
+  );
+
+  if (volume) {
+    const disk: InstallationHealthPostgresDisk = {
+      ...volume,
+      databasesBytes: null,
+      walBytes: null,
+    };
+
+    try {
+      disk.databasesBytes = await readPostgresDatabasesSize(query);
+    } catch (err) {
+      failed("the databases' size", err);
+    }
+
+    try {
+      disk.walBytes = await readPostgresWalSize(query);
+    } catch (err) {
+      failed("the WAL", err);
+    }
+
+    snapshot.disk = disk;
+  }
+
+  // On any install: a slot nothing uses keeps WAL until the disk fills.
+  try {
+    snapshot.idleSlot = await readPostgresIdleSlot(query);
+  } catch (err) {
+    failed("the replication slots", err);
   }
 
   return snapshot;
@@ -1893,13 +2875,29 @@ export interface ClickhouseDoctorHealthSnapshot {
     partition: string;
     parts: number;
   } | null;
+  /*
+   * The queries that failed, each with why: the checks they feed did not
+   * run, and the doctor says so (#12759).
+   */
+  failures: Array<string>;
+  // Read-only tables, the distributed insert queue and Keeper (#12765).
+  replication: ClickhouseReplicationReading | null;
+  // The telemetry kept past its retention (#12779); null when unread.
+  retention: ClickhouseRetentionBacklog | null;
 }
 
 /*
  * Lightweight, bounded ClickHouse health snapshot for /api/admin/health/doctor:
  * failed mutations and the highest active part count in any single partition.
+ * And read-only tables, the distributed insert queue and the Keeper session
+ * (#12765): three small aggregates, each of which fails alone. And the
+ * telemetry kept past its retention (#12779): one read of system.parts.
+ * The doctor's signal aborts its queries at the read's deadline (#12760):
+ * one left running would hold a socket for up to 58 s.
  */
-export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealthSnapshot | null> {
+export async function getClickhouseDoctorHealth(options?: {
+  abortSignal?: AbortSignal | undefined;
+}): Promise<ClickhouseDoctorHealthSnapshot | null> {
   const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
     ClickhouseAppInstance.getDataSource();
 
@@ -1910,6 +2908,9 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   const snapshot: ClickhouseDoctorHealthSnapshot = {
     failedMutations: null,
     maxPartsPerPartition: null,
+    failures: [],
+    replication: null,
+    retention: null,
   };
 
   try {
@@ -1919,6 +2920,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           "SELECT countIf(latest_fail_reason != '') AS failed FROM system.mutations" +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 
@@ -1928,6 +2930,14 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   } catch (err) {
     logger.debug("AdminHealth: clickhouse doctor mutations probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the failed mutations: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
+    );
+  }
+
+  // The doctor gave up: a query sent now would not be aborted, and is not sent.
+  if (options?.abortSignal?.aborted) {
+    return snapshot;
   }
 
   try {
@@ -1941,6 +2951,7 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
           `SELECT table, partition, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY table, partition ORDER BY parts DESC LIMIT 1` +
           CH_DIAG_QUERY_SETTINGS,
         format: "JSON",
+        ...(options?.abortSignal ? { abort_signal: options.abortSignal } : {}),
       })
     ).json()) as ClickhouseJsonResult;
 
@@ -1960,7 +2971,43 @@ export async function getClickhouseDoctorHealth(): Promise<ClickhouseDoctorHealt
   } catch (err) {
     logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
     logger.debug(err);
+    snapshot.failures.push(
+      `the active parts: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
+    );
   }
+
+  if (options?.abortSignal?.aborted) {
+    return snapshot;
+  }
+
+  const [replication, retention]: [
+    ClickhouseReplicationReading,
+    ClickhouseRetentionBacklog | null,
+  ] = await Promise.all([
+    // A part that could not be read is named: its check did not run (#12759).
+    readClickhouseReplicationHealth(client, {
+      onFailure: (what: string, err: unknown): void => {
+        snapshot.failures.push(
+          `${what}: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
+        );
+      },
+      abortSignal: options?.abortSignal,
+    }),
+    // One read of system.parts; unread is unknown, never "on time" (#12779).
+    readClickhouseRetentionBacklog(client, new Date(), {
+      abortSignal: options?.abortSignal,
+    }).catch((err: unknown): ClickhouseRetentionBacklog | null => {
+      logger.debug("AdminHealth: clickhouse doctor retention probe failed");
+      logger.debug(err);
+      snapshot.failures.push(
+        `the telemetry past its retention: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
+      );
+      return null;
+    }),
+  ]);
+
+  snapshot.replication = replication;
+  snapshot.retention = retention;
 
   return snapshot;
 }
@@ -1995,7 +3042,12 @@ export async function getClickhouseTelemetryIngestion(): Promise<JSONObject> {
  *   - Redis: server log files are NOT reachable over the protocol; we surface
  *     SLOWLOG + INFO errorstats/stats as the closest equivalent.
  * Every log surface below contains potentially sensitive data, so all text is
- * run through scrubSecretsFromText before it leaves the process.
+ * run through scrubSecretsFromText before it leaves the process - but for
+ * the messages a person reads, which keep their words
+ * (scrubSecretsFromMessage, #13393): OneUptime's own warnings and errors,
+ * already redacted when they were logged, and ClickHouse's errors and failed
+ * queries' exceptions. A server log line, which can quote a statement whole,
+ * a stack of native frames and a command are scrubbed as text.
  * ---------------------------------------------------------------------------
  */
 
@@ -2123,7 +3175,7 @@ async function getClickhouseLogs(): Promise<JSONObject> {
             count: toNumberOrNull(row["count"]),
             lastErrorTime: toIsoOrNull(row["last_error_time"]),
             lastErrorMessage: row["last_error_message"]
-              ? scrubSecretsFromText(String(row["last_error_message"]))
+              ? scrubSecretsFromMessage(String(row["last_error_message"]))
               : null,
           };
         },
@@ -2177,7 +3229,7 @@ async function getClickhouseLogs(): Promise<JSONObject> {
             queryId: String(row["query_id"]),
             type: String(row["type"]),
             exceptionCode: toNumberOrNull(row["exception_code"]),
-            exception: scrubSecretsFromText(String(row["exception"])),
+            exception: scrubSecretsFromMessage(String(row["exception"])),
           };
         },
       );
@@ -2359,49 +3411,87 @@ async function getRedisLogs(): Promise<JSONObject> {
 }
 
 /*
- * This app process's OWN recent log lines, from the in-memory ring buffer in
- * Logger. This is the only in-app view of the app's logs (it writes to stdout
- * only); it is NOT the container log and does not include other containers.
+ * The warnings and errors of every OneUptime process (#12827) - the app,
+ * the workers, ingest, the telemetry writers, the status pages, the global
+ * probes and the global Runner - kept in Valkey for a day
+ * (Fleet/FleetLogStream), newest first, as `query` asks, each with its
+ * role, replica, request reference and stack, credentials scrubbed once
+ * more. When Valkey cannot be read, this app process's own recent lines,
+ * from the logger's ring buffer, and `source` says so.
  */
-function getApplicationLogs(): JSONObject {
-  const entries: JSONArray = logger
-    .getRecentLogs(500)
-    .map(
-      (entry: { time: string; level: string; message: string }): JSONObject => {
-        return {
-          time: entry.time,
-          level: entry.level,
-          message: scrubSecretsFromText(entry.message),
-        };
-      },
-    );
+export async function getApplicationLogs(
+  query: FleetLogQuery = DEFAULT_FLEET_LOG_QUERY,
+  options?: FleetLogReadOptions | undefined,
+): Promise<JSONObject> {
+  const answer: FleetLogAnswer = await FleetLogStream.read(query, options);
+  const entries: JSONArray = answer.records.map(
+    (record: FleetLogRecord): JSONObject => {
+      return {
+        id: record.id,
+        time: record.time,
+        level: record.level,
+        role: record.role,
+        replica: record.replica,
+        reference: record.reference,
+        message: scrubSecretsFromMessage(record.message),
+        stack: record.stack ? scrubSecretsFromMessage(record.stack) : null,
+      };
+    },
+  );
+  // Valkey's own error, scrubbed as a line is: a client error can quote its URL.
+  const unavailableReason: string | null = answer.unavailableReason
+    ? scrubSecretsFromMessage(answer.unavailableReason)
+    : null;
 
   return {
-    source: "In-process ring buffer (this app instance only).",
-    note: "This OneUptime app process's own recent log lines, captured in memory. The app cannot read its container's stdout or other containers' logs from inside the process — use `kubectl logs` / `docker logs` for the full container logs.",
+    source: answer.source,
+    note:
+      answer.source === FleetLogSource.Fleet
+        ? `The warnings and errors of every OneUptime process - the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner - kept in Valkey for ${answer.keptForHours} hours, newest first. Lines below WARN are kept only while a service's log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs.`
+        : `${unavailableReason || ""} These are only the recent lines of the app process that answered (${answer.answeredBy.replica}), from its memory: use kubectl logs or docker compose logs for the others.`.trim(),
     count: entries.length,
+    isTruncated: answer.isTruncated,
+    keptForHours: answer.keptForHours,
+    answeredBy: answer.answeredBy as unknown as JSONObject,
+    unavailableReason: unavailableReason,
+    replicas: answer.replicas as unknown as JSONArray,
+    query: {
+      level: query.levelFilter,
+      roles: query.roles,
+      replica: query.replica,
+      minutes: query.windowInMinutes,
+      search: query.search,
+      limit: options?.limitPerRole ? null : query.limit,
+      limitPerRole: options?.limitPerRole || null,
+    },
     entries: entries,
   };
 }
 
 /*
- * Aggregate all log surfaces for the dashboard / support bundle. Container
- * stdout/stderr (for any container) is not reachable from the app process, so
- * we say so explicitly and provide the closest in-app equivalents.
+ * Aggregate all log surfaces for the dashboard / support bundle: every
+ * OneUptime process's warnings and errors, as `query` asks (#12827), and
+ * the closest in-app equivalents of the datastores' logs. Every line a
+ * container printed is not reachable from the app process, so we say so
+ * explicitly.
  */
-export async function getDiagnosticLogs(): Promise<JSONObject> {
-  const [postgres, clickhouse, redis] = await Promise.all([
+export async function getDiagnosticLogs(
+  query: FleetLogQuery = DEFAULT_FLEET_LOG_QUERY,
+  options?: FleetLogReadOptions | undefined,
+): Promise<JSONObject> {
+  const [application, postgres, clickhouse, redis] = await Promise.all([
+    getApplicationLogs(query, options),
     getPostgresLogs(),
     getClickhouseLogs(),
     getRedisLogs(),
   ]);
 
   return {
-    application: getApplicationLogs(),
+    application,
     postgres,
     clickhouse,
     redis,
     containerLogsNote:
-      "Container stdout/stderr logs — for this app and for the Postgres / ClickHouse / Valkey containers — cannot be read from inside the app process (it has no Docker socket or Kubernetes API access). Use `kubectl logs <pod>` (Kubernetes) or `docker logs <container>` (Docker Compose). The sections above are the closest in-app equivalents.",
+      "Every line a container printed — each OneUptime process's below WARN, and the Postgres / ClickHouse / Valkey containers' — cannot be read from inside the app process (it has no Docker socket or Kubernetes API access). Use `kubectl logs <pod>` (Kubernetes) or `docker compose logs <service>` (Docker Compose). The sections above are the closest in-app equivalents.",
   };
 }

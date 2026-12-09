@@ -38,6 +38,7 @@ import UserTelegramService from "../../../Server/Services/UserTelegramService";
 import UserWebhookService from "../../../Server/Services/UserWebhookService";
 import UserWhatsAppService from "../../../Server/Services/UserWhatsAppService";
 import logger from "../../../Server/Utils/Logger";
+import OnCallMethodDeliveries from "../../../Server/Utils/OnCall/OnCallMethodDeliveries";
 import ProjectMembership, {
   ProjectMembershipStandings,
 } from "../../../Server/Utils/TeamMember/ProjectMembership";
@@ -1061,6 +1062,15 @@ beforeEach(() => {
         ),
       };
     }) as never);
+
+  /*
+   * What became of each method's last pages (#12946): nothing read, so every
+   * method gets its pages, as readiness read them before. Reading it has
+   * tests of its own (OnCallMethodDeliveries, UndeliveredMethodReadiness).
+   */
+  jest
+    .spyOn(OnCallMethodDeliveries, "readUndelivered")
+    .mockResolvedValue(new Map() as never);
 });
 
 afterEach(() => {

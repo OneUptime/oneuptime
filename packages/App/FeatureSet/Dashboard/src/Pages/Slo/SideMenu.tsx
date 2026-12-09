@@ -22,6 +22,7 @@ const SloSideMenu: FunctionComponent = (): ReactElement => {
       slack: PageMap.SLOS_WORKSPACE_CONNECTION_SLACK,
       microsoftTeams: PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.SLOS_WORKSPACE_CONNECTIONS,
     });
 

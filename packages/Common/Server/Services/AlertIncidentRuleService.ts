@@ -23,6 +23,8 @@ import BadDataException from "../../Types/Exception/BadDataException";
  * text is the number it spells. Both are refused or settled before anything
  * the rule names is looked up: they need no lookup.
  */
+const MAX_GROUPING_TIME_WINDOW_MINUTES: number = 7 * 24 * 60;
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -34,7 +36,12 @@ export class Service extends ProjectReferencesService<Model> {
   protected override async checkCreateBeforeReferences(
     createBy: CreateBy<Model>,
   ): Promise<void> {
-    this.settleWait(createBy.data as unknown as Record<string, unknown>);
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+    this.settleWait(data);
+    this.settleGroupingTimeWindow(data);
   }
 
   protected override async checkUpdateBeforeReferences(
@@ -45,12 +52,37 @@ export class Service extends ProjectReferencesService<Model> {
       unknown
     >;
 
-    // An edit that leaves the wait alone is not judged on it.
-    if (data[ALERT_INCIDENT_RULE_WAIT_COLUMN] === undefined) {
+    if (data[ALERT_INCIDENT_RULE_WAIT_COLUMN] !== undefined) {
+      this.settleWait(data);
+    }
+
+    if (data["groupingTimeWindowMinutes"] !== undefined) {
+      this.settleGroupingTimeWindow(data);
+    }
+  }
+
+  private settleGroupingTimeWindow(data: Record<string, unknown>): void {
+    const raw: unknown = data["groupingTimeWindowMinutes"];
+
+    if (raw === undefined || raw === null || raw === "") {
       return;
     }
 
-    this.settleWait(data);
+    const numeric: number =
+      typeof raw === "number" ? raw : Number(String(raw).trim());
+
+    if (
+      !Number.isFinite(numeric) ||
+      !Number.isInteger(numeric) ||
+      numeric < 1 ||
+      numeric > MAX_GROUPING_TIME_WINDOW_MINUTES
+    ) {
+      throw new BadDataException(
+        `Grouping Time Window (Minutes) must be a whole number between 1 and ${MAX_GROUPING_TIME_WINDOW_MINUTES}.`,
+      );
+    }
+
+    data["groupingTimeWindowMinutes"] = numeric;
   }
 
   /*

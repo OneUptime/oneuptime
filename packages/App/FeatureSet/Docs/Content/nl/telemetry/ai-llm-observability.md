@@ -1,6 +1,6 @@
 # AI- / LLM-observability
 
-Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een melding wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
+Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een waarschuwing wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
 
 :::cards
 - [Drie manieren erin](#drie-manieren-erin): Je apps, je accounts bij AI-providers en de AI-tools van je bedrijf.
@@ -221,7 +221,7 @@ Het adres van de pagina bewaart het bericht waar een afspeelsessie stopte (`?ste
 
 Het tabblad **Waarschuwingen** toont de waarschuwingen die de meeste AI-apps willen. Kies er een en **Monitor maken** opent al ingevuld; je kunt alles aanpassen voordat je opslaat:
 
-| Waarschuwing | Wanneer je een melding krijgt | Ernst |
+| Waarschuwing | Wanneer je een waarschuwing krijgt | Ernst |
 | --- | --- | --- |
 | Antwoorden gaan mis | Meer dan 5% van de antwoorden in 15 minuten mislukt, wordt geweigerd, afgekapt, is leeg of gemarkeerd | Waarschuwing |
 | AI-aanroepen mislukken | Meer dan 10% van de aanroepen naar het model in 5 minuten eindigt met een fout | Critical |

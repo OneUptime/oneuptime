@@ -87,6 +87,9 @@ import AlertEpisodeService from "Common/Server/Services/AlertEpisodeService";
 import AlertGroupingRuleService from "Common/Server/Services/AlertGroupingRuleService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { EPISODE_RESOLVED_NO_NEW_ALERT } from "Common/Utils/Monitor/StatusChangeNotes";
 import { ALERT_EPISODE_RESOLVE_INACTIVE } from "../../../../FeatureSet/Workers/Jobs/AlertEpisode/ResolveInactiveEpisodes";
@@ -188,6 +191,36 @@ describe("AlertEpisode:ResolveInactiveEpisodes", () => {
     );
   });
 
+  test("an episode is read again and resolved holding its alert episode membership lock, the one the grouping engine holds (#13294)", async () => {
+    const run: jest.SpyInstance = jest
+      .spyOn(EpisodeMembershipLock, "run")
+      .mockImplementation((async (data: {
+        work: () => Promise<unknown>;
+      }): Promise<unknown> => {
+        return await data.work();
+      }) as never);
+
+    try {
+      const episodeId: ObjectID = new ObjectID(EPISODE_ID);
+      const result: string =
+        await ALERT_EPISODE_RESOLVE_INACTIVE.withEpisodeLock(
+          episodeId,
+          async (): Promise<string> => {
+            return "done";
+          },
+        );
+
+      expect(result).toBe("done");
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]![0]).toMatchObject({
+        kind: EpisodeMembershipLockKind.Alert,
+        episodeId: episodeId,
+      });
+    } finally {
+      run.mockRestore();
+    }
+  });
+
   test("a run reads the due episodes with the engine's query, reads each again, and resolves it", async () => {
     // The first page: one due episode. Its re-read: still due.
     mockEpisodeQuery
@@ -253,10 +286,10 @@ describe("AlertEpisode:ResolveInactiveEpisodes", () => {
     expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
   });
 
-  test("a failed read is logged, and the run itself does not fail - the next run tries again", async () => {
+  test("a failed read is logged, and fails the run - the next run tries again", async () => {
     mockEpisodeQuery.mockRejectedValue(new Error("db connection reset"));
 
-    await expect(runJob()).resolves.toBeUndefined();
+    await expect(runJob()).rejects.toThrow("db connection reset");
 
     expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
     expect(mockedLogger.error).toHaveBeenCalledWith(

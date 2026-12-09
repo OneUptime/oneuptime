@@ -229,7 +229,7 @@ Apri **Prodotti → Infrastruttura → Array di storage → Tutti gli array di s
 
 ## Dell PowerStore
 
-L'agente legge un cluster PowerStore tramite il PowerStore Metrics Exporter di Dell, release `powerstore-metrics-exporter_v1.0.3`. Dell lo pubblica come binario, non come immagine, quindi al primo avvio il servizio `powerstore-exporter` costruisce l'immagine documentata da Dell a partire da `powerstore-exporter.Dockerfile`, verificando lo SHA-256 del binario; questa build ha bisogno una volta di `quay.io` e `github.com`.
+L'agente legge un cluster PowerStore tramite il PowerStore Metrics Exporter di Dell, release `powerstore-metrics-exporter_v1.0.3`. Dell lo pubblica come binario, non come immagine, quindi al primo avvio il servizio `powerstore-exporter` costruisce l'immagine documentata da Dell a partire da `powerstore-exporter.Dockerfile`, verificando lo SHA-256 del binario; questa build ha bisogno una volta di `public.ecr.aws` e `github.com`.
 
 L'exporter di Dell accede con un nome utente e una password, perché PowerStore non ha token API. In PowerStore Manager, aggiungi in _Settings → Users_ un utente locale solo per l'agente, con il ruolo **Storage Operator**: l'exporter legge le prestazioni dall'archivio di metriche in blocco a cinque minuti di PowerStore, che attiva da sé e che PowerStoreOS 4.1 e successivi richiedono, e il README di Dell dice che il ruolo Operator non può attivarlo. Su un PowerStoreOS più vecchio basta il ruolo di sola lettura **Operator** con `POWERSTORE_BULK_METRICS=false`. Solo l'exporter legge la password, da `.env`.
 

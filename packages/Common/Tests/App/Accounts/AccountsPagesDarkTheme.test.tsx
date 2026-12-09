@@ -143,6 +143,9 @@ import "../../../../App/FeatureSet/Accounts/src/Utils/i18n";
 import Footer from "../../../../App/FeatureSet/Accounts/src/Components/Footer/Footer";
 import PasswordRequirements from "../../../UI/Components/PasswordRequirements/PasswordRequirements";
 import VerifyEmailPending from "../../../../App/FeatureSet/Accounts/src/Components/VerifyEmailPending/VerifyEmailPending";
+import FirstAdminSetupLink, {
+  FIRST_ADMIN_SETUP_LINK_TEST_ID,
+} from "../../../../App/FeatureSet/Accounts/src/Components/FirstAdminSetupLink/FirstAdminSetupLink";
 import ForbiddenPage from "../../../../App/FeatureSet/Accounts/src/Pages/Forbidden";
 import ForgotPasswordPage from "../../../../App/FeatureSet/Accounts/src/Pages/ForgotPassword";
 import LoginPage from "../../../../App/FeatureSet/Accounts/src/Pages/Login";
@@ -740,6 +743,15 @@ describe("signing up", () => {
       />,
     );
 
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a server with no account yet, opened without its setup link: where the link is", () => {
+    draw(<FirstAdminSetupLink />);
+
+    expect(
+      screen.getByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID),
+    ).toBeInTheDocument();
     expect(lightOnlyColours()).toEqual([]);
   });
 });

@@ -278,8 +278,16 @@ const PAGES = [
   },
   {
     frontend: "AdminDashboard",
-    page: "any page (/admin)",
-    // No route: its entry draws every page, and loads none lazily.
+    page: "Users, where /admin lands (/admin/users)",
+    /*
+     * Init, which /admin opens on and which sends a master admin to Users
+     * once the server is set up and OneUptime Health finds nothing to fix,
+     * then Users: each page a file of its own, loaded when it is first
+     * opened (src/App.tsx). Until 2026-12-08 the entry drew every page and
+     * loaded none lazily, and this was "any page (/admin)": the notes before
+     * that date measure every page together.
+     */
+    route: ["src/Pages/Init/Init.tsx", "src/Pages/Users/Index.tsx"],
     // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
     // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,282,662 bytes (1252.6 KiB) in 132 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,125 bytes and 1 file less; plain http's gzip counts 1,520,464, 37,674 less. The ceiling lowered to about 2% above it.
@@ -288,7 +296,20 @@ const PAGES = [
     // 2026-12-03: 1,249,448 bytes (1220.2 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 14,248 bytes less; plain http's gzip counts 1,480,146, 17,455 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,225,192 bytes (1196.5 KiB) in 136 files, Import JSON's dialog loaded when it is opened, not with every table, and with it its code editor and the YAML reader the editor checks with (#12634): 24,432 bytes less, in 4 files more, the modules the dialog shares with the page cut into files of their own; plain http's gzip counts 1,452,408, 27,810 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,196,160 bytes (1168.1 KiB) in 135 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 29,032 bytes and 1 file less; plain http's gzip counts 1,420,296, 32,112 less. The ceiling lowered to about 2% above it.
-    ceiling: 1192 * KIB,
+    // 2026-12-08: 914,165 bytes (892.7 KiB) in 171 files, every page a file of its own, which loads when it is first opened (src/App.tsx), and this line the page /admin lands on, Init and then Users: 422,192 bytes less than every page together, as this line measured them that day, 1,336,357 bytes (1305.0 KiB) in 82 files, 113.0 KiB over the ceiling, which the pages OneUptime Health and Settings gained in 18.5.0 had taken them past; plain http's gzip counts 1,062,812, 573,418 less. The ceiling lowered to about 2% above it.
+    ceiling: 911 * KIB,
+  },
+  {
+    frontend: "AdminDashboard",
+    page: "OneUptime Health (/admin/health)",
+    /*
+     * Init, then OneUptime Health, where /admin lands while a check finds
+     * something to fix: the area most of what the Admin Dashboard gained in
+     * 18.5.0 is in.
+     */
+    route: ["src/Pages/Init/Init.tsx", "src/Pages/Health/Index.tsx"],
+    // 2026-12-08: first held to a ceiling of its own: 905,902 bytes (884.7 KiB) in 167 files as a browser is sent them over https, the entry 61,854 of it and its <head>'s Tailwind stylesheet 17,462; plain http's gzip counts 1,057,860. The ceiling about 2% above it.
+    ceiling: 903 * KIB,
   },
 ];
 

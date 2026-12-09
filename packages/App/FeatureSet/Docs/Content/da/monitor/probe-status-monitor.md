@@ -79,7 +79,7 @@ Hver evaluering registrerer tre serier på monitoren: `oneuptime.monitor.probes.
 
 ## Skabelonvariabler
 
-En sondestatusmonitors hændelses- og alarmskabeloner kan bruge disse variabler ud over dem, alle monitorer har:
+En sondestatusmonitors hændelses- og advarselsskabeloner kan bruge disse variabler ud over dem, alle monitorer har:
 
 | Variabel | Værdi |
 | --- | --- |
@@ -107,5 +107,5 @@ En sonde er afbrudt efter tre minutter uden heartbeat, og endnu senere efter at 
 :::cards
 - [Brugerdefinerede sonder](/docs/probe/custom-probe): Kør en sonde i dit eget netværk.
 - [Monitorkriterier og -statusser](/docs/monitor/criteria-and-statuses): Hvordan kriterier afgør en monitors status.
-- [Skabeloner til hændelser og alarmer](/docs/monitor/incident-alert-templating): Formulér den hændelse, en monitor erklærer.
+- [Skabeloner til hændelser og advarsler](/docs/monitor/incident-alert-templating): Formulér den hændelse, en monitor erklærer.
 :::

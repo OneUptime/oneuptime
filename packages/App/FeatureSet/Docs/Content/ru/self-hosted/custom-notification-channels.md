@@ -187,9 +187,32 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Результат каждой попытки есть в журнале дежурств человека — с названием канала и статусом, которым ответил ваш сервис, но никогда с URL. Недоставленный вызов не останавливает политику дежурства: если никто не подтвердит, она эскалирует как обычно. Оставьте правило с электронной почтой или SMS дальше в своих правилах, если ваш сервис — единственный способ связаться с людьми.
 
+### Когда канал перестаёт доставлять
+
+На странице **Пользовательские каналы** **Статус** каждого канала показывает, как проходят его вызовы. **Сбой** показывает, с какого времени они не проходят, и почему: статус, которым ответил ваш сервис, например HTTP 503, или что он не ответил вовремя, отклонил подключение, его имя хоста не найдено или у него TLS-сертификат, который OneUptime отклоняет. **Работает** показывает, когда вызов последний раз прошёл, а **Не проверено** — что через канал ещё не прошёл ни один вызов или тест. URL он никогда не называет.
+
+Пока включённый канал даёт сбой, «Состояние OneUptime» в Admin Dashboard показывает его как то, что нужно исправить, если канал отправляет вызовы всем. Главные администраторы узнают об этом из своих [уведомлений о сбоях](/docs/emails/email-providers#узнавать-когда-почта-или-зонды-перестают-работать) и ещё раз — когда каналы снова начнут доставлять.
+
+Сбой снимается, как только проходит следующий вызов или **Отправить тест**. Если сохранить другой URL или секрет подписи, канал снова получает статус **Не проверено**.
+
 ## Тестовые запросы
 
 **Отправить тест** на странице Admin Dashboard или в методах уведомлений человека отправляет запрос с `event`, равным `test`, с нажавшим кнопку человеком в `user` и с `notificationId`, `record` и `actions`, равными `null`. Используйте его, чтобы проверить свой сервис до того, как придёт настоящий вызов.
+
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
+For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
 
 ## Без лицензии
 

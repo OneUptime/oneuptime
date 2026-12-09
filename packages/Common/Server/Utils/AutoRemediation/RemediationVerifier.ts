@@ -30,6 +30,7 @@ import {
 } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import { describePutBackFields } from "../../../Utils/AiRemediation/KubectlRevertWatch";
 import GitOpsInspector from "../AI/Remediation/GitOpsInspector";
+import GitOpsLastingFixTrigger from "../AI/Remediation/GitOpsLastingFixTrigger";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Text from "../../../Types/Text";
@@ -52,11 +53,42 @@ import RunbookExecutionService from "../../Services/RunbookExecutionService";
 import CommandPlanExecutor, {
   CommandPlanRollbackOutcome,
 } from "./CommandPlanExecutor";
+import TelemetryRemediationVerifier, {
+  TelemetryVerificationEvaluation,
+  TelemetryVerificationVerdictStatus,
+} from "./TelemetryRemediationVerifier";
+import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationSignalKind,
+} from "../../../Types/AutoRemediation/TelemetryVerificationBaseline";
 import {
   ExternalMcpToolCallPlan,
   ExternalMcpToolCallPlanUtil,
 } from "../../../Types/AutoRemediation/ExternalMcpToolCallPlan";
+import {
+  CompensatingRollbackOutcome,
+  CompensatingRollbackStatus,
+  RunbookRollbackConfig,
+  RunbookRollbackTargetValidation,
+  isRunbookRollbackAlreadyAttempted,
+  mergeRunbookRollbackIntoTrackRecord,
+  parseRunbookRollbackConfig,
+  validateRunbookRollbackTarget,
+} from "../../../Types/AutoRemediation/CompensatingAction";
+import { JSONObject } from "../../../Types/JSON";
+import RunbookTriggerType from "../../../Types/Runbook/RunbookTriggerType";
 import AutoRemediationRuleEngineService from "../../Services/AutoRemediationRuleEngineService";
+import AiCommandKillSwitch, {
+  AI_COMMANDS_OFF_ENQUEUE_MESSAGE,
+} from "../AI/AiCommandKillSwitch";
+import McpRemediationRunner, {
+  McpCompensatingRollbackExecutionResult,
+} from "../AI/Remediation/McpRemediationRunner";
+import ToolResultSerializer from "../AI/Toolbox/Serializer";
+import RunbookStarter, {
+  RunbookStartRefusal,
+  RunbookStartResult,
+} from "../Runbook/RunbookStarter";
 import Semaphore, { SemaphoreMutex } from "../../Infrastructure/Semaphore";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -153,7 +185,54 @@ type VerificationOutcome = {
   displayColor: Color;
   // Set only on Verified outcomes where the rule opted into auto-resolve.
   shouldAutoResolve: boolean;
+  // Set only when verified via service telemetry or SLOs (undefined for monitors / manual resolve).
+  verifiedVia?: TelemetryVerificationSignalKind | undefined;
+  // Set only when KubectlRevertWatch observed controller drift (putBackAt).
+  putBack?: PutBackFinding | undefined;
+  // Loaded RunbookExecution for Runbook suggestions (avoids a second read on rollback).
+  runbookExecution?: RunbookExecution | undefined;
 };
+
+export interface RunbookCompensatingRollbackExecutionResult {
+  outcome: CompensatingRollbackOutcome;
+  rollbackConfig?: RunbookRollbackConfig | undefined;
+  rollbackExecutionId?: string | undefined;
+  summary: string;
+}
+
+const MAX_RUNBOOK_ROLLBACK_ERROR_CHARS: number = 2000;
+
+function stripNothingWasUndoneSuffix(note: string | undefined): string {
+  if (!note) {
+    return "";
+  }
+
+  return note
+    .replace(
+      /\s*Nothing was undone(?:: review the changes that were made)?\.?\s*$/i,
+      "",
+    )
+    .trim();
+}
+
+function describeRunbookRollbackRefusal(refusal: RunbookStartRefusal): string {
+  switch (refusal) {
+    case RunbookStartRefusal.NotFound:
+      return "The configured rollback runbook was not found in this project.";
+    case RunbookStartRefusal.TurnedOff:
+      return "The configured rollback runbook is disabled.";
+    case RunbookStartRefusal.NoSteps:
+      return "The configured rollback runbook has no steps.";
+    case RunbookStartRefusal.ProjectBlocked:
+      return "This project is blocked from starting unattended runbooks.";
+    case RunbookStartRefusal.ProductSwitchedOff:
+      return "Runbooks are currently switched off on this server.";
+    case RunbookStartRefusal.NotQueued:
+      return "The rollback runbook execution could not be queued.";
+    default:
+      return "The rollback runbook could not be started.";
+  }
+}
 
 export default class RemediationVerifier {
   @CaptureSpan()
@@ -177,11 +256,17 @@ export default class RemediationVerifier {
           projectId: true,
           incidentId: true,
           alertId: true,
+          autoRemediationRuleId: true,
+          runbookId: true,
           runbookExecutionId: true,
+          runbookTrackRecord: true,
           suggestionType: true,
           commandPlan: true,
           mcpToolCallPlan: true,
           aiRunId: true,
+          createdAt: true,
+          approvedAt: true,
+          verificationWindowMinutes: true,
           verificationDeadlineAt: true,
           autoResolveOnRecovery: true,
           ruleNameSnapshot: true,
@@ -220,7 +305,7 @@ export default class RemediationVerifier {
         }
 
         if (outcome.shouldAutoResolve) {
-          await this.systemResolveSubject(suggestion);
+          await this.systemResolveSubject(suggestion, outcome.verifiedVia);
         }
 
         if (outcome.status !== AutoRemediationVerificationStatus.Skipped) {
@@ -231,20 +316,56 @@ export default class RemediationVerifier {
         }
 
         /*
-         * G2's undo arm: a FAILED command-plan remediation rolls back the
-         * commands that ran (the ones carrying a rollbackCommand). Fired
-         * only after this sweep WON the verification CAS, so exactly one
-         * replica ever rolls back a given suggestion.
+         * When verification observed controller drift (KubectlRevertWatch
+         * recorded putBackAt), automatically resolve the owning GitOps
+         * repository and enqueue (or propose) the lasting GitOps PR. Fired
+         * only after winning the verification CAS, so at most one replica
+         * triggers it, and isolated so it never blocks rollback or follow-up.
          */
-        if (
-          outcome.status === AutoRemediationVerificationStatus.Failed &&
-          suggestion.suggestionType ===
+        if (outcome.putBack) {
+          try {
+            await GitOpsLastingFixTrigger.triggerForPutBack({
+              suggestion,
+              command: outcome.putBack.command,
+              watch: outcome.putBack.watch,
+            });
+          } catch (error) {
+            logger.error(
+              `RemediationVerifier: failed to trigger lasting GitOps fix for suggestion ${suggestion.id?.toString()}: ${error}`,
+            );
+          }
+        }
+
+        /*
+         * G2's undo arm: a FAILED remediation triggers compensating rollback
+         * and eligible Round-2 follow-up across CommandPlan, McpToolCalls, and
+         * Runbook suggestions. Fired only after this sweep WON the verification
+         * CAS, and further guarded by single-shot rollback CAS claims.
+         */
+        if (outcome.status === AutoRemediationVerificationStatus.Failed) {
+          if (
+            suggestion.suggestionType ===
             AutoRemediationSuggestionType.CommandPlan
-        ) {
-          await this.rollBackAndFollowUp({
-            suggestion,
-            verificationNote: outcome.note,
-          });
+          ) {
+            await this.rollBackAndFollowUp({
+              suggestion,
+              verificationNote: outcome.note,
+            });
+          } else if (
+            suggestion.suggestionType ===
+            AutoRemediationSuggestionType.McpToolCalls
+          ) {
+            await this.rollBackMcpAndFollowUp({
+              suggestion,
+              verificationNote: outcome.note,
+            });
+          } else {
+            await this.rollBackRunbookAndFollowUp({
+              suggestion,
+              runbookExecution: outcome.runbookExecution,
+              verificationNote: outcome.note,
+            });
+          }
         }
       } catch (error) {
         logger.error(
@@ -264,6 +385,27 @@ export default class RemediationVerifier {
         `RemediationVerifier: failed to resume interrupted rollbacks: ${error}`,
       );
     }
+  }
+
+  /*
+   * Captures a pre-remediation telemetry / SLO baseline for a monitor-less
+   * suggestion when scheduling verification. Returns null if monitors are
+   * attached or no linked services/SLOs exist.
+   */
+  @CaptureSpan()
+  public static async captureTelemetryBaseline(
+    suggestion: AutoRemediationSuggestion,
+  ): Promise<TelemetryVerificationBaseline | null> {
+    const monitorsOperational: boolean | null =
+      await this.areSubjectMonitorsOperational(suggestion);
+
+    if (monitorsOperational !== null) {
+      return null;
+    }
+
+    return await TelemetryRemediationVerifier.captureBaselineForSuggestion({
+      suggestion,
+    });
   }
 
   /*
@@ -378,6 +520,580 @@ export default class RemediationVerifier {
         ? "the previous fix's rollback did not complete, so its change may still be applied"
         : undefined,
     });
+  }
+
+  /*
+   * Compensating rollback & eligible Round-2 follow-up for a failed Runbook
+   * remediation: runs the configured `rollbackRunbookId` (with CAS single-shot
+   * guard, tenant scoping, cycle guard, and kill-switch check), updates the
+   * verification note, posts a sanitized feed note, and starts a follow-up
+   * round when eligible. Never throws.
+   */
+  private static async rollBackRunbookAndFollowUp(data: {
+    suggestion: AutoRemediationSuggestion;
+    runbookExecution?: RunbookExecution | null | undefined;
+    verificationNote?: string | undefined;
+  }): Promise<void> {
+    const { suggestion } = data;
+
+    const rollback: RunbookCompensatingRollbackExecutionResult =
+      await this.executeRunbookCompensatingRollback({
+        suggestion,
+        runbookExecution: data.runbookExecution,
+      });
+
+    if (rollback.outcome === CompensatingRollbackOutcome.AlreadyAttempted) {
+      return;
+    }
+
+    if (
+      suggestion.id &&
+      rollback.outcome !== CompensatingRollbackOutcome.NoRollbackConfigured
+    ) {
+      try {
+        await AutoRemediationSuggestionService.updateOneById({
+          id: suggestion.id,
+          data: {
+            verificationNote: truncateLongText(
+              [data.verificationNote, rollback.summary]
+                .filter((part: string | undefined) => {
+                  return Boolean(part);
+                })
+                .join(" "),
+            ),
+          } as never,
+          props: { isRoot: true },
+        });
+      } catch (error) {
+        logger.error(
+          `RemediationVerifier: could not record runbook rollback outcome on suggestion ${suggestion.id.toString()}: ${error}`,
+        );
+      }
+    }
+
+    await this.triggerCompensatingFollowUp({
+      suggestion,
+      rollbackOutcome: rollback.outcome,
+    });
+  }
+
+  /*
+   * Executes the optional `rollbackRunbookId` configured for a failed Runbook
+   * auto-remediation suggestion. Enforces:
+   *   - Single-shot DB CAS (`attemptRunbookCompensatingRollbackClaim`) so
+   *     concurrent verifier sweeps never double-launch a rollback runbook.
+   *   - Cycle guard rejecting `rollbackRunbookId === forwardRunbookId`.
+   *   - Project AI kill switch (`AiCommandKillSwitch`, fail closed).
+   *   - Strict tenant scoping via `RunbookStarter.start({ projectId, ... })`.
+   *   - Secret-redacted, Markdown-escaped feed reporting.
+   * Never throws.
+   */
+  @CaptureSpan()
+  public static async executeRunbookCompensatingRollback(data: {
+    suggestion: AutoRemediationSuggestion;
+    runbookExecution?: RunbookExecution | null | undefined;
+  }): Promise<RunbookCompensatingRollbackExecutionResult> {
+    const { suggestion } = data;
+
+    if (!suggestion.id || !suggestion.projectId) {
+      return {
+        outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+        summary: "Missing suggestion or project context for runbook rollback.",
+      };
+    }
+
+    try {
+      let execution: RunbookExecution | null | undefined =
+        data.runbookExecution;
+      let rollbackConfig: RunbookRollbackConfig | null =
+        parseRunbookRollbackConfig(suggestion.runbookTrackRecord) ||
+        parseRunbookRollbackConfig(execution?.triggerDetails);
+
+      if (
+        !rollbackConfig &&
+        execution === undefined &&
+        suggestion.runbookExecutionId
+      ) {
+        execution = await RunbookExecutionService.findOneById({
+          id: suggestion.runbookExecutionId,
+          select: {
+            _id: true,
+            runbookId: true,
+            triggerDetails: true,
+          },
+          props: { isRoot: true },
+        });
+        rollbackConfig = parseRunbookRollbackConfig(execution?.triggerDetails);
+      }
+
+      if (!rollbackConfig) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          summary: "No rollback runbook is configured for this remediation.",
+        };
+      }
+
+      if (isRunbookRollbackAlreadyAttempted(rollbackConfig)) {
+        return {
+          outcome: CompensatingRollbackOutcome.AlreadyAttempted,
+          rollbackConfig,
+          rollbackExecutionId: rollbackConfig.rollbackExecutionId,
+          summary:
+            "Compensating rollback was already attempted for this runbook remediation.",
+        };
+      }
+
+      const forwardRunbookId: string | undefined =
+        suggestion.runbookId?.toString() || execution?.runbookId?.toString();
+      const forwardRunbookName: string =
+        suggestion.runbookNameSnapshot || "Runbook";
+
+      const validation: RunbookRollbackTargetValidation =
+        validateRunbookRollbackTarget({
+          forwardRunbookId,
+          rollbackRunbookId: rollbackConfig.rollbackRunbookId,
+        });
+
+      if (!validation.valid) {
+        const redactedReason: string = ToolResultSerializer.redact(
+          validation.reason,
+        ).text.slice(0, MAX_RUNBOOK_ROLLBACK_ERROR_CHARS);
+        const failedConfig: RunbookRollbackConfig = {
+          ...rollbackConfig,
+          rollbackStatus: CompensatingRollbackStatus.Failed,
+          rolledBackAt: OneUptimeDate.getCurrentDate().toISOString(),
+          rollbackError: redactedReason,
+        };
+        const claimed: number =
+          await AutoRemediationSuggestionService.attemptRunbookCompensatingRollbackClaim(
+            {
+              suggestionId: suggestion.id,
+              updatedRunbookTrackRecord: mergeRunbookRollbackIntoTrackRecord(
+                suggestion.runbookTrackRecord,
+                failedConfig,
+              ),
+            },
+          );
+
+        if (claimed === 0) {
+          return {
+            outcome: CompensatingRollbackOutcome.AlreadyAttempted,
+            summary:
+              "Compensating rollback was already claimed by another worker.",
+          };
+        }
+
+        await this.postRollbackFeedItem({
+          suggestion,
+          markdown:
+            mdText`⚠️ **Auto-remediation runbook rollback rejected** — ${redactedReason} Manual intervention may be needed.`.toString(),
+          displayColor: Red500,
+        });
+
+        return {
+          outcome: CompensatingRollbackOutcome.Failed,
+          rollbackConfig: failedConfig,
+          summary: `Runbook rollback rejected: ${redactedReason}`,
+        };
+      }
+
+      const runningConfig: RunbookRollbackConfig = {
+        ...rollbackConfig,
+        rollbackRunbookId: validation.rollbackRunbookId,
+        rollbackStatus: CompensatingRollbackStatus.Running,
+      };
+      const claimedTrackRecord: JSONObject =
+        mergeRunbookRollbackIntoTrackRecord(
+          suggestion.runbookTrackRecord,
+          runningConfig,
+        );
+
+      const claimed: number =
+        await AutoRemediationSuggestionService.attemptRunbookCompensatingRollbackClaim(
+          {
+            suggestionId: suggestion.id,
+            updatedRunbookTrackRecord: claimedTrackRecord,
+          },
+        );
+
+      if (claimed === 0) {
+        return {
+          outcome: CompensatingRollbackOutcome.AlreadyAttempted,
+          summary:
+            "Compensating rollback was already claimed by another worker.",
+        };
+      }
+
+      // Re-check project AI kill switch live before launching unattended rollback (fail closed).
+      let aiOffReason: string | null = null;
+
+      try {
+        if (await AiCommandKillSwitch.isAiOff(suggestion.projectId)) {
+          aiOffReason = AI_COMMANDS_OFF_ENQUEUE_MESSAGE;
+        }
+      } catch (error) {
+        logger.error(
+          `RemediationVerifier: could not read Enable AI for project ${suggestion.projectId.toString()}; refusing runbook rollback: ${error}`,
+        );
+        aiOffReason =
+          "OneUptime could not confirm that OneUptime AI is enabled for this project, so the rollback runbook was not started.";
+      }
+
+      if (aiOffReason) {
+        const redactedReason: string = ToolResultSerializer.redact(
+          aiOffReason,
+        ).text.slice(0, MAX_RUNBOOK_ROLLBACK_ERROR_CHARS);
+        const failedConfig: RunbookRollbackConfig = {
+          ...runningConfig,
+          rollbackStatus: CompensatingRollbackStatus.Failed,
+          rolledBackAt: OneUptimeDate.getCurrentDate().toISOString(),
+          rollbackError: redactedReason,
+        };
+
+        await this.persistRunbookRollbackState({
+          suggestionId: suggestion.id,
+          existingTrackRecord: claimedTrackRecord,
+          config: failedConfig,
+        });
+
+        await this.postRollbackFeedItem({
+          suggestion,
+          markdown:
+            mdText`⚠️ **Auto-remediation runbook rollback did not run** — ${redactedReason} Manual intervention may be needed.`.toString(),
+          displayColor: Red500,
+        });
+
+        return {
+          outcome: CompensatingRollbackOutcome.Failed,
+          rollbackConfig: failedConfig,
+          summary: `Runbook rollback did not run: ${redactedReason}`,
+        };
+      }
+
+      const startResult: RunbookStartResult = await RunbookStarter.start({
+        projectId: suggestion.projectId,
+        runbookId: new ObjectID(validation.rollbackRunbookId),
+        trigger: RunbookTriggerType.AutoRemediation,
+        linkage: {
+          incidentId: suggestion.incidentId,
+          alertId: suggestion.alertId,
+        },
+        ...(rollbackConfig.rollbackInputOverrides &&
+        Object.keys(rollbackConfig.rollbackInputOverrides).length > 0
+          ? { inputs: rollbackConfig.rollbackInputOverrides }
+          : {}),
+        /*
+         * Explicitly omit `rollbackRunbookId` here so a rollback execution
+         * can never trigger another chained rollback.
+         */
+        triggerDetails: {
+          compensatingRollbackForSuggestionId: suggestion.id.toString(),
+          ...(forwardRunbookId ? { originalRunbookId: forwardRunbookId } : {}),
+          ...(suggestion.runbookExecutionId
+            ? {
+                originalRunbookExecutionId:
+                  suggestion.runbookExecutionId.toString(),
+              }
+            : {}),
+        },
+      });
+
+      if (startResult.isStarted) {
+        const rollbackExecutionId: string | undefined =
+          startResult.execution.id?.toString() ||
+          startResult.execution._id?.toString();
+        const rollbackRunbookName: string =
+          startResult.execution.runbookNameSnapshot ||
+          validation.rollbackRunbookId;
+        const settledConfig: RunbookRollbackConfig = {
+          ...runningConfig,
+          rollbackStatus: CompensatingRollbackStatus.Succeeded,
+          ...(rollbackExecutionId ? { rollbackExecutionId } : {}),
+          rolledBackAt: OneUptimeDate.getCurrentDate().toISOString(),
+          rollbackError: undefined,
+        };
+
+        await this.persistRunbookRollbackState({
+          suggestionId: suggestion.id,
+          existingTrackRecord: claimedTrackRecord,
+          config: settledConfig,
+        });
+
+        await this.postRollbackFeedItem({
+          suggestion,
+          markdown:
+            mdText`↩️ **Auto-remediation runbook rollback started** — started rollback runbook "${rollbackRunbookName}" after "${forwardRunbookName}" failed verification. Escalation continues as normal.`.toString(),
+          displayColor: Green500,
+        });
+
+        return {
+          outcome: CompensatingRollbackOutcome.Succeeded,
+          rollbackConfig: settledConfig,
+          rollbackExecutionId,
+          summary: `Compensating rollback started runbook "${rollbackRunbookName}".`,
+        };
+      }
+
+      const refusalReason: string = ToolResultSerializer.redact(
+        describeRunbookRollbackRefusal(startResult.refusal),
+      ).text.slice(0, MAX_RUNBOOK_ROLLBACK_ERROR_CHARS);
+      const failedExecutionId: string | undefined =
+        startResult.execution?.id?.toString() ||
+        startResult.execution?._id?.toString();
+      const failedConfig: RunbookRollbackConfig = {
+        ...runningConfig,
+        rollbackStatus: CompensatingRollbackStatus.Failed,
+        ...(failedExecutionId
+          ? { rollbackExecutionId: failedExecutionId }
+          : {}),
+        rolledBackAt: OneUptimeDate.getCurrentDate().toISOString(),
+        rollbackError: refusalReason,
+      };
+
+      await this.persistRunbookRollbackState({
+        suggestionId: suggestion.id,
+        existingTrackRecord: claimedTrackRecord,
+        config: failedConfig,
+      });
+
+      await this.postRollbackFeedItem({
+        suggestion,
+        markdown:
+          mdText`⚠️ **Auto-remediation runbook rollback failed** — ${refusalReason} Manual intervention may be needed.`.toString(),
+        displayColor: Red500,
+      });
+
+      return {
+        outcome: CompensatingRollbackOutcome.Failed,
+        rollbackConfig: failedConfig,
+        rollbackExecutionId: failedExecutionId,
+        summary: `Runbook rollback failed: ${refusalReason}`,
+      };
+    } catch (error) {
+      const redactedError: string = ToolResultSerializer.redact(
+        error instanceof Error ? error.message : String(error),
+      ).text.slice(0, MAX_RUNBOOK_ROLLBACK_ERROR_CHARS);
+
+      logger.error(
+        `RemediationVerifier: runbook compensating rollback failed for suggestion ${suggestion.id.toString()}: ${redactedError}`,
+      );
+
+      const existingConfig: RunbookRollbackConfig | null =
+        parseRunbookRollbackConfig(suggestion.runbookTrackRecord);
+
+      if (existingConfig) {
+        const failedConfig: RunbookRollbackConfig = {
+          ...existingConfig,
+          rollbackStatus: CompensatingRollbackStatus.Failed,
+          rolledBackAt: OneUptimeDate.getCurrentDate().toISOString(),
+          rollbackError: redactedError,
+        };
+
+        await this.persistRunbookRollbackState({
+          suggestionId: suggestion.id,
+          existingTrackRecord: suggestion.runbookTrackRecord,
+          config: failedConfig,
+        });
+      }
+
+      await this.postRollbackFeedItem({
+        suggestion,
+        markdown:
+          mdText`⚠️ **Auto-remediation runbook rollback failed** — ${redactedError} Manual intervention may be needed.`.toString(),
+        displayColor: Red500,
+      });
+
+      return {
+        outcome: CompensatingRollbackOutcome.Failed,
+        summary: `Runbook rollback failed: ${redactedError}`,
+      };
+    }
+  }
+
+  /*
+   * Compensating rollback & eligible Round-2 follow-up for a failed External
+   * MCP remediation: executes reverse-order undo tool calls via
+   * `McpRemediationRunner.executeCompensatingRollback`, updates the
+   * verification note when undo calls ran, and triggers a follow-up round
+   * when eligible. Never throws.
+   */
+  private static async rollBackMcpAndFollowUp(data: {
+    suggestion: AutoRemediationSuggestion;
+    verificationNote?: string | undefined;
+  }): Promise<void> {
+    const { suggestion } = data;
+
+    const rollback: McpCompensatingRollbackExecutionResult =
+      await McpRemediationRunner.executeCompensatingRollback({ suggestion });
+
+    if (rollback.outcome === CompensatingRollbackOutcome.AlreadyAttempted) {
+      return;
+    }
+
+    if (
+      suggestion.id &&
+      rollback.outcome !== CompensatingRollbackOutcome.NoRollbackConfigured
+    ) {
+      try {
+        const baseNote: string = stripNothingWasUndoneSuffix(
+          data.verificationNote,
+        );
+
+        await AutoRemediationSuggestionService.updateOneById({
+          id: suggestion.id,
+          data: {
+            verificationNote: truncateLongText(
+              [baseNote, rollback.summary]
+                .filter((part: string) => {
+                  return Boolean(part);
+                })
+                .join(" "),
+            ),
+          } as never,
+          props: { isRoot: true },
+        });
+      } catch (error) {
+        logger.error(
+          `RemediationVerifier: could not record MCP rollback outcome on suggestion ${suggestion.id.toString()}: ${error}`,
+        );
+      }
+    }
+
+    await this.triggerCompensatingFollowUp({
+      suggestion,
+      rollbackOutcome: rollback.outcome,
+    });
+  }
+
+  /*
+   * Starts an eligible Round-2 follow-up after compensating rollback settles
+   * for a failed Runbook or External MCP remediation. Always forces Suggest
+   * mode when rollback was incomplete or unconfigured so unattended Round-2
+   * actions never layer on top of unrolled-back state.
+   */
+  private static async triggerCompensatingFollowUp(data: {
+    suggestion: AutoRemediationSuggestion;
+    rollbackOutcome: CompensatingRollbackOutcome;
+  }): Promise<void> {
+    const { suggestion, rollbackOutcome } = data;
+
+    if (
+      !suggestion.projectId ||
+      rollbackOutcome === CompensatingRollbackOutcome.AlreadyAttempted
+    ) {
+      return;
+    }
+
+    const rollbackIncomplete: boolean =
+      rollbackOutcome !== CompensatingRollbackOutcome.Succeeded;
+    const forceSuggestReason: string | undefined =
+      rollbackOutcome === CompensatingRollbackOutcome.NoRollbackConfigured
+        ? "no compensating rollback was configured for the previous fix, so its change may still be applied"
+        : rollbackIncomplete
+          ? "the previous fix's rollback did not complete, so its change may still be applied"
+          : undefined;
+
+    const isResourceRound: boolean =
+      !suggestion.kubernetesClusterId &&
+      Boolean(suggestion.resourceType) &&
+      Boolean(suggestion.resourceId);
+
+    if (isResourceRound) {
+      await AutoRemediationRuleEngineService.startFollowUpResourceRemediation({
+        projectId: suggestion.projectId,
+        resourceType: suggestion.resourceType!,
+        resourceId: suggestion.resourceId!,
+        incidentId: suggestion.incidentId,
+        alertId: suggestion.alertId,
+        forceSuggest: rollbackIncomplete ? true : undefined,
+        forceSuggestReason,
+      });
+      return;
+    }
+
+    if (suggestion.kubernetesClusterId) {
+      await AutoRemediationRuleEngineService.startFollowUpClusterRemediation({
+        projectId: suggestion.projectId,
+        kubernetesClusterId: suggestion.kubernetesClusterId,
+        incidentId: suggestion.incidentId,
+        alertId: suggestion.alertId,
+        forceSuggest: rollbackIncomplete ? true : undefined,
+        forceSuggestReason,
+      });
+      return;
+    }
+
+    if (
+      suggestion.suggestionType === AutoRemediationSuggestionType.McpToolCalls
+    ) {
+      await AutoRemediationRuleEngineService.startFollowUpMcpRemediation({
+        projectId: suggestion.projectId,
+        autoRemediationRuleId: suggestion.autoRemediationRuleId,
+        incidentId: suggestion.incidentId,
+        alertId: suggestion.alertId,
+        forceSuggest: true,
+        forceSuggestReason,
+      });
+    }
+  }
+
+  private static async persistRunbookRollbackState(data: {
+    suggestionId: ObjectID;
+    existingTrackRecord: JSONObject | null | undefined;
+    config: RunbookRollbackConfig;
+  }): Promise<void> {
+    try {
+      await AutoRemediationSuggestionService.updateOneById({
+        id: data.suggestionId,
+        data: {
+          runbookTrackRecord: mergeRunbookRollbackIntoTrackRecord(
+            data.existingTrackRecord,
+            data.config,
+          ),
+        } as never,
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.error(
+        `RemediationVerifier: could not persist runbook rollback state on suggestion ${data.suggestionId.toString()}: ${error}`,
+      );
+    }
+  }
+
+  private static async postRollbackFeedItem(data: {
+    suggestion: AutoRemediationSuggestion;
+    markdown: string;
+    displayColor: Color;
+  }): Promise<void> {
+    try {
+      if (data.suggestion.incidentId && data.suggestion.projectId) {
+        await IncidentFeedService.createIncidentFeedItem({
+          incidentId: data.suggestion.incidentId,
+          projectId: data.suggestion.projectId,
+          incidentFeedEventType: IncidentFeedEventType.AutoRemediation,
+          displayColor: data.displayColor,
+          feedInfoInMarkdown: data.markdown,
+          workspaceNotification: {
+            sendWorkspaceNotification: true,
+          },
+        });
+      } else if (data.suggestion.alertId && data.suggestion.projectId) {
+        await AlertFeedService.createAlertFeedItem({
+          alertId: data.suggestion.alertId,
+          projectId: data.suggestion.projectId,
+          alertFeedEventType: AlertFeedEventType.AutoRemediation,
+          displayColor: data.displayColor,
+          feedInfoInMarkdown: data.markdown,
+          workspaceNotification: {
+            sendWorkspaceNotification: true,
+          },
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `RemediationVerifier: failed to create rollback feed item: ${error}`,
+      );
+    }
   }
 
   /*
@@ -640,6 +1356,10 @@ export default class RemediationVerifier {
         select: {
           _id: true,
           status: true,
+          startedAt: true,
+          completedAt: true,
+          runbookId: true,
+          triggerDetails: true,
         },
         props: { isRoot: true },
       });
@@ -666,6 +1386,7 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
+        runbookExecution: execution,
       };
     }
 
@@ -676,6 +1397,7 @@ export default class RemediationVerifier {
         pingWorkspace: false,
         displayColor: Red500,
         shouldAutoResolve: false,
+        runbookExecution: execution,
       };
     }
 
@@ -688,6 +1410,7 @@ export default class RemediationVerifier {
           pingWorkspace: true,
           displayColor: Red500,
           shouldAutoResolve: false,
+          runbookExecution: execution,
         };
       }
       return null;
@@ -708,13 +1431,35 @@ export default class RemediationVerifier {
       await this.areSubjectMonitorsOperational(suggestion);
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+        await TelemetryRemediationVerifier.evaluateForSuggestion({
+          suggestion,
+          runbookExecution: execution,
+        });
+
+      const telemetryOutcome: VerificationOutcome | null =
+        await this.settleTelemetryOrSloOutcome({
+          suggestion,
+          deadlinePassed,
+          remediationLabel: `Runbook "${runbookName}"`,
+          completedPhrase: "completed",
+          trailingFailedNote: "",
+          trailingVerifiedNote: "",
+          holdsUntilDeadline: false,
+          evaluation: telemetryEvaluation,
+        });
+
+      if (
+        telemetryOutcome &&
+        telemetryOutcome.status === AutoRemediationVerificationStatus.Failed
+      ) {
+        return {
+          ...telemetryOutcome,
+          runbookExecution: execution,
+        };
+      }
+
+      return telemetryOutcome;
     }
 
     if (monitorsOperational) {
@@ -734,6 +1479,7 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
+        runbookExecution: execution,
       };
     }
 
@@ -811,13 +1557,22 @@ export default class RemediationVerifier {
     const monitorsOperational: boolean | null =
       await this.areSubjectMonitorsOperational(suggestion);
 
+    const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+      monitorsOperational === null
+        ? await TelemetryRemediationVerifier.evaluateForSuggestion({
+            suggestion,
+            commandPlan: plan,
+          })
+        : null;
+
     /*
      * A change Argo CD or Flux puts back can be put back at any moment of
      * the window — Argo CD within seconds, Flux at its next reconciliation,
-     * minutes away — so monitors that recovered right after it prove
-     * nothing yet: such a fix is judged at the end of its window. A change
-     * they do not put back (a restart) needs no wait: the read before the
-     * conclusion still catches one they did put back after all.
+     * minutes away — so monitors (or telemetry/SLOs) that recovered right
+     * after it prove nothing yet: such a fix is judged at the end of its
+     * window. A change they do not put back (a restart) needs no wait: the
+     * read before the conclusion still catches one they did put back after
+     * all.
      */
     const holdsUntilDeadline: boolean = this.getWatchedCommands(plan).some(
       (command: AiRemediationCommand): boolean => {
@@ -827,15 +1582,25 @@ export default class RemediationVerifier {
       },
     );
 
+    const telemetryConcluding: boolean =
+      monitorsOperational === null &&
+      (!telemetryEvaluation ||
+        (telemetryEvaluation.status ===
+          TelemetryVerificationVerdictStatus.Recovered &&
+          !holdsUntilDeadline) ||
+        (telemetryEvaluation.status ===
+          TelemetryVerificationVerdictStatus.InsufficientSignal &&
+          !telemetryEvaluation.canWait));
+
     const concluding: boolean =
       deadlinePassed ||
-      monitorsOperational === null ||
-      (monitorsOperational && !holdsUntilDeadline);
+      telemetryConcluding ||
+      (monitorsOperational === true && !holdsUntilDeadline);
 
     /*
      * Was the fix put back? Read every few sweeps while the window is
      * open, and always before a conclusion: a fix that no longer stands
-     * is never verified, whatever the monitors say.
+     * is never verified, whatever the monitors or telemetry say.
      */
     const putBack: PutBackFinding | null = await this.findPutBackFix({
       suggestion,
@@ -850,17 +1615,21 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
+        putBack,
       };
     }
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      return await this.settleTelemetryOrSloOutcome({
+        suggestion,
+        deadlinePassed,
+        remediationLabel: "The AI command remediation",
+        completedPhrase: "completed",
+        trailingFailedNote: "",
+        trailingVerifiedNote: this.describeFixThatWillBePutBack(plan),
+        holdsUntilDeadline,
+        evaluation: telemetryEvaluation,
+      });
     }
 
     if (monitorsOperational) {
@@ -974,13 +1743,22 @@ export default class RemediationVerifier {
       await this.areSubjectMonitorsOperational(suggestion);
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+        await TelemetryRemediationVerifier.evaluateForSuggestion({
+          suggestion,
+          mcpToolCallPlan: plan,
+        });
+
+      return await this.settleTelemetryOrSloOutcome({
+        suggestion,
+        deadlinePassed,
+        remediationLabel: "The fix through MCP servers",
+        completedPhrase: "was made",
+        trailingFailedNote: " Nothing was undone.",
+        trailingVerifiedNote: "",
+        holdsUntilDeadline: false,
+        evaluation: telemetryEvaluation,
+      });
     }
 
     if (monitorsOperational) {
@@ -1004,6 +1782,100 @@ export default class RemediationVerifier {
     }
 
     return null;
+  }
+
+  /*
+   * Translates a TelemetryRemediationVerifier evaluation into a
+   * VerificationOutcome (or null to keep waiting inside the window) across
+   * Runbook, CommandPlan, and McpToolCalls remediations. Persists a newly
+   * captured baseline best-effort whenever verification stays Pending so
+   * later ticks compare against one immutable baseline.
+   */
+  private static async settleTelemetryOrSloOutcome(data: {
+    suggestion: AutoRemediationSuggestion;
+    deadlinePassed: boolean;
+    remediationLabel: string;
+    completedPhrase: string;
+    trailingFailedNote: string;
+    trailingVerifiedNote: string;
+    holdsUntilDeadline: boolean;
+    evaluation: TelemetryVerificationEvaluation | null;
+  }): Promise<VerificationOutcome | null> {
+    const { suggestion, deadlinePassed, evaluation } = data;
+
+    if (!evaluation) {
+      return {
+        status: AutoRemediationVerificationStatus.Skipped,
+        note: "There are no monitors, linked services, or SLOs to verify recovery against.",
+        pingWorkspace: false,
+        displayColor: Green500,
+        shouldAutoResolve: false,
+      };
+    }
+
+    if (evaluation.status === TelemetryVerificationVerdictStatus.Recovered) {
+      if (data.holdsUntilDeadline && !deadlinePassed) {
+        if (evaluation.capturedBaseline) {
+          await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+            suggestion,
+            baseline: evaluation.capturedBaseline,
+          });
+        }
+        return null;
+      }
+
+      return {
+        status: AutoRemediationVerificationStatus.Verified,
+        note: `${data.remediationLabel} ${data.completedPhrase} and recovery was verified within the verification window. ${evaluation.summary}${data.trailingVerifiedNote}`,
+        pingWorkspace: true,
+        displayColor: Green500,
+        shouldAutoResolve: suggestion.autoResolveOnRecovery === true,
+        verifiedVia: evaluation.signalKind,
+      };
+    }
+
+    if (
+      evaluation.status === TelemetryVerificationVerdictStatus.StillDegraded
+    ) {
+      if (deadlinePassed) {
+        return {
+          status: AutoRemediationVerificationStatus.Failed,
+          note: `${data.remediationLabel} ${data.completedPhrase} but the service did not recover within the verification window — ${evaluation.summary} Escalation continues as normal.${data.trailingFailedNote}`,
+          pingWorkspace: true,
+          displayColor: Red500,
+          shouldAutoResolve: false,
+        };
+      }
+
+      if (evaluation.capturedBaseline) {
+        await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+          suggestion,
+          baseline: evaluation.capturedBaseline,
+        });
+      }
+
+      return null;
+    }
+
+    // InsufficientSignal
+    if (evaluation.canWait && !deadlinePassed) {
+      if (evaluation.capturedBaseline) {
+        await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+          suggestion,
+          baseline: evaluation.capturedBaseline,
+        });
+      }
+
+      return null;
+    }
+
+    return {
+      status: AutoRemediationVerificationStatus.Skipped,
+      note: evaluation.summary,
+      pingWorkspace: false,
+      displayColor: Green500,
+      shouldAutoResolve: false,
+    };
   }
 
   // The kubectl changes that ran and whose object is watched.
@@ -1273,6 +2145,7 @@ export default class RemediationVerifier {
    */
   private static async systemResolveSubject(
     suggestion: AutoRemediationSuggestion,
+    verifiedVia?: TelemetryVerificationSignalKind | undefined,
   ): Promise<void> {
     const remediationDescription: string =
       suggestion.suggestionType === AutoRemediationSuggestionType.CommandPlan
@@ -1283,7 +2156,11 @@ export default class RemediationVerifier {
           : `runbook "${suggestion.runbookNameSnapshot || "Runbook"}"`;
 
     const rootCause: string =
-      mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the monitor(s) recovered within the verification window.`.toString();
+      verifiedVia === TelemetryVerificationSignalKind.ServiceTelemetry
+        ? mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the service telemetry recovered within the verification window.`.toString()
+        : verifiedVia === TelemetryVerificationSignalKind.ServiceLevelObjective
+          ? mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the SLO recovered within the verification window.`.toString()
+          : mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the monitor(s) recovered within the verification window.`.toString();
 
     try {
       if (suggestion.incidentId && suggestion.projectId) {

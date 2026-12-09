@@ -24,6 +24,9 @@ export const FIX_PRODUCTION_REPORT_SELECT: {
   deployedAt: true;
   deployedVersion: true;
   deployedCommitSha: true;
+  mergeCommitSha: true;
+  codeRepositoryId: true;
+  productionBaseline: true;
 } = {
   productionStatus: true,
   productionCheck: true,
@@ -32,6 +35,9 @@ export const FIX_PRODUCTION_REPORT_SELECT: {
   deployedAt: true,
   deployedVersion: true,
   deployedCommitSha: true,
+  mergeCommitSha: true,
+  codeRepositoryId: true,
+  productionBaseline: true,
 };
 
 function toIso(value: Date | undefined): string | undefined {
@@ -85,6 +91,39 @@ export default class FixProductionReportUtil {
 
     if (pullRequest.deployedCommitSha) {
       report.deployedCommitSha = pullRequest.deployedCommitSha;
+    }
+
+    /*
+     * Only regressed AI fix PRs expose one-click revert / Round-2 action
+     * metadata, projecting strictly non-sensitive identifiers from
+     * productionBaseline (never raw baseline telemetry).
+     */
+    if (status === FixProductionStatus.Regressed) {
+      const pullRequestId: string | undefined =
+        pullRequest.id?.toString() ||
+        (pullRequest._id ? String(pullRequest._id) : undefined);
+
+      if (pullRequestId) {
+        report.pullRequestId = pullRequestId;
+      }
+
+      if (pullRequest.mergeCommitSha && pullRequest.codeRepositoryId) {
+        report.canRevert = true;
+      }
+
+      if (pullRequest.productionBaseline?.revert?.pullRequestUrl) {
+        report.revertPullRequestUrl =
+          pullRequest.productionBaseline.revert.pullRequestUrl;
+      }
+
+      if (pullRequest.productionBaseline?.revert?.aiRunId) {
+        report.revertAiRunId = pullRequest.productionBaseline.revert.aiRunId;
+      }
+
+      if (pullRequest.productionBaseline?.round2FollowUp?.aiRunId) {
+        report.round2AiRunId =
+          pullRequest.productionBaseline.round2FollowUp.aiRunId;
+      }
     }
 
     return report;

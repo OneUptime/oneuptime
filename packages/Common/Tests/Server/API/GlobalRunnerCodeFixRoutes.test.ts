@@ -15,6 +15,9 @@ import CodeFixAgentCompletion from "../../../Server/Utils/AI/CodeFix/CodeFixAgen
 import CodeFixPullRequestRecord from "../../../Server/Utils/AI/CodeFix/CodeFixPullRequestRecord";
 import CodeRepositoryRunnerChoice from "../../../Server/Utils/AI/CodeFix/CodeRepositoryRunnerChoice";
 import OpenPullRequestCap from "../../../Server/Utils/AI/CodeFix/OpenPullRequestCap";
+import CodeHostAccess, {
+  CodeHostConnectionApi,
+} from "../../../Server/Utils/CodeRepository/CodeHost/CodeHostAccess";
 import GitHubUtil from "../../../Server/Utils/CodeRepository/GitHub/GitHub";
 import GitHubInstallationBinding from "../../../Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
 import GitHubConversation from "../../../Server/Utils/CodeRepository/GitHub/GitHubConversation";
@@ -33,7 +36,10 @@ import AIAgentTaskStatus from "../../../Types/AI/AIAgentTaskStatus";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../Types/AI/AIRunType";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
-import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
+import {
+  CiFailureRepairTriggerSource,
+  PerformanceFindingType,
+} from "../../../Types/AI/CodeFixTaskContext";
 import { EVERY_CODE_REPOSITORY } from "../../../Types/CodeRepository/CodeRepositoryAllowance";
 import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType";
 import GitHubCommandType from "../../../Types/CodeRepository/GitHubCommand";
@@ -1281,5 +1287,199 @@ describe("the GitHub routes (work)", () => {
       expect(refused.error?.message).toBe("Task not found");
       expect(GitHubConversation.createPullRequestReview).not.toHaveBeenCalled();
     }
+  });
+
+  test("get-github-task-details serves redacted ciRepair details for a GitHub CI-repair run", async () => {
+    jest.spyOn(GitHubConversation, "getPullRequestDetails").mockResolvedValue({
+      pullRequestNumber: 12,
+      title: "fix: guard null cart",
+      body: "Guards null cart items.",
+      state: "open",
+      htmlUrl: "https://github.com/acme/users-api/pull/12",
+      headRefName: "oneuptime/fix-12",
+      headRepositoryFullName: "acme/users-api",
+      headSha: "1111111111111111111111111111111111111111",
+      baseRefName: "main",
+      authorLogin: "oneuptime[bot]",
+      isDraft: false,
+      isMerged: false,
+      changedFilesCount: 1,
+      additions: 5,
+      deletions: 1,
+    });
+    jest
+      .spyOn(GitHubConversation, "listPullRequestFiles")
+      .mockResolvedValue([]);
+
+    storedRun = makeRun({
+      hold: HELD_BY_IT,
+      taskType: CodeFixTaskType.GitHubPullRequestRevision,
+      extra: (run: AIRun): void => {
+        run.taskContext = {
+          github: {
+            codeRepositoryId: REPOSITORY_ID.toString(),
+            installationId: "4242",
+            organizationName: "acme",
+            repositoryName: "users-api",
+            commandType: GitHubCommandType.Revise,
+            pullRequestNumber: 12,
+            pullRequestHeadRefName: "oneuptime/fix-12",
+            instruction: "Automated CI repair (attempt 1 of 2)",
+          },
+          ciFailureAutoRepair: {
+            pullRequestRecordId: ObjectID.generate().toString(),
+            originatingAiRunId: ObjectID.generate().toString(),
+            codeRepositoryId: REPOSITORY_ID.toString(),
+            pullRequestNumber: 12,
+            headRefName: "oneuptime/fix-12",
+            headSha: "1111111111111111111111111111111111111111",
+            attemptNumber: 1,
+            maxAttempts: 2,
+            triggerSource: CiFailureRepairTriggerSource.GitHubCheckRun,
+            failingCheckNames: ["Unit Tests"],
+            failureSummary: "### Check: Unit Tests\nExpected 200 got 500",
+          },
+        };
+      },
+    });
+
+    const answer: Answer = await call(
+      "/ai-agent-data/get-github-task-details",
+      {
+        taskId: RUN_ID.toString(),
+      },
+    );
+
+    expect(answer.error).toBeUndefined();
+    expect((answer.json!["pullRequest"] as JSONObject)["headRefName"]).toBe(
+      "oneuptime/fix-12",
+    );
+    const ciRepair: JSONObject = answer.json!["ciRepair"] as JSONObject;
+    expect(ciRepair).toMatchObject({
+      attemptNumber: 1,
+      maxAttempts: 2,
+      triggerSource: CiFailureRepairTriggerSource.GitHubCheckRun,
+      headSha: "1111111111111111111111111111111111111111",
+      failingCheckNames: ["Unit Tests"],
+    });
+    expect(String(ciRepair["failureSummary"])).toContain(
+      "Expected 200 got 500",
+    );
+  });
+
+  test("get-github-task-details serves GitLab CI-repair runs via CodeHostAccess while post-github-review rejects them", async () => {
+    const gitLabRepo: CodeRepository = new CodeRepository();
+    gitLabRepo._id = REPOSITORY_ID.toString();
+    gitLabRepo.projectId = PROJECT_ID;
+    gitLabRepo.name = "checkout";
+    gitLabRepo.repositoryHostedAt = CodeRepositoryType.GitLab;
+    gitLabRepo.organizationName = "acme";
+    gitLabRepo.repositoryName = "checkout";
+    gitLabRepo.mainBranchName = "main";
+
+    jest
+      .spyOn(CodeRepositoryService, "findOneById")
+      .mockResolvedValue(gitLabRepo as never);
+
+    const connectionApi: CodeHostConnectionApi = {
+      repositoryId: REPOSITORY_ID.toString(),
+      type: CodeRepositoryType.GitLab,
+      webUrl: "https://gitlab.example.com/acme/checkout",
+      accountLogin: "oneuptime-bot",
+      hostProduct: null,
+      owner: "acme",
+      name: "checkout",
+      gitLabProject: "acme/checkout",
+      forgejo: null,
+      gitLab: {
+        getMergeRequest: jest.fn().mockResolvedValue({
+          number: 19,
+          title: "fix: null guard",
+          htmlUrl:
+            "https://gitlab.example.com/acme/checkout/-/merge_requests/19",
+          headSha: "2222222222222222222222222222222222222222",
+          baseRefName: "main",
+          authorLogin: "oneuptime-bot",
+          changedFilesCount: 1,
+        }),
+        listMergeRequestFiles: jest.fn().mockResolvedValue({
+          files: [
+            {
+              filename: "src/cart.ts",
+              status: "modified",
+              additions: 3,
+              deletions: 1,
+              patch: "@@ -1 +1 @@\n-a\n+b",
+            },
+          ],
+          hasMore: false,
+        }),
+      } as unknown as CodeHostConnectionApi["gitLab"],
+      call: async <T>(fn: () => Promise<T>): Promise<T> => {
+        return await fn();
+      },
+    };
+
+    jest
+      .spyOn(CodeHostAccess, "getConnectionApi")
+      .mockResolvedValue(connectionApi);
+
+    storedRun = makeRun({
+      hold: HELD_BY_IT,
+      taskType: CodeFixTaskType.GitHubPullRequestRevision,
+      extra: (run: AIRun): void => {
+        run.taskContext = {
+          codeHostPullRequest: {
+            provider: CodeRepositoryType.GitLab,
+            codeRepositoryId: REPOSITORY_ID.toString(),
+            pullRequestNumber: 19,
+            pullRequestUrl:
+              "https://gitlab.example.com/acme/checkout/-/merge_requests/19",
+            isPullRequestFromFork: false,
+          },
+          ciFailureAutoRepair: {
+            pullRequestRecordId: ObjectID.generate().toString(),
+            originatingAiRunId: ObjectID.generate().toString(),
+            codeRepositoryId: REPOSITORY_ID.toString(),
+            pullRequestNumber: 19,
+            headRefName: "oneuptime/fix-19",
+            headSha: "2222222222222222222222222222222222222222",
+            attemptNumber: 1,
+            maxAttempts: 2,
+            triggerSource: CiFailureRepairTriggerSource.Polling,
+            failingCheckNames: ["rspec"],
+            failureSummary: "### Job: rspec\n1 example, 1 failure",
+          },
+        };
+      },
+    });
+
+    const detailsAnswer: Answer = await call(
+      "/ai-agent-data/get-github-task-details",
+      {
+        taskId: RUN_ID.toString(),
+      },
+    );
+
+    expect(detailsAnswer.error).toBeUndefined();
+    expect(
+      (detailsAnswer.json!["pullRequest"] as JSONObject)["headRefName"],
+    ).toBe("oneuptime/fix-19");
+    expect(
+      (detailsAnswer.json!["ciRepair"] as JSONObject)["attemptNumber"],
+    ).toBe(1);
+    expect(detailsAnswer.json!["files"] as Array<JSONObject>).toHaveLength(1);
+
+    jest.clearAllMocks();
+    const reviewAnswer: Answer = await call(
+      "/ai-agent-data/post-github-review",
+      {
+        taskId: RUN_ID.toString(),
+        body: "Should not post",
+      },
+    );
+
+    expect(reviewAnswer.error).toBeDefined();
+    expect(GitHubConversation.createPullRequestReview).not.toHaveBeenCalled();
   });
 });

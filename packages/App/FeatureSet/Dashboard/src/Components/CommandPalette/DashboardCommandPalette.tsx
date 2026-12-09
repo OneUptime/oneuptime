@@ -1815,6 +1815,13 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         products.answer.usage,
         products.answer.hidden,
         offProducts,
+        /*
+         * Monitor groups, which a status page's Monitor Group Rules waits
+         * for (#13431). Not the rest of what the project offers: the
+         * server's Mobile Apps setting can arrive while Search is open, and
+         * no record's page waits for it.
+         */
+        Boolean(pageAvailability?.isMonitorGroupsEnabled),
       ])
     : "";
 
@@ -1937,6 +1944,8 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
                 "Pages of Records",
               ),
               onNavigate: closePalette,
+              // A status page's Monitor Group Rules only with monitor groups (#13431).
+              availability: pageAvailability,
             }),
           ];
         }
@@ -2083,6 +2092,8 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         },
         category: t("commandPalette.categories.pages", "Pages"),
         onNavigate: closePalette,
+        // A status page's Monitor Group Rules only with monitor groups (#13431).
+        availability: pageAvailability,
       }),
     ];
   }

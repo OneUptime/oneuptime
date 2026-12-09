@@ -295,14 +295,15 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
     );
   });
 
-  it("names the switch as the Settings page draws it, on for new projects", () => {
+  it("names both switches as the Settings page draws them: read-only insights on by default, pull requests opt-in", () => {
     const switches: ReadonlyArray<{ column: string; title: string }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
 
-    expect(switches).toHaveLength(1);
-    expect(switches[0]!.column).toBe(lane.switchColumn);
+    expect(switches).toHaveLength(2);
+    expect(switches[0]!.column).toBe(lane.insightsSwitchColumn);
+    expect(switches[1]!.column).toBe(lane.fixSwitchColumn);
     expect(section).toContain(
-      `holds the switch **${switches[0]!.title}**, on for new projects`,
+      `holds two switches: **${switches[0]!.title}**, on by default for every project (read-only; changes no code), and **${switches[1]!.title}**, off until you turn it on.`,
     );
 
     const projectService: string = readSource(
@@ -312,10 +313,10 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
       projectService.indexOf("NEW_PROJECT_AI_DEFAULT_COLUMNS"),
     );
 
-    expect(defaults).toContain('"enableAutomaticExceptionRemediation"');
+    expect(defaults).not.toContain('"enableAutomaticExceptionRemediation"');
   });
 
-  it("says that while it is off, new and rising exceptions are AI Insights' as before", () => {
+  it("says that while finding insights is off, new and rising exceptions are AI Insights' as before", () => {
     expect([...(lane.sharedWithAiInsightsInsightTypes || [])]).toEqual([
       AIInsightType.NewException,
       AIInsightType.ExceptionSpike,
@@ -324,7 +325,7 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
       "## Insights — proactive detection",
     );
     expect(section).toContain(
-      "While it is off, new and rising exceptions are AI Insights' as before: see [AI SRE](/docs/ai/ai-sre#insights-proactive-detection).",
+      "While **Find new and rising exceptions** is off, new and rising exceptions are AI Insights' as before: see [AI SRE](/docs/ai/ai-sre#insights-proactive-detection).",
     );
   });
 
@@ -391,31 +392,34 @@ describe("the Exception Tracking page's section on finding and fixing new and ri
     );
   });
 
-  it("says a pull request needs a repository connected in Code, as the switch's note says", () => {
+  it("says a pull request needs a repository connected in Code, as the fix switch's note says", () => {
     const switches: ReadonlyArray<{ note?: string | undefined }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Exception];
 
-    expect(switches[0]!.note).toBe("Needs a repository connected in Code.");
+    expect(switches[0]!.note).toBeUndefined();
+    expect(switches[1]!.note).toBe("Needs a repository connected in Code.");
     expect(section).toContain(
       "OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent)",
     );
     expect(section).not.toContain("GitHub");
   });
 
-  it("says a pull request opens for each exception OneUptime AI can fix, as the settings page says it", () => {
+  it("says a pull request opens for each exception OneUptime AI can fix while fixing is on, as the settings page says it", () => {
     expect(
       TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Exception].advancedDefaultsSummary,
-    ).toContain("opens a pull request for each one it can fix");
+    ).toContain(
+      "opens a pull request for each one it can fix while fixing is on",
+    );
     expect(section).toContain(
-      "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix.",
+      "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     /*
      * The opening says it the same way: a new or rising exception's pull
-     * request waits for the verdict and your own code, so not every
-     * finding gets one.
+     * request waits for fixing to be on, the verdict and your own code, so
+     * not every finding gets one.
      */
     expect(section).toContain(
-      "OneUptime AI then looks into each one and opens a pull request for the ones it can fix.",
+      "OneUptime AI then looks into each one, and opens a pull request for the ones it can fix when fixing is on.",
     );
     expect(section).not.toContain("opens a pull request for it.");
   });

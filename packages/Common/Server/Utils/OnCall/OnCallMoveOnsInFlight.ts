@@ -69,9 +69,15 @@ export class OnCallMoveOns {
    */
   public readonly TICK_SLACK_MS: number = 30 * 1000;
 
-  // The move on in flight of each of `runIds` that has one, by its id: one round trip.
+  /*
+   * The move on in flight of each of `runIds` that has one, by its id: one
+   * round trip. A read that fails reads as none in flight - unless
+   * `throwOnError`, for a caller to whom "none" is a go-ahead
+   * (OnCallUndeliveredLevel): then it throws.
+   */
   public async read(
     runIds: Array<ObjectID | null | undefined>,
+    options?: { throwOnError?: boolean | undefined } | undefined,
   ): Promise<Map<string, OnCallMoveOnInFlight>> {
     const moveOns: Map<string, OnCallMoveOnInFlight> = new Map();
     const keys: Array<string> = runIds
@@ -102,6 +108,10 @@ export class OnCallMoveOns {
         }
       });
     } catch (err) {
+      if (options?.throwOnError) {
+        throw err;
+      }
+
       logger.debug(
         `Could not read the move-ons in flight of a page of on-call runs; giving none of them back: ${err}`,
       );

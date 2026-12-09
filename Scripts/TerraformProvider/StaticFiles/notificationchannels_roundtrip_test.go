@@ -500,9 +500,14 @@ func TestCallAndSMSConfig_AppliesSendsTheTokenAndPlansNoChange(t *testing.T) {
 		t.Fatalf("the plan after the import changes %v", changed)
 	}
 
-	// The token is sensitive: plans, logs and outputs never print it.
+	// The token and the other providers' credentials (#13334) are sensitive:
+	// plans, logs and outputs never print them. Nothing else is.
+	secrets := []string{
+		"provider_secrets",
+		"twilio_auth_token",
+	}
 	for _, attribute := range tf.schemas[callSMSConfigType].Block.Attributes {
-		if attribute.Sensitive != (attribute.Name == "twilio_auth_token") {
+		if attribute.Sensitive != containsString(secrets, attribute.Name) {
 			t.Fatalf("%s is sensitive: %v", attribute.Name, attribute.Sensitive)
 		}
 	}

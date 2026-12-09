@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import RunLockUnavailableError from "../../Utils/RunLockUnavailableError";
 import { EVERY_DAY, EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import OneUptimeDate from "Common/Types/Date";
 import {
@@ -92,14 +93,15 @@ RunCron(
         logger.debug(
           `${METER_TELEMETRY_USAGE_JOB_NAME}: a run is already counting usage; skipping this one.`,
         );
-      } else {
-        logger.warn(
-          `${METER_TELEMETRY_USAGE_JOB_NAME}: could not take the run's lock; skipping this one.`,
-        );
-        logger.warn(err);
+        return;
       }
 
-      return;
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: METER_TELEMETRY_USAGE_JOB_NAME,
+        lock: "the run's lock",
+        error: err,
+      });
     }
 
     try {
@@ -120,7 +122,7 @@ RunCron(
       );
     } catch (err) {
       logger.error(`${METER_TELEMETRY_USAGE_JOB_NAME}: the run failed.`);
-      logger.error(err);
+      throw err;
     } finally {
       try {
         await Semaphore.release(mutex);

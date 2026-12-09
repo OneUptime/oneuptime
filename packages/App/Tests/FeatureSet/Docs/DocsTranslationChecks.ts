@@ -20,7 +20,8 @@ import path from "path";
  * What a translated docs page must keep of its English page, as functions
  * the per-group translation suites share (IncidentDocsTranslations,
  * OnCallDocsTranslations): the code exactly, the diagrams by how they are
- * built, the inline code, the shape of the tables and lists, the cards,
+ * built, the inline code, the shape of the tables and lists, the numbers
+ * it states in its own digits and decimal mark (numbersIn), the cards,
  * links that land on a heading of the page they open, and no emphasis
  * marker left on the page as the reader sees it (strayMarkers). Two more
  * read how wide a diagram's labels draw (diagramLabelLines,
@@ -56,6 +57,54 @@ export function toLatinDigits(text: string): string {
   return text.replace(/[۰-۹]/g, (digit: string): string => {
     return String(PERSIAN_DIGITS.indexOf(digit));
   });
+}
+
+// A number once its digit groups are joined and its decimal mark is a full stop: 30, 1.25.
+const NUMBER: RegExp = /\d+(?:\.\d+)?/g;
+// \s takes the no-break spaces French and others group digits with; ٬ is Persian's separator.
+const DIGIT_GROUP: RegExp = /(\d)[\s.,'٬](\d{3})(?!\d)/g;
+/*
+ * A decimal mark between two digits, read once the digit groups are
+ * joined: the comma German, French and others write, and Persian's ٫
+ * (U+066B).
+ */
+const DECIMAL_MARK: RegExp = /(\d)[,٫](\d)/g;
+const CODE_SPAN: RegExp = /`[^`\n]*`/g;
+
+/*
+ * A text with its numbers' digit groups joined: 1,000,000 to 1000000. One
+ * pass joins every other group (a match takes the digit the next one
+ * needs), so it runs until nothing changes.
+ */
+function withoutDigitGroups(text: string): string {
+  let joined: string = text;
+  let previous: string = "";
+
+  while (joined !== previous) {
+    previous = joined;
+    joined = joined.replace(DIGIT_GROUP, "$1$2");
+  }
+
+  return joined;
+}
+
+/*
+ * The numbers a text states, code left out, sorted: in Latin digits, digit
+ * groups joined, a decimal comma or ٫ read as a full stop. "about 1.25
+ * times", "etwa das 1,25-Fache" and "حدود ۱٫۲۵ برابر" each state 1.25, so a
+ * translation holds to its English page's numbers in its own way of
+ * writing them (#13239).
+ */
+export function numbersIn(text: string): Array<string> {
+  return Array.from(
+    withoutDigitGroups(toLatinDigits(text.replace(CODE_SPAN, " ")))
+      .replace(DECIMAL_MARK, "$1.$2")
+      .matchAll(NUMBER),
+  )
+    .map((match: RegExpMatchArray): string => {
+      return match[0];
+    })
+    .sort();
 }
 
 /*

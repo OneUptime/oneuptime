@@ -16,8 +16,10 @@ import ObjectID from "../ObjectID";
 
 /**
  * Ready — every coverage cell either has a rule or is explicitly muted.
- * PartiallyReady — reachable, but at least one cell falls back.
- * NotReachable — zero USABLE notification methods; nothing will reach this person.
+ * PartiallyReady — reachable, but at least one cell falls back, or the last pages sent to
+ * one of their methods were not delivered (OnCallMethodDelivery).
+ * NotReachable — zero USABLE notification methods still getting their pages; nothing will
+ * reach this person.
  */
 export enum ReadinessStatus {
   Ready = "Ready",
@@ -97,6 +99,14 @@ export interface ReadinessMethod {
    * on-call pages under the installation's self-hosted verification policy.
    */
   isUsableUnverified?: boolean | undefined;
+  /**
+   * Whether the last pages sent to this method were all not delivered, for a reason that
+   * is the recipient's (OnCallMethodDelivery, #12946): it is still paged, and counts as
+   * reaching nobody until a page to it is delivered. Said only when it is so. A fact about
+   * what became of the pages, never about the number: the reasons name the method by its
+   * mask.
+   */
+  isUndelivered?: boolean | undefined;
 }
 
 export interface ReadinessCoverageCell {

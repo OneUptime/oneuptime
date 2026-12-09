@@ -117,6 +117,13 @@ SHELL ["/bin/bash", "-c"]
 # KubectlExecutor switches it off for every AI command (KUBERC=off,
 # KUBECTL_KUBERC=false, an empty private HOME) and the argv guard refuses
 # --kuberc, so a preferences file can never rewrite an approved argv.
+#
+# The Helm chart's kubectl Jobs run this image too, as node: the hook that
+# grows a data volume, the Job that applies the KEDA and CloudNativePG
+# objects, the database moves and the cleanup CronJobs
+# (HelmChart/Public/oneuptime/templates/_kubectl.tpl). Their scripts run
+# kubectl, bash and the Debian tools installed above;
+# Tests/Ops/AirGapImagesComplete.test.js holds this image to them.
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.36.7
 ARG KUBECTL_SHA256_AMD64=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26

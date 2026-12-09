@@ -2,6 +2,7 @@ import {
   ServerSendingFailureScope,
   ServerSendingHealthChannel,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import { ServerDeliveryFailureKind } from "../../../Types/ServerSending/ServerDeliveryHealth";
 
 /*
  * HOW THE SERVER'S OWN SENDS WENT, AS THE SENDERS TELL IT.
@@ -20,6 +21,25 @@ import {
  * so a sender can tell it everything without a test standing in for it.
  */
 
+/*
+ * What was said of one of the server's messages after the provider took it
+ * (#12936): an SMS's or a call's final status, a WhatsApp status, an Expo
+ * receipt (ServerDeliveryHealth). Delivered when the outcome `succeeded`;
+ * else whose the failure is.
+ */
+export interface ServerSendingDeliveryReport {
+  // Whose a failure is: one recipient's, the account's, the sender's, or unclear.
+  kind?: ServerDeliveryFailureKind | undefined;
+  // The way it went: the number it was sent from, the kind of phone.
+  path?: string | undefined;
+  /*
+   * Where it was going: the calling code of the number it was sent to
+   * (#13031) - for one not delivered, only when the carriers there refused
+   * it (TwilioSendFailure.isBoundToDestination).
+   */
+  destination?: string | undefined;
+}
+
 export interface ServerSendingOutcome {
   channel: ServerSendingHealthChannel;
   succeeded: boolean;
@@ -36,6 +56,12 @@ export interface ServerSendingOutcome {
    * send that went out takes off the refusals.
    */
   recipient?: string | undefined;
+  /*
+   * Said after the provider took the message, not of the send (#12936):
+   * kept apart from how sends go, and only a message delivered ends it.
+   * Left out for how a send went.
+   */
+  delivery?: ServerSendingDeliveryReport | undefined;
 }
 
 export type ServerSendingOutcomeRecorder = (
@@ -109,5 +135,82 @@ export default class ServerSendingOutcomes {
     }
 
     await ServerSendingOutcomes.record(outcome);
+  }
+
+  /*
+   * One of the server's messages was delivered, as the provider said after
+   * it took it (#12936): on its way - the number it went out from, the kind
+   * of phone - where to (#13031), and to whom.
+   */
+  public static async recordDelivered(
+    channel: ServerSendingHealthChannel,
+    data: {
+      path?: string | undefined;
+      destination?: string | undefined;
+      recipient?: string | undefined;
+    } = {},
+  ): Promise<void> {
+    const outcome: ServerSendingOutcome = {
+      channel: channel,
+      succeeded: true,
+      delivery: ServerSendingOutcomes.getDelivery(data),
+    };
+
+    if (data.recipient) {
+      outcome.recipient = data.recipient;
+    }
+
+    await ServerSendingOutcomes.record(outcome);
+  }
+
+  /*
+   * One of the server's messages was not delivered, as the provider said
+   * after it took it (#12936): why, whose it is, on its way, where to when
+   * the carriers there refused it (#13031), and to whom - the recipient a
+   * recipient's failure is kept with, and the one the others are counted by.
+   */
+  public static async recordNotDelivered(
+    channel: ServerSendingHealthChannel,
+    reason: string,
+    data: {
+      kind: ServerDeliveryFailureKind;
+      path?: string | undefined;
+      destination?: string | undefined;
+      recipient?: string | undefined;
+    },
+  ): Promise<void> {
+    const outcome: ServerSendingOutcome = {
+      channel: channel,
+      succeeded: false,
+      reason: reason,
+      delivery: {
+        kind: data.kind,
+        ...ServerSendingOutcomes.getDelivery(data),
+      },
+    };
+
+    if (data.recipient) {
+      outcome.recipient = data.recipient;
+    }
+
+    await ServerSendingOutcomes.record(outcome);
+  }
+
+  // The way and where to of a report, each only when it says.
+  private static getDelivery(data: {
+    path?: string | undefined;
+    destination?: string | undefined;
+  }): ServerSendingDeliveryReport {
+    const delivery: ServerSendingDeliveryReport = {};
+
+    if (data.path) {
+      delivery.path = data.path;
+    }
+
+    if (data.destination) {
+      delivery.destination = data.destination;
+    }
+
+    return delivery;
   }
 }

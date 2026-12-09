@@ -570,13 +570,87 @@ describe("Telemetry.init's export gate", () => {
     expect(loggedLines()).toEqual([]);
   });
 
-  test("the line for an endpoint without any header names the standard's variable too", () => {
+  test("the line for an endpoint without any header names the standard's variable too, and none", () => {
     expect(NOTHING_EXPORTED_WITHOUT_A_HEADER).toBe(
       "OneUptime sends none of its own traces, metrics or logs: " +
         "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT is set, but neither " +
         "OPENTELEMETRY_EXPORTER_OTLP_HEADERS (openTelemetryExporter.headers in the Helm chart) " +
         "nor OTEL_EXPORTER_OTLP_HEADERS holds a header it can send, and it exports only with one. " +
-        "Set at least one header, written as name=value, such as the x-oneuptime-token header with a Server ingestion key.",
+        "Set at least one header, written as name=value, such as the x-oneuptime-token header with a Server ingestion key. " +
+        "For a collector that needs no header, set OPENTELEMETRY_EXPORTER_OTLP_HEADERS to none.",
+    );
+  });
+});
+
+/*
+ * Issue #12834: an OpenTelemetry Collector in the cluster, the Datadog
+ * Agent's OTLP receiver and Prometheus's take no header. Headers set to none
+ * export traces, metrics and logs without one, and nothing is logged.
+ */
+describe("Telemetry.init with headers set to none", () => {
+  test("exports traces, metrics and logs without a header, and says nothing", () => {
+    process.env[ENDPOINT] = "http://otel-collector.observability:4318";
+    process.env[HEADERS] = "none";
+
+    expect(Telemetry.init({ serviceName: "app" })).not.toBeNull();
+
+    expect(
+      [
+        ...mockExporterConfigs.traces,
+        ...mockExporterConfigs.metrics,
+        ...mockExporterConfigs.logs,
+      ].map((config: ExporterConfig) => {
+        return { url: config.url, headers: config.headers };
+      }),
+    ).toEqual([
+      {
+        url: "http://otel-collector.observability:4318/v1/traces",
+        headers: {},
+      },
+      {
+        url: "http://otel-collector.observability:4318/v1/metrics",
+        headers: {},
+      },
+      {
+        url: "http://otel-collector.observability:4318/v1/logs",
+        headers: {},
+      },
+    ]);
+
+    expect(Telemetry.isSpanExportEnabled()).toBe(true);
+    expect(Telemetry.isMetricsEnabled()).toBe(true);
+    expect(Telemetry.isLogExportEnabled()).toBe(true);
+    expect(loggedLines()).toEqual([]);
+  });
+
+  test("reads the word in any case, with spaces around it, as the Helm chart may pass it", () => {
+    process.env[ENDPOINT] = "http://otel-collector.observability:4318";
+    process.env[HEADERS] = " None ";
+
+    Telemetry.init({ serviceName: "worker" });
+
+    expect(exportersBuilt()).toBe(3);
+    expect(loggedLines()).toEqual([]);
+  });
+
+  test("exports nothing without an endpoint, and says nothing", () => {
+    process.env[HEADERS] = "none";
+
+    Telemetry.init({ serviceName: "app" });
+
+    expect(exportersBuilt()).toBe(0);
+    expect(loggedLines()).toEqual([]);
+  });
+
+  test("an endpoint without any header still exports nothing, and the line offers none", () => {
+    process.env[ENDPOINT] = "http://otel-collector.observability:4318";
+
+    Telemetry.init({ serviceName: "app" });
+
+    expect(exportersBuilt()).toBe(0);
+    expect(loggedLines()).toHaveLength(1);
+    expect(loggedLines()[0]).toContain(
+      "For a collector that needs no header, set OPENTELEMETRY_EXPORTER_OTLP_HEADERS to none.",
     );
   });
 });

@@ -1,27 +1,27 @@
-# Supply Chain Security
+# サプライチェーンセキュリティ
 
-Check what you install before it runs: every OneUptime release signs its images and its Helm chart, and publishes what each image contains and the vulnerabilities known in it. Check them on a machine that reaches the internet, before anything crosses into an air-gapped network.
+インストールするものを、動かす前に確認します: OneUptime の各リリースは、イメージと Helm チャートに署名し、各イメージの中身と、そこにある既知の脆弱性を公開しています。エアギャップ環境のネットワークに何かを持ち込む前に、インターネットに到達できるマシンで確認してください。
 
 :::cards
-- [Image signatures](#verify-an-images-signature): Sigstore cosign, tied to OneUptime's release workflow.
-- [Chart signature](#verify-the-charts-signature): OneUptime's key, checked with `helm verify`.
-- [SBOMs and provenance](#read-an-images-sbom-and-provenance): What each image contains, and how it was built.
-- [Vulnerability reports](#vulnerability-reports): What was known in each image on the day it shipped.
+- [イメージの署名](#イメージの署名を検証する): OneUptime のリリースワークフローに結び付いた、Sigstore cosign。
+- [チャートの署名](#チャートの署名を検証する): `helm verify` で確認する、OneUptime の鍵。
+- [SBOM と来歴](#イメージの-sbom-と来歴を読む): 各イメージの中身と、そのビルド方法。
+- [脆弱性レポート](#脆弱性レポート): 出荷された日に、各イメージで知られていたもの。
 :::
 
-## What each release publishes
+## 各リリースが公開するもの
 
-| What | Where | How to check it |
+| 何か | どこにあるか | 確認方法 |
 | --- | --- | --- |
-| A signature for every image, community and Enterprise Edition, on Docker Hub and the GitHub Container Registry | Beside each image in the registry | `cosign verify` |
-| The Helm chart, signed with OneUptime's key | The chart repository, with its `.prov` file | `helm verify` |
-| An SPDX SBOM and SLSA provenance attestation on each image | Inside each image's manifest in the registry | `docker buildx imagetools inspect` |
-| A CycloneDX SBOM for each image and architecture | The release on [GitHub](https://github.com/OneUptime/oneuptime/releases) | Read it, or load it into a tool such as Dependency-Track |
-| A Grype vulnerability report for each of those SBOMs, and a summary by severity | The release on GitHub | Read it |
+| Docker Hub と GitHub Container Registry にある、Community Edition と Enterprise Edition のすべてのイメージの署名 | レジストリの各イメージの隣 | `cosign verify` |
+| OneUptime の鍵で署名された Helm チャート | `.prov` ファイルを含むチャートリポジトリ | `helm verify` |
+| 各イメージの SPDX の SBOM と SLSA の来歴の構成証明 | レジストリにある、各イメージのマニフェストの中 | `docker buildx imagetools inspect` |
+| 各イメージとアーキテクチャの CycloneDX の SBOM | [GitHub](https://github.com/OneUptime/oneuptime/releases) のリリース | 読むか、Dependency-Track などのツールに読み込む |
+| それらの各 SBOM に対する Grype の脆弱性レポートと、重大度別のまとめ | GitHub のリリース | 読む |
 
-## Verify an image's signature
+## イメージの署名を検証する
 
-Each image is signed with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), keyless: the signing certificate names OneUptime's release workflow, which GitHub vouches for, and the signature is recorded in Sigstore's public transparency log. There is no key to download.
+各イメージは [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) で、キーレスで署名されています: 署名証明書は GitHub が保証する OneUptime のリリースワークフローを示し、署名は Sigstore の公開透明性ログに記録されます。ダウンロードする鍵はありません。
 
 ```bash
 cosign verify docker.io/oneuptime/app:14.0.102 \
@@ -29,66 +29,66 @@ cosign verify docker.io/oneuptime/app:14.0.102 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-It prints the verified signature and exits with `0`; any other image, or one changed after it was signed, fails. The same command checks `ghcr.io/oneuptime/app`, the Enterprise Edition's `enterprise-14.0.102` tags and every other image. The image of each platform is signed as well as the multi-platform index, so an image saved for one platform, as `air-gap.sh save` saves them, verifies by its digest too.
+検証済みの署名を表示して `0` で終了します。ほかのイメージや、署名後に変更されたイメージは失敗します。同じコマンドで、`ghcr.io/oneuptime/app`、Enterprise Edition の `enterprise-14.0.102` タグ、その他すべてのイメージを確認できます。マルチプラットフォームのインデックスだけでなく各プラットフォームのイメージも署名されているため、`air-gap.sh save` が保存するように一つのプラットフォーム向けに保存したイメージも、そのダイジェストで検証できます。
 
-## Verify the chart's signature
+## チャートの署名を検証する
 
-Every release signs the chart with OneUptime's key, whose fingerprint is `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697`.
+各リリースは、OneUptime の鍵でチャートに署名します。その鍵のフィンガープリントは `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697` です。
 
 :::steps
-### Import the key
+### 鍵をインポートする
 
 ```bash
 curl -fsSL https://keybase.io/oneuptime/pgp_keys.asc | gpg --import
 gpg --export > oneuptime-keyring.gpg
 ```
 
-Check that `gpg --list-keys` shows the fingerprint above.
+`gpg --list-keys` が上記のフィンガープリントを表示することを確認します。
 
-### Verify the chart
+### チャートを検証する
 
-`air-gap.sh save` keeps the chart and its `.prov` file side by side in the bundle's `chart` folder:
+`air-gap.sh save` は、チャートとその `.prov` ファイルを、バンドルの `chart` フォルダーに並べて保存します:
 
 ```bash
 helm verify oneuptime-14.0.102.tgz --keyring oneuptime-keyring.gpg
 ```
 
-It prints the signing key and the chart's hash, and fails if the chart was changed.
+署名鍵とチャートのハッシュを表示し、チャートが変更されていれば失敗します。
 :::
 
-## Read an image's SBOM and provenance
+## イメージの SBOM と来歴を読む
 
-Each image carries an SPDX SBOM and a SLSA provenance attestation, written when it was built:
+各イメージには、ビルド時に書き込まれた SPDX の SBOM と SLSA の来歴の構成証明が含まれています:
 
 ```bash
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .SBOM }}'
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .Provenance }}'
 ```
 
-Each release on GitHub also attaches a CycloneDX SBOM for each image and architecture, named like `app-14.0.102-linux-amd64.cdx.json`, so you can read what an image contains without reaching a registry.
+GitHub の各リリースには、各イメージとアーキテクチャの CycloneDX の SBOM も `app-14.0.102-linux-amd64.cdx.json` のような名前で添付されているため、レジストリに接続しなくてもイメージの中身を読めます。
 
-## Vulnerability reports
+## 脆弱性レポート
 
-Each release on GitHub attaches a Grype report for each CycloneDX SBOM, named like `app-14.0.102-linux-amd64.grype.json`, and `vulnerability-summary.md`, which counts each image's findings by severity. They show what was known on the day the release shipped. To see what is known today, scan the same SBOM again with your own scanner, for example:
+GitHub の各リリースには、各 CycloneDX の SBOM に対する Grype のレポートが `app-14.0.102-linux-amd64.grype.json` のような名前で添付され、各イメージの検出結果を重大度別に数える `vulnerability-summary.md` も添付されています。これらは、リリースが出荷された日に知られていたことを示します。今日知られていることを確認するには、同じ SBOM を自分のスキャナーでもう一度スキャンします。例:
 
 ```bash
 grype sbom:app-14.0.102-linux-amd64.cdx.json
 ```
 
-Security fixes ship in new releases. OneUptime publishes its advisories on [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), and the [update check](/docs/self-hosted/update-checks) tells your master admins when one affects the version you run.
+セキュリティ修正は新しいリリースで提供されます。OneUptime はアドバイザリを [GitHub](https://github.com/OneUptime/oneuptime/security/advisories) で公開しており、動かしているバージョンに影響するものがあると、[アップデートの確認](/docs/self-hosted/update-checks) がマスター管理者に知らせます。
 
-## Check a bundle after it crosses
+## 持ち込んだ後にバンドルを確認する
 
-`air-gap.sh push` checks every file of a bundle against its `SHA256SUMS` before it pushes anything, so a file changed on its way across is caught. To check by hand:
+`air-gap.sh push` は、何かをプッシュする前にバンドルのすべてのファイルを `SHA256SUMS` と照合するため、持ち込む途中で変わったファイルは検出されます。手動で確認するには:
 
 ```bash
 cd oneuptime-air-gap-14.0.102 && sha256sum --check SHA256SUMS
 ```
 
-## Next steps
+## 次のステップ
 
 :::cards
-- [Air-Gapped Installation](/docs/installation/air-gapped): Carry a release into a network with no internet.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
+- [エアギャップ環境へのインストール](/docs/installation/air-gapped): インターネットのないネットワークに、リリースを持ち込みます。
+- [ハードニングガイド](/docs/self-hosted/hardening): 規制のあるネットワーク向けに、インストールを堅牢化します。
+- [NIST SP 800-53 の管理策マッピング](/docs/self-hosted/nist-800-53): OneUptime が対応するものと、自分の責任として残るもの。
 :::

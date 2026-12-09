@@ -36,6 +36,11 @@ export interface SecurityConnectorCheck {
   details?: JSONObject | undefined;
 }
 
+export enum ConnectorWorkerCountUnknownReason {
+  ClientListRefused = "client-list-refused",
+  QueueUnreadable = "queue-unreadable",
+}
+
 /*
  * What the tester could learn about the OneUptime deployment itself. Every
  * probe is independently best-effort: `null` means "could not determine",
@@ -44,6 +49,20 @@ export interface SecurityConnectorCheck {
 export interface ConnectorPlatformStatus {
   // Processes consuming the Worker queue (BullMQ getWorkersCount).
   workerConsumers: number | null;
+  /*
+   * Why workerConsumers is unknown (#13043): Valkey answered but does not
+   * list its connections (CLIENT LIST, which some managed services refuse),
+   * so they cannot be counted; or the Worker queue could not be read. Left
+   * out while the count is known.
+   */
+  workerConsumersUnknownReason?: ConnectorWorkerCountUnknownReason | undefined;
+  /*
+   * Where the workers cannot be counted: the Worker queue's scheduled jobs
+   * overdue by more than 5 minutes (QueueLiveness), which a process that
+   * takes its jobs moves on time. Null when they could not be read; left
+   * out where the workers were counted.
+   */
+  workerQueueOverdueJobs?: number | null | undefined;
   // Whether the minute-cadence poll scheduler is registered on the queue.
   schedulerRegistered: boolean | null;
   schedulerNextRunAt?: string | undefined;

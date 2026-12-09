@@ -172,4 +172,4 @@ tests:
           errorMessage: |
             values don't meet the specifications of the schema(s) in the following chart(s):
             oneuptime:
-            - at '/worker/role': value must be one of '', 'all', 'ingest', 'telemetry-writer', 'status-page', 'worker', <nil>
+            - at '/worker/role': value must be one of '', 'all', 'ingest', 'telemetry-writer', 'status-page', 'worker', 'critical-worker', <nil>

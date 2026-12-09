@@ -203,7 +203,8 @@ export default class BackupCatalogSync {
       row.trigger =
         manifest.trigger === BackupRunTrigger.Scheduled ||
         manifest.trigger === BackupRunTrigger.Manual ||
-        manifest.trigger === BackupRunTrigger.BeforeRestore
+        manifest.trigger === BackupRunTrigger.BeforeRestore ||
+        manifest.trigger === BackupRunTrigger.BeforeUpgrade
           ? manifest.trigger
           : BackupRunTrigger.FoundAtDestination;
 

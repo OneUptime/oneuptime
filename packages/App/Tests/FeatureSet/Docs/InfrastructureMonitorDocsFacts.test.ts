@@ -2936,9 +2936,10 @@ describe("the agents the pages describe", () => {
      * #11226, #11225), since 0.165.3 each container's log looked at for
      * new lines once a second (#12455), since 0.165.4 the collector's
      * container memory limit and GOMEMLIMIT (#12456), and since 0.165.5
-     * each log line's level read with less CPU (#12463).
+     * each log line's level read with less CPU (#12463). Then the files on
+     * collector 0.166.0 (#10655), which carry all of it.
      */
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.5}");
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.166.0}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",

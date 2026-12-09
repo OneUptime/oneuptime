@@ -10,6 +10,7 @@ Un planning d'astreinte détermine qui est d'astreinte à chaque instant. Les pe
 - [Couches](#couches): Empiler des rotations, limiter les heures d'astreinte et ajouter une couverture de secours.
 - [Quand quelqu'un est absent](#quand-quelquun-est-absent): Faire passer son tour à quelqu'un dans la rotation jusqu'à son retour.
 - [Jours fériés](#jours-fériés): Saisir une seule fois les jours fériés de votre équipe, et mettre une couche hors astreinte ces jours-là.
+- [Heures d'astreinte](#heures-dastreinte): Indiquer qu'un planning ne doit avoir quelqu'un d'astreinte que pendant les heures actives de ses couches.
 - [API et Terraform](#créer-des-plannings-avec-lapi-ou-terraform): Créer des plannings et leurs rotations sous forme de code.
 :::
 
@@ -132,6 +133,21 @@ Chaque jour férié, du début à la fin de la journée selon l'horloge du plann
 
 Par exemple, une couche d'astreinte du lundi au vendredi de 08:00 à 16:00 en Europe/Copenhagen, hors astreinte les jours fériés d'un calendrier qui contient le 25 décembre, n'a personne d'astreinte le vendredi 25 décembre 2026, et est de nouveau d'astreinte à partir de 08:00 le lundi 28 décembre. Une règle d'astreinte qui n'alerte que pendant les heures ouvrées peut exclure les mêmes jours fériés : voir [Règles et paramètres des alertes](/docs/alerts/settings) et [Paramètres et automatisation des incidents](/docs/incidents/settings).
 
+## Heures d'astreinte
+
+Un planning couvre 24 h/24 sauf indication contraire : tout moment où personne n'y est d'astreinte est un trou de couverture. Pour une équipe d'astreinte seulement aux heures de bureau, dont les couches sont actives du lundi au vendredi de 08:00 à 16:00, chaque soir et chaque week-end devient ainsi un trou.
+
+Pour n'avoir quelqu'un d'astreinte que pendant les heures actives des couches, ouvrez la **Vue d'ensemble** du planning et activez **Uniquement pendant les heures actives des couches** sur la carte **Heures d'astreinte**. Le réglage est enregistré dès que vous le basculez, et il est désactivé pour chaque planning tant que vous ne l'activez pas. Les heures d'astreinte du planning sont alors les heures où au moins une de ses couches est active : les **Heures actives** de chaque couche, à partir du début de la couche, sans ses **Jours fériés**. En dehors, c'est hors astreinte, et personne n'est censé être d'astreinte :
+
+- Le planning final indique **Hors astreinte** et jusqu'à quand, au lieu d'un trou, et ne compte que les heures d'astreinte quand il dit quelle part est couverte.
+- La **Chronologie des astreintes** ne dessine aucun trou en dehors des heures d'astreinte, et indique **Hors astreinte** sous le nom du planning.
+- La liste **Plannings d'astreinte** et les politiques d'astreinte qui appellent via le planning indiquent aussi **Hors astreinte**, et la santé de la configuration ne le compte pas comme un planning sans personne d'astreinte.
+- Un trou pendant les heures d'astreinte reste un trou, signalé comme avant.
+
+Aucun appel n'est abandonné à cause des heures hors astreinte. Quand un appel passe par toutes les règles d'escalade sans joindre personne alors qu'un planning appelé par ses règles est hors astreinte, son exécution attend en **En attente**, indique quand les alertes commencent, puis appelle de nouveau à partir de la première règle d'escalade quand les heures d'astreinte du planning commencent. Si l'incident ou l'alerte est pris en compte ou résolu avant, l'exécution se termine sans appeler. Un appel de test n'attend pas : il montre ce que ferait un appel maintenant.
+
+Des heures d'astreinte qui ne recommencent pas dans les 62 jours ne sont pas du hors astreinte : si personne n'est alors d'astreinte, c'est un trou. Tant qu'un planning couvre 24 h/24, son planning final et sa page **Couches** signalent quand ses trous tombent en dehors des heures actives des couches, avec un lien vers l'interrupteur.
+
 ## Créer des plannings avec l'API ou Terraform
 
 Les plannings d'astreinte sont la ressource `/api/on-call-duty-policy-schedule` ; leurs couches et les personnes qui les composent sont les ressources `/api/on-call-duty-schedule-layer` et `/api/on-call-duty-schedule-layer-user`.
@@ -140,6 +156,7 @@ Les plannings d'astreinte sont la ressource `/api/on-call-duty-policy-schedule` 
 - Un planning créé sans eux n'a pas de couches, comme auparavant ; la ressource Terraform des plannings ne les envoie pas.
 - Une couche créée sans `rotation` passe le relais chaque semaine, et une couche sans `restrictionTimes` est d'astreinte 24 h/24, comme commence une nouvelle couche dans le tableau de bord.
 - Les calendriers de jours fériés sont la ressource `/api/holiday-calendar`, et leurs jours fériés la ressource `/api/holiday` : les `startsOn` et `endsOn` d'un jour férié sont des dates comme `2026-12-25`, et le `calendarUrl` d'un calendrier, son lien iCal, peut être écrit, mais n'est jamais renvoyé. Le `holidayCalendarId` d'une couche est le calendrier dont les jours fériés la mettent hors astreinte ; `null` la remet d'astreinte les jours fériés.
+- Le `coversOnlyActiveHours` d'un planning, `false` par défaut, vaut `true` quand quelqu'un ne doit être d'astreinte que pendant les heures actives de ses couches. `rosterOffHoursUntil` est en lecture seule : tant que le planning est hors astreinte, il indique quand ses heures d'astreinte commencent.
 - Les `restrictionTimes` d'une couche, ses heures actives, nomment leur type sous `restrictionType` : `None` (astreinte 24 h/24), `Daily` ou `Weekly`. `restictionType`, son ancienne orthographe sans le second « r », est lu aussi, et chaque réponse porte le type sous les deux, si bien qu'un client ou une configuration Terraform écrits avec l'une ou l'autre continuent de fonctionner ; la couche est enregistrée avec `restrictionType`. `restictionType` dans les réponses est obsolète : les réponses le portent jusqu'à la première version majeure publiée le 1er juin 2027 ou après, et les écritures le liront toujours. Écrivez `restrictionType`.
 - Une plage `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, est d'astreinte les jours qu'elle nomme : ses `startTime` et `endTime` doivent tomber sur ses `startDay` et `endDay` dans le fuseau horaire du planning. Une plage dont l'heure tombe un autre jour est refusée avec un `400` qui nomme la plage, le jour où tombe son heure et une heure du jour nommé à envoyer à la place. Un jour omis est le jour où tombe son heure. Une plage renvoyée exactement telle que la couche la contient n'est pas jugée à nouveau, si bien qu'un client qui lit une couche et la réécrit n'est pas refusé pour autant. Dans un planning sans fuseau horaire, dont les heures sont lues dans celui du serveur, une heure n'est refusée que si elle ne tombe sur son jour dans aucun fuseau horaire.
 - La mise à niveau de OneUptime déplace chaque plage enregistrée dont les heures tombent sur d'autres jours que ceux qu'elle nomme, et ne tombent sur ces jours dans aucun fuseau horaire, vers les jours qu'elle nomme, à la même heure de la journée, et recalcule qui est d'astreinte. Une plage dont les heures tombent sur ses jours dans un autre fuseau horaire, comme cela peut arriver à une plage définie dans un autre fuseau ou enregistrée avant que le fuseau horaire de son planning change, est laissée telle quelle, alertant comme avant, et marquée **Heures actives à vérifier**.

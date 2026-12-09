@@ -9,6 +9,7 @@ import {
   readExternalMcpServerTools,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
 import { EXTERNAL_MCP_SERVER_TRANSPORT_TITLES } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTransport";
+import { McpProxyTransportMode } from "../../../../Types/AI/ExternalMcpServer/McpRunnerProxy";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONArray } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -79,7 +80,9 @@ export default class ExternalMcpServerCheck {
       ? `"${data.handshake.serverName}"`
       : "the server";
     const transport: string =
-      EXTERNAL_MCP_SERVER_TRANSPORT_TITLES[data.handshake.transport];
+      data.handshake.proxyTransportMode === McpProxyTransportMode.Stdio
+        ? "Runner stdio proxy"
+        : EXTERNAL_MCP_SERVER_TRANSPORT_TITLES[data.handshake.transport];
     const readOnly: number = countExternalMcpServerReadOnlyTools(data.tools);
 
     if (data.tools.length === 0) {
@@ -99,6 +102,7 @@ export default class ExternalMcpServerCheck {
     const connection: ExternalMcpServerConnection =
       ExternalMcpServerConnection.fromServer(data.server, {
         transport: data.transport,
+        isConnectionTest: true,
       });
 
     try {

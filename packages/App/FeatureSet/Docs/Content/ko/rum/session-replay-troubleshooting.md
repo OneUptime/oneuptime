@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 이 RUM 애플리케이션에서 세션 리플레이가 꺼져 있거나, 식별자가 어느 것과도 일치하지 않거나, 프로젝트가 리플레이를 사용할 수 없습니다. `disabledDetail`이 어느 쪽인지 알려 줍니다. `application-not-enabled`(이 애플리케이션의 스위치), `project-not-allowed`(**실제 사용자 모니터링 → 설정 → 세션 리플레이**에 있는 프로젝트 전체 스위치), `application-unknown`(이 `appIdentifier`를 가진 애플리케이션이 없음. 애플리케이션의 **리플레이 정책** 페이지에서 철자를 확인하세요), 또는 `project-killed`(이 배포에서 운영자의 킬 스위치)입니다. |
 | `budget-exhausted` | 프로젝트의 일일 바이트 예산이나 애플리케이션의 월간 예산을 이미 다 써서, 거부될 청크를 업로드하는 대신 녹화하지 말라고 레코더에 지시합니다. `disabledDetail`은 `project-daily-budget-exhausted` 또는 `app-monthly-budget-exhausted`이며, `budgetResetsAt`이 언제 풀리는지 알려 줍니다. **리플레이 정책** 페이지에서 예산을 올리거나 초기화를 기다리세요. |
 | `recorder-not-built` | **배포에 레코더 아티팩트가 없습니다.** 고객 측에서는 아무것도 고칠 수 없습니다. `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json`을 만드는 빌드가 실행되지 않았거나, 그 결과가 실행 중인 이미지에 들어가지 않았습니다. OneUptime 앱을 다시 빌드하고 다시 배포하세요. 리플레이가 한 번도 작동한 적 없는 자체 호스팅 설치에서 전형적인 답입니다. |
-| `disabled-by-default` | 이 배포에서 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false`입니다. `true`로 설정하세요. 자체 호스팅이라면 리플레이가 가장 무거운 테이블이므로 먼저 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 설정하세요. |
-| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다. |
+| `disabled-by-default` | 자체 호스팅 서버의 기본값대로 이 배포에서는 세션 리플레이가 꺼져 있습니다(`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`). Docker Compose에서는 `config.env`에서 `true`로 설정하고, Helm에서는 values에서 `sessionReplay.enabledByDefault: true`를 설정하세요. 리플레이는 가장 무거운 테이블이므로 그 전에 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 먼저 설정하세요. [자체 호스팅 참고 사항](/docs/telemetry/session-replay#자체-호스팅-참고-사항)을 참고하세요. |
+| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다(Helm values에서는 `sessionReplay.ingestEnabled: false`). |
 | `policy-unavailable` | 서버가 정책을 결정할 수 없었습니다. 보통 Redis나 Postgres 때문입니다. 의도적으로 닫힌 쪽으로 실패합니다. OneUptime 앱의 로그를 확인하세요. |
 | `not-reported` | 서버가 이 필드보다 오래되었습니다. 대신 대시보드의 **리플레이 정책** 페이지에 있는 **설치 테스트** 패널을 사용하세요. |
 

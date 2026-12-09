@@ -267,6 +267,78 @@ export default class EncryptedColumnValue {
   }
 
   /*
+   * Every ciphertext a column's `stored` value holds - as Postgres hands it
+   * back: text, or JSON parsed - through `map`, into the value to store
+   * instead, in the shape it was stored in: the fields, values or entries
+   * decrypt reads, and a ciphertext in a HashedString's envelope stays in
+   * one. A value that is not our ciphertext is as it is. What a rotation of
+   * ENCRYPTION_SECRET re-encrypts (#12875, EncryptionSecretRotation). Never
+   * changes `stored`.
+   */
+  public static async mapCiphertexts(
+    metadata: TableColumnMetadata,
+    stored: unknown,
+    map: (ciphertext: string) => Promise<string>,
+  ): Promise<unknown> {
+    const mapCiphertext: (value: unknown) => Promise<unknown> = async (
+      value: unknown,
+    ): Promise<unknown> => {
+      return isEncryptedValue(value) ? await map(value) : value;
+    };
+
+    const hasEncryptedFields: boolean =
+      metadata.type === TableColumnType.JSON &&
+      Boolean(metadata.encryptedFields);
+
+    if (typeof stored === Typeof.String && !hasEncryptedFields) {
+      const unwrapped: string = EncryptedColumnValue.unwrapHashedStringEnvelope(
+        stored as string,
+      );
+
+      if (unwrapped !== stored) {
+        return isEncryptedValue(unwrapped)
+          ? JSON.stringify({
+              ...(JSON.parse(stored as string) as JSONObject),
+              value: await map(unwrapped),
+            })
+          : stored;
+      }
+
+      return await mapCiphertext(stored);
+    }
+
+    if (hasEncryptedFields) {
+      return await EncryptedColumnValue.mapFieldsOf(
+        stored,
+        metadata.encryptedFields!,
+        mapCiphertext,
+      );
+    }
+
+    if (Array.isArray(stored)) {
+      const entries: Array<unknown> = [];
+
+      for (const entry of stored) {
+        entries.push(await mapCiphertext(entry));
+      }
+
+      return entries;
+    }
+
+    if (stored && typeof stored === Typeof.Object) {
+      const values: JSONObject = { ...(stored as JSONObject) };
+
+      for (const key of Object.keys(values)) {
+        values[key] = (await mapCiphertext(values[key])) as JSONValue;
+      }
+
+      return values;
+    }
+
+    return stored;
+  }
+
+  /*
    * A write before #3807 was fixed stored a ciphertext inside a
    * HashedString's envelope: '{"_type":"HashedString","value":"<ciphertext>"}'.
    * Decrypting the envelope itself was not just wrong but random - it

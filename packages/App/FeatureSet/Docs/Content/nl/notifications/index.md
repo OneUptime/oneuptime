@@ -47,7 +47,7 @@ Open **Gebruikersinstellingen**, rechts in de balk onder de bovenste balk. Het z
 | **Waarschuwingen & meldingen** | **Meldingsmethoden**, **Hoe ik bereikbaar ben**, **Meldingsinstellingen** en **E-mailvoorkeuren**, waar je bepaalt hoeveel e-mails je nieuws oplevert |
 | **Oproepen en gesprekken** | **Bereikbaarheidslogboeken**: elke keer dat je in dit project werd opgeroepen, en wat er werd verzonden; **Inkomende telefoonnummers**: het nummer waarop een beleid voor inkomende gesprekken je belt |
 | **Profiel en agenda** | **Agendafeed**: je diensten in je agenda-app, en herinneringen voordat ze beginnen; **Aangepaste velden**: gegevens die je project aan zijn leden vraagt |
-| **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: je eigen account, in elke werkruimte die het project heeft gekoppeld |
+| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost** en **Matrix**: je eigen account, in elke werkruimte die het project heeft gekoppeld |
 
 **Aan de slag** en **Waarschuwingen & meldingen** zijn open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. **Werkruimte** verschijnt alleen als het project Slack, Microsoft Teams of Mattermost heeft gekoppeld.
 
@@ -69,7 +69,7 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 
 | Sectie | Wat ze controleert |
 | --- | --- |
-| **So we can reach you** | Je hebt een methode, elke toegevoegde methode is geverifieerd, en minstens één ervan zit op een kanaal dat het project heeft aangezet |
+| **So we can reach you** | Je hebt een methode, elke toegevoegde methode is geverifieerd, minstens één ervan zit op een kanaal dat het project heeft aangezet, en geen enkele is een nummer of e-mailadres waarvan de laatste oproepen niet zijn afgeleverd |
 | **How you want to be paged** | Elke ernst heeft een regel, op elk van de vier tabbladen van **Hoe ik bereikbaar ben** |
 | **Staying informed** | Je hoort wanneer een dienst begint, en achter elk kanaal dat je in **Meldingsinstellingen** hebt aangezet, staat een geverifieerde methode |
 | **Nice to have** | Een nummer voor inkomende gesprekken, je Slack- en Microsoft Teams-accounts, een agendalink en je profielvelden |
@@ -82,18 +82,18 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 | --- | --- |
 | **Alles is klaar** | Oproepen bereiken je, en er hoeft niets meer te gebeuren |
 | **Er moeten nog een paar dingen worden ingesteld** | Een ernst heeft geen regel, of een stap is nog niet gedaan |
-| **Nog niets kan je bereiken** | Geen van je methoden is bruikbaar: geen enkele is geverifieerd, of elke geverifieerde zit op een kanaal dat dit project heeft uitgezet |
+| **Nog niets kan je bereiken** | Geen van je methoden is bruikbaar: geen enkele is geverifieerd, of elke geverifieerde zit op een kanaal dat dit project heeft uitgezet of is een nummer of e-mailadres waarvan de laatste oproepen niet zijn afgeleverd |
 | **Je bent ingesteld en hebt nu geen dienst** | Alles is klaar voor de dag dat een beleid je noemt |
 
 Zolang er een stap openstaat, openen de **Gebruikersinstellingen** op deze checklist, en op **Meldingsmethoden** zodra er niets wezenlijks meer openstaat. Een link naar een andere pagina van de **Gebruikersinstellingen** opent nog steeds die pagina.
 
-Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont de bel bovenaan elke pagina **Rond het instellen van je meldingen af**, en waarom: niets kan je bereiken, een ernstniveau heeft geen regel, of je project vraagt om een telefoonmethode die je niet hebt geverifieerd. Hij opent deze checklist, of **Hoe ik bereikbaar ben** voor de telefoon. **Een week verbergen** verbergt hem in deze browser, en hij verdwijnt vanzelf zodra je instellingen af zijn.
+Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont de bel bovenaan elke pagina **Rond het instellen van je meldingen af**, en waarom: je laatste oproepen zijn niet afgeleverd, niets kan je bereiken, een ernstniveau heeft geen regel, of je project vraagt om een telefoonmethode die je niet hebt geverifieerd. Hij opent deze checklist, of **Hoe ik bereikbaar ben** voor de telefoon. **Een week verbergen** verbergt hem in deze browser, en hij verdwijnt vanzelf zodra je instellingen af zijn.
 
 ## Als geen regel past
 
 Een oproep kan je bereiken voor een soort en een ernst waarvoor je geen regel hebt: bijvoorbeeld een ernst die is toegevoegd nadat je lid werd. OneUptime roept je toch op, via wat je hebt geverifieerd:
 
-1. Elke gratis methode die je hebt: pushapparaten, e-mailadressen, Slack, Microsoft Teams en Mattermost.
+1. Elke gratis methode die je hebt: pushapparaten, e-mailadressen, Slack, Microsoft Teams en Mattermost. Slack en Microsoft Teams worden alleen gebruikt zolang de verbinding van het project ermee werkt.
 2. Heb je die niet, dan één betaalde methode, in deze volgorde: sms, een telefoongesprek, WhatsApp, Telegram. Het is de eerste die je hebt geverifieerd, op een kanaal dat het project heeft aangezet.
 3. Heb je die ook niet, dan een webhook.
 

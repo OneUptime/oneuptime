@@ -1,0 +1,115 @@
+# logFormat (#12829): what each line OneUptime's pods print looks like, as
+# LOG_FORMAT. text, the default, starts each line with the time it was
+# written, its level and, inside a request, that request's reference; json
+# prints each line as one JSON object, for a log shipper to parse. Every pod
+# that runs OneUptime's code gets the same value, as each gets logLevel. The
+# schema allows text and json only: a value it rejects fails `helm install`
+# before anything renders, which helm-unittest cannot assert.
+suite: log format
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: the app logs as text by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: text
+
+  - it: the app logs as json when logFormat says so
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      logFormat: json
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: json
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: text
+
+  - it: the worker logs as logFormat says
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      logFormat: json
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: json
+
+  - it: the migrate Job logs as logFormat says
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      logFormat: json
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: json
+
+  - it: each probe logs as text by default
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: text
+
+  - it: each probe logs as logFormat says
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      logFormat: json
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: json
+
+  - it: the bundled global Runner logs as logFormat says
+    templates:
+      - templates/global-runner.yaml
+    set:
+      logFormat: json
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_FORMAT
+            value: json

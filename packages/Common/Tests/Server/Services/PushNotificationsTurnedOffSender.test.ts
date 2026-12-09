@@ -18,6 +18,7 @@ import PushNotificationLogService from "../../../Server/Services/PushNotificatio
 import PushNotificationService from "../../../Server/Services/PushNotificationService";
 import UserOnCallLogTimelineService from "../../../Server/Services/UserOnCallLogTimelineService";
 import UserPushService from "../../../Server/Services/UserPushService";
+import UnifiedPushSender from "../../../Server/Utils/PushNotification/UnifiedPushSender";
 import logger from "../../../Server/Utils/Logger";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import PushNotificationLog from "../../../Models/DatabaseModels/PushNotificationLog";
@@ -77,6 +78,13 @@ const BROWSER_SUBSCRIPTION: string = JSON.stringify({
 
 const PHONE_TOKEN: string = "ExponentPushToken[push-turned-off-00001]";
 
+// What a UnifiedPush distributor's subscription is stored as (#13455).
+const UNIFIED_PUSH_SUBSCRIPTION: string = JSON.stringify({
+  endpoint: "https://ntfy.example.com/up-push-turned-off-0001",
+  keys: { p256dh: "BNcR", auth: "tBHI" },
+  distributor: "io.heckel.ntfy",
+});
+
 const MESSAGE: PushNotificationMessage = {
   title: "Incident #12: Checkout API is down",
   body: "A new incident has been created.",
@@ -87,6 +95,7 @@ const TOKENS: Record<PushDeviceType, string> = {
   [PushDeviceType.Web]: BROWSER_SUBSCRIPTION,
   [PushDeviceType.iOS]: PHONE_TOKEN,
   [PushDeviceType.Android]: PHONE_TOKEN,
+  [PushDeviceType.UnifiedPush]: UNIFIED_PUSH_SUBSCRIPTION,
 };
 
 function requestFor(
@@ -107,6 +116,7 @@ let readSwitch: jest.SpyInstance;
 let isProjectBlocked: jest.SpyInstance;
 let webPushSend: jest.SpyInstance;
 let expoSend: jest.SpyInstance;
+let unifiedPushSend: jest.SpyInstance;
 let relayPost: jest.SpyInstance;
 let pushLogCreate: jest.SpyInstance;
 let receiptQueueAdd: jest.SpyInstance;
@@ -117,6 +127,7 @@ let timeline: OnCallTimelineRows;
 function expectNothingPushed(): void {
   expect(webPushSend).not.toHaveBeenCalled();
   expect(expoSend).not.toHaveBeenCalled();
+  expect(unifiedPushSend).not.toHaveBeenCalled();
   expect(relayPost).not.toHaveBeenCalled();
   expect(receiptQueueAdd).not.toHaveBeenCalled();
   // A push log says a push was sent or failed; a push never tried has none.
@@ -155,6 +166,10 @@ beforeEach(() => {
   expoSend = jest
     .spyOn(Expo.prototype, "sendPushNotificationsAsync")
     .mockResolvedValue([] as never);
+  // A UnifiedPush device is posted to its distributor's endpoint.
+  unifiedPushSend = jest
+    .spyOn(UnifiedPushSender, "send")
+    .mockResolvedValue(undefined as never);
   relayPost = jest
     .spyOn(API, "post")
     .mockResolvedValue(
@@ -285,6 +300,7 @@ describe("sendPushNotification while push is off", () => {
     [PushDeviceType.Web],
     [PushDeviceType.iOS],
     [PushDeviceType.Android],
+    [PushDeviceType.UnifiedPush],
   ])(
     "a push to a %s device is not sent: no push service, no relay, no push log",
     async (deviceType: PushDeviceType) => {

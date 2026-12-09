@@ -927,3 +927,75 @@ These links are for diagnosis/comparison, not future release targets:
 The local September release artifacts and detailed check results were saved under
 `output/mobile-release-2026-09-08/`. That ignored directory is machine-local and may
 not exist in future checkouts; this tracked guide contains the reusable procedure.
+
+## Offline & Air-Gapped MDM Builds (No EAS Cloud)
+
+Sovereign and air-gapped organizations distributing **OneUptime On-Call** through
+an internal enterprise MDM (Microsoft Intune, Omnissa Workspace ONE, Ivanti /
+MobileIron, Headwind MDM) can build signed Android APKs or AABs completely
+offline without contacting Expo Application Services (EAS) cloud servers or
+Google Play Services.
+
+### 1. Prerequisites on an air-gapped build host
+
+- Node.js (matching the repository engine version) and a mirrored npm cache /
+  private registry (`npm ci --offline`)
+- JDK 17, Android SDK (Platform matching `app.json` / `expo-build-properties`),
+  Android NDK r27+, and a pre-warmed `$GRADLE_USER_HOME/caches` or internal
+  Nexus / Artifactory Maven mirror
+- Your organization's internal Android release signing keystore (`.jks` or `.p12`)
+
+### 2. Warm caches on a connected staging machine (once per release)
+
+```bash
+cd packages/MobileApp
+npm ci
+# Optional: omit google-services.json and default Android push to UnifiedPush
+EXPO_ANDROID_DEGOOGLED=true npx expo prebuild --platform android --clean --no-install
+cd android
+./gradlew assembleRelease bundleRelease
+```
+
+Copy the locked `node_modules` (or npm cache), `packages/Common/build/dist`,
+and `$GRADLE_USER_HOME/caches` (or mirror the resolved Maven artifacts into your
+internal repository) across into the air-gapped build environment.
+
+### 3. Build completely offline inside the air-gapped environment
+
+For a **de-Googled MDM build** (omits `google-services.json`, does not require
+Google Play Services / FCM, and prefers UnifiedPush distributors such as
+self-hosted `ntfy` or `NextPush`):
+
+```bash
+cd packages/MobileApp
+EXPO_OFFLINE=1 EXPO_ANDROID_DEGOOGLED=true npx expo prebuild --platform android --clean --no-install
+cd android
+./gradlew assembleRelease --offline --no-daemon
+# Or build an Android App Bundle:
+# ./gradlew bundleRelease --offline --no-daemon
+```
+
+For a standard local Android build (retaining FCM support while avoiding EAS
+cloud build servers), omit `EXPO_ANDROID_DEGOOGLED=true`.
+
+### 4. Sign and verify the MDM release APK
+
+Sign the unsigned release APK with your organization's internal signing key and
+verify it with `apksigner` before publishing to your private MDM catalog:
+
+```bash
+apksigner sign \
+  --ks /path/to/internal-release.jks \
+  --ks-key-alias oneuptime-mdm \
+  --out oneuptime-oncall-mdm-signed.apk \
+  android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+apksigner verify --verbose oneuptime-oncall-mdm-signed.apk
+sha256sum oneuptime-oncall-mdm-signed.apk
+```
+
+> **Alternative for zero-JS / pure-Kotlin policy environments:** If your
+> security policy prohibits React Native / cross-platform mobile runtimes
+> altogether, use the auditable pure-Kotlin reference template under
+> `Examples/android-mqtt-oncall-companion/` paired with OneUptime Native MQTT
+> Custom Notification Channels.

@@ -29,6 +29,11 @@ import {
   DuplicateVerdictKind,
   SimilarExceptionReason,
 } from "../../../Types/Telemetry/SimilarExceptions";
+import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
 
 /*
  * The Overview's Similar exceptions card: read on open, shown only when
@@ -96,6 +101,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 const EXCEPTION_ID: string = "50000000-0000-4000-8000-000000000001";
 const SIMILAR_ID: string = "50000000-0000-4000-8000-000000000002";
+const originalFetch: typeof globalThis.fetch | undefined = globalThis.fetch;
 
 const SIMILAR: Array<JSONObject> = [
   {
@@ -151,6 +157,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  globalThis.fetch = originalFetch as typeof globalThis.fetch;
 });
 
 describe("ExceptionSimilar", () => {
@@ -236,5 +243,96 @@ describe("ExceptionSimilar", () => {
 
     await screen.findByTestId("exception-similar-item");
     expect(screen.queryByTestId("exception-similar-ai-check")).toBeNull();
+  });
+
+  test("streams live progress while checking similar exceptions and supports cancel", async () => {
+    const encoder: TextEncoder = new TextEncoder();
+    let signalPassed: AbortSignal | undefined;
+    let stepSent: boolean = false;
+
+    renderSimilar();
+    await screen.findByTestId("exception-similar-item");
+
+    globalThis.fetch = jest
+      .fn()
+      .mockImplementation((_url: unknown, init: unknown) => {
+        signalPassed = (init as RequestInit)?.signal ?? undefined;
+
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) => {
+              return name.toLowerCase() === "content-type"
+                ? `${TELEMETRY_AI_STREAM_CONTENT_TYPE}; charset=utf-8`
+                : null;
+            },
+          },
+          body: {
+            getReader: () => {
+              return {
+                read: async () => {
+                  if (!stepSent) {
+                    stepSent = true;
+                    return {
+                      done: false,
+                      value: encoder.encode(
+                        `${JSON.stringify({
+                          type: "step",
+                          step: {
+                            id: TelemetryAiStepId.ReadSimilarExceptions,
+                            status: TelemetryAiStepStatus.Done,
+                            detail: { count: 1 },
+                          },
+                        })}\n${JSON.stringify({
+                          type: "step",
+                          step: {
+                            id: TelemetryAiStepId.CompareExceptions,
+                            status: TelemetryAiStepStatus.Running,
+                          },
+                        })}\n`,
+                      ),
+                    };
+                  }
+
+                  return await new Promise(
+                    (
+                      _resolve: (value: unknown) => void,
+                      reject: (reason?: unknown) => void,
+                    ) => {
+                      signalPassed?.addEventListener("abort", () => {
+                        const err: Error = new Error("Aborted");
+                        err.name = "AbortError";
+                        reject(err);
+                      });
+                    },
+                  );
+                },
+                releaseLock: () => {},
+              };
+            },
+          },
+        });
+      }) as unknown as typeof globalThis.fetch;
+
+    fireEvent.click(screen.getByTestId("exception-similar-ai-check"));
+
+    expect(
+      await screen.findByTestId("exception-similar-ai-progress"),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("telemetry-ai-activity-headline"),
+      ).toHaveTextContent("Comparing stack traces with OneUptime AI");
+    });
+
+    fireEvent.click(screen.getByTestId("telemetry-ai-activity-cancel"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("exception-similar-ai-check"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("exception-similar-error")).toBeNull();
   });
 });

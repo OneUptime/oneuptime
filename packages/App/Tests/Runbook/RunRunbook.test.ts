@@ -710,6 +710,23 @@ describe("RunRunbook state machine", () => {
     );
   });
 
+  test("AI steps persist structuredOutput on the step execution state when present", async () => {
+    runAiStepMock.mockResolvedValue({
+      success: true,
+      output: '{\n  "escalate": true,\n  "severity": "high"\n}',
+      structuredOutput: { escalate: true, severity: "high" },
+    });
+
+    const ai: RunbookStepExecutionState = pending(makeStep(RunbookStepType.AI));
+    const updateSpy: jest.SpyInstance = await run(makeExecution([ai]));
+
+    expect(ai.status).toBe(RunbookStepExecutionStatus.Completed);
+    expect(ai.structuredOutput).toEqual({ escalate: true, severity: "high" });
+    expect(lastStatusUpdate(updateSpy).status).toBe(
+      RunbookExecutionStatus.Completed,
+    );
+  });
+
   test("a failing AI step behaves like any automated failure", async () => {
     runAiStepMock.mockResolvedValue({
       success: false,

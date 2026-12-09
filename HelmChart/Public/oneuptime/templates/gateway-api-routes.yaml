@@ -1,0 +1,168 @@
+{{- /*
+  Gateway API routes to OneUptime (gatewayApi.*, #12867), for a Gateway of
+  yours (Envoy Gateway, Istio, Cilium, NGINX Gateway Fabric, Traefik, GKE):
+
+  - <release>-http, an HTTPRoute for host without its port (or
+    gatewayApi.hostnames) to the chart's gateway, or to the app with
+    nginx.enabled false;
+  - <release>-custom-domains, an HTTPRoute without names, which takes every
+    name no other route has: status pages and dashboards on custom domains
+    (gatewayApi.customDomains);
+  - <release>-otlp-grpc, a GRPCRoute for OTLP over gRPC to the Service that
+    serves it, the ingest tier's or the app's (gatewayApi.grpcRoute), around
+    the gateway.
+
+  As with an Ingress, a new install's gateway Service is then internal, and
+  trustedProxyHops is set for a Gateway (_edge.tpl). They render whenever
+  gatewayApi.enabled is on, or exposure is gateway: a cluster without Gateway
+  API's CRDs refuses them, which says more than routes left out without a
+  word would.
+
+  A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name
+  on a listener, keeping the older, and Helm creates the GRPCRoute first; so
+  the GRPCRoute needs a name or a listener of its own, and the chart stops
+  rather than render one that could take the HTTPRoute's place.
+  tests/gateway-api-routes_test.yaml holds them to it.
+*/}}
+{{- if eq (include "oneuptime.gatewayApi.rendered" $) "true" }}
+{{- $gatewayApi := $.Values.gatewayApi }}
+{{- $guide := `See "Use Gateway API" in the chart's docs/configuration.md.` }}
+{{- $parentRefs := $gatewayApi.parentRefs | default list }}
+{{- if not $parentRefs }}
+{{- $turnedOn := ternary "gatewayApi.enabled is true" "exposure is gateway" (eq (toString $gatewayApi.enabled) "true") }}
+{{- fail (printf "%s, and gatewayApi.parentRefs names no Gateway for OneUptime's routes to attach to. Set it to your Gateway: its name, and its namespace when that is not %s (kubectl get gateways --all-namespaces lists them). %s" $turnedOn $.Release.Namespace $guide) }}
+{{- end }}
+{{- $hostnames := include "oneuptime.gatewayApi.hostnames" $ | fromYamlArray }}
+{{- $backend := include "oneuptime.gatewayApi.backend" $ | fromYaml }}
+{{- $grpc := $gatewayApi.grpcRoute | default dict }}
+{{- $routes := list (dict "name" "http" "hostnames" $hostnames) }}
+{{- if $gatewayApi.customDomains }}
+{{- $routes = append $routes (dict "name" "custom-domains" "hostnames" (list)) }}
+{{- end }}
+{{- range $route := $routes }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name $route.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-%s" $.Release.Name $route.name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  {{- with $gatewayApi.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml $parentRefs | nindent 4 }}
+  {{- with $route.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $backend.name }}
+          port: {{ $backend.port | int }}
+      {{- with $gatewayApi.timeouts }}
+      timeouts:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- if $grpc.enabled }}
+{{- $grpcParentRefs := $grpc.parentRefs | default $parentRefs }}
+{{- $grpcHostnames := list }}
+{{- range ($grpc.hostnames | default list) }}
+{{- $grpcHostnames = append $grpcHostnames (lower (trim (toString .))) }}
+{{- end }}
+{{- $grpcNames := $grpcHostnames | default $hostnames }}
+{{- /*
+  Whether the GRPCRoute can share a listener and a name with one of the
+  HTTPRoutes: a parentRef without a sectionName or port attaches a route to
+  every listener of its Gateway that takes it (oneuptime.gatewayApi.
+  listenersMeet), and a route without names takes every name.
+*/}}
+{{- $why := "" }}
+{{- $everyName := false }}
+{{- if not (or $grpc.hostnames $grpc.parentRefs) }}
+{{- $why = "the GRPCRoute would share the HTTPRoute's listeners and names: gatewayApi.grpcRoute sets neither hostnames nor parentRefs of its own" }}
+{{- end }}
+{{- range $route := $routes }}
+{{- range $httpRef := $parentRefs }}
+{{- range $grpcRef := $grpcParentRefs }}
+{{- if and (not $why) (include "oneuptime.gatewayApi.listenersMeet" (dict "a" $httpRef "b" $grpcRef "namespace" $.Release.Namespace)) }}
+{{- $shared := printf "can share a listener of your Gateway %s" $grpcRef.name }}
+{{- if eq $route.name "custom-domains" }}
+{{- $why = printf "the GRPCRoute %s with the HTTPRoute that gatewayApi.customDomains gives every name" $shared }}
+{{- $everyName = true }}
+{{- else if not (and $route.hostnames $grpcNames) }}
+{{- $why = printf "the GRPCRoute %s with the HTTPRoute for host, and host is an IP address, which a route cannot name, so they have every name" $shared }}
+{{- $everyName = true }}
+{{- else }}
+{{- range $name := $grpcNames }}
+{{- range $httpName := $route.hostnames }}
+{{- if and (not $why) (include "oneuptime.gatewayApi.namesMeet" (list $name $httpName)) }}
+{{- $why = printf "the GRPCRoute's name %s and the HTTPRoute's %s take the same host, and the GRPCRoute %s with that HTTPRoute" $name $httpName $shared }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $why }}
+{{- $ownListener := "a listener of its own: the sectionName of one listener in gatewayApi.grpcRoute.parentRefs, such as one on port 4317, and of another in gatewayApi.parentRefs." }}
+{{- $ownOne := printf "Give the GRPCRoute a name of its own in gatewayApi.grpcRoute.hostnames, such as otlp.example.com, or %s" $ownListener }}
+{{- if $everyName }}
+{{- $ownOne = printf "Give the GRPCRoute %s" $ownListener }}
+{{- end }}
+{{- fail (printf "gatewayApi.grpcRoute.enabled is true, and %s. A Gateway may refuse one of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the older, and that can be the HTTPRoute people reach OneUptime through. %s %s" $why $ownOne $guide) }}
+{{- end }}
+{{- $ingest := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: {{ printf "%s-otlp-grpc" $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-otlp-grpc" $.Release.Name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  {{- with $gatewayApi.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml $grpcParentRefs | nindent 4 }}
+  {{- with $grpcNames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        {{- range (list "trace.v1.TraceService" "metrics.v1.MetricsService" "logs.v1.LogsService" "profiles.v1development.ProfilesService") }}
+        - method:
+            type: Exact
+            service: {{ printf "opentelemetry.proto.collector.%s" . }}
+            method: Export
+        {{- end }}
+      backendRefs:
+        {{- if $ingest }}
+        - name: {{ printf "%s-ingest" $.Release.Name }}
+          port: {{ (($.Values.ingest).ports).grpc | default 4317 | int }}
+        {{- else }}
+        - name: {{ printf "%s-app" $.Release.Name }}
+          port: {{ (($.Values.app).ports).grpc | default 4317 | int }}
+        {{- end }}
+{{- end }}
+{{- end }}

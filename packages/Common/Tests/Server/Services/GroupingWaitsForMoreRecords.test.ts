@@ -1,4 +1,5 @@
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisodeFeedService from "../../../Server/Services/AlertEpisodeFeedService";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
@@ -285,6 +286,7 @@ interface Setup {
 }
 
 function stub(kind: Kind, setup: Setup): void {
+  readEpisodesAgainAsFound(kind.engine);
   jest
     .spyOn(
       kind.memberService as Record<string, AnyFunction>,

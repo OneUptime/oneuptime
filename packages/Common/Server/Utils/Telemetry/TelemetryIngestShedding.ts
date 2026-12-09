@@ -3,10 +3,15 @@ import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import logger from "../Logger";
 import { parseRedisInfo } from "../InstanceHealth/RedisHealth";
+import TelemetryIngestRefusalsFleet, {
+  TelemetryIngestRefusalsWrite,
+} from "./TelemetryIngestRefusalsFleet";
 import Dictionary from "../../../Types/Dictionary";
+import { isTelemetryIngestRefusalSignal } from "../../../Types/Telemetry/TelemetryIngestRefusals";
 import ObjectID from "../../../Types/ObjectID";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import TooManyRequestsException from "../../../Types/Exception/TooManyRequestsException";
+import { VALKEY_MEMORY_FIX_PERCENT } from "../../../Types/InstanceHealth/HealthThresholds";
 import {
   getTelemetryIngestionBudgetSignalSlug,
   getTelemetryIngestionBudgetSignalWords,
@@ -81,7 +86,12 @@ export interface TelemetryIngestSheddingSettings {
 }
 
 export const DEFAULT_PROJECT_QUEUE_LIMIT: number = 10_000;
-export const DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT: number = 85;
+/*
+ * Where OneUptime Health calls Valkey's memory something to fix, on its
+ * card, its Capacity email and its alerts (HealthThresholds, #12768).
+ */
+export const DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT: number =
+  VALKEY_MEMORY_FIX_PERCENT;
 
 const DEFAULT_SAMPLE_SIZE: number = 1000;
 const DEFAULT_REFRESH_INTERVAL_MS: number = 10_000;
@@ -476,6 +486,68 @@ function mergeQueuedBatchEstimates(
   return Array.from(merged.values());
 }
 
+const readMemoryBytes: (value: string | undefined) => number | null = (
+  value: string | undefined,
+): number | null => {
+  const bytes: number = Number(value);
+
+  return value !== undefined && Number.isFinite(bytes) && bytes >= 0
+    ? bytes
+    : null;
+};
+
+/*
+ * What a read decided, as the process writes it for OneUptime Health
+ * (TelemetryIngestRefusalsFleet, #12764): the projects and signals it
+ * refuses, whether it refuses everyone's, and the memory of the Valkey it
+ * read.
+ */
+export function getTelemetryIngestRefusalsWrite(data: {
+  state: {
+    refusedProjects: ReadonlyMap<string, QueuedBatchesEstimate>;
+    isValkeyOverMemoryLimit: boolean;
+    readAtMs: number | null;
+  };
+  settings: TelemetryIngestSheddingSettings;
+  memory: Dictionary<string>;
+  isQueueValkeySeparate: boolean;
+}): TelemetryIngestRefusalsWrite {
+  const projects: TelemetryIngestRefusalsWrite["projects"] = [];
+
+  for (const estimate of data.state.refusedProjects.values()) {
+    const signal: string = getTelemetryIngestSheddingSignalSlug(
+      estimate.signal,
+    );
+
+    if (isTelemetryIngestRefusalSignal(signal)) {
+      projects.push({
+        projectId: estimate.projectId,
+        signal: signal,
+        estimatedQueuedBatches: estimate.estimatedQueuedBatches,
+      });
+    }
+  }
+
+  const maxMemoryInBytes: number | null = readMemoryBytes(
+    data.memory["maxmemory"],
+  );
+
+  return {
+    readAt: data.state.readAtMs ?? Date.now(),
+    projectQueueLimit: data.settings.projectQueueLimit,
+    valkeyMemoryLimitPercent: data.settings.valkeyMemoryLimitPercent,
+    isRefusingAll: data.state.isValkeyOverMemoryLimit,
+    usedMemoryInBytes: readMemoryBytes(data.memory["used_memory"]),
+    // 0 is no maxmemory: no share of it to measure.
+    maxMemoryInBytes:
+      maxMemoryInBytes !== null && maxMemoryInBytes > 0
+        ? maxMemoryInBytes
+        : null,
+    isQueueValkeySeparate: data.isQueueValkeySeparate,
+    projects: projects,
+  };
+}
+
 export default class TelemetryIngestShedding {
   private static settings: TelemetryIngestSheddingSettings =
     readTelemetryIngestSheddingSettingsFromEnv();
@@ -704,6 +776,7 @@ export default class TelemetryIngestShedding {
 
       const estimates: Array<QueuedBatchesEstimate> =
         mergeQueuedBatchEstimates(estimateGroups);
+      const memory: Dictionary<string> = parseRedisInfo(memoryInfo);
 
       const next: SheddingState = {
         refusedProjects: decideRefusedProjects({
@@ -712,7 +785,7 @@ export default class TelemetryIngestShedding {
           refusedBefore: this.state.refusedProjects,
         }),
         isValkeyOverMemoryLimit: isValkeyOverMemoryLimit({
-          info: parseRedisInfo(memoryInfo),
+          info: memory,
           limitPercent: settings.valkeyMemoryLimitPercent,
         }),
         readAtMs: readAtMs,
@@ -720,6 +793,16 @@ export default class TelemetryIngestShedding {
 
       this.logChanges(this.state, next);
       this.state = next;
+
+      // What OneUptime Health reads of it (#12764). Never throws.
+      await TelemetryIngestRefusalsFleet.publish(
+        getTelemetryIngestRefusalsWrite({
+          state: next,
+          settings: settings,
+          memory: memory,
+          isQueueValkeySeparate: isSeparateQueueValkey,
+        }),
+      );
     } catch (err) {
       logger.warn(
         "TelemetryIngestShedding: could not read the telemetry queue; deciding on the last read until it is a minute old",

@@ -25,6 +25,7 @@ import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../Types/AI/AIRunType";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import FixVerificationStatus from "../../../Types/AI/FixVerificationStatus";
+import FixReproductionStatus from "../../../Types/AI/FixReproductionStatus";
 import URL from "../../../Types/API/URL";
 import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -361,6 +362,43 @@ describe("POST /ai-agent-data/open-pull-request", () => {
       expect(thrownError()?.message).toContain(
         "opened its pull request in this repository already",
       );
+    });
+
+    test("forwards validated reproductionEvidence to CodeFixPullRequestRecord.record", async () => {
+      const reproductionEvidence: JSONObject = {
+        status: FixReproductionStatus.VerifiedRedToGreen,
+        reproductionTestFile: "tests/cart.test.ts",
+        reproductionCommand: "npx jest tests/cart.test.ts",
+        redPhase: {
+          confirmed: true,
+          exitCode: 1,
+          summary: "TypeError before fix",
+          ranOnBaseCode: true,
+        },
+        greenPhase: {
+          confirmed: true,
+          exitCode: 0,
+          summary: "1 passed",
+        },
+        testWeakeningCheck: {
+          passed: true,
+          findings: [],
+        },
+      };
+
+      await callRoute(body({ reproductionEvidence }));
+
+      expect(thrownError()).toBeUndefined();
+      expect(recordSpy).toHaveBeenCalledTimes(1);
+      expect(recordSpy.mock.calls[0]![0]).toMatchObject({
+        fields: {
+          reproductionEvidence: {
+            status: FixReproductionStatus.VerifiedRedToGreen,
+            reproductionTestFile: "tests/cart.test.ts",
+            reproductionCommand: "npx jest tests/cart.test.ts",
+          },
+        },
+      });
     });
 
     test("the host's refusal reaches the worker as an error, and nothing is recorded", async () => {

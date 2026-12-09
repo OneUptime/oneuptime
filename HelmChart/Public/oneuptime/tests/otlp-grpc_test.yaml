@@ -1,0 +1,289 @@
+suite: OTLP over gRPC without TLS, on the gateway's own port and through an ingress controller of yours
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # The gateway took OTLP over gRPC only over TLS it ended itself
+  # (ssl.provision): an exporter with TLS off, and every proxy that ends TLS
+  # and passes gRPC on without it (ingress-nginx's backend-protocol GRPC among
+  # them), was refused with a 400 (#12977). nginx.ports.otlpGrpc now has the
+  # gateway listen on 4317 for gRPC alone, and ingress.otlpGrpc adds an
+  # Ingress for it.
+
+  # --- the gateway's port --------------------------------------------------------------
+  - it: listens on 4317 for OTLP over gRPC by default, and says so to the gateway's script
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_OTLP_GRPC
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 4317
+            protocol: TCP
+            name: otlp-grpc
+
+  - it: publishes it on the gateway's Service, on the port nginx.ports.otlpGrpc names
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    set:
+      nginx.ports.otlpGrpc: 14317
+    asserts:
+      - contains:
+          path: spec.ports
+          content:
+            port: 14317
+            targetPort: 4317
+            name: otlp-grpc
+
+  - it: null closes it, on the gateway and on its Service
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.ports.otlpGrpc: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_OTLP_GRPC
+            value: "false"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 4317
+            protocol: TCP
+            name: otlp-grpc
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports
+          value:
+            - port: 80
+              targetPort: 7849
+              name: oneuptime-http
+            - port: 443
+              targetPort: 7850
+              name: statuspage-ssl
+        documentSelector:
+          path: kind
+          value: Service
+
+  - it: nginx.http2 false still turns HTTP/2, and with it gRPC, off on the port
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.http2: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_HTTP2
+            value: "off"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_OTLP_GRPC
+            value: "true"
+
+  # --- through an ingress controller of yours ----------------------------------------------
+  - it: renders no Ingress for it by default, nor with ingress.enabled alone
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders none with ingress.otlpGrpc.enabled while the chart's Ingress is off
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      ingress.otlpGrpc.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: for ingress-nginx, sends the OTLP gRPC services alone to the app as gRPC without TLS, with the gateway's own limits for gRPC
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      host: oneuptime.example.com
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.annotations:
+        cert-manager.io/cluster-issuer: letsencrypt
+      ingress.tls:
+        - secretName: oneuptime-tls
+          hosts:
+            - oneuptime.example.com
+      ingress.otlpGrpc.enabled: true
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: metadata.name
+          value: ou-ingress-otlp-grpc
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      # cert-manager's annotation stays on the chart's Ingress: here it would
+      # order a second certificate for the same Secret.
+      - equal:
+          path: metadata.annotations
+          value:
+            nginx.ingress.kubernetes.io/backend-protocol: GRPC
+            nginx.ingress.kubernetes.io/proxy-body-size: 4m
+            nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+            nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+            nginx.org/grpc-services: ou-app
+            nginx.org/client-max-body-size: 4m
+            nginx.org/proxy-read-timeout: 120s
+            nginx.org/proxy-send-timeout: 120s
+      - equal:
+          path: spec.tls
+          value:
+            - secretName: oneuptime-tls
+              hosts:
+                - oneuptime.example.com
+      - equal:
+          path: spec.rules
+          value:
+            - host: oneuptime.example.com
+              http:
+                paths:
+                  - path: /opentelemetry.proto.collector.trace.v1.TraceService
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ou-app
+                        port:
+                          number: 4317
+                  - path: /opentelemetry.proto.collector.metrics.v1.MetricsService
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ou-app
+                        port:
+                          number: 4317
+                  - path: /opentelemetry.proto.collector.logs.v1.LogsService
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ou-app
+                        port:
+                          number: 4317
+                  - path: /opentelemetry.proto.collector.profiles.v1development.ProfilesService
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: ou-app
+                        port:
+                          number: 4317
+
+  - it: goes to the ingest tier when it runs, as the GRPCRoute does
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.otlpGrpc.enabled: true
+      ingest.enabled: true
+    asserts:
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service
+          value:
+            name: ou-ingest
+            port:
+              number: 4317
+      - equal:
+          path: metadata.annotations["nginx.org/grpc-services"]
+          value: ou-ingest
+
+  - it: takes the names of ingress.hosts that have one, and its own annotations win
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.hosts:
+        - host: oneuptime.example.com
+        - host: otlp.example.com
+        - paths:
+            - path: /
+              pathType: Prefix
+      ingress.otlpGrpc.enabled: true
+      ingress.otlpGrpc.annotations:
+        nginx.ingress.kubernetes.io/proxy-body-size: 8m
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: oneuptime.example.com
+      - equal:
+          path: spec.rules[1].host
+          value: otlp.example.com
+      - lengthEqual:
+          path: spec.rules
+          count: 2
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"]
+          value: 8m
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/backend-protocol"]
+          value: GRPC
+
+  - it: for another class, carries only the annotations given, and every name when host is an IP address
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      host: 203.0.113.7
+      ingress.enabled: true
+      ingress.className: traefik
+      ingress.otlpGrpc.enabled: true
+      ingress.otlpGrpc.annotations:
+        example.com/h2c: "true"
+    asserts:
+      - equal:
+          path: metadata.annotations
+          value:
+            example.com/h2c: "true"
+      - equal:
+          path: spec.ingressClassName
+          value: traefik
+      - notExists:
+          path: spec.rules[0].host
+      - notExists:
+          path: spec.tls
+
+  - it: for GKE, names the class in the annotation GKE reads, as the chart's Ingress does
+    templates:
+      - templates/ingress-otlp-grpc.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: gce
+      ingress.otlpGrpc.enabled: true
+    asserts:
+      - equal:
+          path: metadata.annotations
+          value:
+            kubernetes.io/ingress.class: gce
+      - notExists:
+          path: spec.ingressClassName

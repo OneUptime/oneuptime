@@ -16,6 +16,7 @@ import Queue, {
   QueueName,
 } from "../../../../Server/Infrastructure/Queue";
 import QueueWorker from "../../../../Server/Infrastructure/QueueWorker";
+import WorkerQueues from "../../../../Server/Infrastructure/WorkerQueues";
 import GracefulShutdown, {
   ShutdownPriority,
 } from "../../../../Server/Utils/GracefulShutdown";
@@ -394,6 +395,27 @@ describe("AIInvestigationQueue — the workers' queue", () => {
       .calls[0]![2] as () => Promise<void>;
     await onShutdown();
     expect(handBackRunsInFlight).toHaveBeenCalledTimes(1);
+  });
+
+  test("a server that leaves the queue to others (WORKER_QUEUES, #12914) runs no investigation, and has none to hand back", () => {
+    jest.spyOn(WorkerQueues, "isWorkedHere").mockReturnValue(false);
+    const getWorker: jest.SpyInstance = jest
+      .spyOn(QueueWorker, "getWorker")
+      .mockReturnValue(null);
+    const registerHandler: jest.SpyInstance = jest
+      .spyOn(GracefulShutdown, "registerHandler")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+
+    AIInvestigationQueue.startWorker({ concurrency: 7 });
+
+    expect(getWorker).toHaveBeenCalledTimes(1);
+    expect(registerHandler).not.toHaveBeenCalledWith(
+      "AIInvestigationQueue:HandBackRunsInFlight",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });
 

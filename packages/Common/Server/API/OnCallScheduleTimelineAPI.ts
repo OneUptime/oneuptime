@@ -39,8 +39,10 @@ import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailabl
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import MaterializedShiftUtil from "../../Types/OnCallDutyPolicy/MaterializedShift";
+import ScheduleOnCallHours from "../../Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleTimelineUtil, {
   SCHEDULE_TIMELINE_ROUTE,
+  ScheduleTimelineIntervalJson,
   ScheduleTimelineResponse,
   ScheduleTimelineScheduleJson,
   ScheduleTimelineShiftJson,
@@ -129,6 +131,19 @@ export function readTimelineWindow(
   });
 }
 
+// A schedule as the route read it with the caller's props.
+export interface TimelineScheduleRead {
+  id: string;
+  name: string;
+  // Somebody is meant to be on call only in its layers' active hours (#12654).
+  coversOnlyActiveHours?: boolean | undefined;
+  /*
+   * When its off hours end, while nobody is on call because it is in them:
+   * its roster's rosterOffHoursUntil, as paging reads it.
+   */
+  offHoursUntil?: Date | string | null | undefined;
+}
+
 /*
  * Assemble the response from what the route read. Pure, so the shape and
  * the ordering rules are tested without a database:
@@ -138,12 +153,16 @@ export function readTimelineWindow(
  *     visible to the caller; an empty row says "nobody is on call");
  *   - shifts are projected with ScheduleTimelineUtil.toTimelineShift and
  *     sorted by start;
+ *   - a schedule that covers only its layers' active hours carries its
+ *     on-call hours in the window (#12654), so the page counts only the
+ *     gaps inside them; one the cache produced nothing for carries none,
+ *     and its row reads around the clock, as before;
  *   - teams are the owner teams of the returned schedules, by name.
  */
 export function buildTimelineResponse(data: {
   window: TimelineWindow;
   now: Date;
-  schedules: Array<{ id: string; name: string }>;
+  schedules: Array<TimelineScheduleRead>;
   segments: Array<CachedScheduleSegments>;
   ownerTeamIdsBySchedule: Map<string, Array<string>>;
   rosterScheduleIds: Set<string>;
@@ -210,6 +229,31 @@ export function buildTimelineResponse(data: {
 
     truncated = truncated || Boolean(segment?.truncated);
 
+    /*
+     * Its on-call hours: as the cache worked them out, or - in an entry
+     * cached before it did - where its layers intend to cover, which are the
+     * same hours but for a layer that has not started yet.
+     */
+    const onCallHours: Array<ScheduleTimelineIntervalJson> | null =
+      schedule.coversOnlyActiveHours === true && segment
+        ? ScheduleTimelineUtil.toTimelineIntervals(
+            segment.onCallHours || segment.envelope || [],
+            data.window,
+          )
+        : null;
+
+    /*
+     * When its off hours end, as its roster has them - so a Friday evening
+     * whose hours begin on Monday, past the window, is still off hours. Only
+     * while that moment is ahead.
+     */
+    const offHoursUntil: Date | null = onCallHours
+      ? ScheduleOnCallHours.getRosterOffHoursUntil(
+          schedule.offHoursUntil,
+          data.now,
+        )
+      : null;
+
     schedules.push({
       scheduleId: schedule.id,
       scheduleName: segment?.scheduleName || schedule.name,
@@ -218,6 +262,8 @@ export function buildTimelineResponse(data: {
       isCurrentUserOnRoster: data.rosterScheduleIds.has(schedule.id),
       truncated: Boolean(segment?.truncated),
       shifts,
+      ...(onCallHours ? { onCallHours: onCallHours } : {}),
+      ...(offHoursUntil ? { offHoursUntil: offHoursUntil.toISOString() } : {}),
     });
   }
 
@@ -615,6 +661,10 @@ router.get(
           select: {
             _id: true,
             name: true,
+            // Read with the schedule, never cached: flipping it shows at once.
+            coversOnlyActiveHours: true,
+            // When its off hours end, as paging reads them.
+            rosterOffHoursUntil: true,
           },
           sort: {
             name: SortOrder.Ascending,
@@ -624,13 +674,18 @@ router.get(
           props,
         });
 
-      const readable: Array<{ id: string; name: string }> = [];
+      const readable: Array<TimelineScheduleRead> = [];
 
       for (const row of visible) {
         const id: string = row.id?.toString() || "";
 
         if (id) {
-          readable.push({ id, name: row.name?.toString() || "" });
+          readable.push({
+            id,
+            name: row.name?.toString() || "",
+            coversOnlyActiveHours: row.coversOnlyActiveHours === true,
+            offHoursUntil: row.rosterOffHoursUntil || null,
+          });
         }
       }
 
@@ -643,7 +698,7 @@ router.get(
       }
 
       let totalScheduleCount: number = readable.length;
-      const schedules: Array<{ id: string; name: string }> = readable.slice(
+      const schedules: Array<TimelineScheduleRead> = readable.slice(
         0,
         TIMELINE_MAX_SCHEDULES,
       );
@@ -658,7 +713,7 @@ router.get(
       }
 
       const scheduleIds: Array<string> = schedules.map(
-        (schedule: { id: string; name: string }) => {
+        (schedule: TimelineScheduleRead) => {
           return schedule.id;
         },
       );

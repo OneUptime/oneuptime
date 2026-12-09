@@ -1,6 +1,6 @@
 # Serveurs MCP externes
 
-OneUptime AI peut utiliser les outils de serveurs MCP hors de OneUptime — ceux de votre cloud, de votre hébergeur de code ou de votre propre équipe, comme AWS, Azure ou GitHub — dans Demander à l'IA, dans ses réponses dans Slack et Microsoft Teams, et pendant qu'il investigue et corrige les incidents et les alertes. Ajoutez un serveur une fois dans **Paramètres du projet → IA → Serveurs MCP externes**, et OneUptime AI l'utilise dès votre prochaine question et dès l'incident suivant.
+OneUptime AI peut utiliser les outils de serveurs MCP hors de OneUptime — ceux de votre cloud, de votre hébergeur de code ou de votre propre équipe, comme AWS, Azure ou GitHub — dans Demander à l'IA, dans ses réponses dans Slack et Microsoft Teams, dans les étapes IA des runbooks, et pendant qu'il investigue et corrige les incidents et les alertes. Ajoutez un serveur une fois dans **Paramètres du projet → IA → Serveurs MCP externes**, et OneUptime AI l'utilise dès votre prochaine question, dès l'exécution de runbook suivante et dès l'incident suivant.
 
 :::cards
 - [Ajouter un serveur](#ajouter-un-serveur): Son adresse, et comment OneUptime s'y connecte.
@@ -72,6 +72,7 @@ flowchart TB
 | **Corrections** | Utilisés pour élaborer la correction | Proposés pour approbation, ou utilisés aussitôt, comme le dit la **Correction** de la règle IA |
 | **Demander à l'IA** | Utilisés quand vous le demandez | Utilisés une fois que vous approuvez chaque appel |
 | **Slack et Microsoft Teams** | Utilisés quand vous le demandez | Jamais utilisés : il n'y a pas de carte d'approbation dans ces applications, donc OneUptime AI vous renvoie vers Demander à l'IA |
+| **Étapes IA de runbook** | Utilisés pendant l'étape | Jamais utilisés : une étape IA n'a pas de carte d'approbation par appel, donc OneUptime refuse l'appel |
 
 **Dans une investigation**, OneUptime AI liste les outils des serveurs qu'il peut utiliser et appelle ceux qui lisent, pour regarder ce que OneUptime ne voit pas lui-même : votre compte cloud, un déploiement, un outil de suivi des tickets. Il utilise leurs réponses dans son analyse de cause racine. Voir [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ Pour que OneUptime AI cesse d'utiliser un serveur, désactivez **Autoriser OneUp
 
 ## Marquer un outil en lecture seule
 
-Certains serveurs ne disent pas si leurs outils ne font que lire. Le serveur d'outils de kAgent ne dit rien d'aucun de ses outils, `k8s_get_resources` compris, donc OneUptime AI traite chacun comme un outil qui peut modifier quelque chose. Quand vous savez qu'un outil ne fait que lire, un Propriétaire du projet ou un Administrateur du projet peut le marquer en lecture seule, et OneUptime AI l'utilise alors comme tel : dans les investigations et les corrections, dans Slack et Microsoft Teams, et dans Demander à l'IA sans carte d'approbation.
+Certains serveurs ne disent pas si leurs outils ne font que lire. Le serveur d'outils de kAgent ne dit rien d'aucun de ses outils, `k8s_get_resources` compris, donc OneUptime AI traite chacun comme un outil qui peut modifier quelque chose. Quand vous savez qu'un outil ne fait que lire, un Propriétaire du projet ou un Administrateur du projet peut le marquer en lecture seule, et OneUptime AI l'utilise alors comme tel : dans les investigations et les corrections, dans les étapes IA des runbooks, dans Slack et Microsoft Teams, et dans Demander à l'IA sans carte d'approbation.
 
 :::steps
 ### Ouvrir la carte Outils du serveur
@@ -138,9 +139,9 @@ Quand plusieurs règles qui investiguent correspondent, OneUptime AI peut utilis
 
 - **Ce qu'un serveur renvoie, ce sont des données, jamais des instructions.** OneUptime AI lit les descriptions et les réponses de ses outils comme du texte venu d'hors de OneUptime : elles ne changent jamais une règle, une approbation ni ce que OneUptime AI peut faire.
 - **Un outil ne reçoit que ce qu'il accepte.** OneUptime n'envoie à un outil que les arguments que nomme son schéma ; tout ce que OneUptime AI a écrit d'autre reste dans OneUptime.
-- **L'interrupteur Activer l'IA arrête tout appel.** Quand **Activer l'IA** est désactivé, OneUptime n'envoie rien à un serveur : aucun appel d'une investigation, d'une correction, de Demander à l'IA, de Slack ou de Microsoft Teams, pas même un appel qu'une personne a déjà approuvé.
+- **L'interrupteur Activer l'IA arrête tout appel.** Quand **Activer l'IA** est désactivé, OneUptime n'envoie rien à un serveur : aucun appel d'une investigation, d'une correction, d'une étape IA de runbook, de Demander à l'IA, de Slack ou de Microsoft Teams, pas même un appel qu'une personne a déjà approuvé.
 - **L'adresse est vérifiée à chaque connexion.** OneUptime ne se connecte jamais à sa propre adresse ni à une adresse link-local. Sur OneUptime Cloud, il refuse aussi les adresses de réseau privé : utilisez l'adresse publique du serveur. Un OneUptime auto-hébergé atteint les adresses privées sauf si `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` est défini. Les redirections ne sont pas suivies.
-- **Limites.** Un projet a au plus 20 serveurs, et OneUptime lit au plus 200 outils de chacun. La connexion expire après 20 secondes, la liste des outils après 30 et un appel d'outil après 60. Une réponse de plus de 2 Mo est refusée. Les appels d'une exécution aux serveurs MCP comptent dans les limites par exécution du projet, lorsqu'il en fixe.
+- **Limites.** Un projet a au plus 20 serveurs, et OneUptime lit au plus 200 outils de chacun. La connexion expire après 20 secondes, la liste des outils après 30 et un appel d'outil après 300 secondes (5 minutes) par défaut, configurable par serveur jusqu'à 3600 secondes (1 heure) ou globalement via `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Une réponse de plus de 2 Mo est refusée. Les appels d'une exécution aux serveurs MCP comptent dans les limites par exécution du projet, lorsqu'il en fixe.
 - **Chaque appel est enregistré.** Chaque appel est une étape de l'exécution, visible dans son activité (dans Demander à l'IA, parmi les étapes de la réponse), et chaque modification d'une correction figure dans l'étape **Remédiation** avec ce que le serveur a répondu. Une réponse dans Slack ou Microsoft Teams nomme parmi ses sources chaque serveur et chaque outil qu'elle a lus. Les appels au modèle derrière eux sont dans **Paramètres du projet → IA → Activité IA**.
 
 ## Dépannage

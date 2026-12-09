@@ -26,6 +26,7 @@ const { spawnSync } = require("child_process");
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { PULL_COMMAND } = require("../../Scripts/Install/PullImages");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const LOADER = path.join(REPO_ROOT, "Scripts", "Install", "WithConfig.sh");
@@ -58,12 +59,16 @@ const SHELLS = [
  * the command `command`. By default the command prints its environment, one
  * NUL-separated NAME=value at a time.
  */
-function withConfig({ config, env, command, shell, files }) {
+function withConfig({ config, env, command, shell, files, mode }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-with-"));
 
   try {
     if (config !== null && config !== undefined) {
       fs.writeFileSync(path.join(directory, "config.env"), config);
+    }
+    // config.env's mode, when the test is of who can read it (#12881).
+    if (mode !== undefined) {
+      fs.chmodSync(path.join(directory, "config.env"), mode);
     }
     for (const file of files || []) {
       fs.writeFileSync(path.join(directory, file), "");
@@ -281,6 +286,39 @@ describe("what the command gets", () => {
     expect(failing.status).toBe(3);
   });
 
+  test("a config.env readable by its owner alone works for its owner (#12881)", () => {
+    const run = withConfig({ config: "PLAIN=value\n", mode: 0o600 });
+
+    expect(run.status).toBe(0);
+    expect(environmentOf(run.stdout).get("PLAIN")).toBe("value");
+  });
+
+  // Root reads every file, so only another user can run this.
+  (typeof process.getuid === "function" && process.getuid() === 0
+    ? test.skip
+    : test)(
+    "a config.env this user cannot read stops it before the command, saying what to run, in every shell",
+    () => {
+      for (const [name, shell] of SHELLS) {
+        const run = withConfig({
+          config: "PLAIN=value\n",
+          mode: 0o000,
+          shell: shell,
+          command: ["sh", "-c", "echo the command ran"],
+        });
+
+        expect({ shell: name, status: run.status }).toEqual({
+          shell: name,
+          status: 1,
+        });
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toBe(
+          "./config.env is here, but its mode lets nobody read it. Run chmod 600 ./config.env: then only you can.\n",
+        );
+      }
+    },
+  );
+
   test("with no command it says how to use it, and fails", () => {
     const run = withConfig({ config: "PLAIN=value\n", command: [] });
 
@@ -344,7 +382,6 @@ describe("every root script that reads config.env reads it through the loader", 
   test("npm start, update, ps, logs, stop, exec and pull run Compose through it", () => {
     for (const name of [
       "start",
-      "update",
       "ps",
       "logs",
       "follow-logs",
@@ -362,6 +399,13 @@ describe("every root script that reads config.env reads it through the loader", 
         ),
       }).toEqual({ name, throughLoader: true });
     }
+    // npm run update's and npm run rollback's pull, which Update.js runs (PullImages.js, #13109).
+    expect(["sh"].concat(PULL_COMMAND).join(" ")).toBe(
+      `${LOADER_STEP}docker compose pull`,
+    );
+    expect(ROOT_PACKAGE.scripts.update).toContain(
+      "node ./Scripts/Install/Update.js",
+    );
     expect(readsConfig.length).toBeGreaterThanOrEqual(11);
   });
 
@@ -378,7 +422,7 @@ describe("every root script that reads config.env reads it through the loader", 
 
       expect(code).not.toContain("xargs");
       expect(code).toContain(
-        'ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "$0" "$@"',
+        'ONEUPTIME_WITH_CONFIG=1 exec sh ./Scripts/Install/WithConfig.sh bash "./${0##*/}" "$@"',
       );
     }
   });
@@ -393,6 +437,46 @@ describe("every root script that reads config.env reads it through the loader", 
         shell: shell.join(" "),
         stderr: "",
       });
+    }
+  });
+});
+
+describe("config.example.env, as the CI steps that still use xargs read it", () => {
+  /*
+   * packages/Common/test-setup.sh and steps of the test and release
+   * workflows still run `export $(grep -v '^#' config.env | xargs)`. It splits
+   * a value at its spaces, quoted or not, and export refuses a word that is no
+   * variable name: NGINX_SSL_PROTOCOLS=TLSv1.2 TLSv1.3 (#13473) left every
+   * value of config.env unread there, and Common Test set nothing up. So the
+   * template holds no value that stops it.
+   */
+  test("exports through `export $(grep -v '^#' config.env | xargs)`", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "xargs-config-"));
+    fs.writeFileSync(path.join(folder, "config.env"), TEMPLATE);
+
+    try {
+      const result = spawnSync(
+        "bash",
+        [
+          "--norc",
+          "-c",
+          "export $(grep -v '^#' config.env | xargs) && printenv DATABASE_USERNAME DATABASE_PASSWORD DATABASE_NAME",
+        ],
+        { cwd: folder, encoding: "utf8", env: { PATH: process.env.PATH } },
+      );
+      const settings = readSettings(TEMPLATE);
+
+      expect({ status: result.status, stderr: result.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+      expect(result.stdout.trim().split("\n")).toEqual([
+        settings.get("DATABASE_USERNAME"),
+        settings.get("DATABASE_PASSWORD"),
+        settings.get("DATABASE_NAME"),
+      ]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 });

@@ -5,6 +5,7 @@ import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService
 import SlackUtil from "../Utils/Workspace/Slack/Slack";
 import MicrosoftTeamsUtil from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "../Utils/Workspace/Mattermost/Mattermost";
+import MatrixUtil from "../Utils/Workspace/Matrix/Matrix";
 import WorkspaceNotificationText from "../Utils/Workspace/WorkspaceNotificationText";
 import { WorkspaceDirectMessageLocation } from "../Utils/Workspace/WorkspaceBase";
 import logger from "../Utils/Logger";
@@ -138,6 +139,8 @@ export class WorkspaceUserNotificationService extends BaseService {
           providerConfig: NotificationProviderConfig.Project,
           isOnCallPage: Boolean(options.userOnCallLogTimelineId),
           destination: NotificationDestination.DirectMessage,
+          // For the projects OneUptime Health > Delivery counts.
+          projectId: options.projectId,
         })
       : null;
 
@@ -216,6 +219,12 @@ export class WorkspaceUserNotificationService extends BaseService {
           workspaceUserId: options.workspaceUserId,
           messageBlocks: options.messageBlocks,
         });
+      } else if (options.workspaceType === WorkspaceType.Matrix) {
+        location = await MatrixUtil.sendDirectMessageToUser({
+          authToken: projectAuth.authToken,
+          workspaceUserId: options.workspaceUserId,
+          messageBlocks: options.messageBlocks,
+        });
       } else {
         throw new BadDataException(
           `Direct messages are not supported for workspace type ${options.workspaceType}.`,
@@ -236,6 +245,9 @@ export class WorkspaceUserNotificationService extends BaseService {
           : `${error as string}`;
 
       sendError = error instanceof Error ? error : new Error(errorMessage);
+
+      // Slack's error code or the HTTP status, for OneUptime Health > Delivery.
+      dispatch?.setFailureReasonFromError(error);
 
       logger.error(
         `Failed to send ${workspaceDisplayName} direct message notification.`,

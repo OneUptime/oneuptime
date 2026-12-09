@@ -60,6 +60,7 @@ import PrivateRecordPublicNoteRule from "../Utils/Notes/PrivateRecordPublicNoteR
 import { PrivateRecordKind } from "../../Types/StatusPage/PrivateRecordPublicNotes";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
+import VideoCallRuleExecutor from "../Utils/VideoCall/VideoCallRuleExecutor";
 import { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import StateChangeLock from "../Utils/StateChangeLock";
 import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
@@ -898,6 +899,17 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
         recordId: createdItem.incidentId,
         projectId: createdItem.projectId,
         stateId: createdItem.incidentStateId,
+      });
+
+      /*
+       * A workspace rule conditioned on a later state (for example,
+       * Acknowledged) may now match: start its video call while the incident
+       * is still open. Existing calls are deduplicated by VideoCallRuleExecutor.
+       */
+      this.startVideoCallsOnStateTransition({
+        createdItem: createdItem,
+        hasPreviousStatusTimeline: true,
+        isResolved: isResolved,
       });
     }
 
@@ -2020,6 +2032,35 @@ ${FeedMarkdown.asMarkdown(data.rootCause)}`.toString()
     }
 
     return onDelete;
+  }
+
+  public startVideoCallsOnStateTransition(data: {
+    createdItem: IncidentStateTimeline;
+    hasPreviousStatusTimeline: boolean;
+    isResolved: boolean;
+  }): void {
+    if (
+      data.createdItem.endsAt ||
+      !data.hasPreviousStatusTimeline ||
+      data.isResolved ||
+      !data.createdItem.projectId ||
+      !data.createdItem.incidentId
+    ) {
+      return;
+    }
+
+    VideoCallRuleExecutor.startCallsForIncident({
+      projectId: data.createdItem.projectId,
+      incidentId: data.createdItem.incidentId,
+    }).catch((videoCallError: unknown) => {
+      logger.error(
+        `Starting video calls failed in IncidentStateTimelineService.onCreateSuccess: ${videoCallError}`,
+        {
+          projectId: data.createdItem.projectId?.toString(),
+          incidentId: data.createdItem.incidentId?.toString(),
+        } as LogAttributes,
+      );
+    });
   }
 }
 

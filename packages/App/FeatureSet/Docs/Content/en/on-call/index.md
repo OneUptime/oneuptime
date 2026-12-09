@@ -90,7 +90,7 @@ Open **On-Call** from the **Products** menu in the top bar. It opens on **On-Cal
 | **Schedules** | **On-Call Schedules**, **Schedule Timeline**, **User Overrides**: who covers for someone while they are away, **Holiday Calendars**: public holidays kept once for the layers and working hours that leave them out, and **Calendar Feeds** |
 | **Advanced** | **Execution Logs** and **Archived Policies** |
 | **Reports** | **User On-Call Time**: how long each person was on call |
-| **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**: rules that post on-call events to a channel |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**: rules that post on-call events to a channel |
 | **Settings** | **Custom Fields**, **Label Rules** and **Owner Rules** |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: on-call set up from code |
 
@@ -101,7 +101,7 @@ When you are on duty for a policy, the bell at the top right says so. Click it t
 ## Troubleshooting
 
 :::details Nobody was paged for a new incident
-Open the incident's **On-Call Executions** page. Empty means the incident had no on-call policy: none was picked on it, and no on-call rule matched it. A run with **Execution Completed - No One Notified** went through every escalation rule and found nobody: usually a schedule with nobody on call. See [Execution logs](/docs/on-call/policies#execution-logs). A run that is **Waiting** is waiting for working hours, for an on-call rule set to **Only during working hours**, and pages nobody until they begin.
+Open the incident's **On-Call Executions** page. Empty means the incident had no on-call policy: none was picked on it, and no on-call rule matched it. A run with **Execution Completed - No One Notified** went through every escalation rule and found nobody: usually a schedule with nobody on call. See [Execution logs](/docs/on-call/policies#execution-logs). A run that is **Waiting** is waiting for working hours, for an on-call rule set to **Only during working hours**, and pages nobody until they begin. One that found nobody while a schedule was in its off hours waits for that schedule's [on-call hours](/docs/on-call/schedules#on-call-hours) instead.
 :::
 
 :::details Someone was paged on the wrong channel, or not at all

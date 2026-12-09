@@ -25,6 +25,7 @@ import { describe, expect, it } from "@jest/globals";
  */
 const SYNC_RULE_TYPES: Array<RuleRunType> = [
   RuleRunType.StatusPageMonitorRule,
+  RuleRunType.StatusPageMonitorGroupRule,
   RuleRunType.ServiceLevelObjectiveMonitorRule,
 ];
 

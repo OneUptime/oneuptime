@@ -84,9 +84,11 @@ import {
   OnCallTestPageFix,
   OnCallTestPageKind,
   OnCallTestPageLineCode,
+  OnCallTestPageNotPaged,
   OnCallTestPageNotPagedCode,
   OnCallTestPagePreview,
   OnCallTestPagePreviewMethod,
+  OnCallTestPagePreviewPerson,
   OnCallTestPageReachedThroughCode,
   OnCallTestPageRecordKind,
   OnCallTestPageResult,
@@ -1239,6 +1241,217 @@ describe("what a test will send, before it is sent", () => {
       ).toBe(false);
     });
   });
+
+  /*
+   * #13085: the view of who would be told reads a person's methods with
+   * the numbers whose last pages were not delivered, as On-Call Readiness
+   * marks them (#12946), by the id of each number's row. A test's own
+   * preview is asked nothing of it, and says nothing of it: a test is how
+   * one finds out whether the next page arrives.
+   */
+  describe("a number whose last pages were not delivered (#13085)", () => {
+    const SMS_ID: ObjectID = new ObjectID(
+      "7e5ae000-0000-4000-8000-0000000005a1",
+    );
+    const WHATSAPP_ID: ObjectID = new ObjectID(
+      "7e5ae000-0000-4000-8000-0000000005a2",
+    );
+    const OTHER_SMS_ID: ObjectID = new ObjectID(
+      "7e5ae000-0000-4000-8000-0000000005a3",
+    );
+
+    // The ids as Readiness keys them: lower-cased.
+    const undelivered: ReadonlySet<string> = new Set<string>([
+      SMS_ID.toString().toLowerCase(),
+      WHATSAPP_ID.toString().toLowerCase(),
+    ]);
+
+    test("a rule's number among them is marked, by its id; every other method is not", () => {
+      const methods: Array<OnCallTestPagePreviewMethod> =
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userSmsId: new ObjectID(SMS_ID.toString().toUpperCase()),
+            userSms: { phone: new Phone("+15550100"), isVerified: true },
+            // A rule the fallback builds names the row itself.
+            userWhatsApp: {
+              id: WHATSAPP_ID,
+              phone: new Phone("+15550102"),
+              isVerified: true,
+            },
+            userEmail: {
+              email: new Email("ana@example.com"),
+              isVerified: true,
+            },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+          undeliveredMethodIds: undelivered,
+        });
+
+      expect(
+        methods.map((method: OnCallTestPagePreviewMethod) => {
+          return [method.channel, method.isUndelivered];
+        }),
+      ).toEqual([
+        [OnCallPageChannel.Email, undefined],
+        [OnCallPageChannel.SMS, true],
+        [OnCallPageChannel.WhatsApp, true],
+      ]);
+      expect(Object.keys(methods[0]!).includes("isUndelivered")).toBe(false);
+    });
+
+    // An email address whose last emails bounced is marked so too (#13086).
+    test("an email address among them is marked, by its id, whether the rule names it or the fallback's row does", () => {
+      const EMAIL_ID: ObjectID = new ObjectID(
+        "7e5ae000-0000-4000-8000-0000000005a4",
+      );
+      const bounced: ReadonlySet<string> = new Set<string>([
+        EMAIL_ID.toString().toLowerCase(),
+      ]);
+
+      for (const rule of [
+        {
+          notifyAfterMinutes: 0,
+          userEmailId: new ObjectID(EMAIL_ID.toString().toUpperCase()),
+          userEmail: { email: new Email("ana@example.com"), isVerified: true },
+        },
+        {
+          notifyAfterMinutes: 0,
+          userEmail: {
+            id: EMAIL_ID,
+            email: new Email("ana@example.com"),
+            isVerified: true,
+          },
+        },
+      ]) {
+        expect(
+          getPreviewMethodsOfRule({
+            rule: rule as unknown as UserNotificationRule,
+            showAddresses: false,
+            undeliveredMethodIds: bounced,
+          }),
+        ).toEqual([
+          expect.objectContaining({
+            channel: OnCallPageChannel.Email,
+            isUndelivered: true,
+          }),
+        ]);
+      }
+
+      // Another address of theirs is not.
+      expect(
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userEmailId: ObjectID.generate(),
+            userEmail: {
+              email: new Email("ana@example.org"),
+              isVerified: true,
+            },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+          undeliveredMethodIds: bounced,
+        })[0]!.isUndelivered,
+      ).toBeUndefined();
+    });
+
+    test("another number of theirs is not marked", () => {
+      expect(
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userSmsId: OTHER_SMS_ID,
+            userSms: { phone: new Phone("+15550103"), isVerified: true },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+          undeliveredMethodIds: undelivered,
+        })[0]!.isUndelivered,
+      ).toBeUndefined();
+    });
+
+    test("asked nothing of it, as a test's preview is, nothing is said of it", () => {
+      expect(
+        Object.keys(
+          getPreviewMethodsOfRule({
+            rule: {
+              notifyAfterMinutes: 0,
+              userSmsId: SMS_ID,
+              userSms: { phone: new Phone("+15550100"), isVerified: true },
+            } as unknown as UserNotificationRule,
+            showAddresses: false,
+          })[0]!,
+        ).includes("isUndelivered"),
+      ).toBe(false);
+    });
+
+    test("one person's methods: the rules are read with their numbers' ids, and the fallback's pick is marked too", async () => {
+      rulesRead.mockResolvedValue([
+        rule("7e5ae000-0000-4000-8000-000000000106", 0, {
+          userSmsId: SMS_ID,
+          userSms: { phone: new Phone("+15550100"), isVerified: true },
+        } as never),
+      ] as never);
+
+      const person: OnCallTestPagePreviewPerson =
+        await OnCallTestPageService.getPersonPreview({
+          projectId: PROJECT,
+          userId: ANA,
+          recordKind: OnCallTestPageRecordKind.Incident,
+          severityId: SEVERITY,
+          showAddresses: false,
+          project: null,
+          undeliveredMethodIds: undelivered,
+        });
+
+      expect(person.methods).toEqual([
+        {
+          channel: OnCallPageChannel.SMS,
+          notifyAfterMinutes: 0,
+          isVerified: true,
+          canAcknowledge: true,
+          isUndelivered: true,
+        },
+      ]);
+
+      const select: Record<string, unknown> = (
+        rulesRead.mock.calls[0]![0] as { select: Record<string, unknown> }
+      ).select;
+
+      expect(select["userSmsId"]).toBe(true);
+      expect(select["userWhatsAppId"]).toBe(true);
+      expect(select["userEmailId"]).toBe(true);
+
+      // No rule: the fallback's one paid pick is a number not delivered.
+      rulesRead.mockResolvedValue([] as never);
+
+      const pickedSms: UserNotificationRule = {
+        userSmsId: SMS_ID,
+        userSms: { phone: new Phone("+15550100"), isVerified: true },
+      } as unknown as UserNotificationRule;
+
+      jest
+        .spyOn(UserNotificationRuleService, "getFallbackRules")
+        .mockResolvedValue([{ channelName: "SMS", rule: pickedSms }] as never);
+
+      const noRule: OnCallTestPagePreviewPerson =
+        await OnCallTestPageService.getPersonPreview({
+          projectId: PROJECT,
+          userId: ANA,
+          recordKind: OnCallTestPageRecordKind.Incident,
+          severityId: SEVERITY,
+          showAddresses: false,
+          project: null,
+          readsFallbackMethods: true,
+          undeliveredMethodIds: undelivered,
+        });
+
+      expect(
+        noRule.methods.map((method: OnCallTestPagePreviewMethod) => {
+          return [method.channel, method.isFallback, method.isUndelivered];
+        }),
+      ).toEqual([[OnCallPageChannel.SMS, true, true]]);
+    });
+  });
 });
 
 describe("who a policy's first level pages right now", () => {
@@ -1489,6 +1702,62 @@ describe("who a policy's first level pages right now", () => {
           message: "Nobody is on call in schedule Primary rotation now.",
         },
       ]),
+    );
+  });
+
+  test("REGRESSION (#12654): a schedule in its off hours is said as off hours until when - not as nobody on call", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getCurrentOnCallInSchedule")
+      .mockResolvedValue(null as never);
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getOffHoursInSchedule")
+      .mockResolvedValue({
+        isOffHours: true,
+        onCallHoursBeginAt: new Date("2026-12-07T07:00:00.000Z"),
+      } as never);
+
+    const level: Awaited<
+      ReturnType<typeof OnCallTestPageService.readFirstLevel>
+    > = await OnCallTestPageService.readFirstLevel({
+      projectId: PROJECT,
+      policyId: POLICY,
+    });
+
+    const offHours: OnCallTestPageNotPaged | undefined =
+      level.notPagedCodes.find((notPaged: OnCallTestPageNotPaged) => {
+        return notPaged.code === OnCallTestPageNotPagedCode.OffHours;
+      });
+
+    expect(offHours).toEqual({
+      code: OnCallTestPageNotPagedCode.OffHours,
+      scheduleName: "Primary rotation",
+      onCallHoursBeginAt: "2026-12-07T07:00:00.000Z",
+      message: expect.stringMatching(
+        /^Schedule Primary rotation is off hours until .+: nobody is meant to be on call in it now\.$/,
+      ),
+    });
+    expect(level.notPaged).not.toContain(
+      "Nobody is on call in schedule Primary rotation now.",
+    );
+  });
+
+  test("a schedule whose off hours cannot be read: nobody on call, as before", async () => {
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getCurrentOnCallInSchedule")
+      .mockResolvedValue(null as never);
+    jest
+      .spyOn(OnCallDutyPolicyScheduleService, "getOffHoursInSchedule")
+      .mockRejectedValue(new Error("the database is away") as never);
+
+    const level: Awaited<
+      ReturnType<typeof OnCallTestPageService.readFirstLevel>
+    > = await OnCallTestPageService.readFirstLevel({
+      projectId: PROJECT,
+      policyId: POLICY,
+    });
+
+    expect(level.notPaged).toContain(
+      "Nobody is on call in schedule Primary rotation now.",
     );
   });
 

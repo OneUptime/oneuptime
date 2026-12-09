@@ -517,6 +517,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Only the tools that read.",
     "As the person who asked.",
     "Everyone in the conversation reads the answer",
+    // In Runbook AI steps (#13147).
+    "Runbook AI steps",
   ],
   [MCP_SERVER]: [
     "OneUptime Cloud",

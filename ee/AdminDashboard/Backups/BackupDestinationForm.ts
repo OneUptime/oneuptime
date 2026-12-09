@@ -186,6 +186,7 @@ export interface BackupScheduleSubmission {
   dayOfWeek: number;
   retentionInDays: number;
   includesClickhouse: boolean;
+  isDrillEnabled: boolean;
 }
 
 function readBoolean(value: JSONValue | undefined, fallback: boolean): boolean {
@@ -221,6 +222,7 @@ export function readBackupSchedule(
       ? retention
       : DEFAULT_BACKUP_RETENTION_IN_DAYS,
     includesClickhouse: readBoolean(values["includesClickhouse"], true),
+    isDrillEnabled: readBoolean(values["isDrillEnabled"], false),
   };
 }
 
@@ -364,6 +366,7 @@ export function getBackupFormInitialValues(
       setting?.retentionInDays ?? DEFAULT_BACKUP_RETENTION_IN_DAYS,
     ),
     includesClickhouse: setting ? setting.includesClickhouse !== false : true,
+    isDrillEnabled: setting?.isDrillEnabled === true,
   };
 
   if (!setting?.destinationType) {
@@ -425,5 +428,6 @@ export function backupSettingPayload(data: {
     dayOfWeek: schedule.dayOfWeek,
     retentionInDays: schedule.retentionInDays,
     includesClickhouse: schedule.includesClickhouse,
+    isDrillEnabled: schedule.isDrillEnabled,
   };
 }

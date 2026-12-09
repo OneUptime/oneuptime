@@ -78,6 +78,7 @@ jest.mock("../../../Server/Middleware/MasterAdminAuthorization", () => {
 import GlobalConfigAPI from "../../../Server/API/GlobalConfigAPI";
 import TeamMemberAPI from "../../../Server/API/TeamMemberAPI";
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import ProbeService from "../../../Server/Services/ProbeService";
 import InvitationLink from "../../../Server/Utils/InvitationLink";
 import { ExpressRouter } from "../../../Server/Utils/Express";
@@ -89,10 +90,15 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ServerSendingStatusUtil, {
+  ServerExtendedSendingChannel,
   ServerSendingChannel,
   ServerSendingState,
   ServerSendingStatusAnswer,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import {
+  parseServerMessagingChannelStatusAnswer,
+  ServerMessagingChannelStatusAnswer,
+} from "../../../Types/ServerSending/ServerMessagingChannelStatus";
 import {
   afterAll,
   afterEach,
@@ -379,6 +385,150 @@ describe("GET /global-config/sending-status", () => {
 
     // What the server remembers, never its settings: no password, no username.
     expect(JSON.stringify(result.body)).not.toContain(`"${SECRET}"`);
+  });
+
+  /*
+   * With what OneUptime Health's latest check found (#12790), from the
+   * answer the Workers keep: how many to fix and to watch, and the first.
+   */
+  test("tells a master admin what OneUptime Health's latest check found", async () => {
+    answerWith({ ...EMAIL_SET_UP });
+
+    jest
+      .spyOn(ProbeService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+
+    const finding: (id: string, level: string, title: string) => JSONObject = (
+      id: string,
+      level: string,
+      title: string,
+    ): JSONObject => {
+      return {
+        id: id,
+        level: level,
+        title: title,
+        words: title,
+        fix: null,
+        values: {},
+        adminPath: null,
+        guidePath: null,
+        sentence: title,
+        fixSentence: null,
+      };
+    };
+
+    const read: jest.SpyInstance = jest
+      .spyOn(GlobalCache, "getString")
+      .mockResolvedValue(
+        JSON.stringify({
+          findings: [
+            finding("valkey-memory", "warn", "Valkey memory"),
+            finding("migration-failed", "fix", "Migrations"),
+          ],
+          checked: [],
+          version: {
+            current: "18.1.0",
+            latest: null,
+            isUpdateAvailable: false,
+            isUpdateCheckDisabled: false,
+          },
+          products: null,
+          addressProof: null,
+          checkedAt: new Date().toISOString(),
+        }),
+      );
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/sending-status",
+      isMasterAdmin: true,
+    });
+
+    expect(result.status).toBe(200);
+    expect(read).toHaveBeenCalledWith(
+      "instance-health",
+      "latest-doctor-answer",
+    );
+    expect(
+      ServerSendingStatusUtil.parseAnswer(result.body)?.health,
+    ).toMatchObject({
+      fixCount: 1,
+      warnCount: 1,
+      worstTitle: "Migrations",
+    });
+  });
+});
+
+/*
+ * GET /global-config/messaging-channel-status (#12951): where the server's
+ * WhatsApp and Telegram stand, for their own settings pages - master
+ * admins only, as /sending-status.
+ */
+describe("GET /global-config/messaging-channel-status", () => {
+  test("is refused to anybody but a master admin", async () => {
+    const read: jest.SpyInstance = jest.spyOn(
+      GlobalConfigService,
+      "findOneById",
+    );
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/messaging-channel-status",
+    });
+
+    expect(result.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(result.body)).not.toContain("channels");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("tells a master admin that Telegram fails, since when, and what it answered; WhatsApp that it is not set up", async () => {
+    answerWith({
+      telegramBotToken: SECRET,
+      serverSendingHealth: {
+        telegram: {
+          lastSucceededAt: "2026-11-10T10:00:00.000Z",
+          lastFailedAt: "2026-11-11T10:00:00.000Z",
+          failingSince: "2026-11-11T09:00:00.000Z",
+          lastFailure: "Unauthorized",
+        },
+      },
+    });
+
+    const result: HttpResult = await send({
+      port: port,
+      method: "GET",
+      path: "/api/global-config/messaging-channel-status",
+      isMasterAdmin: true,
+    });
+
+    expect(result.status).toBe(200);
+
+    const answer: ServerMessagingChannelStatusAnswer | null =
+      parseServerMessagingChannelStatusAnswer(result.body);
+
+    expect(answer).toEqual({
+      channels: [
+        {
+          channel: ServerExtendedSendingChannel.WhatsApp,
+          state: ServerSendingState.NotSetUp,
+          lastWorkedAt: null,
+          failingSince: null,
+          lastFailure: null,
+        },
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          lastWorkedAt: "2026-11-10T10:00:00.000Z",
+          failingSince: "2026-11-11T09:00:00.000Z",
+          lastFailure: "Unauthorized",
+        },
+      ],
+    });
+
+    // What the server remembers, never its settings: no bot token.
+    expect(JSON.stringify(result.body)).not.toContain(SECRET);
   });
 });
 

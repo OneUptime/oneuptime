@@ -67,6 +67,11 @@ import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDuty
 import OnCallDutyPolicyExecutionLogService from "./OnCallDutyPolicyExecutionLogService";
 import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTimeline";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
+/*
+ * Read when a person's page ends (onUpdateSuccess), never as this module
+ * loads: OnCallUndeliveredLevel reads through this service.
+ */
+import OnCallUndeliveredLevel from "../Utils/OnCall/OnCallUndeliveredLevel";
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
 import IncidentSeverityService from "./IncidentSeverityService";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
@@ -695,7 +700,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: ObjectID[],
+    updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
     if (onUpdate.updateBy.data.status) {
       //update the corresponding oncallTimeline.
@@ -808,6 +813,23 @@ export class Service extends DatabaseService<Model> {
           props: {
             isRoot: true,
           },
+        });
+      }
+
+      /*
+       * A person's page that has sent all it was going to - an SMS reported
+       * undelivered while their call was still to come, say, and then the
+       * call failed too - may leave its level with no page that can reach
+       * anybody: the level is looked at again, in the background, and its
+       * run moves on at once if so (OnCallUndeliveredLevel, #12945).
+       */
+      if (
+        onUpdate.updateBy.data.status ===
+          UserNotificationExecutionStatus.Completed ||
+        onUpdate.updateBy.data.status === UserNotificationExecutionStatus.Error
+      ) {
+        OnCallUndeliveredLevel.checkInBackground({
+          userOnCallLogIds: updatedItemIds,
         });
       }
     }

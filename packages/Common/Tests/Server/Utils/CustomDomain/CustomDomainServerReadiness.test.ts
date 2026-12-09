@@ -26,6 +26,7 @@ import {
   test,
 } from "@jest/globals";
 import crypto from "crypto";
+import { EventEmitter } from "events";
 
 /*
  * Whether a self-hosted server can serve a custom domain, checked before
@@ -240,7 +241,13 @@ describe("the readiness answer to a valid proof", () => {
       }),
     ).toEqual({
       proof: PROOF,
-      request: { host: "oneuptime.example.com", isHttps: true },
+      request: {
+        host: "oneuptime.example.com",
+        isHttps: true,
+        forwardedFor: 0,
+        proxyHeaders: [],
+        via: null,
+      },
     });
   });
 
@@ -250,7 +257,7 @@ describe("the readiness answer to a valid proof", () => {
         proof: PROOF,
         req: arrived({ headers: { host: "oneuptime.example.com" } }),
       })["request"],
-    ).toEqual({ host: "oneuptime.example.com", isHttps: false });
+    ).toMatchObject({ host: "oneuptime.example.com", isHttps: false });
   });
 
   test.each([
@@ -272,7 +279,7 @@ describe("the readiness answer to a valid proof", () => {
           proof: PROOF,
           req: arrived({ headers: { host: host } }),
         })["request"],
-      ).toEqual({ host: named, isHttps: false });
+      ).toMatchObject({ host: named, isHttps: false });
     },
   );
 
@@ -291,7 +298,7 @@ describe("the readiness answer to a valid proof", () => {
           proof: PROOF,
           req: arrived({ headers: headers }),
         })["request"],
-      ).toEqual({ host: null, isHttps: false });
+      ).toMatchObject({ host: null, isHttps: false });
     },
   );
 
@@ -306,7 +313,155 @@ describe("the readiness answer to a valid proof", () => {
           },
         }),
       })["request"],
-    ).toEqual({ host: "127.0.0.1", isHttps: false });
+    ).toMatchObject({ host: "127.0.0.1", isHttps: false });
+  });
+
+  /*
+   * The address check (#12976) tells the proxy in front apart by what it
+   * wrote on the way: how many addresses X-Forwarded-For held - one is
+   * OneUptime's own ingress's - the headers proxies write, by name only,
+   * and Via, which names them. Nothing else of the request.
+   */
+  test("says how many addresses X-Forwarded-For held, the proxies' own headers by name, and Via", () => {
+    expect(
+      CustomDomainServerReadiness.answerTo({
+        proof: PROOF,
+        req: arrived({
+          headers: {
+            host: "oneuptime.example.com",
+            "x-forwarded-for": "203.0.113.7, 10.0.0.2",
+            "cf-ray": "8f0c1d2e3f4a5b6c-AMS",
+            via: "1.1 varnish (Varnish/7.5)",
+            authorization: "Bearer secret",
+            cookie: "session=secret",
+          },
+          secure: true,
+        }),
+      })["request"],
+    ).toEqual({
+      host: "oneuptime.example.com",
+      isHttps: true,
+      forwardedFor: 2,
+      proxyHeaders: ["cf-ray", "via"],
+      via: "1.1 varnish (Varnish/7.5)",
+    });
+  });
+});
+
+/*
+ * The address check's bodies (#12976) go to the readiness address with a
+ * proof made minutes ago: the proof says when it was made, and a body is
+ * read only while it is fresh. Each is counted, and none kept.
+ */
+describe("a proof fresh enough to send a body with", () => {
+  const MADE_AT: Date = new Date("2026-12-06T10:00:00.000Z");
+
+  test("a proof made now says when it was made, and is still a proof", () => {
+    const proof: string = CustomDomainServerReadiness.createProof(MADE_AT);
+
+    expect(proof).toMatch(/^[0-9a-f]{32}\.[0-9a-f]{64}$/);
+    expect(parseInt(proof.slice(0, 12), 16)).toBe(MADE_AT.getTime());
+    expect(CustomDomainServerReadiness.isValidProof(proof)).toBe(true);
+  });
+
+  test("is fresh for 15 minutes, not before it was made, and only when valid", () => {
+    const proof: string = CustomDomainServerReadiness.createProof(MADE_AT);
+    const later: (minutes: number) => Date = (minutes: number): Date => {
+      return new Date(MADE_AT.getTime() + minutes * 60 * 1000);
+    };
+
+    expect(CustomDomainServerReadiness.isFreshProof(proof, MADE_AT)).toBe(true);
+    expect(CustomDomainServerReadiness.isFreshProof(proof, later(14))).toBe(
+      true,
+    );
+    expect(CustomDomainServerReadiness.isFreshProof(proof, later(16))).toBe(
+      false,
+    );
+    // A clock a few seconds behind the one that made it is no reason to refuse.
+    expect(CustomDomainServerReadiness.isFreshProof(proof, later(-0.5))).toBe(
+      true,
+    );
+    expect(CustomDomainServerReadiness.isFreshProof(proof, later(-5))).toBe(
+      false,
+    );
+
+    const [nonce] = proof.split(".") as [string];
+
+    expect(
+      CustomDomainServerReadiness.isFreshProof(
+        `${nonce}.${"0".repeat(64)}`,
+        MADE_AT,
+      ),
+    ).toBe(false);
+    expect(CustomDomainServerReadiness.isFreshProof(undefined, MADE_AT)).toBe(
+      false,
+    );
+  });
+
+  test("a proof of a random nonce, as made before, is not fresh", () => {
+    const nonce: string = "f".repeat(32);
+    const proof: string = `${nonce}.${crypto
+      .createHmac(
+        "sha256",
+        TokenSigningKey.deriveKey("custom-domain-readiness-proof"),
+      )
+      .update(`custom-domain-readiness:${nonce}`)
+      .digest("hex")}`;
+
+    expect(CustomDomainServerReadiness.isValidProof(proof)).toBe(true);
+    expect(CustomDomainServerReadiness.isFreshProof(proof, MADE_AT)).toBe(
+      false,
+    );
+  });
+});
+
+describe("a body sent to the readiness address", () => {
+  const bodyOf: (
+    chunks: Array<Buffer>,
+    ending: "end" | "aborted",
+  ) => ExpressRequest = (
+    chunks: Array<Buffer>,
+    ending: "end" | "aborted",
+  ): ExpressRequest => {
+    const stream: EventEmitter = new EventEmitter();
+
+    // After the reader listens, as a request's body comes.
+    setTimeout(() => {
+      for (const chunk of chunks) {
+        stream.emit("data", chunk);
+      }
+
+      stream.emit(ending);
+    }, 0);
+
+    return stream as unknown as ExpressRequest;
+  };
+
+  test("is counted as it comes, and none of it kept", async () => {
+    expect(
+      await CustomDomainServerReadiness.countBody(
+        bodyOf([Buffer.alloc(1000), Buffer.alloc(500)], "end"),
+        5000,
+      ),
+    ).toBe(1500);
+    expect(
+      await CustomDomainServerReadiness.countBody(bodyOf([], "end"), 5000),
+    ).toBe(0);
+  });
+
+  test("past the limit, or broken off, is no count", async () => {
+    expect(
+      await CustomDomainServerReadiness.countBody(
+        bodyOf([Buffer.alloc(4000), Buffer.alloc(4000)], "end"),
+        5000,
+      ),
+    ).toBeNull();
+    expect(
+      await CustomDomainServerReadiness.countBody(
+        bodyOf([Buffer.alloc(100)], "aborted"),
+        5000,
+      ),
+    ).toBeNull();
   });
 });
 
@@ -440,11 +595,42 @@ describe("the readiness check", () => {
 
     expect(certificates.outcome).toBe(CustomDomainReadinessOutcome.Warn);
     expect(describeReadinessCheckInEnglish(certificates)).toContain(
-      "LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart)",
+      "set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime",
     );
     expect(CustomDomainServerReadinessJSON.isReady(result)).toBe(true);
     expect(CustomDomainServerReadinessJSON.needsAttention(result)).toBe(true);
   });
+
+  /*
+   * The server makes and keeps its own key with either of these, and orders
+   * certificates with it (#12975): the check must not say it issues none.
+   */
+  test.each([
+    ["PROVISION_SSL", "true"],
+    ["CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt"],
+  ])(
+    "without a key but with %s=%s it passes",
+    async (variable: string, value: string) => {
+      delete process.env["LETS_ENCRYPT_ACCOUNT_KEY"];
+      const before: string | undefined = process.env[variable];
+      process.env[variable] = value;
+
+      try {
+        const result: CustomDomainServerReadinessResult =
+          await CustomDomainServerReadiness.check(REQUEST);
+
+        expect(
+          check(result, CustomDomainReadinessCheckId.FreeCertificates)?.outcome,
+        ).toBe(CustomDomainReadinessOutcome.Pass);
+      } finally {
+        if (before === undefined) {
+          delete process.env[variable];
+        } else {
+          process.env[variable] = before;
+        }
+      }
+    },
+  );
 
   test("an answer is kept a few minutes per target, and can be asked afresh", async () => {
     await CustomDomainServerReadiness.check(REQUEST);

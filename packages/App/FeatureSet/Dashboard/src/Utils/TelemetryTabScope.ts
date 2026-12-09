@@ -96,6 +96,8 @@ export const TELEMETRY_TAB_SCOPE_PARAM_NAMES: ReadonlyArray<string> = [
 export const TELEMETRY_TAB_PRESENTATION_PARAM_NAMES: ReadonlyArray<string> = [
   "page",
   "pageSize",
+  "sortBy",
+  "sortOrder",
   "view",
 ];
 

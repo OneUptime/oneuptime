@@ -88,6 +88,8 @@
         "member_joined_channel",
         "team_access_granted",
         "team_access_revoked",
+        "app_uninstalled",
+        "tokens_revoked",
         "app_mention",
         "message.im",
         "message.channels",

@@ -1138,10 +1138,11 @@ describe("the troubleshooting quotes what OneUptime says", () => {
 
 describe("the page's account of the network is the egress guard's", () => {
   test("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES is the switch the guard reads", () => {
+    // Read by the shared parser since #12876: true, in any case, turns it on.
     expect(
       readSource("Common/Server/Utils/DataSource/EgressGuard.ts"),
     ).toContain(
-      'process.env["DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES"] === "true"',
+      'parseBooleanEnvVar("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", false)',
     );
 
     for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {

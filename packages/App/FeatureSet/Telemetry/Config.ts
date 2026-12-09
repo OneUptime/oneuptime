@@ -1,35 +1,22 @@
 import os from "os";
 import { DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY } from "Common/Types/Rum/SessionReplay";
 import logger from "Common/Server/Utils/Logger";
+import { parseIntEnvVar } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 
-let concurrency: string | number = process.env["TELEMETRY_CONCURRENCY"] || 100;
-
-if (typeof concurrency === "string") {
-  const parsed: number = parseInt(concurrency, 10);
-  concurrency = !isNaN(parsed) && parsed > 0 ? parsed : 100;
-}
-
-export const TELEMETRY_CONCURRENCY: number = concurrency as number;
+export const TELEMETRY_CONCURRENCY: number = parseIntEnvVar(
+  "TELEMETRY_CONCURRENCY",
+  100,
+);
 
 type ParseBatchSizeFunction = (envKey: string, defaultValue: number) => number;
 
+// A whole number of at least 1, or the default, said when it is not (#12876).
 const parseBatchSize: ParseBatchSizeFunction = (
   envKey: string,
   defaultValue: number,
 ): number => {
-  const value: string | undefined = process.env[envKey];
-
-  if (!value) {
-    return defaultValue;
-  }
-
-  const parsed: number = parseInt(value, 10);
-
-  if (isNaN(parsed) || parsed <= 0) {
-    return defaultValue;
-  }
-
-  return parsed;
+  return parseIntEnvVar(envKey, defaultValue);
 };
 
 /*
@@ -91,7 +78,7 @@ export const TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE: number = parseBatchSize(
  * extraction block on the log ingest hot path without a code change.
  */
 export const TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED: boolean =
-  process.env["TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED"] !== "false";
+  parseBooleanEnvVar("TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED", true);
 
 /*
  * Coalesce same-monitor Incoming Request ingest jobs at enqueue time so an
@@ -108,7 +95,7 @@ export const TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED: boolean =
  * particular order.
  */
 export const INCOMING_REQUEST_INGEST_COALESCE_ENABLED: boolean =
-  process.env["INCOMING_REQUEST_INGEST_COALESCE_ENABLED"] !== "false";
+  parseBooleanEnvVar("INCOMING_REQUEST_INGEST_COALESCE_ENABLED", true);
 
 /*
  * Whether the queue zstd-codes an OTel body that came uncompressed - every
@@ -117,8 +104,10 @@ export const INCOMING_REQUEST_INGEST_COALESCE_ENABLED: boolean =
  * TELEMETRY_BODY_STORE_COMPRESS=false to store such bodies as they came,
  * without a code change.
  */
-export const TELEMETRY_BODY_STORE_COMPRESS: boolean =
-  process.env["TELEMETRY_BODY_STORE_COMPRESS"] !== "false";
+export const TELEMETRY_BODY_STORE_COMPRESS: boolean = parseBooleanEnvVar(
+  "TELEMETRY_BODY_STORE_COMPRESS",
+  true,
+);
 
 /*
  * A WHOLE NUMBER AN OPERATOR MAY SET, WITHIN BOUNDS (#10652).
@@ -275,36 +264,39 @@ export const TELEMETRY_LOCK_DURATION_MS: number = 10 * 60 * 1000;
  * SESSION_REPLAY_ENABLED_BY_DEFAULT, which controls whether a *recorder* is
  * told to record at all.
  */
-export const SESSION_REPLAY_INGEST_ENABLED: boolean =
-  process.env["SESSION_REPLAY_INGEST_ENABLED"] !== "false";
+export const SESSION_REPLAY_INGEST_ENABLED: boolean = parseBooleanEnvVar(
+  "SESSION_REPLAY_INGEST_ENABLED",
+  true,
+);
 
 /*
- * Whether a newly-configured deployment offers session replay at all.
+ * Whether this deployment offers session replay at all.
  *
- * Defaults to TRUE. Session replay is on out of the box, and this switch is
- * how an operator turns it OFF for the whole instance:
- * SESSION_REPLAY_ENABLED_BY_DEFAULT=false makes the config endpoint answer
+ * OFF unless set to true, the one default every way of running OneUptime
+ * ships (#12877): config.example.env's SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+ * on Docker Compose, the Helm chart's sessionReplay.enabledByDefault: false,
+ * and this expression when neither sets it. Off, the config endpoint answers
  * `enabled:false, directive:"stop"` for every application, so recorders
  * already live on customer pages stop recording rather than merely stopping
- * uploads.
+ * uploads, and the ingest path refuses what a stale recorder still sends.
  *
- * The comment here used to say the opposite - "defaults to FALSE, and stays
- * false on self-hosted installs" - and so did the self-hosted docs, which
- * told operators to set it to `true` to ENABLE the feature. Both described
- * the reverse of the one-line expression below, so an operator following the
- * docs performed a no-op believing they had enabled it, and the value that
- * actually does something (`false`) was documented nowhere.
+ * Why off: plan gating is a no-op when BILLING_ENABLED=false, so nothing
+ * stops a self-hosted install from running 100% sampling at long retention
+ * on a single ClickHouse node - and because replay is the fattest table, the
+ * capacity pruner could start dropping partitions, destroying that
+ * customer's logs and traces to make room for recordings. An operator turns
+ * it on once ClickHouse's disk and SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY
+ * are sized for it.
  *
- * The concern behind the old comment is real and unchanged: plan gating is a
- * no-op when BILLING_ENABLED=false, so nothing stops a self-hosted install
- * from running 100% sampling at long retention on a single ClickHouse node -
- * and because replay is the fattest table, the capacity pruner could start
- * dropping partitions, destroying that customer's logs and traces to make
- * room for recordings. SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY is the
- * bound for that, and the self-hosted docs now say so.
+ * Up to 18.4.0 this read `!== "false"`, so the code's default was on while
+ * the Compose template shipped off, and a Helm install, which set nothing,
+ * recorded end users' sessions without anyone deciding it should. Read in
+ * any letter case, so a TRUE written by hand still means on.
  */
-export const SESSION_REPLAY_ENABLED_BY_DEFAULT: boolean =
-  process.env["SESSION_REPLAY_ENABLED_BY_DEFAULT"] !== "false";
+export const SESSION_REPLAY_ENABLED_BY_DEFAULT: boolean = parseBooleanEnvVar(
+  "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+  false,
+);
 
 /*
  * Ask every browser recorder this deployment serves to print its decisions
@@ -323,8 +315,10 @@ export const SESSION_REPLAY_ENABLED_BY_DEFAULT: boolean =
  * only ever adds output, so a deployment that leaves it on records exactly
  * the same data it would have otherwise.
  */
-export const SESSION_REPLAY_DEBUG: boolean =
-  process.env["SESSION_REPLAY_DEBUG"] === "true";
+export const SESSION_REPLAY_DEBUG: boolean = parseBooleanEnvVar(
+  "SESSION_REPLAY_DEBUG",
+  false,
+);
 
 /*
  * Per-project chunk rate ceiling, enforced with a Redis counter so it holds
@@ -448,8 +442,10 @@ export const TELEMETRY_COMPATIBLE_INGEST_THREADS: number =
  * listener); set MQTT_INGEST_ENABLED=false to skip starting both the
  * TCP listener and the WebSocket endpoint without a code change.
  */
-export const MQTT_INGEST_ENABLED: boolean =
-  process.env["MQTT_INGEST_ENABLED"] !== "false";
+export const MQTT_INGEST_ENABLED: boolean = parseBooleanEnvVar(
+  "MQTT_INGEST_ENABLED",
+  true,
+);
 
 // Raw MQTT TCP listener port inside the app container.
 export const MQTT_INGEST_PORT: number = parseBatchSize(

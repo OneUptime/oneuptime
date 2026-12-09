@@ -7,6 +7,7 @@ import {
   SIGN_UP_SWITCH_TEST_ID,
 } from "./AuthenticationSwitchesCopy";
 import InviteSuggestionsCard from "./InviteSuggestionsCard";
+import MasterAdminTwoFactorCard from "./MasterAdminTwoFactorCard";
 import { SIGN_UP_WHILE_SSO_REQUIRED } from "../SSO/SsoSettingsCopy";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -22,7 +23,7 @@ import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 /*
- * Settings > Authentication: four instance-wide switches, each saving the
+ * Settings > Authentication: five instance-wide switches, each saving the
  * moment it is flipped (the shared ModelSwitchCard, through AdminModelAPI).
  * Each used to be a card whose Edit dialog held the one switch.
  *
@@ -36,6 +37,12 @@ import { useTranslation } from "react-i18next";
  *     MagicLink). Turned off, the sign-in page stops offering them and links
  *     already sent stop working. While the server requires SSO the sign-in
  *     page offers SSO alone, whatever it says, and a line under it says so.
+ *   - Two-Factor Authentication for Master Admins: "Require two-factor
+ *     authentication of every master admin", on while GlobalConfig.
+ *     requireTwoFactorAuthForMasterAdmins is true (#13125). Off until
+ *     turned on, and turning it on asks first: master admins without it
+ *     are signed out, and set it up at their next sign-in. A card of its
+ *     own (MasterAdminTwoFactorCard).
  *   - Project Creation: "Let users create projects", on while
  *     GlobalConfig.disableUserProjectCreation is false. Master admins can
  *     always create projects.
@@ -155,6 +162,8 @@ const Settings: FunctionComponent = (): ReactElement => {
         }}
         dataTestId={MAGIC_LINK_SWITCH_TEST_ID}
       />
+
+      <MasterAdminTwoFactorCard />
 
       <ModelSwitchCard<GlobalConfig>
         modelType={GlobalConfig}

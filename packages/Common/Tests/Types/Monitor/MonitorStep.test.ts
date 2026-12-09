@@ -127,6 +127,21 @@ describe("MonitorStep", () => {
         "Client certificate is required when a client private key is provided",
       );
     });
+
+    test("requires metricMonitor config for a Metrics monitor", () => {
+      const step: MonitorStep = MonitorStep.getDefaultMonitorStep({
+        ...DEFAULT_ARG,
+        monitorType: MonitorType.Metrics,
+      });
+      expect(MonitorStep.getValidationError(step, MonitorType.Metrics)).toBe(
+        null,
+      );
+
+      step.data!.metricMonitor = undefined;
+      expect(MonitorStep.getValidationError(step, MonitorType.Metrics)).toBe(
+        "Metric monitor configuration is required",
+      );
+    });
   });
 
   describe("id accessor", () => {

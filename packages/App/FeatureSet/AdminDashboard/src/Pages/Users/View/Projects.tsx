@@ -93,6 +93,8 @@ const UserProjects: FunctionComponent = (): ReactElement => {
     teamMemberId: ObjectID;
     // Their latest invitation email was not sent, on a server that sends email.
     isEmailNotSent: boolean;
+    // Sent, and their own mail server refused it (#13093).
+    isEmailBounced: boolean;
   } | null>(null);
 
   /*
@@ -109,19 +111,25 @@ const UserProjects: FunctionComponent = (): ReactElement => {
   const membershipsNotSent: InvitationEmailsNotSent =
     useInvitationEmailsNotSent(!cannotSendEmail, { isAcrossProjects: true });
 
-  // A pending row's Get Invitation Link, with whether its email was not sent.
+  /*
+   * A pending row's Get Invitation Link, with whether its email was not
+   * sent, and whether it was sent and bounced (#13093).
+   */
   type OpenInvitationLinkFunction = (
     teamMemberId: ObjectID,
     isEmailNotSent: boolean,
+    isEmailBounced: boolean,
   ) => void;
 
   const openInvitationLink: OpenInvitationLinkFunction = (
     teamMemberId: ObjectID,
     isEmailNotSent: boolean,
+    isEmailBounced: boolean,
   ): void => {
     setInvitationLinkFor({
       teamMemberId: teamMemberId,
       isEmailNotSent: !cannotSendEmail && isEmailNotSent,
+      isEmailBounced: !cannotSendEmail && isEmailBounced,
     });
   };
 
@@ -259,6 +267,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                 openInvitationLink(
                   teamMemberId,
                   Boolean(projectsNotSent.getNotSent(item)),
+                  projectsNotSent.getNotSent(item)?.isBounced === true,
                 );
               },
             }),
@@ -476,6 +485,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                 openInvitationLink(
                   teamMemberId,
                   Boolean(membershipsNotSent.getNotSent(item)),
+                  membershipsNotSent.getNotSent(item)?.isBounced === true,
                 );
               },
             }),
@@ -604,6 +614,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
           <InvitationLinkModal
             teamMemberId={invitationLinkFor.teamMemberId}
             isEmailNotSent={invitationLinkFor.isEmailNotSent}
+            isEmailBounced={invitationLinkFor.isEmailBounced}
             onClose={() => {
               setInvitationLinkFor(null);
             }}
@@ -658,6 +669,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                 setInvitationLinkFor({
                   teamMemberId: teamMember.id,
                   isEmailNotSent: false,
+                  isEmailBounced: false,
                 });
               }
             }}

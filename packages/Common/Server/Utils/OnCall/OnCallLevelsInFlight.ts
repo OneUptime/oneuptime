@@ -99,9 +99,15 @@ export class OnCallLevels {
    */
   public readonly RESUME_AFTER_MS: number = 2 * 60 * 1000;
 
-  // The level in flight of each of `runIds` that has one, by its id: one round trip.
+  /*
+   * The level in flight of each of `runIds` that has one, by its id: one
+   * round trip. A read that fails reads as none in flight - unless
+   * `throwOnError`, for a caller to whom "none" is a go-ahead
+   * (OnCallUndeliveredLevel): then it throws.
+   */
   public async read(
     runIds: Array<ObjectID | null | undefined>,
+    options?: { throwOnError?: boolean | undefined } | undefined,
   ): Promise<Map<string, OnCallLevelInFlight>> {
     const levels: Map<string, OnCallLevelInFlight> = new Map();
     const keys: Array<string> = runIds
@@ -132,6 +138,10 @@ export class OnCallLevels {
         }
       });
     } catch (err) {
+      if (options?.throwOnError) {
+        throw err;
+      }
+
       logger.debug(
         `Could not read the escalation levels in flight of a page of on-call runs; resuming none of them: ${err}`,
       );

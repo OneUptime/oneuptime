@@ -144,6 +144,19 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
       stagingError = error;
     }
 
+    /*
+     * The cutoff could not be read: the days are staged (every day of the
+     * window, as none is known to be before it), so the usage pages show
+     * them, and nothing is charged. A later report that reads the cutoff
+     * waives the days before it above, and only then charges the rest. A
+     * day that failed to stage was logged where it failed; the cutoff is
+     * what keeps the whole product from being charged, so it is what the
+     * report is told.
+     */
+    if (authorization.telemetryBillingStartError !== undefined) {
+      throw authorization.telemetryBillingStartError;
+    }
+
     await this.reportUnreportedUsage(projectId, liveAuthorization, options);
 
     if (stagingError) {

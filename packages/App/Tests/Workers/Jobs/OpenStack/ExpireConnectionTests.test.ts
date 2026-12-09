@@ -105,14 +105,14 @@ describe("OpenStack:ExpireConnectionTests", () => {
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("a tick that fails is logged, never thrown into the scheduler", async () => {
+  test("a tick that fails is logged, and fails the run: the next tick tries again", async () => {
     service.expireStaleTests.mockRejectedValue(
       new Error("database is gone") as never,
     );
 
-    await expect(
-      mockCapturedJobs[JOB_NAME]!.handler(),
-    ).resolves.toBeUndefined();
+    await expect(mockCapturedJobs[JOB_NAME]!.handler()).rejects.toThrow(
+      "database is gone",
+    );
     expect(mockedLogger.error).toHaveBeenCalledWith(
       "OpenStack:ExpireConnectionTests cron failed: database is gone",
     );

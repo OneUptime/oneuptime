@@ -731,4 +731,157 @@ describe("inline sidebar filter (#11991)", () => {
 
     expect(screen.queryByTestId("side-menu-filter")).toBeNull();
   });
+
+  test("wraps leading search icon in a vertically centered start-aligned span instead of absolute on Icon", async () => {
+    await renderAt(
+      "/settings",
+      <SideMenu
+        sections={SETTINGS_SECTIONS}
+        filterPlaceholder="Filter settings…"
+      />,
+    );
+
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+    const wrapper: HTMLElement | null = filterInput.parentElement;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveClass("group", "relative");
+
+    const iconWrapper: HTMLElement | null = wrapper!.querySelector(
+      "span[aria-hidden='true']",
+    );
+    expect(iconWrapper).not.toBeNull();
+    expect(iconWrapper).toHaveClass(
+      "pointer-events-none",
+      "absolute",
+      "inset-y-0",
+      "start-0",
+      "flex",
+      "items-center",
+    );
+
+    const iconSvg: SVGElement | null = iconWrapper!.querySelector("svg");
+    expect(iconSvg).not.toBeNull();
+    expect(iconSvg!.getAttribute("class") || "").not.toContain("absolute");
+  });
+
+  test("uses logical RTL spacing, strips ellipsis from aria-label, and adjusts end padding when query is typed", async () => {
+    await renderAt(
+      "/settings",
+      <SideMenu
+        sections={SETTINGS_SECTIONS}
+        filterPlaceholder="Filter settings…"
+      />,
+    );
+
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+    expect(filterInput).toHaveAttribute("aria-label", "Filter settings");
+    expect(filterInput).toHaveAttribute("data-unsaved-changes-ignore");
+    expect(filterInput).toHaveClass("ps-9", "pe-3");
+    expect(screen.queryByTestId("side-menu-filter-clear")).toBeNull();
+
+    fireEvent.change(filterInput, { target: { value: "sso" } });
+    expect(filterInput).toHaveClass("ps-9", "pe-8");
+
+    const clearButton: HTMLElement = screen.getByTestId(
+      "side-menu-filter-clear",
+    );
+    expect(clearButton).toHaveClass("absolute", "inset-y-0", "end-1.5");
+    expect(clearButton).toHaveAttribute("aria-label", "Clear filter");
+  });
+
+  test("clears filter query on Escape and restores collapsed sections", async () => {
+    await renderAt(
+      "/settings",
+      <SideMenu
+        sections={SETTINGS_SECTIONS}
+        filterPlaceholder="Filter settings…"
+      />,
+    );
+
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+
+    // Pressing Escape while already empty leaves default state unchanged.
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(isExpanded("Basic")).toBe(true);
+    expect(isExpanded("Security")).toBe(false);
+
+    fireEvent.change(filterInput, { target: { value: "scim" } });
+    expect(isExpanded("Security")).toBe(true);
+
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(filterInput).toHaveValue("");
+    expect(isExpanded("Basic")).toBe(true);
+    expect(isExpanded("Security")).toBe(false);
+    expect(isExpanded("Advanced")).toBe(false);
+  });
+
+  test("returns focus to the filter input when cleared via clear button or empty-state action", async () => {
+    await renderAt(
+      "/settings",
+      <SideMenu
+        sections={SETTINGS_SECTIONS}
+        filterPlaceholder="Filter settings…"
+      />,
+    );
+
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+    fireEvent.change(filterInput, { target: { value: "sso" } });
+
+    const clearButton: HTMLElement = screen.getByTestId(
+      "side-menu-filter-clear",
+    );
+    fireEvent.click(clearButton);
+    expect(filterInput).toHaveValue("");
+    expect(document.activeElement).toBe(filterInput);
+
+    // Clear from empty-match state also returns focus to the input.
+    fireEvent.change(filterInput, { target: { value: "no-such-setting" } });
+    const emptyState: HTMLElement = screen.getByTestId(
+      "side-menu-filter-empty",
+    );
+    const emptyClearButton: HTMLElement | null =
+      emptyState.querySelector("button");
+    expect(emptyClearButton).not.toBeNull();
+    fireEvent.click(emptyClearButton!);
+    expect(filterInput).toHaveValue("");
+    expect(document.activeElement).toBe(filterInput);
+  });
+
+  test("matches section titles as well as item subtitles and group labels, and works in mobile menu", async () => {
+    const richSections: Array<SideMenuSectionProps> = [
+      {
+        title: "Security",
+        defaultCollapsed: true,
+        items: [
+          {
+            link: { title: "SAML", to: new Route("/settings/saml") },
+            subtitle: "Enterprise identity provider",
+            groupLabel: "Access",
+          },
+          {
+            link: { title: "SCIM", to: new Route("/settings/scim") },
+          },
+        ],
+      },
+    ];
+
+    setViewportWidth(PHONE_WIDTH);
+    await renderAt(
+      "/settings",
+      <SideMenu sections={richSections} filterPlaceholder="Filter settings…" />,
+    );
+
+    fireEvent.click(screen.getByTestId("mobile-sidemenu-toggle"));
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+
+    // Matches subtitle
+    fireEvent.change(filterInput, { target: { value: "identity provider" } });
+    expect(screen.getByRole("link", { name: /SAML/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "SCIM" })).toBeNull();
+
+    // Matches section title (reveals all items in the section)
+    fireEvent.change(filterInput, { target: { value: "security" } });
+    expect(screen.getByRole("link", { name: /SAML/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "SCIM" })).toBeInTheDocument();
+  });
 });

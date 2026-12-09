@@ -51,6 +51,7 @@ import {
   buildSpanPanelLogQuery,
 } from "../../Utils/TraceCorrelatedSignals";
 import LlmSpanPanel from "./LlmSpanPanel";
+import CompactStackTrace from "../Exceptions/CompactStackTrace";
 import SpanPodExceptions from "./TraceDetail/SpanPodExceptions";
 import SpanPodLogs from "./TraceDetail/SpanPodLogs";
 import { getPodNameFromSpanAttributes } from "../../Utils/TracePodLogs";
@@ -903,7 +904,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                                   {message}
                                 </span>
                               )}
-                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-red-400">
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-red-700">
                                 {exception.exceptionType && (
                                   <span className="font-mono">
                                     {exception.exceptionType}
@@ -930,6 +931,11 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                               </Link>
                             )}
                           </div>
+                          {exception.stackTrace && (
+                            <CompactStackTrace
+                              stackTrace={exception.stackTrace}
+                            />
+                          )}
                         </li>
                       );
                     },
@@ -1120,11 +1126,13 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
 
               {attributesView === "list" &&
                 attributeEntries.length > ATTRIBUTE_FILTER_THRESHOLD && (
-                  <div className="relative">
-                    <Icon
-                      icon={IconProp.Search}
-                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-                    />
+                  <div className="group relative">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                    >
+                      <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+                    </span>
                     <input
                       data-unsaved-changes-ignore
                       data-testid="span-attributes-filter-input"
@@ -1138,7 +1146,7 @@ const SpanDetailsPanel: FunctionComponent<SpanDetailsPanelProps> = (
                         attributeEntries.length,
                       )}
                       aria-label={translator.translateText("Filter attributes")}
-                      className="w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-2 text-xs text-gray-800 placeholder-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                      className="w-full rounded-md border border-gray-200 bg-white py-1.5 ps-8 pe-2.5 text-xs text-gray-800 placeholder-gray-400 transition-colors focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
                       onChange={(
                         event: React.ChangeEvent<HTMLInputElement>,
                       ) => {

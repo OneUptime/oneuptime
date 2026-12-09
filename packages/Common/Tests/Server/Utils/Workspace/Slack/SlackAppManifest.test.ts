@@ -475,6 +475,9 @@ const EVENT_SCOPES: Record<string, Array<string>> = {
   // An admin adding OneUptime's organization-wide installation to workspaces, or removing it: no scope.
   team_access_granted: [],
   team_access_revoked: [],
+  // The app uninstalled, or its bot's token revoked: no scope (#12939).
+  app_uninstalled: [],
+  tokens_revoked: [],
 };
 
 // Where the server calls Slack: the workspace utilities, and the Slack routes.

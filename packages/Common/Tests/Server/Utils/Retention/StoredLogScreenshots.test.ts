@@ -1564,6 +1564,7 @@ describe("a run: when a table is done", () => {
     expect(database.statements).toHaveLength(1);
     expect(database.statements[0]!.kind).toBe("markers");
     expect(summary).toEqual({
+      tables: 0,
       rowsRead: 0,
       rowsTooBigToRead: 0,
       rowsCleared: 0,
@@ -1905,6 +1906,8 @@ describe("a run: failures", () => {
       await StoredLogScreenshots.run();
 
     expect(summary.failedTables).toBe(1);
+    // Of the tables the run worked on: the job says "1 of N tables failed" (#13052).
+    expect(summary.tables).toBe(ALL_TABLES.length);
     expect(summary.finishedTables).toEqual(
       ALL_TABLES.filter((each: StoredLogTable): boolean => {
         return each !== StoredLogTable.Alert;

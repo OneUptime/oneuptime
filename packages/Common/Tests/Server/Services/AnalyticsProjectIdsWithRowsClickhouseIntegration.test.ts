@@ -2,18 +2,24 @@ import {
   setTimeout as nodeSetTimeout,
   clearTimeout as nodeClearTimeout,
 } from "timers";
-import { createClient, ClickHouseClient } from "@clickhouse/client";
+import {
+  createClient,
+  ClickHouseClient,
+  QueryParams,
+} from "@clickhouse/client";
+import AnalyticsDatabaseService from "../../../Server/Services/AnalyticsDatabaseService";
 import LogService from "../../../Server/Services/LogService";
 import MetricService from "../../../Server/Services/MetricService";
+import { TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES } from "../../../Server/Services/TelemetryUsageBillingService";
 import {
   ClickhousePassword,
   ClickhouseUsername,
 } from "../../../Server/EnvironmentConfig";
 import { getClickhouseDatabaseName } from "../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
-import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import ServiceType from "../../../Types/Telemetry/ServiceType";
 import {
   afterAll,
   beforeAll,
@@ -22,6 +28,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 
 /*
  * WHICH PROJECTS OF A PAGE HAVE TELEMETRY, READ BY A REAL CLICKHOUSE (#12340).
@@ -36,9 +43,12 @@ import {
  *   - a project is found by a row anywhere in the window, both ends
  *     included, and not by rows before or after it;
  *   - a project with no rows, or only rows never billed (an excluded
- *     metric name), is not found;
+ *     metric name, a monitor's readings), is not found; a row of no
+ *     resource type, written before types were recorded, is billed;
  *   - the read stays within the asked projects' granules: a busy project
- *     beside them, not asked about, costs it nothing.
+ *     beside them, not asked about, costs it nothing;
+ *   - a page that holds more rows than the one read takes is refused by
+ *     ClickHouse, and each of its projects is asked on its own (#13448).
  *
  * Opt in against a local ClickHouse server, for example
  *   docker run --rm -d --name <a name of your own> -p 127.0.0.1:8194:8123 -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7.38.18
@@ -75,6 +85,9 @@ const PROJECT_NEVER_BILLED: ObjectID = new ObjectID(
 const PROJECT_BUSY: ObjectID = new ObjectID(
   "0192f1a0-0000-7000-8000-000000012347",
 );
+const PROJECT_MONITORS: ObjectID = new ObjectID(
+  "0192f1a0-0000-7000-8000-000000012348",
+);
 
 const NEVER_BILLED_NAME: string = "oneuptime.session_replay.budget";
 const BUSY_ROWS: number = 300_000;
@@ -88,58 +101,76 @@ const queryIds: Array<string> = [];
 // The database the product's statements name, swapped for this suite's own.
 const defaultDatabase: string = getClickhouseDatabaseName();
 
-async function run(statement: Statement | string): Promise<Array<JSONObject>> {
-  const id: string = `projects_with_rows_${queryIds.length}_${Date.now()}`;
-  queryIds.push(id);
+/*
+ * The ClickHouse client the services read through (getDatabaseClient): this
+ * suite's server, the product's database swapped for this suite's own, and
+ * each read under a query id to find it by in the query log. Everything
+ * else - the settings a read is sent with, how its answer and its errors are
+ * read - is the product's own executeQuery.
+ */
+const suiteClient: { query: (params: QueryParams) => Promise<unknown> } = {
+  query: (params: QueryParams): Promise<unknown> => {
+    const id: string = `projects_with_rows_${queryIds.length}_${Date.now()}`;
+    queryIds.push(id);
 
-  const isStatement: boolean = statement instanceof Statement;
-  const query: string = (
-    isStatement ? (statement as Statement).query : (statement as string)
-  )
-    .split(`${defaultDatabase}.`)
-    .join(`${database}.`);
+    const queryParams: Record<string, unknown> = Object.fromEntries(
+      Object.entries(params.query_params || {}).map(
+        ([key, value]: [string, unknown]): [string, unknown] => {
+          return [key, value === defaultDatabase ? database : value];
+        },
+      ),
+    );
 
-  const queryParams: Record<string, unknown> = isStatement
-    ? Object.fromEntries(
-        Object.entries((statement as Statement).query_params).map(
-          ([key, value]: [string, unknown]): [string, unknown] => {
-            return [key, value === defaultDatabase ? database : value];
-          },
-        ),
-      )
-    : {};
-
-  const result: { json: () => Promise<unknown> } = await client.query({
-    query: query,
-    query_params: queryParams,
-    query_id: id,
-    format: "JSON",
-  });
-
-  return ((await result.json()) as { data: Array<JSONObject> }).data;
-}
+    return client.query({
+      ...params,
+      query: params.query.split(`${defaultDatabase}.`).join(`${database}.`),
+      query_params: queryParams,
+      query_id: id,
+    });
+  },
+};
 
 async function lastReadRows(): Promise<number> {
+  return (await readOf(queryIds[queryIds.length - 1] || "")).readRows;
+}
+
+interface Read {
+  readRows: number;
+  // ClickHouse's code for the failure that ended it, or 0.
+  exceptionCode: number;
+}
+
+// How a statement ended, as ClickHouse's query log has it.
+async function readOf(queryId: string): Promise<Read> {
   await client.command({ query: "SYSTEM FLUSH LOGS" });
 
   const rows: Array<JSONObject> = (
     (await (
       await client.query({
-        query: `SELECT read_rows FROM system.query_log WHERE query_id = {id:String} AND type = 'QueryFinish'`,
-        query_params: { id: queryIds[queryIds.length - 1] || "" },
+        query: `SELECT read_rows, exception_code FROM system.query_log WHERE query_id = {id:String} AND type != 'QueryStart'`,
+        query_params: { id: queryId },
         format: "JSON",
       })
     ).json()) as { data: Array<JSONObject> }
   ).data;
 
-  return Number(rows[0]?.["read_rows"] || 0);
+  return {
+    readRows: Number(rows[0]?.["read_rows"] || 0),
+    exceptionCode: Number(rows[0]?.["exception_code"] || 0),
+  };
 }
 
-function logRow(projectId: ObjectID, at: Date): JSONObject {
+// A row of no resource type: written before types were recorded.
+function logRow(
+  projectId: ObjectID,
+  at: Date,
+  type: string | null = null,
+): JSONObject {
   return {
     projectId: projectId.toString(),
     time: OneUptimeDate.toClickhouseDateTime(at),
     primaryEntityId: ObjectID.generate().toString(),
+    primaryEntityType: type,
   };
 }
 
@@ -184,14 +215,15 @@ integration(
       /*
        * The columns the read touches, keyed as the models key them: Log by
        * (projectId, time, primaryEntityId), Metric by (projectId, name,
-       * primaryEntityId, time), both partitioned by day. The product writes
-       * its DDL ON CLUSTER, behind a Distributed table, which needs a Keeper
-       * this container does not run.
+       * primaryEntityId, time), both partitioned by day, with the set skip
+       * index on the resource's type. The product writes its DDL ON
+       * CLUSTER, behind a Distributed table, which needs a Keeper this
+       * container does not run.
        */
       for (const query of [
         `CREATE DATABASE ${database}`,
-        `CREATE TABLE ${database}.LogItemV3 (projectId String, time DateTime64(9), primaryEntityId String) ENGINE = MergeTree PARTITION BY toYYYYMMDD(time) PRIMARY KEY (projectId, time, primaryEntityId) ORDER BY (projectId, time, primaryEntityId)`,
-        `CREATE TABLE ${database}.MetricItemV3 (projectId String, name String, primaryEntityId String, time DateTime64(9)) ENGINE = MergeTree PARTITION BY toYYYYMMDD(time) PRIMARY KEY (projectId, name, primaryEntityId, time) ORDER BY (projectId, name, primaryEntityId, time)`,
+        `CREATE TABLE ${database}.LogItemV3 (projectId String, time DateTime64(9), primaryEntityId String, primaryEntityType LowCardinality(Nullable(String)), INDEX idx_service_type primaryEntityType TYPE set(10) GRANULARITY 4) ENGINE = MergeTree PARTITION BY toYYYYMMDD(time) PRIMARY KEY (projectId, time, primaryEntityId) ORDER BY (projectId, time, primaryEntityId)`,
+        `CREATE TABLE ${database}.MetricItemV3 (projectId String, name String, primaryEntityId String, primaryEntityType LowCardinality(Nullable(String)), time DateTime64(9), INDEX idx_service_type primaryEntityType TYPE set(5) GRANULARITY 4) ENGINE = MergeTree PARTITION BY toYYYYMMDD(time) PRIMARY KEY (projectId, name, primaryEntityId, time) ORDER BY (projectId, name, primaryEntityId, time)`,
       ]) {
         await client.command({ query: query });
       }
@@ -206,6 +238,17 @@ integration(
           // A moment before the window, and today, after it.
           logRow(PROJECT_OUTSIDE, new Date("2026-11-25T23:59:59.999Z")),
           logRow(PROJECT_OUTSIDE, new Date("2026-12-03T00:00:00.000Z")),
+          // A monitor's and an incident's readings, never billed.
+          logRow(
+            PROJECT_MONITORS,
+            new Date("2026-11-27T06:00:00.000Z"),
+            ServiceType.Monitor,
+          ),
+          logRow(
+            PROJECT_MONITORS,
+            new Date("2026-12-01T06:00:00.000Z"),
+            ServiceType.Incident,
+          ),
         ],
         format: "JSONEachRow",
       });
@@ -229,21 +272,13 @@ integration(
 
       // A busy project beside them: rows all through the window.
       await client.command({
-        query: `INSERT INTO ${database}.LogItemV3 SELECT '${PROJECT_BUSY.toString()}', toDateTime64('2026-11-26 00:00:00', 9, 'UTC') + toIntervalMillisecond(number * 2016), generateUUIDv4() FROM numbers(${BUSY_ROWS})`,
+        query: `INSERT INTO ${database}.LogItemV3 (projectId, time, primaryEntityId, primaryEntityType) SELECT '${PROJECT_BUSY.toString()}', toDateTime64('2026-11-26 00:00:00', 9, 'UTC') + toIntervalMillisecond(number * 2016), generateUUIDv4(), '${ServiceType.OpenTelemetry}' FROM numbers(${BUSY_ROWS})`,
       });
 
       for (const service of [LogService, MetricService]) {
-        jest.spyOn(service, "executeQuery").mockImplementation((async (
-          statement: Statement | string,
-        ): Promise<unknown> => {
-          const data: Array<JSONObject> = await run(statement);
-
-          return {
-            json: (): Promise<unknown> => {
-              return Promise.resolve({ data });
-            },
-          };
-        }) as never);
+        jest
+          .spyOn(service as never, "getDatabaseClient" as never)
+          .mockReturnValue(suiteClient as never);
       }
     });
 
@@ -340,6 +375,104 @@ integration(
 
       expect(idsOf(found)).toEqual([PROJECT_BUSY.toString()]);
       expect(await lastReadRows()).toBeLessThanOrEqual(BUSY_ROWS + 10 * 8192);
+    });
+
+    test("a project of only a monitor's readings is not found while the types never billed are left out; a row of no type is", async () => {
+      const asked: Array<ObjectID> = [
+        PROJECT_LOGS,
+        PROJECT_AT_START,
+        PROJECT_MONITORS,
+        PROJECT_EMPTY,
+      ];
+
+      // PROJECT_LOGS' and PROJECT_AT_START's rows have no type.
+      expect(
+        idsOf(
+          await LogService.getProjectIdsWithRows({
+            projectIds: asked,
+            timestampColumnName: "time",
+            startDate: WINDOW_START,
+            endDate: WINDOW_END,
+            excludeEntityTypes: [...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES],
+          }),
+        ),
+      ).toEqual([PROJECT_LOGS.toString(), PROJECT_AT_START.toString()].sort());
+
+      expect(
+        idsOf(
+          await LogService.getProjectIdsWithRows({
+            projectIds: asked,
+            timestampColumnName: "time",
+            startDate: WINDOW_START,
+            endDate: WINDOW_END,
+          }),
+        ),
+      ).toEqual(
+        [
+          PROJECT_LOGS.toString(),
+          PROJECT_AT_START.toString(),
+          PROJECT_MONITORS.toString(),
+        ].sort(),
+      );
+    });
+
+    test("a page holding more rows than the one read takes is stopped with TOO_MANY_ROWS, and each of its projects asked on its own (#13448)", async () => {
+      /*
+       * The one read's bound is 100 million rows, or the operator's lower
+       * CLICKHOUSE_READ_MAX_ROWS_TO_READ: here, a sixth of the busy
+       * project's week, as a project sending a billion rows a day is to
+       * the real one.
+       */
+      const bound: number = BUSY_ROWS / 6;
+      const maxRows: SpyInstance<
+        typeof AnalyticsDatabaseService.getProjectIdsReadMaxRows
+      > = jest
+        .spyOn(AnalyticsDatabaseService, "getProjectIdsReadMaxRows")
+        .mockReturnValue(bound);
+
+      try {
+        const statementsBefore: number = queryIds.length;
+
+        const found: Set<string> = await LogService.getProjectIdsWithRows({
+          projectIds: [
+            PROJECT_BUSY,
+            PROJECT_LOGS,
+            PROJECT_AT_END,
+            PROJECT_OUTSIDE,
+            PROJECT_MONITORS,
+            PROJECT_EMPTY,
+          ],
+          timestampColumnName: "time",
+          startDate: WINDOW_START,
+          endDate: WINDOW_END,
+          excludeEntityTypes: [...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES],
+        });
+
+        expect(idsOf(found)).toEqual(
+          [
+            PROJECT_BUSY.toString(),
+            PROJECT_LOGS.toString(),
+            PROJECT_AT_END.toString(),
+          ].sort(),
+        );
+
+        // The one read, stopped, then the projects' first rows: one statement.
+        expect(queryIds.length - statementsBefore).toBe(2);
+
+        /*
+         * TOO_MANY_ROWS, once that many rows were read: held until the query
+         * was done (http_wait_end_of_query), the stop came as the error, and
+         * no project's rows were taken from the part it had read.
+         */
+        expect((await readOf(queryIds[statementsBefore]!)).exceptionCode).toBe(
+          158,
+        );
+        expect(
+          (await readOf(queryIds[statementsBefore + 1]!)).exceptionCode,
+        ).toBe(0);
+      } finally {
+        maxRows.mockRestore();
+      }
     });
   },
 );

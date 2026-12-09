@@ -77,6 +77,7 @@ import FeedApiKeyActorUtil, {
 } from "../Utils/Feed/FeedApiKeyActor";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
+import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 
 /*
  * The project's two linked alert switches: acknowledge linked alerts when the
@@ -182,6 +183,46 @@ export function getLinkedAlertStateTargets(data: {
  * stops its paging). An alert is never moved backwards and never "moved" to
  * where it already is: anything at or past the target is left untouched.
  */
+export function readResolveIncidentWhenAllLinkedAlertsResolved(
+  project:
+    | Pick<Project, "resolveIncidentWhenAllLinkedAlertsResolved">
+    | null
+    | undefined,
+): boolean {
+  return project?.resolveIncidentWhenAllLinkedAlertsResolved === true;
+}
+
+/*
+ * Pure decision: should an open incident auto-resolve given its linked
+ * alerts' current state orders and the project's resolved alert state order?
+ * Requires at least one linked alert, and EVERY linked alert must have a
+ * known state order at or past `resolvedAlertStateOrder`.
+ */
+export function areAllLinkedAlertsResolved(data: {
+  linkedAlertIds: Array<string>;
+  alertStateOrderByAlertId: Map<string, number | undefined>;
+  resolvedAlertStateOrder: number | undefined;
+}): boolean {
+  if (
+    data.resolvedAlertStateOrder === undefined ||
+    data.linkedAlertIds.length === 0
+  ) {
+    return false;
+  }
+
+  for (const alertId of data.linkedAlertIds) {
+    const order: number | undefined = data.alertStateOrderByAlertId.get(
+      alertId.trim().toLowerCase(),
+    );
+
+    if (order === undefined || order < data.resolvedAlertStateOrder) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function chooseLinkedAlertTargetState<
   TState extends { order?: number | undefined },
 >(data: {
@@ -843,6 +884,15 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
+     * Keep Incident.linkedAlertCount in sync whenever a link is created.
+     * Never fails the link if the denormalized counter write errors.
+     */
+    await this.refreshLinkedAlertCount({
+      projectId: projectId,
+      incidentId: incidentId,
+    });
+
+    /*
      * Linking an alert to an incident that is already acknowledged or
      * resolved brings the alert along, when the project asks for it.
      * Fire-and-forget: it never fails, or slows down, the link.
@@ -925,10 +975,20 @@ export class Service extends ProjectReferencesService<Model> {
     const actorUserId: ObjectID | undefined =
       onDelete.deleteBy.deletedByUser?.id || onDelete.deleteBy.props.userId;
 
+    const affectedIncidents: Map<
+      string,
+      { projectId: ObjectID; incidentId: ObjectID }
+    > = new Map();
+
     for (const link of carried) {
       if (!deletedIds.has(normalizeId(link.id))) {
         continue;
       }
+
+      affectedIncidents.set(normalizeId(link.incidentId), {
+        projectId: link.projectId,
+        incidentId: link.incidentId,
+      });
 
       try {
         await this.createLinkFeedItems({
@@ -948,6 +1008,10 @@ export class Service extends ProjectReferencesService<Model> {
           } as LogAttributes,
         );
       }
+    }
+
+    for (const entry of affectedIncidents.values()) {
+      await this.refreshLinkedAlertCount(entry);
     }
 
     return onDelete;
@@ -2950,6 +3014,331 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return held;
+  }
+
+  /*
+   * Recomputes and writes Incident.linkedAlertCount from the live
+   * IncidentAlert rows for one incident. Uses a hook-free column update so
+   * linking/unlinking never fires Incident update workflows or audit noise.
+   * Never throws into the caller.
+   */
+  @CaptureSpan()
+  public async refreshLinkedAlertCount(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+  }): Promise<number> {
+    try {
+      const count: number = (
+        await this.countBy({
+          query: {
+            projectId: data.projectId,
+            incidentId: data.incidentId,
+          },
+          props: {
+            isRoot: true,
+          },
+        })
+      ).toNumber();
+
+      await IncidentService.getRepository()
+        .createQueryBuilder()
+        .update(Incident)
+        .set({
+          linkedAlertCount: count,
+        } as QueryDeepPartialEntity<Incident>)
+        .where('"_id" = :id', { id: data.incidentId.toString() })
+        .andWhere('"projectId" = :projectId', {
+          projectId: data.projectId.toString(),
+        })
+        .execute();
+
+      return count;
+    } catch (error) {
+      logger.error(
+        `IncidentAlertService could not refresh linkedAlertCount for incident ${data.incidentId.toString()}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+
+      return 0;
+    }
+  }
+
+  /*
+   * Opt-in reverse lifecycle sync: when an alert transitions to a resolved
+   * state and the project has `resolveIncidentWhenAllLinkedAlertsResolved`
+   * turned on, check every open incident linked to that alert; if every
+   * linked alert of an incident is now resolved (and it has at least one),
+   * resolve that incident automatically.
+   *
+   * Never runs on unlink or delete, never loops with the forward
+   * `resolveLinkedAlertsWhenIncidentResolved` switch (all alerts are already
+   * resolved), and never throws into the alert state change path.
+   */
+  @CaptureSpan()
+  public async resolveLinkedIncidentsIfAllAlertsResolved(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+  }): Promise<Array<ObjectID>> {
+    const resolvedIncidentIds: Array<ObjectID> = [];
+    const logAttributes: LogAttributes = {
+      projectId: data.projectId.toString(),
+      alertId: data.alertId.toString(),
+    } as LogAttributes;
+
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: data.projectId,
+        select: {
+          resolveIncidentWhenAllLinkedAlertsResolved: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!readResolveIncidentWhenAllLinkedAlertsResolved(project)) {
+        return resolvedIncidentIds;
+      }
+
+      const linksForAlert: Array<Model> = await this.findBy({
+        query: {
+          projectId: data.projectId,
+          alertId: data.alertId,
+        },
+        select: {
+          incidentId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const incidentIds: Array<ObjectID> = uniqueIds(
+        linksForAlert.map((link: Model): ObjectID | undefined => {
+          return link.incidentId;
+        }),
+      );
+
+      if (incidentIds.length === 0) {
+        return resolvedIncidentIds;
+      }
+
+      const [incidentStates, alertStates, incidents]: [
+        Array<IncidentState>,
+        Array<AlertState>,
+        Array<Incident>,
+      ] = await Promise.all([
+        IncidentStateService.getAllIncidentStates({
+          projectId: data.projectId,
+          props: { isRoot: true },
+        }),
+        AlertStateService.getAllAlertStates({
+          projectId: data.projectId,
+          props: { isRoot: true },
+        }),
+        IncidentService.findBy({
+          query: {
+            projectId: data.projectId,
+            _id: QueryHelper.any(incidentIds),
+          },
+          select: {
+            _id: true,
+            currentIncidentStateId: true,
+            shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
+            isPrivate: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: { isRoot: true },
+        }),
+      ]);
+
+      const resolvedIncidentState: IncidentState | null =
+        ResolvedStateUtil.getResolvedState({
+          list: StateListType.IncidentState,
+          states: incidentStates,
+        });
+
+      const resolvedAlertState: AlertState | null =
+        ResolvedStateUtil.getResolvedState({
+          list: StateListType.AlertState,
+          states: alertStates,
+        });
+
+      if (
+        !resolvedIncidentState?.id ||
+        resolvedIncidentState.order === undefined ||
+        resolvedAlertState?.order === undefined
+      ) {
+        return resolvedIncidentIds;
+      }
+
+      const incidentStateOrderById: Map<string, number> = new Map();
+
+      for (const state of incidentStates) {
+        if (state._id && typeof state.order === "number") {
+          incidentStateOrderById.set(normalizeId(state._id), state.order);
+        }
+      }
+
+      const alertStateOrderById: Map<string, number> = new Map();
+
+      for (const state of alertStates) {
+        if (state._id && typeof state.order === "number") {
+          alertStateOrderById.set(normalizeId(state._id), state.order);
+        }
+      }
+
+      const openIncidents: Array<Incident> = incidents.filter(
+        (incident: Incident): boolean => {
+          if (!incident.id || !incident.currentIncidentStateId) {
+            return false;
+          }
+
+          const order: number | undefined = incidentStateOrderById.get(
+            normalizeId(incident.currentIncidentStateId),
+          );
+
+          return order !== undefined && order < resolvedIncidentState.order!;
+        },
+      );
+
+      if (openIncidents.length === 0) {
+        return resolvedIncidentIds;
+      }
+
+      const allLinks: Array<Model> = await this.findBy({
+        query: {
+          projectId: data.projectId,
+          incidentId: QueryHelper.any(
+            openIncidents.map((incident: Incident): ObjectID => {
+              return incident.id!;
+            }),
+          ),
+        },
+        select: {
+          incidentId: true,
+          alertId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+      const alertIdsByIncident: Map<string, Array<string>> = new Map();
+      const allAlertIds: Set<string> = new Set();
+
+      for (const link of allLinks) {
+        if (!link.incidentId || !link.alertId) {
+          continue;
+        }
+
+        const incKey: string = normalizeId(link.incidentId);
+        const alertKey: string = normalizeId(link.alertId);
+        const list: Array<string> = alertIdsByIncident.get(incKey) || [];
+        list.push(alertKey);
+        alertIdsByIncident.set(incKey, list);
+        allAlertIds.add(alertKey);
+      }
+
+      if (allAlertIds.size === 0) {
+        return resolvedIncidentIds;
+      }
+
+      const alerts: Array<Alert> = await AlertService.findBy({
+        query: {
+          projectId: data.projectId,
+          _id: QueryHelper.any(Array.from(allAlertIds)),
+        },
+        select: {
+          _id: true,
+          currentAlertStateId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+      const alertStateOrderByAlertId: Map<string, number | undefined> =
+        new Map();
+
+      for (const alert of alerts) {
+        if (!alert._id) {
+          continue;
+        }
+
+        const order: number | undefined = alert.currentAlertStateId
+          ? alertStateOrderById.get(normalizeId(alert.currentAlertStateId))
+          : undefined;
+        alertStateOrderByAlertId.set(normalizeId(alert._id), order);
+      }
+
+      for (const incident of openIncidents) {
+        const incId: ObjectID = incident.id!;
+        const linkedAlertIds: Array<string> =
+          alertIdsByIncident.get(normalizeId(incId)) || [];
+
+        if (
+          !areAllLinkedAlertsResolved({
+            linkedAlertIds: linkedAlertIds,
+            alertStateOrderByAlertId: alertStateOrderByAlertId,
+            resolvedAlertStateOrder: resolvedAlertState.order,
+          })
+        ) {
+          continue;
+        }
+
+        const shouldNotifySubscribers: boolean =
+          !incident.isPrivate &&
+          incident.shouldStatusPageSubscribersBeNotifiedOnIncidentCreated !==
+            false;
+
+        try {
+          await IncidentService.changeIncidentState({
+            projectId: data.projectId,
+            incidentId: incId,
+            incidentStateId: resolvedIncidentState.id,
+            shouldNotifyStatusPageSubscribers: shouldNotifySubscribers,
+            isSubscribersNotified: !shouldNotifySubscribers,
+            notifyOwners: true,
+            rootCause:
+              "Resolved automatically because all linked alerts were resolved.",
+            stateChangeLog: undefined,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          resolvedIncidentIds.push(incId);
+        } catch (error) {
+          logger.error(
+            `IncidentAlertService could not auto-resolve incident ${incId.toString()} after all linked alerts resolved: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            {
+              ...logAttributes,
+              incidentId: incId.toString(),
+            } as LogAttributes,
+          );
+        }
+      }
+    } catch (error) {
+      logger.error(
+        `IncidentAlertService.resolveLinkedIncidentsIfAllAlertsResolved failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        logAttributes,
+      );
+    }
+
+    return resolvedIncidentIds;
   }
 }
 

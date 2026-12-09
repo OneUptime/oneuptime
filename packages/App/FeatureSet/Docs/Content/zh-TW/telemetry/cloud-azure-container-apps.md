@@ -15,7 +15,7 @@
 flowchart TB
     detector["Azure 偵測器：<br/>平台與複本"] --> exporter
     manual["OTEL_RESOURCE_<br/>ATTRIBUTES：<br/>區域與訂用帳戶"] --> exporter
-    exporter["你的應用程式或其<br/>sidecar Collector"] -->|"透過 HTTPS 的 OTLP"| ou["OneUptime"]
+    exporter["你的應用程式或其<br/>Sidecar 收集器"] -->|"透過 HTTPS 的 OTLP"| ou["OneUptime"]
     ou --> env["雲端環境<br/>訂用帳戶與區域"]
     ou --> inst["執行個體<br/>每個複本一列"]
 ```
@@ -44,13 +44,13 @@ Container Apps 有資源偵測器：Collector 的 `azurecontainerapps` 偵測器
 
 ## 選擇遙測資料離開應用程式的方式
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar 收集器 |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | 額外的容器 | 無 | 應用程式中的 `otel-collector`，與複本共用 CPU 與記憶體 |
 | 設定屬性的一方 | SDK，以及應用程式上的 `OTEL_RESOURCE_ATTRIBUTES` | Collector，作用於經過它的所有資料 |
 | 機密 | `oneuptime-otlp-headers`，完整的標頭 | `oneuptime-token`，只有權杖 |
 
-第三種方式是使用環境的受控 OpenTelemetry 代理程式，它不需要 sidecar 就能轉送環境中所有應用程式的資料：請參閱 [使用環境的受控 OpenTelemetry 代理程式](#使用環境的受控-opentelemetry-代理程式)。下面每個步驟都分別為 SDK direct 與 sidecar Collector 提供分頁；選擇其中一個，所有步驟都會跟著切換。
+第三種方式是使用環境的受控 OpenTelemetry 代理程式，它不需要 sidecar 就能轉送環境中所有應用程式的資料：請參閱 [使用環境的受控 OpenTelemetry 代理程式](#使用環境的受控-opentelemetry-代理程式)。下面每個步驟都分別為 SDK direct 與 Sidecar 收集器提供分頁；選擇其中一個，所有步驟都會跟著切換。
 
 ## 設定
 
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK 的 `OTEL_EXPORTER_OTLP_HEADERS` 需要完整的 `name=value` 標頭，因此機密存放的就是它。
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. 開啟 **Application → Containers → Edit and deploy**，在 **Container** 分頁中選取你的容器，然後按一下 **Edit**。
 2. 在 **Environment variables** 下，以 **Manual entry** 為來源加入上面的每個變數，並以 **Reference a secret** 為來源加入 `OTEL_EXPORTER_OTLP_HEADERS`，指向 `oneuptime-otlp-headers`。
 3. 按一下 **Save**。
-@tab Sidecar collector
+@tab Sidecar 收集器
 sidecar 執行在同一個複本中，因此看得到相同的 `CONTAINER_APP_NAME` 與 `CONTAINER_APP_REPLICA_NAME`。它的 `azurecontainerapps` 偵測器會把它們轉換為 `cloud.provider`、`cloud.platform`、`service.name` 與 `azure.container_app.instance.id`，而它的 `env` 偵測器會從 Collector 自身環境中的 `OTEL_RESOURCE_ATTRIBUTES` 讀取 `cloud.region` 與 `cloud.account.id`。應用程式只需要匯出到 `http://localhost:4318`。
 
 匯出應用程式的定義，把 Collector 加入 `template.containers`，然後套用它：
@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **自行託管：** 使用 `YOUR-ONEUPTIME-HOST:443`。自行託管的 OneUptime 只接受透過 TLS 的 OTLP/gRPC：請參閱 [透過 gRPC 的 OTLP](/docs/telemetry/open-telemetry#透過-grpc-的-otlp)。
+- **自行託管：** 你的 OneUptime 自己提供 HTTPS 時，請使用 `YOUR-ONEUPTIME-HOST:443`；它不使用 TLS 接收 OTLP/gRPC 時，請使用 `YOUR-ONEUPTIME-HOST:4317` 並加上 `--insecure true`：請參閱 [透過 gRPC 的 OTLP](/docs/telemetry/open-telemetry#透過-grpc-的-otlp)。
 - **屬性仍由應用程式設定。** 代理程式會在每個應用程式中放入它自己的 `OTEL_EXPORTER_OTLP_ENDPOINT` 與 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`，因此請從應用程式中移除這兩項，並保留 `OTEL_SERVICE_NAME` 與 `OTEL_RESOURCE_ATTRIBUTES`。代理程式會轉送應用程式傳送的內容，因此 `cloud.*` 與複本 ID 仍然來自每個應用程式。
 - **你的 `OTEL_RESOURCE_ATTRIBUTES` 優先。** 代理程式也會設定 `OTEL_RESOURCE_ATTRIBUTES`，而應用程式上設定的值會取代它：請在你的值中包含容器應用程式名稱與複本 ID，或在程式碼中設定它們。
 

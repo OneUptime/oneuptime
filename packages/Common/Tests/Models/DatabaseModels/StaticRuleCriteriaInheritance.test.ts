@@ -99,6 +99,7 @@ const STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES: Array<string> = [
   "AutoRemediationRule",
   "RunbookRule",
   "StatusPageMonitorRule",
+  "StatusPageMonitorGroupRule",
   "NetworkDeviceAutoImportRule",
   "NetworkSiteAssignmentRule",
   "ServiceLevelObjectiveMonitorRule",
@@ -128,9 +129,12 @@ function getRegisteredModelType(modelName: string): ModelType {
 
 describe("static match-criteria rule model inheritance", () => {
   it("keeps the explicit model inventory complete and duplicate-free", () => {
-    // 94 with XCP-ng pools' label and owner rules.
-    expect(STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES).toHaveLength(94);
-    expect(new Set(STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES).size).toBe(94);
+    /*
+     * 94 with XCP-ng pools' label and owner rules; 95 with the status page
+     * monitor group rules (#13431).
+     */
+    expect(STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES).toHaveLength(95);
+    expect(new Set(STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES).size).toBe(95);
   });
 
   it.each(STATIC_MATCH_CRITERIA_RULE_MODEL_NAMES)(

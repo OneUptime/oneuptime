@@ -4,7 +4,7 @@
 # configs use to snake_case (kubelet_stats, host_metrics, file_log,
 # k8s_attributes, k8s_objects, resource_detection, cumulative_to_delta), and
 # the collector's own OTLP HTTP exporter is otlp_http. Each old type is a
-# deprecated alias, which collector 0.165.0, the chart's pin, warns about on
+# deprecated alias, which collector 0.166.0, the chart's pin, warns about on
 # every start, and a later release drops, refusing the whole config. A
 # collector older than a rename knows only the old type and refuses the new
 # one, and `helm upgrade --reuse-values` keeps 0.96.0 on a release from before

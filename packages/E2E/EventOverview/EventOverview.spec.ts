@@ -9887,9 +9887,11 @@ const LONG_TITLE_ALERT_PAGE: EventPage = {
  * The header is 324px wide inside its border on a 390px phone, 414px beside
  * the side menu at 768px, 618px at 1024px and 874px at 1280px. With Post
  * Update / Add Note in the hero (#11674), a created alert's four buttons
- * need 58rem (928px) beside its pills, so they stay under the title up to
- * 1280px; a resolved alert's two buttons and a created incident's three
- * buttons move beside the pills once their computed besideFrom fits.
+ * need 58rem (928px) beside its pills, and a created alert episode's - the
+ * same four since #13428, beside a shorter number - 56rem (896px), so both
+ * stay under the title up to 1280px; a resolved alert's two buttons and a
+ * created incident's three buttons move beside the pills once their
+ * computed besideFrom fits.
  */
 const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
   {
@@ -9899,6 +9901,30 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     query: CREATED_ALERT.query,
     labels: ALL_CREATED_ALERT_ACTIONS,
     besideFrom: "58rem",
+    rows: {
+      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
+      768: [
+        ["Acknowledge", "Resolve"],
+        [DECLARE_INCIDENT, "Add Note"],
+      ],
+      1024: [ALL_CREATED_ALERT_ACTIONS],
+      1280: [ALL_CREATED_ALERT_ACTIONS],
+    },
+    besideAt: [],
+  },
+  {
+    /*
+     * An alert episode's header offers what an alert's does since #13428 -
+     * Declare Incident escalates every alert in it into one incident - and
+     * its four buttons wrap as an alert's four do.
+     */
+    title: "created alert episode",
+    screenshot: "alert-episode-hero-created",
+    eventPage: ALERT_EPISODE_PAGE,
+    query: "state=created",
+    labels: ALL_CREATED_ALERT_ACTIONS,
+    // Less than the alert's 58rem: its number, #7, is shorter than #311.
+    besideFrom: "56rem",
     rows: {
       390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
       768: [
@@ -10161,8 +10187,12 @@ const HEADER_KINDS: ReadonlyArray<HeaderKind> = [
     screenshot: "alert-episode",
     eventPage: ALERT_EPISODE_PAGE,
     query: "state=created",
-    // Acknowledge, Resolve, and Add Note.
-    buttonCount: 3,
+    /*
+     * Acknowledge, Resolve, Declare Incident - which escalates the
+     * episode's alerts into one incident (#13428), as an alert's header
+     * does - and Add Note.
+     */
+    buttonCount: 4,
   },
   {
     name: "a scheduled maintenance event's",
@@ -12300,6 +12330,13 @@ test.describe("episode overviews", () => {
       eventPage === INCIDENT_EPISODE_PAGE ? "incident" : "alert";
     const postUpdateAction: string =
       eventPage === INCIDENT_EPISODE_PAGE ? "Post Update" : "Add Note";
+    /*
+     * An alert episode's header escalates its alerts into one incident
+     * (#13428) whatever state it is in, as an alert's header does: after
+     * its state actions, before Add Note.
+     */
+    const declareIncident: Array<string> =
+      eventPage === ALERT_EPISODE_PAGE ? [DECLARE_INCIDENT] : [];
 
     test(`${eventPage.name} hero and stat bar`, async ({
       page,
@@ -12310,7 +12347,7 @@ test.describe("episode overviews", () => {
       await expectHero(page, eventPage);
       await expect(
         page.getByRole("group", { name: "Event actions" }).getByRole("button"),
-      ).toHaveText([postUpdateAction]);
+      ).toHaveText([...declareIncident, postUpdateAction]);
       expect(await statCells(page, eventPage.statBar)).toEqual(eventPage.stats);
       await expectAbove(
         hero(page),
@@ -12473,6 +12510,7 @@ test.describe("episode overviews", () => {
       });
       await expect(actions.getByRole("button")).toHaveText([
         "Resolve",
+        ...declareIncident,
         postUpdateAction,
       ]);
       await expect(page.locator("#episode-resolve-btn")).toBeVisible();
@@ -12493,7 +12531,10 @@ test.describe("episode overviews", () => {
         .click();
       await expect(dialog).toHaveCount(0);
 
-      await expect(actions.getByRole("button")).toHaveText([postUpdateAction]);
+      await expect(actions.getByRole("button")).toHaveText([
+        ...declareIncident,
+        postUpdateAction,
+      ]);
       await expectRenderedText(
         heroChips(page),
         `Resolved ${eventPage.severity || ""}`,
@@ -17484,6 +17525,23 @@ test.describe("an incident call's transcript (?calls=)", () => {
     return page.getByTestId("call-summary");
   }
 
+  /*
+   * The AI card's call summaries, read where the card is drawn: since
+   * #12512 it is mounted when Telemetry & AI is first opened, and kept
+   * mounted after, so on Overview & Timeline there is never one to count.
+   * Counted once the card's region has settled. The calls are the page's
+   * own read, which the Video Call card shows, so a test reads that card
+   * first: then the AI card shows what they hold as soon as it is drawn.
+   */
+  async function settledCallSummaries(page: Page): Promise<Locator> {
+    await selectOverviewTab(page, "Telemetry & AI");
+    await expect(page.locator("#ai-investigation")).toHaveAttribute(
+      "aria-busy",
+      "false",
+    );
+    return page.getByTestId("call-summaries");
+  }
+
   // The Incident Feed card (the tests below name the Video Call card "card").
   function incidentFeed(page: Page): Locator {
     return page.getByTestId("card").filter({
@@ -17515,13 +17573,18 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await openReady(page, INCIDENT_PAGE, "calls=zoom");
 
     const card: Locator = callsCard(page);
-    // Nothing read yet: the AI card says nothing about the call.
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
     await expect(
       card.getByText(
         "Add it after the call: OneUptime AI reads it and suggests the root cause, for you to review.",
       ),
     ).toBeVisible();
+    /*
+     * Nothing read yet: the AI card says nothing about the call. It stays
+     * mounted from here on, so what it suggests must reach it without a
+     * reload.
+     */
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
+    await selectOverviewTab(page, "Overview & Timeline");
 
     await card.getByRole("button", { name: "Get from Zoom" }).click();
 
@@ -18185,7 +18248,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
       "href",
       "/dashboard/10000000-0000-4000-8000-000000000001/settings/ai-features",
     );
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
   });
 
   /*
@@ -18218,7 +18281,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(
       card.getByRole("button", { name: "Add transcript" }),
     ).toBeVisible();
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
     await expectNoErrorStates(page);
   });
 
@@ -18381,6 +18444,10 @@ test.describe("an incident call's transcript (?calls=)", () => {
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
 
+    // The AI card has what OneUptime AI read in the call...
+    await expect(await settledCallSummaries(page)).toHaveCount(1);
+    await selectOverviewTab(page, "Overview & Timeline");
+
     const card: Locator = callsCard(page);
     await card.getByTestId("call-transcript-menu-button").click();
     await page.getByRole("menuitem", { name: "Remove transcript" }).click();
@@ -18398,7 +18465,8 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(
       card.getByRole("button", { name: "Get from Zoom" }),
     ).toBeVisible();
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    // ...and nothing of it once the transcript is gone.
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
   });
 
   test("two calls: each named for its own, the earlier one's transcript on one line", async ({
@@ -23686,6 +23754,15 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(run.getByTestId("remediation-command-exit-code")).toHaveText(
       "Exit code: 0",
     );
+    /*
+     * Its Helm release's next upgrade puts the change back, so the step as
+     * it ran offers the same change in the release's code (#13281).
+     */
+    const lasting: Locator = run.getByTestId("declared-code-change");
+    await expect(lasting).toHaveAttribute("data-state", "offered");
+    await expect(lasting.getByTestId("declared-code-change-ask")).toHaveText(
+      "Open a pull request to the code",
+    );
 
     await fixStep(ran, "rollback")
       .getByTestId("remediation-fix-step-toggle")
@@ -23699,6 +23776,14 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(undo.getByTestId("remediation-command-output")).toHaveText(
       "deployment.apps/checkout-api rolled back",
     );
+    // Where that pull request stands was read once, for this fix: with every step open.
+    expect(
+      (
+        await apiRequestsTo(page, "/auto-remediation/declared-code-changes")
+      ).map((request: RecordedApiRequest): Record<string, unknown> => {
+        return request.body;
+      }),
+    ).toEqual([{ suggestionId: uuid("93000000", 5) }]);
 
     expect(await panelsInsideTheCard(page)).toEqual([]);
     await expectNoSidewaysScroll(page, { tolerance: 1 });

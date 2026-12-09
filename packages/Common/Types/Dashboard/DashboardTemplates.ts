@@ -55,6 +55,8 @@ export enum DashboardTemplateType {
   StorageArray = "StorageArray",
   DockerSwarm = "DockerSwarm",
   Metrics = "Metrics",
+  // OneUptime's own metrics, as it sends them to the project that watches it (#12833).
+  OneUptime = "OneUptime",
   Logs = "Logs",
   Traces = "Traces",
   Exceptions = "Exceptions",
@@ -123,6 +125,15 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.ChartBar,
     category: DashboardTemplateCategory.Monitoring,
     keywords: ["opentelemetry", "otel", "services"],
+  },
+  {
+    type: DashboardTemplateType.OneUptime,
+    name: "OneUptime Dashboard",
+    description:
+      "OneUptime's own requests and server errors by route, queues and jobs, scheduled jobs, databases, ingestion, event loop, memory and notifications.",
+    icon: IconProp.Activity,
+    category: DashboardTemplateCategory.Monitoring,
+    keywords: ["self-hosted", "instance", "health"],
   },
   {
     type: DashboardTemplateType.Logs,
@@ -3048,6 +3059,441 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
     components,
     variables,
     heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 24),
+  };
+}
+
+/*
+ * The metrics OneUptime records about itself that the OneUptime template
+ * reads, by the names it stores them under (docs: self-hosted/
+ * monitor-oneuptime, The metrics). Tests/Types/Dashboard/
+ * OneUptimeDashboardTemplate holds each to an instrument OneUptime's code
+ * makes, so a metric renamed there fails with the widget that reads it.
+ */
+enum OneUptimeDashboardMetric {
+  HttpRequestCount = "http.server.request.count",
+  HttpRequestDuration = "http.server.request.duration",
+  HttpActiveRequests = "http.server.active_requests",
+  QueueSize = "queue.size",
+  WorkerJobCount = "worker.job.count",
+  WorkerJobWaitDuration = "worker.job.wait.duration",
+  CronRunCount = "oneuptime.cron.run.count",
+  DbConnectionCount = "db.client.connection.count",
+  DbSlowQueryCount = "db.client.slow_query.count",
+  IngestRequestCount = "telemetry.ingest.request.count",
+  IngestRejectedCount = "telemetry.ingest.rejected.count",
+  EventLoopLag = "process.runtime.nodejs.eventloop.lag",
+  MemoryRss = "process.runtime.nodejs.memory.rss",
+  NotificationSendCount = "notification.send.count",
+}
+
+/*
+ * OneUptime's own dashboard (#12833): what the project that watches this
+ * OneUptime is made with, for the telemetry its services send about
+ * themselves - and for any project they send it to (OPENTELEMETRY_EXPORTER_
+ * OTLP_ENDPOINT). The same measures the Helm chart's Grafana dashboard and
+ * the alerts to start from read: requests and 5xx answers by route, the
+ * jobs waiting in each queue and how jobs and scheduled jobs end, the
+ * database's connections and slow queries, what ingestion took and refused,
+ * and each service's event loop and memory, then the notifications sent.
+ *
+ * Counters are sent as deltas, so a Sum is what happened in each step.
+ */
+function createOneUptimeDashboardConfig(): DashboardViewConfig {
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Title
+    createTextComponent({
+      text: "OneUptime Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 1: the four numbers to read first.
+    createValueComponent({
+      title: "Requests",
+      top: 1,
+      left: 0,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsBetter,
+    }),
+    createValueComponent({
+      title: "Server Errors",
+      top: 1,
+      left: 3,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        attributes: { status_class: "5xx" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+    createValueComponent({
+      title: "Jobs Waiting",
+      top: 1,
+      left: 6,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.QueueSize,
+        aggregationType: MetricsAggregationType.Max,
+        attributes: { state: "waiting" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+    createValueComponent({
+      title: "Event Loop Lag (p99)",
+      top: 1,
+      left: 9,
+      width: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.EventLoopLag,
+        aggregationType: MetricsAggregationType.Max,
+        attributes: { quantile: "p99" },
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+
+    // Row 2: Section header
+    createTextComponent({
+      text: "Requests",
+      top: 2,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 3-5: requests and how long they took, by route.
+    createChartComponent({
+      title: "Requests by Route",
+      chartType: DashboardChartType.Bar,
+      top: 3,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Requests",
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+    createChartComponent({
+      title: "Request Duration (p95) by Route",
+      chartType: DashboardChartType.Line,
+      top: 3,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.P95,
+        legend: "p95",
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+
+    // Row 6-8: the 5xx answers, and the requests being answered now.
+    createChartComponent({
+      title: "Server Errors by Route",
+      chartType: DashboardChartType.Bar,
+      top: 6,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "5xx",
+        attributes: { status_class: "5xx" },
+        groupByAttributeKeys: ["http.route"],
+      },
+    }),
+    createChartComponent({
+      title: "Requests Being Answered",
+      chartType: DashboardChartType.Line,
+      top: 6,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.HttpActiveRequests,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Active",
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+
+    // Row 9: Section header
+    createTextComponent({
+      text: "Queues and Jobs",
+      top: 9,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 10-12: the backlog of each queue, and how jobs end.
+    createChartComponent({
+      title: "Jobs Waiting by Queue",
+      chartType: DashboardChartType.Line,
+      top: 10,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.QueueSize,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Waiting",
+        attributes: { state: "waiting" },
+        groupByAttributeKeys: ["messaging.destination.name"],
+      },
+    }),
+    createChartComponent({
+      title: "Jobs Run by Outcome",
+      chartType: DashboardChartType.StackedArea,
+      top: 10,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.WorkerJobCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Jobs",
+        groupByAttributeKeys: ["outcome"],
+      },
+    }),
+
+    // Row 13-15: scheduled jobs that failed, and how long jobs wait to start.
+    createChartComponent({
+      title: "Failed Scheduled Runs by Job",
+      chartType: DashboardChartType.Bar,
+      top: 13,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.CronRunCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Errors",
+        attributes: { outcome: "error" },
+        groupByAttributeKeys: ["cron.job"],
+      },
+    }),
+    createChartComponent({
+      title: "Wait Before a Job Starts (p95)",
+      chartType: DashboardChartType.Line,
+      top: 13,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.WorkerJobWaitDuration,
+        aggregationType: MetricsAggregationType.P95,
+        legend: "p95",
+        groupByAttributeKeys: ["messaging.destination.name"],
+      },
+    }),
+
+    // Row 16: Section header
+    createTextComponent({
+      text: "Databases",
+      top: 16,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 17-19: the connection pool, and the slow queries.
+    createChartComponent({
+      title: "Database Connections by State",
+      chartType: DashboardChartType.StackedArea,
+      top: 17,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.DbConnectionCount,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Connections",
+        groupByAttributeKeys: ["state"],
+      },
+    }),
+    createChartComponent({
+      title: "Slow Queries by Cause",
+      chartType: DashboardChartType.Bar,
+      top: 17,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.DbSlowQueryCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Slow queries",
+        groupByAttributeKeys: ["cause"],
+      },
+    }),
+
+    // Row 20: Section header
+    createTextComponent({
+      text: "Telemetry Ingestion",
+      top: 20,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 21-23: what ingestion took, and what it refused or dropped.
+    createChartComponent({
+      title: "Ingestion Requests by Outcome",
+      chartType: DashboardChartType.StackedArea,
+      top: 21,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.IngestRequestCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Requests",
+        groupByAttributeKeys: ["outcome"],
+      },
+    }),
+    createChartComponent({
+      title: "Refused or Dropped by Reason",
+      chartType: DashboardChartType.Bar,
+      top: 21,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.IngestRejectedCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Refused",
+        groupByAttributeKeys: ["reason"],
+      },
+    }),
+
+    // Row 24: Section header
+    createTextComponent({
+      text: "Processes",
+      top: 24,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 25-27: each service's event loop and memory.
+    createChartComponent({
+      title: "Event Loop Lag (p99) by Service",
+      chartType: DashboardChartType.Line,
+      top: 25,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.EventLoopLag,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Lag",
+        attributes: { quantile: "p99" },
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+    createChartComponent({
+      title: "Memory by Service",
+      chartType: DashboardChartType.Line,
+      top: 25,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.MemoryRss,
+        aggregationType: MetricsAggregationType.Max,
+        legend: "Memory",
+        groupByAttributeKeys: ["resource.service.name"],
+      },
+    }),
+
+    // Row 28: Section header
+    createTextComponent({
+      text: "Notifications",
+      top: 28,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 29-31: notifications handed to a provider, and those that failed.
+    createChartComponent({
+      title: "Notifications Sent by Channel",
+      chartType: DashboardChartType.StackedArea,
+      top: 29,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.NotificationSendCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Sent",
+        attributes: { outcome: "success" },
+        groupByAttributeKeys: ["notification.channel"],
+      },
+    }),
+    createChartComponent({
+      title: "Failed Notifications by Channel",
+      chartType: DashboardChartType.Bar,
+      top: 29,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: OneUptimeDashboardMetric.NotificationSendCount,
+        aggregationType: MetricsAggregationType.Sum,
+        legend: "Failed",
+        attributes: { outcome: "failure" },
+        groupByAttributeKeys: ["notification.channel"],
+      },
+    }),
+
+    // Row 32-34: what OneUptime logged as errors.
+    createLogStreamComponent({
+      title: "Recent Errors",
+      top: 32,
+      left: 0,
+      width: 12,
+      height: 3,
+      severityFilter: LogSeverity.Error,
+    }),
+  ];
+
+  /*
+   * Each OneUptime service sends under its own service.name (api, probe,
+   * and the rest), so the board can be read for one of them.
+   */
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "service",
+      label: "Service",
+      attributeKey: "resource.service.name",
+      isMultiSelect: true,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 35),
   };
 }
 
@@ -6246,6 +6692,8 @@ export function getTemplateConfig(
       return createDockerSwarmDashboardConfig();
     case DashboardTemplateType.Metrics:
       return createMetricsDashboardConfig();
+    case DashboardTemplateType.OneUptime:
+      return createOneUptimeDashboardConfig();
     case DashboardTemplateType.Logs:
       return createLogsOverviewDashboardConfig();
     case DashboardTemplateType.Traces:

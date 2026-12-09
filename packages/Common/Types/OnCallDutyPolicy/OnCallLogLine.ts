@@ -30,6 +30,7 @@ import {
   readOnCallPageMergedLine,
 } from "./OnCallPageMerge";
 import { ON_CALL_PAGE_NAMES_NO_RECORD_MESSAGE } from "./OnCallPageRecordGone";
+import { ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE } from "./OnCallUndeliveredLevel";
 import {
   isOnCallPagePassedOnSkipTimelineMessage,
   isOnCallPagePassedOnStatusMessage,
@@ -124,6 +125,8 @@ export enum OnCallLogLineCode {
   RunOutOfTries = "RunOutOfTries",
   // A step of a run's timeline.
   LevelSkippedByEscalation = "LevelSkippedByEscalation",
+  // A level none of whose pages was delivered, moved on from at once (#12945).
+  LevelNotDelivered = "LevelNotDelivered",
   SkippedAsEscalated = "SkippedAsEscalated",
   DirectPageNobodyToPage = "DirectPageNobodyToPage",
   // A person's page.
@@ -564,6 +567,10 @@ const WHOLE_LINES: ReadonlyArray<[string, OnCallLogLineCode]> = [
   [
     ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE,
     OnCallLogLineCode.LevelSkippedByEscalation,
+  ],
+  [
+    ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE,
+    OnCallLogLineCode.LevelNotDelivered,
   ],
   [
     ON_CALL_DIRECT_PAGE_NOBODY_TO_PAGE_TIMELINE_MESSAGE,

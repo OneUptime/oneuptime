@@ -705,40 +705,12 @@ export const bytesToBase64: (bytes: Uint8Array) => string = (
   return globalThis.btoa(binary);
 };
 
-const BASE64_CHARACTERS: string =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-// Whether the text is base64 (standard alphabet, padded), as the state is sent.
-export const isBase64: (text: unknown) => text is string = (
-  text: unknown,
-): text is string => {
-  if (typeof text !== "string" || text.length % 4 !== 0) {
-    return false;
-  }
-
-  for (let index: number = 0; index < text.length; index++) {
-    const character: string = text[index]!;
-
-    if (character === "=") {
-      // Padding only at the end, at most two.
-      return (
-        index >= text.length - 2 &&
-        text
-          .slice(index)
-          .split("")
-          .every((rest: string): boolean => {
-            return rest === "=";
-          })
-      );
-    }
-
-    if (BASE64_CHARACTERS.indexOf(character) === -1) {
-      return false;
-    }
-  }
-
-  return true;
-};
+/*
+ * Whether a text is base64, as the state is sent. It lives in
+ * DocumentBase64, which imports nothing, so the realtime messages every
+ * page reads are read without Yjs; it is exported from here as before.
+ */
+export { isBase64 } from "./DocumentBase64";
 
 export const base64ToBytes: (text: string) => Uint8Array = (
   text: string,

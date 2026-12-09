@@ -618,3 +618,59 @@ describe("the answer the page reads", () => {
     expect(WORKSPACE_CHANNEL_LINK_ROUTE).toBe("/workspace-channel-link");
   });
 });
+
+describe("Matrix", () => {
+  test("builds a matrix.to URL by default for a canonical room ID", () => {
+    const url: string | null = WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+      roomId: "!ops123:matrix.internal.gov",
+    });
+
+    expect(url).toBe(
+      "https://matrix.to/#/!ops123%3Amatrix.internal.gov?via=matrix.internal.gov",
+    );
+    expect(
+      WorkspaceChannelLinkUtil.isOnWorkspaceHost({
+        workspaceType: WorkspaceType.Matrix,
+        url: url!,
+      }),
+    ).toBe(true);
+  });
+
+  test("builds a custom Element/Tchap/BwMessenger web client URL when configured", () => {
+    const url: string | null = WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+      roomId: "!warroom:tchap.gouv.fr",
+      webClientUrl: "https://tchap.gouv.fr/",
+    });
+
+    expect(url).toBe("https://tchap.gouv.fr/#/room/!warroom%3Atchap.gouv.fr");
+    expect(
+      WorkspaceChannelLinkUtil.isOnWorkspaceHost({
+        workspaceType: WorkspaceType.Matrix,
+        url: url!,
+      }),
+    ).toBe(true);
+  });
+
+  test("rejects malformed Matrix room IDs and unsafe URLs", () => {
+    expect(
+      WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+        roomId: "not-a-room-id",
+      }),
+    ).toBeNull();
+    // Unsafe webClientUrl falls back cleanly to matrix.to instead of emitting javascript:.
+    const safeFallback: string | null =
+      WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+        roomId: "!ops:matrix.internal.gov",
+        webClientUrl: "javascript:alert(1)",
+      });
+    expect(safeFallback).toBe(
+      "https://matrix.to/#/!ops%3Amatrix.internal.gov?via=matrix.internal.gov",
+    );
+    expect(
+      WorkspaceChannelLinkUtil.isOnWorkspaceHost({
+        workspaceType: WorkspaceType.Matrix,
+        url: "javascript:alert(1)",
+      }),
+    ).toBe(false);
+  });
+});

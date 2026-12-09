@@ -49,6 +49,8 @@ import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { ON_CALL_METHODS_UNDELIVERED_READINESS_REASON } from "../../../Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import { WhoIsToldPersonProblem } from "../../../Types/Monitor/WhoIsTold";
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
@@ -1073,6 +1075,92 @@ describe("whether a page reaches people", () => {
     expect(
       String((apiGetSpy.mock.calls[0]![0] as unknown as { url: unknown }).url),
     ).toContain(`/on-call-readiness/policy/${POLICY_ID}`);
+  });
+
+  /*
+   * #13085: a number whose last pages were not delivered reaches nobody, as
+   * Readiness marks it (#12946): it is never said to reach them, and
+   * somebody nothing else reaches is unreachable for that reason, as
+   * Readiness's first reason says - never for having no verified method.
+   */
+  test("a number whose last pages were not delivered is not said to reach them (#13085)", async () => {
+    apiGetSpy.mockResolvedValue({
+      data: {
+        users: [
+          {
+            ...readiness("PartiallyReady"),
+            methods: [
+              {
+                methodType: "Email",
+                maskedIdentifier: "a***@acme.example",
+                isVerified: true,
+              },
+              {
+                methodType: "SMS",
+                maskedIdentifier: "•••4567",
+                isVerified: true,
+                isUndelivered: true,
+              },
+            ],
+          },
+        ],
+        hasMore: false,
+      },
+    });
+
+    expect(
+      await OnCallSetupApi.loadPolicyReadiness({
+        policyId: POLICY_ID,
+        refresh: false,
+      }),
+    ).toEqual([
+      {
+        userId: USER_ID,
+        name: "Ana Lopez",
+        isReachable: true,
+        channels: ["Email"],
+      },
+    ]);
+  });
+
+  test("somebody only such numbers reach can't be paged, and says why (#13085)", async () => {
+    apiGetSpy.mockResolvedValue({
+      data: {
+        users: [
+          {
+            ...readiness("NotReachable"),
+            methods: [
+              {
+                methodType: "SMS",
+                maskedIdentifier: "•••4567",
+                isVerified: true,
+                isUndelivered: true,
+              },
+            ],
+            reasons: [
+              ON_CALL_METHODS_UNDELIVERED_READINESS_REASON,
+              "The last 3 SMS to •••4567 were not delivered (Twilio error 30003: The phone is off or out of reach)",
+            ],
+          },
+        ],
+        hasMore: false,
+      },
+    });
+
+    expect(
+      await OnCallSetupApi.loadPolicyReadiness({
+        policyId: POLICY_ID,
+        refresh: false,
+      }),
+    ).toEqual([
+      {
+        userId: USER_ID,
+        name: "Ana Lopez",
+        isReachable: false,
+        channels: [],
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+      },
+    ]);
   });
 });
 

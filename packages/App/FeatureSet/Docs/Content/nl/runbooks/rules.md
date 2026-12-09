@@ -165,7 +165,7 @@ Regels zien het evenement zoals het werd aangemaakt, met de labels die labelrege
 :::
 
 :::details De API weigert een regel met "can only be used by"
-Een ernstcriterium hoort bij één product. **Ernstniveaus van waarschuwingen** in een incidentregel, of **Ernstniveaus van incidenten** in een waarschuwingsregel, zou nooit kunnen matchen, dus de regel wordt geweigerd met een melding als "Alert Severities can only be used by alert runbook rules." Verwijder die voorwaarde. Het dashboard biedt alleen de eigen criteria van elk product aan.
+Een ernstcriterium hoort bij één product. **Ernstniveaus van waarschuwingen** in een incidentregel, of **Ernstniveaus van incidenten** in een waarschuwingsregel, zou nooit kunnen matchen, dus de regel wordt geweigerd met een foutmelding als "Alert Severities can only be used by alert runbook rules." Verwijder die voorwaarde. Het dashboard biedt alleen de eigen criteria van elk product aan.
 :::
 
 ## Volgende stappen

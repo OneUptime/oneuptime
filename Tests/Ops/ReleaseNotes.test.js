@@ -24,6 +24,10 @@
  *    under Maintenance.
  *  - The text: a title stays text, so it can neither drop words as an unknown
  *    tag nor mention a stranger who holds a package's scope.
+ *  - The datastores: a release that moves ClickHouse, PostgreSQL or Valkey
+ *    to another image lists the old and the new version above its changes,
+ *    read from the compose file and the chart at both ends of the range, and
+ *    says so when it could not compare them (#12892).
  *  - The limits: GitHub refuses a body over 125,000 characters, and that
  *    would fail the draft step.
  *  - Failure: a release is not held back for its notes, and is never left
@@ -39,21 +43,29 @@ const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
 const {
+  DATASTORE_FILES,
+  DATASTORE_IMAGES,
   MAX_NOTES_LENGTH,
   areaName,
   assembleNotes,
   buildEntries,
+  datastoreImagesIn,
+  datastoreMoves,
   escapeMarkdown,
   findContributors,
   findPreviousRelease,
   parseArguments,
   parseTitle,
+  readYamlValues,
   renderFallbackNotes,
   renderNotes,
   run,
   sortChanges,
   startSentence,
 } = require("../../Scripts/Release/GenerateReleaseNotes");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.join(__dirname, "..", "..");
 const SCRIPT = path.join(
@@ -116,8 +128,18 @@ function answer(status, body) {
   };
 }
 
-// GitHub's three answers to the script, with every request it was asked.
-function fakeGitHub({ releases, commits, pullRequestsOf, failures = [] }) {
+/*
+ * GitHub's answers to the script, with every request it was asked. A file is
+ * this checkout's at every ref, unless `files` gives it at that ref (by path;
+ * null is a file that is not there).
+ */
+function fakeGitHub({
+  releases,
+  commits,
+  pullRequestsOf,
+  failures = [],
+  files = {},
+}) {
   const requests = [];
 
   const fetcher = async (url) => {
@@ -142,6 +164,26 @@ function fakeGitHub({ releases, commits, pullRequestsOf, failures = [] }) {
       return answer(200, {
         total_commits: commits.length,
         commits: commits.slice((page - 1) * 100, page * 100),
+      });
+    }
+    if (url.includes("/contents/")) {
+      const { pathname, searchParams } = new URL(url);
+      const file = decodeURIComponent(pathname.split("/contents/")[1]);
+      const atRef = files[searchParams.get("ref")] || {};
+      const text =
+        file in atRef
+          ? atRef[file]
+          : fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+      if (text === null) {
+        return answer(404, { message: "Not Found" });
+      }
+      // As GitHub sends a file: base64, in lines of 60.
+      return answer(200, {
+        type: "file",
+        encoding: "base64",
+        content: Buffer.from(text)
+          .toString("base64")
+          .replace(/(.{60})/g, "$1\n"),
       });
     }
     throw new Error(`Nothing answers ${url}`);
@@ -1327,6 +1369,521 @@ describe("a run of the script", () => {
       );
 
       expect(notes).toContain("/compare/14.0.98...14.0.99");
+    });
+  });
+});
+
+describe("the datastores a release runs (#12892)", () => {
+  const TODAY = {
+    compose: fs.readFileSync(
+      path.join(REPO_ROOT, DATASTORE_FILES.compose),
+      "utf8",
+    ),
+    chart: fs.readFileSync(path.join(REPO_ROOT, DATASTORE_FILES.chart), "utf8"),
+  };
+
+  // Every value the reader read, with the keys it is under.
+  const valuesOf = (node, keys = []) => {
+    return Object.keys(node).flatMap((key) => {
+      const value = node[key];
+      return value && typeof value === "object"
+        ? valuesOf(value, [...keys, key])
+        : [{ keys: [...keys, key], value }];
+    });
+  };
+
+  const valueAt = (document, keys) => {
+    return keys.reduce((node, key) => {
+      return node === null || node === undefined ? undefined : node[key];
+    }, document);
+  };
+
+  // The compose file and the chart's values, naming the images given.
+  const filesNaming = ({ clickhouse, postgres, cnpg, cache, cacheName }) => {
+    const tagged = (image, indent) => {
+      const colon = image.lastIndexOf(":");
+      return [
+        `${indent}repository: ${image.slice(0, colon)}`,
+        `${indent}tag: "${image.slice(colon + 1)}"`,
+      ];
+    };
+
+    return {
+      compose: [
+        "services:",
+        `  ${cacheName}:`,
+        `    image: ${cache}`,
+        "  clickhouse:",
+        `    image: ${clickhouse}`,
+        "  postgres:",
+        `    image: ${postgres}`,
+      ].join("\n"),
+      chart: [
+        "postgresql:",
+        "  image:",
+        ...tagged(postgres, "    "),
+        "postgresOperator:",
+        "  cnpg:",
+        `    imageName: "${cnpg}"`,
+        "clickhouse:",
+        "  image:",
+        ...tagged(clickhouse, "    "),
+        "clickhouseOperator:",
+        "  altinity:",
+        "    image:",
+        ...tagged(clickhouse, "      "),
+        `${cacheName}:`,
+        "  image:",
+        ...tagged(cache, "    "),
+      ].join("\n"),
+    };
+  };
+
+  // The same files, at their paths, for GitHub to answer at a ref.
+  const atPaths = (files) => {
+    return {
+      [DATASTORE_FILES.compose]: files.compose,
+      [DATASTORE_FILES.chart]: files.chart,
+    };
+  };
+
+  const RELEASE_18_1_0 = {
+    clickhouse: "clickhouse/clickhouse-server:26.7",
+    postgres: "postgres:15",
+    cnpg: "ghcr.io/cloudnative-pg/postgresql:17",
+    cache: "valkey/valkey:9.1-alpine",
+    cacheName: "valkey",
+  };
+
+  describe("the reader", () => {
+    test.each(["compose", "chart"])(
+      "reads every value of today's %s file as js-yaml does",
+      (file) => {
+        const expected = yaml.load(TODAY[file]);
+        const values = valuesOf(readYamlValues(TODAY[file]));
+
+        expect(values.length).toBeGreaterThan(500);
+        for (const { keys, value } of values) {
+          const wanted = valueAt(expected, keys);
+          // js-yaml types a plain value (15, true); the reader keeps its text.
+          const read =
+            typeof wanted === "string" || value === null
+              ? value
+              : yaml.load(value);
+          expect({ keys, value: read }).toEqual({ keys, value: wanted });
+        }
+      },
+    );
+
+    test("leaves out what it cannot read rather than read it wrong", () => {
+      const text = [
+        "base: &base",
+        "  image: from-an-anchor",
+        "service:",
+        "  <<: *base",
+        "  image: 'it''s quoted' # and commented",
+        '  tag: "26.7"',
+        "  plain: a#b # a comment after a value with a hash",
+        "  list:",
+        "  - image: in-a-list",
+        "  script: |",
+        "    image: in-a-block",
+        "  long: a value that",
+        "    goes on",
+        "  empty:",
+        "after: 1",
+      ].join("\n");
+
+      expect(JSON.parse(JSON.stringify(readYamlValues(text)))).toEqual({
+        base: { image: "from-an-anchor" },
+        service: {
+          image: "it's quoted",
+          tag: "26.7",
+          plain: "a#b",
+          empty: null,
+        },
+        after: "1",
+      });
+    });
+  });
+
+  describe("the images", () => {
+    test("of every datastore, in today's files, are the ones js-yaml reads there", () => {
+      const compose = yaml.load(TODAY.compose);
+      const chart = yaml.load(TODAY.chart);
+      const joined = (image) => {
+        return `${image.repository}:${image.tag}`;
+      };
+
+      // None is missing: a path no file has any more would compare nothing,
+      // release after release, and the notes would never say a datastore
+      // moved. The compose files' without the IMAGE_REGISTRY in front (#12978).
+      expect(datastoreImagesIn(TODAY)).toEqual([
+        withoutRegistryPrefix(compose.services.clickhouse.image),
+        joined(chart.clickhouse.image),
+        joined(chart.clickhouseOperator.altinity.image),
+        // What an install that sets no POSTGRES_VERSION runs (#12893).
+        withoutRegistryPrefix(compose.services.postgres.image).replace(
+          "${POSTGRES_VERSION:-15}",
+          "15",
+        ),
+        joined(chart.postgresql.image),
+        chart.postgresOperator.cnpg.imageName,
+        withoutRegistryPrefix(compose.services.valkey.image),
+        joined(chart.valkey.image),
+      ]);
+      expect(datastoreImagesIn(TODAY)).not.toContain(null);
+    });
+
+    // #12893: postgres:${POSTGRES_VERSION:-15} is what every install made before the setting runs.
+    test("a compose file's variables are read at their defaults", () => {
+      const compose = (image) => {
+        return {
+          compose: `services:\n  postgres:\n    image: ${image}\n`,
+          chart: TODAY.chart,
+        };
+      };
+
+      expect(
+        datastoreImagesIn(compose("postgres:${POSTGRES_VERSION:-15}"))[3],
+      ).toBe("postgres:15");
+      expect(
+        datastoreImagesIn(compose("postgres:${POSTGRES_VERSION-16}"))[3],
+      ).toBe("postgres:16");
+      expect(
+        datastoreImagesIn(compose("${REGISTRY}postgres:${TAG:-17}"))[3],
+      ).toBe("postgres:17");
+      // IMAGE_REGISTRY's registry in front, as the compose files write it (#12978).
+      expect(
+        datastoreImagesIn(
+          compose(
+            "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}",
+          ),
+        )[3],
+      ).toBe("postgres:15");
+    });
+
+    test("are the ones the chart runs: its repository and tag, joined, and CloudNativePG's imageName", () => {
+      const folder = path.join(
+        REPO_ROOT,
+        "HelmChart",
+        "Public",
+        "oneuptime",
+        "templates",
+      );
+      const templates = fs
+        .readdirSync(folder, { recursive: true })
+        .filter((file) => {
+          return fs.statSync(path.join(folder, file)).isFile();
+        })
+        .map((file) => {
+          return fs.readFileSync(path.join(folder, file), "utf8");
+        })
+        .join("\n");
+
+      for (const joined of [
+        '(printf "%s:%s" .Values.clickhouse.image.repository (toString .Values.clickhouse.image.tag))',
+        '(printf "%s:%s" $altinity.image.repository (toString $altinity.image.tag))',
+        '(printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))',
+        '(printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag))',
+        "imageName: {{ $cnpg.imageName",
+      ]) {
+        expect(templates).toContain(joined);
+      }
+    });
+
+    test("of the cache are read where it was Redis, until 13.0.0", () => {
+      const images = datastoreImagesIn({
+        compose: "services:\n  redis:\n    image: redis:7.0.12\n",
+        chart: "redis:\n  image:\n    repository: redis\n    tag: alpine\n",
+      });
+
+      expect(
+        DATASTORE_IMAGES.map((image, index) => {
+          return [image.datastore, image.install, images[index]];
+        }).filter(([datastore]) => {
+          return datastore === "Valkey";
+        }),
+      ).toEqual([
+        ["Valkey", "Docker Compose", "redis:7.0.12"],
+        ["Valkey", "Helm", "redis:alpine"],
+      ]);
+    });
+  });
+
+  describe("in the notes", () => {
+    const RELEASES = [
+      { tag_name: "18.2.0", draft: true, prerelease: false },
+      { tag_name: "18.1.0", draft: false, prerelease: false },
+    ];
+    const COMMITS = [
+      commitNamed(1, "feat(monitors): a monitor of its own"),
+      commitNamed(2, "chore(deps): pin ClickHouse 26.7.38.18"),
+    ];
+    const pullRequestsOf = (sha) => {
+      return sha === shaOf(1)
+        ? [pullRequest(9001, "feat(monitors): a monitor of its own")]
+        : [pullRequest(9002, "chore(deps): pin ClickHouse 26.7.38.18")];
+    };
+
+    let warnings;
+
+    beforeEach(() => {
+      warnings = jest.spyOn(console, "log").mockImplementation(() => {
+        return undefined;
+      });
+    });
+
+    afterEach(() => {
+      warnings.mockRestore();
+    });
+
+    async function notesOf(github) {
+      const written = [];
+      const sleep = jest.fn().mockResolvedValue(undefined);
+
+      await run(
+        {
+          version: "18.2.0",
+          to: BUILT_COMMIT,
+          from: null,
+          repository: REPOSITORY,
+          fallbackOnError: false,
+        },
+        {
+          token: "a-token",
+          fetcher: github.fetcher,
+          sleep,
+          write: (notes) => {
+            written.push(notes);
+          },
+        },
+      );
+
+      return { notes: written[0], sleep };
+    }
+
+    const releaseWith = (files) => {
+      return fakeGitHub({
+        releases: RELEASES,
+        commits: COMMITS,
+        pullRequestsOf,
+        files,
+      });
+    };
+
+    test("a release that moves one lists the old and the new version above its changes", async () => {
+      const { notes } = await notesOf(
+        releaseWith({
+          "18.1.0": atPaths(filesNaming(RELEASE_18_1_0)),
+          [BUILT_COMMIT]: atPaths(
+            filesNaming({
+              ...RELEASE_18_1_0,
+              clickhouse: "clickhouse/clickhouse-server:26.7.38.18",
+            }),
+          ),
+        }),
+      );
+
+      expect(notes.match(/^## .*$/gm)).toEqual([
+        "## 🗄️ Datastore versions",
+        "## ✨ New and improved",
+        "## ⬆️ Upgrade",
+      ]);
+      expect(notes.split("\n")[0]).toMatch(/^\*\*2 changes since \[18\.1\.0\]/);
+      expect(notes).toContain(
+        "## 🗄️ Datastore versions\n\n- **ClickHouse:** `26.7` → `26.7.38.18` (Docker Compose, Helm and Helm with the Altinity operator)\n\nThe [upgrade guide](https://oneuptime.com/docs/installation/upgrading#datastore-versions) says",
+      );
+      // The bump itself is still the maintenance change it was.
+      expect(notes).toContain(
+        "<summary>🧰 Maintenance (1)</summary>\n\n- **Deps:** Pin ClickHouse 26.7.38.18 (#9002)",
+      );
+      expect(warnings).not.toHaveBeenCalled();
+    });
+
+    test("a datastore under another name is listed with both images", async () => {
+      const { notes } = await notesOf(
+        releaseWith({
+          "18.1.0": atPaths(
+            filesNaming({
+              ...RELEASE_18_1_0,
+              cache: "redis:7.0.12",
+              cacheName: "redis",
+            }),
+          ),
+          [BUILT_COMMIT]: atPaths(filesNaming(RELEASE_18_1_0)),
+        }),
+      );
+
+      expect(notes).toContain(
+        "- **Valkey:** `redis:7.0.12` → `valkey/valkey:9.1-alpine` (Docker Compose and Helm)",
+      );
+    });
+
+    test("a release that moves none says nothing of them", async () => {
+      const github = releaseWith({});
+      const { notes } = await notesOf(github);
+
+      expect(notes).not.toContain("Datastore versions");
+      expect(warnings).not.toHaveBeenCalled();
+      expect(
+        github.requests.filter((url) => {
+          return url.includes("/contents/");
+        }),
+      ).toEqual(
+        ["18.1.0", BUILT_COMMIT].flatMap((ref) => {
+          return Object.values(DATASTORE_FILES).map((file) => {
+            return `https://api.github.com/repos/${REPOSITORY}/contents/${file}?ref=${ref}`;
+          });
+        }),
+      );
+    });
+
+    test.each([
+      [
+        "a file that is not there",
+        (github) => {
+          return github.fetcher;
+        },
+        { "18.1.0": { [DATASTORE_FILES.compose]: null } },
+        "answered 404",
+      ],
+      [
+        "a GitHub that stays down",
+        (github) => {
+          return (url, init) => {
+            return url.includes("/contents/")
+              ? Promise.resolve(answer(503, {}))
+              : github.fetcher(url, init);
+          };
+        },
+        {},
+        "answered 503",
+      ],
+      [
+        "a file too large for GitHub to send",
+        (github) => {
+          return (url, init) => {
+            return url.includes("/contents/")
+              ? Promise.resolve(
+                  answer(200, { type: "file", encoding: "none", content: "" }),
+                )
+              : github.fetcher(url, init);
+          };
+        },
+        {},
+        "GitHub sent no content for docker-compose.base.yml at 18.1.0",
+      ],
+    ])(
+      "%s is said in the notes and warned about, and the changes stay",
+      async (_label, fetcherOf, files, reason) => {
+        const github = releaseWith(files);
+        const { notes } = await notesOf({ fetcher: fetcherOf(github) });
+
+        expect(notes).toContain(
+          "## 🗄️ Datastore versions\n\nThese notes could not compare this release's datastore images with those of 18.1.0, so they cannot say whether it moves ClickHouse, PostgreSQL or Valkey to another version.",
+        );
+        expect(notes).toContain("(#9001)");
+        expect(warnings).toHaveBeenCalledTimes(1);
+        expect(warnings.mock.calls[0][0]).toMatch(
+          /^::warning title=Release notes::The notes of 18\.2\.0 could not compare its datastore images with those of 18\.1\.0/,
+        );
+        expect(warnings.mock.calls[0][0]).toContain(reason);
+        expect(warnings.mock.calls[0][0]).not.toContain("\n");
+      },
+    );
+
+    test("one that came or went is listed from or to none", () => {
+      const before = datastoreImagesIn(filesNaming(RELEASE_18_1_0)).map(
+        (image, index) => {
+          return DATASTORE_IMAGES[index].install === "Helm with CloudNativePG"
+            ? null
+            : image;
+        },
+      );
+      const after = datastoreImagesIn(filesNaming(RELEASE_18_1_0)).map(
+        (image, index) => {
+          return DATASTORE_IMAGES[index].install ===
+            "Helm with the Altinity operator"
+            ? null
+            : image;
+        },
+      );
+
+      const notes = renderNotes({
+        version: "18.2.0",
+        previous: "18.1.0",
+        repository: REPOSITORY,
+        entries: [],
+        contributors: [],
+        datastores: { moves: datastoreMoves(before, after), failure: null },
+      });
+
+      expect(notes).toContain(
+        "- **ClickHouse:** `clickhouse/clickhouse-server:26.7` → none (Helm with the Altinity operator)\n- **PostgreSQL:** none → `ghcr.io/cloudnative-pg/postgresql:17` (Helm with CloudNativePG)",
+      );
+    });
+
+    test("an image named without a tag is the latest, as Docker pulls it", () => {
+      const images = datastoreImagesIn(filesNaming(RELEASE_18_1_0));
+      const untagged = images.map((image) => {
+        return image.endsWith(":17") ? image.replace(/:17$/, ":latest") : image;
+      });
+
+      expect(
+        datastoreMoves(
+          untagged,
+          untagged.map((image) => {
+            return image.replace(/:latest$/, "");
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("stay at the top of notes too long for GitHub", () => {
+      const notes = renderNotes({
+        version: "18.2.0",
+        previous: "18.1.0",
+        repository: REPOSITORY,
+        entries: Array.from({ length: 5000 }, (_, index) => {
+          return {
+            section: "features",
+            area: null,
+            text: "a long title about what changed for the reader ".repeat(4),
+            reference: `#${index}`,
+          };
+        }),
+        contributors: [],
+        datastores: {
+          moves: [
+            {
+              datastore: "ClickHouse",
+              install: "Docker Compose",
+              from: "clickhouse/clickhouse-server:25.7",
+              to: "clickhouse/clickhouse-server:26.7",
+            },
+          ],
+          failure: null,
+        },
+      });
+
+      expect(notes.length).toBeLessThanOrEqual(MAX_NOTES_LENGTH);
+      expect(notes).toContain("too long for GitHub");
+      expect(notes.indexOf("- **ClickHouse:** `25.7` → `26.7`")).toBeLessThan(
+        notes.indexOf("## ✨ New and improved"),
+      );
+    });
+
+    test("notes that could not read GitHub say the datastores were not compared", () => {
+      expect(
+        renderFallbackNotes({
+          version: "18.2.0",
+          previous: "18.1.0",
+          repository: REPOSITORY,
+        }),
+      ).toContain(
+        "These notes could not compare this release's datastore images with those of 18.1.0",
+      );
     });
   });
 });

@@ -196,11 +196,29 @@ function routesUnderTest(modelTriggerPath: string): Array<RouteUnderTest> {
       '"/doctor"',
       "/api/admin/health/doctor",
     ),
+    // The support bundle (#12797): no guessing the key to read the server's logs and settings.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/support-bundle"',
+      "/api/admin/health/support-bundle",
+    ),
+    // The address check (#12976): no guessing the key to have the server send 55 MB through its proxy.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/address-check"',
+      "/api/admin/health/address-check",
+    ),
     // `npm run backup` says it ran (#7026): no guessing the key to mark a server backed up.
     route(
       "packages/App/API/AdminHealth.ts",
       '"/backup-run"',
       "/api/admin/health/backup-run",
+    ),
+    // The scheduled doctor's report (#12820): no guessing the key to say what the host saw.
+    route(
+      "packages/App/API/AdminHealth.ts",
+      '"/host-checks"',
+      "/api/admin/health/host-checks",
     ),
     // The ingress's certificates (#12140): no guessing the key to read the TLS private keys.
     route(
@@ -523,7 +541,10 @@ describe("on each route, one client's different wrong keys", () => {
     "model trigger",
     "/workflow/incoming-email/deliver",
     "/api/admin/health/doctor",
+    "/api/admin/health/support-bundle",
+    "/api/admin/health/address-check",
     "/api/admin/health/backup-run",
+    "/api/admin/health/host-checks",
     "/api/ingress/certificates",
   ])(
     "%s: ten are answered as wrong, the next is refused with Retry-After, and so is the right key after it",

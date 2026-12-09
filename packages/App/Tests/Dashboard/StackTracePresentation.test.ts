@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { ResolvedStackFrame } from "Common/Types/Telemetry/SourceMap";
+import { FrameDisplayLocation } from "../../FeatureSet/Dashboard/src/Utils/SourceMapFrames";
 import {
+  FrameLocationParts,
   RawStackTraceExcerpt,
   RawStackTraceLine,
   StackTraceCrashPoint,
@@ -20,6 +22,8 @@ import {
   orderStackTraceDisplayItems,
   parseRawStackTraceLines,
   shortenFramePath,
+  splitFilePath,
+  splitFrameLocation,
 } from "../../FeatureSet/Dashboard/src/Utils/StackTracePresentation";
 
 function frame(
@@ -826,5 +830,187 @@ describe("getRawStackTraceExcerpt", () => {
       lines: [],
       hiddenLineCount: 0,
     });
+  });
+});
+
+describe("splitFilePath and splitFrameLocation", () => {
+  test("splits POSIX, Windows, node internal, bare, and empty paths losslessly", () => {
+    expect(
+      splitFilePath(
+        "/usr/src/app/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
+      ),
+    ).toEqual({
+      directory: "/usr/src/app/Jobs/TelemetryMonitor/",
+      fileName: "MonitorTelemetryMonitor.ts",
+    });
+
+    expect(splitFilePath("C:\\srv\\app\\Worker.cs")).toEqual({
+      directory: "C:\\srv\\app\\",
+      fileName: "Worker.cs",
+    });
+
+    expect(splitFilePath("node:internal/process/task_queues")).toEqual({
+      directory: "node:internal/process/",
+      fileName: "task_queues",
+    });
+
+    expect(splitFilePath("index.ts")).toEqual({
+      directory: "",
+      fileName: "index.ts",
+    });
+
+    expect(splitFilePath("<anonymous>")).toEqual({
+      directory: "",
+      fileName: "<anonymous>",
+    });
+
+    expect(splitFilePath("/trailing/slash/")).toEqual({
+      directory: "",
+      fileName: "/trailing/slash/",
+    });
+
+    expect(splitFilePath(undefined)).toEqual({ directory: "", fileName: "" });
+    expect(splitFilePath("")).toEqual({ directory: "", fileName: "" });
+  });
+
+  test("splits shortened and full frame locations with line and column coordinates losslessly", () => {
+    const deepLocation: FrameDisplayLocation = {
+      functionName: "monitorMetric",
+      fileName: "/usr/src/app/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
+      lineNumber: 2825,
+      columnNumber: 11,
+      isOriginal: false,
+    };
+
+    const shortened: FrameLocationParts = splitFrameLocation(deepLocation, {
+      shorten: true,
+    });
+    expect(shortened).toEqual({
+      directory: ".../Jobs/TelemetryMonitor/",
+      fileName: "MonitorTelemetryMonitor.ts",
+      coordinates: ":2825:11",
+    });
+    expect(
+      `${shortened.directory}${shortened.fileName}${shortened.coordinates}`,
+    ).toBe(formatFrameLocation(deepLocation, { shorten: true }));
+
+    const full: FrameLocationParts = splitFrameLocation(deepLocation, {
+      shorten: false,
+    });
+    expect(full).toEqual({
+      directory: "/usr/src/app/Jobs/TelemetryMonitor/",
+      fileName: "MonitorTelemetryMonitor.ts",
+      coordinates: ":2825:11",
+    });
+    expect(`${full.directory}${full.fileName}${full.coordinates}`).toBe(
+      formatFrameLocation(deepLocation, { shorten: false }),
+    );
+  });
+
+  test("handles missing column, missing line number, and missing file name", () => {
+    expect(
+      splitFrameLocation(
+        {
+          functionName: "submit",
+          fileName: "/srv/app/checkout.py",
+          lineNumber: 41,
+          isOriginal: false,
+        },
+        { shorten: true },
+      ),
+    ).toEqual({
+      directory: ".../srv/app/",
+      fileName: "checkout.py",
+      coordinates: ":41",
+    });
+
+    expect(
+      splitFrameLocation(
+        {
+          functionName: "JSON.parse",
+          fileName: "<anonymous>",
+          lineNumber: 0,
+          isOriginal: false,
+        },
+        { shorten: true },
+      ),
+    ).toEqual({
+      directory: "",
+      fileName: "<anonymous>",
+      coordinates: "",
+    });
+
+    expect(
+      splitFrameLocation(
+        {
+          functionName: "unknown",
+          fileName: "",
+          lineNumber: 12,
+          columnNumber: 4,
+          isOriginal: false,
+        },
+        { shorten: true },
+      ),
+    ).toEqual({
+      directory: "",
+      fileName: "",
+      coordinates: "",
+    });
+  });
+});
+
+describe("getStackTraceCrashPoint extraCallers", () => {
+  test("collects matching callers beyond maxCallers in nearest-first order", () => {
+    const deep: Array<ResolvedStackFrame> = [
+      frame("culprit", "/app/a.ts", true),
+      frame("libBetween", "/app/node_modules/pkg/index.js", false),
+      frame("caller1", "/app/b.ts", true),
+      frame("caller2", "/app/c.ts", true),
+      frame("caller3", "/app/d.ts", true),
+      frame("libDeep", "/app/node_modules/pkg/deep.js", false),
+      frame("caller4", "/app/e.ts", true),
+      frame("caller5", "/app/f.ts", true),
+    ];
+
+    const point: StackTraceCrashPoint = getStackTraceCrashPoint(deep, 3)!;
+
+    expect(
+      point.callers.map((c: { originalIndex: number }) => {
+        return c.originalIndex;
+      }),
+    ).toEqual([2, 3, 4]);
+    expect(
+      point.extraCallers.map((c: { originalIndex: number }) => {
+        return c.originalIndex;
+      }),
+    ).toEqual([6, 7]);
+  });
+
+  test("collects extra vendor callers when no frame is in-app", () => {
+    const vendorOnly: Array<ResolvedStackFrame> = [
+      frame("f0", "/node_modules/a/0.js", false),
+      frame("f1", "/node_modules/a/1.js", false),
+      frame("f2", "/node_modules/a/2.js", false),
+      frame("f3", "/node_modules/a/3.js", false),
+      frame("f4", "/node_modules/a/4.js", false),
+    ];
+
+    const point: StackTraceCrashPoint = getStackTraceCrashPoint(vendorOnly, 2)!;
+    expect(point.isInApp).toBe(false);
+    expect(
+      point.callers.map((c: { originalIndex: number }) => {
+        return c.originalIndex;
+      }),
+    ).toEqual([1, 2]);
+    expect(
+      point.extraCallers.map((c: { originalIndex: number }) => {
+        return c.originalIndex;
+      }),
+    ).toEqual([3, 4]);
+  });
+
+  test("returns empty extraCallers when all callers fit within maxCallers", () => {
+    const point: StackTraceCrashPoint = getStackTraceCrashPoint(FRAMES, 3)!;
+    expect(point.extraCallers).toEqual([]);
   });
 });

@@ -119,7 +119,7 @@ processors:
       # newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.0"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-xcp-ng") and service.instance.id on every batch per

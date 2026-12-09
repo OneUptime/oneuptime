@@ -90,7 +90,7 @@ Et projekts første politik kan gøre det allerede, når den oprettes: lad **Udl
 | **Tidsplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, **Helligdagskalendere**: helligdage registreret én gang for de lag og arbejdstider, der springer dem over, og **Kalenderfeeds** |
 | **Avanceret** | **Udførelseslogs** og **Arkiverede politikker** |
 | **Rapporter** | **Brugerens vagttid**: hvor længe hver person havde vagt |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: regler, der sender vagthændelser til en kanal |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler, der sender vagthændelser til en kanal |
 | **Indstillinger** | **Brugerdefinerede felter**, **Etiketregler** og **Ejerregler** |
 | **Udvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vagt sat op fra kode |
 
@@ -101,7 +101,7 @@ Når du har vagt for en politik, viser klokken øverst til højre det. Klik på 
 ## Fejlfinding
 
 :::details Ingen blev tilkaldt for en ny hændelse
-Åbn hændelsens side **Vagtudførelser**. Er den tom, havde hændelsen ingen vagtpolitik: ingen blev valgt på den, og ingen vagtregel matchede den. En kørsel med **Udførelse fuldført - ingen underrettet** gik gennem alle eskaleringsregler uden at finde nogen: som regel en vagtplan, hvor ingen har vagt. Se [Udførelseslogs](/docs/on-call/policies#udførelseslogs). En kørsel med **Venter** venter på arbejdstiden for en vagtregel sat til **Kun i arbejdstiden** og tilkalder ingen, før den begynder.
+Åbn hændelsens side **Vagtudførelser**. Er den tom, havde hændelsen ingen vagtpolitik: ingen blev valgt på den, og ingen vagtregel matchede den. En kørsel med **Udførelse fuldført - ingen underrettet** gik gennem alle eskaleringsregler uden at finde nogen: som regel en vagtplan, hvor ingen har vagt. Se [Udførelseslogs](/docs/on-call/policies#udførelseslogs). En kørsel med **Venter** venter på arbejdstiden for en vagtregel sat til **Kun i arbejdstiden** og tilkalder ingen, før den begynder. En kørsel, der ikke fandt nogen, mens en vagtplan var uden for vagttid, venter i stedet på vagtplanens [vagttider](/docs/on-call/schedules#vagttider).
 :::
 
 :::details Nogen blev tilkaldt på den forkerte kanal, eller slet ikke

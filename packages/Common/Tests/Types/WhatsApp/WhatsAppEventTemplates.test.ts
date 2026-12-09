@@ -65,6 +65,12 @@ const NO_APPROVED_TEMPLATE: ReadonlyArray<NotificationSettingEventType> = [
   E.SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION,
   E.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
   /*
+   * And a Runner going offline, and coming back (#12963): no approved
+   * template's words are true of it, so it goes by email, SMS, a call and
+   * push (Workers Runner:UpdateLiveStatus).
+   */
+  E.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
+  /*
    * And a cloud budget's thresholds (#11221) and its cost reports (#11229),
    * which go by email and chat only, never paged (CloudBudgetNotices,
    * CloudCostReportSender).

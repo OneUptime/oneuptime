@@ -3,6 +3,7 @@ import {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
 } from "./ProbeCapability";
+import ProbeImage from "./ProbeImage";
 
 /*
  * THE RELEASE A PROBE RUNS, AS THE PROBE SAYS IT (OneUptime issue #9759).
@@ -32,7 +33,8 @@ import {
  *     probe misses until it is updated (getMissedFeatures, #9815);
  *   - whether a custom probe runs an older release than the OneUptime it
  *     reports to (getReleaseStatus, #9815): the Custom Probes list and the
- *     probe's page say so, with how to update it.
+ *     probe's page say so, with how to update it; and whether it runs a
+ *     newer one (#12960), which its page says too.
  *
  * The server decides what it hands a probe from what each request declares
  * instead (ProbeCapability.TotpCodes), which needs nothing kept.
@@ -120,8 +122,13 @@ export enum ProbeFeatureSupport {
 export enum ProbeReleaseStatus {
   // Older: an update is due.
   Outdated = "Outdated",
-  // The same release, or a later one.
+  // The same release.
   UpToDate = "UpToDate",
+  /*
+   * A later release (#12960): a probe started from the newest image,
+   * reporting to a self-hosted OneUptime that has not upgraded to it yet.
+   */
+  Ahead = "Ahead",
   /*
    * Nothing is said: a global probe, a probe that never connected or runs a
    * build that is no release, or a OneUptime that runs a test or pre-release
@@ -147,7 +154,8 @@ export interface ProbeReleaseComparison {
   status: ProbeReleaseStatus;
   /*
    * The release this OneUptime runs, written canonically: set only when the
-   * probe is older, as the release to update it to.
+   * probe is older, as the release to update it to, or newer, as the
+   * release to run it at.
    */
   serverRelease: string | null;
 }
@@ -329,9 +337,9 @@ export default class ProbeReportedVersionUtil {
    *
    *   - a global probe is never flagged: OneUptime updates its own probes;
    *   - nor is any probe while this OneUptime runs a test or pre-release
-   *     build, or knows no release of its own (a development build): a
-   *     probe updated to the newest release might never reach it, and the
-   *     sign would never go away;
+   *     build, or knows no release of its own (a development build, which
+   *     says no version or 1.0.0): a probe updated to the newest release
+   *     might never reach it, and the sign would never go away;
    *   - a probe that says a release is older when that release is lower -
    *     a test or pre-release build of the server's own release is level;
    *   - a probe that has connected and says no release is older than the
@@ -340,8 +348,10 @@ export default class ProbeReportedVersionUtil {
    *   - a probe that never connected, or runs a build that is no release
    *     ("unknown"), cannot be told.
    *
-   * A probe ahead of the OneUptime it reports to - a self-hosted server
-   * older than the image the probe was started from - is up to date.
+   * A probe on a later release than the OneUptime it reports to - a
+   * self-hosted server older than the image the probe was started from - is
+   * Ahead (#12960): its page says so, with the release to run it at. It is
+   * never Outdated, so nobody is told it is behind.
    */
   public static getReleaseStatus(
     probe: ProbeReleaseRead,
@@ -357,7 +367,12 @@ export default class ProbeReportedVersionUtil {
 
     const server: ParsedVersion | null = VersionUtil.parse(probe.serverVersion);
 
-    if (!server || server.prerelease) {
+    // A development build's 1.0.0 is no release either (#12960, ProbeImage).
+    if (
+      !server ||
+      server.prerelease ||
+      !ProbeImage.isRelease(probe.serverVersion)
+    ) {
       return unknown;
     }
 
@@ -381,8 +396,12 @@ export default class ProbeReportedVersionUtil {
       return unknown;
     }
 
-    return comparison < 0
-      ? { status: ProbeReleaseStatus.Outdated, serverRelease: serverRelease }
+    if (comparison < 0) {
+      return { status: ProbeReleaseStatus.Outdated, serverRelease };
+    }
+
+    return comparison > 0
+      ? { status: ProbeReleaseStatus.Ahead, serverRelease }
       : { status: ProbeReleaseStatus.UpToDate, serverRelease: null };
   }
 

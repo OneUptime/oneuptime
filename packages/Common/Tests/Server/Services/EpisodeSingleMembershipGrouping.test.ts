@@ -1,4 +1,5 @@
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertGroupingEngineService from "../../../Server/Services/AlertGroupingEngineService";
@@ -173,6 +174,7 @@ function stubEngine(
     episodes: { open: boolean; recentlyResolved: boolean };
   },
 ): void {
+  readEpisodesAgainAsFound(engine.engine);
   jest
     .spyOn(engine.ruleService as Record<string, AnyFunction>, "findBy")
     .mockResolvedValue([engine.newRule()] as never);
@@ -293,7 +295,10 @@ describe.each(ENGINES)("the $name grouping engine", (engine: Engine) => {
       "lock",
       "holding",
       "find open",
+      // The episode's membership lock, held to join it (#13294).
+      "lock",
       `join ${OPEN_EPISODE_ID.toString()}`,
+      "release",
       "release",
     ]);
   });

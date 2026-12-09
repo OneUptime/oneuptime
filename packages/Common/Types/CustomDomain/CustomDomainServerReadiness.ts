@@ -120,7 +120,7 @@ export const CustomDomainReadinessWords: {
     "This server issues free certificates from Let's Encrypt.",
   ),
   noFreeCertificates: translationKey(
-    "This server issues no free certificates: LETS_ENCRYPT_ACCOUNT_KEY is not set (letsEncrypt.accountKey in the Helm chart). Serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.",
+    "This server issues no free certificates. To have it order them from Let's Encrypt, set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) and restart OneUptime. Otherwise, serve HTTPS for custom domains at your own proxy, or upload a certificate for each domain.",
   ),
 };
 

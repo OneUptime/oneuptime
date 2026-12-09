@@ -4,6 +4,7 @@ import HttpMailApi, {
 } from "./HttpMailApi";
 import InlineImageRefusal from "./InlineImageRefusal";
 import MailProvider, { MailProviderSendOptions } from "./MailProvider";
+import MailProviderMessageId from "./MailProviderMessageId";
 import MimeMessage from "./MimeMessage";
 import EmailMessage from "Common/Types/Email/EmailMessage";
 import { getCcAddresses } from "Common/Types/Email/EmailRecipients";
@@ -61,7 +62,7 @@ export default class MailgunMailProvider implements MailProvider {
     mail: EmailMessage,
     emailServer: EmailServer,
     options?: MailProviderSendOptions | undefined,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const apiKey: string = emailServer.apiKey?.trim() || "";
     const domain: string =
       emailServer.mailgunDomain?.trim().toLowerCase() || "";
@@ -81,6 +82,9 @@ export default class MailgunMailProvider implements MailProvider {
       emailServer: emailServer,
       inlineImages: inlineImages,
     });
+
+    // The email's Message-ID, as Mailgun answers it: its webhooks name the email by it (#12950).
+    let messageId: string | null = null;
 
     await HttpMailApi.withSendSlot(
       HttpMailApi.getSlotKey({
@@ -125,6 +129,10 @@ export default class MailgunMailProvider implements MailProvider {
 
             if (answer.status >= 200 && answer.status < 300) {
               logger.debug(`Mailgun queued the email (HTTP ${answer.status}).`);
+              messageId = MailProviderMessageId.fromJsonAnswer(
+                answer.bodyText,
+                "id",
+              );
               return;
             }
 
@@ -138,6 +146,8 @@ export default class MailgunMailProvider implements MailProvider {
         });
       },
     );
+
+    return messageId;
   }
 
   // Mailgun's words: its JSON's message, or its answer as text (a 401's "Forbidden").

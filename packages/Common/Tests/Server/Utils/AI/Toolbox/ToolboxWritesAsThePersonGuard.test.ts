@@ -182,6 +182,18 @@ const ALLOWED: Array<AllowedWrite> = [
     call: "CodeHostWriter#openPullRequest",
     reason: HOST_WRITE,
   },
+  /*
+   * The CODEOWNERS reviewers asked of the pull request just opened (#13289):
+   * a write of the repository's host like the three above, made in the same
+   * flow after the same checks. No props can be passed: the host is not
+   * OneUptime's database, so this is no write the list lets off, but one it
+   * cannot ask props of.
+   */
+  {
+    file: "CodeWriteTools.ts",
+    call: "CodeHostWriter#requestPullRequestReviewers",
+    reason: HOST_WRITE,
+  },
   {
     file: "CodeWriteTools.ts",
     call: "AIAgentTaskPullRequestService.create",

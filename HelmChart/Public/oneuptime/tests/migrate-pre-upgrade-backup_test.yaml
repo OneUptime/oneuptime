@@ -1,0 +1,142 @@
+suite: the backup an upgrade takes before its migrations (#12908)
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # With the Enterprise Edition's backups set up, whatever applies the schema
+  # migrations has a backup taken first, and waits for it at most
+  # DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES
+  # (Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts). The migrate Job
+  # applies them, so it gets the settings; with migrate.enabled: false every
+  # pod applies them as it starts, so every pod does.
+
+  - it: tells the migrate Job how long to wait for the backup, 60 minutes unless set
+    templates:
+      - templates/migrate-job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES
+            value: "60"
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "SKIP_PRE_UPGRADE_BACKUP")]
+
+  - it: renders a wait of its own, and the skip for one upgrade
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.preUpgradeBackup.timeoutMinutes: 180
+      migrate.preUpgradeBackup.skip: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES
+            value: "180"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SKIP_PRE_UPGRADE_BACKUP
+            value: "true"
+
+  - it: leaves an empty wait to the app's own default
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.preUpgradeBackup.timeoutMinutes: null
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES")]
+
+  # The runtime pods never migrate while the Job does.
+  - it: tells the runtime pods nothing while the Job applies the migrations
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      migrate.preUpgradeBackup.skip: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "SKIP_PRE_UPGRADE_BACKUP")]
+
+  - it: tells every pod when every pod migrates as it starts
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      migrate.enabled: false
+      migrate.preUpgradeBackup.skip: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES
+            value: "60"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SKIP_PRE_UPGRADE_BACKUP
+            value: "true"
+
+  # --- the Job's deadline -----------------------------------------------------
+  # migrate.activeDeadlineSeconds bounds the migrations; the backup taken before
+  # them gets its own wait on top, so a deadline sized for the migrations never
+  # stops the Job while the backup is being taken.
+  - it: has no deadline unless one is set
+    templates:
+      - templates/migrate-job.yaml
+    asserts:
+      - notExists:
+          path: spec.activeDeadlineSeconds
+
+  - it: lengthens a deadline by the wait for the backup
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.activeDeadlineSeconds: 1800
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 5400
+
+  - it: lengthens it by a wait of its own
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.activeDeadlineSeconds: 1800
+      migrate.preUpgradeBackup.timeoutMinutes: 120
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 9000
+
+  - it: keeps the deadline as set when the backup is skipped
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.activeDeadlineSeconds: 1800
+      migrate.preUpgradeBackup.skip: true
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 1800
+
+  # A mistyped key under preUpgradeBackup must not silently do nothing.
+  - it: refuses a key preUpgradeBackup does not have
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      migrate.preUpgradeBackup.timeout: 30
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/migrate/preUpgradeBackup': additional properties 'timeout' not allowed

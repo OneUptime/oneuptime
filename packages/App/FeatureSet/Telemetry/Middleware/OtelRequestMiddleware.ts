@@ -8,6 +8,7 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import { isSelfTelemetryRequest } from "Common/Server/Utils/Telemetry/SelfTelemetryRequest";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, {
   getLogAttributesFromRequest,
@@ -323,9 +324,15 @@ export default class OpenTelemetryRequestMiddleware {
 
       (req as TelemetryRequest).productType = productType;
 
+      /*
+       * Not for OneUptime's own telemetry, sent to the project that
+       * watches it (#12833): each line would be sent too, as another
+       * request.
+       */
       if (
-        typeof logger.isLevelEnabled !== "function" ||
-        logger.isLevelEnabled(ConfigLogLevel.DEBUG)
+        (typeof logger.isLevelEnabled !== "function" ||
+          logger.isLevelEnabled(ConfigLogLevel.DEBUG)) &&
+        !isSelfTelemetryRequest(req.headers)
       ) {
         const contentType: string | undefined = headerValueToString(
           req.headers["content-type"],

@@ -20,6 +20,7 @@
  * ---------------------------------------------------------------------------
  */
 
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 
@@ -244,9 +245,18 @@ describe("a probe given keys of the operator's own", () => {
     expect(probe.default.getShippedKeyRefusal()).toBeNull();
   });
 
-  test("a refusal from the server is still retried, as before", async () => {
+  /*
+   * A refusal no retry changes stops the probe at once, as a shipped key
+   * does (#12959): it tried 10 times, 30 seconds apart, before. Its words,
+   * and what a retry can change being tried again: RegisterRetry.
+   */
+  test("a refusal from the server stops it at once", async () => {
     postMock.mockResolvedValue(
-      new HTTPResponse<JSONObject>(400, { message: "Invalid" }, {}),
+      new HTTPErrorResponse(
+        400,
+        { message: "Invalid or missing registerProbeKey." },
+        {},
+      ),
     );
 
     const probe: RegisterModule = loadProbe({
@@ -255,10 +265,10 @@ describe("a probe given keys of the operator's own", () => {
     });
 
     await expect(probe.default.registerProbe()).rejects.toThrow(
-      "Unable to register probe after 10 attempts",
+      "This probe stops: OneUptime refused its registration, and trying again would not change that.",
     );
 
-    expect(postMock).toHaveBeenCalledTimes(10);
-    expect(sleepsInMs).toHaveLength(10);
+    expect(postMock).toHaveBeenCalledTimes(1);
+    expect(sleepsInMs).toEqual([]);
   });
 });

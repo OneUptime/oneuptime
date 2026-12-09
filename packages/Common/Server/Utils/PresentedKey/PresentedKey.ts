@@ -69,13 +69,26 @@ export default class PresentedKey {
     value: string | ObjectID | null | undefined,
     columnType: TableColumnType,
   ): string | null {
+    return PresentedKey.hashUnder(value, columnType, EncryptionSecret);
+  }
+
+  /*
+   * The key's lookup hash under `secret`: under the previous
+   * ENCRYPTION_SECRET, what a key is looked up by while it is rotated, and
+   * under the new one, what a rotation writes (#12875).
+   */
+  public static hashUnder(
+    value: string | ObjectID | null | undefined,
+    columnType: TableColumnType,
+    secret: ObjectID,
+  ): string | null {
     const normalized: string | null = PresentedKey.normalize(value, columnType);
 
     if (!normalized) {
       return null;
     }
 
-    return HashedString.computeHash(normalized, EncryptionSecret);
+    return HashedString.computeHash(normalized, secret);
   }
 
   /*
@@ -129,7 +142,12 @@ export default class PresentedKey {
    * so a hash can never be presented as the token it hashes.
    */
   public static toStoredHash(value: string): string {
-    return `${STORED_HASH_PREFIX}${HashedString.computeHash(value, EncryptionSecret)}`;
+    return PresentedKey.toStoredHashUnder(value, EncryptionSecret);
+  }
+
+  // As toStoredHash, under `secret`: the previous ENCRYPTION_SECRET's (#12875).
+  public static toStoredHashUnder(value: string, secret: ObjectID): string {
+    return `${STORED_HASH_PREFIX}${HashedString.computeHash(value, secret)}`;
   }
 
   // Whether a stored value is a key's hash (toStoredHash), not a key.

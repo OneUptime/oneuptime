@@ -40,6 +40,7 @@ import {
   DeclaredCodeChangeState,
   readDeclaredCode,
 } from "Common/Utils/AiRemediation/DeclaredCodeChange";
+import { describeGitOpsOwner } from "Common/Utils/AiRemediation/GitOpsOwnership";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -219,7 +220,8 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
   const code: string =
     readDeclaredCode(props.command.managedAsCode)?.name ||
     props.command.managedAsCode ||
-    "";
+    (props.command.gitOps ? describeGitOpsOwner(props.command.gitOps) : "") ||
+    "GitOps";
   const showsWhy: boolean = props.showsWhy !== false;
 
   const openDialog: () => void = (): void => {

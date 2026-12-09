@@ -20,6 +20,7 @@ import ScheduledMaintenanceEventViewDelete from "../Pages/ScheduledMaintenanceEv
 
 import ScheduledMaintenanceEventsWorkspaceConnectionMicrosoftTeams from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMicrosoftTeams";
 import ScheduledMaintenanceEventsWorkspaceConnectionMattermost from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMattermost";
+import ScheduledMaintenanceEventsWorkspaceConnectionMatrix from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 import ScheduledMaintenanceEventViewOwner from "../Pages/ScheduledMaintenanceEvents/View/Owners";
@@ -231,6 +232,25 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={
             ScheduledMaintenanceEventsRoutePath[
+              PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
+            ] || ""
+          }
+          element={
+            <ScheduledMaintenanceEventsWorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap
+                    .SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            ScheduledMaintenanceEventsRoutePath[
               PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS
             ] || ""
           }
@@ -244,6 +264,9 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
               }
               mattermostPage={
                 PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST
+              }
+              matrixPage={
+                PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
               }
             />
           }

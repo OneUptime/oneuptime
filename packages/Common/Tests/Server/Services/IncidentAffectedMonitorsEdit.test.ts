@@ -9,6 +9,7 @@ import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
 import MonitorStatusTimelineService from "../../../Server/Services/MonitorStatusTimelineService";
 import MonitorIncidentPause from "../../../Server/Utils/Monitor/MonitorIncidentPause";
+import VideoCallRuleExecutor from "../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import URL from "../../../Types/API/URL";
@@ -1668,5 +1669,123 @@ describe("IncidentService: an update that switches Pause Monitoring or clears th
 
     await expect(runUpdate({ pauseMonitoring: false })).resolves.not.toThrow();
     expect(disableActiveMonitoring).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("IncidentService: the video calls an edit of an incident's monitors starts", () => {
+  /*
+   * A monitor linked or taken off can make a workspace rule's video call
+   * match (#13291): the update starts the calls of an open incident, and
+   * asks whether it is resolved once after the write - the edit of its
+   * monitors and the start of its calls share that read. An update whose
+   * state is recorded on the timeline leaves the calls to the state change,
+   * which starts them itself unless the incident is resolved
+   * (IncidentStateTimelineService.startVideoCallsOnStateTransition):
+   * starting them from both read the state once more, and raced to a
+   * second meeting.
+   */
+  let startCalls: MockFunction;
+
+  // The update does not wait for the start: it runs once the update is done.
+  async function backgroundWorkDone(): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+  }
+
+  // The incident and project of each start, as "incident in project".
+  function callsStarted(): Array<string> {
+    return startCalls.mock.calls.map((args: Array<unknown>): string => {
+      const data: { incidentId: ObjectID; projectId: ObjectID } = args[0] as {
+        incidentId: ObjectID;
+        projectId: ObjectID;
+      };
+
+      return `${data.incidentId.toString()} in ${data.projectId.toString()}`;
+    });
+  }
+
+  beforeEach(() => {
+    startCalls = getJestMockFunction();
+    startCalls.mockResolvedValue(undefined);
+    jest
+      .spyOn(VideoCallRuleExecutor, "startCallsForIncident")
+      .mockImplementation(startCalls as never);
+  });
+
+  test("adding a monitor to an open incident starts its calls, asked with the one read of its state the edit of its monitors made", async () => {
+    await runUpdate({
+      monitors: [{ _id: MONITOR_A }, { _id: MONITOR_B }],
+      changeMonitorStatusTo: { _id: OFFLINE },
+    });
+    await backgroundWorkDone();
+
+    expect(statusChanges()).toEqual([[[MONITOR_B], OFFLINE]]);
+    expect(isIncidentResolved).toHaveBeenCalledTimes(1);
+    expect(callsStarted()).toEqual([
+      `${INCIDENT_ID} in ${projectId.toString()}`,
+    ]);
+  });
+
+  test("taking a monitor off an open incident reads its state once before the write and once after it, and starts its calls", async () => {
+    storedIncidents = [storedIncident({ monitorIds: [MONITOR_A, MONITOR_B] })];
+
+    await runUpdate({
+      monitors: [{ _id: MONITOR_A }],
+      changeMonitorStatusTo: { _id: OFFLINE },
+    });
+    await backgroundWorkDone();
+
+    // Before: whether the monitor taken off is restored. After: the calls.
+    expect(monitorsRestored()).toEqual([[MONITOR_B]]);
+    expect(isIncidentResolved).toHaveBeenCalledTimes(2);
+    expect(callsStarted()).toEqual([
+      `${INCIDENT_ID} in ${projectId.toString()}`,
+    ]);
+  });
+
+  test("an edit of a resolved incident's monitors starts no call, and reads its state once", async () => {
+    storedIncidents = [storedIncident({ isResolved: true })];
+
+    await runUpdate({
+      monitors: [{ _id: MONITOR_A }, { _id: MONITOR_B }],
+      changeMonitorStatusTo: { _id: OFFLINE },
+    });
+    await backgroundWorkDone();
+
+    expect(isIncidentResolved).toHaveBeenCalledTimes(1);
+    expect(startCalls).not.toHaveBeenCalled();
+  });
+
+  test("an edit that moves the incident to another state as well leaves its calls to the state change", async () => {
+    const order: Array<string> = [];
+    stubStateChange(false, order);
+
+    await runUpdate({
+      currentIncidentStateId: new ObjectID(ACKNOWLEDGED_STATE),
+      monitors: [{ _id: MONITOR_A }, { _id: MONITOR_B }],
+      changeMonitorStatusTo: { _id: OFFLINE },
+    });
+    await backgroundWorkDone();
+
+    // The edit of its monitors still asks, once, after the state is written.
+    expect(order).toEqual(["changeIncidentState", "isIncidentResolved:false"]);
+    expect(statusChanges()).toEqual([[[MONITOR_B], OFFLINE]]);
+    expect(startCalls).not.toHaveBeenCalled();
+  });
+
+  test("an edit that resolves the incident starts no call", async () => {
+    const order: Array<string> = [];
+    stubStateChange(true, order);
+
+    await runUpdate({
+      currentIncidentStateId: new ObjectID(RESOLVED_STATE),
+      monitors: [{ _id: MONITOR_A }, { _id: MONITOR_B }],
+      changeMonitorStatusTo: { _id: OFFLINE },
+    });
+    await backgroundWorkDone();
+
+    expect(order).toEqual(["changeIncidentState", "isIncidentResolved:true"]);
+    expect(startCalls).not.toHaveBeenCalled();
   });
 });

@@ -411,6 +411,11 @@ describePostgres("Forms against a migrated Postgres", () => {
         ["incidentId", "Incident", "n"],
         ["projectId", "Project", "c"],
         ["scheduledMaintenanceId", "ScheduledMaintenance", "n"],
+        /*
+         * The status page a request came in through (#13478): deleting the
+         * page leaves the request, with its form and project.
+         */
+        ["statusPageId", "StatusPage", "n"],
       ]);
     });
 

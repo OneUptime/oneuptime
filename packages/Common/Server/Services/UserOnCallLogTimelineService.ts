@@ -62,6 +62,11 @@ import OnCallTestPageEvents from "../Utils/OnCall/OnCallTestPageEvents";
  * OnCallNotificationStatus writes through this service.
  */
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
+/*
+ * Read when a notification ends undelivered (onUpdateSuccess), never as
+ * this module loads: OnCallUndeliveredLevel reads through this service.
+ */
+import OnCallUndeliveredLevel from "../Utils/OnCall/OnCallUndeliveredLevel";
 
 /*
  * What the record's feed is told of a notification that an update gives
@@ -419,6 +424,8 @@ export class Service extends DatabaseService<Model> {
           select: {
             _id: true,
             status: true,
+            // The person's page it is of, whose level is looked at again (OnCallUndeliveredLevel).
+            userNotificationLogId: true,
             onCallDutyPolicyExecutionLogId: true,
             onCallDutyPolicyExecutionLogTimelineId: true,
             userCallId: true,
@@ -514,6 +521,26 @@ export class Service extends DatabaseService<Model> {
             await this.addNotificationToFeed(delivery, event);
           }
         }
+      }
+
+      /*
+       * A notification that ended undelivered - its provider or the carrier
+       * reported it, its send was refused - may leave its level with no
+       * page that can reach anybody: the level is looked at again, in the
+       * background, and its run moves on at once if so
+       * (OnCallUndeliveredLevel, #12945). Asked again of a report sent
+       * again: the move is claimed, so it is made once.
+       */
+      if (onUpdate.updateBy.data.status === UserNotificationStatus.Error) {
+        OnCallUndeliveredLevel.checkInBackground({
+          userOnCallLogIds: deliveries
+            .filter((delivery: Model): boolean => {
+              return delivery.status === UserNotificationStatus.Error;
+            })
+            .map((delivery: Model): ObjectID | undefined => {
+              return delivery.userNotificationLogId;
+            }),
+        });
       }
     }
 

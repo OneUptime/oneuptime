@@ -1,4 +1,5 @@
 import {
+  PROBE_CONFIG_ENV_PREFIX,
   PROBE_FLOW_NAME_DNS_SERVERS,
   PROBE_FLOW_NAME_LOOKUP_ENABLED,
   PROBE_FLOW_NAME_LOOKUP_PRIVATE_ADDRESSES,
@@ -18,6 +19,7 @@ import FlowDatagramDecoder, {
 } from "../Utils/NetFlow/FlowDatagramDecoder";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import ProbeUploadBody from "../Utils/ProbeUploadBody";
+import ReceiverPortFix from "../Utils/ReceiverPortFix";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -167,6 +169,25 @@ export default class NetFlowReceiver {
     }, FLUSH_INTERVAL_MS);
   }
 
+  /*
+   * The fix for a port the collector could not open, naming this probe's
+   * own setting of that port in config.env when Docker Compose runs it
+   * (#12979); null for any other probe, whose own variables the line names.
+   */
+  public static portFixInConfigEnv(port: number): string | null {
+    return ReceiverPortFix.inConfigEnv({
+      configEnvPrefix: PROBE_CONFIG_ENV_PREFIX,
+      portSettings: ReceiverPortFix.flowPortSettingsOf(port, {
+        netFlowPort: PROBE_NETFLOW_RECEIVER_PORT,
+        ipfixPort: PROBE_IPFIX_RECEIVER_PORT,
+        sFlowPort: PROBE_SFLOW_RECEIVER_PORT,
+      }),
+      enabledSetting: "NETFLOW_RECEIVER_ENABLED",
+      receiver: "flow collector",
+      zeroClosesIt: true,
+    });
+  }
+
   private static startSocket(socketType: "udp4" | "udp6", port: number): void {
     let hasLoggedBindFailure: boolean = false;
 
@@ -206,8 +227,9 @@ export default class NetFlowReceiver {
             } else {
               logger.error(
                 `Flow collector could not bind UDP port ${port} (${errorCode}). Flow records sent to this port will not be received; monitoring is unaffected. ` +
-                  `Fix: free the port, or move the collector with PROBE_NETFLOW_RECEIVER_PORT / PROBE_IPFIX_RECEIVER_PORT / PROBE_SFLOW_RECEIVER_PORT (0 closes one), ` +
-                  `or set PROBE_NETFLOW_RECEIVER_ENABLED=false to turn the collector off.`,
+                  (NetFlowReceiver.portFixInConfigEnv(port) ||
+                    `Fix: free the port, or move the collector with PROBE_NETFLOW_RECEIVER_PORT / PROBE_IPFIX_RECEIVER_PORT / PROBE_SFLOW_RECEIVER_PORT (0 closes one), ` +
+                      `or set PROBE_NETFLOW_RECEIVER_ENABLED=false to turn the collector off.`),
               );
             }
           }

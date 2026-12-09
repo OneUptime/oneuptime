@@ -81,6 +81,7 @@ import {
   getOnCallEmptyLevelTimelineMessage,
   isOnCallPageLineReached,
 } from "../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
   NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE,
   NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE,
@@ -1185,6 +1186,57 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
 
     logger.debug(
       `Escalation rule ${ruleId.toString()} was skipped: the page was escalated past it.`,
+      {
+        projectId: options.projectId.toString(),
+        onCallDutyPolicyEscalationRuleId: ruleId.toString(),
+      } as LogAttributes,
+    );
+  }
+
+  /*
+   * A level a run moved on from at once because none of its pages was
+   * delivered (Types/OnCallDutyPolicy/OnCallUndeliveredLevel, #12945): its
+   * line on the run's timeline. It names nobody - each person's page has a
+   * line of its own saying how it failed - and says why the policy did not
+   * wait (ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE), which the record's
+   * feed, the Execution Timeline, the on-call logs and the run's chat
+   * message read back. Written only by the one place a run moves on
+   * (OnCallEscalationAdvance), once it has claimed the move, so it is
+   * written once.
+   */
+  @CaptureSpan()
+  public async recordLevelNotDelivered(
+    ruleId: ObjectID,
+    options: PageContext,
+    // The level's place and name now, recorded on its line (issue #9036).
+    level?: {
+      order?: number | null | undefined;
+      name?: string | null | undefined;
+    },
+  ): Promise<void> {
+    const log: OnCallDutyPolicyExecutionLogTimeline = Service.getNewTimelineLog(
+      {
+        context: {
+          ...options,
+          escalationRuleOrder:
+            typeof level?.order === "number" ? level.order : undefined,
+          escalationRuleName: level?.name || undefined,
+        },
+        ruleId: ruleId,
+      },
+    );
+    log.statusMessage = ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE;
+    log.status = OnCallDutyExecutionLogTimelineStatus.Skipped;
+
+    await OnCallDutyPolicyExecutionLogTimelineService.create({
+      data: log,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    logger.debug(
+      `No page of escalation rule ${ruleId.toString()} was delivered; the run moved on from it at once.`,
       {
         projectId: options.projectId.toString(),
         onCallDutyPolicyEscalationRuleId: ruleId.toString(),

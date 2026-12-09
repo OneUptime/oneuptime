@@ -68,6 +68,8 @@ const DASHBOARD_PRIVATE_USER_AUTHENTICATION: string =
 const FORM_PRIVATE_USER_AUTHENTICATION: string =
   "packages/App/FeatureSet/Identity/API/FormPrivateUserAuthentication.ts";
 const FORM_API: string = "packages/Common/Server/API/FormAPI.ts";
+const STATUS_PAGE_FORMS: string =
+  "packages/Common/Server/Utils/StatusPage/StatusPageForms.ts";
 
 const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
   {
@@ -244,6 +246,17 @@ const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
      * (FormFollowUpRoutes.test.ts).
      */
     file: FORM_API,
+    method: "addFollowUpPerson",
+    kind: PublicMessageKind.FormFollowUpInvite,
+    branches: [["FormFollowUp.addPerson("]],
+  },
+  {
+    /*
+     * Same follow-up person invite when submitted through a form attached to
+     * a Status Page's Requests tab (StatusPageForms.ts). Asked before reading
+     * the status page or form, and given back when nobody was added.
+     */
+    file: STATUS_PAGE_FORMS,
     method: "addFollowUpPerson",
     kind: PublicMessageKind.FormFollowUpInvite,
     branches: [["FormFollowUp.addPerson("]],

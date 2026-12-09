@@ -6,6 +6,7 @@ import {
   OneUptimeRequest,
 } from "../Utils/Express";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
+import { parseIntEnvVar } from "../EnvironmentConfig";
 import resolveTrustedClientIp, { ClientIpRequestLike } from "../Utils/ClientIp";
 import ClientRateLimitCounter, {
   ClientRateLimitRefusal,
@@ -245,34 +246,19 @@ export interface FormFileAllowanceCounter {
   secondsUntilWindowEnd: number;
 }
 
-const parsePositiveInt: (rawValue: string | undefined) => number | null = (
-  rawValue: string | undefined,
-): number | null => {
-  if (!rawValue) {
-    return null;
-  }
-
-  const parsedValue: number = parseInt(rawValue, 10);
-
-  if (!Number.isFinite(parsedValue) || parsedValue <= 0) {
-    return null;
-  }
-
-  return parsedValue;
-};
-
 /*
  * A limit from the environment: FORM_<name>, else the INCIDENT_FORM_<name>
- * incident forms read (see the note at the top), else the default.
+ * incident forms read (see the note at the top), else the default. Each is
+ * a whole number of at least 1; one that is not is said in the log and on
+ * the Health page, and the next is used (#12876).
  */
 const parsePositiveIntFromEnv: (name: string, fallback: number) => number = (
   name: string,
   fallback: number,
 ): number => {
-  return (
-    parsePositiveInt(process.env[`FORM_${name}`]) ??
-    parsePositiveInt(process.env[`INCIDENT_FORM_${name}`]) ??
-    fallback
+  return parseIntEnvVar(
+    `FORM_${name}`,
+    parseIntEnvVar(`INCIDENT_FORM_${name}`, fallback),
   );
 };
 

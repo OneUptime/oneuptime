@@ -142,7 +142,7 @@ describe("what the picker lists", () => {
     expect(types(getDashboardPickerTemplates())).not.toContain(
       DashboardTemplateType.Blank,
     );
-    expect(LISTED.length).toBe(20);
+    expect(LISTED.length).toBe(21);
   });
 
   test("a template's id is its type, which the server builds it by", () => {
@@ -351,6 +351,7 @@ describe("the search", () => {
       DashboardTemplateType.Traces,
       DashboardTemplateType.Monitor,
       DashboardTemplateType.Metrics,
+      DashboardTemplateType.OneUptime,
       DashboardTemplateType.Logs,
       DashboardTemplateType.Exceptions,
       DashboardTemplateType.Rum,

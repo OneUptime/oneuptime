@@ -23,7 +23,10 @@ import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
-import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import {
+  ServerSendingChannel,
+  ServerSendingFailureScope,
+} from "Common/Types/ServerSending/ServerSendingStatus";
 import API from "Common/Utils/API";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import Twilio from "twilio";
@@ -32,8 +35,10 @@ import Twilio from "twilio";
  * HOW THE SERVER'S OWN SMS AND CALLS WENT, AS THEIR SENDERS TELL IT (#6825).
  *
  * An SMS or a call that goes out through the server's own gateway or Twilio
- * account tells ServerSendingOutcomes how it went: it went out, or the
- * gateway or Twilio refused it and why. One through a project's own Twilio
+ * account tells ServerSendingOutcomes how it went: it went out (to which
+ * number), or the gateway or Twilio refused it, why, and whose the refusal
+ * is - one number's, kept with that number, or the server's (#12941). One
+ * through a project's own Twilio
  * account tells nothing - its failures are the project's - and neither does
  * one the project held back (its balance, its switch): the server's channel
  * works, the project chose not to send.
@@ -257,7 +262,11 @@ describe("an SMS", () => {
 
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(outcomes).toEqual([
-      { channel: ServerSendingChannel.SMS, succeeded: true },
+      {
+        channel: ServerSendingChannel.SMS,
+        succeeded: true,
+        recipient: TO.toString(),
+      },
     ]);
   });
 
@@ -276,8 +285,79 @@ describe("an SMS", () => {
     expect(outcomes[0]).toMatchObject({
       channel: ServerSendingChannel.SMS,
       succeeded: false,
+      scope: ServerSendingFailureScope.Server,
     });
-    expect(outcomes[0]!.reason).toContain("Authenticate");
+    expect(outcomes[0]!.reason).toBe("Authenticate (Twilio error 20003)");
+    expect(outcomes[0]!.recipient).toBeUndefined();
+  });
+
+  test("refused for one number - its recipient replied STOP: that number's, kept with it, never the server's (#12941)", async () => {
+    createMessage.mockRejectedValue(
+      Object.assign(
+        new Error(`Attempt to send to unsubscribed recipient ${TO.toString()}`),
+        { code: 21610, status: 400 },
+      ),
+    );
+
+    await SmsService.sendSms(TO, "Checkout is down.", {
+      projectId: PROJECT_ID,
+    }).catch(() => {
+      // Thrown or not, the outcome is what is read here.
+    });
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.SMS,
+        succeeded: false,
+        reason:
+          "Twilio error 21610: The recipient replied STOP, so Twilio no longer sends them SMS from this number.",
+        scope: ServerSendingFailureScope.Recipient,
+        recipient: TO.toString(),
+      },
+    ]);
+  });
+
+  test("Twilio asking to slow down: the server's only once it lasts", async () => {
+    createMessage.mockRejectedValue(
+      Object.assign(new Error("Too Many Requests"), {
+        code: 20429,
+        status: 429,
+      }),
+    );
+
+    await SmsService.sendSms(TO, "Checkout is down.", {
+      projectId: PROJECT_ID,
+    }).catch(() => {
+      // Thrown or not, the outcome is what is read here.
+    });
+
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      scope: ServerSendingFailureScope.Throttled,
+    });
+  });
+
+  test("the gateway's refusal says nothing of whose it is: the server's, in the gateway's words", async () => {
+    (getCallAndSmsGateway as unknown as jest.Mock).mockResolvedValue(GATEWAY);
+    post.mockResolvedValue(
+      new HTTPErrorResponse(400, { message: "number blocked" }, {}) as never,
+    );
+
+    await SmsService.sendSms(TO, "Checkout is down.", {
+      projectId: PROJECT_ID,
+    }).catch(() => {
+      // Thrown or not, the outcome is what is read here.
+    });
+
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({
+      channel: ServerSendingChannel.SMS,
+      succeeded: false,
+      scope: ServerSendingFailureScope.Server,
+    });
+    expect(outcomes[0]!.recipient).toBeUndefined();
   });
 
   test("through the server's own gateway: it went out, or why it did not", async () => {
@@ -364,7 +444,11 @@ describe("a call", () => {
 
     expect(createCall).toHaveBeenCalledTimes(1);
     expect(outcomes).toEqual([
-      { channel: ServerSendingChannel.Call, succeeded: true },
+      {
+        channel: ServerSendingChannel.Call,
+        succeeded: true,
+        recipient: TO.toString(),
+      },
     ]);
   });
 
@@ -379,8 +463,53 @@ describe("a call", () => {
     expect(outcomes[0]).toMatchObject({
       channel: ServerSendingChannel.Call,
       succeeded: false,
+      scope: ServerSendingFailureScope.Server,
     });
     expect(outcomes[0]!.reason).toContain("Unverified");
+  });
+
+  test("refused for one number - not a valid one: that number's, kept with it (#12941)", async () => {
+    createCall.mockRejectedValue(
+      Object.assign(
+        new Error(
+          `The 'To' number ${TO.toString()} is not a valid phone number.`,
+        ),
+        { code: 21211, status: 400 },
+      ),
+    );
+
+    await CallService.makeCall(call(), { projectId: PROJECT_ID }).catch(() => {
+      // Thrown or not, the outcome is what is read here.
+    });
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.Call,
+        succeeded: false,
+        reason: "Twilio error 21211: The number is not a valid phone number.",
+        scope: ServerSendingFailureScope.Recipient,
+        recipient: TO.toString(),
+      },
+    ]);
+  });
+
+  test("refused for the account - credentials Twilio does not accept: the server's, in Twilio's words", async () => {
+    createCall.mockRejectedValue(
+      Object.assign(new Error("Authenticate"), { code: 20003, status: 401 }),
+    );
+
+    await CallService.makeCall(call(), { projectId: PROJECT_ID }).catch(() => {
+      // Thrown or not, the outcome is what is read here.
+    });
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.Call,
+        succeeded: false,
+        reason: "Authenticate (Twilio error 20003)",
+        scope: ServerSendingFailureScope.Server,
+      },
+    ]);
   });
 
   test("through the server's own gateway: it went out", async () => {
@@ -389,7 +518,11 @@ describe("a call", () => {
     await CallService.makeCall(call(), { projectId: PROJECT_ID });
 
     expect(outcomes).toEqual([
-      { channel: ServerSendingChannel.Call, succeeded: true },
+      {
+        channel: ServerSendingChannel.Call,
+        succeeded: true,
+        recipient: TO.toString(),
+      },
     ]);
   });
 

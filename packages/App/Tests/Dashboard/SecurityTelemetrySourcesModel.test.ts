@@ -1,18 +1,23 @@
 import { describe, expect, test } from "@jest/globals";
 import {
+  ENTERPRISE_EDITION_BADGE_TEXT,
   FIRST_CHECK_WITHIN_A_MINUTE,
   NEEDS_ENTERPRISE_NOTE,
+  NO_CLOUD_ACCOUNT_BADGE_TEXT,
   NO_CLOUD_ACCOUNT_NOTE,
   OWN_PROBE_TRAFFIC_LOOKBACK_IN_HOURS,
   OWN_PROBE_TRAFFIC_SET_ASIDE,
   OwnProbeTrafficWindow,
+  SECURITY_TELEMETRY_SOURCES_CARD_DESCRIPTION,
   SECURITY_TELEMETRY_SOURCE_ROWS,
   SecurityTelemetrySourceRow,
   SecurityTelemetrySourceStatus,
   SecurityTelemetrySourceStatusKind,
+  TURN_ALL_ON_BUTTON_TEXT,
   buildOwnProbeTrafficQuery,
   countsOwnProbeTraffic,
   getOwnProbeTrafficWindow,
+  getSecurityTelemetrySourceBadge,
   getSecurityTelemetrySourceStatus,
   getSecurityTelemetrySourceWaitingLine,
   getSecurityTelemetrySourceWaitingText,
@@ -28,6 +33,7 @@ import {
   SecurityTelemetrySignal,
   SecurityTelemetrySourceKind,
 } from "Common/Types/SecurityEvent/SecurityTelemetrySource";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 
 /*
  * "Your OneUptime data" on the Connections page: one row per kind of
@@ -377,5 +383,84 @@ describe("OneUptime's own probes on the Network flows row", () => {
     expect(OWN_PROBE_TRAFFIC_SET_ASIDE.other).toContain("{{count}}");
     expect(OWN_PROBE_TRAFFIC_SET_ASIDE.one).toContain("was set aside");
     expect(OWN_PROBE_TRAFFIC_SET_ASIDE.other).toContain("were set aside");
+  });
+});
+
+describe("status pills beside each row's title", () => {
+  test("card copy reflects default-on sources and one-click enablement", () => {
+    expect(SECURITY_TELEMETRY_SOURCES_CARD_DESCRIPTION).toBe(
+      "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.",
+    );
+    expect(TURN_ALL_ON_BUTTON_TEXT).toBe("Turn all on");
+  });
+
+  test("unavailable sources show a neutral Enterprise Edition badge", () => {
+    expect(
+      getSecurityTelemetrySourceBadge({
+        isAvailable: false,
+        statusKind: SecurityTelemetrySourceStatusKind.Off,
+        isMissingCloudAccount: false,
+      }),
+    ).toEqual({
+      text: ENTERPRISE_EDITION_BADGE_TEXT,
+      tone: PillTone.Neutral,
+    });
+  });
+
+  test("off sources show a paused Off pill, never danger red", () => {
+    expect(
+      getSecurityTelemetrySourceBadge({
+        isAvailable: true,
+        statusKind: SecurityTelemetrySourceStatusKind.Off,
+        isMissingCloudAccount: false,
+      }),
+    ).toEqual({
+      text: "Off",
+      tone: PillTone.Paused,
+    });
+  });
+
+  test("failed sources show a danger Failed pill", () => {
+    expect(
+      getSecurityTelemetrySourceBadge({
+        isAvailable: true,
+        statusKind: SecurityTelemetrySourceStatusKind.Failed,
+        isMissingCloudAccount: false,
+      }),
+    ).toEqual({
+      text: "Failed",
+      tone: PillTone.Danger,
+    });
+  });
+
+  test("enabled cloud audit logs without a cloud account show a neutral No cloud account pill", () => {
+    expect(
+      getSecurityTelemetrySourceBadge({
+        isAvailable: true,
+        statusKind: SecurityTelemetrySourceStatusKind.Waiting,
+        isMissingCloudAccount: true,
+      }),
+    ).toEqual({
+      text: NO_CLOUD_ACCOUNT_BADGE_TEXT,
+      tone: PillTone.Neutral,
+    });
+  });
+
+  test("enabled sources that are waiting or checked show a green Watching pill", () => {
+    for (const statusKind of [
+      SecurityTelemetrySourceStatusKind.Waiting,
+      SecurityTelemetrySourceStatusKind.Checked,
+    ]) {
+      expect(
+        getSecurityTelemetrySourceBadge({
+          isAvailable: true,
+          statusKind,
+          isMissingCloudAccount: false,
+        }),
+      ).toEqual({
+        text: "Watching",
+        tone: PillTone.Success,
+      });
+    }
   });
 });

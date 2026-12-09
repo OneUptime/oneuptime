@@ -152,11 +152,13 @@ const FeedEventTypeChecklist: FunctionComponent<ComponentProps> = (
         )}
       </div>
       {showSearch && (
-        <div className="relative mt-3">
-          <Icon
-            icon={IconProp.Search}
-            className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-          />
+        <div className="group relative mt-3">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-4 w-4" />
+          </span>
           <input
             data-unsaved-changes-ignore
             ref={searchRef}
@@ -165,11 +167,38 @@ const FeedEventTypeChecklist: FunctionComponent<ComponentProps> = (
             aria-label={tx(FEED_OPTIONS_TEXT.searchPlaceholder)}
             placeholder={tx(FEED_OPTIONS_TEXT.searchPlaceholder)}
             data-testid="feed-options-search"
-            className="block w-full rounded-md border border-gray-300 bg-white py-1.5 pl-8 pr-2 text-sm text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className={`block w-full rounded-md border border-gray-300 bg-white py-1.5 ps-8 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+              searchText ? "pe-8" : "pe-2.5"
+            }`}
             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
               setSearchText(event.target.value);
             }}
+            onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+              if (event.key === "Escape" && searchText) {
+                event.preventDefault();
+                setSearchText("");
+              }
+            }}
           />
+          {searchText ? (
+            <button
+              type="button"
+              aria-label={translator.translateText("Clear search")}
+              title={translator.translateText("Clear search")}
+              onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                setSearchText("");
+                searchRef.current?.focus();
+              }}
+              className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <></>
+          )}
           <span
             className="sr-only"
             aria-live="polite"

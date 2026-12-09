@@ -523,7 +523,13 @@ describe("a Spanish workspace's notification logs, filtered to Microsoft Teams: 
       await openFilterMenu(spanish("Workspace"));
 
     expect(menu.picked).toEqual(["Microsoft Teams"]);
-    expect(menu.options).toEqual(["Slack", "Microsoft Teams", "Mattermost"]);
+    // Every workspace by the name it gives itself: Matrix too, since #13453.
+    expect(menu.options).toEqual([
+      "Slack",
+      "Microsoft Teams",
+      "Mattermost",
+      "Matrix",
+    ]);
     expect(document.body.textContent).not.toContain("MicrosoftTeams");
   });
 });

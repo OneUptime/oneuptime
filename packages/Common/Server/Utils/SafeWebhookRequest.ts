@@ -109,7 +109,7 @@ export type WebhookTarget = ValidatedWebhookTarget;
 export interface WebhookSendOptions {
   // POST unless said otherwise.
   method?: HTTPMethod | undefined;
-  data?: JSONObject | JSONArray | undefined;
+  data?: JSONObject | JSONArray | Buffer | undefined;
   headers?: Headers | undefined;
   // Added to the query of the URL that was checked; the host never changes.
   params?: Dictionary<string> | undefined;
@@ -321,7 +321,7 @@ export default class SafeWebhookRequest {
     validation?: WebhookTargetValidationOptions | undefined,
   ): Promise<WebhookTarget> {
     return await SSRFProtection.validateAndResolveWebhookTarget(
-      SafeWebhookRequest.getUrlToCheck(url),
+      SafeWebhookRequest.getUrlToCheck(url, validation),
       validation,
     );
   }
@@ -436,7 +436,7 @@ export default class SafeWebhookRequest {
 
     const request: {
       url: URL;
-      data?: JSONObject | JSONArray;
+      data?: JSONObject | JSONArray | Buffer;
       headers?: Headers;
       params?: Dictionary<string>;
       options: RequestOptions;
@@ -532,8 +532,18 @@ export default class SafeWebhookRequest {
    * Anything with a scheme is checked exactly as written: the check refuses
    * any scheme but http and https off the raw text.
    */
-  private static getUrlToCheck(url: string | URL): string {
+  private static getUrlToCheck(
+    url: string | URL,
+    validation?: WebhookTargetValidationOptions | undefined,
+  ): string {
     const text: string = url.toString();
+
+    if (
+      validation?.allowedProtocols &&
+      validation.allowedProtocols.length > 0
+    ) {
+      return text;
+    }
 
     if (SCHEME_PREFIX.test(text)) {
       return text;

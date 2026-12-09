@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import ResolvedRecordRetention, {
@@ -29,7 +30,10 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: RETENTION_TIME_BUDGET_MS + 2 * 60 * 1000,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const summary: ResolvedRecordRetentionSummary =
         await ResolvedRecordRetention.run({
@@ -47,11 +51,22 @@ RunCron(
           `Alert retention: deleted ${summary.records} resolved alerts and ${summary.episodes} episodes kept past their project's retention, across ${summary.projects} projects${summary.failedProjects > 0 ? `; ${summary.failedProjects} failed and are tried again on their next turn` : ""}${summary.isCutShort ? "; the run was cut short, and the next one starts where it stopped" : ""}.`,
         );
       }
+
+      /*
+       * A run in which a project failed ends as failed, once every other
+       * project was worked on (#12930): each failed project is logged
+       * where it failed, with its error, and tried again on its next turn.
+       */
+      report.partial({
+        failed: summary.failedProjects,
+        done: summary.projects - summary.failedProjects,
+        what: "projects",
+      });
     } catch (error) {
       logger.error(
         "Alert retention: deleting the resolved alerts projects no longer keep failed.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

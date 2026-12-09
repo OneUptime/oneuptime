@@ -24,6 +24,7 @@ import {
   appendSessionHeaderSemiJoin,
   SessionHeaderMatch,
 } from "./SessionHeaderSemiJoin";
+import { matchUserKeys } from "./UserKeyMatch";
 import SessionReplayReadService, {
   NewestSessions,
 } from "./SessionReplayReadService";
@@ -90,7 +91,13 @@ const READ_QUERY_SETTINGS: string = getQuerySettings({
 const MAX_RAW_ROUTES_PER_SESSION: number = 2000;
 
 export type UserFlowJourneysScope =
-  | { kind: "user"; identifiedUserKey: string }
+  /*
+   * A person, by every key their sessions may carry: their reference's, and
+   * while a rotation keeps ENCRYPTION_SECRET_PREVIOUS the one it made
+   * (SessionReplayIdentity.buildUserKeys, #13027). The first is the one
+   * the read answers with. Never empty.
+   */
+  | { kind: "user"; identifiedUserKeys: Array<string> }
   | { kind: "visitor"; visitorId: string }
   | { kind: "session"; sessionId: string };
 
@@ -319,11 +326,7 @@ export default class SessionReplayUserFlowReadService {
   ): Array<SessionHeaderMatch> {
     if (scope?.kind === "user") {
       return [
-        {
-          kind: "equals",
-          column: "identifiedUserKey",
-          value: scope.identifiedUserKey,
-        },
+        { kind: "userKeys", identifiedUserKeys: scope.identifiedUserKeys },
       ];
     }
 
@@ -345,13 +348,12 @@ export default class SessionReplayUserFlowReadService {
     request: UserFlowJourneysRequest,
   ): void {
     if (request.scope?.kind === "user") {
-      statement.append(
-        SQL`
-        HAVING argMax(identifiedUserKey, version) = ${{
-          type: TableColumnType.Text,
-          value: request.scope.identifiedUserKey,
-        }}`,
-      );
+      statement
+        .append(
+          `
+        HAVING argMax(identifiedUserKey, version)`,
+        )
+        .append(matchUserKeys(request.scope.identifiedUserKeys));
     }
 
     if (request.scope?.kind === "visitor") {
@@ -998,7 +1000,7 @@ export default class SessionReplayUserFlowReadService {
       case "user":
         return {
           kind: "user",
-          identifiedUserKey: scope.identifiedUserKey,
+          identifiedUserKey: scope.identifiedUserKeys[0] ?? "",
           visitorId: "",
           sessionId: "",
           ...label,

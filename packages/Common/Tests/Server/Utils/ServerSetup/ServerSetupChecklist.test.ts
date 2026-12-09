@@ -6,7 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * THE SERVER'S SETUP CHECKLIST, READ FROM WHAT THE SERVER IS (#6824).
@@ -33,6 +33,7 @@ const llmCountBy: ServiceMethod = jest.fn();
 const ssoCountBy: ServiceMethod = jest.fn();
 const oidcCountBy: ServiceMethod = jest.fn();
 const userFindBy: ServiceMethod = jest.fn();
+const globalRunnersRead: ServiceMethod = jest.fn();
 let isEnterprise: boolean = false;
 
 const mockEnv: {
@@ -117,6 +118,12 @@ jest.mock("../../../../Server/Services/GlobalOidcService", () => {
 jest.mock("../../../../Server/Services/UserService", () => {
   return service({ findBy: userFindBy });
 });
+jest.mock(
+  "../../../../Server/Utils/Runner/GlobalRunnerHeartbeatsReader",
+  () => {
+    return service({ read: globalRunnersRead });
+  },
+);
 jest.mock("../../../../Server/Enterprise/EnterpriseEdition", () => {
   return {
     __esModule: true,
@@ -139,12 +146,14 @@ jest.mock("../../../../Server/Utils/Logger", () => {
   };
 });
 
+import ServerAlertReachReader from "../../../../Server/Utils/ServerAlerts/ServerAlertReachReader";
 import ServerSetupChecklist, {
   getCallAndSmsSentThrough,
   getEmailSentThrough,
   SERVER_SETUP_CONFIG_SELECT,
 } from "../../../../Server/Utils/ServerSetup/ServerSetupChecklist";
 import { SERVER_CHANNEL_SETUP_SELECT } from "../../../../Server/Utils/ServerSending/ServerChannelSetup";
+import VapidKeys from "../../../../Server/Utils/VapidKeys";
 import GlobalConfig, {
   EmailServerType,
 } from "../../../../Models/DatabaseModels/GlobalConfig";
@@ -152,10 +161,12 @@ import User from "../../../../Models/DatabaseModels/User";
 import { BackupRunStatus } from "../../../../Types/Backup/BackupRunTypes";
 import { CallAndSmsProvider } from "../../../../Types/CallAndSMS/CallAndSmsProvider";
 import MailTransportType from "../../../../Types/Email/MailTransportType";
+import Email from "../../../../Types/Email";
 import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
 import { ServerSendingChannel } from "../../../../Types/ServerSending/ServerSendingStatus";
+import { ServerAlertReach } from "../../../../Types/ServerSending/ServerAlertReach";
 import ServerSetupChecklistUtil, {
   ServerSetupCheckId,
   ServerSetupCheckResult,
@@ -201,6 +212,35 @@ function find(
   return ServerSetupChecklistUtil.getCheck(answer, id)!;
 }
 
+// Whom outage notifications reach (#12787): a device push reaches, or nobody.
+function outageReach(reaches: boolean): ServerAlertReach {
+  const way: { isOn: boolean; canSend: boolean; reaches: boolean } = {
+    isOn: reaches,
+    canSend: true,
+    reaches: reaches,
+  };
+
+  return {
+    push: {
+      ...way,
+      devices: reaches ? 1 : 0,
+      masterAdminsWithDevices: reaches ? 1 : 0,
+      masterAdmins: 1,
+    },
+    sms: { isOn: false, canSend: false, reaches: false },
+    adminNotificationEmail: { isOn: false, canSend: true, reaches: false },
+    masterAdminsEmail: {
+      isOn: true,
+      canSend: true,
+      reaches: true,
+      masterAdmins: 1,
+    },
+    reachesWhenEmailFails: reaches,
+  };
+}
+
+let reachRead: SpyInstance<typeof ServerAlertReachReader.read>;
+
 beforeEach(() => {
   storedConfig = null;
   isEnterprise = false;
@@ -239,6 +279,16 @@ beforeEach(() => {
   userFindBy.mockImplementation(async () => {
     return [];
   });
+  reachRead = jest
+    .spyOn(ServerAlertReachReader, "read")
+    .mockImplementation(async () => {
+      return outageReach(false);
+    });
+  // No global Runner (#12963): the check is not listed.
+  globalRunnersRead.mockReset();
+  globalRunnersRead.mockImplementation(async () => {
+    return { runners: [], silentBefore: EARLIER };
+  });
 });
 
 afterEach(() => {
@@ -270,6 +320,9 @@ describe("what it reads", () => {
       "latestReleaseCheckedAt",
       "updateCheckLastFailure",
       "serverSetupChoices",
+      // The Slack and Microsoft Teams apps the server runs with (#12944).
+      "slackAppHealth",
+      "microsoftTeamsAppHealth",
     ]) {
       expect(call.select[column]).toBe(true);
     }
@@ -323,6 +376,9 @@ describe("what it reads", () => {
     oidcCountBy.mockImplementation(() => {
       return count(1);
     });
+    reachRead.mockImplementation(async () => {
+      return outageReach(true);
+    });
 
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
@@ -336,11 +392,15 @@ describe("what it reads", () => {
       [ServerSetupCheckId.Email, ServerSetupStatus.Done],
       [ServerSetupCheckId.Https, ServerSetupStatus.Done],
       [ServerSetupCheckId.Signups, ServerSetupStatus.Done],
+      [ServerSetupCheckId.MasterAdminTwoFactor, ServerSetupStatus.Done],
       [ServerSetupCheckId.SmsAndCalls, ServerSetupStatus.Done],
       [ServerSetupCheckId.Probes, ServerSetupStatus.Done],
       [ServerSetupCheckId.Backups, ServerSetupStatus.Done],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.OutageNotifications, ServerSetupStatus.Done],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.Done],
+      // Optional, and this server runs with neither app (#12944).
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.Done],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.Done],
     ]);
@@ -416,6 +476,59 @@ describe("what it reads", () => {
     }
   });
 
+  /*
+   * #12963: listed while there is a global Runner - done while one
+   * heartbeats - and left out while there is none, or they cannot be read.
+   */
+  test("global Runners: done while one heartbeats, and left out while there is none or they cannot be read", async () => {
+    storedConfig = {};
+    globalRunnersRead.mockImplementation(async () => {
+      return {
+        runners: [
+          {
+            id: "runner-1",
+            name: "Global Runner",
+            lastAlive: EARLIER,
+            markedOfflineAt: null,
+          },
+        ],
+        silentBefore: "2026-11-10T09:25:00.000Z",
+      };
+    });
+
+    expect(
+      find(
+        await ServerSetupChecklist.getAnswer(),
+        ServerSetupCheckId.GlobalRunners,
+      ).status,
+    ).toBe(ServerSetupStatus.Done);
+
+    globalRunnersRead.mockImplementation(async () => {
+      return { runners: [], silentBefore: EARLIER };
+    });
+
+    expect(
+      find(
+        await ServerSetupChecklist.getAnswer(),
+        ServerSetupCheckId.GlobalRunners,
+      ),
+    ).toBeNull();
+
+    globalRunnersRead.mockImplementation(async () => {
+      throw new Error("relation runner does not exist");
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await ServerSetupChecklist.getAnswer();
+
+    expect(find(answer, ServerSetupCheckId.GlobalRunners)).toBeNull();
+    /*
+     * Every other check, Slack and Microsoft Teams (#12944), the master
+     * admins' two-factor (#12782) and outage notifications (#12787) included.
+     */
+    expect(answer.checks).toHaveLength(13);
+  });
+
   test("backups: the latest finished backup run, newest first, as OneUptime", async () => {
     storedConfig = {};
     backupFindOneBy.mockImplementation(async () => {
@@ -486,6 +599,32 @@ describe("what it reads", () => {
     ).toBe(ServerSetupStatus.Done);
   });
 
+  test("browser push is set up on a new server with neither VAPID key, with the pair it made for itself (#12843)", async () => {
+    storedConfig = {};
+    VapidKeys.useInstallationKeys(VapidKeys.generateKeyPair());
+
+    try {
+      expect(
+        find(
+          await ServerSetupChecklist.getAnswer(),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+
+      // One key set: neither pair is pushed with, and the checklist says so.
+      mockEnv.vapidPublic = "public";
+
+      expect(
+        find(
+          await ServerSetupChecklist.getAnswer(),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.NotSetUp);
+    } finally {
+      VapidKeys.forgetInstallationKeysForTests();
+    }
+  });
+
   test("an LLM provider is a global one; single sign-on an enabled global SSO or OIDC provider", async () => {
     storedConfig = {};
 
@@ -527,11 +666,19 @@ describe("what it reads", () => {
     ssoCountBy.mockImplementation(async () => {
       throw new Error("down");
     });
+    reachRead.mockImplementation(async () => {
+      throw new Error("down");
+    });
 
     const answer: ServerSetupChecklistAnswer =
       await ServerSetupChecklist.getAnswer();
 
-    expect(answer.checks).toHaveLength(10);
+    /*
+     * Two-factor authentication for master admins (#12782) and the Slack
+     * and Microsoft Teams apps (#12944) made it twelve, and outage
+     * notifications that reach someone (#12787) thirteen.
+     */
+    expect(answer.checks).toHaveLength(13);
     expect(find(answer, ServerSetupCheckId.Email).status).toBe(
       ServerSetupStatus.Untested,
     );
@@ -540,6 +687,59 @@ describe("what it reads", () => {
     );
     expect(find(answer, ServerSetupCheckId.AiProvider).status).toBe(
       ServerSetupStatus.NotSetUp,
+    );
+    // Not checked, never "nobody is told" (#12787).
+    expect(find(answer, ServerSetupCheckId.OutageNotifications).status).toBe(
+      ServerSetupStatus.Untested,
+    );
+    // Named, so OneUptime Health says the checklist was not all read (#12759).
+    expect(
+      answer.unreadable?.filter((what: string) => {
+        return what !== "who outage notifications reach";
+      }),
+    ).toEqual([
+      "the global probes",
+      "the last backup",
+      "the global LLM providers",
+      "single sign-on",
+    ]);
+    // Whichever read failed first (#12787).
+    expect(answer.unreadable).toContain("who outage notifications reach");
+  });
+
+  test("whom outage notifications reach: from the settings row and the channels as read (#12787)", async () => {
+    storedConfig = { ...SMTP, serverAlertPhoneNumber: "+15550100" };
+
+    const answer: ServerSetupChecklistAnswer =
+      await ServerSetupChecklist.getAnswer();
+    const read: { config: GlobalConfig | null; channels: Array<unknown> } =
+      reachRead.mock.calls[0]![0] as {
+        config: GlobalConfig | null;
+        channels: Array<unknown>;
+      };
+
+    expect(findOneById).toHaveBeenCalledTimes(1);
+    expect(read.config?.serverAlertPhoneNumber).toBe("+15550100");
+    expect(read.channels.length).toBeGreaterThan(0);
+    for (const column of [
+      "serverAlertPhoneNumber",
+      "isServerAlertPushOn",
+      "adminNotificationEmail",
+    ]) {
+      expect(
+        (SERVER_SETUP_CONFIG_SELECT as Record<string, unknown>)[column],
+      ).toBe(true);
+    }
+    expect(find(answer, ServerSetupCheckId.OutageNotifications).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+  });
+
+  test("every fact read: nothing named as unread", async () => {
+    storedConfig = { ...SMTP };
+
+    expect(await ServerSetupChecklist.getAnswer()).not.toHaveProperty(
+      "unreadable",
     );
   });
 });
@@ -638,7 +838,14 @@ describe("who chose", () => {
 
     await ServerSetupChecklist.getAnswer();
 
-    expect(userFindBy).not.toHaveBeenCalled();
+    // Nobody looked up by id: the master admins are read apart (#12782).
+    expect(
+      userFindBy.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (
+          "_id" in ((call[0] as { query: Record<string, unknown> }).query || {})
+        );
+      }),
+    ).toEqual([]);
 
     storedConfig = {
       serverSetupChoices: {
@@ -931,5 +1138,68 @@ describe("npm run backup, how the server was installed, and push", () => {
         ServerSetupCheckId.BrowserPush,
       ).tests,
     ).toEqual([]);
+  });
+});
+
+describe("the master admins without two-factor authentication (#12782)", () => {
+  // The read of them: master admins only.
+  const masterAdminsCall: () =>
+    | { query: unknown; props: unknown }
+    | undefined = (): { query: unknown; props: unknown } | undefined => {
+    return userFindBy.mock.calls
+      .map((call: Array<unknown>): { query: unknown; props: unknown } => {
+        return call[0] as { query: unknown; props: unknown };
+      })
+      .find((options: { query: unknown }): boolean => {
+        return (
+          "isMasterAdmin" in ((options.query as Record<string, unknown>) || {})
+        );
+      });
+  };
+
+  test("are read by email: master admins only, with it off, a password of their own, not blocked", async () => {
+    userFindBy.mockImplementation(async () => {
+      return [
+        Object.assign(new User(), { email: new Email("admin@example.com") }),
+        Object.assign(new User(), { email: new Email("ops@example.com") }),
+      ];
+    });
+
+    const facts: ServerSetupFacts = await ServerSetupChecklist.readFacts(null);
+
+    expect(facts.masterAdminsWithoutTwoFactor).toEqual([
+      "admin@example.com",
+      "ops@example.com",
+    ]);
+    expect(masterAdminsCall()).toMatchObject({
+      query: {
+        isMasterAdmin: true,
+        enableTwoFactorAuth: false,
+        isPasswordGenerated: false,
+        isBlocked: false,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("none once every master admin has it on; null, never none, when they could not be read", async () => {
+    expect(
+      (await ServerSetupChecklist.readFacts(null)).masterAdminsWithoutTwoFactor,
+    ).toEqual([]);
+
+    userFindBy.mockImplementation(async () => {
+      throw new Error("down");
+    });
+
+    const unreadable: Array<string> = [];
+
+    expect(
+      (await ServerSetupChecklist.readFacts(null, unreadable))
+        .masterAdminsWithoutTwoFactor,
+    ).toBe(null);
+    // Named with the other facts not read, for OneUptime Health (#12759).
+    expect(unreadable).toEqual([
+      "which master admins have two-factor authentication",
+    ]);
   });
 });

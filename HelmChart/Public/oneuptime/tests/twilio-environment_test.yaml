@@ -96,12 +96,16 @@ tests:
           content:
             name: GLOBAL_TWILIO_ACCOUNT_SID
             value: AC00000000000000000000000000000001
-      # Written quoted: the ': ' and the ' #' reach the app as they are.
+      # Set in the values, the token is kept in <release>-integrations
+      # (#12865): see "keeps the whole account's auth token ..." below.
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_TWILIO_AUTH_TOKEN
-            value: "twilio auth: token #1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_TWILIO_AUTH_TOKEN
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -137,6 +141,16 @@ tests:
           any: true
           count: 1
 
+  # Written quoted: the ': ' and the ' #' reach the app as they are.
+  - it: keeps the whole account's auth token in <release>-integrations, as set
+    templates:
+      - templates/integrations-secret.yaml
+    set: *fullAccount
+    asserts:
+      - equal:
+          path: stringData.GLOBAL_TWILIO_AUTH_TOKEN
+          value: "twilio auth: token #1"
+
   - it: app leaves the values it is not given empty, for the app to read as unset
     templates:
       - templates/app.yaml
@@ -169,6 +183,7 @@ tests:
   - it: app drops the whitespace around a value, as a token read from a file with its final newline has it
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -182,11 +197,23 @@ tests:
           content:
             name: GLOBAL_TWILIO_ACCOUNT_SID
             value: AC00000000000000000000000000000001
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GLOBAL_TWILIO_AUTH_TOKEN
-            value: twilio-auth-token
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_TWILIO_AUTH_TOKEN
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GLOBAL_TWILIO_AUTH_TOKEN
+          value: twilio-auth-token
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: app reads the auth token from the operator's Secret, and never as a plain value too
     templates:

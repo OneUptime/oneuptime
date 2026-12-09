@@ -56,6 +56,7 @@ RunCron(
       logger.error(
         `${EVALUATE_CLOUD_BUDGETS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

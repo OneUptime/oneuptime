@@ -159,7 +159,10 @@ export default class AzureDevOpsApi {
    * same way after. A tree past AZURE_DEVOPS_MAX_TREE_LISTINGS listings or
    * AZURE_DEVOPS_MAX_TREE_PATHS paths is cut there.
    */
-  public async getTreePaths(data: { ref: string }): Promise<Array<string>> {
+  public async getTreePaths(data: {
+    ref: string;
+    isCommitSha?: boolean | undefined;
+  }): Promise<Array<string>> {
     const paths: Set<string> = new Set<string>();
     const folders: Array<string> = ["/"];
     const queued: Set<string> = new Set<string>(folders);
@@ -180,6 +183,7 @@ export default class AzureDevOpsApi {
           scopePath: folder,
           ref: data.ref,
           recursion: AzureDevOpsRecursion.Full,
+          isCommitSha: data.isCommitSha,
         });
       } catch (error) {
         if (!AzureDevOpsApi.isTooLarge(error)) {
@@ -197,6 +201,7 @@ export default class AzureDevOpsApi {
             scopePath: folder,
             ref: data.ref,
             recursion: AzureDevOpsRecursion.OneLevel,
+            isCommitSha: data.isCommitSha,
           });
         } catch (oneLevelError) {
           /*
@@ -244,6 +249,7 @@ export default class AzureDevOpsApi {
   public async getFileContent(data: {
     ref: string;
     filePath: string;
+    isCommitSha?: boolean | undefined;
   }): Promise<CodeHostFileContent | null> {
     const path: string = AzureDevOpsApi.toRepositoryPath(data.filePath);
 
@@ -259,7 +265,7 @@ export default class AzureDevOpsApi {
         includeContent: true,
         includeContentMetadata: true,
         "versionDescriptor.version": data.ref,
-        "versionDescriptor.versionType": "branch",
+        "versionDescriptor.versionType": data.isCommitSha ? "commit" : "branch",
       });
     } catch (error) {
       // No such file, or no such branch: Azure DevOps answers 404 to both.
@@ -316,22 +322,24 @@ export default class AzureDevOpsApi {
           type: CodeRepositoryType.Git,
           webUrl: this.repository.webUrl,
           branchName: data.ref,
+          ...(data.isCommitSha ? { commitSha: data.ref } : {}),
           path,
         }) || this.repository.webUrl,
     };
   }
 
-  // One listing of a folder at a branch, as far down as `recursion` says.
+  // One listing of a folder at a branch or commit, as far down as `recursion` says.
   private async listItems(data: {
     scopePath: string;
     ref: string;
     recursion: AzureDevOpsRecursion;
+    isCommitSha?: boolean | undefined;
   }): Promise<Array<AzureDevOpsItem>> {
     const answer: CodeHostApiAnswer = await this.getItems({
       scopePath: data.scopePath,
       recursionLevel: data.recursion,
       "versionDescriptor.version": data.ref,
-      "versionDescriptor.versionType": "branch",
+      "versionDescriptor.versionType": data.isCommitSha ? "commit" : "branch",
     });
 
     const body: unknown = answer.json;

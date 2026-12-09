@@ -18,6 +18,11 @@ import {
   SimilarExceptionReason,
 } from "../../../Types/Telemetry/SimilarExceptions";
 import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
+import {
   afterEach,
   beforeAll,
   beforeEach,
@@ -174,5 +179,69 @@ describe("the Similar exceptions routes", () => {
     expect(find).not.toHaveBeenCalled();
     expect(check).not.toHaveBeenCalled();
     expect(sent).toHaveLength(0);
+  });
+
+  test("the AI check streams NDJSON progress steps and verdicts when requested", async () => {
+    const generatedAt: Date = new Date("2026-10-30T12:00:00.000Z");
+    const chunks: Array<string> = [];
+    const res: ExpressResponse = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn().mockReturnThis(),
+      flushHeaders: jest.fn(),
+      write: (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      },
+      end: jest.fn(),
+      writableEnded: false,
+    } as unknown as ExpressResponse;
+
+    jest
+      .spyOn(ExceptionDuplicateChecker, "check")
+      .mockImplementation(
+        async (args: Parameters<typeof ExceptionDuplicateChecker.check>[0]) => {
+          args.onProgress?.({
+            id: TelemetryAiStepId.ReadSimilarExceptions,
+            status: TelemetryAiStepStatus.Done,
+            detail: { count: 1 },
+          });
+
+          return {
+            similar: [SIMILAR],
+            verdicts: [
+              {
+                telemetryExceptionId: "s1",
+                verdict: DuplicateVerdictKind.Duplicate,
+                reason: "Same frame.",
+              },
+            ],
+            generatedAt,
+          };
+        },
+      );
+
+    const req: ExpressRequest = {
+      params: { telemetryExceptionId: EXCEPTION_ID.toString() },
+      headers: { accept: TELEMETRY_AI_STREAM_CONTENT_TYPE },
+      query: {},
+      body: {},
+    } as unknown as ExpressRequest;
+    const next: NextFunction = jest.fn() as unknown as NextFunction;
+
+    await mockRouter
+      .match(
+        "POST",
+        "/telemetry-exception/similar-ai-check/:telemetryExceptionId",
+      )
+      .handlerFunction(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    const events: Array<Record<string, unknown>> = chunks.map(
+      (chunk: string) => {
+        return JSON.parse(chunk.trim()) as Record<string, unknown>;
+      },
+    );
+    expect(events[0]?.["type"]).toBe("step");
+    expect(events[1]?.["type"]).toBe("result");
   });
 });

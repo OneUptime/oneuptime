@@ -17,7 +17,11 @@ import AIRunType from "../../../../Types/AI/AIRunType";
 import CarriedRecords, {
   CarriedRecordIds,
 } from "../../../../Types/AI/CarriedRecords";
-import { getCodeTaskRequest } from "../../../../Types/AI/CodeFixTaskContext";
+import {
+  FixRegressionFollowUpTaskContext,
+  GitRevertTaskContext,
+  getCodeTaskRequest,
+} from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../../../Types/AI/CodeFixTaskType";
@@ -134,6 +138,15 @@ export default class CodeTaskRuns {
      * while no fix of them is on its way (CodeFixOnItsWay.createHeldTo).
      */
     holdsTo?: Array<CodeFixProblem> | undefined;
+    /*
+     * Subject links and metadata carried forward for Round-2 regression
+     * follow-ups or Git revert PR tasks (Issue #13180).
+     */
+    triggeredByTelemetryExceptionId?: ObjectID | undefined;
+    triggeredByIncidentId?: ObjectID | undefined;
+    triggeredByAlertId?: ObjectID | undefined;
+    regressionFollowUp?: FixRegressionFollowUpTaskContext | undefined;
+    gitRevert?: GitRevertTaskContext | undefined;
   }): Promise<AIRun> {
     const message: string = CodeTaskRuns.readMessage(data.message);
 
@@ -163,6 +176,19 @@ export default class CodeTaskRuns {
       run.triggeredByDataSecurityIssueId = data.triggeredByDataSecurityIssueId;
     }
 
+    if (data.triggeredByTelemetryExceptionId) {
+      run.triggeredByTelemetryExceptionId =
+        data.triggeredByTelemetryExceptionId;
+    }
+
+    if (data.triggeredByIncidentId) {
+      run.triggeredByIncidentId = data.triggeredByIncidentId;
+    }
+
+    if (data.triggeredByAlertId) {
+      run.triggeredByAlertId = data.triggeredByAlertId;
+    }
+
     if (data.declaredCodeChange) {
       run.triggeredByAutoRemediationSuggestionId = new ObjectID(
         data.declaredCodeChange.suggestionId,
@@ -173,11 +199,97 @@ export default class CodeTaskRuns {
       };
     }
 
+    if (data.regressionFollowUp) {
+      run.taskContext = {
+        ...(run.taskContext || {}),
+        regressionFollowUp: data.regressionFollowUp,
+      };
+    }
+
+    if (data.gitRevert) {
+      run.taskContext = {
+        ...(run.taskContext || {}),
+        gitRevert: data.gitRevert,
+      };
+    }
+
     if (data.carries) {
       CarriedRecords.writeTo(run, data.carries);
     }
 
     return await CodeTaskRuns.createFirstTurn(run, data.holdsTo);
+  }
+
+  /*
+   * A Round-2 code-fix task OneUptime starts automatically after a merged
+   * AI fix PR regressed in production (Issue #13180). Nobody typed the
+   * request — no userId is set — and the run preserves every subject link
+   * and carried private incident/alert boundary from the original fix.
+   */
+  @CaptureSpan()
+  public static async startForRegressionFollowUp(data: {
+    projectId: ObjectID;
+    repository: CodeRepository;
+    message: string;
+    context: Array<CodeTaskContextItem>;
+    baseBranch?: string | null | undefined;
+    regressionFollowUp: FixRegressionFollowUpTaskContext;
+    triggeredByTelemetryExceptionId?: ObjectID | undefined;
+    triggeredByAiInsightId?: ObjectID | undefined;
+    triggeredByIncidentId?: ObjectID | undefined;
+    triggeredByAlertId?: ObjectID | undefined;
+    triggeredByDataSecurityIssueId?: ObjectID | undefined;
+    carries?: CarriedRecordIds | undefined;
+  }): Promise<AIRun> {
+    const message: string = CodeTaskRuns.readMessage(data.message);
+
+    // Subjectless AI work: no daily fix-task limit applies (FixRunBudget).
+    await FixRunBudget.assertWithinBudget(data.projectId, {});
+
+    const request: CodeTaskRequest = { message, context: data.context };
+
+    if (data.baseBranch) {
+      request.baseBranch = data.baseBranch;
+    }
+
+    const run: AIRun = CodeTaskRuns.newTurn({
+      projectId: data.projectId,
+      codeRepositoryId: data.repository.id!,
+      request,
+    });
+
+    run.title = CodeTaskTitle.fromMessage(message);
+    run.taskContext = {
+      ...(run.taskContext || {}),
+      regressionFollowUp: data.regressionFollowUp,
+    };
+
+    if (data.triggeredByTelemetryExceptionId) {
+      run.triggeredByTelemetryExceptionId =
+        data.triggeredByTelemetryExceptionId;
+    }
+
+    if (data.triggeredByAiInsightId) {
+      run.triggeredByAiInsightId = data.triggeredByAiInsightId;
+    }
+
+    if (data.triggeredByIncidentId) {
+      run.triggeredByIncidentId = data.triggeredByIncidentId;
+    }
+
+    if (data.triggeredByAlertId) {
+      run.triggeredByAlertId = data.triggeredByAlertId;
+    }
+
+    if (data.triggeredByDataSecurityIssueId) {
+      run.triggeredByDataSecurityIssueId = data.triggeredByDataSecurityIssueId;
+    }
+
+    if (data.carries) {
+      CarriedRecords.writeTo(run, data.carries);
+    }
+
+    return await CodeTaskRuns.createFirstTurn(run, undefined);
   }
 
   /*
@@ -220,6 +332,56 @@ export default class CodeTaskRuns {
     }
 
     return await CodeTaskRuns.createFirstTurn(run, data.holdsTo);
+  }
+
+  /*
+   * A task OneUptime starts on its own for a lasting declared-code / GitOps
+   * pull request linked to an auto-remediation suggestion (for example when
+   * GitOpsInspector flags a temporary Argo CD / Flux mutation or
+   * RemediationVerifier observes controller drift via putBackAt). Nobody typed
+   * the request — no userId is set — and the run carries the suggestion link
+   * (triggeredByAutoRemediationSuggestionId + taskContext.declaredCodeChange)
+   * so the Remediation card, Code, and private-record read filters all see it.
+   */
+  @CaptureSpan()
+  public static async startForDeclaredCodeChange(data: {
+    projectId: ObjectID;
+    repository: CodeRepository;
+    message: string;
+    context: Array<CodeTaskContextItem>;
+    declaredCodeChange: DeclaredCodeChangeTaskContext;
+    llmProviderId?: ObjectID | undefined;
+    carries?: CarriedRecordIds | undefined;
+  }): Promise<AIRun> {
+    const message: string = CodeTaskRuns.readMessage(data.message);
+
+    // Subjectless AI work: no daily fix-task limit applies (FixRunBudget).
+    await FixRunBudget.assertWithinBudget(data.projectId, {});
+
+    const run: AIRun = CodeTaskRuns.newTurn({
+      projectId: data.projectId,
+      codeRepositoryId: data.repository.id!,
+      request: { message, context: data.context },
+    });
+
+    run.title = CodeTaskTitle.fromMessage(message);
+    run.triggeredByAutoRemediationSuggestionId = new ObjectID(
+      data.declaredCodeChange.suggestionId,
+    );
+    run.taskContext = {
+      ...(run.taskContext || {}),
+      declaredCodeChange: data.declaredCodeChange,
+    };
+
+    if (data.llmProviderId) {
+      run.llmProviderId = data.llmProviderId;
+    }
+
+    if (data.carries) {
+      CarriedRecords.writeTo(run, data.carries);
+    }
+
+    return await CodeTaskRuns.createFirstTurn(run, undefined);
   }
 
   /*
