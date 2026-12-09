@@ -24,12 +24,24 @@
  * docs/, 380 kB that no template reads, was in every release, and 231 kB of
  * each release's Secret; .helmignore leaves it out now.
  *
+ * Its partials (the _*.tpl every other template includes) were another
+ * 277 kB of each release's Secret, and a new install with highAvailability:
+ * true, on both database operators, came to 99.9% of the limit, and with
+ * KEDA to 112%: it failed (#13471). They are a library subchart of their own
+ * now, charts/oneuptime-partials, which no release holds, and those installs
+ * come to 74% and 86% of the limit.
+ *
  * This packages the chart as the release workflow does (helm package, which
  * reads .helmignore), renders it as helm install does (helm template, and
  * NOTES.txt), and encodes the release as Helm does, with zlib's gzip in place
- * of Go's, which writes within a percent of it. Measured so, the release of
- * the install secrets-lifecycle's case 7 makes came to 1,050,180 bytes, which
- * Kubernetes refused, and the stock one to 976,268, which it took. Each
+ * of Go's, which writes within a percent of it. The chart's values in the
+ * release are not its values.yaml alone: helm install merges into them the
+ * values of each subchart the install installs, and keeps in the chart's
+ * metadata only those subcharts (chartutil.ProcessDependencies). Measured so,
+ * the release of the install secrets-lifecycle's case 7 makes came to
+ * 1,050,180 bytes, which Kubernetes refused, and the stock one to 976,268,
+ * which it took; and each install below comes within 1% of the release Helm
+ * 3.22 itself builds (helm install --dry-run=client --output json). Each
  * install the chart's suites make must stay within BUDGET_BYTES. And the
  * package may hold, besides its templates and subcharts, only what Helm or a
  * template reads.
@@ -69,7 +81,21 @@ const HELM_FILES = [
   "values.yaml",
 ];
 
-// The installs helm-test's suites make, which a real cluster refuses when too big.
+/*
+ * What highAvailability: true runs on a new install: both database
+ * operators, and its databases on them. helm template cannot look at the
+ * cluster to tell a new install, so it is told.
+ */
+const HIGH_AVAILABILITY = {
+  highAvailability: true,
+  postgresOperator: { cnpg: { enabled: true } },
+  clickhouseOperator: { altinity: { enabled: true } },
+};
+
+/*
+ * The installs helm-test's suites make, which a real cluster refuses when
+ * too big, and the highly available ones that went over the limit (#13471).
+ */
 const INSTALLS = [
   { name: "a stock install", values: {} },
   {
@@ -94,6 +120,18 @@ const INSTALLS = [
       "altinity-clickhouse-operator": {
         secret: { create: true, password: "clickhouse_operator_password" },
       },
+    },
+  },
+  {
+    name: "a new install with highAvailability: true (#13471)",
+    values: HIGH_AVAILABILITY,
+  },
+  {
+    name: "a new install with highAvailability: true and KEDA, in one pass (#13471)",
+    values: {
+      ...HIGH_AVAILABILITY,
+      worker: { enabled: true, keda: { enabled: true } },
+      keda: { enabled: true },
     },
   },
 ];
@@ -177,12 +215,171 @@ function chartFile(name, bytes) {
   return { name: name, data: bytes.toString("base64") };
 }
 
+function isMap(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function copyOf(value) {
+  return JSON.parse(JSON.stringify(value === undefined ? null : value));
+}
+
+// The files of a chart archive, by their path in the chart.
+function filesOfArchive(bytes) {
+  return entriesOfTarGz(bytes)
+    .filter((entry) => {
+      return entry.type === "file";
+    })
+    .map((entry) => {
+      return [entry.path.split("/").slice(1).join("/"), entry.bytes];
+    });
+}
+
+/*
+ * A chart of its files, for the values Helm keeps of it: its Chart.yaml, its
+ * values.yaml, and each subchart in its charts/, an archive or unpacked.
+ */
+function chartOfFiles(files) {
+  const read = (name) => {
+    const file = files.find(([each]) => {
+      return each === name;
+    });
+    return file ? yaml.load(file[1].toString("utf8")) : null;
+  };
+  const subcharts = new Map();
+
+  for (const [name, bytes] of files) {
+    const inCharts = /^charts\/([^/]+)(?:\/(.+))?$/.exec(name);
+    if (inCharts && inCharts[2] !== undefined) {
+      subcharts.set(inCharts[1], [
+        ...(subcharts.get(inCharts[1]) || []),
+        [inCharts[2], bytes],
+      ]);
+    } else if (inCharts && name.endsWith(".tgz")) {
+      subcharts.set(inCharts[1], filesOfArchive(bytes));
+    }
+  }
+
+  return {
+    metadata: read("Chart.yaml") || {},
+    values: read("values.yaml") || {},
+    subcharts: [...subcharts.values()].map(chartOfFiles),
+  };
+}
+
+// `values` with each key of `defaults` it lacks, all the way down; its own win.
+function withDefaults(values, defaults) {
+  for (const [key, value] of Object.entries(defaults || {})) {
+    if (!(key in values)) {
+      values[key] = copyOf(value);
+    } else if (isMap(values[key]) && isMap(value)) {
+      withDefaults(values[key], value);
+    }
+  }
+  return values;
+}
+
+// The key of a subchart's values in its chart's: its alias, or its name.
+function subchartsOf(chart) {
+  return chart.subcharts.map((subchart) => {
+    const dependency = (chart.metadata.dependencies || []).find((each) => {
+      return each.name === subchart.metadata.name;
+    }) || { name: subchart.metadata.name };
+    return {
+      key: dependency.alias || dependency.name,
+      dependency: dependency,
+      chart: subchart,
+    };
+  });
+}
+
+/*
+ * The install's values over every chart's, where Helm reads the subcharts'
+ * conditions (chartutil.processDependencyEnabled).
+ */
+function valuesWithEveryDefault(chart, values) {
+  const all = withDefaults(copyOf(values), chart.values);
+  for (const { key, chart: subchart } of subchartsOf(chart)) {
+    all[key] = valuesWithEveryDefault(
+      subchart,
+      isMap(all[key]) ? all[key] : {},
+    );
+  }
+  return all;
+}
+
+/*
+ * The subcharts of a chart the install installs: the first path of a
+ * dependency's condition that holds a bool decides, and with none, it is
+ * installed.
+ */
+function installedSubcharts(chart, conditionValues, prefix) {
+  return subchartsOf(chart).filter(({ dependency }) => {
+    for (const condition of String(dependency.condition || "").split(",")) {
+      const decided = `${prefix}${condition.trim()}`
+        .split(".")
+        .reduce((node, key) => {
+          return isMap(node) ? node[key] : undefined;
+        }, conditionValues);
+      if (condition.trim() && typeof decided === "boolean") {
+        return decided;
+      }
+    }
+    return true;
+  });
+}
+
+// A subchart's globals: its chart's, handed down over its own (coalesceGlobals).
+function globalsOf(own, handedDown) {
+  const globals = isMap(own) ? own : {};
+  for (const [key, value] of Object.entries(
+    isMap(handedDown) ? handedDown : {},
+  )) {
+    if (isMap(value)) {
+      if (isMap(globals[key])) {
+        globals[key] = withDefaults(copyOf(value), globals[key]);
+      } else if (!(key in globals)) {
+        globals[key] = copyOf(value);
+      }
+    } else if (!isMap(globals[key])) {
+      globals[key] = value;
+    }
+  }
+  return globals;
+}
+
+/*
+ * A chart's values as the release keeps them (chartutil.MergeValues, with
+ * none of the install's): its own, and under the key of each subchart the
+ * install installs, that subchart's, the chart's own for it winning, with
+ * the chart's globals handed down.
+ */
+function keptValues(chart, values, conditionValues, prefix) {
+  withDefaults(values, chart.values);
+  for (const { key, chart: subchart } of installedSubcharts(
+    chart,
+    conditionValues,
+    prefix,
+  )) {
+    const own = isMap(values[key]) ? values[key] : {};
+    own.global = globalsOf(own.global, values.global);
+    values[key] = keptValues(
+      subchart,
+      own,
+      conditionValues,
+      `${prefix}${key}.`,
+    );
+  }
+  return values;
+}
+
 /*
  * The chart as Helm's loader reads the package into the release: Chart.yaml,
  * Chart.lock, values.yaml and values.schema.json by name, templates/, and
- * every other file but the subcharts in charts/.
+ * every other file but the subcharts in charts/. Then as helm install keeps
+ * it for an install of these values: its values merged with those of each
+ * subchart the install installs, and in its metadata only those subcharts.
  */
-function chartOf(files) {
+function chartOf(files, values) {
   const chart = {
     metadata: null,
     lock: null,
@@ -200,16 +397,31 @@ function chartOf(files) {
       chart.metadata = yaml.load(bytes.toString("utf8"));
     } else if (name === "Chart.lock") {
       chart.lock = yaml.load(bytes.toString("utf8"));
-    } else if (name === "values.yaml") {
-      chart.values = yaml.load(bytes.toString("utf8")) || {};
     } else if (name === "values.schema.json") {
       chart.schema = bytes.toString("base64");
     } else if (name.startsWith("templates/")) {
       chart.templates.push(chartFile(name, bytes));
-    } else {
+    } else if (name !== "values.yaml") {
       chart.files.push(chartFile(name, bytes));
     }
   }
+
+  const loaded = chartOfFiles(files);
+  const conditionValues = valuesWithEveryDefault(loaded, values);
+  const installed = installedSubcharts(loaded, conditionValues, "").map(
+    ({ key }) => {
+      return key;
+    },
+  );
+
+  chart.values = keptValues(loaded, {}, conditionValues, "");
+  chart.metadata.dependencies = (chart.metadata.dependencies || [])
+    .filter((dependency) => {
+      return installed.includes(dependency.alias || dependency.name);
+    })
+    .map((dependency) => {
+      return { ...dependency, enabled: true };
+    });
 
   return chart;
 }
@@ -329,7 +541,7 @@ describeWithHelm(
           status: "deployed",
           notes: yaml.load(notesDocument).data.notes,
         },
-        chart: chartOf(files),
+        chart: chartOf(files, values),
         config: values,
         manifest: manifest,
         version: 1,
@@ -386,6 +598,49 @@ describeWithHelm(
       expect(release.manifest).toContain("kind: Deployment");
       expect(release.manifest).not.toContain("zz-release-notes");
       expect(release.info.notes).toContain(RELEASE);
+    }, 120000);
+
+    test("the chart's partials are in its library subchart, which the release leaves out (#13471)", () => {
+      const partials = files.filter(([name]) => {
+        return /^charts\/oneuptime-partials\/templates\/_[^/]+$/.test(name);
+      });
+      const chart = releaseOf({}).chart;
+
+      expect(partials.length).toBeGreaterThan(20);
+      expect(
+        chart.templates
+          .map((template) => {
+            return template.name;
+          })
+          .filter((name) => {
+            return path.posix.basename(name).startsWith("_");
+          }),
+      ).toEqual([]);
+    }, 120000);
+
+    test("the chart's values in the release are merged with those of each subchart the install installs, its own winning", () => {
+      const stock = releaseOf(INSTALLS[0].values).chart;
+      const withKeda = releaseOf(INSTALLS[1].values).chart;
+      const names = (chart) => {
+        return chart.metadata.dependencies.map((dependency) => {
+          return dependency.name;
+        });
+      };
+
+      // The library, which every install installs, takes the chart's globals.
+      expect(stock.values["oneuptime-partials"]).toEqual({
+        global: stock.values.global,
+      });
+      expect(names(stock)).toEqual(["oneuptime-partials"]);
+      expect(stock.values.keda.operator).toBeUndefined();
+
+      // KEDA's own values, under the chart's: keda.enabled stays the chart's.
+      expect(names(withKeda)).toEqual(["keda", "oneuptime-partials"]);
+      expect(withKeda.values.keda.operator.name).toBe("keda-operator");
+      expect(withKeda.values.keda.enabled).toBe(false);
+      expect(withKeda.values.keda.global).toEqual(
+        expect.objectContaining(stock.values.global),
+      );
     }, 120000);
 
     test.each(
