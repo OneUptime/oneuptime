@@ -61,6 +61,12 @@ const MORE_WAYS: string = "more-ways-to-sign-in";
 const SUBMIT: string = '[id$="-form-submit-button"]';
 // Between the instance-wide providers and the email lookup.
 const PROVIDERS_DIVIDER: string = '[data-testid="global-providers-divider"]';
+/*
+ * The setup token of the sign-up link a server's install prints (#12837):
+ * only that link draws the form that creates a server's first account.
+ * The page sends it with the sign-up, which this fixture never answers.
+ */
+const FIRST_ACCOUNT_SETUP_TOKEN: string = "3f6c1b9a7d2e4c58b0a1f9e7d6c5b4a3";
 
 // Button's PRIMARY: white words on indigo-600.
 const FILLED_LOOK: { background: string; color: string } = {
@@ -827,22 +833,32 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
   });
 
   /*
-   * A self-hosted server with no account yet (fu-platform): the sign-up page
-   * says the account made there becomes the server's admin, under its
-   * title, and offers no way to sign in - there is nobody to sign in as. The
-   * line wraps inside its column at every width, in every language.
+   * A self-hosted server with no account yet (fu-platform), opened from the
+   * sign-up link its install printed, which holds the server's setup token
+   * (#12837): the sign-up page says the account made there becomes the
+   * server's admin, under its title, and offers no way to sign in - there
+   * is nobody to sign in as. Nor does it offer Microsoft's sign-up, whose
+   * sign-in carries no setup token: the form is the one way in. The line
+   * wraps inside its column at every width, in every language.
    */
   test("the sign-up page of a server with no account yet: its line under the title, and no way to sign in, in every language", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await open(page, "page=register&ms=1&firstaccount=1");
+    await page.goto(
+      `/?page=register&ms=1&firstaccount=1&setup=${FIRST_ACCOUNT_SETUP_TOKEN}`,
+    );
 
     const line: Locator = page.getByTestId("register-subtitle");
     await expect(line).toHaveText(
       "This OneUptime server has no accounts yet. The account you create now becomes its admin.",
     );
+    await page.evaluate(async (): Promise<void> => {
+      await document.fonts.ready;
+    });
+    await expect(page.locator("#register-form")).toBeVisible();
+    await expect(page.locator(OPTIONS)).toHaveCount(0);
     await expect(page.getByTestId("register-have-account")).toHaveCount(0);
     await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
 
@@ -889,6 +905,70 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     expect(problems).toEqual([]);
     await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
+  });
+
+  /*
+   * The same page opened without that link (#12837): no form, which the
+   * server would refuse, but who can create the first account and where the
+   * person who installed the server finds the link again - and still no way
+   * to sign in, or to sign up with Microsoft. Its words stay inside the page
+   * on the narrowest phone, in every language.
+   */
+  test("the sign-up page of a server with no account yet, opened without its setup link: where the link is, and no form, in every language", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto("/?page=register&ms=1&firstaccount=1");
+
+    const where: Locator = page.getByTestId("register-setup-link-needed");
+
+    await expect(
+      page.getByRole("heading", { name: "Create the admin account" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("register-subtitle")).toHaveText(
+      "This OneUptime server has no accounts yet. Only the person who installed it can create the first one, which becomes its admin.",
+    );
+    await expect(where).toContainText(
+      "Open the sign-up link the install printed. It ends with ?setup= and the server's setup token.",
+    );
+    await expect(where.getByRole("listitem")).toHaveCount(3);
+    await page.evaluate(async (): Promise<void> => {
+      await document.fonts.ready;
+    });
+    await expect(page.locator("#register-form")).toHaveCount(0);
+    await expect(page.locator(OPTIONS)).toHaveCount(0);
+    await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
+
+    const problems: Array<string> = [];
+
+    await page.setViewportSize({ width: PHONE_WIDTHS[0]!, height: 900 });
+
+    for (const language of SUPPORTED_ACCOUNTS_LANGUAGE_CODES) {
+      await page.evaluate(async (code: string): Promise<void> => {
+        await (
+          window as unknown as {
+            __setLanguage: (language: string) => Promise<void>;
+          }
+        ).__setLanguage(code);
+      }, language);
+
+      const scrollsSideways: boolean =
+        (await settledSidewaysScrollOf(page)) > 0;
+      const overflows: boolean = await where.evaluate(
+        (element: Element): boolean => {
+          return element.scrollWidth > element.clientWidth + 1;
+        },
+      );
+
+      if (scrollsSideways || overflows) {
+        problems.push(
+          `${language} at ${PHONE_WIDTHS[0]}px: ${JSON.stringify({ scrollsSideways, overflows })}`,
+        );
+      }
+    }
+
+    expect(problems).toEqual([]);
   });
 
   test("the sign-up page of a server that has accounts: no line under the title, and the way to sign in", async ({

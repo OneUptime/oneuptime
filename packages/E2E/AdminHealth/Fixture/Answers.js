@@ -19,8 +19,9 @@
  *   - lang=de|fa        the Admin Dashboard's German or Persian
  *
  * Recorded on window.__adminHealthFixture: every read the page makes
- * (reads), and every read or write the fixture does not model (unmodeled),
- * which each spec expects to stay empty.
+ * (reads), every read or write the fixture does not model (unmodeled),
+ * which each spec expects to stay empty, and every live updates connection
+ * the page opens to test them (liveUpdates, Fixture/LiveUpdates.js).
  */
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -29,6 +30,9 @@ import {
   getUnexplainedServerErrorMessage,
 } from "Common/Types/Exception/UnexplainedError";
 import InstallationHealthUtil from "Common/Types/InstallationHealth/InstallationHealth";
+import ReceivingHistoryUtil, {
+  RECEIVING_HISTORY_CARD_DAYS,
+} from "Common/Types/InstallationHealth/ReceivingHistory";
 import ObjectID from "Common/Types/ObjectID";
 import ServerSetupChecklistUtil from "Common/Types/ServerSetup/ServerSetupChecklist";
 import API from "Common/UI/Utils/API/API";
@@ -51,7 +55,7 @@ export const scene = ["all-right", "reference", "down"].includes(
   ? params.get("scene")
   : "attention";
 
-const record = { reads: [], unmodeled: [] };
+const record = { reads: [], unmodeled: [], liveUpdates: [] };
 window.__adminHealthFixture = record;
 
 // A fixed time, so a finding that names when reads the same on every run.
@@ -126,7 +130,13 @@ function facts() {
         totalInBytes: 100 * GB,
       },
     ],
-    queues: [{ name: "Worker", waiting: 4 }],
+    /*
+     * A server works the queue, and none of its scheduled jobs is overdue:
+     * the counts the server reads of each queue (#12927). Without them,
+     * whether anything works the queues could not be checked, and the card
+     * names the check that could not run (#12759).
+     */
+    queues: [{ name: "Worker", waiting: 4, workers: 1, overdue: 0 }],
     version: {
       current: "16.0.0",
       latest: isAllRight ? "16.0.0" : "16.1.0",
@@ -194,6 +204,35 @@ function findingsHistory() {
     // Nothing changed on the server in that time (#12800).
     changes: [],
   };
+}
+
+/*
+ * The background jobs that failed in the last hour (#12932), as GET
+ * /job-failures answers it: counted, and none, so the card says nothing.
+ */
+function jobFailures() {
+  return { isChecked: true, checkedAt: EARLIER, jobs: [] };
+}
+
+/*
+ * When OneUptime was not receiving and the telemetry it lost (#12761), as
+ * GET /receiving answers it (ReceivingHistoryUtil.toJSON): the last 7
+ * days, all of them recorded, with neither.
+ */
+function receivingHistory() {
+  const readAt = new Date(EARLIER);
+  const startsAt = new Date(
+    readAt.getTime() - RECEIVING_HISTORY_CARD_DAYS * 24 * 60 * 60 * 1000,
+  );
+
+  return ReceivingHistoryUtil.toJSON({
+    readAt: readAt,
+    startsAt: startsAt,
+    days: RECEIVING_HISTORY_CARD_DAYS,
+    recordStartsAt: startsAt,
+    outages: [],
+    losses: [],
+  });
 }
 
 // The signed-in reader: the server's master admin.
@@ -289,6 +328,14 @@ function read(url) {
   // No Network check has run yet: its card offers to run one (#12778).
   if (url.endsWith("/admin/health/network")) {
     return ok({ result: null });
+  }
+
+  if (url.endsWith("/admin/health/job-failures")) {
+    return ok(jobFailures());
+  }
+
+  if (url.endsWith("/admin/health/receiving")) {
+    return ok(receivingHistory());
   }
 
   return null;
