@@ -57,7 +57,13 @@ export function mapVonageCallStatus(raw: string | undefined): {
   notificationStatus: UserNotificationStatus;
 } | null {
   switch ((raw || "").trim().toLowerCase()) {
-    case "answered":
+    /*
+     * Picked up, and ended. Not "answered": Vonage says that as the call is
+     * picked up - by the person, or by their voicemail - while it goes on,
+     * and says how it ended later: completed, or machine first. Read as an
+     * end, every answered call ended twice, and a call voicemail picked up
+     * ended answered and then not answered (#13497).
+     */
     case "completed":
       return {
         callStatus: CallStatus.Success,

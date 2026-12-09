@@ -49,6 +49,7 @@ import {
 } from "../../FeatureSet/Notification/Providers/Vonage/VonageAuth";
 import VonageCallProvider from "../../FeatureSet/Notification/Providers/Vonage/VonageCallProvider";
 import {
+  mapVonageCallStatus,
   processVonageCallStatusCallback,
   processVonageSmsStatusCallback,
 } from "../../FeatureSet/Notification/Providers/Vonage/VonageDeliveryCallback";
@@ -816,5 +817,101 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
     await reportCall(racedCall);
 
     expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * Vonage says "answered" as a call is picked up, while it goes on, and
+   * how it ended later (#13497): a call the person picked up is counted
+   * once, answered, as it completes; one their voicemail picked up is
+   * counted once, not answered, as the machine is heard.
+   */
+  test("VonageDeliveryCallback counts a call's end once: not as it is picked up, but as it completes or a machine is heard", async () => {
+    const secret: string = "vonage-cb-secret";
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Vonage,
+        providerConfig: {},
+        providerSecrets: { signatureSecret: secret },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const jwt: string = makeHs256Jwt(secret, {
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+
+    const reportAll: (
+      row: MessageLogRow,
+      statuses: Array<string>,
+    ) => Promise<void> = async (
+      row: MessageLogRow,
+      statuses: Array<string>,
+    ): Promise<void> => {
+      for (const status of statuses) {
+        await processVonageCallStatusCallback({
+          callLogIdRaw: row.id.toString(),
+          token: "call-tok",
+          body: { status: status },
+          authorizationHeader: `Bearer ${jwt}`,
+        });
+      }
+    };
+
+    expect(mapVonageCallStatus("answered")).toBeNull();
+
+    // The person picked up.
+    const person: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Vonage Voice. Call UUID: call-3",
+      statusCallbackToken: "call-tok",
+    });
+    person.standIn(CallLogService);
+    await reportAll(person, ["started", "ringing", "answered", "completed"]);
+
+    expect(person.writes).toEqual([
+      {
+        status: CallStatus.Success,
+        statusMessage: "Vonage reported call status: completed.",
+      },
+    ]);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    // Their voicemail picked up.
+    const voicemail: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Vonage Voice. Call UUID: call-4",
+      statusCallbackToken: "call-tok",
+    });
+    voicemail.standIn(CallLogService);
+    await reportAll(voicemail, [
+      "started",
+      "ringing",
+      "answered",
+      "machine",
+      "completed",
+    ]);
+
+    expect(voicemail.columns.status).toBe(CallStatus.Voicemail);
+    expect(voicemail.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.NotAnswered,
+      }),
+    );
   });
 });
