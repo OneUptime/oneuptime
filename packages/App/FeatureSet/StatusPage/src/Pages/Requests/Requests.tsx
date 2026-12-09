@@ -68,6 +68,7 @@ import Fields from "Common/UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -907,7 +908,9 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                       <span>
                         {t("requests.stateChanged", { state: stateLabel })}
                       </span>
-                      <span>·</span>
+                      <span>
+                        <InlineSeparator markOnly />
+                      </span>
                       <span>{writeRequestTime(entry.change.changedAt)}</span>
                     </div>
                   );
