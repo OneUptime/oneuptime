@@ -39,6 +39,7 @@ import {
   ClosedLoopAutonomyLaneSummary,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
+  parseClosedLoopOverviewData,
 } from "../../../Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -623,6 +624,85 @@ describe("ClosedLoopOverviewView", () => {
     );
     expect(anchoredToggle).toHaveAttribute("aria-expanded", "true");
   });
+
+  /*
+   * The project's AI switch, as the overview read it: Enabled, Paused - or
+   * Unknown when the read failed, which is never said to be Enabled, beside
+   * the notice that some signals could not be read (#13481).
+   */
+  test.each([
+    [true, "Enabled", []],
+    [false, "Paused", []],
+    [null, "Unknown", ["project-ai"]],
+  ] as Array<[boolean | null, string, Array<string>]>)(
+    "the project's AI switch read as %s: %s",
+    (
+      projectAiEnabled: boolean | null,
+      words: string,
+      degradedSources: Array<string>,
+    ) => {
+      const data: ClosedLoopOverviewData = makeOverviewData({
+        degradedSources,
+      });
+
+      render(
+        <MemoryRouter>
+          <ClosedLoopOverviewView
+            data={{
+              ...data,
+              advancedSettings: { ...data.advancedSettings, projectAiEnabled },
+            }}
+            routes={TEST_ROUTES}
+            onAdjustAutonomy={jest.fn()}
+            onDecideApproval={jest.fn()}
+          />
+        </MemoryRouter>,
+      );
+
+      const moreSettings: HTMLElement = screen.getByTestId(
+        CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+      );
+      fireEvent.click(
+        within(moreSettings).getByRole("button", { name: /More settings/i }),
+      );
+
+      expect(
+        within(moreSettings).getByTestId("closed-loop-project-ai-pill"),
+      ).toHaveTextContent(words);
+      expect(screen.queryByTestId("closed-loop-degraded-notice") !== null).toBe(
+        projectAiEnabled === null,
+      );
+    },
+  );
+});
+
+describe("the overview's answer, read", () => {
+  // An unread switch is unknown: true and false only when the server said so.
+  test("the project's AI switch is what the server said, and unknown otherwise", () => {
+    const data: ClosedLoopOverviewData = makeOverviewData();
+    const readSwitch: (value: unknown) => boolean | null | undefined = (
+      value: unknown,
+    ): boolean | null | undefined => {
+      const advancedSettings: Record<string, unknown> = {
+        ...data.advancedSettings,
+      };
+
+      if (value === undefined) {
+        delete advancedSettings["projectAiEnabled"];
+      } else {
+        advancedSettings["projectAiEnabled"] = value;
+      }
+
+      return parseClosedLoopOverviewData({ ...data, advancedSettings })
+        ?.advancedSettings.projectAiEnabled;
+    };
+
+    expect(readSwitch(true)).toBe(true);
+    expect(readSwitch(false)).toBe(false);
+    expect(readSwitch(null)).toBeNull();
+    expect(readSwitch(undefined)).toBeNull();
+    expect(readSwitch("true")).toBeNull();
+  });
 });
 
 describe("ClosedLoopOverview page integration", () => {
@@ -752,6 +832,56 @@ describe("ClosedLoopOverview page integration", () => {
         ),
       ).not.toBeDisabled();
     });
+  });
+
+  test("a project AI switch the server could not read is shown as unknown, never as Enabled", async () => {
+    const overview: ClosedLoopOverviewData = makeOverviewData({
+      degradedSources: ["project-ai"],
+    });
+
+    jest.spyOn(API, "post").mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          ...overview,
+          advancedSettings: {
+            ...overview.advancedSettings,
+            projectAiEnabled: null,
+          },
+        } as unknown as JSONObject,
+        {},
+      ),
+    );
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverview
+          pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("closed-loop-overview-view"),
+      ).toBeInTheDocument();
+    });
+
+    const moreSettings: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    fireEvent.click(
+      within(moreSettings).getByRole("button", { name: /More settings/i }),
+    );
+
+    expect(
+      within(moreSettings).getByTestId("closed-loop-project-ai-pill"),
+    ).toHaveTextContent("Unknown");
+    expect(
+      screen.getByTestId("closed-loop-degraded-notice"),
+    ).toBeInTheDocument();
   });
 
   test("renders ErrorMessage with retry when overview fetch fails", async () => {

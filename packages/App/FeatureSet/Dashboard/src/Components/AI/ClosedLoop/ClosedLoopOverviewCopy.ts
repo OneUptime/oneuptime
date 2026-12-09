@@ -84,6 +84,8 @@ export const CLOSED_LOOP_COPY: {
   projectAiLabel: string;
   projectAiEnabledValue: string;
   projectAiPausedValue: string;
+  // The switch could not be read: never said to be Enabled.
+  projectAiUnknownValue: string;
   autoMergeOptInLabel: string;
   autoMergeOptInOnCount: PluralTemplate;
   autoMergeOptInOffValue: string;
@@ -209,6 +211,7 @@ export const CLOSED_LOOP_COPY: {
   projectAiLabel: translationKey("Project AI"),
   projectAiEnabledValue: translationKey("Enabled"),
   projectAiPausedValue: translationKey("Paused"),
+  projectAiUnknownValue: translationKey("Unknown"),
   autoMergeOptInLabel: translationKey("Policy-Gated Auto-Merge"),
   autoMergeOptInOnCount: {
     one: "Enabled ({{count}} lane)",

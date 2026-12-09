@@ -135,7 +135,11 @@ export interface ClosedLoopPendingApprovalItem {
 }
 
 export interface ClosedLoopAdvancedSettingsSummary {
-  projectAiEnabled: boolean;
+  /*
+   * The project's AI switch, as its caller reads it. Null when it could not
+   * be read: shown as unknown, never as Enabled (#13481).
+   */
+  projectAiEnabled: boolean | null;
   projectAutoMergeOptIn: boolean;
   optedInTaskTypes: Array<CodeFixTaskType>;
   sloDeploymentsAllowed: boolean;
@@ -529,7 +533,11 @@ export function parseClosedLoopOverviewData(
     },
     autonomyLanes,
     advancedSettings: {
-      projectAiEnabled: advObj["projectAiEnabled"] !== false,
+      // Unknown unless the server said: an unread switch is never Enabled.
+      projectAiEnabled:
+        typeof advObj["projectAiEnabled"] === "boolean"
+          ? advObj["projectAiEnabled"]
+          : null,
       projectAutoMergeOptIn: advObj["projectAutoMergeOptIn"] === true,
       optedInTaskTypes,
       sloDeploymentsAllowed: advObj["sloDeploymentsAllowed"] !== false,
