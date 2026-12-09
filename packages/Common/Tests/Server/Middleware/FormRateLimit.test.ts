@@ -69,6 +69,7 @@ import FormRateLimit, {
   FormRateLimitBucket,
   FormRateLimitBucketConfig,
   FormRateLimitDecision,
+  FormRateLimitFormSource,
   FormRateLimitOutcome,
   FormRateLimitScope,
 } from "../../../Server/Middleware/FormRateLimit";
@@ -447,6 +448,78 @@ describe("FormRateLimit", () => {
         FormRateLimit.resolveFormKey(
           buildRequest({
             params: { id: ObjectID.generate().toString() },
+          }),
+        ),
+      ).toBe("none");
+    });
+  });
+
+  /*
+   * The routes that name their form by its id: a status page's forms routes
+   * (/status-page/forms/:statusPageId/:formId/..., #13480) and a form's
+   * private-user sign-in routes. They name no share key, so read from
+   * :shareKey they all fell in the one "none" bucket per address. An id is
+   * keyed as a share key is: each form its own bucket, junk the one invalid
+   * bucket.
+   */
+  describe("resolveFormIdKey", () => {
+    const STATUS_PAGE_ID: string = "5e100000-0000-4000-8000-000000000001";
+
+    const resolveFormId: (formId: unknown) => string = (
+      formId: unknown,
+    ): string => {
+      return FormRateLimit.resolveFormIdKey(
+        buildRequest({ params: { statusPageId: STATUS_PAGE_ID, formId } }),
+      );
+    };
+
+    it("keys on the :formId parameter: two forms of one status page are two buckets", () => {
+      const formId: string = ObjectID.generate().toString();
+      const otherFormId: string = ObjectID.generate().toString();
+
+      expect(resolveFormId(formId)).toBe(`k:${formId.toLowerCase()}`);
+      expect(resolveFormId(otherFormId)).toBe(`k:${otherFormId.toLowerCase()}`);
+      expect(resolveFormId(formId)).not.toBe(resolveFormId(otherFormId));
+    });
+
+    it("gives a differently cased or padded id the same bucket", () => {
+      const formId: string = ObjectID.generate().toString();
+
+      expect(resolveFormId(formId.toUpperCase())).toBe(resolveFormId(formId));
+      expect(resolveFormId(`  ${formId}\t`)).toBe(resolveFormId(formId));
+    });
+
+    it.each([
+      ["a word", "not-a-form-id"],
+      ["percent junk", "%%%%%%"],
+      ["a UUID with a character too many", `${ObjectID.generate()}0`],
+      ["a UUID with a stray character", "7c9e6679-7425-40de-944b-e07fc1f90aeZ"],
+      ["a very long segment", "a".repeat(10000)],
+      ["a Redis glob", "*"],
+    ])(
+      "collapses %s into the one invalid bucket",
+      (_label: string, value: string) => {
+        expect(resolveFormId(value)).toBe("invalid");
+      },
+    );
+
+    it("keys no request that names no form: the list of a page's forms", () => {
+      expect(
+        FormRateLimit.resolveFormIdKey(
+          buildRequest({ params: { statusPageId: STATUS_PAGE_ID } }),
+        ),
+      ).toBe("none");
+      expect(resolveFormId({ evil: true })).toBe("none");
+    });
+
+    it("never reads the share key, nor the status page's id", () => {
+      expect(
+        FormRateLimit.resolveFormIdKey(
+          buildRequest({
+            params: {
+              statusPageId: ObjectID.generate().toString(),
+              shareKey: ObjectID.generate().toString(),
+            },
           }),
         ),
       ).toBe("none");
@@ -1219,6 +1292,138 @@ describe("FormRateLimit", () => {
 
       expect(sendErrorResponseMock).not.toHaveBeenCalled();
       expect(client.keysMatching("form:rl:submit:f:")).toEqual([]);
+    });
+
+    /*
+     * A status page's forms routes name each form by its id (#13480).
+     * Keyed by :shareKey, which they do not have, every form of every
+     * status page fell in one bucket per address.
+     */
+    describe("on a route that names its form by id", () => {
+      const STATUS_PAGE_ID: string = "5e100000-0000-4000-8000-000000000001";
+      const FORM_ONE: string = "5e200000-0000-4000-8000-00000000000a";
+      const FORM_TWO: string = "5e200000-0000-4000-8000-00000000000c";
+
+      // A request to the form with this id, on the status page, from CLIENT_IP.
+      const runOnForm: (data: {
+        bucket: FormRateLimitBucket;
+        formId: string;
+      }) => Promise<boolean> = async (data: {
+        bucket: FormRateLimitBucket;
+        formId: string;
+      }): Promise<boolean> => {
+        let nextCalled: boolean = false;
+
+        await FormRateLimit.getMiddleware(
+          data.bucket,
+          FormRateLimitFormSource.FormId,
+        )(
+          buildRequest({
+            params: { statusPageId: STATUS_PAGE_ID, formId: data.formId },
+            headers: { "x-forwarded-for": CLIENT_IP },
+          }),
+          buildResponse().response,
+          (() => {
+            nextCalled = true;
+          }) as unknown as NextFunction,
+        );
+
+        return nextCalled;
+      };
+
+      // The count under each key whose text holds `fragment`.
+      const countsMatching: (fragment: string) => Record<string, number> = (
+        fragment: string,
+      ): Record<string, number> => {
+        const counts: Record<string, number> = {};
+
+        for (const key of client.keysMatching(fragment)) {
+          counts[key] = client.counters.get(key) || 0;
+        }
+
+        return counts;
+      };
+
+      it.each([[FormRateLimitBucket.Read], [FormRateLimitBucket.Submit]])(
+        "counts two forms of one page in a bucket each, and both in the one per-address counter (%s)",
+        async (bucket: FormRateLimitBucket) => {
+          await runOnForm({ bucket, formId: FORM_ONE });
+          await runOnForm({ bucket, formId: FORM_TWO });
+          await runOnForm({ bucket, formId: FORM_TWO });
+
+          const window: number = Math.floor(
+            currentTime /
+              (FormRateLimit.getBucketConfig(bucket).windowSeconds * 1000),
+          );
+
+          expect(countsMatching(`form:rl:${bucket}:fi:`)).toEqual({
+            [`form:rl:${bucket}:fi:k:${FORM_ONE}:${CLIENT_IP}:${window}`]: 1,
+            [`form:rl:${bucket}:fi:k:${FORM_TWO}:${CLIENT_IP}:${window}`]: 2,
+          });
+          expect(countsMatching(`form:rl:${bucket}:i:`)).toEqual({
+            [`form:rl:${bucket}:i:${CLIENT_IP}:${window}`]: 3,
+          });
+
+          // A form's own ceiling is never the middleware's to spend.
+          expect(client.keysMatching(":f:")).toEqual([]);
+        },
+      );
+
+      it("refuses one form at its limit and still serves the other", async () => {
+        for (let i: number = 0; i < SUBMIT_PER_FORM_AND_IP_LIMIT; i++) {
+          expect(
+            await runOnForm({
+              bucket: FormRateLimitBucket.Submit,
+              formId: FORM_ONE,
+            }),
+          ).toBe(true);
+        }
+
+        expect(
+          await runOnForm({
+            bucket: FormRateLimitBucket.Submit,
+            formId: FORM_ONE,
+          }),
+        ).toBe(false);
+        expect(lastError()).toBeInstanceOf(TooManyRequestsException);
+
+        expect(
+          await runOnForm({
+            bucket: FormRateLimitBucket.Submit,
+            formId: FORM_TWO,
+          }),
+        ).toBe(true);
+      });
+
+      it("counts every form id that is not an id in the one invalid bucket", async () => {
+        for (const formId of ["not-a-form-id", "%%%%%%", `${FORM_ONE}0`, "*"]) {
+          await runOnForm({ bucket: FormRateLimitBucket.Read, formId });
+        }
+
+        expect(Object.values(countsMatching(":fi:"))).toEqual([4]);
+        expect(client.keysMatching(":fi:")).toEqual([
+          expect.stringContaining(`:fi:invalid:${CLIENT_IP}:`),
+        ]);
+      });
+
+      it("still caps one address across every form it names by id", async () => {
+        for (let i: number = 0; i < SUBMIT_PER_IP_LIMIT; i++) {
+          expect(
+            await runOnForm({
+              bucket: FormRateLimitBucket.Submit,
+              formId: ObjectID.generate().toString(),
+            }),
+          ).toBe(true);
+        }
+
+        expect(
+          await runOnForm({
+            bucket: FormRateLimitBucket.Submit,
+            formId: ObjectID.generate().toString(),
+          }),
+        ).toBe(false);
+        expect(lastError()).toBeInstanceOf(TooManyRequestsException);
+      });
     });
 
     it("never tells a refused caller the limit or its count", async () => {

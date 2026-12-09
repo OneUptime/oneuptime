@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "Alle verzoeken tonen aan ingelogde bezoekers",
   "Show Related Incidents on Episodes": "Gerelateerde incidenten bij episodes weergeven",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Bezoekers zien de afzonderlijke incidenten van een episode eronder en op de pagina ervan vermeld.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten.",
+  "Remove Forms": "Formulieren verwijderen",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Uw abonnement bevat geen formulieren op statuspagina's, dus bezoekers zien deze formulieren niet. U kunt ze verwijderen, maar om weer formulieren te koppelen hebt u het {{planName}}-abonnement nodig."
 }

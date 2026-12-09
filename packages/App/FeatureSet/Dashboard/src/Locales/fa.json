@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "نمایش همه درخواست‌ها به بازدیدکنندگان واردشده",
   "Show Related Incidents on Episodes": "نمایش حوادث مرتبط در اپیزودها",
   "Visitors see an episode's individual incidents listed under it and on its page.": "بازدیدکنندگان حوادث فردی هر اپیزود را در زیر آن و در صفحهٔ آن می‌بینند.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "بازدیدکنندگان در هر اپیزود فقط منابع تحت تأثیر را می‌بینند، نه حوادث فردی آن را."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "بازدیدکنندگان در هر اپیزود فقط منابع تحت تأثیر را می‌بینند، نه حوادث فردی آن را.",
+  "Remove Forms": "برداشتن فرم‌ها",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "طرح شما فرم‌های صفحه وضعیت را ندارد، پس بازدیدکنندگان این فرم‌ها را نمی‌بینند. می‌توانید آن‌ها را بردارید، اما برای متصل کردن دوباره‌ی فرم‌ها به طرح {{planName}} نیاز دارید."
 }

@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "साइन-इन किए गए आगंतुकों को सभी अनुरोध दिखाएँ",
   "Show Related Incidents on Episodes": "एपिसोड पर संबंधित घटनाएं दिखाएं",
   "Visitors see an episode's individual incidents listed under it and on its page.": "विज़िटर किसी एपिसोड की अलग-अलग घटनाओं को उसके नीचे और उसके पेज पर सूचीबद्ध देखते हैं।",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "विज़िटर किसी एपिसोड पर केवल प्रभावित संसाधन देखते हैं, उसकी अलग-अलग घटनाएं नहीं।"
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "विज़िटर किसी एपिसोड पर केवल प्रभावित संसाधन देखते हैं, उसकी अलग-अलग घटनाएं नहीं।",
+  "Remove Forms": "फ़ॉर्म हटाएँ",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "आपके प्लान में स्थिति पृष्ठ के फ़ॉर्म शामिल नहीं हैं, इसलिए आगंतुकों को ये फ़ॉर्म दिखाई नहीं देते। आप इन्हें हटा सकते हैं, लेकिन फ़ॉर्म फिर से संलग्न करने के लिए {{planName}} प्लान चाहिए।"
 }

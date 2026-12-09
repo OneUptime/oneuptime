@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "Afficher toutes les demandes aux visiteurs connectés",
   "Show Related Incidents on Episodes": "Afficher les incidents associés sur les épisodes",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Les visiteurs voient les incidents individuels d'un épisode listés sous celui-ci et sur sa page.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Les visiteurs ne voient que les ressources affectées sur un épisode, pas ses incidents individuels."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Les visiteurs ne voient que les ressources affectées sur un épisode, pas ses incidents individuels.",
+  "Remove Forms": "Retirer les formulaires",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Votre forfait n'inclut pas les formulaires sur les pages d'état, donc les visiteurs ne voient pas ces formulaires. Vous pouvez les retirer, mais pour associer de nouveau des formulaires, il faut le forfait {{planName}}."
 }

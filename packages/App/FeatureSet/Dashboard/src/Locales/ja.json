@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "サインイン済み訪問者にすべてのリクエストを表示",
   "Show Related Incidents on Episodes": "エピソードに関連インシデントを表示",
   "Visitors see an episode's individual incidents listed under it and on its page.": "訪問者には、エピソードの個々のインシデントがその下および詳細ページに一覧表示されます。",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪問者には、エピソードの影響を受けるリソースのみが表示され、個々のインシデントは表示されません。"
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪問者には、エピソードの影響を受けるリソースのみが表示され、個々のインシデントは表示されません。",
+  "Remove Forms": "フォームを外す",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "ご利用のプランにはステータスページのフォームが含まれていないため、訪問者にはこれらのフォームが表示されません。フォームを外すことはできますが、再びフォームを関連付けるには {{planName}} プランが必要です。"
 }
