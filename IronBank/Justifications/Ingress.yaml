@@ -385,3 +385,30 @@
     patched release, 14.0.6, is outside the ranges both copies' dependents
     declare (TypeORM 0.3's ^10.5.0, and ^13.0.6 in npm 12.2.3, its newest
     release, checked on 2026-12-08).
+- id: CVE-2026-126837
+  package: mongodb
+  justification: >-
+    Not exploitable here. GHSA-qmhq-mh7j-xr7c lets the SRV records of a
+    mongodb+srv:// address name hosts outside that address's domain, which
+    matters only when the driver connects to such an address. This 6.21.0
+    copy is Common's (/usr/src/Common/node_modules/mongodb), carried in the
+    release because Common's Data Observability checks a project's MongoDB
+    data stores with it. The ingress never opens a MongoDB connection: its
+    certificate sidecar only reads certificates from PostgreSQL. The first
+    fixed release, 7.8.0, is outside the range TypeORM 0.3.31, the newest
+    0.3.x, asks for (^5.8.0 || ^6.0.0, checked on 2026-12-09); OneUptime
+    excepts it in Scripts/Security/npm-audit-exceptions.json until it can
+    take driver 7. Remove this entry once a release Iron Bank pins takes
+    mongodb 7.8.0 or later.
+- id: CVE-2026-119179
+  package: mongodb
+  justification: >-
+    Not exploitable here, and fixed in the next release Iron Bank pins.
+    GHSA-77w5-j825-v4qm can hand one operation the reply meant for another
+    after a timeout, on a connection the driver opened. This 6.21.0 copy is
+    Common's (/usr/src/Common/node_modules/mongodb), carried in the release
+    because Common's Data Observability checks a project's MongoDB data
+    stores with it; the ingress never opens a MongoDB connection, as its
+    certificate sidecar only reads certificates from PostgreSQL. OneUptime
+    18.5.0 takes mongodb 6.22.0, the fixed release. Remove this entry once a
+    release Iron Bank pins carries it.
