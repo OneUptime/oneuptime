@@ -231,6 +231,11 @@
       "advisory": "GHSA-c6wh-w8c3-cv3g",
       "expires": "2027-01-01",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x and 10.x releases (7.2.3, 10.5.0) are still affected (checked on 2026-12-05); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, typeorm 0.3 for ^10.5.0, jest 28 and its rimraf 3 for ^7.1.3 and test-exclude 6 for ^7.1.4, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's copy (7.2.3) is development tooling that walks this repository's own paths."
+    },
+    {
+      "advisory": "GHSA-qmhq-mh7j-xr7c",
+      "expires": "2027-01-31",
+      "reason": "mongodb has no fixed release in the line typeorm asks for: GHSA-qmhq-mh7j-xr7c covers 3.3.3 up to 7.8.0, its first fixed release, and the latest 6.x release (6.22.0, which this project takes for GHSA-77w5-j825-v4qm) is still affected (checked on 2026-12-09); typeorm 0.3.31, the latest 0.3.x, asks for mongodb ^5.8.0 || ^6.0.0, and typeorm 1.x, which takes 7.x, is a new major. The advisory lets a mongodb+srv:// address's SRV records name hosts outside the address's own domain, which needs control of the answers for that domain. Here the driver connects only to the MongoDB data stores a project's members add to Data Observability, at the address they enter themselves; typeorm, which OneUptime runs on PostgreSQL, never loads it. ResourceAIAgent's own copy is 7.10.0, outside the advisory."
     }
   ],
   "packages/Home": [
