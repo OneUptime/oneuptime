@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "साइन-इन किए गए आगंतुकों को सभी अनुरोध दिखाएँ",
   "Show Related Incidents on Episodes": "एपिसोड पर संबंधित घटनाएं दिखाएं",
   "Visitors see an episode's individual incidents listed under it and on its page.": "विज़िटर किसी एपिसोड की अलग-अलग घटनाओं को उसके नीचे और उसके पेज पर सूचीबद्ध देखते हैं।",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "विज़िटर किसी एपिसोड पर केवल प्रभावित संसाधन देखते हैं, उसकी अलग-अलग घटनाएं नहीं।"
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "विज़िटर किसी एपिसोड पर केवल प्रभावित संसाधन देखते हैं, उसकी अलग-अलग घटनाएं नहीं।",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} में कोड के लिए एक पुल रिक्वेस्ट खुला है, लेकिन सुधार रोलबैक हो चुका है: इसे तभी मर्ज करें जब आपको यह बदलाव अब भी चाहिए।"
 }

@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { SpyInstance } from "jest-mock";
@@ -29,6 +30,7 @@ import {
   getDeclaredCodeLiveChangeNote,
   getStartingRepositoryId,
   isDeclaredCodeReadRetryable,
+  isFixRolledBack,
   readDeclaredCodeChanges,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AutoRemediation/DeclaredCodeChangeWords";
 import { readDeclaredCodeOwner } from "../../../../App/FeatureSet/Dashboard/src/Components/AutoRemediation/DeclaredCodeChangeDialog";
@@ -38,6 +40,7 @@ import {
   AiRemediationCommand,
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPolicyVerdict,
+  AiRemediationRollbackStatus,
 } from "../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import { GitOpsController } from "../../../Types/AutoRemediation/AiRemediationGitOps";
 import AutoRemediationSuggestionStatus from "../../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
@@ -529,6 +532,126 @@ describe("the line under a step", () => {
     expect(number.textContent).toBe("#7");
   });
 
+  /*
+   * A step whose fix did not work and was rolled back (#13481): its change
+   * is not one to keep, so nothing is offered - no button, no Try again -
+   * and a pull request asked for before the rollback is still said where
+   * it stands, an open one without asking for it to be merged.
+   */
+  async function renderLineOfRolledBackFix(): Promise<
+    ReturnType<typeof render>
+  > {
+    let view: ReturnType<typeof render> | null = null;
+
+    await act(async () => {
+      view = render(
+        <DeclaredCodeChangeLine
+          suggestionId={SUGGESTION_ID}
+          command={command({
+            execution: {
+              status: AiRemediationCommandExecutionStatus.Succeeded,
+            },
+            rollbackCommand: `cloud scale-in ${ECS} --count 2`,
+            rollbackExecution: {
+              status: AiRemediationCommandExecutionStatus.Succeeded,
+            },
+          })}
+          isFixRolledBack={true}
+        />,
+      );
+    });
+
+    return view!;
+  }
+
+  test("a fix that was rolled back: nothing is offered, though where a pull request stands is read", async () => {
+    const view: ReturnType<typeof render> = await renderLineOfRolledBackFix();
+
+    await waitFor(() => {
+      expect(postsTo(CHANGES_ROUTE)).toHaveLength(1);
+    });
+    expect(view.container).toBeEmptyDOMElement();
+    expect(postsTo(CHANGES_ROUTE)[0]!["data"]).toEqual({
+      suggestionId: SUGGESTION_ID,
+    });
+  });
+
+  test("a fix that was rolled back: an open pull request asked for before is said, without asking for it to be merged", async () => {
+    changesAnswer = {
+      changes: [
+        {
+          sequence: 1,
+          taskId: TASK_ID,
+          repositoryName: "acme/platform",
+          state: DeclaredCodeChangeState.Opened,
+          pullRequestUrl: "https://github.com/acme/platform/pull/7",
+          pullRequestNumber: 7,
+        },
+      ],
+    };
+
+    await renderLineOfRolledBackFix();
+
+    const line: HTMLElement = await screen.findByTestId("declared-code-change");
+
+    expect(line).toHaveAttribute("data-state", DeclaredCodeChangeState.Opened);
+    expect(
+      within(line).getByTestId("declared-code-change-text"),
+    ).toHaveTextContent(
+      "A pull request to the code is open in acme/platform, but the fix was rolled back: merge it only if you still want the change.",
+    );
+    expect(line).not.toHaveTextContent("the next apply keeps the fix");
+    // Still one click away, with its task.
+    expect(
+      within(line).getByTestId("declared-code-change-pull-request"),
+    ).toHaveAttribute("href", "https://github.com/acme/platform/pull/7");
+    expect(
+      within(line).getByTestId("declared-code-change-task"),
+    ).toHaveTextContent("View task");
+  });
+
+  test.each([
+    [
+      DeclaredCodeChangeState.Writing,
+      "A pull request to the code is being written in acme/platform.",
+    ],
+    [
+      DeclaredCodeChangeState.Failed,
+      "The pull request to the code could not be written in acme/platform.",
+    ],
+  ])(
+    "a fix that was rolled back: one %s is said as it stands, and not asked for again",
+    async (state: DeclaredCodeChangeState, sentence: string) => {
+      changesAnswer = {
+        changes: [
+          {
+            sequence: 1,
+            taskId: TASK_ID,
+            repositoryName: "acme/platform",
+            state,
+          },
+        ],
+      };
+
+      await renderLineOfRolledBackFix();
+
+      const line: HTMLElement = await screen.findByTestId(
+        "declared-code-change",
+      );
+
+      expect(line).toHaveAttribute("data-state", state);
+      expect(
+        within(line).getByTestId("declared-code-change-text"),
+      ).toHaveTextContent(sentence);
+      expect(
+        within(line).queryByTestId("declared-code-change-try-again"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(line).queryByTestId("declared-code-change-ask"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   test("another step's pull request is not this one's", async () => {
     changesAnswer = {
       changes: [
@@ -806,6 +929,83 @@ describe("the dialog that asks before opening it", () => {
 });
 
 describe("the words behind it", () => {
+  /*
+   * A fix rolled back, as its rollback step says it (#13481): undone, being
+   * undone, or a rollback that failed and asks for the change to be undone
+   * by hand. Not a fix nothing of which was undone - its owner had put it
+   * back, or none of its commands has an undo - nor one not rolled back.
+   */
+  test("which fixes were rolled back, so none of their steps offers a pull request", () => {
+    const ran: AiRemediationCommand = command({
+      execution: { status: AiRemediationCommandExecutionStatus.Succeeded },
+      rollbackCommand: `cloud scale-in ${ECS} --count 2`,
+    });
+    const undone: AiRemediationCommand = {
+      ...ran,
+      rollbackExecution: {
+        status: AiRemediationCommandExecutionStatus.Succeeded,
+      },
+    };
+
+    // Rolled back, and a rollback that failed or left the undo to a person.
+    expect(
+      isFixRolledBack({
+        commands: [undone],
+        rollbackStatus: AiRemediationRollbackStatus.Completed,
+      }),
+    ).toBe(true);
+    expect(
+      isFixRolledBack({
+        commands: [
+          {
+            ...ran,
+            rollbackExecution: {
+              status: AiRemediationCommandExecutionStatus.Failed,
+            },
+          },
+        ],
+        rollbackStatus: AiRemediationRollbackStatus.Failed,
+      }),
+    ).toBe(true);
+    // Being rolled back: an undo under way, or the rollback's heartbeat before its first.
+    expect(
+      isFixRolledBack({
+        commands: [
+          {
+            ...ran,
+            rollbackExecution: {
+              status: AiRemediationCommandExecutionStatus.Running,
+            },
+          },
+        ],
+        rollbackStatus: AiRemediationRollbackStatus.NotAttempted,
+      }),
+    ).toBe(true);
+    expect(
+      isFixRolledBack({
+        commands: [ran],
+        rollbackHeartbeatAt: "2026-12-07T10:05:00.000Z",
+      }),
+    ).toBe(true);
+
+    // Nothing was undone: its owner had put it back, or nothing has an undo.
+    expect(
+      isFixRolledBack({
+        commands: [ran],
+        rollbackStatus: AiRemediationRollbackStatus.NotApplicable,
+        rollbackHeartbeatAt: "2026-12-07T10:05:00.000Z",
+      }),
+    ).toBe(false);
+    // Not rolled back: still watched, recovered, or waiting for approval.
+    expect(
+      isFixRolledBack({
+        commands: [ran],
+        rollbackStatus: AiRemediationRollbackStatus.NotAttempted,
+      }),
+    ).toBe(false);
+    expect(isFixRolledBack({ commands: [command()] })).toBe(false);
+  });
+
   test("which steps offer a pull request", () => {
     expect(canAskForDeclaredCodeChange(command())).toBe(true);
     expect(

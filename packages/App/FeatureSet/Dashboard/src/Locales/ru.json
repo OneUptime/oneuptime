@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "Показывать все запросы вошедшим посетителям",
   "Show Related Incidents on Episodes": "Показывать связанные инциденты в эпизодах",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Посетители видят отдельные инциденты эпизода в списке под ним и на его странице.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Посетители видят в эпизоде только затронутые ресурсы, а не отдельные инциденты."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Посетители видят в эпизоде только затронутые ресурсы, а не отдельные инциденты.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Pull request к коду открыт в {{repository}}, но исправление откачено: слейте его, только если это изменение всё ещё нужно."
 }

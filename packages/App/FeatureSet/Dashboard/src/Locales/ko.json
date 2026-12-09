@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "로그인한 방문자에게 모든 요청 표시",
   "Show Related Incidents on Episodes": "에피소드에 관련 인시던트 표시",
   "Visitors see an episode's individual incidents listed under it and on its page.": "방문자에게 에피소드의 개별 인시던트가 카드 아래 및 상세 페이지에 나열되어 표시됩니다.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "방문자에게 에피소드의 개별 인시던트가 아닌 영향을 받는 리소스만 표시됩니다."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "방문자에게 에피소드의 개별 인시던트가 아닌 영향을 받는 리소스만 표시됩니다.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}}에 코드에 대한 풀 리퀘스트가 열려 있지만 수정은 롤백되었습니다. 변경이 아직 필요한 경우에만 병합하세요."
 }

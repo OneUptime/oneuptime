@@ -10119,7 +10119,9 @@ async function handleApi(method, options) {
    * back (#13281): ?fixes=rolled-back's kubectl fix, which its Helm
    * release's next upgrade undoes. Nobody asked for one and OneUptime AI
    * opened none, so there is none - the server's answer for a fix with no
-   * Code task - and the step as it ran offers it.
+   * Code task. The fix did not work and was rolled back, so the step as it
+   * ran offers none either (#13481): it reads only to say one asked for
+   * before the rollback.
    */
   if (
     method === "POST" &&

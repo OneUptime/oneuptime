@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "Vis alle anmodninger for indloggede besøgende",
   "Show Related Incidents on Episodes": "Vis relaterede hændelser på episoder",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besøgende ser en episodes enkelte hændelser listet under den og på dens side.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøgende ser kun de berørte ressourcer på en episode, ikke dens enkelte hændelser."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøgende ser kun de berørte ressourcer på en episode, ikke dens enkelte hændelser.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request til koden er åben i {{repository}}, men rettelsen blev rullet tilbage: flet den kun, hvis du stadig vil have ændringen."
 }

@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "Alle verzoeken tonen aan ingelogde bezoekers",
   "Show Related Incidents on Episodes": "Gerelateerde incidenten bij episodes weergeven",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Bezoekers zien de afzonderlijke incidenten van een episode eronder en op de pagina ervan vermeld.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Er staat een pull request voor de code open in {{repository}}, maar de fix is teruggedraaid: voeg hem alleen samen als je de wijziging nog wilt."
 }

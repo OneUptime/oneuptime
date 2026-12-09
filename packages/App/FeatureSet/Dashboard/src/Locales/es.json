@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "Mostrar todas las solicitudes a los visitantes con sesión iniciada",
   "Show Related Incidents on Episodes": "Mostrar incidentes relacionados en episodios",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Los visitantes ven los incidentes individuales de un episodio listados debajo y en su página.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Los visitantes ven solo los recursos afectados en un episodio, no sus incidentes individuales."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Los visitantes ven solo los recursos afectados en un episodio, no sus incidentes individuales.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Hay una pull request al código abierta en {{repository}}, pero la corrección se revirtió: fusiónela solo si todavía quiere el cambio."
 }

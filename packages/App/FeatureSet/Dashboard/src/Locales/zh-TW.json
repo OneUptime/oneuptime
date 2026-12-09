@@ -69938,5 +69938,6 @@
   "Show All Requests to Signed-In Visitors": "向已登入訪客顯示所有請求",
   "Show Related Incidents on Episodes": "在片段上顯示相關事件",
   "Visitors see an episode's individual incidents listed under it and on its page.": "訪客會在片段下方及其詳細頁面上看到該片段包含的各個事件。",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪客在片段上只會看到受影響的資源，而不會看到其各個事件。"
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪客在片段上只會看到受影響的資源，而不會看到其各個事件。",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} 中有一個針對該程式碼的提取要求處於開啟狀態，但此修正已回復：僅在仍需要此變更時才合併它。"
 }
