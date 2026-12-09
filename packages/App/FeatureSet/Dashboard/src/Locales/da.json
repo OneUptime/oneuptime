@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Kører redis-receiveren og melder serveren som Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Kører scanningen igen efter en tidsplan. Nye enheder venter på din gennemgang, medmindre en regel for automatisk import matcher dem.",
   "Runs the tests against an AI fix.": "Kører testene på en AI-rettelse.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Kører når en canary-kontrol, fejlrate, latens, undtagelse, SLO, monitor, utilstrækkelige data eller validering fejler.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Kører når en godkender afviser eller annullerer anmodningen, eller når valideringen fejler.",
   "Runs when its webhook URL is called.": "Kører, når dens webhook-URL kaldes.",
   "Runs when no case matches.": "Bruges, når intet tilfælde passer.",
@@ -69939,5 +69938,6 @@
   "Show Related Incidents on Episodes": "Vis relaterede hændelser på episoder",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besøgende ser en episodes enkelte hændelser listet under den og på dens side.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøgende ser kun de berørte ressourcer på en episode, ikke dens enkelte hændelser.",
-  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request til koden er åben i {{repository}}, men rettelsen blev rullet tilbage: flet den kun, hvis du stadig vil have ændringen."
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request til koden er åben i {{repository}}, men rettelsen blev rullet tilbage: flet den kun, hvis du stadig vil have ændringen.",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Kører når en canary-kontrol, fejlrate, latens, undtagelse, SLO, monitor, utilstrækkelige data eller validering fejler, eller når det, den kontrollerer, ikke kan læses."
 }

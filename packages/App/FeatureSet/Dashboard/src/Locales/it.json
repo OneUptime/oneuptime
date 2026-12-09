@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Esegue il receiver redis e riporta il server come Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Esegue di nuovo la scansione secondo una pianificazione. I nuovi dispositivi attendono la tua revisione, a meno che non corrisponda una regola di importazione automatica.",
   "Runs the tests against an AI fix.": "Esegue i test su una correzione dell'IA.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Si esegue quando fallisce un controllo canary, tasso di errore, latenza, eccezione, SLO, monitor, dati insufficienti o convalida.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Si esegue quando un approvatore rifiuta o ignora questa richiesta, oppure quando la convalida fallisce.",
   "Runs when its webhook URL is called.": "Viene eseguito quando viene chiamato il suo URL webhook.",
   "Runs when no case matches.": "Viene usata quando nessun caso corrisponde.",
@@ -69939,5 +69938,6 @@
   "Show Related Incidents on Episodes": "Mostra incidenti correlati negli episodi",
   "Visitors see an episode's individual incidents listed under it and on its page.": "I visitatori vedono i singoli incidenti di un episodio elencati sotto di esso e nella sua pagina.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "I visitatori vedono solo le risorse interessate in un episodio, non i suoi singoli incidenti.",
-  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Una pull request al codice è aperta in {{repository}}, ma la correzione è stata annullata: uniscila solo se vuoi ancora la modifica."
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Una pull request al codice è aperta in {{repository}}, ma la correzione è stata annullata: uniscila solo se vuoi ancora la modifica.",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Si esegue quando fallisce un controllo canary, tasso di errore, latenza, eccezione, SLO, monitor, dati insufficienti o convalida, o quando ciò che controlla non può essere letto."
 }

@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Ejecuta el receptor redis e informa el servidor como Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Vuelve a ejecutar el escaneo según una programación. Los dispositivos nuevos esperan su revisión, salvo que coincida una regla de importación automática.",
   "Runs the tests against an AI fix.": "Ejecuta las pruebas sobre una corrección de IA.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Se ejecuta cuando falla una verificación canaria, tasa de error, latencia, excepción, SLO, monitor, datos insuficientes o validación.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Se ejecuta cuando un aprobador rechaza o descarta esta solicitud, o cuando falla la validación.",
   "Runs when its webhook URL is called.": "Se ejecuta cuando se llama a su URL de webhook.",
   "Runs when no case matches.": "Se usa cuando ningún caso coincide.",
@@ -69939,5 +69938,6 @@
   "Show Related Incidents on Episodes": "Mostrar incidentes relacionados en episodios",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Los visitantes ven los incidentes individuales de un episodio listados debajo y en su página.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Los visitantes ven solo los recursos afectados en un episodio, no sus incidentes individuales.",
-  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Hay una pull request al código abierta en {{repository}}, pero la corrección se revirtió: fusiónela solo si todavía quiere el cambio."
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Hay una pull request al código abierta en {{repository}}, pero la corrección se revirtió: fusiónela solo si todavía quiere el cambio.",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Se ejecuta cuando falla una verificación canaria, tasa de error, latencia, excepción, SLO, monitor, datos insuficientes o validación, o cuando no se puede leer lo que comprueba."
 }

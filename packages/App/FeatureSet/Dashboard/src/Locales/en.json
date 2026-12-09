@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Runs the redis receiver and reports the server as Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.",
   "Runs the tests against an AI fix.": "Runs the tests against an AI fix.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Runs when an approver rejects or dismisses this request, or when validation fails.",
   "Runs when its webhook URL is called.": "Runs when its webhook URL is called.",
   "Runs when no case matches.": "Runs when no case matches.",
@@ -69939,5 +69938,6 @@
   "Show Related Incidents on Episodes": "Show Related Incidents on Episodes",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Visitors see an episode's individual incidents listed under it and on its page.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Visitors see only the affected resources on an episode, not its individual incidents.",
-  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change."
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read."
 }

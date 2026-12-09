@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Draait de redis-receiver en meldt de server als Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Voert de scan volgens een schema opnieuw uit. Nieuwe apparaten wachten op uw beoordeling, tenzij een regel voor automatisch importeren erop van toepassing is.",
   "Runs the tests against an AI fix.": "Voert de tests uit op een AI-fix.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Wordt uitgevoerd wanneer een canary-test, foutpercentage, latentie, uitzondering, SLO, monitor, onvoldoende gegevens of validatie faalt.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Wordt uitgevoerd wanneer een goedkeurder dit verzoek afwijst of negeert, of wanneer validatie mislukt.",
   "Runs when its webhook URL is called.": "Draait wanneer de webhook-URL wordt aangeroepen.",
   "Runs when no case matches.": "Wordt gebruikt als geen enkel geval overeenkomt.",
@@ -69939,5 +69938,6 @@
   "Show Related Incidents on Episodes": "Gerelateerde incidenten bij episodes weergeven",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Bezoekers zien de afzonderlijke incidenten van een episode eronder en op de pagina ervan vermeld.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten.",
-  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Er staat een pull request voor de code open in {{repository}}, maar de fix is teruggedraaid: voeg hem alleen samen als je de wijziging nog wilt."
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Er staat een pull request voor de code open in {{repository}}, maar de fix is teruggedraaid: voeg hem alleen samen als je de wijziging nog wilt.",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Wordt uitgevoerd wanneer een canary-test, foutpercentage, latentie, uitzondering, SLO, monitor, onvoldoende gegevens of validatie faalt, of wanneer wat hij controleert niet kan worden gelezen."
 }
