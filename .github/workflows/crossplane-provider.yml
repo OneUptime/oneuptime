@@ -246,6 +246,19 @@ jobs:
           npm run prerun
           bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
 
+      # The ingress's HTTPS on this runner's loopback address, port 8443, in
+      # config.env: nothing here uses HTTPS, and on some runner hosts
+      # something holds port 443, where it is published by default (#13514;
+      # terraform-provider-e2e.yml explains it). The cluster reaches
+      # OneUptime over plain HTTP on port 80, which stays where it was.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+
+      # When a port the ingress needs is taken, this names what holds it
+      # (#13514). It never fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
+
       # Only the bring-up is retried; the test runs once. `app` and `ingress`
       # are the services the API needs (terraform-provider-e2e.yml explains
       # the choice and the chaining). The App builds its frontends once and
