@@ -3,7 +3,10 @@ import IncidentGroupingRule from "Common/Models/DatabaseModels/IncidentGroupingR
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
-import { EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED } from "Common/Utils/Monitor/StatusChangeNotes";
+import {
+  EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+  EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
+} from "Common/Utils/Monitor/StatusChangeNotes";
 
 /*
  * IncidentEpisode:AutoResolve (the line-for-line twin of
@@ -73,6 +76,7 @@ jest.mock("Common/Server/Services/IncidentEpisodeService", () => {
       findBy: jest.fn(),
       updateOneById: jest.fn(),
       resolveEpisode: jest.fn(),
+      acknowledgeEpisode: jest.fn(),
     },
   };
 });
@@ -127,10 +131,12 @@ const episodeService: {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 } = IncidentEpisodeService as unknown as {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 };
 const memberService: { getIncidentsInEpisode: jest.Mock } =
   IncidentEpisodeMemberService as unknown as {
@@ -220,6 +226,7 @@ describe("IncidentEpisode:AutoResolve", () => {
       expect(Object.keys(read.select).sort()).toEqual([
         "_id",
         "allIncidentsResolvedAt",
+        "currentIncidentStateId",
         "incidentGroupingRuleId",
         "projectId",
       ]);
@@ -248,6 +255,7 @@ describe("IncidentEpisode:AutoResolve", () => {
         projectId: PROJECT_ID,
         groupingRuleId: RULE_ID,
         allMembersResolvedAt: new Date("2026-11-14T09:00:00.000Z"),
+        currentStateId: null,
       },
     ]);
   });
@@ -283,7 +291,13 @@ describe("IncidentEpisode:AutoResolve", () => {
           }
         ).select,
       ).sort(),
-    ).toEqual(["_id", "isResolvedState", "order", "projectId"]);
+    ).toEqual([
+      "_id",
+      "isAcknowledgedState",
+      "isResolvedState",
+      "order",
+      "projectId",
+    ]);
   });
 
   test("counts members with one aggregate query over the incident tables", async () => {
@@ -322,6 +336,7 @@ describe("IncidentEpisode:AutoResolve", () => {
       at: null,
     });
     await INCIDENT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+    await INCIDENT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
 
     expect(episodeService.updateOneById.mock.calls).toEqual([
       [
@@ -349,6 +364,12 @@ describe("IncidentEpisode:AutoResolve", () => {
       false,
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
     );
+    expect(episodeService.acknowledgeEpisode).toHaveBeenCalledWith(
+      EPISODE_ID,
+      undefined,
+      false,
+      EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+    );
   });
 
   test("a run resolves an episode whose incidents are all resolved, with no read per episode or per incident", async () => {
@@ -374,6 +395,7 @@ describe("IncidentEpisode:AutoResolve", () => {
       false,
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
     );
+    expect(episodeService.acknowledgeEpisode).not.toHaveBeenCalled();
     /*
      * The page's count, then the episode's own, again, holding its
      * membership lock just before its resolve (#13294).
@@ -382,6 +404,7 @@ describe("IncidentEpisode:AutoResolve", () => {
     expect(mockMemberQuery.mock.calls[1]![1]).toEqual([
       [EPISODE_ID.toString()],
       [3],
+      [0],
     ]);
     // THE regressions removed: a member read and an incident read per episode.
     expect(memberService.getIncidentsInEpisode).not.toHaveBeenCalled();
@@ -406,6 +429,7 @@ describe("IncidentEpisode:AutoResolve", () => {
           EPISODE_ID,
           async (): Promise<string> => {
             await INCIDENT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+            await INCIDENT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
             return "resolved";
           },
         );
