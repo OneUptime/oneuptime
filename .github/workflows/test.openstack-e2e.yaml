@@ -223,6 +223,18 @@ jobs:
       - uses: ./.github/actions/setup-gomplate
       - name: Preinstall
         run: npm run prerun
+      # The ingress's HTTPS on this runner's loopback address, port 8443, not
+      # on port 443 of every address: what this sends goes over plain HTTP on
+      # port 80, and on some runner hosts something holds port 443, where two
+      # other jobs' stacks failed to start (#13514; terraform-provider-e2e.yml
+      # explains it). In config.env, which the step after next exports over
+      # the job's env.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+      # When a port the ingress needs is taken, this names what holds it
+      # (#13514). It never fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
       - name: Start OneUptime
         run: |
           set -euo pipefail
@@ -358,6 +370,12 @@ jobs:
 
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
+
+      # What listens on 80 and 443, the ports OneUptime's ingress takes by default (DevStack's
+      # Apache, here), and on 8880 and 8843, where the next step publishes it instead: when one of
+      # them is taken, the log names the process that holds it (#13514). It never fails the job.
+      - name: Show what listens on ports 80, 443, 8880 and 8843
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8880 or sport = :8843 )' || true
 
       # Beside DevStack, whose Apache holds 80 and 443: config.env's last assignment of each is the
       # one read. Without the stack's global probe, because the probe tested is a project's own, as
@@ -535,6 +553,12 @@ jobs:
 
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
+
+      # What listens on 80 and 443, the ports OneUptime's ingress takes by default (DevStack's
+      # Apache, here), and on 8880 and 8843, where the next step publishes it instead: when one of
+      # them is taken, the log names the process that holds it (#13514). It never fails the job.
+      - name: Show what listens on ports 80, 443, 8880 and 8843
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8880 or sport = :8843 )' || true
 
       # Beside DevStack, whose Apache holds 80 and 443: config.env's last assignment of each is the
       # one read. Without the stack's global probe, because the probe tested is a project's own, as
