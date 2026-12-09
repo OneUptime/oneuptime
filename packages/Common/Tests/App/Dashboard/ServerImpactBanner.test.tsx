@@ -33,8 +33,46 @@ import Navigation from "../../../UI/Utils/Navigation";
  * refused telemetry, and read monitors checked late as checked on time.
  * Now the pages it is about say so, quietly, since when and that the
  * server's admin has been told - only while it lasts, and gone within
- * seconds without a reload once it is over. Never anywhere else.
+ * seconds without a reload once it is over. Never anywhere else, and never
+ * on OneUptime Cloud.
  */
+
+interface MutableConfig {
+  billingEnabled: boolean;
+}
+
+const config: MutableConfig = { billingEnabled: false };
+
+(
+  globalThis as unknown as { __serverImpactBannerConfig: MutableConfig }
+).__serverImpactBannerConfig = config;
+
+/*
+ * The banner is a self-hosted server's: on OneUptime Cloud (BILLING_ENABLED)
+ * it asks nothing and draws nothing (useServerImpact). The suite is a
+ * self-hosted server whatever config.env it runs with - CI's turns billing
+ * on - and BILLING_ENABLED is read when the module loads, so it is a getter
+ * here, switchable per test, for the test that is the Cloud.
+ */
+jest.mock("../../../UI/Config", () => {
+  const mocked: Record<string, unknown> = {
+    ...(jest.requireActual("../../../UI/Config") as Record<string, unknown>),
+  };
+
+  Object.defineProperty(mocked, "BILLING_ENABLED", {
+    get: (): boolean => {
+      return Boolean(
+        (
+          globalThis as unknown as {
+            __serverImpactBannerConfig: MutableConfig | undefined;
+          }
+        ).__serverImpactBannerConfig?.billingEnabled,
+      );
+    },
+  });
+
+  return mocked;
+});
 
 type FetchSpy = SpyInstance<
   (...args: Parameters<typeof API.fetch>) => ReturnType<typeof API.fetch>
@@ -86,6 +124,7 @@ const settle: () => Promise<void> = async (): Promise<void> => {
 };
 
 beforeEach(() => {
+  config.billingEnabled = false;
   sessionStorage.setItem("current_project_id", PROJECT_ID);
 });
 
@@ -252,6 +291,28 @@ describe("the banner", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("server-impact-alert")).toBeNull();
   });
+
+  test.each([
+    ["/logs", ServerImpactArea.Telemetry],
+    ["/incidents", ServerImpactArea.Notifications],
+    ["/monitors", ServerImpactArea.Monitors],
+  ])(
+    "never on OneUptime Cloud: %s asks nothing and draws nothing while the server is behind",
+    async (path: string, area: ServerImpactArea) => {
+      config.billingEnabled = true;
+      at(path);
+
+      const fetch: FetchSpy = jest
+        .spyOn(API, "fetch")
+        .mockResolvedValue(answer(behind(area)));
+
+      render(<ServerImpactBanner />);
+      await settle();
+
+      expect(screen.queryByTestId("server-impact-alert")).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   test("every sentence says since when and that the admin has been told", () => {
     for (const sentence of Object.values(SERVER_IMPACT_COPY)) {
