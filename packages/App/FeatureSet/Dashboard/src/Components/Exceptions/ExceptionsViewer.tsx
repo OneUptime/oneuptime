@@ -2469,30 +2469,48 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     exclusions,
   ]);
 
-  // The read of the chart as it is now, for a row's action (fetchExceptionsRef).
-  const fetchHistogramRef: React.MutableRefObject<() => Promise<void>> =
-    useRef<() => Promise<void>>(fetchHistogram);
-  fetchHistogramRef.current = fetchHistogram;
+  /*
+   * The chart, read by one rule: by its effect below, and by every read of
+   * it again - Refresh, a row's Resolve or Archive, the end of a bulk run,
+   * Try again (#13499). A held read goes out by itself once what it waits
+   * for is in. While the split exceptions' fingerprints could not be read
+   * for this list, the chart's card says so, with Try again, rather than
+   * counting nothing as if there were nothing (#11116). Refresh, a row's
+   * action and the end of a bulk run used to read it anyway, with the
+   * no-match fingerprint, and the empty chart that came back took the
+   * error's place.
+   */
+  const readHistogram: () => void = useCallback((): void => {
+    if (holdsReads) {
+      return;
+    }
+
+    if (splitScopeError) {
+      setHistogramBuckets([]);
+      setHistogramBucketIntervalMs(undefined);
+      setHistogramBucketTimezone(undefined);
+      setHistogramError(
+        isRetryingSplitFingerprints ? undefined : splitScopeError,
+      );
+      setHistogramLoading(isRetryingSplitFingerprints);
+      return;
+    }
+
+    void fetchHistogram();
+  }, [
+    fetchHistogram,
+    holdsReads,
+    splitScopeError,
+    isRetryingSplitFingerprints,
+  ]);
+
+  // The chart's read as it is now, for a row's action (fetchExceptionsRef).
+  const readHistogramRef: React.MutableRefObject<() => void> =
+    useRef<() => void>(readHistogram);
+  readHistogramRef.current = readHistogram;
 
   useEffect(() => {
-    if (!holdsReads) {
-      /*
-       * The split exceptions' fingerprints could not be read for this list:
-       * the chart's card says so, with Try again, rather than counting
-       * nothing as if there were nothing (#11116).
-       */
-      if (splitScopeError) {
-        setHistogramBuckets([]);
-        setHistogramBucketIntervalMs(undefined);
-        setHistogramBucketTimezone(undefined);
-        setHistogramError(
-          isRetryingSplitFingerprints ? undefined : splitScopeError,
-        );
-        setHistogramLoading(isRetryingSplitFingerprints);
-      } else {
-        void fetchHistogram();
-      }
-    }
+    readHistogram();
 
     /*
      * As the list's: once the chart changes, its reads are held or the
@@ -2502,12 +2520,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     return () => {
       histogramReadSequenceRef.current++;
     };
-  }, [
-    fetchHistogram,
-    holdsReads,
-    splitScopeError,
-    isRetryingSplitFingerprints,
-  ]);
+  }, [readHistogram]);
 
   // Histogram series (handled/unhandled) — colored per level
   const histogramSeries: Array<HistogramSeriesOption> = useMemo(() => {
@@ -3661,13 +3674,13 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   /*
    * Resolve or Reopen, Archive or Unarchive in each row's ⋯ menu, as the
    * exception's page offers them; the list and its chart are read again
-   * after each, as they are by then (fetchExceptionsRef, fetchHistogramRef).
+   * after each, as they are by then (fetchExceptionsRef, readHistogramRef).
    */
   const exceptionRowActions: Array<ActionButtonSchema<TelemetryException>> = [
     ...getExceptionRowActions({
       onChanged: (): void => {
         void fetchExceptionsRef.current();
-        void fetchHistogramRef.current();
+        readHistogramRef.current();
       },
     }),
     // Assign to me, when it is not the reader's already.
@@ -3716,7 +3729,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         }
 
         void fetchExceptions();
-        void fetchHistogram();
+        readHistogram();
       }}
       emptyMessage={props.emptyMessage || "No exceptions found"}
       emptyContent={
@@ -3743,7 +3756,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         itemToString: getExceptionName,
         onActionEnd: (): void => {
           void fetchExceptions();
-          void fetchHistogram();
+          readHistogram();
         },
         /*
          * Every exception the search, the filters and the window match, not
@@ -3968,9 +3981,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           return;
         }
 
-        if (!holdsReads) {
-          void fetchHistogram();
-        }
+        readHistogram();
       }}
       histogramBucketIntervalMs={histogramBucketIntervalMs}
       histogramBucketTimezone={histogramBucketTimezone}
