@@ -2172,6 +2172,8 @@
   "More options": "更多选项",
   "Main menu": "主菜单",
   "Pages in this section": "本部分的页面",
+  "Collapse sidebar": "收起侧边栏",
+  "Expand sidebar": "展开侧边栏",
   "Rename view {{name}}": "重命名视图 {{name}}",
   "Delete view {{name}}": "删除视图 {{name}}",
   "Skip to main content": "跳到主要内容",

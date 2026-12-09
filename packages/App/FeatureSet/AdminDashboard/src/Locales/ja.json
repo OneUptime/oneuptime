@@ -2172,6 +2172,8 @@
   "More options": "その他のオプション",
   "Main menu": "メインメニュー",
   "Pages in this section": "このセクションのページ",
+  "Collapse sidebar": "サイドバーを折りたたむ",
+  "Expand sidebar": "サイドバーを展開",
   "Rename view {{name}}": "ビュー {{name}} の名前を変更",
   "Delete view {{name}}": "ビュー {{name}} を削除",
   "Skip to main content": "メインコンテンツにスキップ",

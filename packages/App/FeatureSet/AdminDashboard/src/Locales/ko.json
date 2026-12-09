@@ -2172,6 +2172,8 @@
   "More options": "추가 옵션",
   "Main menu": "주 메뉴",
   "Pages in this section": "이 섹션의 페이지",
+  "Collapse sidebar": "사이드바 접기",
+  "Expand sidebar": "사이드바 펼치기",
   "Rename view {{name}}": "{{name}} 보기 이름 바꾸기",
   "Delete view {{name}}": "{{name}} 보기 삭제",
   "Skip to main content": "본문으로 건너뛰기",
