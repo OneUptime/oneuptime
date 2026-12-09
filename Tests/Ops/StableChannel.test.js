@@ -8,17 +8,24 @@
  * newest release that has been out STABLE_SOAK_DAYS days with no fix release
  * of its own, never one that skips a major version, and never one of the next
  * major without that major's must-do list in its upgrade guide.
+ *
+ * Its `stable` and `enterprise-stable` image tags must exist for every image
+ * an install runs by APP_TAG, or a stable-channel install cannot pull it: the
+ * SIP Voice Gateway, which no release before 18.5.0 published, had none
+ * (#13488).
  */
 
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 const {
   STABLE_BRANCH,
   STABLE_IMAGE_TAG,
   STABLE_SOAK_DAYS,
   STABLE_IMAGES,
+  STABLE_IMAGES_IF_PUBLISHED,
   STABLE_LABEL_MARKER,
   GUIDE,
   releaseOf,
@@ -29,7 +36,15 @@ const {
   currentStable,
   run,
 } = require("../../Scripts/Release/StableChannel");
-const { readBashArray } = require("./Utils/ReleaseWorkflow");
+const {
+  callsFor,
+  commandsMentioning,
+  mergedTags,
+  readBashArray,
+} = require("./Utils/ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const WORKFLOW = path.join(
@@ -38,6 +53,14 @@ const WORKFLOW = path.join(
   "workflows",
   "stable-channel.yml",
 );
+const RELEASE_WORKFLOW = path.join(
+  REPO_ROOT,
+  ".github",
+  "workflows",
+  "release.yml",
+);
+const MOVE_TAGS_STEP =
+  "Move each image's stable and enterprise-stable tags to the release";
 
 const NOW = new Date("2026-12-20T06:00:00Z");
 
@@ -85,6 +108,93 @@ function output() {
     },
   };
 }
+
+/*
+ * Every OneUptime image the compose files at the repository root run by
+ * APP_TAG, by name ("app" for oneuptime/app:${APP_TAG}): docker-compose.yml,
+ * its overlays and compose.quickstart.yml, a service behind a profile too.
+ */
+function imagesRunByAppTag() {
+  const names = new Set();
+
+  for (const file of fs.readdirSync(REPO_ROOT)) {
+    if (!/^(?:docker-)?compose\b[\w.-]*\.ya?ml$/.test(file)) {
+      continue;
+    }
+
+    const compose =
+      yaml.load(fs.readFileSync(path.join(REPO_ROOT, file), "utf8")) || {};
+
+    for (const service of Object.values(compose.services || {})) {
+      const match = /^oneuptime\/([a-z0-9-]+):\$\{APP_TAG(?::?-[^}]*)?\}$/.exec(
+        withoutRegistryPrefix((service || {}).image),
+      );
+
+      if (match) {
+        names.add(match[1]);
+      }
+    }
+  }
+
+  return [...names].sort();
+}
+
+// The tag each `docker buildx imagetools create` of a job copies, as written.
+function createSources(job) {
+  return commandsMentioning(job, "imagetools create").flatMap((line) => {
+    return [
+      ...line.matchAll(/imagetools create(?: --tag "[^"]+")+ "([^"]+)"/g),
+    ].map((match) => {
+      return match[1];
+    });
+  });
+}
+
+/*
+ * docker buildx imagetools against a stand-in registry: $REGISTRY holds a
+ * line "<reference> <image>" a tag. `inspect` answers as buildx does: the
+ * image's name, or "ERROR: <reference>: not found". When $LOOKUP_FAILS_WITH
+ * is set, the first $LOOKUP_FAILURES lookups (every one, unset) fail with it
+ * instead. `create` points each --tag at the image its source tag names, or
+ * fails as `inspect` does. Every call goes to $DOCKER_LOG.
+ */
+const STAND_IN_DOCKER = `#!/usr/bin/env bash
+set -uo pipefail
+printf '%s\\n' "$*" >>"$DOCKER_LOG"
+image_of() {
+  awk -v ref="$1" '$1 == ref { print $2; found = 1 } END { exit !found }' "$REGISTRY"
+}
+[ "\${1:-} \${2:-}" = "buildx imagetools" ] || { echo "the stand-in docker does not do: $*" >&2; exit 64; }
+case "\${3:-}" in
+  inspect)
+    lookups=$(( $(cat "$DOCKER_LOG.lookups" 2>/dev/null || echo 0) + 1 ))
+    echo "$lookups" >"$DOCKER_LOG.lookups"
+    if [ -n "\${LOOKUP_FAILS_WITH:-}" ] && [ "$lookups" -le "\${LOOKUP_FAILURES:-1000}" ]; then
+      echo "$LOOKUP_FAILS_WITH" >&2
+      exit 1
+    fi
+    image_of "$4" >/dev/null || { echo "ERROR: $4: not found" >&2; exit 1; }
+    echo "Name: $4"
+    ;;
+  create)
+    shift 3
+    tags=()
+    while [ "\${1:-}" = --tag ]; do
+      tags+=("$2")
+      shift 2
+    done
+    image="$(image_of "\${1:-}")" || { echo "ERROR: \${1:-}: not found" >&2; exit 1; }
+    for tag in "\${tags[@]}"; do
+      awk -v ref="$tag" '$1 != ref' "$REGISTRY" >"$REGISTRY.next"
+      printf '%s %s\\n' "$tag" "$image" >>"$REGISTRY.next"
+      mv "$REGISTRY.next" "$REGISTRY"
+    done
+    ;;
+  *)
+    exit 64
+    ;;
+esac
+`;
 
 describe("a release is proven", () => {
   test(`once it has been out ${STABLE_SOAK_DAYS} days, and not before`, () => {
@@ -457,8 +567,11 @@ describe("stable-channel.yml", () => {
     );
   });
 
-  test(`tags ${STABLE_IMAGES.join(", ")} ${STABLE_IMAGE_TAG} and enterprise-${STABLE_IMAGE_TAG}, and never touches release`, () => {
+  test(`tags ${STABLE_IMAGES.join(", ")} ${STABLE_IMAGE_TAG} and enterprise-${STABLE_IMAGE_TAG}, ${STABLE_IMAGES_IF_PUBLISHED.join(", ")} too once the release has published it, and never touches release`, () => {
     expect(promote.env.STABLE_IMAGES.split(/\s+/)).toEqual(STABLE_IMAGES);
+    expect(promote.env.STABLE_IMAGES_IF_PUBLISHED.split(/\s+/)).toEqual(
+      STABLE_IMAGES_IF_PUBLISHED,
+    );
     expect(text).toContain('"oneuptime/${image}:stable"');
     expect(text).toContain('"ghcr.io/oneuptime/${image}:enterprise-stable"');
     expect(text).not.toMatch(/:release"|:enterprise-release"/);
@@ -491,5 +604,324 @@ describe("stable-channel.yml", () => {
         "KEPT_SCHEDULED_SCANS",
       ),
     ).toContain(workflow.name);
+  });
+});
+
+/*
+ * The images whose stable tags move (#13488). STABLE_IMAGES move with every
+ * promotion. An image of STABLE_IMAGES_IF_PUBLISHED, one a release older than
+ * the image never published, moves by the same two calls once GHCR has the
+ * release's tag of it, and is skipped only when GHCR answers that tag is not
+ * found: a lookup that fails any other way fails the run, as a failed move
+ * does. The step runs here for real, with a stand-in docker over a stand-in
+ * GHCR, and retry.sh's waits at zero.
+ */
+describe("stable-channel.yml: every image an install runs by APP_TAG gets stable tags (#13488)", () => {
+  const workflow = yaml.load(fs.readFileSync(WORKFLOW, "utf8"));
+  const promote = workflow.jobs["promote-stable-release"];
+  const releaseJobs = yaml.load(fs.readFileSync(RELEASE_WORKFLOW, "utf8")).jobs;
+  const step = promote.steps.find((candidate) => {
+    return candidate.name === MOVE_TAGS_STEP;
+  });
+  const listed = (name) => {
+    return String(promote.env[name] || "")
+      .split(/\s+/)
+      .filter((image) => {
+        return image.length > 0;
+      });
+  };
+  const always = listed("STABLE_IMAGES");
+  const ifPublished = listed("STABLE_IMAGES_IF_PUBLISHED");
+  const GATEWAY = "sip-voice-gateway";
+  const VERSION = "9.9.9";
+
+  test("STABLE_IMAGES and STABLE_IMAGES_IF_PUBLISHED name every image the compose files run by APP_TAG, each once", () => {
+    const run = imagesRunByAppTag();
+
+    expect(run).toEqual(expect.arrayContaining(["app", GATEWAY]));
+    expect([...always, ...ifPublished].sort()).toEqual(run);
+    expect(
+      always.filter((image) => {
+        return ifPublished.includes(image);
+      }),
+    ).toEqual([]);
+    // The SIP Voice Gateway's first release is 18.5.0 (#13432).
+    expect(ifPublished).toEqual([GATEWAY]);
+  });
+
+  test("each moves from the <version> and enterprise-<version> tags its release's merge publishes", () => {
+    expect(createSources(promote)).toEqual([
+      "ghcr.io/oneuptime/${image}:${VERSION}",
+      "ghcr.io/oneuptime/${image}:enterprise-${VERSION}",
+    ]);
+
+    for (const image of [...always, ...ifPublished]) {
+      const merges = callsFor(
+        releaseJobs,
+        "merge_docker_manifests.sh",
+        image,
+      ).map((call) => {
+        return mergedTags(call.command);
+      });
+
+      expect({ image, merges }).toEqual({
+        image,
+        merges: [["${SANITIZED_VERSION}", "enterprise-${SANITIZED_VERSION}"]],
+      });
+    }
+  });
+
+  test("RELEASING.md names every image whose stable tags the run moves", () => {
+    const releasing = fs.readFileSync(
+      path.join(REPO_ROOT, "RELEASING.md"),
+      "utf8",
+    );
+    const start = releasing.indexOf("## The stable channel");
+    // Its words, as one line: Markdown wraps them anywhere.
+    const section = releasing
+      .slice(start, releasing.indexOf("\n## ", start))
+      .replace(/\s+/g, " ");
+
+    expect(start).toBeGreaterThan(-1);
+    expect(section).toContain(
+      `tags of the ${always.slice(0, -1).join(", ")} and ${always[always.length - 1]} images, and of the ${ifPublished.join(", ")} image when the release published it`,
+    );
+    expect(section).toContain("`STABLE_IMAGES_IF_PUBLISHED`");
+  });
+
+  test("its step runs in the shell Actions gives a step that names none, as the runs below do", () => {
+    expect(step).toBeDefined();
+    expect(step.shell).toBeUndefined();
+    expect(((promote.defaults || {}).run || {}).shell).toBeUndefined();
+    expect(((workflow.defaults || {}).run || {}).shell).toBeUndefined();
+  });
+
+  describe("run against a stand-in GHCR", () => {
+    let workDir = "";
+    let runs = 0;
+
+    beforeAll(() => {
+      workDir = fs.mkdtempSync(path.join(os.tmpdir(), "stable-channel-tags-"));
+      fs.mkdirSync(path.join(workDir, "bin"));
+      fs.writeFileSync(path.join(workDir, "bin", "docker"), STAND_IN_DOCKER, {
+        mode: 0o755,
+      });
+    });
+
+    afterAll(() => {
+      if (workDir) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
+    // The tags a release of `images` publishes on GHCR, as its merges push them.
+    const releaseOfImages = (images) => {
+      return images.flatMap((image) => {
+        return [`${image}:${VERSION}`, `${image}:enterprise-${VERSION}`];
+      });
+    };
+
+    /*
+     * Runs the step as Actions does (`bash -e`, the script in a file of its
+     * own), with the job's env and VERSION 9.9.9, against a GHCR holding
+     * `published`. Returns its exit status and output, the docker calls, the
+     * lookups among them, and the tags the registry holds after it.
+     */
+    function runStep({
+      published = releaseOfImages([...always, ...ifPublished]),
+      lookupFailsWith = "",
+      lookupFailures = "",
+    } = {}) {
+      runs += 1;
+      const log = path.join(workDir, `calls-${runs}`);
+      const registry = path.join(workDir, `registry-${runs}`);
+      const script = path.join(workDir, `step-${runs}.sh`);
+
+      fs.writeFileSync(log, "");
+      fs.writeFileSync(
+        registry,
+        published
+          .map((tag) => {
+            return `ghcr.io/oneuptime/${tag} ${tag}\n`;
+          })
+          .join(""),
+      );
+      fs.writeFileSync(script, step.run);
+
+      const result = spawnSync("bash", ["-e", script], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        timeout: 60000,
+        env: {
+          ...process.env,
+          ...promote.env,
+          PATH: `${path.join(workDir, "bin")}${path.delimiter}${process.env.PATH}`,
+          VERSION: VERSION,
+          RETRY_WITH_BACKOFF_DELAYS: "0 0 0",
+          RETRY_REGISTRY_READ_DELAYS: "0 0 0",
+          DOCKER_LOG: log,
+          REGISTRY: registry,
+          LOOKUP_FAILS_WITH: lookupFailsWith,
+          LOOKUP_FAILURES: String(lookupFailures),
+        },
+      });
+      const lines = (file) => {
+        return fs
+          .readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => {
+            return line.length > 0;
+          });
+      };
+      const calls = lines(log);
+
+      return {
+        status: result.status,
+        output: `${result.stdout}${result.stderr}`,
+        calls: calls,
+        lookups: calls.filter((call) => {
+          return call.startsWith("buildx imagetools inspect ");
+        }),
+        moves: calls.filter((call) => {
+          return call.startsWith("buildx imagetools create ");
+        }),
+        tags: Object.fromEntries(
+          lines(registry).map((line) => {
+            return line.split(" ");
+          }),
+        ),
+      };
+    }
+
+    // The two calls that move an image's tags.
+    const moves = (image) => {
+      return [
+        `buildx imagetools create --tag oneuptime/${image}:stable --tag ghcr.io/oneuptime/${image}:stable ghcr.io/oneuptime/${image}:${VERSION}`,
+        `buildx imagetools create --tag oneuptime/${image}:enterprise-stable --tag ghcr.io/oneuptime/${image}:enterprise-stable ghcr.io/oneuptime/${image}:enterprise-${VERSION}`,
+      ];
+    };
+
+    // The stable tags the registry holds for an image, and what each names.
+    const stableTagsOf = (run, image) => {
+      return Object.fromEntries(
+        Object.entries(run.tags).filter(([tag]) => {
+          return (
+            /:(?:enterprise-)?stable$/.test(tag) && tag.includes(`/${image}:`)
+          );
+        }),
+      );
+    };
+
+    const lookup = `buildx imagetools inspect ghcr.io/oneuptime/${GATEWAY}:${VERSION}`;
+    const notMoved = `::error title=Stable tags not moved::${GATEWAY}`;
+
+    test("moves the gateway's stable and enterprise-stable tags with the other images', by the same calls, once the release has published it", () => {
+      const run = runStep();
+
+      expect(run.status).toBe(0);
+      expect(run.lookups).toEqual([lookup]);
+      expect(run.moves).toEqual([...always, ...ifPublished].flatMap(moves));
+      expect(stableTagsOf(run, GATEWAY)).toEqual({
+        [`oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
+        [`ghcr.io/oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
+        [`oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
+        [`ghcr.io/oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
+      });
+      expect(run.output).toContain(
+        `Moved ${GATEWAY}'s stable and enterprise-stable tags to ${VERSION}`,
+      );
+      expect(run.output).not.toContain("::notice");
+    });
+
+    test("skips the gateway, saying so, and moves the others when GHCR has no tag of it at the release: a release older than the image", () => {
+      const run = runStep({ published: releaseOfImages(always) });
+
+      expect(run.status).toBe(0);
+      expect(run.lookups).toEqual([lookup]);
+      expect(run.moves).toEqual(always.flatMap(moves));
+      expect(stableTagsOf(run, GATEWAY)).toEqual({});
+      expect(run.output).toContain(
+        `::notice title=${GATEWAY} skipped::${VERSION} published no ${GATEWAY} image (GHCR: ghcr.io/oneuptime/${GATEWAY}:${VERSION}: not found). The release is older than the image, so ${GATEWAY}'s stable and enterprise-stable tags did not move.`,
+      );
+      expect(run.output).not.toContain("::error");
+    });
+
+    /*
+     * Only GHCR's "not found" of the release's tag skips it. A token that
+     * may not read it, a token service's own 404, or a registry that stays
+     * down is no answer to whether the release published it.
+     */
+    test.each([
+      [
+        "a lookup GHCR refuses",
+        `ERROR: unexpected status from HEAD request to https://ghcr.io/v2/oneuptime/${GATEWAY}/manifests/${VERSION}: 403 Forbidden`,
+        1,
+      ],
+      [
+        "a 404 that is not the release's tag",
+        `ERROR: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aoneuptime%2F${GATEWAY}%3Apull&service=ghcr.io: 404 Not Found`,
+        1,
+      ],
+      [
+        "GHCR still unavailable after every retry",
+        `ERROR: unexpected status from HEAD request to https://ghcr.io/v2/oneuptime/${GATEWAY}/manifests/${VERSION}: 503 Service Unavailable`,
+        4,
+      ],
+    ])(
+      "fails the run, once every other image has moved, on %s",
+      (_name, answer, attempts) => {
+        for (const published of [
+          releaseOfImages([...always, ...ifPublished]),
+          releaseOfImages(always),
+        ]) {
+          const run = runStep({ published, lookupFailsWith: answer });
+
+          expect(run.status).not.toBe(0);
+          expect(run.lookups).toEqual(Array(attempts).fill(lookup));
+          expect(run.moves).toEqual(always.flatMap(moves));
+          expect(stableTagsOf(run, GATEWAY)).toEqual({});
+          expect(run.output).toContain(answer);
+          expect(run.output).toContain(
+            `::error title=${GATEWAY} lookup failed::Could not tell whether ${VERSION} published ${GATEWAY}`,
+          );
+          expect(run.output).toContain(notMoved);
+          expect(run.output).not.toContain("::notice");
+        }
+      },
+    );
+
+    test("asks again after an error a later attempt can clear, then moves or skips the gateway by GHCR's answer", () => {
+      const busy = `ERROR: unexpected status from HEAD request to https://ghcr.io/v2/oneuptime/${GATEWAY}/manifests/${VERSION}: 429 Too Many Requests`;
+      const published = runStep({ lookupFailsWith: busy, lookupFailures: 1 });
+      const older = runStep({
+        published: releaseOfImages(always),
+        lookupFailsWith: busy,
+        lookupFailures: 1,
+      });
+
+      expect(published.status).toBe(0);
+      expect(published.lookups).toEqual([lookup, lookup]);
+      expect(published.moves).toEqual(
+        [...always, ...ifPublished].flatMap(moves),
+      );
+      expect(older.status).toBe(0);
+      expect(older.lookups).toEqual([lookup, lookup]);
+      expect(older.moves).toEqual(always.flatMap(moves));
+      expect(older.output).toContain(`::notice title=${GATEWAY} skipped::`);
+    });
+
+    test("fails the run when the release published the gateway's <version> tag but not its enterprise-<version> tag, as it does for any image", () => {
+      const run = runStep({
+        published: [...releaseOfImages(always), `${GATEWAY}:${VERSION}`],
+      });
+
+      expect(run.status).not.toBe(0);
+      expect(run.output).toContain(notMoved);
+      expect(run.output).not.toContain("::notice");
+      expect(stableTagsOf(run, GATEWAY)).toEqual({
+        [`oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
+        [`ghcr.io/oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
+      });
+    });
   });
 });
