@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Запускает приёмник redis и сообщает о сервере как о Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Повторно запускает сканирование по расписанию. Новые устройства ждут вашей проверки, если под них не подходит правило автоматического импорта.",
   "Runs the tests against an AI fix.": "Запускает тесты для исправления от ИИ.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Выполняется при провале канареечной проверки, превышении ошибок, задержки, исключений, нарушении SLO, монитора, нехватке данных или ошибке валидации.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Выполняется, когда одобряющий отклоняет запрос или не проходит валидация.",
   "Runs when its webhook URL is called.": "Запускается при вызове его URL веб-хука.",
   "Runs when no case matches.": "Срабатывает, когда ни один вариант не подходит.",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "Показывать связанные инциденты в эпизодах",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Посетители видят отдельные инциденты эпизода в списке под ним и на его странице.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Посетители видят в эпизоде только затронутые ресурсы, а не отдельные инциденты.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Pull request к коду открыт в {{repository}}, но исправление откачено: слейте его, только если это изменение всё ещё нужно.",
   "Remove Forms": "Убрать формы",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Выполняется при провале канареечной проверки, превышении ошибок, задержки, исключений, нарушении SLO, монитора, нехватке данных, ошибке валидации или когда проверяемое не удаётся прочитать.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ваш тариф не включает формы на страницах статуса, поэтому посетители не видят эти формы. Вы можете убрать их, но чтобы снова привязать формы, нужен тариф {{planName}}."
 }

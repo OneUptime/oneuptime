@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "يشغّل المستقبِل redis ويُبلغ عن الخادم بوصفه Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "يُشغّل الفحص مرة أخرى وفق جدول. وتنتظر الأجهزة الجديدة مراجعتك، ما لم تطابقها قاعدة استيراد تلقائي.",
   "Runs the tests against an AI fix.": "يشغّل الاختبارات على إصلاح الذكاء الاصطناعي.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "يعمل عند فشل فحص الكناري أو معدل الأخطاء أو زمن الانتقال أو الاستثناءات أو SLO أو المراقِب أو نقص البيانات أو التحقق.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "يعمل عندما يرفض أحد الموافقين هذا الطلب أو يستبعده، أو عند فشل التحقق.",
   "Runs when its webhook URL is called.": "يعمل عند استدعاء عنوان URL لخطاف الويب الخاص به.",
   "Runs when no case matches.": "تعمل عندما لا تطابق أي حالة.",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "عرض الحوادث ذات الصلة في الحلقات",
   "Visitors see an episode's individual incidents listed under it and on its page.": "يرى الزوار الحوادث الفردية للحلقة مُدرجة تحتها وفي صفحتها.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "يرى الزوار الموارد المتأثرة فقط في الحلقة، وليس حوادثها الفردية.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "طلب سحب إلى التعليمات البرمجية مفتوح في {{repository}}، لكن تم التراجع عن الإصلاح: لا تدمجه إلا إذا كنت لا تزال تريد التغيير.",
   "Remove Forms": "إزالة النماذج",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "يعمل عند فشل فحص الكناري أو معدل الأخطاء أو زمن الانتقال أو الاستثناءات أو SLO أو المراقِب أو نقص البيانات أو التحقق، أو عند تعذّر قراءة ما يفحصه.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "لا تشمل خطتك نماذج صفحات الحالة، لذا لا يرى الزوار هذه النماذج. يمكنك إزالتها، لكن إرفاق النماذج مجددًا يحتاج إلى خطة {{planName}}."
 }

@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "运行 redis 接收器，并将服务器报告为 Valkey。",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "按计划再次运行扫描。新设备会等待你审核，除非有自动导入规则与之匹配。",
   "Runs the tests against an AI fix.": "针对 AI 修复运行测试。",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "当金丝雀验证失败、错误率、延迟、异常、SLO、监视器、数据不足或校验失败时运行。",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "当审批人拒绝或驳回此请求，或参数校验失败时运行。",
   "Runs when its webhook URL is called.": "调用其 Webhook URL 时运行。",
   "Runs when no case matches.": "没有分支匹配时运行。",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "在片段上显示相关事件",
   "Visitors see an episode's individual incidents listed under it and on its page.": "访客会在片段下方及其详情页上看到该片段包含的各个事件。",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "访客在片段上只会看到受影响的资源，而不会看到其各个事件。",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} 中有一个针对该代码的拉取请求处于打开状态，但此修复已回滚：仅在仍需要此变更时才合并它。",
   "Remove Forms": "移除表单",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "当金丝雀验证失败、错误率、延迟、异常、SLO、监视器、数据不足或校验失败时，或无法读取所检查的内容时运行。",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的套餐不包含状态页表单，因此访客看不到这些表单。您可以移除它们，但再次关联表单需要 {{planName}} 套餐。"
 }

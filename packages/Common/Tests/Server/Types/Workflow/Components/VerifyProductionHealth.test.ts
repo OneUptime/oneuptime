@@ -249,6 +249,15 @@ function makeDeterministicSeries(
   return series;
 }
 
+// The kinds of a run's breaches, in order.
+function breachKinds(result: RunReturnType): Array<string> {
+  return (result.returnValues["breaches"] as Array<{ kind: string }>).map(
+    (breach: { kind: string }): string => {
+      return breach.kind;
+    },
+  );
+}
+
 // The props the step handed a reader the first time it called it.
 function propsHandedTo(
   spy: ReturnType<typeof jest.fn>,
@@ -862,18 +871,24 @@ describe("VerifyProductionHealth Workflow Component", () => {
     });
 
     // Single-service mode, then canary mode.
-    for (const args of [
-      {
-        "service-id": SERVICE_ID.toString(),
-        "check-slos": true,
-        "check-monitors": true,
-      },
-      {
-        "service-id": SERVICE_ID.toString(),
-        "baseline-version": "v2.13.0",
-        "canary-version": "v2.14.0",
-      },
-    ]) {
+    for (const [args, mode] of [
+      [
+        {
+          "service-id": SERVICE_ID.toString(),
+          "check-slos": true,
+          "check-monitors": true,
+        },
+        ProductionHealthMode.SingleService,
+      ],
+      [
+        {
+          "service-id": SERVICE_ID.toString(),
+          "baseline-version": "v2.13.0",
+          "canary-version": "v2.14.0",
+        },
+        ProductionHealthMode.Canary,
+      ],
+    ] as Array<[JSONObject, ProductionHealthMode]>) {
       const { options } = buildRunOptions();
       const result: RunReturnType = await component.run(args, options);
 
@@ -884,6 +899,9 @@ describe("VerifyProductionHealth Workflow Component", () => {
       expect(String(result.returnValues["summary"])).toContain(
         ProjectBillingRefusals.noPlanYet,
       );
+      // Its settings were sound: the plan is what could not be read (#13481).
+      expect(result.returnValues["mode"]).toBe(mode);
+      expect(breachKinds(result)).toEqual(["read_error"]);
     }
 
     expect(currentPlanSpy).toHaveBeenCalledTimes(2);
@@ -955,6 +973,178 @@ describe("VerifyProductionHealth Workflow Component", () => {
     expect(String(queryFailure.returnValues["summary"])).toContain(
       "ClickHouse query timeout",
     );
+  });
+
+  /*
+   * A run that stops says the mode it was set up in (#13481): a canary
+   * run's was said to be single-service, whatever stopped it. Its versions
+   * say it - one given alone too, which is refused.
+   */
+  test("a run that stops says the mode it was set up in: a canary run's is canary, whatever stops it", async () => {
+    const { reader } = makeStubReader();
+    const { canaryReader, readSpansSpy } = makeStubCanaryReader({
+      spans: {
+        baselineTotalSpans: 2_000,
+        baselineErrorSpans: 10,
+        canaryTotalSpans: 2_000,
+        canaryErrorSpans: 10,
+        baselineP50Ms: makeDeterministicSeries(30, 1.5, 24),
+        canaryP50Ms: makeDeterministicSeries(30, 1.5, 24),
+        baselineP95Ms: makeDeterministicSeries(90, 3, 24),
+        canaryP95Ms: makeDeterministicSeries(90, 3, 24),
+        baselineP99Ms: makeDeterministicSeries(150, 4, 24),
+        canaryP99Ms: makeDeterministicSeries(150, 4, 24),
+      },
+      exceptions: { baselineExceptionCount: 5, canaryExceptionCount: 5 },
+    });
+
+    readSpansSpy.mockImplementation(async (): Promise<never> => {
+      throw new Error("ClickHouse query timeout: canary cohorts");
+    });
+
+    const component: VerifyProductionHealth = new VerifyProductionHealth({
+      reader,
+      canaryReader,
+      nowProvider: () => {
+        return FIXED_NOW;
+      },
+    });
+
+    for (const [args, mode] of [
+      // A canary run whose service ID is not one.
+      [
+        {
+          "service-id": "not-a-valid-uuid",
+          "baseline-version": "v2.13.0",
+          "canary-version": "v2.14.0",
+        },
+        ProductionHealthMode.Canary,
+      ],
+      // A canary run given one version alone.
+      [
+        { "service-id": SERVICE_ID.toString(), "canary-version": "v2.14.0" },
+        ProductionHealthMode.Canary,
+      ],
+      // A canary run whose cohorts could not be read.
+      [
+        {
+          "service-id": SERVICE_ID.toString(),
+          "baseline-version": "v2.13.0",
+          "canary-version": "v2.14.0",
+        },
+        ProductionHealthMode.Canary,
+      ],
+      // A single-service run given a window it cannot take.
+      [
+        { "service-id": SERVICE_ID.toString(), "window-minutes": 0 },
+        ProductionHealthMode.SingleService,
+      ],
+      // A single-service run whose version is only blank.
+      [
+        { "service-id": "not-a-valid-uuid", "baseline-version": "  " },
+        ProductionHealthMode.SingleService,
+      ],
+    ] as Array<[JSONObject, ProductionHealthMode]>) {
+      const { options } = buildRunOptions();
+      const result: RunReturnType = await component.run(args, options);
+
+      expect(result.executePort?.id).toBe("regressed");
+      expect(result.returnValues["verdict"]).toBe(
+        ProductionHealthVerdict.Error,
+      );
+      expect({ args, mode: result.returnValues["mode"] }).toEqual({
+        args,
+        mode,
+      });
+    }
+
+    expect(readSpansSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * A run that stops tells a bad input from a failed read (#13481): every
+   * failure was a validation_error, a database's or ClickHouse's too. A
+   * setting the step refuses before it reads anything is a
+   * validation_error; what fails once it reads - the service or its SLOs
+   * in the database, its telemetry in ClickHouse - is a read_error.
+   */
+  test("a run that stops tells a bad input from a failed read: validation_error for a setting it refused, read_error for the database or ClickHouse", async () => {
+    // Bad inputs: nothing is read.
+    const bad: ReturnType<typeof makeStubReader> = makeStubReader();
+    const refusing: VerifyProductionHealth = new VerifyProductionHealth({
+      reader: bad.reader,
+      nowProvider: () => {
+        return FIXED_NOW;
+      },
+    });
+
+    for (const args of [
+      { "service-id": "not-a-valid-uuid" },
+      { "service-id": SERVICE_ID.toString(), "window-minutes": 5000 },
+      { "service-id": SERVICE_ID.toString(), "max-error-rate-percent": "x" },
+      { "service-id": SERVICE_ID.toString(), "baseline-version": "v1.0.0" },
+      {
+        "service-id": SERVICE_ID.toString(),
+        "baseline-version": "v1.0.0",
+        "canary-version": "v1.0.0",
+      },
+    ] as Array<JSONObject>) {
+      const { options } = buildRunOptions();
+      const result: RunReturnType = await refusing.run(args, options);
+
+      expect(result.executePort?.id).toBe("regressed");
+      expect({ args, kinds: breachKinds(result) }).toEqual({
+        args,
+        kinds: ["validation_error"],
+      });
+    }
+
+    expect(currentPlanSpy).not.toHaveBeenCalled();
+    expect(bad.verifyServiceSpy).not.toHaveBeenCalled();
+
+    // Failed reads: the service and its SLOs (the database), its spans (ClickHouse).
+    const serviceRead: ReturnType<typeof makeStubReader> = makeStubReader();
+    serviceRead.verifyServiceSpy.mockImplementation(
+      async (): Promise<never> => {
+        throw new Error("Connection terminated unexpectedly");
+      },
+    );
+    const sloRead: ReturnType<typeof makeStubReader> = makeStubReader();
+    sloRead.sloReadSpy.mockImplementation(async (): Promise<never> => {
+      throw new Error("canceling statement due to statement timeout");
+    });
+    const spanRead: ReturnType<typeof makeStubReader> = makeStubReader({
+      throwOnSpanRead: new Error("ClickHouse query timeout"),
+    });
+
+    for (const [stub, message] of [
+      [serviceRead, "Connection terminated unexpectedly"],
+      [sloRead, "canceling statement due to statement timeout"],
+      [spanRead, "ClickHouse query timeout"],
+    ] as Array<[ReturnType<typeof makeStubReader>, string]>) {
+      const component: VerifyProductionHealth = new VerifyProductionHealth({
+        reader: stub.reader,
+        nowProvider: () => {
+          return FIXED_NOW;
+        },
+      });
+      const { options } = buildRunOptions();
+      const result: RunReturnType = await component.run(
+        { "service-id": SERVICE_ID.toString(), "check-slos": true },
+        options,
+      );
+
+      expect(result.executePort?.id).toBe("regressed");
+      expect(result.returnValues["verdict"]).toBe(
+        ProductionHealthVerdict.Error,
+      );
+      expect(result.returnValues["mode"]).toBe(
+        ProductionHealthMode.SingleService,
+      );
+      expect(result.returnValues["breaches"]).toEqual([
+        { kind: "read_error", message },
+      ]);
+    }
   });
 
   test("DefaultProductionHealthReader builds strictly tenant-scoped, parameterized ClickHouse SQL", () => {

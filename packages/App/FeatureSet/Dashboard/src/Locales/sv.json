@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Kör redis-receivern och rapporterar servern som Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Kör skanningen igen enligt ett schema. Nya enheter väntar på din granskning, om inte en regel för automatisk import matchar dem.",
   "Runs the tests against an AI fix.": "Kör testerna mot en AI-korrigering.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Körs när en canary-kontroll, felfrekvens, latens, undantag, SLO, monitor, otillräckliga data eller validering misslyckas.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Körs när en godkännare avvisar eller avfärdar begäran, eller när valideringen misslyckas.",
   "Runs when its webhook URL is called.": "Körs när dess webhook-URL anropas.",
   "Runs when no case matches.": "Används när inget fall matchar.",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "Visa relaterade incidenter på episoder",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besökare ser en episods enskilda incidenter listade under den och på dess sida.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Besökare ser endast berörda resurser på en episod, inte dess enskilda incidenter.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request till koden är öppen i {{repository}}, men åtgärden rullades tillbaka: slå bara ihop den om du fortfarande vill ha ändringen.",
   "Remove Forms": "Ta bort formulär",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Körs när en canary-kontroll, felfrekvens, latens, undantag, SLO, monitor, otillräckliga data eller validering misslyckas, eller när det som kontrolleras inte kan läsas.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ditt abonnemang omfattar inte formulär på statussidor, så besökare ser inte de här formulären. Du kan ta bort dem, men för att koppla formulär igen behöver du {{planName}}-abonnemanget."
 }

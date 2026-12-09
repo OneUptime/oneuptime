@@ -88,7 +88,14 @@ export type ProductionHealthBreachKind =
   | "slo_burn_rate"
   | "slo_budget_exhausted"
   | "monitor_unhealthy"
-  | "validation_error";
+  // A setting the verification was given that it cannot verify with: a bad input.
+  | "validation_error"
+  /*
+   * What it reads could not be read once its settings were accepted: the
+   * project's plan, the service, its SLOs or monitors (the database), or
+   * its telemetry (ClickHouse) - never a bad input (#13481).
+   */
+  | "read_error";
 
 export interface ProductionHealthBreach {
   kind: ProductionHealthBreachKind;
@@ -161,10 +168,8 @@ export interface ProductionHealthReader {
   }): Promise<Array<ServiceMonitorHealthSnapshot>>;
 }
 
-export interface ProductionHealthVerifyRequest {
-  projectId: ObjectID;
-  serviceId: ObjectID;
-  props: DatabaseCommonInteractionProps;
+// What a verification checks and how, checked before anything is read (checkSettings).
+export interface ProductionHealthSettingsRequest {
   windowMinutes?: number | undefined;
   baselineVersion?: string | undefined;
   canaryVersion?: string | undefined;
@@ -175,7 +180,53 @@ export interface ProductionHealthVerifyRequest {
   maxSloBurnRate?: number | undefined;
   checkMonitors?: boolean | undefined;
   allowInsufficientData?: boolean | undefined;
+}
+
+export interface ProductionHealthVerifyRequest
+  extends ProductionHealthSettingsRequest {
+  projectId: ObjectID;
+  serviceId: ObjectID;
+  props: DatabaseCommonInteractionProps;
   now?: Date | undefined;
+}
+
+// The settings once checked, with their defaults.
+export interface ProductionHealthSettings {
+  mode: ProductionHealthMode;
+  windowMinutes: number;
+  baselineVersion: string;
+  canaryVersion: string;
+  maxErrorRatePercent: number;
+  maxSloBurnRate: number;
+  checkSlos: boolean;
+  checkMonitors: boolean;
+  allowInsufficientData: boolean;
+}
+
+/*
+ * The mode a verification runs in, from the versions it is given: a canary
+ * comparison when it is given a baseline or a canary version - one without
+ * the other is refused (checkSettings) - and single-service checks when it
+ * is given neither. Read from what it is given, so a run says the mode it
+ * was set up in whatever stops it (#13481).
+ */
+export function getProductionHealthMode(versions: {
+  baselineVersion?: unknown;
+  canaryVersion?: unknown;
+}): ProductionHealthMode {
+  const isGiven: (version: unknown) => boolean = (
+    version: unknown,
+  ): boolean => {
+    return (
+      version !== undefined &&
+      version !== null &&
+      (typeof version !== "string" || version.trim() !== "")
+    );
+  };
+
+  return isGiven(versions.baselineVersion) || isGiven(versions.canaryVersion)
+    ? ProductionHealthMode.Canary
+    : ProductionHealthMode.SingleService;
 }
 
 export interface ProductionHealthVerifyResult {
@@ -715,16 +766,16 @@ export default class ProductionHealthVerifier {
   private static readonly defaultReader: ProductionHealthReader =
     new DefaultProductionHealthReader();
 
-  public static async verify(
-    request: ProductionHealthVerifyRequest,
-    deps?: {
-      reader?: ProductionHealthReader | undefined;
-      canaryReader?: CanaryTelemetryReader | undefined;
-    },
-  ): Promise<ProductionHealthVerifyResult> {
-    const reader: ProductionHealthReader =
-      deps?.reader || ProductionHealthVerifier.defaultReader;
-    const now: Date = request.now || OneUptimeDate.getCurrentDate();
+  /*
+   * A verification's settings, checked before anything is read: a bad one
+   * is refused with a BadDataException. verify checks them first, and
+   * VerifyProductionHealth checks them before it reads anything, so a
+   * refusal of what a step was given is told apart from a read that failed
+   * (#13481).
+   */
+  public static checkSettings(
+    request: ProductionHealthSettingsRequest,
+  ): ProductionHealthSettings {
     const windowMinutes: number =
       request.windowMinutes ?? DEFAULT_PRODUCTION_VERIFY_WINDOW_MINUTES;
 
@@ -814,10 +865,42 @@ export default class ProductionHealthVerifier {
     const checkMonitors: boolean = request.checkMonitors === true;
     const allowInsufficientData: boolean =
       request.allowInsufficientData === true;
-    const mode: ProductionHealthMode =
-      hasBaseline && hasCanary
-        ? ProductionHealthMode.Canary
-        : ProductionHealthMode.SingleService;
+
+    return {
+      mode: getProductionHealthMode({ baselineVersion, canaryVersion }),
+      windowMinutes,
+      baselineVersion,
+      canaryVersion,
+      maxErrorRatePercent,
+      maxSloBurnRate,
+      checkSlos,
+      checkMonitors,
+      allowInsufficientData,
+    };
+  }
+
+  public static async verify(
+    request: ProductionHealthVerifyRequest,
+    deps?: {
+      reader?: ProductionHealthReader | undefined;
+      canaryReader?: CanaryTelemetryReader | undefined;
+    },
+  ): Promise<ProductionHealthVerifyResult> {
+    const reader: ProductionHealthReader =
+      deps?.reader || ProductionHealthVerifier.defaultReader;
+    const now: Date = request.now || OneUptimeDate.getCurrentDate();
+    const {
+      mode,
+      windowMinutes,
+      baselineVersion,
+      canaryVersion,
+      maxErrorRatePercent,
+      maxSloBurnRate,
+      checkSlos,
+      checkMonitors,
+      allowInsufficientData,
+    }: ProductionHealthSettings =
+      ProductionHealthVerifier.checkSettings(request);
 
     // Tenant boundary guard: ensure service exists in the workflow's project before querying any telemetry.
     const verifiedService: VerifiedServiceSummary | null =

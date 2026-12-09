@@ -871,6 +871,62 @@ describe("ClosedLoopOverviewReader", () => {
       expect(read.props.isMasterAdmin).toBeUndefined();
     });
 
+    /*
+     * A switch the overview could not read is unknown, never Enabled
+     * (#13481): it was shown Enabled whenever its read failed or was
+     * refused. A read that failed is marked degraded, as the overview's
+     * other reads are; a refusal is the caller's, as theirs is.
+     */
+    test("a failed read of the project's AI switch shows it as unknown, never Enabled, and marks it degraded", async () => {
+      jest
+        .spyOn(ProjectService, "findOneById")
+        .mockRejectedValue(new Error("Connection terminated unexpectedly"));
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings.projectAiEnabled).toBeNull();
+      expect(summary.degradedSources).toEqual(["project-ai"]);
+    });
+
+    test.each([
+      [
+        "refused",
+        (): Promise<Project | null> => {
+          return Promise.reject(
+            new NotAuthorizedException(
+              "You do not have permissions to read Project.",
+            ),
+          );
+        },
+      ],
+      [
+        "answered with no project",
+        (): Promise<Project | null> => {
+          return Promise.resolve(null);
+        },
+      ],
+    ])(
+      "a read of the project's AI switch %s shows it as unknown, without marking the overview degraded",
+      async (_name: string, answer: () => Promise<Project | null>) => {
+        jest.spyOn(ProjectService, "findOneById").mockImplementation(answer);
+
+        const summary: ClosedLoopOverviewData =
+          await ClosedLoopOverviewReader.readSummary({
+            projectId: PROJECT_ID,
+            props: buildProps({ permissions: [Permission.Viewer] }),
+            now: FIXED_NOW,
+          });
+
+        expect(summary.advancedSettings.projectAiEnabled).toBeNull();
+        expect(summary.degradedSources).toEqual([]);
+      },
+    );
+
     test("a member and an API key granted Security Admin alone read the switch, by the server's own column check", () => {
       const securityAdmin: UserPermission = {
         _type: "UserPermission",

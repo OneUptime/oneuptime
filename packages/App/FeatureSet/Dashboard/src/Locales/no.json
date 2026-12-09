@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "Kjører redis-receiveren og melder serveren som Valkey.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "Kjører skanningen på nytt etter en tidsplan. Nye enheter venter på gjennomgangen din, med mindre en regel for automatisk import samsvarer med dem.",
   "Runs the tests against an AI fix.": "Kjører testene på en AI-retting.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "Kjører når en canary-kontroll, feilrate, forsinkelse, unntak, SLO, overvåker, utilstrekkelige data eller validering feiler.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "Kjører når en godkjenner avviser eller forkaster forespørselen, eller når valideringen feiler.",
   "Runs when its webhook URL is called.": "Kjører når webhook-URL-en kalles.",
   "Runs when no case matches.": "Brukes når ingen tilfeller passer.",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "Vis relaterte hendelser på episoder",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besøkende ser en episodes enkelthendelser oppført under den og på siden dens.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøkende ser bare de berørte ressursene på en episode, ikke enkelthendelsene.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request til koden er åpen i {{repository}}, men rettelsen ble rullet tilbake: slå den bare sammen hvis du fortsatt vil ha endringen.",
   "Remove Forms": "Fjern skjemaer",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Kjører når en canary-kontroll, feilrate, forsinkelse, unntak, SLO, overvåker, utilstrekkelige data eller validering feiler, eller når det den kontrollerer, ikke kan leses.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Abonnementet ditt omfatter ikke skjemaer på statussider, så besøkende ser ikke disse skjemaene. Du kan fjerne dem, men for å tilknytte skjemaer igjen trenger du {{planName}}-abonnementet."
 }

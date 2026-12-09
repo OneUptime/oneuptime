@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "執行 redis 接收器，並將伺服器回報為 Valkey。",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "依排程再次執行掃描。新裝置會等待你審核，除非有自動匯入規則符合它們。",
   "Runs the tests against an AI fix.": "針對 AI 修正執行測試。",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "當金絲雀驗證失敗、錯誤率、延遲、例外、SLO、監測器、資料不足或驗證失敗時執行。",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "當核准人拒絕或駁回此請求，或驗證失敗時執行。",
   "Runs when its webhook URL is called.": "呼叫其 Webhook URL 時執行。",
   "Runs when no case matches.": "沒有分支符合時執行。",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "在片段上顯示相關事件",
   "Visitors see an episode's individual incidents listed under it and on its page.": "訪客會在片段下方及其詳細頁面上看到該片段包含的各個事件。",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "訪客在片段上只會看到受影響的資源，而不會看到其各個事件。",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} 中有一個針對該程式碼的提取要求處於開啟狀態，但此修正已回復：僅在仍需要此變更時才合併它。",
   "Remove Forms": "移除表單",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "當金絲雀驗證失敗、錯誤率、延遲、例外、SLO、監測器、資料不足或驗證失敗時，或無法讀取所檢查的內容時執行。",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的方案不包含狀態頁表單，因此訪客看不到這些表單。您可以移除它們，但再次關聯表單需要 {{planName}} 方案。"
 }

@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "redis 리시버를 실행하고 서버를 Valkey로 보고합니다.",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "일정에 따라 스캔을 다시 실행합니다. 새 디바이스는 자동 가져오기 규칙과 일치하지 않는 한 검토를 기다립니다.",
   "Runs the tests against an AI fix.": "AI 수정에 대해 테스트를 실행합니다.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "카나리 실패, 오류율, 지연 시간, 예외, SLO, 모니터, 데이터 부족 또는 검증 검사가 실패할 때 실행됩니다.",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "승인자가 이 요청을 거부하거나 기각할 때 또는 검증이 실패할 때 실행됩니다.",
   "Runs when its webhook URL is called.": "웹훅 URL이 호출되면 실행됩니다.",
   "Runs when no case matches.": "일치하는 케이스가 없을 때 실행됩니다.",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "에피소드에 관련 인시던트 표시",
   "Visitors see an episode's individual incidents listed under it and on its page.": "방문자에게 에피소드의 개별 인시던트가 카드 아래 및 상세 페이지에 나열되어 표시됩니다.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "방문자에게 에피소드의 개별 인시던트가 아닌 영향을 받는 리소스만 표시됩니다.",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}}에 코드에 대한 풀 리퀘스트가 열려 있지만 수정은 롤백되었습니다. 변경이 아직 필요한 경우에만 병합하세요.",
   "Remove Forms": "양식 제거",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "카나리 실패, 오류율, 지연 시간, 예외, SLO, 모니터, 데이터 부족 또는 검증 검사가 실패하거나 검사 대상을 읽을 수 없을 때 실행됩니다.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "현재 요금제에는 상태 페이지 양식이 포함되어 있지 않아 방문자에게 이 양식이 표시되지 않습니다. 양식을 제거할 수는 있지만 다시 연결하려면 {{planName}} 요금제가 필요합니다."
 }

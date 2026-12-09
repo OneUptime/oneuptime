@@ -1,6 +1,8 @@
 import {
   AiRemediationCommand,
   AiRemediationCommandExecutionStatus,
+  AiRemediationCommandPlan,
+  AiRemediationRollbackStatus,
 } from "Common/Types/AutoRemediation/AiRemediationCommandPlan";
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import { isCloudAiResourceType } from "Common/Types/ResourceAiAgent/AiResourceType";
@@ -28,7 +30,8 @@ import type { RemediationFixStepTone } from "./RemediationFixSteps";
  * declares) can also become a pull request to that code
  * (Utils/AiRemediation/DeclaredCodeChange): a line under the step offers it,
  * a dialog asks before opening it - which repository, and why that one -
- * and the line then says where the pull request stands.
+ * and the line then says where the pull request stands. A step whose fix
+ * was rolled back offers none (isFixRolledBack).
  *
  * Import-clean on purpose: the suites read it without a browser.
  */
@@ -49,6 +52,44 @@ export function canAskForDeclaredCodeChange(
         resourceType: command.resourceType,
         command: command.command,
       }),
+  );
+}
+
+/*
+ * Whether a fix was rolled back, as its rollback step says it
+ * (RemediationFixSteps): it did not work, and OneUptime undid what it ran,
+ * is undoing it, or could not undo all of it - a rollback that failed asks
+ * for the change to be undone by hand. A fix nothing of which was undone
+ * was not (Not rolled back): its owner had put back what it changed, or
+ * none of its commands has an undo.
+ *
+ * Its change is not one to keep, so none of its steps offers a pull request
+ * to the code (#13481): the next round of OneUptime AI on the same page says
+ * repeating the change is not safe.
+ */
+export function isFixRolledBack(
+  plan: Pick<
+    AiRemediationCommandPlan,
+    "commands" | "rollbackStatus" | "rollbackHeartbeatAt"
+  >,
+): boolean {
+  if (
+    plan.rollbackStatus === AiRemediationRollbackStatus.Completed ||
+    plan.rollbackStatus === AiRemediationRollbackStatus.Failed
+  ) {
+    return true;
+  }
+
+  if (plan.rollbackStatus === AiRemediationRollbackStatus.NotApplicable) {
+    return false;
+  }
+
+  // Not settled yet: under way once an undo started, or the rollback arm beat.
+  return (
+    Boolean(plan.rollbackHeartbeatAt) ||
+    plan.commands.some((command: AiRemediationCommand): boolean => {
+      return Boolean(command.rollbackExecution);
+    })
   );
 }
 
@@ -213,6 +254,15 @@ export const DECLARED_CODE_STATE_WORDS: Readonly<
    */
   [DeclaredCodeChangeState.Hidden]: CODE_TASK_HIDDEN_SENTENCE,
 };
+
+/*
+ * An open pull request under a step whose fix was rolled back
+ * (isFixRolledBack), asked for before it was: said, never with "merge it,
+ * and the next apply keeps the fix" - the fix did not work.
+ */
+export const DECLARED_CODE_OPENED_ROLLED_BACK_WORDS: string = translationKey(
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.",
+);
 
 /*
  * Each state's mark, in the AI card's colours (RemediationFixStepList):

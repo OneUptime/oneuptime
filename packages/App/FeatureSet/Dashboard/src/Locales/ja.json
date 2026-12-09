@@ -42301,7 +42301,6 @@
   "Runs the redis receiver and reports the server as Valkey.": "redis レシーバーを実行し、サーバーを Valkey として報告します。",
   "Runs the scan again on a schedule. New devices wait for your review, unless an auto import rule matches them.": "スケジュールに従ってスキャンを再実行します。新しいデバイスは、自動インポートルールに一致しない限り確認を待ちます。",
   "Runs the tests against an AI fix.": "AI の修正に対してテストを実行します。",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.": "カナリア失敗、エラー率、レイテンシ、例外、SLO、モニター、データ不足、または検証エラー時に実行されます。",
   "Runs when an approver rejects or dismisses this request, or when validation fails.": "承認者がリクエストを却下・破棄した場合、または検証が失敗した場合に実行されます。",
   "Runs when its webhook URL is called.": "Webhook URL が呼び出されると実行されます。",
   "Runs when no case matches.": "どのケースにも一致しないときに使われます。",
@@ -69939,6 +69938,8 @@
   "Show Related Incidents on Episodes": "エピソードに関連インシデントを表示",
   "Visitors see an episode's individual incidents listed under it and on its page.": "訪問者には、エピソードの個々のインシデントがその下および詳細ページに一覧表示されます。",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "訪問者には、エピソードの影響を受けるリソースのみが表示され、個々のインシデントは表示されません。",
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} でコードへのプルリクエストが開いていますが、修正はロールバックされました。変更がまだ必要な場合にのみマージしてください。",
   "Remove Forms": "フォームを外す",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "カナリア失敗、エラー率、レイテンシ、例外、SLO、モニター、データ不足、または検証エラー時、あるいはチェック対象を読み取れない場合に実行されます。",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "ご利用のプランにはステータスページのフォームが含まれていないため、訪問者にはこれらのフォームが表示されません。フォームを外すことはできますが、再びフォームを関連付けるには {{planName}} プランが必要です。"
 }
