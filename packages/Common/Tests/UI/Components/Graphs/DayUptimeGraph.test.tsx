@@ -1438,3 +1438,186 @@ describe("DayUptimeGraph - status.chainflip.io: grey bars at the end of the stri
     }
   });
 });
+
+/*
+ * Straight, uniform bar geometry (#13513).
+ *
+ * A fractional gap (md:gap-[2.5px]) snaps to alternating 2px and 3px gaps
+ * across 90+ bars - even on 2x displays in Chromium - creating clustered
+ * thick/thin bands, while heavy corner rounding (rounded-[1.5px] /
+ * sm:rounded-[3px]) turns narrow 2.5-8px bars into capsule tips, amplifies
+ * 1px differences at the ends, and clips the 4px top maintenance band.
+ */
+describe("DayUptimeGraph - straight, uniform bar geometry (#13513)", () => {
+  const FRACTIONAL_GAP_PATTERN: RegExp = /(?:^|:)gap-\[\d+\.\d+px\]$/;
+  const ROUNDED_CORNER_PATTERN: RegExp = /(?:^|:)rounded(?!-none$)(?:-|$)/;
+
+  test("the strip uses whole-pixel gaps only, never a fractional gap", () => {
+    renderGraph({ height: 8 });
+
+    const tokens: Array<string> = screen
+      .getByTestId("day-uptime-graph")
+      .className.split(/\s+/)
+      .filter(Boolean);
+
+    expect(tokens).toContain("gap-[1px]");
+    expect(tokens).toContain("sm:gap-[2px]");
+    expect(
+      tokens.filter((token: string) => {
+        return FRACTIONAL_GAP_PATTERN.test(token);
+      }),
+    ).toEqual([]);
+  });
+
+  test("every bar is a straight rectangle (rounded-none) with both custom and default heights", () => {
+    renderGraph({ height: 8 });
+
+    for (const bar of getBars()) {
+      const tokens: Array<string> = bar.className.split(/\s+/).filter(Boolean);
+
+      expect(tokens).toContain("status-page-uptime-bar");
+      expect(tokens).toContain("flex-1");
+      expect(tokens).toContain("min-w-0");
+      expect(tokens).toContain("rounded-none");
+      expect(tokens).toContain("h-8");
+      expect(
+        tokens.filter((token: string) => {
+          return ROUNDED_CORNER_PATTERN.test(token);
+        }),
+      ).toEqual([]);
+    }
+
+    cleanup();
+
+    render(
+      <DayUptimeGraph
+        startDate={START_DATE}
+        endDate={END_DATE}
+        events={[]}
+        defaultBarColor={Green}
+      />,
+    );
+
+    for (const bar of getBars()) {
+      const tokens: Array<string> = bar.className.split(/\s+/).filter(Boolean);
+
+      expect(tokens).toContain("rounded-none");
+      expect(tokens).toContain("h-20");
+      expect(
+        tokens.filter((token: string) => {
+          return ROUNDED_CORNER_PATTERN.test(token);
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("every bar in a 90-day strip shares the same sizing and straight-edge classes across day states", () => {
+    const windowEnd: Date = OneUptimeDate.getCurrentDate();
+    const windowStart: Date = OneUptimeDate.getSomeDaysAgoFromDate(
+      windowEnd,
+      90,
+    );
+    const operationalDayStart: Date = OneUptimeDate.getStartOfDay(
+      OneUptimeDate.getSomeDaysAgoFromDate(windowEnd, 10),
+    );
+    const offlineDayStart: Date = OneUptimeDate.getStartOfDay(
+      OneUptimeDate.getSomeDaysAgoFromDate(windowEnd, 5),
+    );
+    const monitoringOffDayStart: Date = OneUptimeDate.getStartOfDay(
+      OneUptimeDate.getSomeDaysAgoFromDate(windowEnd, 20),
+    );
+    const maintenanceDayStart: Date = OneUptimeDate.getStartOfDay(
+      OneUptimeDate.getSomeDaysAgoFromDate(windowEnd, 2),
+    );
+
+    render(
+      <DayUptimeGraph
+        startDate={windowStart}
+        endDate={windowEnd}
+        events={[]}
+        dayReadings={[
+          {
+            dayStart: operationalDayStart,
+            daySeconds: 86400,
+            coveredSeconds: 86400,
+            statusDurations: [
+              {
+                label: "Operational",
+                seconds: 86400,
+                color: Green,
+                isDowntime: false,
+                priority: 1,
+              },
+            ],
+          },
+          {
+            dayStart: offlineDayStart,
+            daySeconds: 86400,
+            coveredSeconds: 86400,
+            statusDurations: [
+              {
+                label: "Offline",
+                seconds: 86400,
+                color: Red,
+                isDowntime: true,
+                priority: 2,
+              },
+            ],
+          },
+          {
+            dayStart: monitoringOffDayStart,
+            daySeconds: 86400,
+            coveredSeconds: 0,
+            monitoringOffSeconds: 86400,
+            statusDurations: [],
+          },
+          {
+            dayStart: maintenanceDayStart,
+            daySeconds: 86400,
+            coveredSeconds: 86400,
+            statusDurations: [
+              {
+                label: "Operational",
+                seconds: 86400,
+                color: Green,
+                isDowntime: false,
+                priority: 1,
+              },
+            ],
+          },
+        ]}
+        maintenanceEvents={[
+          {
+            id: "maint-1",
+            title: "Database upgrade",
+            startsAt: OneUptimeDate.addRemoveHours(maintenanceDayStart, 2),
+            endsAt: OneUptimeDate.addRemoveHours(maintenanceDayStart, 4),
+            phase: null,
+            monitorIds: [],
+          },
+        ]}
+        defaultBarColor={Green}
+        height={8}
+      />,
+    );
+
+    const bars: Array<HTMLElement> = getBars();
+
+    expect(bars).toHaveLength(91);
+
+    for (const bar of bars) {
+      const tokens: Array<string> = bar.className.split(/\s+/).filter(Boolean);
+
+      expect(tokens).toContain("status-page-uptime-bar");
+      expect(tokens).toContain("flex-1");
+      expect(tokens).toContain("min-w-0");
+      expect(tokens).toContain("rounded-none");
+      expect(tokens).toContain("h-8");
+      expect(
+        tokens.filter((token: string) => {
+          return ROUNDED_CORNER_PATTERN.test(token);
+        }),
+      ).toEqual([]);
+    }
+  });
+});
