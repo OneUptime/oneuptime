@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "release"
+      - "master"
   workflow_dispatch:
     inputs:
       publish_android_to_store:
