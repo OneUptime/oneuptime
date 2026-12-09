@@ -72,6 +72,7 @@ jest.mock("Common/Server/Services/AlertEpisodeService", () => {
       findBy: jest.fn(),
       updateOneById: jest.fn(),
       resolveEpisode: jest.fn(),
+      acknowledgeEpisode: jest.fn(),
     },
   };
 });
@@ -111,7 +112,10 @@ import EpisodeMembershipLock, {
   EpisodeMembershipLockKind,
 } from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
-import { EPISODE_RESOLVED_ALL_ALERTS_RESOLVED } from "Common/Utils/Monitor/StatusChangeNotes";
+import {
+  EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+  EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+} from "Common/Utils/Monitor/StatusChangeNotes";
 import { ALERT_EPISODE_AUTO_RESOLVE } from "../../../../FeatureSet/Workers/Jobs/AlertEpisode/AutoResolve";
 import {
   AutoResolveEpisode,
@@ -127,10 +131,12 @@ const episodeService: {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 } = AlertEpisodeService as unknown as {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 };
 const memberService: { getAlertsInEpisode: jest.Mock } =
   AlertEpisodeMemberService as unknown as { getAlertsInEpisode: jest.Mock };
@@ -219,6 +225,7 @@ describe("AlertEpisode:AutoResolve", () => {
         "_id",
         "alertGroupingRuleId",
         "allAlertsResolvedAt",
+        "currentAlertStateId",
         "isFlapping",
         "projectId",
       ]);
@@ -247,6 +254,7 @@ describe("AlertEpisode:AutoResolve", () => {
         projectId: PROJECT_ID,
         groupingRuleId: RULE_ID,
         allMembersResolvedAt: new Date("2026-11-14T09:00:00.000Z"),
+        currentStateId: null,
         isFlapping: false,
       },
     ]);
@@ -287,7 +295,13 @@ describe("AlertEpisode:AutoResolve", () => {
           }
         ).select,
       ).sort(),
-    ).toEqual(["_id", "isResolvedState", "order", "projectId"]);
+    ).toEqual([
+      "_id",
+      "isAcknowledgedState",
+      "isResolvedState",
+      "order",
+      "projectId",
+    ]);
   });
 
   test("counts members with one aggregate query over the alert tables", async () => {
@@ -323,6 +337,7 @@ describe("AlertEpisode:AutoResolve", () => {
       at: null,
     });
     await ALERT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+    await ALERT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
 
     expect(episodeService.updateOneById.mock.calls).toEqual([
       [
@@ -346,6 +361,12 @@ describe("AlertEpisode:AutoResolve", () => {
       undefined,
       false,
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+    );
+    expect(episodeService.acknowledgeEpisode).toHaveBeenCalledWith(
+      EPISODE_ID,
+      undefined,
+      false,
+      EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
     );
   });
 
@@ -372,6 +393,7 @@ describe("AlertEpisode:AutoResolve", () => {
       false,
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
     );
+    expect(episodeService.acknowledgeEpisode).not.toHaveBeenCalled();
     /*
      * The page's count, then the episode's own, again, holding its
      * membership lock just before its resolve (#13294).
@@ -380,6 +402,7 @@ describe("AlertEpisode:AutoResolve", () => {
     expect(mockMemberQuery.mock.calls[1]![1]).toEqual([
       [EPISODE_ID.toString()],
       [3],
+      [0],
     ]);
     // THE regressions removed: a member read and an alert read per episode.
     expect(memberService.getAlertsInEpisode).not.toHaveBeenCalled();
@@ -403,6 +426,7 @@ describe("AlertEpisode:AutoResolve", () => {
         EPISODE_ID,
         async (): Promise<string> => {
           await ALERT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+          await ALERT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
           return "resolved";
         },
       );

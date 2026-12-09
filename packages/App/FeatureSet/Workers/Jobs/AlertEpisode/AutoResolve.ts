@@ -25,7 +25,10 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import { StateListType } from "Common/Utils/StateOrder";
-import { EPISODE_RESOLVED_ALL_ALERTS_RESOLVED } from "Common/Utils/Monitor/StatusChangeNotes";
+import {
+  EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+  EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+} from "Common/Utils/Monitor/StatusChangeNotes";
 
 /*
  * Open alert episodes resolve themselves once every alert in them is
@@ -58,6 +61,7 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         projectId: true,
         alertGroupingRuleId: true,
         allAlertsResolvedAt: true,
+        currentAlertStateId: true,
         isFlapping: true,
       },
       sort: {
@@ -76,6 +80,7 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         projectId: episode.projectId || null,
         groupingRuleId: episode.alertGroupingRuleId || null,
         allMembersResolvedAt: episode.allAlertsResolvedAt || null,
+        currentStateId: episode.currentAlertStateId || null,
         isFlapping: episode.isFlapping || false,
       };
     });
@@ -128,6 +133,7 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         _id: true,
         order: true,
         projectId: true,
+        isAcknowledgedState: true,
         isResolvedState: true,
       },
       props: {
@@ -166,6 +172,14 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
       undefined, // No user - auto-resolved by system
       false, // Don't cascade to alerts - they're already resolved
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+    );
+  },
+  acknowledgeEpisode: async (episodeId: ObjectID): Promise<void> => {
+    await AlertEpisodeService.acknowledgeEpisode(
+      episodeId,
+      undefined, // No user - auto-acknowledged by system
+      false, // Don't cascade to alerts - they're already acknowledged
+      EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
     );
   },
   withEpisodeLock: async <T>(

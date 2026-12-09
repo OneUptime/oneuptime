@@ -22,6 +22,7 @@ import NotificationRuleUpdates, {
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import AcknowledgedStateUtil from "../../../Utils/AcknowledgedState";
+import { STATE_CHANGED_BY_EPISODE } from "../../../Utils/Monitor/StatusChangeNotes";
 import ArrayUtil from "../../../Utils/Array";
 import FeedMarkdown, {
   MarkdownText,
@@ -53,6 +54,7 @@ import WorkspaceNotificationRuleService, {
   WorkspaceMarkdownNotificationOfMany,
 } from "../../Services/WorkspaceNotificationRuleService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import EpisodeAutoAcknowledge from "../Episode/EpisodeAutoAcknowledge";
 import AIIncidentPostmortemRunner from "../AI/SRE/IncidentPostmortemRunner";
 import AlertStatesChange, {
   AlertMovedTogether,
@@ -350,6 +352,7 @@ export default class IncidentStatesChange {
         projectId: data.projectId,
         target: target,
         moved: moved,
+        rootCause: data.rootCause,
         linkedAlertsMoved: alertsMoved,
       })
         .catch((error: unknown) => {
@@ -1142,6 +1145,7 @@ export default class IncidentStatesChange {
     projectId: ObjectID;
     target: TargetState;
     moved: Array<MovedIncident>;
+    rootCause: string;
     // Told the alerts linked to them that moved, once they all have.
     linkedAlertsMoved: (linked: Array<LinkedAlertsMoved>) => void;
   }): Promise<void> {
@@ -1150,6 +1154,25 @@ export default class IncidentStatesChange {
         return incident.incidentId;
       },
     );
+
+    /*
+     * Roll up acknowledgement to any open incident episodes containing these
+     * incidents (#13511). Skipped when the incidents moved because their
+     * episode cascaded down (STATE_CHANGED_BY_EPISODE).
+     */
+    if (
+      data.target.isAcknowledged &&
+      data.rootCause !== STATE_CHANGED_BY_EPISODE
+    ) {
+      await this.quietly(data.projectId, null, async (): Promise<void> => {
+        await EpisodeAutoAcknowledge.acknowledgeIncidentEpisodesIfAllIncidentsAcknowledged(
+          {
+            projectId: data.projectId,
+            incidentIds: incidentIds,
+          },
+        );
+      });
+    }
 
     // The incidents the move resolves: those not resolved before it.
     const resolvedNow: Array<MovedIncident> = data.target.isResolved

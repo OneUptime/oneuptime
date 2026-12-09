@@ -1012,13 +1012,25 @@ class AlertGroupingEngineServiceClass {
 
       if (newEpisode && newEpisode.id) {
         if (alertsWaiting.length > 0) {
-          // Every alert that waited, then this one.
-          await this.addWaitingAlertsToNewEpisode({
-            alert: alert,
-            alertsWaiting: alertsWaiting,
+          /*
+           * Hold the episode's membership lock while every waiting alert AND
+           * the triggering open alert are inserted, so auto-acknowledge and
+           * auto-resolve never inspect a half-populated episode whose first
+           * inserted waiting alert happened to be acknowledged.
+           */
+          await EpisodeMembershipLock.run({
+            kind: EpisodeMembershipLockKind.Alert,
             episodeId: newEpisode.id,
-            rule: rule,
-            postWorkspaceNotificationLater: postAfterRelease,
+            work: async (): Promise<void> => {
+              // Every alert that waited, then this one.
+              await this.addWaitingAlertsToNewEpisode({
+                alert: alert,
+                alertsWaiting: alertsWaiting,
+                episodeId: newEpisode.id!,
+                rule: rule,
+                postWorkspaceNotificationLater: postAfterRelease,
+              });
+            },
           });
         } else {
           // Add alert to new episode

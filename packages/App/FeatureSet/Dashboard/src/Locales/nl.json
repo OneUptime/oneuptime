@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "Bevestigd omdat er vanuit deze waarschuwing een incident is gemeld.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "Bevestigd omdat incident {{incident}} vanuit deze waarschuwing is gemeld.",
   "Acknowledged because a private incident was declared from this alert.": "Bevestigd omdat er vanuit deze waarschuwing een privé-incident is gemeld.",
+  "Acknowledged because every alert in it is acknowledged.": "Bevestigd omdat alle waarschuwingen erin zijn bevestigd.",
+  "Acknowledged because every incident in it is acknowledged.": "Bevestigd omdat alle incidenten erin zijn bevestigd.",
   "Acknowledged because linked Incident was acknowledged.": "Bevestigd omdat het gekoppelde incident is bevestigd.",
   "Acknowledged because linked Incident was resolved.": "Bevestigd omdat het gekoppelde incident is opgelost.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "Bevestigd omdat het gekoppelde incident {{incident}} is bevestigd.",

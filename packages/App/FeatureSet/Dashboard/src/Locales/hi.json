@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "स्वीकार किया गया क्योंकि इस अलर्ट से एक घटना घोषित की गई।",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "स्वीकार किया गया क्योंकि इस अलर्ट से घटना {{incident}} घोषित की गई।",
   "Acknowledged because a private incident was declared from this alert.": "स्वीकार किया गया क्योंकि इस अलर्ट से एक निजी घटना घोषित की गई।",
+  "Acknowledged because every alert in it is acknowledged.": "स्वीकार किया गया क्योंकि इसका हर अलर्ट स्वीकार किया जा चुका है।",
+  "Acknowledged because every incident in it is acknowledged.": "स्वीकार किया गया क्योंकि इसकी हर घटना स्वीकार की जा चुकी है।",
   "Acknowledged because linked Incident was acknowledged.": "स्वीकार किया गया क्योंकि जुड़ी घटना स्वीकार की गई।",
   "Acknowledged because linked Incident was resolved.": "स्वीकार किया गया क्योंकि जुड़ी घटना सुलझा दी गई।",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "स्वीकार किया गया क्योंकि जुड़ी घटना {{incident}} स्वीकार की गई।",

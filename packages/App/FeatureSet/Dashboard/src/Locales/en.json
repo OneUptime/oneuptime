@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "Acknowledged because Incident was declared from this alert.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "Acknowledged because Incident {{incident}} was declared from this alert.",
   "Acknowledged because a private incident was declared from this alert.": "Acknowledged because a private incident was declared from this alert.",
+  "Acknowledged because every alert in it is acknowledged.": "Acknowledged because every alert in it is acknowledged.",
+  "Acknowledged because every incident in it is acknowledged.": "Acknowledged because every incident in it is acknowledged.",
   "Acknowledged because linked Incident was acknowledged.": "Acknowledged because linked Incident was acknowledged.",
   "Acknowledged because linked Incident was resolved.": "Acknowledged because linked Incident was resolved.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "Acknowledged because linked Incident {{incident}} was acknowledged.",

@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "このアラートからインシデントが宣言されたため、確認済みになりました。",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "このアラートからインシデント {{incident}} が宣言されたため、確認済みになりました。",
   "Acknowledged because a private incident was declared from this alert.": "このアラートからプライベートインシデントが宣言されたため、確認済みになりました。",
+  "Acknowledged because every alert in it is acknowledged.": "含まれるすべてのアラートが確認されたため、確認済みになりました。",
+  "Acknowledged because every incident in it is acknowledged.": "含まれるすべてのインシデントが確認されたため、確認済みになりました。",
   "Acknowledged because linked Incident was acknowledged.": "リンクされたインシデントが確認されたため、確認済みになりました。",
   "Acknowledged because linked Incident was resolved.": "リンクされたインシデントが解決されたため、確認済みになりました。",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "リンクされたインシデント {{incident}} が確認されたため、確認済みになりました。",

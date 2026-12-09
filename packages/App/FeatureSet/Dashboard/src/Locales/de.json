@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "Bestätigt, weil aus dieser Warnung ein Vorfall gemeldet wurde.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "Bestätigt, weil aus dieser Warnung der Vorfall {{incident}} gemeldet wurde.",
   "Acknowledged because a private incident was declared from this alert.": "Bestätigt, weil aus dieser Warnung ein privater Vorfall gemeldet wurde.",
+  "Acknowledged because every alert in it is acknowledged.": "Bestätigt, weil alle Warnungen darin bestätigt sind.",
+  "Acknowledged because every incident in it is acknowledged.": "Bestätigt, weil alle Vorfälle darin bestätigt sind.",
   "Acknowledged because linked Incident was acknowledged.": "Bestätigt, weil der verknüpfte Vorfall bestätigt wurde.",
   "Acknowledged because linked Incident was resolved.": "Bestätigt, weil der verknüpfte Vorfall behoben wurde.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "Bestätigt, weil der verknüpfte Vorfall {{incident}} bestätigt wurde.",

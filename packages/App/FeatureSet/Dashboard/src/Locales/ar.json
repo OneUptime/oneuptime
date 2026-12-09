@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "أُقرّ به لأن حادثة أُعلنت من هذا التنبيه.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "أُقرّ به لأن الحادثة {{incident}} أُعلنت من هذا التنبيه.",
   "Acknowledged because a private incident was declared from this alert.": "أُقرّ به لأن حادثة خاصة أُعلنت من هذا التنبيه.",
+  "Acknowledged because every alert in it is acknowledged.": "أُقِرّت لأن كل تنبيه فيها قد أُقِرّ.",
+  "Acknowledged because every incident in it is acknowledged.": "أُقِرّت لأن كل حادثة فيها قد أُقِرّت.",
   "Acknowledged because linked Incident was acknowledged.": "أُقرّ به لأن الحادثة المرتبطة أُقرّ بها.",
   "Acknowledged because linked Incident was resolved.": "أُقرّ به لأن الحادثة المرتبطة حُلّت.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "أُقرّ به لأن الحادثة المرتبطة {{incident}} أُقرّ بها.",

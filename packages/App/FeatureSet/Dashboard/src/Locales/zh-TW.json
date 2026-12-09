@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "已確認，因為已從此警示宣告事件。",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "已確認，因為已從此警示宣告事件 {{incident}}。",
   "Acknowledged because a private incident was declared from this alert.": "已確認，因為已從此警示宣告私人事件。",
+  "Acknowledged because every alert in it is acknowledged.": "已確認，因為其中的所有警示都已確認。",
+  "Acknowledged because every incident in it is acknowledged.": "已確認，因為其中的所有事件都已確認。",
   "Acknowledged because linked Incident was acknowledged.": "已確認，因為關聯事件已確認。",
   "Acknowledged because linked Incident was resolved.": "已確認，因為關聯事件已解決。",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "已確認，因為關聯事件 {{incident}} 已確認。",

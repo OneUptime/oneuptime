@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "تأیید شد، چون از این هشدار حادثه‌ای اعلام شد.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "تأیید شد، چون حادثه {{incident}} از این هشدار اعلام شد.",
   "Acknowledged because a private incident was declared from this alert.": "تأیید شد، چون یک حادثه خصوصی از این هشدار اعلام شد.",
+  "Acknowledged because every alert in it is acknowledged.": "تأیید شد، چون همه هشدارهای آن تأیید شده‌اند.",
+  "Acknowledged because every incident in it is acknowledged.": "تأیید شد، چون همه حادثه‌های آن تأیید شده‌اند.",
   "Acknowledged because linked Incident was acknowledged.": "تأیید شد، چون حادثه پیوندشده تأیید شد.",
   "Acknowledged because linked Incident was resolved.": "تأیید شد، چون حادثه پیوندشده برطرف شد.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "تأیید شد، چون حادثه پیوندشده {{incident}} تأیید شد.",

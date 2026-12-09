@@ -2427,6 +2427,7 @@ export class Service extends ProjectReferencesService<Model> {
      * asked for (#12329).
      */
     _cascadeToIncidents: boolean = true,
+    rootCause?: string | undefined,
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
       id: episodeId,
@@ -2479,9 +2480,11 @@ export class Service extends ProjectReferencesService<Model> {
       episodeId: episodeId,
       incidentStateId: incidentState.id,
       notifyOwners: true,
-      rootCause: acknowledgedByUserId
-        ? EPISODE_ACKNOWLEDGED_BY_USER
-        : EPISODE_ACKNOWLEDGED_VIA_API,
+      rootCause:
+        rootCause ||
+        (acknowledgedByUserId
+          ? EPISODE_ACKNOWLEDGED_BY_USER
+          : EPISODE_ACKNOWLEDGED_VIA_API),
       props: {
         isRoot: true,
         userId: acknowledgedByUserId,

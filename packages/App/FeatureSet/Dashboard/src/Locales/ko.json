@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "이 경고에서 인시던트가 선언되어 인지되었습니다.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "이 경고에서 인시던트 {{incident}}이(가) 선언되어 인지되었습니다.",
   "Acknowledged because a private incident was declared from this alert.": "이 경고에서 비공개 인시던트가 선언되어 인지되었습니다.",
+  "Acknowledged because every alert in it is acknowledged.": "포함된 모든 경고가 인지되어 에피소드가 인지되었습니다.",
+  "Acknowledged because every incident in it is acknowledged.": "포함된 모든 인시던트가 인지되어 에피소드가 인지되었습니다.",
   "Acknowledged because linked Incident was acknowledged.": "연결된 인시던트가 인지되어 함께 인지되었습니다.",
   "Acknowledged because linked Incident was resolved.": "연결된 인시던트가 해결되어 인지되었습니다.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "연결된 인시던트 {{incident}}이(가) 인지되어 함께 인지되었습니다.",

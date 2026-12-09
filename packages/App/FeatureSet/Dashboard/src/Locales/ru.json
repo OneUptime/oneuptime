@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "Подтверждено, так как из этого оповещения объявлен инцидент.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "Подтверждено, так как из этого оповещения объявлен инцидент {{incident}}.",
   "Acknowledged because a private incident was declared from this alert.": "Подтверждено, так как из этого оповещения объявлен приватный инцидент.",
+  "Acknowledged because every alert in it is acknowledged.": "Подтверждён, так как все оповещения в нём подтверждены.",
+  "Acknowledged because every incident in it is acknowledged.": "Подтверждён, так как все инциденты в нём подтверждены.",
   "Acknowledged because linked Incident was acknowledged.": "Подтверждено, так как связанный инцидент подтверждён.",
   "Acknowledged because linked Incident was resolved.": "Подтверждено, так как связанный инцидент устранён.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "Подтверждено, так как связанный инцидент {{incident}} подтверждён.",

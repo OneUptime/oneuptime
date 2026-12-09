@@ -2419,6 +2419,8 @@
   "Acknowledged because Incident was declared from this alert.": "Bekræftet, fordi en hændelse blev erklæret fra denne advarsel.",
   "Acknowledged because Incident {{incident}} was declared from this alert.": "Bekræftet, fordi hændelse {{incident}} blev erklæret fra denne advarsel.",
   "Acknowledged because a private incident was declared from this alert.": "Bekræftet, fordi en privat hændelse blev erklæret fra denne advarsel.",
+  "Acknowledged because every alert in it is acknowledged.": "Bekræftet, fordi alle advarsler i den er bekræftet.",
+  "Acknowledged because every incident in it is acknowledged.": "Bekræftet, fordi alle hændelser i den er bekræftet.",
   "Acknowledged because linked Incident was acknowledged.": "Bekræftet, fordi den tilknyttede hændelse blev bekræftet.",
   "Acknowledged because linked Incident was resolved.": "Bekræftet, fordi den tilknyttede hændelse blev løst.",
   "Acknowledged because linked Incident {{incident}} was acknowledged.": "Bekræftet, fordi den tilknyttede hændelse {{incident}} blev bekræftet.",
