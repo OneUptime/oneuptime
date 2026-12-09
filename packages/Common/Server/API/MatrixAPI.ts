@@ -406,73 +406,14 @@ export default class MatrixAPI {
      * (`/_matrix/app/v1/transactions/:txnId`) and `/transactions/:txnId`
      * so operators can set `url: https://oneuptime.internal/api/matrix/appservice/<projectId>`.
      */
-    const handleAppserviceTransaction: (
-      req: ExpressRequest,
-      res: ExpressResponse,
-    ) => Promise<void> = async (
-      req: ExpressRequest,
-      res: ExpressResponse,
-    ): Promise<void> => {
-      try {
-        const rawProjectId: string = req.params["projectId"] || "";
-        const txnId: string = req.params["txnId"] || "";
-
-        if (!rawProjectId || !txnId) {
-          throw new BadDataException(
-            "Project ID and transaction ID are required.",
-          );
-        }
-
-        let projectId: ObjectID;
-
-        try {
-          projectId = new ObjectID(rawProjectId);
-        } catch {
-          throw new BadDataException("Invalid project ID.");
-        }
-
-        const providedHsToken: string | undefined =
-          MatrixAPI.extractHsTokenFromRequest(req);
-        const body: JSONObject = (req.body || {}) as JSONObject;
-        const rawEvents: unknown = body["events"];
-        const events: Array<MatrixAppserviceEvent> = Array.isArray(rawEvents)
-          ? (rawEvents as Array<MatrixAppserviceEvent>)
-          : [];
-
-        const outcome: MatrixTransactionOutcome =
-          await MatrixActions.handleTransaction({
-            projectId: projectId,
-            txnId: txnId,
-            providedHsToken: providedHsToken,
-            events: events,
-          });
-
-        res.status(200).json({
-          processed: outcome.processedEvents,
-          executed: outcome.executedCommands,
-          duplicate: outcome.duplicate,
-        });
-      } catch (err) {
-        if (err instanceof NotAuthorizedException) {
-          res.status(401).json({
-            errcode: "M_UNKNOWN_TOKEN",
-            error: err.message,
-          });
-          return;
-        }
-
-        return Response.sendErrorResponse(req, res, err as Exception);
-      }
-    };
-
     router.put(
       "/matrix/appservice/:projectId/_matrix/app/v1/transactions/:txnId",
-      handleAppserviceTransaction,
+      MatrixAPI.handleAppserviceTransaction,
     );
 
     router.put(
       "/matrix/appservice/:projectId/transactions/:txnId",
-      handleAppserviceTransaction,
+      MatrixAPI.handleAppserviceTransaction,
     );
 
     return router;
@@ -501,6 +442,71 @@ export default class MatrixAPI {
     }
 
     return undefined;
+  }
+
+  /*
+   * A transaction of events the homeserver PUTs to the Appservice, checked
+   * against the project's hs_token (MatrixActions). It is no connect
+   * callback: the homeserver reads its answer, so it answers for itself, in
+   * Matrix's own form when the hs_token is not the project's. It is kept out
+   * of the routes in getRouter, where everything after a connect callback's
+   * registration, up to the next one, is read as that callback's own
+   * (Tests/Server/API/ConnectCallbacksAskAgain).
+   */
+  private static async handleAppserviceTransaction(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    try {
+      const rawProjectId: string = req.params["projectId"] || "";
+      const txnId: string = req.params["txnId"] || "";
+
+      if (!rawProjectId || !txnId) {
+        throw new BadDataException(
+          "Project ID and transaction ID are required.",
+        );
+      }
+
+      let projectId: ObjectID;
+
+      try {
+        projectId = new ObjectID(rawProjectId);
+      } catch {
+        throw new BadDataException("Invalid project ID.");
+      }
+
+      const providedHsToken: string | undefined =
+        MatrixAPI.extractHsTokenFromRequest(req);
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const rawEvents: unknown = body["events"];
+      const events: Array<MatrixAppserviceEvent> = Array.isArray(rawEvents)
+        ? (rawEvents as Array<MatrixAppserviceEvent>)
+        : [];
+
+      const outcome: MatrixTransactionOutcome =
+        await MatrixActions.handleTransaction({
+          projectId: projectId,
+          txnId: txnId,
+          providedHsToken: providedHsToken,
+          events: events,
+        });
+
+      res.status(200).json({
+        processed: outcome.processedEvents,
+        executed: outcome.executedCommands,
+        duplicate: outcome.duplicate,
+      });
+    } catch (err) {
+      if (err instanceof NotAuthorizedException) {
+        res.status(401).json({
+          errcode: "M_UNKNOWN_TOKEN",
+          error: err.message,
+        });
+        return;
+      }
+
+      return Response.sendErrorResponse(req, res, err as Exception);
+    }
   }
 
   private static async assertMaySendSignInLink(
