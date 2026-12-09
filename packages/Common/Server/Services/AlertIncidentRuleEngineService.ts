@@ -765,13 +765,19 @@ class AlertIncidentRuleEngineServiceClass {
     return parts.join("|") || "default";
   }
 
+  /*
+   * Every key an open incident of the alert's group can be stored with
+   * (getGroupingKeyToStore): as built, and with the title hashed - declared
+   * from a private alert. Each fitted to the key's column, as the incident's
+   * own key was stored.
+   */
   private getGroupingKeysToMatch(
     alert: Alert,
     rule: AlertIncidentRule,
     groupingKey: string,
   ): Array<string> {
     if (!rule.groupByAlertTitle || !alert.title || !alert.projectId) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
     const hashedKey: string = EpisodeGroupingKey.hashTitle({
@@ -781,12 +787,26 @@ class AlertIncidentRuleEngineServiceClass {
     });
 
     if (hashedKey === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, hashedKey];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(hashedKey),
+    ];
   }
 
+  /*
+   * The grouping key the incident is declared with: a private alert's title
+   * in it only hashed, as the alert episode engine stores it. Either is
+   * fitted to the key's column (Incident.alertIncidentGroupingKey, 500
+   * characters), as the episode engines fit theirs (#12125): a key built
+   * from a long title, or many labels, came to more, and the incident was
+   * refused, so the rule declared none. A key that fits is stored as built,
+   * as every key always was, so the incidents declared before still match
+   * their group; a longer one as its SHA-256 hash
+   * (EpisodeGroupingKey.fitToColumn), the same for every alert of the group.
+   */
   private getGroupingKeyToStore(
     alert: Alert,
     rule: AlertIncidentRule,
@@ -798,14 +818,16 @@ class AlertIncidentRuleEngineServiceClass {
       alert.title &&
       alert.projectId
     ) {
-      return EpisodeGroupingKey.hashTitle({
-        groupingKey: groupingKey,
-        projectId: alert.projectId,
-        title: alert.title,
-      });
+      return EpisodeGroupingKey.fitToColumn(
+        EpisodeGroupingKey.hashTitle({
+          groupingKey: groupingKey,
+          projectId: alert.projectId,
+          title: alert.title,
+        }),
+      );
     }
 
-    return groupingKey;
+    return EpisodeGroupingKey.fitToColumn(groupingKey);
   }
 
   /*

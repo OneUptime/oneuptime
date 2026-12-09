@@ -9887,9 +9887,11 @@ const LONG_TITLE_ALERT_PAGE: EventPage = {
  * The header is 324px wide inside its border on a 390px phone, 414px beside
  * the side menu at 768px, 618px at 1024px and 874px at 1280px. With Post
  * Update / Add Note in the hero (#11674), a created alert's four buttons
- * need 58rem (928px) beside its pills, so they stay under the title up to
- * 1280px; a resolved alert's two buttons and a created incident's three
- * buttons move beside the pills once their computed besideFrom fits.
+ * need 58rem (928px) beside its pills, and a created alert episode's - the
+ * same four since #13428, beside a shorter number - 56rem (896px), so both
+ * stay under the title up to 1280px; a resolved alert's two buttons and a
+ * created incident's three buttons move beside the pills once their
+ * computed besideFrom fits.
  */
 const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
   {
@@ -9899,6 +9901,30 @@ const HERO_LAYOUT_CASES: ReadonlyArray<HeroLayoutCase> = [
     query: CREATED_ALERT.query,
     labels: ALL_CREATED_ALERT_ACTIONS,
     besideFrom: "58rem",
+    rows: {
+      390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
+      768: [
+        ["Acknowledge", "Resolve"],
+        [DECLARE_INCIDENT, "Add Note"],
+      ],
+      1024: [ALL_CREATED_ALERT_ACTIONS],
+      1280: [ALL_CREATED_ALERT_ACTIONS],
+    },
+    besideAt: [],
+  },
+  {
+    /*
+     * An alert episode's header offers what an alert's does since #13428 -
+     * Declare Incident escalates every alert in it into one incident - and
+     * its four buttons wrap as an alert's four do.
+     */
+    title: "created alert episode",
+    screenshot: "alert-episode-hero-created",
+    eventPage: ALERT_EPISODE_PAGE,
+    query: "state=created",
+    labels: ALL_CREATED_ALERT_ACTIONS,
+    // Less than the alert's 58rem: its number, #7, is shorter than #311.
+    besideFrom: "56rem",
     rows: {
       390: [["Acknowledge", "Resolve"], [DECLARE_INCIDENT], ["Add Note"]],
       768: [
@@ -10161,8 +10187,12 @@ const HEADER_KINDS: ReadonlyArray<HeaderKind> = [
     screenshot: "alert-episode",
     eventPage: ALERT_EPISODE_PAGE,
     query: "state=created",
-    // Acknowledge, Resolve, and Add Note.
-    buttonCount: 3,
+    /*
+     * Acknowledge, Resolve, Declare Incident - which escalates the
+     * episode's alerts into one incident (#13428), as an alert's header
+     * does - and Add Note.
+     */
+    buttonCount: 4,
   },
   {
     name: "a scheduled maintenance event's",
@@ -12300,6 +12330,13 @@ test.describe("episode overviews", () => {
       eventPage === INCIDENT_EPISODE_PAGE ? "incident" : "alert";
     const postUpdateAction: string =
       eventPage === INCIDENT_EPISODE_PAGE ? "Post Update" : "Add Note";
+    /*
+     * An alert episode's header escalates its alerts into one incident
+     * (#13428) whatever state it is in, as an alert's header does: after
+     * its state actions, before Add Note.
+     */
+    const declareIncident: Array<string> =
+      eventPage === ALERT_EPISODE_PAGE ? [DECLARE_INCIDENT] : [];
 
     test(`${eventPage.name} hero and stat bar`, async ({
       page,
@@ -12310,7 +12347,7 @@ test.describe("episode overviews", () => {
       await expectHero(page, eventPage);
       await expect(
         page.getByRole("group", { name: "Event actions" }).getByRole("button"),
-      ).toHaveText([postUpdateAction]);
+      ).toHaveText([...declareIncident, postUpdateAction]);
       expect(await statCells(page, eventPage.statBar)).toEqual(eventPage.stats);
       await expectAbove(
         hero(page),
@@ -12473,6 +12510,7 @@ test.describe("episode overviews", () => {
       });
       await expect(actions.getByRole("button")).toHaveText([
         "Resolve",
+        ...declareIncident,
         postUpdateAction,
       ]);
       await expect(page.locator("#episode-resolve-btn")).toBeVisible();
@@ -12493,7 +12531,10 @@ test.describe("episode overviews", () => {
         .click();
       await expect(dialog).toHaveCount(0);
 
-      await expect(actions.getByRole("button")).toHaveText([postUpdateAction]);
+      await expect(actions.getByRole("button")).toHaveText([
+        ...declareIncident,
+        postUpdateAction,
+      ]);
       await expectRenderedText(
         heroChips(page),
         `Resolved ${eventPage.severity || ""}`,
