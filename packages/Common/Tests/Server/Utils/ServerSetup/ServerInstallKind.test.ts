@@ -139,7 +139,7 @@ describe("how the server was installed", () => {
     const helpers: string = fs.readFileSync(
       path.join(
         REPOSITORY,
-        "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
       ),
       "utf8",
     );

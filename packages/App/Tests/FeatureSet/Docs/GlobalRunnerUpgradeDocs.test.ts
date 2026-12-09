@@ -116,7 +116,7 @@ describe("the note is true to the install", () => {
      * the copy the cluster keeps, else a new random one.
      */
     const generated: string = source(
-      "HelmChart/Public/oneuptime/templates/_secrets.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_secrets.tpl",
     );
     expect(generated).toContain(
       '{{- $keys = append $keys (dict "key" "global-runner-key" "setting" "globalRunner.key") -}}',

@@ -136,7 +136,13 @@ const replaceEvery: (text: string, find: string, put: string) => string = (
  */
 const renderRuleSelector: () => string = (): string => {
   const helpers: string = fs.readFileSync(
-    path.join(CHART_DIRECTORY, "templates", "_metrics.tpl"),
+    path.join(
+      CHART_DIRECTORY,
+      "charts",
+      "oneuptime-partials",
+      "templates",
+      "_metrics.tpl",
+    ),
     "utf8",
   );
   const definition: RegExpMatchArray | null = helpers.match(

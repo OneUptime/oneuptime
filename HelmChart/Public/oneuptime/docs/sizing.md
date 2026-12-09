@@ -46,8 +46,8 @@ slow them. On `small` the worker runs them with the rest. Set
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting
 you give yourself wins over the profile's. Every number each profile sets is
-in [templates/_scale-profiles.tpl](../templates/_scale-profiles.tpl), the one
-place the chart defines them.
+in [_scale-profiles.tpl](../charts/oneuptime-partials/templates/_scale-profiles.tpl),
+the one place the chart defines them.
 
 No profile makes the databases highly available by itself: PostgreSQL,
 ClickHouse and Valkey stay single pods, and a node drain stops OneUptime until
@@ -135,7 +135,7 @@ page has the same table, with what makes each database grow.
 ClickHouse's volume is the telemetry a day ÷ 3 (logs compress about 5:1 and
 metrics about 2:1) × (the days kept + 1, for the day on disk before each
 midnight's deletion) × 1.3, for merges and growth
-([templates/_scale-profiles.tpl](../templates/_scale-profiles.tpl),
+([_scale-profiles.tpl](../charts/oneuptime-partials/templates/_scale-profiles.tpl),
 `oneuptime.scale.telemetryStorage`). That is a formula, not a measured
 install: watch the disk (Admin Dashboard > Health > Capacity) and adjust.
 The `large` and `petabyte` rows need `highAvailability: true` on a new
@@ -272,7 +272,7 @@ ClickHouse's volume has no room for half again as much as its data settles
 at, `--set clickhouse.persistence.size=<size>`
 (`clickhouseOperator.altinity.persistence.size` on the Altinity operator).
 The chart tells the app which profile runs and the size of ClickHouse's
-volume ([templates/_capacity-plan.tpl](../templates/_capacity-plan.tpl)).
+volume ([_capacity-plan.tpl](../charts/oneuptime-partials/templates/_capacity-plan.tpl)).
 
 Moving up changes no data: pods, autoscaling and pool sizes follow the new
 profile on the next `helm upgrade`. Two things deliberately do not:

@@ -510,7 +510,7 @@ describe("the keys and passwords the checklist says to keep", () => {
    * list once its keys are made. templates/secrets.yaml writes every one.
    */
   const template: string = repoFile(
-    "HelmChart/Public/oneuptime/templates/_secrets.tpl",
+    "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_secrets.tpl",
   );
   const ADDED: string = "{{- $secrets = append $secrets ";
 

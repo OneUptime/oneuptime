@@ -119,6 +119,19 @@ from it (`helm pull --untar` of the published chart packages the same lock).
 [`Tests/Ops/HelmChartLock.test.js`](../Tests/Ops/HelmChartLock.test.js) fails
 until the lock matches.
 
+The chart's partials, the named templates (`_*.tpl`) its templates include,
+are a library subchart of their own: `charts/oneuptime-partials`, kept
+unpacked in `charts/` and listed in `Chart.yaml` with no repository. Helm keeps
+each release in a Secret, which Kubernetes refuses past 1 MiB, with every
+template and file of the chart in it but none of its subcharts, so the
+partials are in no release (#13471). They render as they did, since each
+template calls them with its own values, release and files. Put a new partial
+in `charts/oneuptime-partials/templates/`, never in `templates/`:
+[`Tests/Ops/HelmChartPartialsLibrary.test.js`](../Tests/Ops/HelmChartPartialsLibrary.test.js)
+fails otherwise, and
+[`Tests/Ops/HelmReleaseSecretSize.test.js`](../Tests/Ops/HelmReleaseSecretSize.test.js)
+holds each release to its budget.
+
 ## Marketplace editions
 
 Self-hosted OneUptime Enterprise is also sold on AWS Marketplace (Amazon EKS),

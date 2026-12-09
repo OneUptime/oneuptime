@@ -251,7 +251,7 @@ describe("the Helm chart", () => {
     fs.readFileSync(path.join(CHART, "values.schema.json"), "utf8"),
   );
   const helpers: string = fs.readFileSync(
-    path.join(CHART, "templates/_helpers.tpl"),
+    path.join(CHART, "charts/oneuptime-partials/templates/_helpers.tpl"),
     "utf8",
   );
 

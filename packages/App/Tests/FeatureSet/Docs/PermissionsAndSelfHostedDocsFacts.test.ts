@@ -85,7 +85,7 @@ const SOURCES: Record<string, string> = {
   compose: "docker-compose.yml",
   chartValues: `${CHART}/values.yaml`,
   chartSchema: `${CHART}/values.schema.json`,
-  chartHelpers: `${CHART}/templates/_helpers.tpl`,
+  chartHelpers: `${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   ingressConfig: "packages/Nginx/default.conf.template",
   environmentConfig: `${COMMON_SERVER}/EnvironmentConfig.ts`,

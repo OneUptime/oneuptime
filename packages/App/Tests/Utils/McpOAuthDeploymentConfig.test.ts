@@ -247,7 +247,7 @@ describe("docker-compose.base.yml", () => {
 
 describe("Helm chart", () => {
   const helpers: string = readRepoFile(
-    "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+    "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
   );
   const values: string = readRepoFile("HelmChart/Public/oneuptime/values.yaml");
 
@@ -432,7 +432,7 @@ describe("the names are the ones the code reads", () => {
      * text, but only by the grace of the YAML-to-env conversion.
      */
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
 
     for (const name of SWITCHES) {

@@ -220,22 +220,56 @@ describe("each published chart's Chart.lock", () => {
     },
   );
 
+  /*
+   * A dependency with no repository is a chart kept unpacked in charts/, in a
+   * folder of its name, where helm dependency build looks for it: the oneuptime
+   * chart's partials, a library subchart (#13471).
+   */
   test.each(charts.map((chart) => [chart.name, chart]))(
-    "%s: charts/ holds the archive of each locked version, and no other",
+    "%s: charts/ holds the archive of each locked version, and no other, and each locked chart of no repository unpacked",
     (name, chart) => {
       const chartsDir = path.join(chart.dir, "charts");
-      const archives = fs.existsSync(chartsDir)
-        ? fs
-            .readdirSync(chartsDir)
-            .filter((file) => {
-              return file.endsWith(".tgz");
-            })
-            .sort()
+      const entries = fs.existsSync(chartsDir)
+        ? fs.readdirSync(chartsDir, { withFileTypes: true })
         : [];
+      const archives = entries
+        .filter((entry) => {
+          return entry.isFile() && entry.name.endsWith(".tgz");
+        })
+        .map((entry) => {
+          return entry.name;
+        })
+        .sort();
+      const unpacked = entries
+        .filter((entry) => {
+          return entry.isDirectory();
+        })
+        .map((entry) => {
+          const subchart = readYaml(
+            path.join(chartsDir, entry.name, "Chart.yaml"),
+          );
+          return `${entry.name}/: ${subchart.name} ${subchart.version}`;
+        })
+        .sort();
+      const fromRepository = (dependency) => {
+        return dependency.repository !== "";
+      };
+
       expect(archives).toEqual(
         chart.lock.dependencies
+          .filter(fromRepository)
           .map((dependency) => {
             return `${dependency.name}-${dependency.version}.tgz`;
+          })
+          .sort(),
+      );
+      expect(unpacked).toEqual(
+        chart.lock.dependencies
+          .filter((dependency) => {
+            return !fromRepository(dependency);
+          })
+          .map((dependency) => {
+            return `${dependency.name}/: ${dependency.name} ${dependency.version}`;
           })
           .sort(),
       );

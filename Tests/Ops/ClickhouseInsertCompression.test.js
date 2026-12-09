@@ -178,7 +178,13 @@ describe("the Helm chart", () => {
     expect(files).toEqual(
       expect.arrayContaining([
         path.join("HelmChart/Public/oneuptime", "values.yaml"),
-        path.join("HelmChart/Public/oneuptime", "templates", "_helpers.tpl"),
+        path.join(
+          "HelmChart/Public/oneuptime",
+          "charts",
+          "oneuptime-partials",
+          "templates",
+          "_helpers.tpl",
+        ),
       ]),
     );
   });

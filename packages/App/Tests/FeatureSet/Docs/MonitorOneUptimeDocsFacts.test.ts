@@ -520,7 +520,13 @@ interface AlertRule {
 // The selector the chart's rules start with, for a release in a namespace.
 function renderRuleSelector(): string {
   const helpers: string = fs.readFileSync(
-    path.join(CHART_DIR, "templates", "_metrics.tpl"),
+    path.join(
+      CHART_DIR,
+      "charts",
+      "oneuptime-partials",
+      "templates",
+      "_metrics.tpl",
+    ),
     "utf8",
   );
   const definition: RegExpMatchArray | null = helpers.match(

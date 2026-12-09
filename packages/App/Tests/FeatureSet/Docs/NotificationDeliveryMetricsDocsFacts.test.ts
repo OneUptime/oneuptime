@@ -1904,7 +1904,7 @@ describe("turning them on", () => {
     );
     const exporter: string = yamlBlock(values, "openTelemetryExporter");
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const common: string = helpers.slice(
       helpers.indexOf('{{- define "oneuptime.env.common" }}'),
@@ -1933,7 +1933,9 @@ describe("turning them on", () => {
       '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}\n',
     );
     expect(
-      readRepoFile("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+      readRepoFile(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_integrations.tpl",
+      ),
     ).toContain(
       '{{- $exporter := $values.openTelemetryExporter | default dict -}}\n{{- $credentials = append $credentials (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" $exporter.headers ',
     );
@@ -2016,7 +2018,7 @@ describe("turning them on", () => {
       readRepoFile("HelmChart/Public/oneuptime/values.schema.json"),
     );
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const common: string = helpers.slice(
       helpers.indexOf('{{- define "oneuptime.env.common" }}'),

@@ -39,9 +39,9 @@ const VARIABLES = {
 };
 
 function codeDefault(rate) {
-  const match = read("packages/Common/Types/Billing/PayAsYouGoPricing.ts").match(
-    new RegExp(`\\b${rate}: ([0-9._]+),`),
-  );
+  const match = read(
+    "packages/Common/Types/Billing/PayAsYouGoPricing.ts",
+  ).match(new RegExp(`\\b${rate}: ([0-9._]+),`));
 
   return Number(match[1].replace(/_/g, ""));
 }
@@ -54,7 +54,13 @@ describe("the watched table rates", () => {
     fs.readFileSync(path.join(CHART, "values.schema.json"), "utf8"),
   ).properties.billing.properties.watchedTables.properties;
   const helpers = fs.readFileSync(
-    path.join(CHART, "templates", "_helpers.tpl"),
+    path.join(
+      CHART,
+      "charts",
+      "oneuptime-partials",
+      "templates",
+      "_helpers.tpl",
+    ),
     "utf8",
   );
   const common = helpers.slice(
