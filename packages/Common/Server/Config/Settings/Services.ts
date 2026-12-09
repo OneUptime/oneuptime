@@ -105,13 +105,20 @@ const ServicesSettings: SettingGroupDefinition = {
       readBy: [SettingReader.Ingress],
       helm: "nginx.sslProtocols",
       template: {
-        value: "TLSv1.2 TLSv1.3",
+        /*
+         * Empty, as the ingress and Compose take it, rather than "TLSv1.2
+         * TLSv1.3": the steps that still export config.env with xargs split
+         * a value at its spaces (Tests/Ops/WithConfig.test.js).
+         */
+        value: "",
         isNewBlock: true,
         comment: [
           "TLS protocol versions accepted by the ingress on HTTPS ports (custom-domain",
           "status pages, and HOST with PROVISION_SSL=true or SSL_CERTIFICATE_FILE).",
-          'Defaults to "TLSv1.2 TLSv1.3"; set to "TLSv1.3" for strict TLS 1.3-only',
-          "deployments. Deprecated protocols (TLS 1.0/1.1, SSLv3) are never enabled.",
+          'Empty, it accepts TLS 1.2 and TLS 1.3 ("TLSv1.2 TLSv1.3"); set to TLSv1.3',
+          "for strict TLS 1.3-only deployments. Deprecated protocols (TLS 1.0/1.1,",
+          'SSLv3) are never enabled. Empty rather than "TLSv1.2 TLSv1.3" here: the',
+          "steps that still export config.env with xargs split a value at its spaces.",
         ],
       },
     },

@@ -27,6 +27,10 @@ import { getJestSpyOn } from "../../Spy";
  * read on the Form itself; and a reader the forms list is refused to still
  * sees the attached forms. The card, the picker and the notices are the
  * real ones; only the network and the permission gate are stubbed.
+ *
+ * Who can open the page - for the notice on a form that asks visitors to
+ * sign in - came from a second read of the same status page, through
+ * useStatusPageAccess. The card asks for those columns in its one read now.
  */
 
 const getItemMock: MockFunction = getJestMockFunction();
@@ -51,6 +55,7 @@ import StatusPageFormsCopy, {
   STATUS_PAGE_FORMS_CARD_TEST_ID,
   STATUS_PAGE_FORMS_PICKER_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageFormsCopy";
+import { STATUS_PAGE_ACCESS_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/useStatusPageAccess";
 import Form from "../../../Models/DatabaseModels/Form";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import { JSONObject } from "../../../Types/JSON";
@@ -245,6 +250,26 @@ describe("a status page's Forms card", () => {
     expect(
       screen.getByTestId(STATUS_PAGE_FORMS_PICKER_TEST_ID),
     ).toHaveTextContent("Request Access");
+  });
+
+  test("reads the status page once: the forms it attaches, and who can open it, together", async () => {
+    await renderCard();
+
+    expect(getItemMock).toHaveBeenCalledTimes(1);
+
+    const request: { modelType: unknown; id: ObjectID; select: JSONObject } =
+      getItemMock.mock.calls[0]![0] as {
+        modelType: unknown;
+        id: ObjectID;
+        select: JSONObject;
+      };
+
+    expect(request.modelType).toBe(StatusPage);
+    expect(request.id.toString()).toBe(STATUS_PAGE_ID);
+    expect(request.select).toEqual({
+      ...(STATUS_PAGE_ACCESS_SELECT as JSONObject),
+      forms: { _id: true, name: true },
+    });
   });
 
   test("warns of an attached form that is turned off, and of one that asks visitors to sign in on a page anyone can open", async () => {

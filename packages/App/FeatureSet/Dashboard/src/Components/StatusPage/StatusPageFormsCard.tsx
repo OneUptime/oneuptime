@@ -51,8 +51,9 @@ import StatusPageFormsCopy, {
   STATUS_PAGE_FORMS_CARD_TEST_ID,
   STATUS_PAGE_FORMS_PICKER_TEST_ID,
 } from "./StatusPageFormsCopy";
-import useStatusPageAccess, {
-  StatusPageAccessRead,
+import {
+  getAccessOfStatusPage,
+  STATUS_PAGE_ACCESS_SELECT,
 } from "./useStatusPageAccess";
 
 /*
@@ -363,9 +364,6 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
 const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const accessRead: StatusPageAccessRead = useStatusPageAccess(
-    props.statusPageId,
-  );
   const [statusPage, setStatusPage] = useState<StatusPage | null>(null);
   const [projectForms, setProjectForms] = useState<Array<Form>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -394,8 +392,14 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
              * (a status page role may not): the server refuses the whole
              * read if they are asked for here, so they come from the
              * forms list below, read on the Form itself.
+             *
+             * And who can open the page, for the notice on a form that
+             * asks visitors to sign in: the columns useStatusPageAccess
+             * reads it from, which the roles that read the page's forms
+             * read too, asked for in this read rather than a second one.
              */
             select: {
+              ...STATUS_PAGE_ACCESS_SELECT,
               forms: {
                 _id: true,
                 name: true,
@@ -455,9 +459,10 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
       return <ErrorMessage message={error || "Status page not found."} />;
     }
 
+    const access: StatusPageAccess | undefined =
+      getAccessOfStatusPage(statusPage);
     const hasPrivateUserSession: boolean =
-      accessRead.access === undefined ||
-      accessRead.access === StatusPageAccess.SignIn;
+      access === undefined || access === StatusPageAccess.SignIn;
 
     return (
       <StatusPageFormsPicker

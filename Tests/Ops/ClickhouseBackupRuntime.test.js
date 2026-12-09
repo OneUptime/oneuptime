@@ -50,6 +50,7 @@ const { spawnSync } = require("child_process");
 const {
   withoutRegistryPrefix,
 } = require("../../Scripts/Install/ImageRegistry");
+const { copyBackupScriptFiles } = require("./Utils/BackupScriptFiles");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
@@ -319,22 +320,8 @@ describeRuntime(
       for (const file of ["backup.sh", "restore.sh"]) {
         fs.copyFileSync(path.join(REPO_ROOT, file), path.join(directory, file));
       }
-      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
-        recursive: true,
-      });
-      for (const file of [
-        "WithConfig.sh",
-        "BackupDumps.sh",
-        // backup.sh sources it, though nothing here copies a dump off the server (#12899).
-        "BackupOffsite.sh",
-        "BackupClickhouse.sh",
-        "ClearPermissionCaches.sh",
-      ]) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
-      }
+      // What they source and run beside them, as read from them: BackupVerify.sh (#12907) among them.
+      copyBackupScriptFiles(directory);
 
       /*
        * `docker compose` as a running stack answers it: app and probe-1 run
@@ -511,7 +498,8 @@ describeRuntime(
 
     afterAll(() => {
       docker(["rm", "-f", "-v", clickhouseContainer]);
-      docker(["rm", "-f", postgres]);
+      // With its volume: --rm leaves the anonymous volume behind once rm -f removes the container first.
+      docker(["rm", "-f", "-v", postgres]);
       if (directory) {
         fs.rmSync(directory, { recursive: true, force: true });
       }

@@ -17,6 +17,7 @@
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
 const {
   BEGIN,
   DIAGNOSE_FILE,
@@ -26,7 +27,13 @@ const {
   rendererScript,
 } = require("../../Scripts/Install/DiagnoseServerScript");
 const ServerFindings = require("../../Scripts/Install/ServerFindings");
+const {
+  isNpmInstallStep,
+  stepCommand,
+  stepWorkingDirectory,
+} = require("./Utils/WorkflowStep");
 
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SOURCE = fs.readFileSync(DIAGNOSE_FILE, "utf8");
 
 // The node script diagnose.sh hands the app pod.
@@ -212,5 +219,39 @@ describe("diagnose.sh's copy of the doctors' renderer (#12819)", () => {
       "telemetry-ingestion-stopped",
       "telemetry-ingestion-unneeded",
     ]);
+  });
+});
+
+/*
+ * DiagnoseServerScript.js reads the modules with the repository's
+ * typescript, not Tests/Ops's. Ops Config Test, which runs this suite on
+ * every pull request, did not install the repository's dependencies: there
+ * every test above failed on "Cannot find module 'typescript'", while they
+ * passed in any checkout with the root's npm install done.
+ */
+describe("Ops Config Test, which runs this suite on every pull request", () => {
+  test("installs the repository's dependencies, typescript among them, before its jest step", () => {
+    const steps = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github", "workflows", "test.ops.yaml"),
+        "utf8",
+      ),
+    ).jobs.test.steps;
+    const jest = steps.findIndex((step) => {
+      return stepCommand(step) === "cd Tests/Ops && npm run test";
+    });
+    const install = steps.findIndex((step) => {
+      return isNpmInstallStep(step) && stepWorkingDirectory(step) === "";
+    });
+    const root = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+    );
+
+    expect(jest).toBeGreaterThan(-1);
+    expect(install).toBeGreaterThan(-1);
+    expect(install).toBeLessThan(jest);
+    expect(
+      Object.keys({ ...root.dependencies, ...root.devDependencies }),
+    ).toContain("typescript");
   });
 });

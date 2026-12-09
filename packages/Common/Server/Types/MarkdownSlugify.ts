@@ -53,6 +53,84 @@ const slugify: (text: string) => string = (text: string): string => {
 };
 
 /*
+ * What marked reads where a backtick or a "<" starts something (each is
+ * read where the one before it ends; marked's text never runs past either):
+ * a code span (marked's codespan: a run of backticks, then up to a run as
+ * long), whose text is shown as written; a run of backticks no such run
+ * closes, which is text; and an HTML comment (marked's inline comment:
+ * "<!--", then "-->", ">" or "->", or up to the first "-->").
+ */
+const CODE_SPAN: RegExp = /(`+)(?:[^`]|[^`][\s\S]*?[^`])\1(?!`)/y;
+const BACKTICK_RUN: RegExp = /`+/y;
+const INLINE_COMMENT: RegExp = /<!--(?:-?>|[\s\S]*?-->)/y;
+
+/*
+ * The comment the docs renderer shows nothing of (Markdown.isOneHtmlComment,
+ * #12879): one "<!--" and the first "-->" its end. marked's "<!-->" and
+ * "<!--->" are not, and are escaped as text.
+ */
+const ONE_HTML_COMMENT: RegExp = /^<!--(?:(?!-->)[\s\S])*-->$/;
+
+type ReadEndFunction = (pattern: RegExp, text: string, at: number) => number;
+
+// Where what `pattern` reads at `at` ends, or -1 when it reads nothing there.
+const readEnd: ReadEndFunction = (
+  pattern: RegExp,
+  text: string,
+  at: number,
+): number => {
+  pattern.lastIndex = at;
+
+  return pattern.test(text) ? pattern.lastIndex : -1;
+};
+
+type WithoutHtmlCommentsFunction = (heading: string) => string;
+
+/*
+ * A heading as written, without the HTML comments the docs renderer shows
+ * nothing of, read in one walk from its start as marked's lexer reads it:
+ * a comment in a code span, or after a backslash (marked's escape), is text
+ * on the page, and stays. Not a sanitizer: what it returns is escaped next.
+ */
+const withoutHtmlComments: WithoutHtmlCommentsFunction = (
+  heading: string,
+): string => {
+  let text: string = "";
+  let at: number = 0;
+
+  while (at < heading.length) {
+    const character: string = heading.charAt(at);
+    let end: number = at + 1;
+
+    if (character === "\\") {
+      end = Math.min(at + 2, heading.length);
+    } else if (character === "`") {
+      end = readEnd(CODE_SPAN, heading, at);
+
+      if (end === -1) {
+        end = readEnd(BACKTICK_RUN, heading, at);
+      }
+    } else if (character === "<") {
+      const commentEnd: number = readEnd(INLINE_COMMENT, heading, at);
+
+      if (commentEnd !== -1) {
+        if (ONE_HTML_COMMENT.test(heading.slice(at, commentEnd))) {
+          at = commentEnd;
+          continue;
+        }
+
+        end = commentEnd;
+      }
+    }
+
+    text += heading.slice(at, end);
+    at = end;
+  }
+
+  return text;
+};
+
+/*
  * The anchor of a heading, from the heading as it is written in Markdown -
  * what the docs search index, the anchor scripts and the docs tests read.
  *
@@ -64,13 +142,20 @@ const slugify: (text: string) => string = (text: string): string => {
  * the heading would miss it. A bare `&` is escaped the way marked escapes
  * it, so "A & B; C" keeps its "B" as it does on the page. A link in a
  * heading is its text on the page.
+ *
+ * An HTML comment in a heading - "Retry <!-- b > c --> Policy" - is a note
+ * to the people who edit the page: the docs renderer shows nothing of it
+ * (#12879), so it is not part of the heading's text or its anchor
+ * ("retry-policy"), and it is taken out here before the rest is escaped.
+ * Escaped with the rest, it became part of the anchor ("retry-b-c-policy"),
+ * an anchor the page no longer has. A comment in a code span, or after a
+ * backslash, is text on the page, and stays.
  */
 export const slugifyMarkdownHeading: (heading: string) => string = (
   heading: string,
 ): string => {
   return slugify(
-    heading
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    withoutHtmlComments(heading.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"))
       .replace(/&(?!#?\w+;)/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;"),

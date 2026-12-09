@@ -4,6 +4,7 @@ import RuleBaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/R
 import AlertReminderRule from "../../../../Models/DatabaseModels/AlertReminderRule";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import StatusPageMonitorRule from "../../../../Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "../../../../Models/DatabaseModels/StatusPageMonitorGroupRule";
 import ServiceLevelObjectiveMonitorRule from "../../../../Models/DatabaseModels/ServiceLevelObjectiveMonitorRule";
 import NetworkSiteAssignmentRule from "../../../../Models/DatabaseModels/NetworkSiteAssignmentRule";
 import NetworkDeviceAutoImportRule from "../../../../Models/DatabaseModels/NetworkDeviceAutoImportRule";
@@ -330,12 +331,15 @@ describe("ModelForm rule criteria integration", () => {
       "NetworkDeviceAutoImportRule",
       "NetworkSiteAssignmentRule",
       "ServiceLevelObjectiveMonitorRule",
+      // A status page's monitor group rules, as its monitor rules (#13431).
+      "StatusPageMonitorGroupRule",
       "StatusPageMonitorRule",
     ]);
   });
 
   test.each([
     ["StatusPageMonitorRule", new StatusPageMonitorRule()],
+    ["StatusPageMonitorGroupRule", new StatusPageMonitorGroupRule()],
     [
       "ServiceLevelObjectiveMonitorRule",
       new ServiceLevelObjectiveMonitorRule(),

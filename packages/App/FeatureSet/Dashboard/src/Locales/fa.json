@@ -69906,7 +69906,7 @@
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند.",
   "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
   "ATT&CK matrix": "ماتریس ATT&CK",
-  "MQTT Broker URL": "نشانی کارگزار MQTT",
+  "MQTT Broker URL": "نشانی بروکر MQTT",
   "MQTT CA Certificate (PEM)": "گواهی CA برای MQTT (PEM)",
   "MQTT Client Certificate (PEM)": "گواهی کلاینت MQTT (PEM)",
   "MQTT Client ID Prefix": "پیشوند شناسه کلاینت MQTT",

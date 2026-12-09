@@ -142,8 +142,9 @@ jobs:
       - uses: ./.github/actions/setup-gomplate
       # Static/structural tests over the ClickHouse config.d drop-ins, the
       # docker-compose mounts and the backup/restore scripts. No services are
-      # started: beyond the package's own deps this needs only gomplate
-      # (installed above) and docker.
+      # started: beyond the package's own deps and the repository's (both
+      # installed below) this needs only gomplate (installed above) and
+      # docker.
       #
       # The suite also cross-checks the compose ClickHouse drop-in against the
       # Helm values so the two deployment paths cannot silently diverge, which
@@ -161,6 +162,22 @@ jobs:
         uses: ./.github/actions/npm-install
         with:
           working-directory: Tests/Ops
+      # Two suites load a package from the repository's own dependencies,
+      # not from Tests/Ops's: DiagnoseServerScript.test.js runs
+      # Scripts/Install/DiagnoseServerScript.js, which reads the modules it
+      # copies into diagnose.sh with the repository's typescript (#12819),
+      # and DeferredDrops.test.js holds the typeorm that npm run
+      # generate-postgres-migration runs to the column renames it leaves out
+      # (#12888). Without this install they failed here, on "Cannot find
+      # module 'typescript'" and "Cannot resolve module 'typeorm'", though
+      # they passed in any checkout with the root's npm install done. npm ci
+      # leaves the lockfile as it is, and --ignore-scripts skips the root's
+      # prepare, which only sets up git hooks.
+      - name: Install the repository's own dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          command: ci
+          args: --ignore-scripts
       # Both real-Docker tests above build FROM
       # public.ecr.aws/docker/library/node:26-alpine3.24, and public.ecr.aws
       # serves anonymous pullers from a shared data quota that a busy CI window
