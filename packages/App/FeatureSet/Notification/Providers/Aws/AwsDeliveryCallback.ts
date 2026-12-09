@@ -241,6 +241,7 @@ export async function processAwsSmsStatusCallback(data: {
         id: new ObjectID(logIdFromContext),
         select: {
           _id: true,
+          projectId: true,
           status: true,
           userOnCallLogTimelineId: true,
           createdAt: true,
@@ -259,6 +260,7 @@ export async function processAwsSmsStatusCallback(data: {
       },
       select: {
         _id: true,
+        projectId: true,
         status: true,
         userOnCallLogTimelineId: true,
         createdAt: true,
@@ -313,6 +315,7 @@ export async function processAwsSmsStatusCallback(data: {
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
+      projectId: smsLog.projectId,
     });
   }
 

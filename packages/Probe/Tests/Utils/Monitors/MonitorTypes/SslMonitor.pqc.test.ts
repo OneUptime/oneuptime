@@ -38,6 +38,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import { execFileSync } from "child_process";
 import fs from "fs";
+import type { SpyInstance } from "jest-mock";
 import net, { AddressInfo } from "net";
 import os from "os";
 import path from "path";
@@ -45,7 +46,10 @@ import tls from "tls";
 import URL from "Common/Types/API/URL";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import Sleep from "Common/Types/Sleep";
+import MonitorCheckBudget from "../../../../Utils/Monitors/MonitorCheckBudget";
 import SSLMonitor, {
+  DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+  MIN_PQC_PROBE_TIMEOUT_IN_MS,
   SslResponse,
 } from "../../../../Utils/Monitors/MonitorTypes/SslMonitor";
 
@@ -418,4 +422,220 @@ describe("SSLMonitor.ping asks about post-quantum key exchange once per check", 
     expect(response?.supportsPostQuantumKeyExchange).toBe(false);
     expect(running.connectionCount()).toBe(ATTEMPT_CONNECTIONS);
   }, 30000);
+
+  /*
+   * The probe is not started with under MIN_PQC_PROBE_TIMEOUT_IN_MS of its
+   * check left (#13482). A check this short still gives its attempt the
+   * second every attempt is given, and leaves the probe less than that.
+   */
+  test("a check its attempt left under 200 ms keeps the certificate's result, and opens no probe handshake", async () => {
+    if (!runtimeSupportsPqc) {
+      return;
+    }
+
+    const running: RunningServer = await startTlsServer({
+      cert: ecCert,
+      key: ecKey,
+      ecdhCurve: "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1",
+      minVersion: "TLSv1.3",
+    });
+
+    const response: SslResponse | null = await MonitorCheckBudget.run(
+      MIN_PQC_PROBE_TIMEOUT_IN_MS - 1,
+      (): Promise<SslResponse | null> => {
+        return SSLMonitor.ping(
+          URL.fromString(`https://127.0.0.1:${running.port}`),
+          {
+            retry: 0,
+            timeout: new PositiveNumber(5000),
+            isOnlineCheckRequest: true,
+          },
+        );
+      },
+    );
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.isValidCertificate).toBe(false);
+    expect(response?.tlsProtocol).toBe("TLSv1.3");
+    expect(response?.supportsPostQuantumKeyExchange).toBeUndefined();
+    expect(response?.postQuantumKeyExchangeGroup).toBeUndefined();
+    // The attempt's strict handshake, and the one for the certificate's details.
+    expect(running.connectionCount()).toBe(2);
+  }, 30000);
+});
+
+type PqcHandshakeOutcome = "supported" | "rejected" | "indeterminate";
+
+// The probe's own handshake, private to SSLMonitor.
+interface PqcHandshakes {
+  probePqcHandshake: (data: {
+    host: string;
+    port: number;
+    ecdhCurve: string;
+    timeoutInMs: number;
+  }) => Promise<PqcHandshakeOutcome>;
+}
+
+type PostQuantumAnswer = Pick<
+  SslResponse,
+  "supportsPostQuantumKeyExchange" | "postQuantumKeyExchangeGroup"
+>;
+
+/*
+ * The probe runs after the attempt whose result its check keeps, and is not
+ * worth running past the check's time (#13482): each of its handshakes
+ * waits at most what is left of the time for the step's attempts, and none
+ * starts with less than MIN_PQC_PROBE_TIMEOUT_IN_MS of it. It bounded them
+ * with capToTimeLeftInMs, which never gives a wait less than a second, so it
+ * never skipped, and a check whose time was spent still opened its
+ * handshakes, up to a second each.
+ *
+ * Here the handshakes are stubbed, on a clock the test moves: whether each
+ * runs, and what it is given, is what is under test, whatever groups this
+ * runtime's OpenSSL has.
+ */
+describe("SSLMonitor's post-quantum probe keeps within its check's time", () => {
+  const SECOND: number = 1000;
+  // A 1-minute monitor's.
+  const CHECK_BUDGET_IN_MS: number = 54 * SECOND;
+  const START: number = Date.UTC(2026, 11, 9, 10, 0, 0);
+
+  let nowMs: number = START;
+  // How long each stubbed handshake takes, on the test's clock.
+  let handshakeTakesInMs: number = 0;
+  let handshakeTimeouts: Array<number> = [];
+  let handshake: SpyInstance<PqcHandshakes["probePqcHandshake"]>;
+
+  beforeEach(() => {
+    nowMs = START;
+    handshakeTakesInMs = 0;
+    handshakeTimeouts = [];
+
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return nowMs;
+    });
+    jest
+      .spyOn(SSLMonitor, "getSupportedPqcGroups")
+      .mockReturnValue(["X25519MLKEM768", "SecP256r1MLKEM768"]);
+    handshake = jest
+      .spyOn(SSLMonitor as unknown as PqcHandshakes, "probePqcHandshake")
+      .mockImplementation(
+        async (data: { timeoutInMs: number }): Promise<PqcHandshakeOutcome> => {
+          handshakeTimeouts.push(data.timeoutInMs);
+          nowMs += handshakeTakesInMs;
+          return "supported";
+        },
+      );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function probe(
+    timeoutInMs: number = 60 * SECOND,
+  ): Promise<PostQuantumAnswer> {
+    return SSLMonitor.probePostQuantumKeyExchange({
+      host: "pqc.example",
+      port: 443,
+      tlsProtocol: "TLSv1.3",
+      timeoutInMs: timeoutInMs,
+    });
+  }
+
+  // The probe, in a 1-minute monitor's check its attempt left `leftInMs`.
+  function probeWithLeft(leftInMs: number): Promise<PostQuantumAnswer> {
+    return MonitorCheckBudget.run(
+      CHECK_BUDGET_IN_MS,
+      async (): Promise<PostQuantumAnswer> => {
+        nowMs += CHECK_BUDGET_IN_MS - leftInMs;
+        return await probe();
+      },
+    );
+  }
+
+  test("with under 200 ms of its check left, it opens no handshake", async () => {
+    expect(await probeWithLeft(MIN_PQC_PROBE_TIMEOUT_IN_MS - 1)).toEqual({});
+    expect(await probeWithLeft(0)).toEqual({});
+    expect(handshake).not.toHaveBeenCalled();
+  });
+
+  test("past its check's deadline, it opens none either", async () => {
+    expect(await probeWithLeft(-5 * SECOND)).toEqual({});
+    expect(handshake).not.toHaveBeenCalled();
+  });
+
+  test("with 500 ms left, each handshake waits what is left, not a second", async () => {
+    handshakeTakesInMs = 100;
+
+    expect(await probeWithLeft(500)).toEqual({
+      supportsPostQuantumKeyExchange: true,
+      postQuantumKeyExchangeGroup: "X25519MLKEM768",
+    });
+    expect(handshakeTimeouts).toEqual([500, 400]);
+  });
+
+  test("when the time runs out between its handshakes, it says the server takes a hybrid group, without naming it", async () => {
+    handshakeTakesInMs = 350;
+
+    expect(await probeWithLeft(500)).toEqual({
+      supportsPostQuantumKeyExchange: true,
+      postQuantumKeyExchangeGroup: undefined,
+    });
+    expect(handshakeTimeouts).toEqual([500]);
+  });
+
+  test("with time to spare, each handshake keeps its own 2 s", async () => {
+    await probeWithLeft(30 * SECOND);
+
+    expect(handshakeTimeouts).toEqual([
+      DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+      DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+    ]);
+  });
+
+  test("outside a check - a single look at a certificate - only its own 2 s and the caller's timeout bound it", async () => {
+    await probe();
+    await probe(1500);
+
+    expect(handshakeTimeouts).toEqual([
+      DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+      DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+      1500,
+      1500,
+    ]);
+  });
+
+  test("a 1-minute monitor whose attempt left it 150 ms keeps the certificate's result, and asks nothing more", async () => {
+    jest
+      .spyOn(SSLMonitor, "getSslMonitorResponse")
+      .mockImplementation(async (): Promise<SslResponse> => {
+        // The attempt took all but 150 ms of the check's time.
+        nowMs += CHECK_BUDGET_IN_MS - 150;
+
+        return {
+          isOnline: true,
+          isValidCertificate: true,
+          tlsProtocol: "TLSv1.3",
+          failureCause: "",
+        };
+      });
+
+    const response: SslResponse | null = await MonitorCheckBudget.run(
+      CHECK_BUDGET_IN_MS,
+      (): Promise<SslResponse | null> => {
+        return SSLMonitor.ping(URL.fromString("https://pqc.example"), {
+          retry: 0,
+          timeout: new PositiveNumber(60 * SECOND),
+          isOnlineCheckRequest: true,
+        });
+      },
+    );
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.isValidCertificate).toBe(true);
+    expect(response?.supportsPostQuantumKeyExchange).toBeUndefined();
+    expect(response?.postQuantumKeyExchangeGroup).toBeUndefined();
+    expect(handshake).not.toHaveBeenCalled();
+  });
 });

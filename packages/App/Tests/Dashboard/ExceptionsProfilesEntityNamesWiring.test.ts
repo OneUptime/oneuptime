@@ -214,14 +214,15 @@ describe("ExceptionsViewer names every entity chip", () => {
    * The facets name most chips, from Postgres by id: chip ids wait for
    * their first answer, which settles whether it lands or fails. The page
    * read the project's first 10,000 services, hosts and clusters instead,
-   * and named nothing past them (#10921).
+   * and named nothing past them (#10921). The answer is the newest read's:
+   * an older one's names never reach the sidebar (#13476).
    */
   test("chip ids are held until the facets first answer, even when they fail", () => {
     expect(EXCEPTIONS_VIEWER).toContain(
       "const [haveFacetsAnswered, setHaveFacetsAnswered] = useState<boolean>(false);",
     );
     expect(EXCEPTIONS_VIEWER).toMatch(
-      /\} finally \{ setFacetLoading\(false\); setHaveFacetsAnswered\(true\); \}/,
+      /\} finally \{ if \(isNewest\(\)\) \{ setFacetLoading\(false\); setHaveFacetsAnswered\(true\); \} \}/,
     );
     const memoDeps: RegExpMatchArray | null = EXCEPTIONS_VIEWER.match(
       /isKnownIdsPending: !haveFacetsAnswered, \}\); \}, \[([^\]]*)\]\);/,

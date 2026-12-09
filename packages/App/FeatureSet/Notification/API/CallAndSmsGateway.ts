@@ -378,6 +378,7 @@ router.post(
             timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
               smsLog.createdAt,
             ),
+            projectId: smsLog.projectId,
           });
         }
 
@@ -496,6 +497,7 @@ router.post(
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
           callLog.createdAt,
         ),
+        projectId: callLog.projectId,
       });
 
       if (callLog.userOnCallLogTimelineId) {

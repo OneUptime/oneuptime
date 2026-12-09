@@ -69939,5 +69939,7 @@
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besøkende ser en episodes enkelthendelser oppført under den og på siden dens.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøkende ser bare de berørte ressursene på en episode, ikke enkelthendelsene.",
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request til koden er åpen i {{repository}}, men rettelsen ble rullet tilbake: slå den bare sammen hvis du fortsatt vil ha endringen.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Kjører når en canary-kontroll, feilrate, forsinkelse, unntak, SLO, overvåker, utilstrekkelige data eller validering feiler, eller når det den kontrollerer, ikke kan leses."
+  "Remove Forms": "Fjern skjemaer",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Kjører når en canary-kontroll, feilrate, forsinkelse, unntak, SLO, overvåker, utilstrekkelige data eller validering feiler, eller når det den kontrollerer, ikke kan leses.",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Abonnementet ditt omfatter ikke skjemaer på statussider, så besøkende ser ikke disse skjemaene. Du kan fjerne dem, men for å tilknytte skjemaer igjen trenger du {{planName}}-abonnementet."
 }

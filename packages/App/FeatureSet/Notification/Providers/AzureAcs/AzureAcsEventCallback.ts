@@ -275,6 +275,7 @@ export async function processAzureEventGridSmsWebhook(data: {
             id: new ObjectID(tag),
             select: {
               _id: true,
+              projectId: true,
               status: true,
               userOnCallLogTimelineId: true,
               createdAt: true,
@@ -291,6 +292,7 @@ export async function processAzureEventGridSmsWebhook(data: {
           query: { providerMessageId: messageId },
           select: {
             _id: true,
+            projectId: true,
             status: true,
             userOnCallLogTimelineId: true,
             createdAt: true,
@@ -345,6 +347,7 @@ export async function processAzureEventGridSmsWebhook(data: {
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             smsLog.createdAt,
           ),
+          projectId: smsLog.projectId,
         });
       }
 
@@ -534,6 +537,7 @@ export async function processAzureAcsCallEventsWebhook(data: {
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
           callLog.createdAt,
         ),
+        projectId: callLog.projectId,
       });
 
       if (callLog.userOnCallLogTimelineId) {

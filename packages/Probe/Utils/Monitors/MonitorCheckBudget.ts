@@ -220,19 +220,32 @@ export default class MonitorCheckBudget {
     timeoutInMs: number,
     nowMs: number = Date.now(),
   ): number {
-    const state: MonitorCheckBudgetState | undefined = checkBudget.getStore();
-
-    if (!state) {
-      return timeoutInMs;
-    }
-
     return Math.min(
       timeoutInMs,
       Math.max(
         MIN_MONITOR_ATTEMPT_TIMEOUT_IN_MS,
-        Math.floor(state.attemptsDeadlineAtMs - nowMs),
+        MonitorCheckBudget.timeLeftInMs(nowMs),
       ),
     );
+  }
+
+  /*
+   * What is left of the step's time for its attempts, as it is: 0 once it
+   * is up, never raised to MIN_MONITOR_ATTEMPT_TIMEOUT_IN_MS as
+   * capToTimeLeftInMs raises it for a wait the attempt needs. A wait that
+   * may be skipped decides on this - an SSL check's post-quantum probe,
+   * which is not started with less than it needs (#13482) - and is bounded
+   * by it. Outside a check there is no limit: Infinity, to bound a timeout
+   * with, never to wait on. Like capToTimeLeftInMs it starts no attempt.
+   */
+  public static timeLeftInMs(nowMs: number = Date.now()): number {
+    const state: MonitorCheckBudgetState | undefined = checkBudget.getStore();
+
+    if (!state) {
+      return Number.POSITIVE_INFINITY;
+    }
+
+    return Math.max(0, Math.floor(state.attemptsDeadlineAtMs - nowMs));
   }
 
   /*

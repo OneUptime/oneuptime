@@ -69939,5 +69939,7 @@
   "Visitors see an episode's individual incidents listed under it and on its page.": "Los visitantes ven los incidentes individuales de un episodio listados debajo y en su página.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Los visitantes ven solo los recursos afectados en un episodio, no sus incidentes individuales.",
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Hay una pull request al código abierta en {{repository}}, pero la corrección se revirtió: fusiónela solo si todavía quiere el cambio.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Se ejecuta cuando falla una verificación canaria, tasa de error, latencia, excepción, SLO, monitor, datos insuficientes o validación, o cuando no se puede leer lo que comprueba."
+  "Remove Forms": "Quitar formularios",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Se ejecuta cuando falla una verificación canaria, tasa de error, latencia, excepción, SLO, monitor, datos insuficientes o validación, o cuando no se puede leer lo que comprueba.",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Tu plan no incluye formularios en páginas de estado, así que los visitantes no ven estos formularios. Puedes quitarlos, pero para volver a vincular formularios necesitas el plan {{planName}}."
 }

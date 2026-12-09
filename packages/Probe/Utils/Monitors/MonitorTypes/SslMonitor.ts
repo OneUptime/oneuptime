@@ -111,7 +111,15 @@ const PQC_HYBRID_GROUPS: ReadonlyArray<string> = [
   "SecP384r1MLKEM1024",
 ];
 
-const DEFAULT_PQC_PROBE_TIMEOUT_IN_MS: number = 2000;
+// The most each of the post-quantum probe's handshakes waits.
+export const DEFAULT_PQC_PROBE_TIMEOUT_IN_MS: number = 2000;
+
+/*
+ * The least a handshake of the probe is given: one given less would be
+ * indeterminate before it began. With less left of its check, or a shorter
+ * timeout, the probe asks nothing more.
+ */
+export const MIN_PQC_PROBE_TIMEOUT_IN_MS: number = 200;
 
 interface TlsConnectionInfo {
   protocol?: string | undefined;
@@ -1292,12 +1300,22 @@ export default class SSLMonitor {
       return {};
     }
 
+    /*
+     * The probe runs after the attempt whose result its check keeps, and is
+     * not worth running past the check's time (#13482): each handshake
+     * waits at most what is left of it, and none starts with less than
+     * MIN_PQC_PROBE_TIMEOUT_IN_MS. That is the time left as it is, not
+     * capToTimeLeftInMs, which gives a wait the attempt needs at least a
+     * second: with it the probe never skipped, and a check whose time was
+     * spent still opened its handshakes, up to a second each.
+     */
     const boundedTimeoutInMs: number = Math.min(
       DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
-      MonitorCheckBudget.capToTimeLeftInMs(data.timeoutInMs),
+      data.timeoutInMs,
+      MonitorCheckBudget.timeLeftInMs(),
     );
 
-    if (boundedTimeoutInMs < 200) {
+    if (boundedTimeoutInMs < MIN_PQC_PROBE_TIMEOUT_IN_MS) {
       return {};
     }
 
@@ -1334,12 +1352,14 @@ export default class SSLMonitor {
 
     // Identify the highest-preference hybrid group the endpoint accepts.
     for (const group of supportedGroups) {
+      // Within what is left of the check's time, as above.
       const groupTimeoutInMs: number = Math.min(
         DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
-        MonitorCheckBudget.capToTimeLeftInMs(data.timeoutInMs),
+        data.timeoutInMs,
+        MonitorCheckBudget.timeLeftInMs(),
       );
 
-      if (groupTimeoutInMs < 200) {
+      if (groupTimeoutInMs < MIN_PQC_PROBE_TIMEOUT_IN_MS) {
         break;
       }
 

@@ -69939,5 +69939,7 @@
   "Visitors see an episode's individual incidents listed under it and on its page.": "Посетители видят отдельные инциденты эпизода в списке под ним и на его странице.",
   "Visitors see only the affected resources on an episode, not its individual incidents.": "Посетители видят в эпизоде только затронутые ресурсы, а не отдельные инциденты.",
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Pull request к коду открыт в {{repository}}, но исправление откачено: слейте его, только если это изменение всё ещё нужно.",
-  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Выполняется при провале канареечной проверки, превышении ошибок, задержки, исключений, нарушении SLO, монитора, нехватке данных, ошибке валидации или когда проверяемое не удаётся прочитать."
+  "Remove Forms": "Убрать формы",
+  "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Выполняется при провале канареечной проверки, превышении ошибок, задержки, исключений, нарушении SLO, монитора, нехватке данных, ошибке валидации или когда проверяемое не удаётся прочитать.",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ваш тариф не включает формы на страницах статуса, поэтому посетители не видят эти формы. Вы можете убрать их, но чтобы снова привязать формы, нужен тариф {{planName}}."
 }

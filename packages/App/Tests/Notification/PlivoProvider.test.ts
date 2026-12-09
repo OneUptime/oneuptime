@@ -548,4 +548,101 @@ describe("Plivo SMS, Plivo XML Voice, Incoming Call & Delivery Callbacks", () =>
       }),
     );
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447).
+   */
+  test("PlivoDeliveryCallback counts the SMS's and the call's final status for the project of the log it read", async () => {
+    const authToken: string = "plivo-cb-auth-token";
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Plivo,
+        providerConfig: { authId: "MA_CB" },
+        providerSecrets: { authToken },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-t",
+      createdAt: new Date(Date.now() - 400),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      projectId: projectId,
+      status: CallStatus.Calling,
+      statusCallbackToken: "call-t",
+      createdAt: new Date(Date.now() - 800),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const smsUrl: string = `https://oneuptime.example/notification/sms/plivo-status-callback/${smsLogId.toString()}/sms-t`;
+    const smsBody: Record<string, string> = { Status: "failed" };
+
+    await processPlivoSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sms-t",
+      fullUrl: smsUrl,
+      body: smsBody,
+      signatureHeader: computePlivoV3Signature({
+        method: "POST",
+        url: smsUrl,
+        nonce: "n1",
+        authToken,
+        params: smsBody,
+      }),
+      nonce: "n1",
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        status: NotificationDeliveryStatus.Failed,
+        projectId: projectId,
+      }),
+    );
+
+    const callUrl: string = `https://oneuptime.example/notification/call/plivo-status-callback/${callLogId.toString()}/call-t`;
+    const callBody: Record<string, string> = { CallStatus: "busy" };
+
+    await processPlivoCallStatusCallback({
+      callLogIdRaw: callLogId.toString(),
+      token: "call-t",
+      fullUrl: callUrl,
+      body: callBody,
+      signatureHeader: computePlivoV3Signature({
+        method: "POST",
+        url: callUrl,
+        nonce: "n2",
+        authToken,
+        params: callBody,
+      }),
+      nonce: "n2",
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        status: NotificationDeliveryStatus.NotAnswered,
+        projectId: projectId,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
 });

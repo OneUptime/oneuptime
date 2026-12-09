@@ -183,6 +183,88 @@ describe("an attempt's timeout within a check", () => {
   });
 });
 
+/*
+ * A wait that may be skipped - an SSL check's post-quantum probe, after the
+ * attempt whose result its check keeps - decides on the time left as it is
+ * (#13482). capToTimeLeftInMs raises it to a second, for a wait the attempt
+ * needs, so a skip below a second decided on that never happened.
+ */
+describe("the time left for a step's attempts, as it is: under a second too", () => {
+  test("outside a check, no limit: a wait bounded by it keeps its own timeout", () => {
+    expect(MonitorCheckBudget.timeLeftInMs()).toBe(Number.POSITIVE_INFINITY);
+
+    nowMs += 10 * MINUTE;
+    expect(MonitorCheckBudget.timeLeftInMs()).toBe(Number.POSITIVE_INFINITY);
+    expect(Math.min(2 * SECOND, MonitorCheckBudget.timeLeftInMs())).toBe(
+      2 * SECOND,
+    );
+  });
+
+  test("a check with no budget has no limit either", async () => {
+    await inCheck(null, () => {
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(Number.POSITIVE_INFINITY);
+    });
+  });
+
+  test("within a check, what is left, where capToTimeLeftInMs gives at least a second", async () => {
+    await inCheck(54 * SECOND, () => {
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(54 * SECOND);
+
+      nowMs += 20 * SECOND;
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(34 * SECOND);
+      expect(MonitorCheckBudget.capToTimeLeftInMs(60 * SECOND)).toBe(
+        34 * SECOND,
+      );
+
+      nowMs += 34 * SECOND - 150;
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(150);
+      expect(MonitorCheckBudget.capToTimeLeftInMs(60 * SECOND)).toBe(
+        MIN_MONITOR_ATTEMPT_TIMEOUT_IN_MS,
+      );
+    });
+  });
+
+  test("past the deadline, none, however far past", async () => {
+    await inCheck(54 * SECOND, () => {
+      nowMs += 54 * SECOND;
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(0);
+
+      nowMs += 5 * SECOND;
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(0);
+      expect(MonitorCheckBudget.capToTimeLeftInMs(60 * SECOND)).toBe(
+        MIN_MONITOR_ATTEMPT_TIMEOUT_IN_MS,
+      );
+    });
+  });
+
+  test("it is the step's time for its attempts: before the time kept for a traceroute, and a step's share past the check's deadline", async () => {
+    await inCheck(54 * SECOND, () => {
+      MonitorCheckBudget.startStep({
+        stepCount: 1,
+        keepTimeForPathTrace: true,
+      });
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(54 * SECOND - 13_500);
+    });
+
+    nowMs = START;
+
+    await inCheck(54 * SECOND, () => {
+      MonitorCheckBudget.startStep({
+        stepCount: 2,
+        keepTimeForPathTrace: false,
+      });
+      nowMs += 54 * SECOND;
+
+      // The second step still has its share, though the check's time is up.
+      MonitorCheckBudget.startStep({
+        stepCount: 2,
+        keepTimeForPathTrace: false,
+      });
+      expect(MonitorCheckBudget.timeLeftInMs()).toBe(27 * SECOND);
+    });
+  });
+});
+
 describe("a retry within a check", () => {
   test("after a failure at once - a connection refused - every retry still fits", async () => {
     await inCheck(54 * SECOND, () => {

@@ -182,6 +182,7 @@ export async function handleSmppDeliveryReceipt(
       },
       select: {
         _id: true,
+        projectId: true,
         status: true,
         userOnCallLogTimelineId: true,
         createdAt: true,
@@ -234,6 +235,7 @@ export async function handleSmppDeliveryReceipt(
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
           smsLog.createdAt,
         ),
+        projectId: smsLog.projectId,
       });
     }
 
