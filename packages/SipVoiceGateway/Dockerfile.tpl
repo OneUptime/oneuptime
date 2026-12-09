@@ -66,8 +66,12 @@ LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
 LABEL org.opencontainers.image.vendor="OneUptime"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 
-# Install eSpeak-NG alongside the bundled Piper ONNX runtime for offline multilingual TTS
+# Install eSpeak-NG alongside the bundled Piper ONNX runtime for offline multilingual TTS.
+# The base image's own Debian packages are upgraded first, as the Probe's and
+# the Runner's are: the node image lags Debian's security fixes (glibc, PAM,
+# zlib), and the Vulnerability gate fails on every one a newer package fixes.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends espeak-ng ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /voices \
