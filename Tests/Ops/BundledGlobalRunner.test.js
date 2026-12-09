@@ -381,7 +381,9 @@ describe("the bundled global Runner in the Helm chart", () => {
     ).toBe(false);
     expect(values).not.toHaveProperty("runner");
     expect(
-      read("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
     ).not.toContain("ONEUPTIME_RUNNER_KEY");
   });
 });

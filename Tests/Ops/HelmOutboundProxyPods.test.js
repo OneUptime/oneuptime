@@ -29,6 +29,8 @@ const CHART = path.resolve(
   "oneuptime",
 );
 const TEMPLATES = path.join(CHART, "templates");
+// The chart's partials, a library subchart of their own (#13471).
+const PARTIALS = path.join(CHART, "charts", "oneuptime-partials", "templates");
 const HELPER = "oneuptime.env.outboundProxy";
 
 /*
@@ -56,22 +58,24 @@ function read(file) {
   return fs.readFileSync(file, "utf8");
 }
 
-// Every file under templates/, by its path there: "app.yaml", "scale/auto/...".
-function templateFiles(folder = TEMPLATES) {
+// Every file under a templates/, by its path there: "app.yaml", "scale/auto/...".
+function templateFiles(root, folder = root) {
   return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(folder, entry.name);
 
     return entry.isDirectory()
-      ? templateFiles(full)
-      : [path.relative(TEMPLATES, full)];
+      ? templateFiles(root, full)
+      : [path.relative(root, full)];
   });
 }
 
-// The templates whose text holds `text`.
+// The templates and partials ("_helpers.tpl") whose text holds `text`.
 function templatesHolding(text) {
-  return templateFiles()
-    .filter((file) => {
-      return read(path.join(TEMPLATES, file)).includes(text);
+  return [TEMPLATES, PARTIALS]
+    .flatMap((root) => {
+      return templateFiles(root).filter((file) => {
+        return read(path.join(root, file)).includes(text);
+      });
     })
     .sort();
 }
@@ -116,9 +120,9 @@ const LISTS = {
       "probes.<key>.proxy of its own",
     );
   },
-  "templates/_outbound-proxy.tpl": () => {
+  "charts/oneuptime-partials/templates/_outbound-proxy.tpl": () => {
     return listIn(
-      plain(read(path.join(TEMPLATES, "_outbound-proxy.tpl"))),
+      plain(read(path.join(PARTIALS, "_outbound-proxy.tpl"))),
       "every pod that runs OneUptime's code -",
       "probes.<key>.proxy of its own",
     );
@@ -133,7 +137,7 @@ describe("the pods outboundProxy reaches (#13233)", () => {
   });
 
   test("the helper's include in _helpers.tpl is in oneuptime.deployment, which renders the test server alone", () => {
-    const helpers = read(path.join(TEMPLATES, "_helpers.tpl"));
+    const helpers = read(path.join(PARTIALS, "_helpers.tpl"));
     const start = helpers.indexOf('{{- define "oneuptime.deployment" }}');
 
     expect(start).not.toBe(-1);

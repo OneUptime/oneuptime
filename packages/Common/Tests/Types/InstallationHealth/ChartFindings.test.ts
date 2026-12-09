@@ -21,7 +21,7 @@ import { describe, expect, test } from "@jest/globals";
  * helm install and helm upgrade print the chart's warnings once, at the
  * end of their output (NOTES.txt), and Argo CD never shows them. The chart
  * renders the same warnings into a ConfigMap the app mounts
- * (HelmChart/Public/oneuptime/templates/_chart-findings.tpl), and the
+ * (HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_chart-findings.tpl), and the
  * Health page and POST /api/admin/health/doctor list each one: in the
  * chart's words, with its fix and the value to change.
  *

@@ -675,6 +675,61 @@ describeWithHelm("configure.sh and the size", () => {
     },
   );
 
+  /*
+   * The chart's partials, its thresholds among them, are a library subchart
+   * now (#13471). ONEUPTIME_CHART may name a chart from before, which keeps
+   * them in its templates/.
+   */
+  test.each([
+    ["its partials, a library subchart", false, "medium"],
+    ["a chart from before them, in its templates/", true, "medium"],
+  ])(
+    "scale: auto's choice follows the thresholds of %s",
+    (_name, asBefore, profile) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "configure-chart-"));
+      const chart = path.join(dir, "oneuptime");
+      const library = path.join(chart, "charts", "oneuptime-partials");
+
+      try {
+        fs.cpSync(CHART, chart, {
+          recursive: true,
+          filter: (source) => {
+            return !source.startsWith(path.join(CHART, "tests"));
+          },
+        });
+        if (asBefore) {
+          for (const partial of fs.readdirSync(
+            path.join(library, "templates"),
+          )) {
+            fs.renameSync(
+              path.join(library, "templates", partial),
+              path.join(chart, "templates", partial),
+            );
+          }
+          fs.rmSync(library, { recursive: true, force: true });
+          const chartYaml = path.join(chart, "Chart.yaml");
+          const metadata = yaml.load(fs.readFileSync(chartYaml, "utf8"));
+          metadata.dependencies = metadata.dependencies.filter((dependency) => {
+            return dependency.name !== "oneuptime-partials";
+          });
+          fs.writeFileSync(chartYaml, yaml.dump(metadata));
+        }
+
+        const run = runConfigure({
+          cluster: { nodes: nodesShortBy(0, { taints: ["NoSchedule"] }) },
+          env: { ...ANSWERED, ONEUPTIME_SCALE: "", ONEUPTIME_CHART: chart },
+        });
+
+        expectTakenByTheChart(run);
+        expect(run.output).toContain(
+          `scale: auto would choose ${profile} here, from 2 node(s)`,
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("says the nodes of another OS are left out, and counts a node with no OS label as it always did", () => {
     const mixed = runConfigure({
       cluster: {

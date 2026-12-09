@@ -4,8 +4,9 @@
  * What `helm install` prints when the chart's data volumes wait for a
  * default StorageClass the cluster does not have (#12866): the warning
  * oneuptime.storageClass.warning writes, in
- * HelmChart/Public/oneuptime/templates/_storage-class.tpl, for the cluster's
- * classes, none of them the default.
+ * HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/
+ * _storage-class.tpl (the chart's partials, a library subchart, #13471), for
+ * the cluster's classes, none of them the default.
  *
  * NOTES.txt reads the classes with lookup, and helm-unittest's stand-in
  * cluster cannot list a kind it holds none of, so the chart's own suite
@@ -29,6 +30,8 @@ const TEMPLATE = path.resolve(
   "HelmChart",
   "Public",
   "oneuptime",
+  "charts",
+  "oneuptime-partials",
   "templates",
   "_storage-class.tpl",
 );

@@ -364,7 +364,11 @@ describe("the English upgrade notes on the credentials encrypted a day after the
       `{{- $hookEvent := include "oneuptime.migrate.hook" . }}`,
     );
     expect(migrateJob).toContain(`"helm.sh/hook": {{ $hookEvent }}`);
-    expect(source("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toMatch(
+    expect(
+      source(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toMatch(
       /\{\{- else if include "oneuptime\.migrate\.databaseComesLater" \. -\}\}\npost-upgrade\n\{\{- else -\}\}\npre-upgrade\n/,
     );
 

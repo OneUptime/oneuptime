@@ -168,7 +168,9 @@ describe("the note on the bundled Runner's own key", () => {
     const app: string = source("HelmChart/Public/oneuptime/templates/app.yaml");
     expect(app).not.toContain("oneuptime.env.runnerKey");
     expect(
-      source("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+      source(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
     ).not.toContain("ONEUPTIME_RUNNER_SHARED");
   });
 

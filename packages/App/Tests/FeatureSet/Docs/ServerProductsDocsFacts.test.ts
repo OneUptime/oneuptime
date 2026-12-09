@@ -522,9 +522,11 @@ describe("where the starting value is set", () => {
     expect(read("HelmChart/Public/oneuptime/values.yaml")).toMatch(
       /^products:\n {2}onThisServer: everything$/m,
     );
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toContain(
-      "- name: SERVER_PRODUCTS",
-    );
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toContain("- name: SERVER_PRODUCTS");
   });
 
   test("the server reads it", () => {

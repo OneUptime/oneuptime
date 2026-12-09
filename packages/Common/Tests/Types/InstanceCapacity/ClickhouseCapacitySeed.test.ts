@@ -218,7 +218,7 @@ describe("where an installation sets them", () => {
 
   test("the Helm chart passes each value to the server as its variable", () => {
     const helpers: string = readRepositoryFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const values: string = readRepositoryFile(
       "HelmChart/Public/oneuptime/values.yaml",

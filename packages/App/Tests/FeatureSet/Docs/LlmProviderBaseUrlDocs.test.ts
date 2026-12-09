@@ -462,7 +462,7 @@ describe("the guide's account of the Global LLM Provider exemption is LLMService
 
   test("the chart's outboundConnections.blockPrivateNetwork sets DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", () => {
     const helpers: string = fs.readFileSync(
-      path.join(CHART_DIR, "templates/_helpers.tpl"),
+      path.join(CHART_DIR, "charts/oneuptime-partials/templates/_helpers.tpl"),
       "utf8",
     );
 
@@ -747,7 +747,7 @@ describe("every in-page link in the LLM provider guides reaches a heading", () =
 
 describe("the in-cluster vLLM Base URL in every language is the one the Helm chart registers", () => {
   const helpers: string = fs.readFileSync(
-    path.join(CHART_DIR, "templates/_helpers.tpl"),
+    path.join(CHART_DIR, "charts/oneuptime-partials/templates/_helpers.tpl"),
     "utf8",
   );
   const values: {

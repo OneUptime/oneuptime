@@ -82,4 +82,13 @@ dependencies:
   version: "0.27.1"
   repository: "https://helm.altinity.com/"
   condition: clickhouseOperator.altinity.enabled,highAvailability
+# The chart's partials (the _*.tpl its templates include), a library chart
+# kept unpacked in charts/, so no repository, and with no condition. Helm
+# keeps each release in a Secret Kubernetes refuses past 1 MiB, the chart's
+# every template and file in it, but none of its subcharts: the partials
+# were a quarter of it, and an install with highAvailability and KEDA went
+# over (#13471).
+- name: oneuptime-partials
+  version: "0.1.0"
+  repository: ""
 

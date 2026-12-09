@@ -62,7 +62,9 @@ function row(text, parameter) {
 
 describe("the configuration guide says a service's extra lists are merged with the chart-wide ones (#13232)", () => {
   test("the chart merges them: its helper and its own test say so", () => {
-    expect(read(`${CHART}/templates/_helpers.tpl`)).toContain(
+    expect(
+      read(`${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`),
+    ).toContain(
       "Merge chart-wide and per-service extraEnv / extraVolumes / extraVolumeMounts.",
     );
     expect(read(`${CHART}/${RULE}`)).toContain(

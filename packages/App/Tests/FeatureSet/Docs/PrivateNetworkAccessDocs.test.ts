@@ -34,7 +34,7 @@ const CONTENT_DIR: string = path.join(
 );
 const CHART_HELPERS: string = path.join(
   REPOSITORY_ROOT,
-  "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+  "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
 );
 
 const PRIVATE_NETWORK_ACCESS_PAGE: string =

@@ -33,7 +33,7 @@ const REPO_DIR: string = path.resolve(__dirname, "../../../../..");
 const PAGE: string = "emails/email-providers";
 const HEADING: string = "## Set the server's email with environment variables";
 const CHART_HELPERS: string =
-  "HelmChart/Public/oneuptime/templates/_helpers.tpl";
+  "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl";
 const CHART_VALUES: string = "HelmChart/Public/oneuptime/values.yaml";
 const CHART_SCHEMA: string = "HelmChart/Public/oneuptime/values.schema.json";
 

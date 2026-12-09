@@ -768,13 +768,17 @@ resolve_chart() {
 }
 
 # What scale: auto needs of the nodes for each profile above small, as the
-# chart says (oneuptime.scale.autoThresholds, templates/_scale-profiles.tpl):
-# lines of "profile millicores bytes".
+# chart says (oneuptime.scale.autoThresholds, in _scale-profiles.tpl of the
+# chart's partials, the library subchart charts/oneuptime-partials; in its
+# own templates/ in a chart from before that library, #13471): lines of
+# "profile millicores bytes".
 AUTO_THRESHOLDS=""
 read_auto_thresholds() {
-  local file="$CHART_DIR/templates/_scale-profiles.tpl"
+  local file="$CHART_DIR/charts/oneuptime-partials/templates/_scale-profiles.tpl"
   local profile cpu memory
-  [ -n "$CHART_DIR" ] && [ -f "$file" ] || return
+  [ -n "$CHART_DIR" ] || return
+  [ -f "$file" ] || file="$CHART_DIR/templates/_scale-profiles.tpl"
+  [ -f "$file" ] || return
   while read -r profile cpu memory; do
     [ -z "$profile" ] && continue
     AUTO_THRESHOLDS="${AUTO_THRESHOLDS}${profile} $(millicores "$cpu") $(bytes "$memory")

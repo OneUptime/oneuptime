@@ -96,7 +96,7 @@ describe("External MCP timeout deployment config chain", () => {
       readRepoFile("HelmChart/Public/oneuptime/values.schema.json"),
     ) as Record<string, unknown>;
     const helpersTpl: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const configDocs: string = readRepoFile(
       "HelmChart/Public/oneuptime/docs/configuration.md",

@@ -1396,7 +1396,9 @@ describe("Session replay storage budget alerts docs", (): void => {
        * include, so they hold the same value.
        */
       expect(
-        readCheckout("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+        readCheckout(
+          "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+        ),
       ).toContain(
         '- name: SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY\n  value: {{ dig "maxBytesPerProjectPerDay" 1073741824 $sessionReplay | int64 | squote }}',
       );

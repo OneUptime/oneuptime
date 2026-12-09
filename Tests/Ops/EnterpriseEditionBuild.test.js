@@ -1755,15 +1755,18 @@ describe("nothing that deploys the images sets ONEUPTIME_EDITION", () => {
   });
 
   test("the Helm chart's templates", () => {
-    const templatesDir = path.join(
-      REPO_ROOT,
-      "HelmChart",
-      "Public",
-      "oneuptime",
-      "templates",
-    );
-    const offenders = fs.readdirSync(templatesDir).filter((file) => {
-      const full = path.join(templatesDir, file);
+    const chartDir = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+    // The chart's own, and its partials', a library subchart (#13471).
+    const templatesDirs = [
+      path.join(chartDir, "templates"),
+      path.join(chartDir, "charts", "oneuptime-partials", "templates"),
+    ];
+    const files = templatesDirs.flatMap((templatesDir) => {
+      return fs.readdirSync(templatesDir).map((file) => {
+        return path.join(templatesDir, file);
+      });
+    });
+    const offenders = files.filter((full) => {
       if (!fs.statSync(full).isFile()) {
         return false;
       }
@@ -1773,6 +1776,11 @@ describe("nothing that deploys the images sets ONEUPTIME_EDITION", () => {
       return /ONEUPTIME_EDITION/.test(code);
     });
 
+    expect(
+      files.some((full) => {
+        return full.endsWith(`${path.sep}_helpers.tpl`);
+      }),
+    ).toBe(true);
     expect(offenders).toEqual([]);
   });
 

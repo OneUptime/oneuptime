@@ -10,7 +10,7 @@ import {
  * The chart renders the warnings helm install and helm upgrade print
  * (NOTES.txt) into the ConfigMap <release>-chart-findings, mounts it into
  * the app pod, and says where in CHART_FINDINGS_FILE
- * (HelmChart/Public/oneuptime/templates/_chart-findings.tpl). Read on every
+ * (HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_chart-findings.tpl). Read on every
  * ask, never kept: the kubelet updates a mounted ConfigMap in place, so a
  * helm upgrade that changes the findings shows on the Health page without a
  * restart.

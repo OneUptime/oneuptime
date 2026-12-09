@@ -457,10 +457,58 @@ class BuildTest(unittest.TestCase):
 
         self.assertEqual(refused, ["app", "nginx", "probe", "runner"])
 
+    def test_ships_the_chart_s_partials_in_its_own_templates(self) -> None:
+        # The public chart keeps them in a library subchart (#13471), and an edition has no
+        # subcharts: each partial is in the edition's templates/, as it is in the library.
+        library: Path = build.PUBLIC_CHART / "charts" / build.PARTIALS_LIBRARY / "templates"
+        partials: List[str] = sorted(path.name for path in library.iterdir())
+
+        self.assertIn("_helpers.tpl", partials)
+        self.assertFalse((build.PUBLIC_CHART / "templates" / "_helpers.tpl").exists())
+
+        for marketplace, chart in (
+            ("aws", "oneuptime"),
+            ("azure", "oneuptime"),
+            ("google-cloud", "chart/oneuptime"),
+        ):
+            build.build(marketplace, "1.2.3", self.out / marketplace)
+            templates: Path = self.out / marketplace / chart / "templates"
+
+            for name in partials:
+                self.assertEqual(
+                    (templates / name).read_bytes(), (library / name).read_bytes(), (marketplace, name)
+                )
+            self.assertFalse((self.out / marketplace / chart / "charts").exists(), marketplace)
+
+    def test_builds_a_release_from_before_the_partials_library_as_it_was(self) -> None:
+        # The Marketplace Release workflow builds the chart as it was released, which before
+        # #13471 kept its partials in templates/, with no library: the same edition comes out.
+        old_chart: Path = self.out / "old-chart"
+        shutil.copytree(build.PUBLIC_CHART, old_chart)
+        library: Path = old_chart / "charts" / build.PARTIALS_LIBRARY
+        for partial in sorted((library / "templates").iterdir()):
+            shutil.move(str(partial), str(old_chart / "templates" / partial.name))
+        shutil.rmtree(library)
+
+        with mock.patch.object(build, "PUBLIC_CHART", old_chart):
+            build.build("aws", "1.2.3", self.out / "from-before")
+        build.build("aws", "1.2.3", self.out / "from-now")
+
+        def files(root: Path) -> Dict[str, bytes]:
+            return {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in sorted(root.rglob("*"))
+                if path.is_file()
+            }
+
+        before: Dict[str, bytes] = files(self.out / "from-before")
+        self.assertIn("oneuptime/templates/_helpers.tpl", before)
+        self.assertEqual(before, files(self.out / "from-now"))
+
     def test_refuses_an_aws_edition_from_a_release_before_the_image_form(self) -> None:
         old_chart: Path = self.out / "old-chart"
         shutil.copytree(build.PUBLIC_CHART, old_chart)
-        helpers: Path = old_chart / "templates" / "_helpers.tpl"
+        helpers: Path = old_chart / "charts" / build.PARTIALS_LIBRARY / "templates" / "_helpers.tpl"
         helpers.write_text(helpers.read_text().replace(build.AWS_IMAGE_FORM, "$override.somethingElse"))
 
         with mock.patch.object(build, "PUBLIC_CHART", old_chart):

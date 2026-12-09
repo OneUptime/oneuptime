@@ -11969,6 +11969,10 @@
             "type": "object",
             "additionalProperties": true
         },
+        "oneuptime-partials": {
+            "type": "object",
+            "additionalProperties": true
+        },
         "dnsPolicy": {
             "type": [
                 "string",

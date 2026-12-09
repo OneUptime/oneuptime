@@ -4,8 +4,9 @@
  * The chart's scale profiles are defined in one place a script can read.
  *
  * `scale: small`, `medium`, `large` and `petabyte` size a Helm install. The
- * chart defines each in HelmChart/Public/oneuptime/templates/
- * _scale-profiles.tpl, a define of YAML and nothing else, and
+ * chart defines each in HelmChart/Public/oneuptime/charts/oneuptime-partials/
+ * templates/_scale-profiles.tpl (its partials, a library subchart, #13471),
+ * a define of YAML and nothing else, and
  * Scripts/Install/HelmScaleProfiles.js reads that file for scripts that size
  * an install (#12870). Two overlays, profiles/small.yaml and
  * profiles/production.yaml, sized the chart another way, with numbers of
@@ -65,7 +66,13 @@ describe("Scripts/Install/HelmScaleProfiles.js", () => {
   test("reads the chart in this repository", () => {
     expect(CHART_DIR).toBe(CHART);
     expect(PROFILES_FILE).toBe(
-      path.join(CHART, "templates", "_scale-profiles.tpl"),
+      path.join(
+        CHART,
+        "charts",
+        "oneuptime-partials",
+        "templates",
+        "_scale-profiles.tpl",
+      ),
     );
   });
 
@@ -152,7 +159,7 @@ describe("Scripts/Install/HelmScaleProfiles.js", () => {
   });
 });
 
-describe("templates/_scale-profiles.tpl", () => {
+describe("charts/oneuptime-partials/templates/_scale-profiles.tpl", () => {
   const text = fs.readFileSync(PROFILES_FILE, "utf8");
   const defines = readDefines(text);
 

@@ -694,7 +694,11 @@ describe("Video Calls docs - connecting in one click", () => {
     expect(read("HelmChart/Public/oneuptime/values.yaml")).toContain(
       "microsoftTeamsMeetingsApp:\n  clientId:\n  clientSecret:\n  tenantId:\n",
     );
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toContain(
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toContain(
       'value: {{ default "" $.Values.microsoftTeamsMeetingsApp.tenantId | quote }}',
     );
     // And Docker Compose passes it from config.env.

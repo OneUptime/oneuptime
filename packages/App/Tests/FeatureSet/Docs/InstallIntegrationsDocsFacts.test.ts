@@ -171,8 +171,8 @@ const SOURCES: Record<string, string> = {
   postgresMigrations: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrations/Index.ts`,
   postgresMigrationList: `${COMMON_SERVER}/Infrastructure/Postgres/SchemaMigrationList.ts`,
   chartValues: `${CHART}/values.yaml`,
-  chartHelpers: `${CHART}/templates/_helpers.tpl`,
-  chartScaleProfiles: `${CHART}/templates/_scale-profiles.tpl`,
+  chartHelpers: `${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`,
+  chartScaleProfiles: `${CHART}/charts/oneuptime-partials/templates/_scale-profiles.tpl`,
   chartValkeyConfig: `${CHART}/templates/valkey-configmap.yaml`,
   chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
   kedaGuide: "HelmChart/Docs/Keda.md",
@@ -180,7 +180,7 @@ const SOURCES: Record<string, string> = {
   chartAppHeadlessService: `${CHART}/templates/app-headless-service.yaml`,
   chartNginx: `${CHART}/templates/nginx.yaml`,
   chartIngress: `${CHART}/templates/ingress.yaml`,
-  chartEdge: `${CHART}/templates/_edge.tpl`,
+  chartEdge: `${CHART}/charts/oneuptime-partials/templates/_edge.tpl`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
@@ -907,9 +907,13 @@ function chartEnvBlock(name: string): string {
   return rest.slice(0, Math.min(...ends));
 }
 
-// The text of a named template the chart's templates define.
+// The text of a named template the chart's partials define (a library subchart, #13471).
 function chartTemplateDefinition(name: string): string {
-  const templates: string = path.join(REPO_DIR, CHART, "templates");
+  const templates: string = path.join(
+    REPO_DIR,
+    CHART,
+    "charts/oneuptime-partials/templates",
+  );
 
   for (const file of fs.readdirSync(templates)) {
     if (!file.endsWith(".tpl")) {

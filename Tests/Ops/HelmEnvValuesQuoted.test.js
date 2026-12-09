@@ -68,7 +68,8 @@ const ONE_ACTION = /^\{\{-?\s*((?:(?!\}\}).)*?)\s*-?\}\}$/;
 const QUOTED = /\|\s*s?quote$/;
 // The action is the oneuptime chart's env value helper, given one argument.
 const ENV_VALUE_HELPER = /^include "oneuptime\.envValue" \S/;
-const HELPERS = "HelmChart/Public/oneuptime/templates/_helpers.tpl";
+const HELPERS =
+  "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl";
 // `{{- $pairs := list -}}`: a variable declared on the value line, the value
 // itself built over the lines that follow (the agent's ONEUPTIME_LABELS,
 // which quotes what it joins).
@@ -370,7 +371,7 @@ describe("every env value a chart template writes as one action is quoted", () =
   test("the scan reads the templates of both published charts", () => {
     expect(files).toEqual(
       expect.arrayContaining([
-        "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
         "HelmChart/Public/oneuptime/templates/probe.yaml",
         "HelmChart/Public/oneuptime/templates/global-runner.yaml",
         "HelmChart/Public/kubernetes-agent/templates/_helpers.tpl",
@@ -431,11 +432,11 @@ describe("every env value a chart template writes as one action is quoted", () =
 
     expect(values.sort()).toEqual(
       [
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',

@@ -45,6 +45,8 @@ const { entriesOfTarGz } = require("./Utils/TarArchive");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+// The chart's partials, a library subchart of their own (#13471).
+const PARTIALS = path.join(CHART, "charts", "oneuptime-partials");
 const RELEASE = "oneuptime";
 const NAMESPACE = "oneuptime";
 
@@ -212,7 +214,10 @@ function chartOf(files) {
   return chart;
 }
 
-// What the chart's templates read with .Files, by path.
+/*
+ * What the chart's templates and partials read with .Files, by path: a
+ * partial reads the chart's files, as it is called with the chart's context.
+ */
 function filesTheTemplatesRead() {
   const read = new Set();
   const walk = (dir) => {
@@ -232,6 +237,7 @@ function filesTheTemplatesRead() {
   };
 
   walk(path.join(CHART, "templates"));
+  walk(path.join(PARTIALS, "templates"));
   return read;
 }
 

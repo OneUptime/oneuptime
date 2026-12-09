@@ -9,13 +9,14 @@ const path = require("path");
  *
  * `scale: small`, `medium`, `large` and `petabyte` size a Helm install: the
  * tiers it runs, each service's pods and resources, the databases' volumes.
- * The chart defines each profile once, in
- * HelmChart/Public/oneuptime/templates/_scale-profiles.tpl, a define per
- * profile holding YAML and nothing else (#12870), and beside them what
- * `scale: auto` needs of a cluster to choose one, and the numbers a day of
- * telemetry is turned into ClickHouse disk with (#12916). A script that sizes
- * an install, or says what a profile runs, reads them here rather than keep
- * numbers of its own that drift from the chart's.
+ * The chart defines each profile once, among its partials (a library
+ * subchart of their own, #13471), in
+ * HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_scale-profiles.tpl,
+ * a define per profile holding YAML and nothing else (#12870), and beside
+ * them what `scale: auto` needs of a cluster to choose one, and the numbers a
+ * day of telemetry is turned into ClickHouse disk with (#12916). A script
+ * that sizes an install, or says what a profile runs, reads them here rather
+ * than keep numbers of its own that drift from the chart's.
  *
  * The defines hold block YAML of mappings and plain or quoted scalars, one
  * key a line, and comments on lines of their own, which readYaml reads
@@ -35,7 +36,13 @@ const CHART_DIR = path.join(
   "Public",
   "oneuptime",
 );
-const PROFILES_FILE = path.join(CHART_DIR, "templates", "_scale-profiles.tpl");
+const PROFILES_FILE = path.join(
+  CHART_DIR,
+  "charts",
+  "oneuptime-partials",
+  "templates",
+  "_scale-profiles.tpl",
+);
 
 // The profiles, smallest first, as the chart's scale value names them.
 const PROFILE_NAMES = ["small", "medium", "large", "petabyte"];

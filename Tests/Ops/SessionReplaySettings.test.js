@@ -31,7 +31,9 @@ function read(relativePath) {
 
 const TEMPLATE = read("config.example.env");
 const VALUES = yaml.load(read(`${CHART}/values.yaml`));
-const HELPERS = read(`${CHART}/templates/_helpers.tpl`);
+const HELPERS = read(
+  `${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`,
+);
 const COMPOSE = yaml.load(read("docker-compose.base.yml"));
 
 // { SESSION_REPLAY_NAME: value } for each such setting of the template.

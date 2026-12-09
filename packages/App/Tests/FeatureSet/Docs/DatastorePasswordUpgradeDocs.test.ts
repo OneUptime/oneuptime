@@ -229,7 +229,7 @@ describe("the note is true to the code", () => {
      * values, else the copy the cluster holds, else a new random one.
      */
     const generated: string = source(
-      "HelmChart/Public/oneuptime/templates/_secrets.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_secrets.tpl",
     );
     expect(generated).toContain(
       '(dict "name" (include "oneuptime.altinityOperator.fullname" .) "namespace" (include "oneuptime.altinityOperator.namespace" .)',
@@ -250,7 +250,7 @@ describe("the note is true to the code", () => {
     );
 
     const helpers: string = source(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     // The stored password is read back, so an upgrade keeps it.
     expect(helpers).toContain(

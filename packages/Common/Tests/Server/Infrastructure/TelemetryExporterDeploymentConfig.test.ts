@@ -29,6 +29,8 @@ const HELM_HELPERS_PATH: string = path.join(
   "HelmChart",
   "Public",
   "oneuptime",
+  "charts",
+  "oneuptime-partials",
   "templates",
   "_helpers.tpl",
 );

@@ -206,6 +206,8 @@ describe("the KEDA autoscaling contract", () => {
     "HelmChart",
     "Public",
     "oneuptime",
+    "charts",
+    "oneuptime-partials",
     "templates",
     "_helpers.tpl",
   );

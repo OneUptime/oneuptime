@@ -55,7 +55,7 @@ const HAS_EE: boolean = fs.existsSync(path.join(REPO_ROOT, "ee"));
 
 const CHART: string = "HelmChart/Public/oneuptime";
 const CHART_VALUES: string = `${CHART}/values.yaml`;
-const CHART_HELPERS: string = `${CHART}/templates/_helpers.tpl`;
+const CHART_HELPERS: string = `${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`;
 const CLAMAV_TEMPLATE: string = `${CHART}/templates/clamav.yaml`;
 const CHART_CONFIGURATION: string = `${CHART}/docs/configuration.md`;
 const AIR_GAPPED_VALUES_FILE: string = "HelmChart/Tests/air-gapped-values.yaml";
@@ -308,7 +308,7 @@ describe("the values the page shows are the values the chart is tested with", ()
   });
 
   test("every pod template the chart has takes the chart-wide pull secrets", () => {
-    const templates: string = path.join(REPO_ROOT, CHART, "templates");
+    let templates: string = path.join(REPO_ROOT, CHART, "templates");
     const podTemplates: Array<string> = [];
 
     const walk: (directory: string) => void = (directory: string): void => {
@@ -336,6 +336,13 @@ describe("the values the page shows are the values the chart is tested with", ()
       }
     };
 
+    walk(templates);
+    // The chart's partials, a library subchart of their own (#13471).
+    templates = path.join(
+      REPO_ROOT,
+      CHART,
+      "charts/oneuptime-partials/templates",
+    );
     walk(templates);
 
     // The shared deployment helper, the datastores and the test hook among them.
@@ -1682,7 +1689,7 @@ describe("step 1 carries a release across with the bundle script", () => {
     expectFileToSay(SCRIPT, "--show-only templates/cleanup-cron-job.yaml");
     // That image is the release's own Runner, pinned and signed with it.
     expectFileToSay(
-      `${CHART}/templates/_kubectl.tpl`,
+      `${CHART}/charts/oneuptime-partials/templates/_kubectl.tpl`,
       '{{- include "oneuptime.image" (dict "Values" .Values "ServiceName" "runner") -}}',
     );
     expectFileToSay(
