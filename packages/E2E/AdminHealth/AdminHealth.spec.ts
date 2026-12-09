@@ -24,8 +24,8 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  *     button;
  *   - a read that failed: what failed, the server's reference with its copy
  *     button, where to look - the command on one line, in Persian on a
- *     phone too (#7539) - no link to the page the reader is on, and Try
- *     again reading it again;
+ *     phone too (#7539) - and the link to its log lines (#12827), no link
+ *     to the page the reader is on, and Try again reading it again;
  *   - the Enterprise live overview as a short note, and the tools every
  *     edition has.
  *
@@ -56,6 +56,16 @@ function withReference(sentence: string): string {
   return sentence.replace("npm run doctor -- --logs", LOGS_COMMAND);
 }
 
+/*
+ * Where "Open the matching log lines" goes (#12827): Diagnostic Logs,
+ * searching for the reference, at the fixture's HOST (Fixture/server.js).
+ */
+const LOG_LINES_ADDRESS: string = `https://oneuptime.acme-commerce.example/admin/health/logs?reference=${REFERENCE}`;
+
+// Where the page tests its live updates from this browser (#12776): HOST's.
+const LIVE_UPDATES_ADDRESS: string =
+  "https://oneuptime.acme-commerce.example/realtime/socket";
+
 // The card's words, in English: the keys of the Admin Dashboard's locales.
 const WORDS: {
   title: string;
@@ -65,6 +75,7 @@ const WORDS: {
   readTheGuide: string;
   emailNotSetUp: string;
   whereToLook: string;
+  openLogLines: string;
   serverDown: string;
 } = {
   title: "What needs attention",
@@ -76,6 +87,7 @@ const WORDS: {
     "Not set up yet: OneUptime cannot send invitations, password resets or alerts by email.",
   whereToLook:
     "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder and look for this reference.",
+  openLogLines: "Open the matching log lines",
   serverDown: "The OneUptime server did not answer.",
 };
 
@@ -124,6 +136,13 @@ function spaced(text: string): string {
 interface FixtureRecord {
   reads: Array<string>;
   unmodeled: Array<Record<string, unknown>>;
+  // Each live updates connection the page opened (Fixture/LiveUpdates.js).
+  liveUpdates: Array<{
+    address: string;
+    transports: Array<string>;
+    isOpen: boolean;
+    isClosed: boolean;
+  }>;
 }
 
 async function recordOf(page: Page): Promise<FixtureRecord> {
@@ -230,6 +249,29 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
       }
     }
 
+    /*
+     * The card's own test of live updates from this browser (#12776) opens
+     * its connection a moment later, to HOST's: while it stays open, the
+     * card still says everything looks right.
+     */
+    await expect
+      .poll(async (): Promise<boolean> => {
+        return (await recordOf(page)).liveUpdates.some(
+          (connection: FixtureRecord["liveUpdates"][number]): boolean => {
+            return (
+              connection.isOpen && connection.address === LIVE_UPDATES_ADDRESS
+            );
+          },
+        );
+      })
+      .toBe(true);
+
+    const card: Locator = page.getByTestId("installation-health");
+
+    await expect(card.getByTestId("installation-health-all-right")).toHaveText(
+      WORDS.allRight,
+    );
+    await expect(card.getByRole("listitem")).toHaveCount(0);
     await expectEverythingModelled(page);
   });
 
@@ -410,11 +452,14 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
       Math.abs(referenceRowCentre - (cardBox.x + cardBox.width / 2)),
     ).toBeLessThan(12);
 
-    // Where to look: the doctor's command, one box on one line, with a copy button.
+    /*
+     * Where to look: the doctor's command, one box on one line, with a copy
+     * button, then the link to the lines logged for the reference (#12827).
+     */
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
     expect(spaced(await readText(whereToLook))).toBe(
-      spaced(withReference(WORDS.whereToLook)),
+      spaced(`${withReference(WORDS.whereToLook)} ${WORDS.openLogLines}`),
     );
 
     const command: Locator = whereToLook.getByTestId(
@@ -432,6 +477,12 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
 
     // The reader is on OneUptime Health: nothing sends them to it.
     await expect(card.getByTestId("error-open-health")).toHaveCount(0);
+
+    // The one link is to Diagnostic Logs, searching for the reference (#12827).
+    await expect(whereToLook.getByRole("link")).toHaveCount(1);
+    await expect(
+      whereToLook.getByRole("link", { name: WORDS.openLogLines }),
+    ).toHaveAttribute("href", LOG_LINES_ADDRESS);
 
     await shoot(page, "reference-1280");
 
@@ -469,11 +520,19 @@ test.describe("Admin > OneUptime Health: What needs attention", () => {
       adminWord("fa", WORDS.loadFailed),
     );
 
+    // Where to look, then the link to the matching log lines (#12827).
     const whereToLook: Locator = card.getByTestId("error-where-to-look");
 
     expect(spaced(await readText(whereToLook))).toBe(
-      spaced(withReference(adminWord("fa", WORDS.whereToLook))),
+      spaced(
+        `${withReference(adminWord("fa", WORDS.whereToLook))} ${adminWord("fa", WORDS.openLogLines)}`,
+      ),
     );
+    await expect(
+      whereToLook.getByRole("link", {
+        name: adminWord("fa", WORDS.openLogLines),
+      }),
+    ).toHaveAttribute("href", LOG_LINES_ADDRESS);
 
     const code: Locator = whereToLook
       .getByTestId("error-where-to-look-command")
@@ -595,8 +654,10 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
 
     /*
      * The page read the doctor's answer and the Workers' record of it
-     * (#12786), ClickHouse at a glance, who shares an address, and what the
-     * last Network check found (#12778) - never a new one.
+     * (#12786), the background jobs that failed in the last hour (#12932),
+     * ClickHouse at a glance, who shares an address, when OneUptime was not
+     * receiving and the telemetry it lost (#12761), and what the last
+     * Network check found (#12778) - never a new one.
      */
     expect(
       new Set(
@@ -608,8 +669,10 @@ test.describe("Admin > OneUptime Health on the Community Edition", () => {
       new Set([
         "/api/admin/health/doctor",
         "/api/admin/health/findings-history",
+        "/api/admin/health/job-failures",
         "/api/admin/health/clickhouse-capacity",
         "/api/admin/health/visitor-addresses",
+        "/api/admin/health/receiving",
         "/api/admin/health/network",
       ]),
     );
