@@ -1,12 +1,25 @@
-import { describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { ProjectBillingRefusals } from "../../../../../Types/Billing/ProjectBillingRefusals";
+import { PlanType } from "../../../../../Types/Billing/SubscriptionPlan";
+import BadDataException from "../../../../../Types/Exception/BadDataException";
 import Exception from "../../../../../Types/Exception/Exception";
 import { JSONArray, JSONObject, JSONValue } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import SloStatus from "../../../../../Types/ServiceLevelObjective/SloStatus";
+import UserType from "../../../../../Types/UserType";
 import { Port } from "../../../../../Types/Workflow/Component";
 import ComponentID from "../../../../../Types/Workflow/ComponentID";
 import { EXCEPTION_ORIGINALS_SQL } from "../../../../../Server/Services/ExceptionInstanceService";
+import ProjectService from "../../../../../Server/Services/ProjectService";
 import {
   RunOptions,
   RunReturnType,
@@ -31,6 +44,33 @@ import {
   ServiceSpanHealthSnapshot,
   VerifiedServiceSummary,
 } from "../../../../../Server/Utils/Release/ProductionHealthVerifier";
+import { setTestBillingEnabled } from "../../../Enterprise/TestBillingFlag";
+
+/*
+ * Billing on, as on OneUptime Cloud and in Common's CI, whose config.env
+ * sets BILLING_ENABLED=true. There a step's props carry the project's plan
+ * (WorkflowPrincipal), which this step reads through
+ * ProjectService.getCurrentPlan before it reads the service or its
+ * telemetry: from the database, which these tests do not have, so each test
+ * stands the plan in (beforeEach below). Pinned rather than read from
+ * config.env, so the suite takes the same path on every machine: left to
+ * config.env, it took the self-hosted path locally and failed in CI, where
+ * every run fell to "Database not connected" (#13347). The self-hosted
+ * path, with billing off, has a test of its own.
+ */
+jest.mock("../../../../../Server/EnvironmentConfig", () => {
+  const billingFlag: typeof import("../../../Enterprise/TestBillingFlag") =
+    jest.requireActual(
+      "../../../Enterprise/TestBillingFlag",
+    ) as typeof import("../../../Enterprise/TestBillingFlag");
+
+  return billingFlag.withLiveBillingFlag(
+    jest.requireActual("../../../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >,
+  );
+});
 
 const PROJECT_A: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -81,11 +121,36 @@ function makeStubReader(overrides?: {
   throwOnSpanRead?: Error;
 }): {
   reader: ProductionHealthReader;
+  verifyServiceSpy: ReturnType<typeof jest.fn>;
   spanReadSpy: ReturnType<typeof jest.fn>;
   exceptionReadSpy: ReturnType<typeof jest.fn>;
   sloReadSpy: ReturnType<typeof jest.fn>;
   monitorReadSpy: ReturnType<typeof jest.fn>;
 } {
+  const verifyServiceSpy: ReturnType<typeof jest.fn> = jest.fn(
+    async (data: {
+      projectId: ObjectID;
+      serviceId: ObjectID;
+      props: DatabaseCommonInteractionProps;
+    }): Promise<VerifiedServiceSummary | null> => {
+      if (overrides && "service" in overrides) {
+        return overrides.service ?? null;
+      }
+
+      if (
+        data.projectId.toString() === PROJECT_A.toString() &&
+        data.serviceId.toString() === SERVICE_ID.toString()
+      ) {
+        return {
+          serviceId: SERVICE_ID.toString(),
+          name: "checkout-api",
+        };
+      }
+
+      return null;
+    },
+  );
+
   const spanReadSpy: ReturnType<typeof jest.fn> = jest.fn(async () => {
     if (overrides?.throwOnSpanRead) {
       throw overrides.throwOnSpanRead;
@@ -115,27 +180,7 @@ function makeStubReader(overrides?: {
   });
 
   const reader: ProductionHealthReader = {
-    verifyServiceInProject: async (data: {
-      projectId: ObjectID;
-      serviceId: ObjectID;
-      props: DatabaseCommonInteractionProps;
-    }): Promise<VerifiedServiceSummary | null> => {
-      if (overrides && "service" in overrides) {
-        return overrides.service ?? null;
-      }
-
-      if (
-        data.projectId.toString() === PROJECT_A.toString() &&
-        data.serviceId.toString() === SERVICE_ID.toString()
-      ) {
-        return {
-          serviceId: SERVICE_ID.toString(),
-          name: "checkout-api",
-        };
-      }
-
-      return null;
-    },
+    verifyServiceInProject: verifyServiceSpy,
     readServiceSpanHealth: spanReadSpy,
     readServiceExceptionCount: exceptionReadSpy,
     readServiceSloHealth: sloReadSpy,
@@ -144,6 +189,7 @@ function makeStubReader(overrides?: {
 
   return {
     reader,
+    verifyServiceSpy,
     spanReadSpy,
     exceptionReadSpy,
     sloReadSpy,
@@ -203,7 +249,34 @@ function makeDeterministicSeries(
   return series;
 }
 
+// The props the step handed a reader the first time it called it.
+function propsHandedTo(
+  spy: ReturnType<typeof jest.fn>,
+): DatabaseCommonInteractionProps {
+  return (spy.mock.calls[0]![0] as { props: DatabaseCommonInteractionProps })
+    .props;
+}
+
 describe("VerifyProductionHealth Workflow Component", () => {
+  let currentPlanSpy: SpyInstance<typeof ProjectService.getCurrentPlan>;
+
+  beforeEach(() => {
+    setTestBillingEnabled(true);
+
+    // The project's plan, as ProjectService reads it on OneUptime Cloud.
+    currentPlanSpy = jest
+      .spyOn(ProjectService, "getCurrentPlan")
+      .mockResolvedValue({
+        plan: PlanType.Enterprise,
+        isSubscriptionUnpaid: false,
+      });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    setTestBillingEnabled(false);
+  });
+
   test("metadata registers verify-production-health with healthy and regressed ports", () => {
     const component: VerifyProductionHealth = new VerifyProductionHealth();
 
@@ -673,6 +746,152 @@ describe("VerifyProductionHealth Workflow Component", () => {
     expect(String(result.returnValues["summary"])).toContain("not found");
     expect(spanReadSpy).not.toHaveBeenCalled();
     expect(exceptionReadSpy).not.toHaveBeenCalled();
+    expect(readSpansSpy).not.toHaveBeenCalled();
+  });
+
+  test("reads as the workflow, in its own project and on the project's plan, never as OneUptime itself", async () => {
+    const { reader, verifyServiceSpy, sloReadSpy, monitorReadSpy } =
+      makeStubReader();
+
+    const component: VerifyProductionHealth = new VerifyProductionHealth({
+      reader,
+      nowProvider: () => {
+        return FIXED_NOW;
+      },
+    });
+
+    const { options } = buildRunOptions();
+    const result: RunReturnType = await component.run(
+      {
+        "service-id": SERVICE_ID.toString(),
+        "check-slos": true,
+        "check-monitors": true,
+      },
+      options,
+    );
+
+    expect(result.executePort?.id).toBe("healthy");
+    expect(currentPlanSpy).toHaveBeenCalledTimes(1);
+    expect(currentPlanSpy).toHaveBeenCalledWith(PROJECT_A);
+
+    for (const spy of [verifyServiceSpy, sloReadSpy, monitorReadSpy]) {
+      const props: DatabaseCommonInteractionProps = propsHandedTo(spy);
+
+      expect(props.userType).toBe(UserType.Workflow);
+      expect(props.isRoot).toBeFalsy();
+      expect(props.isMasterAdmin).toBeFalsy();
+      expect(props.userId).toBeUndefined();
+      expect(props.tenantId?.toString()).toBe(PROJECT_A.toString());
+      expect(props.workflowId?.toString()).toBe(WORKFLOW_ID.toString());
+      expect(props.currentPlan).toBe(PlanType.Enterprise);
+      expect(props.isSubscriptionUnpaid).toBe(false);
+    }
+  });
+
+  test("on a server without billing (self-hosted), reads no plan and routes a clean service to Healthy", async () => {
+    setTestBillingEnabled(false);
+
+    const { reader, verifyServiceSpy } = makeStubReader();
+
+    const component: VerifyProductionHealth = new VerifyProductionHealth({
+      reader,
+      nowProvider: () => {
+        return FIXED_NOW;
+      },
+    });
+
+    const { options } = buildRunOptions();
+    const result: RunReturnType = await component.run(
+      {
+        "service-id": SERVICE_ID.toString(),
+        "check-slos": true,
+        "check-monitors": true,
+      },
+      options,
+    );
+
+    expect(result.executePort?.id).toBe("healthy");
+    expect(result.returnValues["verdict"]).toBe(
+      ProductionHealthVerdict.Healthy,
+    );
+    expect(currentPlanSpy).not.toHaveBeenCalled();
+
+    const props: DatabaseCommonInteractionProps =
+      propsHandedTo(verifyServiceSpy);
+
+    expect(props.userType).toBe(UserType.Workflow);
+    expect(props.tenantId?.toString()).toBe(PROJECT_A.toString());
+    expect(props.currentPlan).toBeUndefined();
+  });
+
+  test("fails closed, reading neither the service nor its telemetry, when the project's plan cannot be read", async () => {
+    currentPlanSpy.mockRejectedValue(
+      new BadDataException(ProjectBillingRefusals.noPlanYet),
+    );
+
+    const {
+      reader,
+      verifyServiceSpy,
+      spanReadSpy,
+      exceptionReadSpy,
+      sloReadSpy,
+      monitorReadSpy,
+    } = makeStubReader();
+    const { canaryReader, readSpansSpy } = makeStubCanaryReader({
+      spans: {
+        baselineTotalSpans: 2_000,
+        baselineErrorSpans: 10,
+        canaryTotalSpans: 2_000,
+        canaryErrorSpans: 10,
+        baselineP50Ms: makeDeterministicSeries(30, 1.5, 24),
+        canaryP50Ms: makeDeterministicSeries(30, 1.5, 24),
+        baselineP95Ms: makeDeterministicSeries(90, 3, 24),
+        canaryP95Ms: makeDeterministicSeries(90, 3, 24),
+        baselineP99Ms: makeDeterministicSeries(150, 4, 24),
+        canaryP99Ms: makeDeterministicSeries(150, 4, 24),
+      },
+      exceptions: { baselineExceptionCount: 5, canaryExceptionCount: 5 },
+    });
+
+    const component: VerifyProductionHealth = new VerifyProductionHealth({
+      reader,
+      canaryReader,
+      nowProvider: () => {
+        return FIXED_NOW;
+      },
+    });
+
+    // Single-service mode, then canary mode.
+    for (const args of [
+      {
+        "service-id": SERVICE_ID.toString(),
+        "check-slos": true,
+        "check-monitors": true,
+      },
+      {
+        "service-id": SERVICE_ID.toString(),
+        "baseline-version": "v2.13.0",
+        "canary-version": "v2.14.0",
+      },
+    ]) {
+      const { options } = buildRunOptions();
+      const result: RunReturnType = await component.run(args, options);
+
+      expect(result.executePort?.id).toBe("regressed");
+      expect(result.returnValues["verdict"]).toBe(
+        ProductionHealthVerdict.Error,
+      );
+      expect(String(result.returnValues["summary"])).toContain(
+        ProjectBillingRefusals.noPlanYet,
+      );
+    }
+
+    expect(currentPlanSpy).toHaveBeenCalledTimes(2);
+    expect(verifyServiceSpy).not.toHaveBeenCalled();
+    expect(spanReadSpy).not.toHaveBeenCalled();
+    expect(exceptionReadSpy).not.toHaveBeenCalled();
+    expect(sloReadSpy).not.toHaveBeenCalled();
+    expect(monitorReadSpy).not.toHaveBeenCalled();
     expect(readSpansSpy).not.toHaveBeenCalled();
   });
 
