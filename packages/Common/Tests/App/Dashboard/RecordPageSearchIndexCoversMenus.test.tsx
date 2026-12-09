@@ -37,6 +37,7 @@ import {
 } from "./SideMenuHarness";
 import DashboardCommandPalette from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette";
 import { slugifyPaletteCommandId } from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
+import { PageSearchGate } from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/PageSearchTypes";
 import {
   getRecordPageSearchKinds,
   RecordPageSearchKind,
@@ -496,10 +497,16 @@ function getRecordPath(page: RecordPageSearchPage): string {
   }).toString();
 }
 
-function openPaletteAt(pathname: string): void {
+// For a project with monitor groups turned on, unless it says otherwise.
+function openPaletteAt(
+  pathname: string,
+  project: { isMonitorGroupsEnabled: boolean } = {
+    isMonitorGroupsEnabled: true,
+  },
+): void {
   cleanup();
   goTo(pathname);
-  storeProject({ isMonitorGroupsEnabled: true });
+  storeProject(project);
   render(<DashboardCommandPalette />);
   act((): void => {
     GlobalEvents.dispatchEvent(EventName.COMMAND_PALETTE_TOGGLE);
@@ -687,6 +694,45 @@ describe("the record page index matches the records' menus", () => {
 
     expect(stale).toEqual([]);
   });
+
+  /*
+   * Search finds what a menu shows and nothing it hides: a page a menu
+   * links to only for a project with monitor groups waits for them in the
+   * index (PageSearchGate.MonitorGroups), and only such a page does. The
+   * menus are drawn for no other gate, so no page waits for another.
+   */
+  test("a page its menu shows only with monitor groups waits for them, and no other page waits for anything", () => {
+    const onlyWithMonitorGroups: Array<string> =
+      getLinksOnlyWithMonitorGroups().flatMap(
+        (link: RecordPageLink): Array<string> => {
+          return getPageKeys(link).map((key: string): string => {
+            return `${getKindOfMenu(link.menu)?.id}:${key}`;
+          });
+        },
+      );
+
+    const gated: Array<string> = KINDS.flatMap(
+      (kind: RecordPageSearchKind): Array<string> => {
+        return kind.pages
+          .filter((page: RecordPageSearchPage): boolean => {
+            return Boolean(page.gate);
+          })
+          .map((page: RecordPageSearchPage): string => {
+            expect({ page: page.page, gate: page.gate }).toEqual({
+              page: page.page,
+              gate: PageSearchGate.MonitorGroups,
+            });
+
+            return `${kind.id}:${page.page}`;
+          });
+      },
+    );
+
+    expect(onlyWithMonitorGroups).toContain(
+      `status-pages:${PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES}`,
+    );
+    expect(gated.sort()).toEqual(onlyWithMonitorGroups.sort());
+  });
 });
 
 describe("on a record's page, Search finds its other pages by their names", () => {
@@ -761,6 +807,43 @@ describe("on a record's page, Search finds its other pages by their names", () =
     }
   });
 
+  test("a status page's Monitor Group Rules only in a project with monitor groups, as its menu lists it (#13431)", () => {
+    const statusPage: RecordPageSearchKind = getKind("status-pages");
+    const pageOf: (key: PageMap) => RecordPageSearchPage = (
+      key: PageMap,
+    ): RecordPageSearchPage => {
+      return statusPage.pages.find((page: RecordPageSearchPage): boolean => {
+        return page.page === key;
+      })!;
+    };
+
+    for (const isMonitorGroupsEnabled of [false, true]) {
+      openPaletteAt(getRecordPath(statusPage.pages[0]!), {
+        isMonitorGroupsEnabled,
+      });
+
+      typeQuery("Monitor Group Rules");
+      expect({
+        isMonitorGroupsEnabled,
+        offered: shownOptionIds().includes(
+          openRecordOptionId(
+            statusPage,
+            pageOf(PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES),
+          ),
+        ),
+      }).toEqual({ isMonitorGroupsEnabled, offered: isMonitorGroupsEnabled });
+
+      // Its Monitor Rules either way.
+      typeQuery("Monitor Rules");
+      expect(shownOptionIds()).toContain(
+        openRecordOptionId(
+          statusPage,
+          pageOf(PageMap.STATUS_PAGE_VIEW_MONITOR_RULES),
+        ),
+      );
+    }
+  });
+
   test("choosing one opens that page of this record", () => {
     const navigate: SpyInstance<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
@@ -832,6 +915,36 @@ describe("anywhere, a page's name with a record's finds it for the matching reco
         "_multiFieldSearch"
       ]?.value,
     ).toBe("acme");
+  });
+
+  test("status page monitor group rules: only in a project with monitor groups, as a status page's menu lists them (#13431)", async () => {
+    for (const isMonitorGroupsEnabled of [false, true]) {
+      openPaletteAt(`/dashboard/${PROJECT_ID}/home`, {
+        isMonitorGroupsEnabled,
+      });
+
+      const shown: Array<string> = await searchRecords(
+        "status page monitor group rules",
+      );
+
+      expect({
+        isMonitorGroupsEnabled,
+        offered: shown.includes(
+          recordPagesOptionId(
+            "status-pages",
+            PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES,
+          ),
+        ),
+      }).toEqual({ isMonitorGroupsEnabled, offered: isMonitorGroupsEnabled });
+
+      // Its Monitor Rules either way.
+      expect(await searchRecords("status page monitor rules")).toContain(
+        recordPagesOptionId(
+          "status-pages",
+          PageMap.STATUS_PAGE_VIEW_MONITOR_RULES,
+        ),
+      );
+    }
   });
 
   test("old names find the renamed pages", async () => {
