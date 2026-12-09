@@ -83,7 +83,7 @@ beforeEach(() => {
 
   jest
     .spyOn(
-      WorkspaceNotificationRuleService as never,
+      WorkspaceNotificationRuleService,
       "getWorkspaceChannelsByNotificationFor",
     )
     .mockImplementation((async () => {

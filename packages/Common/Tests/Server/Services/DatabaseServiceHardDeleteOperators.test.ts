@@ -59,13 +59,11 @@ describe("DatabaseService.hardDeleteBy with OneUptime's operators", () => {
     found.id = ROW_ID;
     found.projectId = PROJECT_ID;
 
-    jest.spyOn(service as never, "_findBy").mockResolvedValue([found] as never);
+    jest.spyOn(service, "_findBy").mockResolvedValue([found] as never);
     jest
-      .spyOn(service as never, "readRowsShowingImages")
+      .spyOn(service, "readRowsShowingImages")
       .mockResolvedValue([found] as never);
-    jest
-      .spyOn(service as never, "readRowsDeletedWith")
-      .mockResolvedValue([] as never);
+    jest.spyOn(service, "readRowsDeletedWith").mockResolvedValue([] as never);
     jest.spyOn(service, "getRepository").mockReturnValue({
       delete: async (
         criteria: Record<string, unknown>,

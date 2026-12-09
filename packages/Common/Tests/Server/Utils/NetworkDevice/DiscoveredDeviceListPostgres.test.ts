@@ -861,16 +861,16 @@ describePostgres("the Discovered Devices list on Postgres", () => {
     });
 
     test("each suppression written or removed is recorded as the row the database holds, by the person", async () => {
-      const recordCreate: jest.SpyInstance = jest
+      const recordCreate: jest.Spied<typeof AuditLogService.recordCreate> = jest
         .spyOn(AuditLogService, "recordCreate")
         .mockImplementation(async (): Promise<void> => {
           return undefined;
-        }) as unknown as jest.SpyInstance;
-      const recordDelete: jest.SpyInstance = jest
+        });
+      const recordDelete: jest.Spied<typeof AuditLogService.recordDelete> = jest
         .spyOn(AuditLogService, "recordDelete")
         .mockImplementation(async (): Promise<void> => {
           return undefined;
-        }) as unknown as jest.SpyInstance;
+        });
 
       type Row = Record<string, string | null>;
 

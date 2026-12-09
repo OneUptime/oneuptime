@@ -136,7 +136,7 @@ function deleteOf(data: {
 
 describe("DatabaseService.findRowsAndHoldDeleteToThem - OneUptime's own delete", () => {
   let service: DatabaseService<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
   let rowsRead: Array<StatusPageSubscriber>;
 
   function rowsADeleteRemoves(): RowsADeleteRemoves {
@@ -153,11 +153,11 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - OneUptime's own delete",
     service = new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
     rowsRead = [row(ROW_A)];
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsRead;
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -412,9 +412,11 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
   let service: ServiceWithDeleteHook;
   let rowsTheCallerMayDelete: Array<StatusPageSubscriber>;
   let rowsReadAgain: Array<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
-  let findRowsCallerMayDelete: jest.SpyInstance;
-  let deleteQueryPermission: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
+  let findRowsCallerMayDelete: jest.Spied<typeof service._findBy>;
+  let deleteQueryPermission: jest.Spied<
+    typeof ModelPermission.checkDeleteQueryPermission
+  >;
 
   function callerRows(): RowsADeleteRemoves {
     return service as unknown as RowsADeleteRemoves;
@@ -432,27 +434,25 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
     rowsTheCallerMayDelete = [row(ROW_A), row(ROW_B)];
     rowsReadAgain = [row(ROW_A), row(ROW_B)];
 
-    deleteQueryPermission = getJestSpyOn(
-      ModelPermission,
-      "checkDeleteQueryPermission",
-    ).mockImplementation(
-      async (_modelType: unknown, query: unknown): Promise<unknown> => {
-        return { ...(query as JSONObject), labelsTheCallerMayDelete: true };
-      },
-    );
+    deleteQueryPermission = jest
+      .spyOn(ModelPermission, "checkDeleteQueryPermission")
+      .mockImplementation(
+        async (_modelType: unknown, query: unknown): Promise<unknown> => {
+          return { ...(query as JSONObject), labelsTheCallerMayDelete: true };
+        },
+      );
 
-    findRowsCallerMayDelete = getJestSpyOn(
-      service,
-      "_findBy",
-    ).mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-      return rowsTheCallerMayDelete;
-    });
+    findRowsCallerMayDelete = jest
+      .spyOn(service, "_findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+        return rowsTheCallerMayDelete;
+      });
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsReadAgain;
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -646,10 +646,8 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
   });
 
   it("asks the caller's update permission for none of it", async () => {
-    const updatableQuery: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "getUpdatableQuery",
-    );
+    const updatableQuery: jest.Spied<typeof ModelPermission.getUpdatableQuery> =
+      jest.spyOn(ModelPermission, "getUpdatableQuery");
 
     const deleteBy: DeleteBy<StatusPageSubscriber> = deleteOf({
       props: TEAM_MEMBER,
@@ -670,16 +668,16 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
  */
 describe("DatabaseService.findRowsAndHoldDeleteToThem - relations", () => {
   let service: DatabaseService<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
 
   beforeEach(() => {
     service = new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return [row(ROW_A), row(ROW_B)];
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -739,7 +737,7 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - relations", () => {
  */
 describe("DatabaseService.findOneRowAndHoldDeleteToIt", () => {
   let service: DatabaseService<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
   let rowsRead: Array<StatusPageSubscriber>;
 
   function oneRow(): RowsADeleteRemoves {
@@ -750,11 +748,11 @@ describe("DatabaseService.findOneRowAndHoldDeleteToIt", () => {
     service = new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
     rowsRead = [row(ROW_A)];
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsRead;
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -855,7 +853,10 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - a hard delete", () => {
       service as unknown as { _findBy: () => Promise<unknown> },
       "_findBy",
     ).mockResolvedValue([row(ROW_A), row(ROW_B)] as never);
-    const findBy: jest.SpyInstance = getJestSpyOn(service, "findBy");
+    const findBy: jest.Spied<typeof service.findBy> = jest.spyOn(
+      service,
+      "findBy",
+    );
 
     await expect(
       service.hardDeleteBy(deleteOf({ props: { isRoot: true } })),
@@ -870,10 +871,9 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - a hard delete", () => {
 
   it("reads only the rows still there for a soft delete", async () => {
     const service: ReadsRowsItRemoves = new ReadsRowsItRemoves();
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "findBy",
-    ).mockResolvedValue([row(ROW_A)] as never);
+    const findBy: jest.Spied<typeof service.findBy> = jest
+      .spyOn(service, "findBy")
+      .mockResolvedValue([row(ROW_A)] as never);
 
     await expect(
       service.deleteBy(deleteOf({ props: { isRoot: true } })),

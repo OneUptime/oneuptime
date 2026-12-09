@@ -350,7 +350,7 @@ describe("the four on-call rule services", () => {
       stored.setColumnValue("whenToPage", OnCallRuleWhenToPage.RightAway);
 
       jest
-        .spyOn(service as never, "findRowsAndHoldUpdateToThem" as never)
+        .spyOn(service, "findRowsAndHoldUpdateToThem")
         .mockResolvedValue([stored] as never);
 
       const written: BaseModel = newRule();

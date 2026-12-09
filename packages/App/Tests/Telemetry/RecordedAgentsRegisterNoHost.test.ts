@@ -153,25 +153,23 @@ function stubService(service: Record<string, unknown>): void {
   }
 
   jest
-    .spyOn(service as never, "autoDiscoverDockerHost" as never)
+    .spyOn(service, "autoDiscoverDockerHost")
     .mockImplementation((async () => {
       return dockerHostAnswer;
     }) as never);
   jest
-    .spyOn(service as never, "autoDiscoverPodmanHost" as never)
+    .spyOn(service, "autoDiscoverPodmanHost")
     .mockResolvedValue(null as never);
-  jest
-    .spyOn(service as never, "resolveTelemetryResource" as never)
-    .mockResolvedValue({
-      serviceName: "recorded",
-      primaryEntityId: SERVICE_ID,
-      primaryEntityType: ServiceType.OpenTelemetry,
-      dataRententionInDays: 15,
-      serviceRetentionConfig: null,
-      serviceRetentionInDays: null,
-      projectRetentionConfig: null,
-      projectRetentionInDays: 15,
-    } as never);
+  jest.spyOn(service, "resolveTelemetryResource").mockResolvedValue({
+    serviceName: "recorded",
+    primaryEntityId: SERVICE_ID,
+    primaryEntityType: ServiceType.OpenTelemetry,
+    dataRententionInDays: 15,
+    serviceRetentionConfig: null,
+    serviceRetentionInDays: null,
+    projectRetentionConfig: null,
+    projectRetentionInDays: 15,
+  } as never);
 }
 
 function drain(...args: Array<unknown>): Promise<void> {

@@ -415,7 +415,7 @@ async function recordScopeOf(
 // What the member owns: `id`, of every kind.
 function ownsOnly(id: string): void {
   jest
-    .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+    .spyOn(OwnedScopePermission, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
   readOwnedRecordsAsLists();
 }

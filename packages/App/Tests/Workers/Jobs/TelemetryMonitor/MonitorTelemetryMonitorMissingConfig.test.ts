@@ -222,39 +222,53 @@ const HOUR: number = 60 * 60 * SECOND;
 const monitorId: ObjectID = ObjectID.generate();
 const projectId: ObjectID = ObjectID.generate();
 
-const findOneById: jest.Mock =
-  MonitorService.findOneById as unknown as jest.Mock;
-const monitorResource: jest.Mock =
-  MonitorResourceUtil.monitorResource as unknown as jest.Mock;
-const logCountBy: jest.Mock = LogService.countBy as unknown as jest.Mock;
-const spanCountBy: jest.Mock = SpanService.countBy as unknown as jest.Mock;
-const exceptionCountByFingerprint: jest.Mock =
-  ExceptionInstanceService.countByFingerprint as unknown as jest.Mock;
-const resolvedFingerprints: jest.Mock =
-  TelemetryExceptionService.getResolvedOrArchivedFingerprints as unknown as jest.Mock;
-const securityEventCountBy: jest.Mock =
-  SecurityEventService.countBy as unknown as jest.Mock;
-const llmCountAnswers: jest.Mock =
-  LlmConversationService.countAnswers as unknown as jest.Mock;
-const profileCountBy: jest.Mock =
-  ProfileService.countBy as unknown as jest.Mock;
-const metricAggregateBy: jest.Mock =
-  MetricService.aggregateBy as unknown as jest.Mock;
-const metricFindBy: jest.Mock = MetricService.findBy as unknown as jest.Mock;
-const metricReadSeriesArrivals: jest.Mock =
-  MetricService.readSeriesArrivals as unknown as jest.Mock;
-const metricTypeFindBy: jest.Mock =
-  MetricTypeService.findBy as unknown as jest.Mock;
-const expectedHosts: jest.Mock =
-  HostService.getExpectedHostIdentifiers as unknown as jest.Mock;
-const iotFleetFindOneBy: jest.Mock =
-  IoTFleetService.findOneBy as unknown as jest.Mock;
-const expectedIoTDevices: jest.Mock =
-  IoTDeviceCredentialService.getExpectedDeviceExternalIds as unknown as jest.Mock;
-const readLedger: jest.Mock =
-  InstanceReceivingPeriodService.readLedger as unknown as jest.Mock;
-const readLossPeriods: jest.Mock =
-  InstanceIngestLossPeriodService.readLossPeriods as unknown as jest.Mock;
+const findOneById: jest.MockedFunction<typeof MonitorService.findOneById> =
+  jest.mocked(MonitorService.findOneById);
+const monitorResource: jest.MockedFunction<
+  typeof MonitorResourceUtil.monitorResource
+> = jest.mocked(MonitorResourceUtil.monitorResource);
+const logCountBy: jest.MockedFunction<typeof LogService.countBy> = jest.mocked(
+  LogService.countBy,
+);
+const spanCountBy: jest.MockedFunction<typeof SpanService.countBy> =
+  jest.mocked(SpanService.countBy);
+const exceptionCountByFingerprint: jest.MockedFunction<
+  typeof ExceptionInstanceService.countByFingerprint
+> = jest.mocked(ExceptionInstanceService.countByFingerprint);
+const resolvedFingerprints: jest.MockedFunction<
+  typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
+> = jest.mocked(TelemetryExceptionService.getResolvedOrArchivedFingerprints);
+const securityEventCountBy: jest.MockedFunction<
+  typeof SecurityEventService.countBy
+> = jest.mocked(SecurityEventService.countBy);
+const llmCountAnswers: jest.MockedFunction<
+  typeof LlmConversationService.countAnswers
+> = jest.mocked(LlmConversationService.countAnswers);
+const profileCountBy: jest.MockedFunction<typeof ProfileService.countBy> =
+  jest.mocked(ProfileService.countBy);
+const metricAggregateBy: jest.MockedFunction<typeof MetricService.aggregateBy> =
+  jest.mocked(MetricService.aggregateBy);
+const metricFindBy: jest.MockedFunction<typeof MetricService.findBy> =
+  jest.mocked(MetricService.findBy);
+const metricReadSeriesArrivals: jest.MockedFunction<
+  typeof MetricService.readSeriesArrivals
+> = jest.mocked(MetricService.readSeriesArrivals);
+const metricTypeFindBy: jest.MockedFunction<typeof MetricTypeService.findBy> =
+  jest.mocked(MetricTypeService.findBy);
+const expectedHosts: jest.MockedFunction<
+  typeof HostService.getExpectedHostIdentifiers
+> = jest.mocked(HostService.getExpectedHostIdentifiers);
+const iotFleetFindOneBy: jest.MockedFunction<typeof IoTFleetService.findOneBy> =
+  jest.mocked(IoTFleetService.findOneBy);
+const expectedIoTDevices: jest.MockedFunction<
+  typeof IoTDeviceCredentialService.getExpectedDeviceExternalIds
+> = jest.mocked(IoTDeviceCredentialService.getExpectedDeviceExternalIds);
+const readLedger: jest.MockedFunction<
+  typeof InstanceReceivingPeriodService.readLedger
+> = jest.mocked(InstanceReceivingPeriodService.readLedger);
+const readLossPeriods: jest.MockedFunction<
+  typeof InstanceIngestLossPeriodService.readLossPeriods
+> = jest.mocked(InstanceIngestLossPeriodService.readLossPeriods);
 const mockedLogger: {
   debug: jest.Mock;
   warn: jest.Mock;

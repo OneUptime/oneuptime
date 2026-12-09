@@ -234,15 +234,13 @@ describe("a store's impact assessment is drafted and edited only by who may chan
       .spyOn(AIService, "assertProjectAIEnabled")
       .mockResolvedValue(undefined as never);
     // The store as the caller reads it: they may read it, not change it.
-    jest
-      .spyOn(ImpactAssessmentDrafter as never, "readContext")
-      .mockResolvedValue({
-        store: new DataStore(STORE_ID),
-        row: { dataStoreId: STORE_ID.toString() },
-        triggers: [],
-        assessment: null,
-        built: { facts: [] },
-      } as never);
+    jest.spyOn(ImpactAssessmentDrafter, "readContext").mockResolvedValue({
+      store: new DataStore(STORE_ID),
+      row: { dataStoreId: STORE_ID.toString() },
+      triggers: [],
+      assessment: null,
+      built: { facts: [] },
+    } as never);
 
     const mayChange: SpyInstance<typeof StoreChangeAccess.mayChange> = jest
       .spyOn(StoreChangeAccess, "mayChange")
@@ -388,7 +386,7 @@ describe("the project's audit evidence is drafted and edited by who may change t
       .spyOn(AIService, "assertProjectAIEnabled")
       .mockResolvedValue(undefined as never);
     // The evidence as the caller reads it: they may read it, not change it.
-    jest.spyOn(AuditEvidenceDrafter as never, "readContext").mockResolvedValue({
+    jest.spyOn(AuditEvidenceDrafter, "readContext").mockResolvedValue({
       read: { framework: { requirements: [] }, requirements: [] },
       built: { facts: [] },
       stored: null,

@@ -239,7 +239,7 @@ function setUpProfilesWorker(): void {
   }
 
   jest
-    .spyOn(worker as never, "resolveTelemetryResource" as never)
+    .spyOn(worker, "resolveTelemetryResource")
     .mockResolvedValue(SERVICE_METADATA as never);
   jest.spyOn(TelemetryFanInWriter, "submit").mockImplementation((async () => {
     return { flushed: Promise.resolve() };
@@ -370,19 +370,19 @@ const LOOPS: Array<Loop> = [
         ).finish(),
       );
 
+      jest.spyOn(pyroscope, "decompressIfNeeded").mockImplementation((async (
+        buffer: Buffer,
+      ): Promise<Buffer> => {
+        return buffer;
+      }) as never);
       jest
-        .spyOn(pyroscope as never, "decompressIfNeeded" as never)
-        .mockImplementation((async (buffer: Buffer): Promise<Buffer> => {
-          return buffer;
-        }) as never);
-      jest
-        .spyOn(pyroscope as never, "parsePprof" as never)
+        .spyOn(pyroscope, "parsePprof")
         .mockImplementation(((): JSONObject => {
           work(ms);
           return {};
         }) as never);
       jest
-        .spyOn(pyroscope as never, "convertPprofToOTLP" as never)
+        .spyOn(pyroscope, "convertPprofToOTLP")
         .mockReturnValue({ resourceProfiles: [{}] } as never);
 
       const translated: JSONObject | null =
@@ -428,13 +428,13 @@ const LOOPS: Array<Loop> = [
 
       OtelIngestBaseService.clearInProcessMemos();
       jest
-        .spyOn(base as never, "getEntityIdFromCaches" as never)
+        .spyOn(base, "getEntityIdFromCaches")
         .mockImplementation((async (): Promise<string> => {
           work(ms);
           return "55555555-5555-4555-8555-555555555555";
         }) as never);
       jest
-        .spyOn(base as never, "shouldRunMaintenance" as never)
+        .spyOn(base, "shouldRunMaintenance")
         .mockResolvedValue(false as never);
 
       await base["autoDiscoverCloudMonitoredResources"]!({

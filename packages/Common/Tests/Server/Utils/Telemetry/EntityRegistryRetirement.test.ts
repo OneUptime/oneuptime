@@ -100,7 +100,7 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
       QueryHelper,
       "findWithSameText",
     );
-    (HostService.findOneBy as jest.Mock).mockResolvedValueOnce({
+    jest.mocked(HostService.findOneBy).mockResolvedValueOnce({
       _id: ObjectID.generate().toString(),
     });
 
@@ -133,9 +133,9 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("fails closed when the typed Host lookup errors", async () => {
-    (HostService.findOneBy as jest.Mock).mockRejectedValueOnce(
-      new Error("host table unavailable"),
-    );
+    jest
+      .mocked(HostService.findOneBy)
+      .mockRejectedValueOnce(new Error("host table unavailable"));
 
     await expect(
       retireEntityRegistryIdentitiesBestEffort({
@@ -172,7 +172,8 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("a completed retirement is fenced for 24 hours", async () => {
-    (GlobalCache.getString as jest.Mock)
+    jest
+      .mocked(GlobalCache.getString)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce("1");
 
@@ -252,9 +253,9 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("a retirement cache read error fails open", async () => {
-    (GlobalCache.getString as jest.Mock).mockRejectedValueOnce(
-      new Error("redis unavailable"),
-    );
+    jest
+      .mocked(GlobalCache.getString)
+      .mockRejectedValueOnce(new Error("redis unavailable"));
 
     await expect(
       retireEntityRegistryIdentitiesBestEffort({
@@ -270,9 +271,9 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("a retirement cache write error is swallowed after successful repair", async () => {
-    (GlobalCache.setString as jest.Mock).mockRejectedValueOnce(
-      new Error("redis unavailable"),
-    );
+    jest
+      .mocked(GlobalCache.setString)
+      .mockRejectedValueOnce(new Error("redis unavailable"));
 
     await expect(
       retireEntityRegistryIdentitiesBestEffort({
@@ -369,9 +370,9 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("an endpoint delete failure is swallowed and preserves its edges", async () => {
-    (InventoryItemService.hardDeleteBy as jest.Mock).mockRejectedValueOnce(
-      new Error("postgres unavailable"),
-    );
+    jest
+      .mocked(InventoryItemService.hardDeleteBy)
+      .mockRejectedValueOnce(new Error("postgres unavailable"));
 
     await expect(
       retireEntityRegistryIdentitiesBestEffort({
@@ -388,7 +389,8 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("an outgoing-edge failure does not prevent incoming-edge cleanup", async () => {
-    (InventoryItemRelationshipService.hardDeleteBy as jest.Mock)
+    jest
+      .mocked(InventoryItemRelationshipService.hardDeleteBy)
       .mockRejectedValueOnce(new Error("outgoing delete failed"))
       .mockResolvedValue(0);
 
@@ -416,7 +418,8 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
   });
 
   test("batches relationship deletion until no matching edge remains", async () => {
-    (InventoryItemRelationshipService.hardDeleteBy as jest.Mock)
+    jest
+      .mocked(InventoryItemRelationshipService.hardDeleteBy)
       .mockResolvedValueOnce(500)
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0);
@@ -457,9 +460,9 @@ describe("reconcileEntityRegistryThrottled retirement plumbing", () => {
   });
 
   test("a retirement failure cannot block live entity reconciliation", async () => {
-    (InventoryItemService.hardDeleteBy as jest.Mock).mockRejectedValueOnce(
-      new Error("delete failed"),
-    );
+    jest
+      .mocked(InventoryItemService.hardDeleteBy)
+      .mockRejectedValueOnce(new Error("delete failed"));
 
     await expect(
       reconcileEntityRegistryThrottled({

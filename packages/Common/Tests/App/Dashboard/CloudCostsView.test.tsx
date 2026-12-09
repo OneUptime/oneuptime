@@ -175,7 +175,7 @@ const DATA: CloudAccountRow = row({
 
 let trendForTest: Array<{ timestamp: string; value: number }> | Error = [];
 let sharesForTest: Array<Record<string, unknown>> | Error = [];
-let aggregateSpy: jest.SpyInstance<any, any>;
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/costs`);
@@ -193,26 +193,27 @@ beforeEach(() => {
     { service: "", value: 400 },
   ];
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(
-    async (request: {
-      aggregateBy: AggregateBy<CloudCost>;
-    }): Promise<unknown> => {
-      if (request.aggregateBy.aggregationInterval === AggregationInterval.Day) {
-        if (trendForTest instanceof Error) {
-          throw trendForTest;
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(
+      async (request: {
+        aggregateBy: AggregateBy<CloudCost>;
+      }): Promise<unknown> => {
+        if (
+          request.aggregateBy.aggregationInterval === AggregationInterval.Day
+        ) {
+          if (trendForTest instanceof Error) {
+            throw trendForTest;
+          }
+          return { data: trendForTest };
         }
-        return { data: trendForTest };
-      }
 
-      if (sharesForTest instanceof Error) {
-        throw sharesForTest;
-      }
-      return { data: sharesForTest };
-    },
-  );
+        if (sharesForTest instanceof Error) {
+          throw sharesForTest;
+        }
+        return { data: sharesForTest };
+      },
+    );
 
   /*
    * The project's cost basis, which Costs opens on (#11007): the project

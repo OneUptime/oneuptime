@@ -264,9 +264,7 @@ async function runHook(
   const call: AnyFunction = (service as Record<string, AnyFunction>)[hook]!;
 
   if (hook === "onCreateSuccess") {
-    jest
-      .spyOn(service as never, "findOneById" as never)
-      .mockResolvedValue(row as never);
+    jest.spyOn(service, "findOneById").mockResolvedValue(row as never);
     await call.call(service, { createBy: {}, carryForward: null }, row);
     return;
   }
@@ -365,14 +363,14 @@ beforeEach(() => {
   // Attaching or detaching a schedule brings its roster up to date first.
   jest
     .spyOn(
-      OnCallDutyPolicyEscalationRuleScheduleService as never,
-      "refreshScheduleRoster" as never,
+      OnCallDutyPolicyEscalationRuleScheduleService,
+      "refreshScheduleRoster",
     )
     .mockResolvedValue(undefined as never);
   jest
     .spyOn(
-      OnCallDutyPolicyEscalationRuleScheduleService as never,
-      "propagateAttachmentChange" as never,
+      OnCallDutyPolicyEscalationRuleScheduleService,
+      "propagateAttachmentChange",
     )
     .mockResolvedValue(undefined as never);
 });

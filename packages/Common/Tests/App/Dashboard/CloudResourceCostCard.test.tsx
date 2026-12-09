@@ -50,8 +50,8 @@ const MONTH_START: Date = new Date("2026-11-01T00:00:00.000Z");
 let monthRows: Array<Record<string, unknown>> = [];
 let thirtyDayRows: Array<Record<string, unknown>> = [];
 let recommendations: Array<CloudCostRecommendation> = [];
-let aggregateSpy: jest.SpyInstance<any, any>;
-let listSpy: jest.SpyInstance<any, any>;
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
+let listSpy: jest.Spied<typeof ModelAPI.getList>;
 
 function recommendation(
   overrides: Partial<CloudCostRecommendation> = {},
@@ -82,30 +82,31 @@ beforeEach(() => {
   // The card reads up to now: the same now, whatever day the suite runs.
   getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(
-    async (request: {
-      aggregateBy: AggregateBy<CloudCost>;
-    }): Promise<unknown> => {
-      const start: Date = request.aggregateBy.startTimestamp as Date;
-      return {
-        data:
-          start.getTime() === MONTH_START.getTime() ? monthRows : thirtyDayRows,
-      };
-    },
-  );
-  listSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (): Promise<unknown> => {
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(
+      async (request: {
+        aggregateBy: AggregateBy<CloudCost>;
+      }): Promise<unknown> => {
+        const start: Date = request.aggregateBy.startTimestamp as Date;
+        return {
+          data:
+            start.getTime() === MONTH_START.getTime()
+              ? monthRows
+              : thirtyDayRows,
+        };
+      },
+    );
+  listSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(async (): Promise<unknown> => {
       return {
         data: recommendations,
         count: recommendations.length,
         skip: 0,
         limit: 5,
       };
-    },
-  );
+    });
 });
 
 afterEach(() => {

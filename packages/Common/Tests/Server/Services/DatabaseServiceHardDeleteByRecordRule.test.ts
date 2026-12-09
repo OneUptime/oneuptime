@@ -91,7 +91,7 @@ describe("DatabaseService.hardDeleteBy under the record rule", () => {
     note.projectId = PROJECT_ID;
 
     // The rows the narrowed lookup finds: this one note.
-    jest.spyOn(service as never, "_findBy").mockImplementation((async (args: {
+    jest.spyOn(service, "_findBy").mockImplementation((async (args: {
       query: Query<IncidentInternalNote>;
     }): Promise<Array<IncidentInternalNote>> => {
       lookups.push(args.query);
@@ -99,11 +99,9 @@ describe("DatabaseService.hardDeleteBy under the record rule", () => {
     }) as never);
 
     jest
-      .spyOn(service as never, "readRowsShowingImages")
+      .spyOn(service, "readRowsShowingImages")
       .mockResolvedValue([note] as never);
-    jest
-      .spyOn(service as never, "readRowsDeletedWith")
-      .mockResolvedValue([] as never);
+    jest.spyOn(service, "readRowsDeletedWith").mockResolvedValue([] as never);
 
     jest.spyOn(service, "getRepository").mockReturnValue({
       delete: async (

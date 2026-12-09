@@ -348,7 +348,7 @@ describe("updates through the service record their activity", () => {
     ).mockRestore();
 
     jest
-      .spyOn(TelemetryExceptionService as never, "_findBy")
+      .spyOn(TelemetryExceptionService, "_findBy")
       .mockImplementation((async () => {
         return rowsBefore;
       }) as never);

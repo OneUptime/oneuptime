@@ -122,24 +122,20 @@ describe("StatusPageService monitor-group batching", () => {
         makeStatusPageResource({ monitorGroupId: groupB }),
       ];
 
-      const getResourcesSpy: jest.SpyInstance = jest.spyOn(
-        StatusPageService,
-        "getStatusPageResources",
-      ) as unknown as jest.SpyInstance;
-      const findBySpy: jest.SpyInstance = jest.spyOn(
-        StatusPageResourceService,
-        "findBy",
-      ) as unknown as jest.SpyInstance;
-      const batchedSpy: jest.SpyInstance = (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorIdsInMonitorGroups",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({
-        // groupA contains the direct monitor too — it must appear only once.
-        [groupA.toString()]: [directMonitor, groupOnlyMonitorA],
-        [groupB.toString()]: [groupOnlyMonitorB],
-      } as never);
+      const getResourcesSpy: jest.Spied<
+        typeof StatusPageService.getStatusPageResources
+      > = jest.spyOn(StatusPageService, "getStatusPageResources");
+      const findBySpy: jest.Spied<typeof StatusPageResourceService.findBy> =
+        jest.spyOn(StatusPageResourceService, "findBy");
+      const batchedSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorIdsInMonitorGroups
+      > = jest
+        .spyOn(MonitorGroupService, "getMonitorIdsInMonitorGroups")
+        .mockResolvedValue({
+          // groupA contains the direct monitor too — it must appear only once.
+          [groupA.toString()]: [directMonitor, groupOnlyMonitorA],
+          [groupB.toString()]: [groupOnlyMonitorB],
+        } as never);
 
       const result: {
         monitorsOnStatusPage: Array<ObjectID>;
@@ -180,20 +176,18 @@ describe("StatusPageService monitor-group batching", () => {
       const statusPageId: ObjectID = ObjectID.generate();
       const directMonitor: ObjectID = ObjectID.generate();
 
-      const getResourcesSpy: jest.SpyInstance = (
-        jest.spyOn(
-          StatusPageService,
-          "getStatusPageResources",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue([
-        makeStatusPageResource({ monitorId: directMonitor }),
-      ] as never);
-      const batchedSpy: jest.SpyInstance = (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorIdsInMonitorGroups",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({} as never);
+      const getResourcesSpy: jest.Spied<
+        typeof StatusPageService.getStatusPageResources
+      > = jest
+        .spyOn(StatusPageService, "getStatusPageResources")
+        .mockResolvedValue([
+          makeStatusPageResource({ monitorId: directMonitor }),
+        ] as never);
+      const batchedSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorIdsInMonitorGroups
+      > = jest
+        .spyOn(MonitorGroupService, "getMonitorIdsInMonitorGroups")
+        .mockResolvedValue({} as never);
 
       const result: {
         monitorsOnStatusPage: Array<ObjectID>;
@@ -248,43 +242,42 @@ describe("StatusPageService monitor-group batching", () => {
         makeStatusPageResource({ monitorId: ObjectID.generate() }),
       ];
 
-      const batchedSpy: jest.SpyInstance = (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorGroupResourcesByGroupIds",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({
-        [groupA.toString()]: [
-          makeGroupResource({
-            monitorGroupId: groupA,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusDegraded.id!,
-          }),
-          makeGroupResource({
-            monitorGroupId: groupA,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusOffline.id!,
-          }),
-          makeGroupResource({
-            monitorGroupId: groupA,
-            currentMonitorStatusId: statusOperational.id!,
-          }),
-          // No monitor relation loaded: decides nothing.
-          makeGroupResource({
-            monitorGroupId: groupA,
-            monitorId: ObjectID.generate(),
-            omitMonitor: true,
-          }),
-        ],
-        // groupB's only member points at a status that no longer exists.
-        [groupB.toString()]: [
-          makeGroupResource({
-            monitorGroupId: groupB,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: ObjectID.generate(),
-          }),
-        ],
-      } as never);
+      const batchedSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorGroupResourcesByGroupIds
+      > = jest
+        .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+        .mockResolvedValue({
+          [groupA.toString()]: [
+            makeGroupResource({
+              monitorGroupId: groupA,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusDegraded.id!,
+            }),
+            makeGroupResource({
+              monitorGroupId: groupA,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusOffline.id!,
+            }),
+            makeGroupResource({
+              monitorGroupId: groupA,
+              currentMonitorStatusId: statusOperational.id!,
+            }),
+            // No monitor relation loaded: decides nothing.
+            makeGroupResource({
+              monitorGroupId: groupA,
+              monitorId: ObjectID.generate(),
+              omitMonitor: true,
+            }),
+          ],
+          // groupB's only member points at a status that no longer exists.
+          [groupB.toString()]: [
+            makeGroupResource({
+              monitorGroupId: groupB,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: ObjectID.generate(),
+            }),
+          ],
+        } as never);
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({
@@ -387,10 +380,9 @@ describe("StatusPageService monitor-group batching", () => {
         ],
       };
 
-      const statusesSpy: jest.SpyInstance = jest.spyOn(
-        MonitorGroupService,
-        "getCurrentStatusesForMonitorGroups",
-      ) as unknown as jest.SpyInstance;
+      const statusesSpy: jest.Spied<
+        typeof MonitorGroupService.getCurrentStatusesForMonitorGroups
+      > = jest.spyOn(MonitorGroupService, "getCurrentStatusesForMonitorGroups");
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({
@@ -438,28 +430,25 @@ describe("StatusPageService monitor-group batching", () => {
     test("a member whose monitoring is off decides nothing: the status comes from the members still checked", async () => {
       const group: ObjectID = ObjectID.generate();
 
-      (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorGroupResourcesByGroupIds",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({
-        [group.toString()]: [
-          // Would win (the worst), but nothing checks it: its Offline is frozen.
-          makeGroupResource({
-            monitorGroupId: group,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusOffline.id!,
-            disableActiveMonitoring: true,
-          }),
-          makeGroupResource({
-            monitorGroupId: group,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusDegraded.id!,
-            disableActiveMonitoring: false,
-          }),
-        ],
-      } as never);
+      jest
+        .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+        .mockResolvedValue({
+          [group.toString()]: [
+            // Would win (the worst), but nothing checks it: its Offline is frozen.
+            makeGroupResource({
+              monitorGroupId: group,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusOffline.id!,
+              disableActiveMonitoring: true,
+            }),
+            makeGroupResource({
+              monitorGroupId: group,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusDegraded.id!,
+              disableActiveMonitoring: false,
+            }),
+          ],
+        } as never);
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({
@@ -478,35 +467,32 @@ describe("StatusPageService monitor-group batching", () => {
       const allOff: ObjectID = ObjectID.generate();
       const checked: ObjectID = ObjectID.generate();
 
-      (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorGroupResourcesByGroupIds",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({
-        [allOff.toString()]: [
-          makeGroupResource({
-            monitorGroupId: allOff,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusOffline.id!,
-            disableActiveMonitoring: true,
-          }),
-          makeGroupResource({
-            monitorGroupId: allOff,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusDegraded.id!,
-            disableActiveMonitoring: true,
-          }),
-        ],
-        [checked.toString()]: [
-          makeGroupResource({
-            monitorGroupId: checked,
-            monitorId: ObjectID.generate(),
-            currentMonitorStatusId: statusOperational.id!,
-            disableActiveMonitoring: false,
-          }),
-        ],
-      } as never);
+      jest
+        .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+        .mockResolvedValue({
+          [allOff.toString()]: [
+            makeGroupResource({
+              monitorGroupId: allOff,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusOffline.id!,
+              disableActiveMonitoring: true,
+            }),
+            makeGroupResource({
+              monitorGroupId: allOff,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusDegraded.id!,
+              disableActiveMonitoring: true,
+            }),
+          ],
+          [checked.toString()]: [
+            makeGroupResource({
+              monitorGroupId: checked,
+              monitorId: ObjectID.generate(),
+              currentMonitorStatusId: statusOperational.id!,
+              disableActiveMonitoring: false,
+            }),
+          ],
+        } as never);
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({
@@ -584,10 +570,9 @@ describe("StatusPageService monitor-group batching", () => {
     test("members the caller already read are used as they are: nothing is fetched", async () => {
       const group: ObjectID = ObjectID.generate();
 
-      const batchedSpy: jest.SpyInstance = jest.spyOn(
-        MonitorGroupService,
-        "getMonitorGroupResourcesByGroupIds",
-      ) as unknown as jest.SpyInstance;
+      const batchedSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorGroupResourcesByGroupIds
+      > = jest.spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds");
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({
@@ -614,12 +599,11 @@ describe("StatusPageService monitor-group batching", () => {
     });
 
     test("no group resources at all: an empty dictionary, and nothing fetched", async () => {
-      const batchedSpy: jest.SpyInstance = (
-        jest.spyOn(
-          MonitorGroupService,
-          "getMonitorGroupResourcesByGroupIds",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue({} as never);
+      const batchedSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorGroupResourcesByGroupIds
+      > = jest
+        .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+        .mockResolvedValue({} as never);
 
       const result: Dictionary<ObjectID> =
         await StatusPageService.getMonitorGroupCurrentStatuses({

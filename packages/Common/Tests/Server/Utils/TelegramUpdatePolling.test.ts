@@ -73,13 +73,12 @@ jest.mock("../../../Utils/API", () => {
 
 const BOT_TOKEN: string = "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321";
 
-const globalConfigService: { findOneBy: jest.Mock } =
-  GlobalConfigService as unknown as { findOneBy: jest.Mock };
-const semaphore: { lock: jest.Mock; release: jest.Mock } =
-  Semaphore as unknown as { lock: jest.Mock; release: jest.Mock };
-const botUpdates: { handleUpdate: jest.Mock } =
-  TelegramBotUpdates as unknown as { handleUpdate: jest.Mock };
-const api: { post: jest.Mock } = API as unknown as { post: jest.Mock };
+const globalConfigService: jest.Mocked<typeof GlobalConfigService> =
+  jest.mocked(GlobalConfigService);
+const semaphore: jest.Mocked<typeof Semaphore> = jest.mocked(Semaphore);
+const botUpdates: jest.Mocked<typeof TelegramBotUpdates> =
+  jest.mocked(TelegramBotUpdates);
+const api: jest.Mocked<typeof API> = jest.mocked(API);
 const log: {
   debug: jest.Mock;
   info: jest.Mock;

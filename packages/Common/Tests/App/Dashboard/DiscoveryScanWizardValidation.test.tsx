@@ -740,7 +740,7 @@ function validationErrorsOnStep(args: {
 function toggleScanMethodTo(
   value: boolean,
   currentFormValues: Record<string, unknown>,
-): jest.Mock<any, any> {
+): jest.Mock<(...args: any) => any> {
   const field: CapturedFormField = fieldNamed("isSnmpEnabled");
 
   if (!field.onChange) {
@@ -749,10 +749,8 @@ function toggleScanMethodTo(
     );
   }
 
-  const setNewFormValues: jest.Mock<any, any> = jest.fn() as jest.Mock<
-    any,
-    any
-  >;
+  const setNewFormValues: jest.Mock<(...args: any) => any> =
+    jest.fn() as jest.Mock<(...args: any) => any>;
 
   field.onChange(value, currentFormValues, setNewFormValues);
 
@@ -762,7 +760,7 @@ function toggleScanMethodTo(
 function valuesAfterTurningSnmpOff(
   currentFormValues: Record<string, unknown>,
 ): Record<string, unknown> {
-  const setNewFormValues: jest.Mock<any, any> = toggleScanMethodTo(
+  const setNewFormValues: jest.Mock<(...args: any) => any> = toggleScanMethodTo(
     false,
     currentFormValues,
   );

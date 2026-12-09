@@ -457,10 +457,8 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("NEVER exposes any mutating, setup, or approval tool from AIToolbox", async () => {
-      const executeToolboxSpy: jest.SpyInstance = jest.spyOn(
-        AIToolbox,
-        "executeTool",
-      ) as unknown as jest.SpyInstance;
+      const executeToolboxSpy: jest.Spied<typeof AIToolbox.executeTool> =
+        jest.spyOn(AIToolbox, "executeTool");
 
       const mutatingTools: Array<ObservabilityTool> =
         AIToolbox.getTools().filter((t: ObservabilityTool): boolean => {
@@ -645,9 +643,9 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
         projectId: PROJECT_A_ID,
         name: "CI SRE Key",
       });
-      const markUsedSpy: jest.SpyInstance = jest
+      const markUsedSpy: jest.Spied<typeof ApiKeyService.markUsed> = jest
         .spyOn(ApiKeyService, "markUsed")
-        .mockResolvedValue(undefined) as unknown as jest.SpyInstance;
+        .mockResolvedValue(undefined);
       jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
       jest
         .spyOn(PlanCutoffCredentialAccess, "getRefusal")
@@ -717,7 +715,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("strips injected projectId/tenantId/isRoot arguments and pins execution to the authenticated project", async () => {
-      const toolboxSpy: jest.SpyInstance = jest
+      const toolboxSpy: jest.Spied<typeof AIToolbox.executeTool> = jest
         .spyOn(AIToolbox, "executeTool")
         .mockResolvedValue({
           success: true,
@@ -733,7 +731,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
             redactionCount: 0,
             isTruncated: false,
           },
-        }) as unknown as jest.SpyInstance;
+        });
 
       const ctx: ToolContext = makeScopedContext({ projectId: PROJECT_A_ID });
 
@@ -903,9 +901,9 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     it("passes the caller's exact non-root, read-only, single-tenant props into real IncidentService and SpanService through AIToolbox", async () => {
       jest.spyOn(ServerProducts, "getFirstOff").mockResolvedValue(null);
 
-      const incidentFindBySpy: jest.SpyInstance = jest
+      const incidentFindBySpy: jest.Spied<typeof IncidentService.findBy> = jest
         .spyOn(IncidentService, "findBy")
-        .mockResolvedValue([]) as unknown as jest.SpyInstance;
+        .mockResolvedValue([]);
       jest
         .spyOn(IncidentService, "countBy")
         .mockResolvedValue(new PositiveNumber(0));
@@ -942,7 +940,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
         }),
       ).toEqual([TEAM_A_ID.toString()]);
 
-      const spanFindBySpy: jest.SpyInstance = jest
+      const spanFindBySpy: jest.Spied<typeof SpanService.findBy> = jest
         .spyOn(SpanService, "findBy")
         .mockResolvedValue([
           {
@@ -952,7 +950,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
             durationUnixNano: 25_000_000,
             statusCode: 2,
           } as never,
-        ]) as unknown as jest.SpyInstance;
+        ]);
 
       const traceResp: JSONObject = await executeTool(
         "get_trace",
@@ -1521,9 +1519,8 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("executes SRE intelligence tools end-to-end through ToolHandler for read-only OAuth sign-in", async () => {
-      const executeSpy: jest.SpyInstance = jest
-        .spyOn(SreIntelligenceTools, "executeTool")
-        .mockResolvedValue({
+      const executeSpy: jest.Spied<typeof SreIntelligenceTools.executeTool> =
+        jest.spyOn(SreIntelligenceTools, "executeTool").mockResolvedValue({
           success: true,
           tool: "get_trace",
           rowCount: 4,
@@ -1534,7 +1531,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
             label: `Trace ${TRACE_ID} (4 spans)`,
             url: `${DASHBOARD_BASE}/${PROJECT_A_ID.toString()}/traces/view/${TRACE_ID}`,
           },
-        } as JSONObject) as unknown as jest.SpyInstance;
+        } as JSONObject);
 
       const connected: Client = await connectServer({
         toolsets: "intelligence",
@@ -1562,9 +1559,8 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("allows non-core SRE intelligence tools (e.g. query_slos) to be called via oneuptime_call_read_tool on default core", async () => {
-      const executeSpy: jest.SpyInstance = jest
-        .spyOn(SreIntelligenceTools, "executeTool")
-        .mockResolvedValue({
+      const executeSpy: jest.Spied<typeof SreIntelligenceTools.executeTool> =
+        jest.spyOn(SreIntelligenceTools, "executeTool").mockResolvedValue({
           success: true,
           tool: "query_slos",
           rowCount: 2,
@@ -1575,7 +1571,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
             label: "2 SLOs",
             url: `${DASHBOARD_BASE}/${PROJECT_A_ID.toString()}/slos`,
           },
-        } as JSONObject) as unknown as jest.SpyInstance;
+        } as JSONObject);
 
       // Default `/mcp` (no ?toolsets=): lists `core`, keeps all tools callable
       const connected: Client = await connectServer();
@@ -1601,10 +1597,8 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("refuses SRE tools outside an explicit ?toolsets= filter with an actionable ?toolsets=sre hint", async () => {
-      const executeSpy: jest.SpyInstance = jest.spyOn(
-        SreIntelligenceTools,
-        "executeTool",
-      ) as unknown as jest.SpyInstance;
+      const executeSpy: jest.Spied<typeof SreIntelligenceTools.executeTool> =
+        jest.spyOn(SreIntelligenceTools, "executeTool");
 
       const connected: Client = await connectServer({
         toolsets: "cloud-costs",
@@ -1621,10 +1615,8 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
     });
 
     it("refuses unauthenticated calls to SRE intelligence tools with zero backend calls", async () => {
-      const executeSpy: jest.SpyInstance = jest.spyOn(
-        SreIntelligenceTools,
-        "executeTool",
-      ) as unknown as jest.SpyInstance;
+      const executeSpy: jest.Spied<typeof SreIntelligenceTools.executeTool> =
+        jest.spyOn(SreIntelligenceTools, "executeTool");
 
       const connected: Client = await connectServer({
         toolsets: "sre",

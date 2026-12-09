@@ -169,10 +169,10 @@ describe("a collection that no longer watches tables the store kept", () => {
       }) as never);
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(TableHealthIngest, "writeMetricRows")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(TableHealthIngest, "writeNewPersonalDataColumns")
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")

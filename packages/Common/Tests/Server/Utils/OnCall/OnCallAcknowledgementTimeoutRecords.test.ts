@@ -416,7 +416,7 @@ describe.each(KINDS)(
     test("created: neither, and no timeline is read", async () => {
       kindCase.readRecord(CREATED);
       const findBy: SpyInstance<() => Promise<Array<unknown>>> = jest
-        .spyOn(kindCase.timelineService as never, "findBy" as never)
+        .spyOn(kindCase.timelineService, "findBy")
         .mockImplementation((async () => {
           return [];
         }) as never) as never;
@@ -431,7 +431,7 @@ describe.each(KINDS)(
     test("a timeline that cannot be read: where it stands, with who and when unknown - never a throw", async () => {
       kindCase.readRecord(RESOLVED);
       jest
-        .spyOn(kindCase.timelineService as never, "findBy" as never)
+        .spyOn(kindCase.timelineService, "findBy")
         .mockImplementation((async () => {
           throw new Error("the database is away");
         }) as never);

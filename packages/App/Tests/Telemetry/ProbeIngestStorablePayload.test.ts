@@ -114,11 +114,13 @@ const monitorResource: jest.Mock =
 
 const findOneBy: jest.Mock = MonitorService.findOneBy as unknown as jest.Mock;
 
-const updateColumns: jest.Mock =
-  MonitorService.updateColumnsByIdWithoutHooks as unknown as jest.Mock;
+const updateColumns: jest.MockedFunction<
+  typeof MonitorService.updateColumnsByIdWithoutHooks
+> = jest.mocked(MonitorService.updateColumnsByIdWithoutHooks);
 
-const mergeStepProbeResponse: jest.Mock =
-  MonitorTestService.mergeStepProbeResponse as unknown as jest.Mock;
+const mergeStepProbeResponse: jest.MockedFunction<
+  typeof MonitorTestService.mergeStepProbeResponse
+> = jest.mocked(MonitorTestService.mergeStepProbeResponse);
 
 const findTestById: jest.Mock =
   MonitorTestService.findOneById as unknown as jest.Mock;

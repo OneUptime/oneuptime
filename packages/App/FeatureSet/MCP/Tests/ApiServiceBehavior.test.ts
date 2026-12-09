@@ -60,7 +60,7 @@ describe("OneUptimeApiService behavior", () => {
         },
         "makeApiRequest",
       )
-      .mockResolvedValue({ data: [], count: 0 }) as unknown as jest.SpyInstance;
+      .mockResolvedValue({ data: [], count: 0 });
   });
 
   afterEach(() => {

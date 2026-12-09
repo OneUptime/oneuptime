@@ -298,7 +298,7 @@ const installPlugin: (key: PagePluginKey) => string = (
   return testId;
 };
 
-const apiGet: jest.Mock = API.get as unknown as jest.Mock;
+const apiGet: jest.MockedFunction<typeof API.get> = jest.mocked(API.get);
 
 interface GatedPage {
   label: string;

@@ -93,14 +93,10 @@ interface ServiceMock {
 const service: ServiceMock =
   SecurityEventConnectionService as unknown as ServiceMock;
 
-const serviceClass: { validateSettings: jest.Mock } =
-  SecurityEventConnectionServiceClass as unknown as {
-    validateSettings: jest.Mock;
-  };
+const serviceClass: jest.Mocked<typeof SecurityEventConnectionServiceClass> =
+  jest.mocked(SecurityEventConnectionServiceClass);
 
-const encryption: { decrypt: jest.Mock } = Encryption as unknown as {
-  decrypt: jest.Mock;
-};
+const encryption: jest.Mocked<typeof Encryption> = jest.mocked(Encryption);
 
 const mockedLogger: {
   debug: jest.Mock;

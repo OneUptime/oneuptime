@@ -217,11 +217,11 @@ const prepareRun: PrepareFunction = (
   workflowRow.isEnabled = true;
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const updateLogSpy: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest.spyOn(runner, "makeRunStack").mockResolvedValue(stack as never);
@@ -565,7 +565,7 @@ describe("a step that fails with nothing connected to its Error output", () => {
       } as JSONObject;
 
       jest
-        .spyOn(WorkflowLogService as never, "findOneById")
+        .spyOn(WorkflowLogService, "findOneById")
         .mockResolvedValue(storedLog as never);
 
       const runner: RunWorkflow = new RunWorkflow();
@@ -599,7 +599,7 @@ describe("a step that fails with nothing connected to its Error output", () => {
       } as JSONObject;
 
       jest
-        .spyOn(WorkflowLogService as never, "findOneById")
+        .spyOn(WorkflowLogService, "findOneById")
         .mockResolvedValue(storedLog as never);
 
       const runner: RunWorkflow = new RunWorkflow();

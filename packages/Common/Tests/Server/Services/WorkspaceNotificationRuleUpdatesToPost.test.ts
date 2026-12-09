@@ -352,15 +352,12 @@ describe("the channels OneUptime created for the record", () => {
     return {
       recordChannelsRead: jest
         .spyOn(
-          WorkspaceNotificationRuleService as never,
+          WorkspaceNotificationRuleService,
           "getWorkspaceChannelsByNotificationFor",
         )
         .mockResolvedValue(data.recordChannels as never),
       rulesRead: jest
-        .spyOn(
-          WorkspaceNotificationRuleService as never,
-          "getNotificationRules",
-        )
+        .spyOn(WorkspaceNotificationRuleService, "getNotificationRules")
         .mockResolvedValue((data.rules || RULES) as never),
     };
   }

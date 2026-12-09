@@ -245,17 +245,15 @@ beforeEach(() => {
   pipeline._id = PIPELINE_ID.toString();
 
   jest.spyOn(OpenLineageIngest, "upsertPipeline").mockResolvedValue(pipeline);
-  jest
-    .spyOn(OpenLineageIngest as never, "recordRun")
-    .mockImplementation((async (input: {
-      outputAssets: Array<UsageAsset>;
-    }): Promise<void> => {
-      runOutputs.push(
-        input.outputAssets.map((asset: UsageAsset): string => {
-          return asset.dataAssetId;
-        }),
-      );
-    }) as never);
+  jest.spyOn(OpenLineageIngest, "recordRun").mockImplementation((async (input: {
+    outputAssets: Array<UsageAsset>;
+  }): Promise<void> => {
+    runOutputs.push(
+      input.outputAssets.map((asset: UsageAsset): string => {
+        return asset.dataAssetId;
+      }),
+    );
+  }) as never);
   jest
     .spyOn(OpenLineageIngest, "upsertLineageEdges")
     .mockImplementation(
@@ -355,13 +353,13 @@ describe("a change to the project's tables, seen by the very next event", () => 
       .spyOn(DataAssetFeedService, "createDataAssetFeedItem")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(TableHealthIngest, "writeMetricRows")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(TableHealthIngest, "writeNewPersonalDataColumns")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "updateAsset")
+      .spyOn(TableHealthIngest, "updateAsset")
       .mockResolvedValue(undefined as never);
 
     // What a collection writes, Postgres holds.
@@ -369,7 +367,7 @@ describe("a change to the project's tables, seen by the very next event", () => 
       return [...tables];
     }) as never);
     jest
-      .spyOn(TableHealthIngest as never, "createAsset")
+      .spyOn(TableHealthIngest, "createAsset")
       .mockImplementation((async (input: {
         table: CollectedTable;
       }): Promise<ObjectID> => {
@@ -624,11 +622,9 @@ describe("a sync webhook's and a dbt upload's catalog", () => {
   });
 
   test("a dbt upload reads the catalog once, for its tables and its run alike", async () => {
+    jest.spyOn(DbtIngest, "recordTables").mockResolvedValue(undefined as never);
     jest
-      .spyOn(DbtIngest as never, "recordTables")
-      .mockResolvedValue(undefined as never);
-    jest
-      .spyOn(DbtIngest as never, "recordTests")
+      .spyOn(DbtIngest, "recordTests")
       .mockResolvedValue({ matched: 0, results: 0 } as never);
 
     const summary: DbtIngestSummary = await DbtIngest.ingest({

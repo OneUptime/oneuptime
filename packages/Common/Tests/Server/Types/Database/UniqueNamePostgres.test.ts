@@ -997,7 +997,7 @@ describePostgres("a name as it reads, on Postgres", () => {
     name: string;
   }): Promise<void> {
     jest
-      .spyOn(data.service as never, "findRowsAndHoldUpdateToThem")
+      .spyOn(data.service, "findRowsAndHoldUpdateToThem")
       .mockImplementation((async (): Promise<Array<TBaseModel>> => {
         return await database.getRepository(data.model).find({
           where: { _id: data.id } as never,

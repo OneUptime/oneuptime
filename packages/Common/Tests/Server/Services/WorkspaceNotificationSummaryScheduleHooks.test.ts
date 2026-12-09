@@ -246,10 +246,11 @@ describe("creating a summary", () => {
 
 describe("updating a summary", () => {
   test("that leaves the schedule alone reads nothing and adds nothing", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([]);
 
     const onUpdate: OnUpdate<WorkspaceNotificationSummary> =
       await hooks.onBeforeUpdate(updateBy({ name: "Renamed" }));
@@ -260,10 +261,11 @@ describe("updating a summary", () => {
   });
 
   test("from the report worker, moving the next send, reads nothing and adds nothing", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([]);
 
     const data: Record<string, unknown> = {
       nextSendAt: at("2026-10-19T09:00:00.000Z"),
@@ -304,16 +306,17 @@ describe("updating a summary", () => {
   });
 
   test("that makes it daily goes out at the next daily occurrence, in the same write", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([
-      stored(SUMMARY_ID, {
-        recurringInterval: every(EventInterval.Week, 1),
-        sendFirstReportAt: at("2026-09-07T09:00:00.000Z"),
-        nextSendAt: at("2026-10-12T09:00:00.000Z"),
-      }),
-    ]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([
+        stored(SUMMARY_ID, {
+          recurringInterval: every(EventInterval.Week, 1),
+          sendFirstReportAt: at("2026-09-07T09:00:00.000Z"),
+          nextSendAt: at("2026-10-12T09:00:00.000Z"),
+        }),
+      ]);
 
     const onUpdate: OnUpdate<WorkspaceNotificationSummary> =
       await hooks.onBeforeUpdate(
@@ -364,17 +367,18 @@ describe("updating a summary", () => {
   });
 
   test("that switches it back on after months off sends at the next occurrence, not at once", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([
-      stored(SUMMARY_ID, {
-        recurringInterval: every(EventInterval.Week, 1),
-        sendFirstReportAt: at("2026-06-01T09:00:00.000Z"),
-        nextSendAt: at("2026-07-06T09:00:00.000Z"),
-        isEnabled: false,
-      }),
-    ]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([
+        stored(SUMMARY_ID, {
+          recurringInterval: every(EventInterval.Week, 1),
+          sendFirstReportAt: at("2026-06-01T09:00:00.000Z"),
+          nextSendAt: at("2026-07-06T09:00:00.000Z"),
+          isEnabled: false,
+        }),
+      ]);
 
     const onUpdate: OnUpdate<WorkspaceNotificationSummary> =
       await hooks.onBeforeUpdate(updateBy({ isEnabled: true }));
@@ -388,10 +392,11 @@ describe("updating a summary", () => {
   });
 
   test("that switches it off reads nothing and adds nothing", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([]);
 
     const onUpdate: OnUpdate<WorkspaceNotificationSummary> =
       await hooks.onBeforeUpdate(updateBy({ isEnabled: false }));
@@ -401,10 +406,11 @@ describe("updating a summary", () => {
   });
 
   test("with an interval that cannot be read is refused before anything is read", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([]);
 
     await expect(
       hooks.onBeforeUpdate(
@@ -471,10 +477,11 @@ describe("updating a summary", () => {
       (onUpdate.updateBy.data as Record<string, unknown>)["nextSendAt"],
     ).toBeUndefined();
 
-    const updateOneById: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "updateOneById",
-    ).mockResolvedValue(undefined);
+    const updateOneById: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.updateOneById
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
+      .mockResolvedValue(undefined);
 
     // Only the summaries the update wrote get theirs.
     await hooks.onUpdateSuccess(onUpdate, [SUMMARY_ID, OTHER_SUMMARY_ID]);
@@ -505,10 +512,11 @@ describe("updating a summary", () => {
   });
 
   test("after an update that wrote only some summaries, writes only theirs", async () => {
-    const updateOneById: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "updateOneById",
-    ).mockResolvedValue(undefined);
+    const updateOneById: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.updateOneById
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
+      .mockResolvedValue(undefined);
 
     await hooks.onUpdateSuccess(
       {
@@ -536,10 +544,11 @@ describe("updating a summary", () => {
   });
 
   test("with nothing carried forward writes nothing afterwards", async () => {
-    const updateOneById: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "updateOneById",
-    ).mockResolvedValue(undefined);
+    const updateOneById: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.updateOneById
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
+      .mockResolvedValue(undefined);
 
     await hooks.onUpdateSuccess(
       { updateBy: updateBy({}), carryForward: null },

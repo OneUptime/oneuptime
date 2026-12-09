@@ -939,9 +939,7 @@ export default class PersonPageFailureWorld {
       UserMicrosoftTeamsService,
       UserMattermostService,
     ]) {
-      jest
-        .spyOn(service as never, "findOneBy" as never)
-        .mockResolvedValue(null as never);
+      jest.spyOn(service, "findOneBy").mockResolvedValue(null as never);
     }
 
     jest

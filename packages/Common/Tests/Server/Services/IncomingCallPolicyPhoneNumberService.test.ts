@@ -66,8 +66,9 @@ const POLICY_B: ObjectID = new ObjectID("22222222-2222-4222-8222-222222222222");
 const CONFIG_A: ObjectID = new ObjectID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 const CONFIG_B: ObjectID = new ObjectID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
 
-const releasePhoneNumber: jest.Mock =
-  releaseIncomingCallPhoneNumber as unknown as jest.Mock;
+const releasePhoneNumber: jest.MockedFunction<
+  typeof releaseIncomingCallPhoneNumber
+> = jest.mocked(releaseIncomingCallPhoneNumber);
 
 type ProviderConfigUpdateData =
   | { projectCallSMSConfigId: ObjectID | null }

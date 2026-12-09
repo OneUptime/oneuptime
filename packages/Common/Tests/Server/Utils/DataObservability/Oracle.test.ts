@@ -211,9 +211,9 @@ describe("collecting an Oracle database", () => {
         closed = true;
       }) as never,
     };
-    const getConnection: jest.SpyInstance = jest
+    const getConnection: jest.Spied<typeof oracledb.getConnection> = jest
       .spyOn(oracledb, "getConnection")
-      .mockResolvedValue(connection as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(connection as never);
 
     const snapshot: TableHealthSnapshot = await collectTableHealth({
       engine: "oracle",

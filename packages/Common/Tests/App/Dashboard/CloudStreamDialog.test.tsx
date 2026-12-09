@@ -124,8 +124,8 @@ const METRICS_URL: string = `${ONEUPTIME}/telemetry/aws-firehose/v1/metrics`;
 const LOGS_URL: string = `${ONEUPTIME}/telemetry/aws-firehose/v1/logs`;
 const NOW: Date = new Date("2026-11-04T10:00:00.000Z");
 
-let postSpy: jest.SpyInstance<any, any>;
-let getItemSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
 
 function connection(fields: Partial<CloudConnection> = {}): CloudConnection {
   const item: CloudConnection = new CloudConnection();
@@ -158,14 +158,14 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
+  postSpy = jest.spyOn(API, "post").mockResolvedValue({
     data: {
       streamKey: STREAM_KEY,
       createdAt: NOW.toISOString(),
       previousKeyWorksUntil: null,
     },
   });
-  getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(null);
+  getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -1134,12 +1134,11 @@ describe("the dialog", () => {
       // nothing to free in a test
     };
     let downloadName: string = "";
-    const clickSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      HTMLAnchorElement.prototype,
-      "click",
-    ).mockImplementation(function (this: HTMLAnchorElement): void {
-      downloadName = this.download;
-    });
+    const clickSpy: jest.Spied<typeof HTMLAnchorElement.prototype.click> = jest
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement): void {
+        downloadName = this.download;
+      });
 
     try {
       openDialog();

@@ -324,7 +324,7 @@ describe("every grant and scope a read accepts narrows the records it reaches", 
     }) as never);
 
     jest
-      .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+      .spyOn(OwnedScopePermission, "getAllowedResourceIds")
       .mockImplementation((async (): Promise<Array<ObjectID>> => {
         return ownedIds;
       }) as never);

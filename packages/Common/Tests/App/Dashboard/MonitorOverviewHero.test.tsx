@@ -1509,14 +1509,14 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
     },
   };
 
-  let updateByIdMock: jest.SpyInstance<any, any>;
+  let updateByIdMock: jest.Spied<typeof ModelAPI.updateById>;
 
   beforeEach(() => {
-    updateByIdMock = getJestSpyOn(ModelAPI, "updateById").mockImplementation(
-      async (): Promise<unknown> => {
+    updateByIdMock = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockImplementation(async (): Promise<unknown> => {
         return {};
-      },
-    );
+      });
   });
 
   const renderDisabled: (

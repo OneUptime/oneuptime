@@ -93,8 +93,8 @@ function keyOf(cloudAccountId: string, digit: string): string {
 
 type KeyAnswer = () => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
 
-let postSpy: jest.SpyInstance<any, any>;
-let listSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let listSpy: jest.Spied<typeof ModelAPI.getList>;
 let keyAnswers: Array<KeyAnswer> = [];
 
 function answerKey(key: string): KeyAnswer {
@@ -123,14 +123,15 @@ beforeEach(() => {
     new ObjectID(PROJECT_ID),
   );
   keyAnswers = [answerKey(keyOf(CLOUD_ACCOUNT_ID, "a"))];
-  listSpy = getJestSpyOn(ModelAPI, "getList").mockResolvedValue({
+  listSpy = jest.spyOn(ModelAPI, "getList").mockResolvedValue({
     data: [],
     count: 0,
     skip: 0,
     limit: 10,
   });
-  postSpy = getJestSpyOn(API, "post").mockImplementation(
-    async (request: unknown): Promise<unknown> => {
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockImplementation(async (request: unknown): Promise<unknown> => {
       const url: string = String((request as JSONObject)["url"]);
 
       if (url.endsWith(KEY_ROUTE)) {
@@ -160,8 +161,7 @@ beforeEach(() => {
       }
 
       return new HTTPResponse(200, {}, {});
-    },
-  );
+    });
 });
 
 afterEach(() => {

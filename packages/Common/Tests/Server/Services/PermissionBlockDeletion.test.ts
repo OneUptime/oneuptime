@@ -249,11 +249,17 @@ describe.each(serviceCases)(
     const hooks: PermissionHooks =
       serviceCase.service as unknown as PermissionHooks;
     let rows: Array<PermissionRow>;
-    let findPermissions: jest.SpyInstance;
-    let findMembers: jest.SpyInstance;
-    let refreshGlobal: jest.SpyInstance;
-    let refreshTenant: jest.SpyInstance;
-    let invalidateTenant: jest.SpyInstance;
+    let findPermissions: jest.Spied<typeof serviceCase.service.findBy>;
+    let findMembers: jest.Spied<typeof TeamMemberService.findBy>;
+    let refreshGlobal: jest.Spied<
+      typeof AccessTokenService.refreshUserGlobalAccessPermission
+    >;
+    let refreshTenant: jest.Spied<
+      typeof AccessTokenService.refreshUserTenantAccessPermission
+    >;
+    let invalidateTenant: jest.Spied<
+      typeof AccessTokenService.invalidateUserTenantAccessPermissions
+    >;
 
     function editorProps(
       permissions: Array<UserPermission> = [],
@@ -284,45 +290,46 @@ describe.each(serviceCases)(
     beforeEach(() => {
       rows = [makeRow(serviceCase)];
       ApiKeyPermissionService.clearCache();
-      findPermissions = getJestSpyOn(
-        serviceCase.service,
-        "findBy",
-      ).mockImplementation(
-        async (
-          findBy: FindBy<PermissionRow>,
-        ): Promise<Array<PermissionRow>> => {
-          const skip: number = asNumber(findBy.skip);
-          const ids: Array<string> | undefined = selectedIds(findBy.query._id);
-          const idSet: Set<string> = new Set<string>(ids || []);
-          let matchingRows: Array<PermissionRow> = ids
-            ? rows.filter((row: PermissionRow): boolean => {
-                return idSet.has(row.id!.toString());
-              })
-            : rows;
-
-          if (findBy.query.projectId instanceof ObjectID) {
-            const queryProjectId: string = findBy.query.projectId.toString();
-            matchingRows = matchingRows.filter(
-              (row: PermissionRow): boolean => {
-                return row.projectId!.toString() === queryProjectId;
-              },
+      findPermissions = jest
+        .spyOn(serviceCase.service, "findBy")
+        .mockImplementation(
+          async (
+            findBy: FindBy<PermissionRow>,
+          ): Promise<Array<PermissionRow>> => {
+            const skip: number = asNumber(findBy.skip);
+            const ids: Array<string> | undefined = selectedIds(
+              findBy.query._id,
             );
-          }
+            const idSet: Set<string> = new Set<string>(ids || []);
+            let matchingRows: Array<PermissionRow> = ids
+              ? rows.filter((row: PermissionRow): boolean => {
+                  return idSet.has(row.id!.toString());
+                })
+              : rows;
 
-          if (findBy.query.labels) {
-            // A relation-filtered SQL join returns only its matching labels.
-            matchingRows = matchingRows.map((row: PermissionRow) => {
-              return Object.assign(makeRow(serviceCase), row, {
-                labels: row.labels?.filter((label: Label): boolean => {
-                  return label.id!.toString() === labelA.toString();
-                }),
+            if (findBy.query.projectId instanceof ObjectID) {
+              const queryProjectId: string = findBy.query.projectId.toString();
+              matchingRows = matchingRows.filter(
+                (row: PermissionRow): boolean => {
+                  return row.projectId!.toString() === queryProjectId;
+                },
+              );
+            }
+
+            if (findBy.query.labels) {
+              // A relation-filtered SQL join returns only its matching labels.
+              matchingRows = matchingRows.map((row: PermissionRow) => {
+                return Object.assign(makeRow(serviceCase), row, {
+                  labels: row.labels?.filter((label: Label): boolean => {
+                    return label.id!.toString() === labelA.toString();
+                  }),
+                });
               });
-            });
-          }
+            }
 
-          return matchingRows.slice(skip, skip + asNumber(findBy.limit));
-        },
-      );
+            return matchingRows.slice(skip, skip + asNumber(findBy.limit));
+          },
+        );
       /*
        * The rows the caller may delete: the permission checker narrows the
        * read for real, and the same rows answer it.
@@ -335,21 +342,18 @@ describe.each(serviceCases)(
       getJestSpyOn(ApiKeyService, "findOneBy").mockResolvedValue({
         _id: targetId.toString(),
       } as never);
-      findMembers = getJestSpyOn(TeamMemberService, "findBy").mockResolvedValue(
-        [],
-      );
-      refreshGlobal = getJestSpyOn(
-        AccessTokenService,
-        "refreshUserGlobalAccessPermission",
-      ).mockResolvedValue(undefined);
-      refreshTenant = getJestSpyOn(
-        AccessTokenService,
-        "refreshUserTenantAccessPermission",
-      ).mockResolvedValue(undefined);
-      invalidateTenant = getJestSpyOn(
-        AccessTokenService,
-        "invalidateUserTenantAccessPermissions",
-      ).mockResolvedValue(undefined);
+      findMembers = jest
+        .spyOn(TeamMemberService, "findBy")
+        .mockResolvedValue([]);
+      refreshGlobal = jest
+        .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
+        .mockResolvedValue(undefined);
+      refreshTenant = jest
+        .spyOn(AccessTokenService, "refreshUserTenantAccessPermission")
+        .mockResolvedValue(undefined);
+      invalidateTenant = jest
+        .spyOn(AccessTokenService, "invalidateUserTenantAccessPermissions")
+        .mockResolvedValue(undefined);
       stubProjectDirectory({});
     });
 
@@ -850,10 +854,9 @@ describe.each(serviceCases)(
     } else {
       test("permission cache is invalidated before and after a permitted delete", async () => {
         rows = [makeRow(serviceCase, { isBlockPermission: false })];
-        const clearCache: jest.SpyInstance = getJestSpyOn(
-          ApiKeyPermissionService,
-          "clearCache",
-        );
+        const clearCache: jest.Spied<
+          typeof ApiKeyPermissionService.clearCache
+        > = jest.spyOn(ApiKeyPermissionService, "clearCache");
         const result: OnDelete<PermissionRow> = await deleteAs();
         expect(clearCache).toHaveBeenCalledTimes(1);
         await hooks.onDeleteSuccess(result, [rows[0]!.id!]);

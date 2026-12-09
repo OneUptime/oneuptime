@@ -107,39 +107,42 @@ const provider: (name: string, type?: SsoProviderType) => SsoSignInProvider = (
   };
 };
 
-let findOneById: jest.SpyInstance;
-let getRequireSsoForLogin: jest.SpyInstance;
-let getInstanceWideProviders: jest.SpyInstance;
-let getProjectSignInMethods: jest.SpyInstance;
+let findOneById: jest.Spied<typeof UserService.findOneById>;
+let getRequireSsoForLogin: jest.Spied<
+  typeof GlobalConfigService.getRequireSsoForLogin
+>;
+let getInstanceWideProviders: jest.Spied<
+  typeof SsoSignInMethods.getInstanceWideProviders
+>;
+let getProjectSignInMethods: jest.Spied<
+  typeof SsoSignInMethods.getProjectSignInMethods
+>;
 let memberProjects: MemberProjectsStandIn;
 
 // Each project's providers, as getProjectSignInMethods answers them.
 let providersByProject: Map<string, Array<SsoSignInProvider>>;
 
 beforeEach(() => {
-  findOneById = getJestSpyOn(UserService, "findOneById").mockResolvedValue(
-    account({ isMasterAdmin: false }),
-  );
-  getRequireSsoForLogin = getJestSpyOn(
-    GlobalConfigService,
-    "getRequireSsoForLogin",
-  ).mockResolvedValue(true);
-  getInstanceWideProviders = getJestSpyOn(
-    SsoSignInMethods,
-    "getInstanceWideProviders",
-  ).mockResolvedValue([provider("Okta")]);
+  findOneById = jest
+    .spyOn(UserService, "findOneById")
+    .mockResolvedValue(account({ isMasterAdmin: false }));
+  getRequireSsoForLogin = jest
+    .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+    .mockResolvedValue(true);
+  getInstanceWideProviders = jest
+    .spyOn(SsoSignInMethods, "getInstanceWideProviders")
+    .mockResolvedValue([provider("Okta")]);
 
   providersByProject = new Map<string, Array<SsoSignInProvider>>();
-  getProjectSignInMethods = getJestSpyOn(
-    SsoSignInMethods,
-    "getProjectSignInMethods",
-  ).mockImplementation(
-    async (projectId: ObjectID): Promise<ProjectSignInMethods> => {
-      return {
-        ssoProviders: providersByProject.get(projectId.toString()) || [],
-      };
-    },
-  );
+  getProjectSignInMethods = jest
+    .spyOn(SsoSignInMethods, "getProjectSignInMethods")
+    .mockImplementation(
+      async (projectId: ObjectID): Promise<ProjectSignInMethods> => {
+        return {
+          ssoProviders: providersByProject.get(projectId.toString()) || [],
+        };
+      },
+    );
 
   // In no project, unless a test puts them in some.
   memberProjects = standInMemberProjects([]);

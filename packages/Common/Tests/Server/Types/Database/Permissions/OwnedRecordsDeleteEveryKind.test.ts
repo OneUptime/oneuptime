@@ -457,7 +457,7 @@ describe("a delete by a caller limited to owned records, every kind the Owned sc
 
     // What the caller owns: OWNED_ID, of every kind.
     jest
-      .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+      .spyOn(OwnedScopePermission, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
     readOwnedRecordsAsLists();
   });
@@ -594,7 +594,7 @@ describe("a change by a caller limited to owned records, every kind the Owned sc
 
     // What the caller owns: OWNED_ID, of every kind.
     jest
-      .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+      .spyOn(OwnedScopePermission, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
     readOwnedRecordsAsLists();
   });
@@ -714,7 +714,7 @@ describe("a read by a caller limited to owned records, every kind the Owned scop
 
     // What the caller owns: OWNED_ID, of every kind.
     jest
-      .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+      .spyOn(OwnedScopePermission, "getAllowedResourceIds")
       .mockResolvedValue([new ObjectID(OWNED_ID)] as never);
     readOwnedRecordsAsLists();
   });

@@ -219,18 +219,12 @@ beforeEach(() => {
   HostLogSessionService.forgetHostsWithSessions();
 
   jest
-    .spyOn(
-      ProjectReferencesService.prototype as never,
-      "onBeforeCreate" as never,
-    )
+    .spyOn(ProjectReferencesService.prototype, "onBeforeCreate")
     .mockImplementation((async (createBy: CreateBy<HostLogSession>) => {
       return { createBy, carryForward: null };
     }) as never);
   jest
-    .spyOn(
-      ProjectReferencesService.prototype as never,
-      "onBeforeUpdate" as never,
-    )
+    .spyOn(ProjectReferencesService.prototype, "onBeforeUpdate")
     .mockImplementation((async (updateBy: UpdateBy<HostLogSession>) => {
       return { updateBy, carryForward: null };
     }) as never);

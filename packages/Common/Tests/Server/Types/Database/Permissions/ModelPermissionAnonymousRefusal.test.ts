@@ -419,12 +419,11 @@ describe("ModelPermission: anonymous refusals become 401 (stubbed underlying che
   });
 
   test("hands the caller's arguments to the underlying check unchanged", async () => {
-    const spy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ReadPermission,
-      "checkReadPermission",
-    ).mockImplementation(async () => {
-      return { query: {}, select: null, relationSelect: null };
-    });
+    const spy: jest.Spied<typeof ReadPermission.checkReadPermission> = jest
+      .spyOn(ReadPermission, "checkReadPermission")
+      .mockImplementation(async () => {
+        return { query: {}, select: null, relationSelect: null };
+      });
 
     const props: DatabaseCommonInteractionProps = {
       tenantId: ObjectID.generate(),

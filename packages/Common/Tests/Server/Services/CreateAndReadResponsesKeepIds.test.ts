@@ -130,9 +130,7 @@ function mockRepository(
     },
   };
 
-  jest
-    .spyOn(service as never, "getRepository" as never)
-    .mockReturnValue(repository as never);
+  jest.spyOn(service, "getRepository").mockReturnValue(repository as never);
 }
 
 /* What BaseAPI.createItem used to hand the service: `_id` deleted outright. */

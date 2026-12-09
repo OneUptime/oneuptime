@@ -204,10 +204,10 @@ let attentionForTest: Array<CloudResource> | Error = [];
 // App Platforms' environments, which the App Platforms card counts.
 let environmentsForTest: Array<CloudResource> = [];
 let createGate: PermissionGateResult = { isAllowed: true };
-let listSpy: jest.SpyInstance<any, any>;
-let countSpy: jest.SpyInstance<any, any>;
-let countByGroupSpy: jest.SpyInstance<any, any>;
-let navigateSpy: jest.SpyInstance<any, any>;
+let listSpy: jest.Spied<typeof ModelAPI.getList>;
+let countSpy: jest.Spied<typeof ModelAPI.count>;
+let countByGroupSpy: jest.Spied<typeof ModelAPI.countByGroup>;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
 
 const pageProps: PageComponentProps = {
   pageRoute: new Route(`/dashboard/${PROJECT_ID}/cloud`),
@@ -244,50 +244,51 @@ beforeEach(() => {
       return createGate;
     },
   );
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    () => {},
-  );
+  navigateSpy = jest.spyOn(Navigation, "navigate").mockImplementation(() => {});
 
-  listSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (request: {
-      modelType: unknown;
-      query: Record<string, unknown>;
-    }): Promise<unknown> => {
-      if (request.modelType === CloudAccount) {
-        if (accountsForTest instanceof Error) {
-          throw accountsForTest;
+  listSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(
+      async (request: {
+        modelType: unknown;
+        query: Record<string, unknown>;
+      }): Promise<unknown> => {
+        if (request.modelType === CloudAccount) {
+          if (accountsForTest instanceof Error) {
+            throw accountsForTest;
+          }
+          return list(accountsForTest);
         }
-        return list(accountsForTest);
-      }
 
-      if (request.modelType === CloudCostRecommendation) {
-        return list([recommendation()]);
-      }
-
-      // The App Platforms card counts the environments; it lists none (#12437).
-      if (
-        request.modelType === CloudResource &&
-        request.query["cloudResourceKind"] === CloudResourceKind.Environment
-      ) {
-        throw new Error("The environments are counted, never listed.");
-      }
-
-      if (request.modelType === CloudResource) {
-        if (attentionForTest instanceof Error) {
-          throw attentionForTest;
+        if (request.modelType === CloudCostRecommendation) {
+          return list([recommendation()]);
         }
-        return list(attentionForTest);
-      }
 
-      throw new Error("Not stubbed");
-    },
-  );
+        // The App Platforms card counts the environments; it lists none (#12437).
+        if (
+          request.modelType === CloudResource &&
+          request.query["cloudResourceKind"] === CloudResourceKind.Environment
+        ) {
+          throw new Error("The environments are counted, never listed.");
+        }
 
-  countSpy = getJestSpyOn(ModelAPI, "count").mockResolvedValue(3);
+        if (request.modelType === CloudResource) {
+          if (attentionForTest instanceof Error) {
+            throw attentionForTest;
+          }
+          return list(attentionForTest);
+        }
+
+        throw new Error("Not stubbed");
+      },
+    );
+
+  countSpy = jest.spyOn(ModelAPI, "count").mockResolvedValue(3);
 
   // The environments by cloud and account, as the server groups them.
-  countByGroupSpy = getJestSpyOn(ModelAPI, "countByGroup").mockImplementation(
-    async (): Promise<CountByGroupResult> => {
+  countByGroupSpy = jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockImplementation(async (): Promise<CountByGroupResult> => {
       const groups: Array<CountByGroupRow> = [];
 
       for (const resource of environmentsForTest) {
@@ -309,8 +310,7 @@ beforeEach(() => {
       }
 
       return { groups, hasMore: false };
-    },
-  );
+    });
 });
 
 afterEach(() => {

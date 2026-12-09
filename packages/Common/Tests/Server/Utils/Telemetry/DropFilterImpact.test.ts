@@ -97,22 +97,22 @@ function serve<T extends { id?: ObjectID | null }>(
   service: unknown,
   data: { all: Array<T>; visible?: (record: T) => boolean },
 ): SpyInstance<(...args: never) => never> {
-  return jest
-    .spyOn(service as never, "findBy" as never)
-    .mockImplementation((async (findBy: AnyFindBy): Promise<Array<T>> => {
-      if (findBy.props.isRoot) {
-        return data.all;
-      }
+  return jest.spyOn(service, "findBy").mockImplementation((async (
+    findBy: AnyFindBy,
+  ): Promise<Array<T>> => {
+    if (findBy.props.isRoot) {
+      return data.all;
+    }
 
-      const asked: Array<string> = idsAsked(findBy);
+    const asked: Array<string> = idsAsked(findBy);
 
-      return data.all.filter((record: T): boolean => {
-        return (
-          asked.includes(record.id!.toString().toLowerCase()) &&
-          (data.visible ? data.visible(record) : true)
-        );
-      });
-    }) as never);
+    return data.all.filter((record: T): boolean => {
+      return (
+        asked.includes(record.id!.toString().toLowerCase()) &&
+        (data.visible ? data.visible(record) : true)
+      );
+    });
+  }) as never);
 }
 
 function logMonitor(name: string, step: Record<string, unknown>): Monitor {

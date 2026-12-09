@@ -13,7 +13,6 @@ import { createInstance, i18n } from "i18next";
 import path from "path";
 import React from "react";
 import { I18nextProvider } from "react-i18next";
-import { getJestSpyOn } from "../../Spy";
 import ServerMessagingChannelStatusCard, {
   getServerMessagingChannelStatusLines,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/ServerSetup/ServerMessagingChannelStatusCard";
@@ -107,7 +106,7 @@ const WHATSAPP_WORKING: ServerMessagingChannelStatus = status(
 );
 
 let answered: Array<ServerMessagingChannelStatus> = [];
-let fetchSpy: jest.SpyInstance;
+let fetchSpy: jest.Spied<typeof API.fetch>;
 
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
@@ -160,15 +159,15 @@ beforeEach(() => {
     TELEGRAM_FAILING,
   ];
 
-  fetchSpy = getJestSpyOn(API, "fetch").mockImplementation(
-    async (): Promise<unknown> => {
+  fetchSpy = jest
+    .spyOn(API, "fetch")
+    .mockImplementation(async (): Promise<unknown> => {
       return new HTTPResponse<JSONObject>(
         200,
         JSON.parse(JSON.stringify({ channels: answered })) as JSONObject,
         {},
       );
-    },
-  );
+    });
 });
 
 afterEach(() => {

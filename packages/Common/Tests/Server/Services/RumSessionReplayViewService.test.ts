@@ -7,7 +7,6 @@ import RumSessionReplayView from "../../../Models/DatabaseModels/RumSessionRepla
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
-import { getJestSpyOn } from "../../Spy";
 import {
   afterEach,
   beforeEach,
@@ -37,25 +36,25 @@ describe("RumSessionReplayViewService", () => {
   const rumApplicationId: ObjectID = ObjectID.generate();
   const userId: ObjectID = ObjectID.generate();
 
-  let createSpy: jest.SpyInstance;
-  let findOneBySpy: jest.SpyInstance;
-  let updateOneBySpy: jest.SpyInstance;
+  let createSpy: jest.Spied<typeof RumSessionReplayViewService.create>;
+  let findOneBySpy: jest.Spied<typeof RumSessionReplayViewService.findOneBy>;
+  let updateOneBySpy: jest.Spied<
+    typeof RumSessionReplayViewService.updateOneBy
+  >;
 
   beforeEach(() => {
-    createSpy = getJestSpyOn(RumSessionReplayViewService, "create");
+    createSpy = jest.spyOn(RumSessionReplayViewService, "create");
     createSpy.mockImplementation(
       async (createBy: { data: RumSessionReplayView }) => {
         return createBy.data;
       },
     );
-    findOneBySpy = getJestSpyOn(
-      RumSessionReplayViewService,
-      "findOneBy",
-    ).mockResolvedValue(null);
-    updateOneBySpy = getJestSpyOn(
-      RumSessionReplayViewService,
-      "updateOneBy",
-    ).mockResolvedValue(1);
+    findOneBySpy = jest
+      .spyOn(RumSessionReplayViewService, "findOneBy")
+      .mockResolvedValue(null);
+    updateOneBySpy = jest
+      .spyOn(RumSessionReplayViewService, "updateOneBy")
+      .mockResolvedValue(1);
   });
 
   afterEach(() => {
@@ -241,10 +240,8 @@ describe("RumSessionReplayViewService", () => {
 
   describe("getViewsForSession", () => {
     test("is pinned to the application and clamps the page size", async () => {
-      const findBySpy: jest.SpyInstance = getJestSpyOn(
-        RumSessionReplayViewService,
-        "findBy",
-      ).mockResolvedValue([]);
+      const findBySpy: jest.Spied<typeof RumSessionReplayViewService.findBy> =
+        jest.spyOn(RumSessionReplayViewService, "findBy").mockResolvedValue([]);
 
       await RumSessionReplayViewService.getViewsForSession({
         projectId: projectId,

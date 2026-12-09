@@ -216,7 +216,7 @@ describe("Owners and Admin take no owners", () => {
       const order: Array<string> = [];
 
       jest
-        .spyOn(ProjectReferencesService.prototype as never, "onBeforeCreate")
+        .spyOn(ProjectReferencesService.prototype, "onBeforeCreate")
         .mockImplementation((async (createBy: unknown) => {
           order.push("references");
           return { createBy: createBy, carryForward: null };
@@ -712,12 +712,12 @@ describe("a custom role is changed only with Edit Team Permissions over the whol
 
   test("a change of what a role holds asks after the project's reference check, and its delete first", async () => {
     jest
-      .spyOn(ProjectReferencesService.prototype as never, "onBeforeCreate")
+      .spyOn(ProjectReferencesService.prototype, "onBeforeCreate")
       .mockImplementation((async (createBy: unknown) => {
         return { createBy: createBy, carryForward: null };
       }) as never);
     jest
-      .spyOn(ProjectReferencesService.prototype as never, "onBeforeUpdate")
+      .spyOn(ProjectReferencesService.prototype, "onBeforeUpdate")
       .mockImplementation((async (updateBy: unknown) => {
         return { updateBy: updateBy, carryForward: null };
       }) as never);

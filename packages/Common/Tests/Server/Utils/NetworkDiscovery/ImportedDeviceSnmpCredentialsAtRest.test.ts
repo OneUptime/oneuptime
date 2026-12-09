@@ -400,18 +400,16 @@ describe.each(STORED)(
         },
       );
 
-      jest
-        .spyOn(engine as never, "loadEnabledRules")
-        .mockResolvedValue([rule] as never);
+      jest.spyOn(engine, "loadEnabledRules").mockResolvedValue([rule] as never);
       // Of the devices already there, which this pass finds none of.
       jest
-        .spyOn(engine as never, "improveDiscoveredDeviceNames")
+        .spyOn(engine, "improveDiscoveredDeviceNames")
         .mockResolvedValue(undefined as never);
       jest
-        .spyOn(engine as never, "recordDiscoveredDetails")
+        .spyOn(engine, "recordDiscoveredDetails")
         .mockResolvedValue(undefined as never);
       const stamp: SpyInstance<() => Promise<void>> = jest
-        .spyOn(engine as never, "stampScan")
+        .spyOn(engine, "stampScan")
         .mockResolvedValue(undefined as never) as never;
 
       const result: { devicesCreated: number; devicesFailed: number } | null =

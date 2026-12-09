@@ -134,27 +134,17 @@ jest.mock("../../FeatureSet/Notification/Services/TelegramService", () => {
 
 import "../../FeatureSet/Notification/API/Telegram";
 
-const globalConfigService: { getTelegramWebhookSecretToken: jest.Mock } =
-  GlobalConfigService as unknown as {
-    getTelegramWebhookSecretToken: jest.Mock;
-  };
-const userTelegramService: {
-  claimVerificationCode: jest.Mock;
-  hasActiveProjectMembership: jest.Mock;
-} = UserTelegramService as unknown as {
-  claimVerificationCode: jest.Mock;
-  hasActiveProjectMembership: jest.Mock;
-};
-const notificationRuleService: {
-  addDefaultNotificationRulesForVerifiedMethod: jest.Mock;
-} = UserNotificationRuleService as unknown as {
-  addDefaultNotificationRulesForVerifiedMethod: jest.Mock;
-};
+const globalConfigService: jest.Mocked<typeof GlobalConfigService> =
+  jest.mocked(GlobalConfigService);
+const userTelegramService: jest.Mocked<typeof UserTelegramService> =
+  jest.mocked(UserTelegramService);
+const notificationRuleService: jest.Mocked<typeof UserNotificationRuleService> =
+  jest.mocked(UserNotificationRuleService);
 const responseUtil: { sendEmptySuccessResponse: jest.Mock } =
   Response as unknown as {
     sendEmptySuccessResponse: jest.Mock;
   };
-const api: { post: jest.Mock } = API as unknown as { post: jest.Mock };
+const api: jest.Mocked<typeof API> = jest.mocked(API);
 const telegramService: { sendTelegram: jest.Mock } =
   TelegramService as unknown as { sendTelegram: jest.Mock };
 

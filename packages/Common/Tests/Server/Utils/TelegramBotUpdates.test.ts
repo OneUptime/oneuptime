@@ -80,21 +80,14 @@ const PROJECT_ID: ObjectID = new ObjectID(
   "33333333-3333-4333-8333-333333333333",
 );
 
-const userTelegramService: {
-  claimVerificationCode: jest.Mock;
-  hasActiveProjectMembership: jest.Mock;
-} = UserTelegramService as unknown as {
-  claimVerificationCode: jest.Mock;
-  hasActiveProjectMembership: jest.Mock;
-};
-const notificationRuleService: {
-  addDefaultNotificationRulesForVerifiedMethod: jest.Mock;
-} = UserNotificationRuleService as unknown as {
-  addDefaultNotificationRulesForVerifiedMethod: jest.Mock;
-};
-const rateLimit: { consume: jest.Mock } =
-  VerificationCodeRateLimit as unknown as { consume: jest.Mock };
-const api: { post: jest.Mock } = API as unknown as { post: jest.Mock };
+const userTelegramService: jest.Mocked<typeof UserTelegramService> =
+  jest.mocked(UserTelegramService);
+const notificationRuleService: jest.Mocked<typeof UserNotificationRuleService> =
+  jest.mocked(UserNotificationRuleService);
+const rateLimit: jest.Mocked<typeof VerificationCodeRateLimit> = jest.mocked(
+  VerificationCodeRateLimit,
+);
+const api: jest.Mocked<typeof API> = jest.mocked(API);
 const log: { error: jest.Mock } = logger as unknown as { error: jest.Mock };
 
 const getBotToken: Mock<() => Promise<string>> =

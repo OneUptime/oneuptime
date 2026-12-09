@@ -122,16 +122,16 @@ const labelRuleEngine: { applyRuleToExistingNetworkDevices: jest.Mock } =
     applyRuleToExistingNetworkDevices: jest.Mock;
   };
 
-const autoImportRuleService: { findOneBy: jest.Mock } =
-  NetworkDeviceAutoImportRuleService as unknown as { findOneBy: jest.Mock };
+const autoImportRuleService: jest.Mocked<
+  typeof NetworkDeviceAutoImportRuleService
+> = jest.mocked(NetworkDeviceAutoImportRuleService);
 
-const monitorTemplateService: { findOneById: jest.Mock } =
-  MonitorTemplateService as unknown as { findOneById: jest.Mock };
+const monitorTemplateService: jest.Mocked<typeof MonitorTemplateService> =
+  jest.mocked(MonitorTemplateService);
 
-const autoImportRuleEngine: { applyRuleToCompletedScans: jest.Mock } =
-  NetworkDeviceAutoImportRuleEngineService as unknown as {
-    applyRuleToCompletedScans: jest.Mock;
-  };
+const autoImportRuleEngine: jest.Mocked<
+  typeof NetworkDeviceAutoImportRuleEngineService
+> = jest.mocked(NetworkDeviceAutoImportRuleEngineService);
 
 const responseUtil: { sendJsonObjectResponse: jest.Mock } =
   Response as unknown as { sendJsonObjectResponse: jest.Mock };

@@ -119,7 +119,8 @@ type MockFn = jest.Mock;
 const TOKEN: string = "10702000-0000-4000-8000-0000000000a1";
 const BATCH: string = JSON.stringify([{ message: "order placed" }]);
 
-const admit: MockFn = TelemetryIngestionBudget.admit as unknown as MockFn;
+const admit: jest.MockedFunction<typeof TelemetryIngestionBudget.admit> =
+  jest.mocked(TelemetryIngestionBudget.admit);
 const lookUp: MockFn =
   TelemetryIngestionKeyService.getPolicyFromSecretKey as unknown as MockFn;
 const consumeRate: MockFn =

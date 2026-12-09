@@ -251,10 +251,6 @@ import "../../../FeatureSet/Workers/Jobs/RunnerOwners/SendOwnerAddedNotification
 
 type AnyMock = jest.Mock;
 
-function asMock(fn: unknown): AnyMock {
-  return fn as AnyMock;
-}
-
 const PROJECT_ID: ObjectID = new ObjectID(
   "aaaaaaaa-0000-4000-8000-000000000001",
 );
@@ -767,19 +763,15 @@ function arrange(jobCase: JobCase): void {
     user: OWNER,
   } as unknown as JSONObject;
 
+  jest.spyOn(jobCase.teamService, "findBy").mockResolvedValue([] as never);
   jest
-    .spyOn(jobCase.teamService as never, "findBy")
-    .mockResolvedValue([] as never);
-  jest
-    .spyOn(jobCase.teamService as never, "compareAndSetColumnsByIdWithoutHooks")
+    .spyOn(jobCase.teamService, "compareAndSetColumnsByIdWithoutHooks")
     .mockResolvedValue(true as never);
+  jest.spyOn(jobCase.userService, "findBy").mockImplementation((async () => {
+    return world.exists && !world.isTaken ? [ownerRow] : [];
+  }) as never);
   jest
-    .spyOn(jobCase.userService as never, "findBy")
-    .mockImplementation((async () => {
-      return world.exists && !world.isTaken ? [ownerRow] : [];
-    }) as never);
-  jest
-    .spyOn(jobCase.userService as never, "compareAndSetColumnsByIdWithoutHooks")
+    .spyOn(jobCase.userService, "compareAndSetColumnsByIdWithoutHooks")
     .mockImplementation((async () => {
       if (world.isTaken) {
         return false;
@@ -791,15 +783,13 @@ function arrange(jobCase: JobCase): void {
     }) as never);
 
   jest
-    .spyOn(jobCase.recordService as never, "findOneById")
+    .spyOn(jobCase.recordService, "findOneById")
     .mockImplementation((async () => {
       return world.exists ? recordOf(jobCase) : null;
     }) as never);
-  jest
-    .spyOn(jobCase.recordService as never, "findBy")
-    .mockImplementation((async () => {
-      return world.exists ? [recordOf(jobCase)] : [];
-    }) as never);
+  jest.spyOn(jobCase.recordService, "findBy").mockImplementation((async () => {
+    return world.exists ? [recordOf(jobCase)] : [];
+  }) as never);
 }
 
 async function runJob(jobCase: JobCase): Promise<void> {
@@ -817,11 +807,11 @@ type SendData = Parameters<
 >[0];
 
 function sends(): Array<SendData> {
-  return asMock(
-    UserNotificationSettingService.sendUserNotification,
-  ).mock.calls.map((call: Array<unknown>): SendData => {
-    return call[0] as SendData;
-  });
+  return jest
+    .mocked(UserNotificationSettingService.sendUserNotification)
+    .mock.calls.map((call: Array<unknown>): SendData => {
+      return call[0] as SendData;
+    });
 }
 
 function caseOf(record: string): JobCase {
@@ -836,23 +826,27 @@ beforeEach(() => {
   table = useInMemoryOwnerNotificationDeliveries();
   world = { exists: true, isTaken: false, takes: 0 };
 
-  asMock(DatabaseConfig.getDashboardUrl).mockResolvedValue(
-    URL.fromString(DASHBOARD),
-  );
-  asMock(ServerProducts.getOffProductOfServerWorkTable).mockResolvedValue(null);
-  asMock(ServerProducts.getOffReasonOfServerWork).mockResolvedValue(null);
-  asMock(TeamMemberService.getUsersInTeams).mockResolvedValue([]);
-  asMock(TeamMemberService.filterUsersToProjectMembers).mockImplementation(
-    async (data: { users: Array<User> }): Promise<Array<User>> => {
-      return data.users;
-    },
-  );
-  asMock(UserNotificationSettingService.sendUserNotification).mockResolvedValue(
-    undefined,
-  );
-  asMock(
-    UserNotificationSettingService.ensureSettingExistsForUser,
-  ).mockResolvedValue(undefined);
+  jest
+    .mocked(DatabaseConfig.getDashboardUrl)
+    .mockResolvedValue(URL.fromString(DASHBOARD));
+  jest
+    .mocked(ServerProducts.getOffProductOfServerWorkTable)
+    .mockResolvedValue(null);
+  jest.mocked(ServerProducts.getOffReasonOfServerWork).mockResolvedValue(null);
+  jest.mocked(TeamMemberService.getUsersInTeams).mockResolvedValue([]);
+  jest
+    .mocked(TeamMemberService.filterUsersToProjectMembers)
+    .mockImplementation(
+      async (data: { users: Array<User> }): Promise<Array<User>> => {
+        return data.users;
+      },
+    );
+  jest
+    .mocked(UserNotificationSettingService.sendUserNotification)
+    .mockResolvedValue(undefined);
+  jest
+    .mocked(UserNotificationSettingService.ensureSettingExistsForUser)
+    .mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -871,7 +865,7 @@ describe.each(CASES)("the new owner of a $record", (jobCase: JobCase) => {
     expect(sends()[0]!.eventType).toBe(jobCase.eventType);
 
     // The setting is made sure of before the send, for this event.
-    const ensure: AnyMock = asMock(
+    const ensure: AnyMock = jest.mocked(
       UserNotificationSettingService.ensureSettingExistsForUser,
     );
     expect(ensure).toHaveBeenCalledTimes(1);
@@ -881,7 +875,7 @@ describe.each(CASES)("the new owner of a $record", (jobCase: JobCase) => {
       eventType: jobCase.eventType,
     });
     expect(ensure.mock.invocationCallOrder[0]!).toBeLessThan(
-      asMock(UserNotificationSettingService.sendUserNotification).mock
+      jest.mocked(UserNotificationSettingService.sendUserNotification).mock
         .invocationCallOrder[0]!,
     );
 
@@ -970,10 +964,12 @@ describe.each(CASES)("the new owner of a $record", (jobCase: JobCase) => {
 
   test("reads and sends nothing while every product of its owner rows is switched off, and the rows wait", async () => {
     arrange(jobCase);
-    asMock(ServerProducts.getOffProductOfServerWorkTable).mockResolvedValue({
-      product: ProductKey.Hosts,
-      reason: OFF,
-    });
+    jest
+      .mocked(ServerProducts.getOffProductOfServerWorkTable)
+      .mockResolvedValue({
+        product: ProductKey.Hosts,
+        reason: OFF,
+      });
 
     await runJob(jobCase);
 
@@ -986,9 +982,9 @@ describe.each(CASES)("the new owner of a $record", (jobCase: JobCase) => {
     expect(world.takes).toBe(0);
 
     // Switched on again: the owner is told.
-    asMock(ServerProducts.getOffProductOfServerWorkTable).mockResolvedValue(
-      null,
-    );
+    jest
+      .mocked(ServerProducts.getOffProductOfServerWorkTable)
+      .mockResolvedValue(null);
 
     await runJob(jobCase);
 
@@ -997,9 +993,9 @@ describe.each(CASES)("the new owner of a $record", (jobCase: JobCase) => {
 
   test("tells a person a failing send leaves untold once, and never again", async () => {
     arrange(jobCase);
-    asMock(
-      UserNotificationSettingService.sendUserNotification,
-    ).mockRejectedValue(new Error("The mail server is down"));
+    jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .mockRejectedValue(new Error("The mail server is down"));
 
     await runJob(jobCase);
     await runJob(jobCase);
@@ -1198,7 +1194,7 @@ describe("a network device's new owner", () => {
     );
     expect(sends()[0]!.whatsAppMessage).toBeUndefined();
     expect(
-      asMock(UserNotificationSettingService.ensureSettingExistsForUser),
+      jest.mocked(UserNotificationSettingService.ensureSettingExistsForUser),
     ).toHaveBeenCalledTimes(1);
   });
 });

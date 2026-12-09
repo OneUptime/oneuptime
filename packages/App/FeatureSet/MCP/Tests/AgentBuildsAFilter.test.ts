@@ -126,7 +126,7 @@ describe("an agent builds a filter from what the server tells it", () => {
         },
         "makeApiRequest",
       )
-      .mockResolvedValue({ data: [], count: 0 }) as unknown as jest.SpyInstance;
+      .mockResolvedValue({ data: [], count: 0 });
   });
 
   afterEach(async () => {

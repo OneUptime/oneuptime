@@ -205,7 +205,7 @@ describe("a delete tool's call", () => {
         },
         "makeApiRequest",
       )
-      .mockResolvedValue({}) as unknown as jest.SpyInstance;
+      .mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -346,7 +346,7 @@ describe("a delete tool's call, through the MCP server", () => {
         },
         "makeApiRequest",
       )
-      .mockResolvedValue({}) as unknown as jest.SpyInstance;
+      .mockResolvedValue({});
   });
 
   afterEach(async () => {

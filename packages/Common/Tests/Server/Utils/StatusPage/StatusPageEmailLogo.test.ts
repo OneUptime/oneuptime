@@ -325,7 +325,7 @@ describe("the emails a status page sends", () => {
       templateType: EmailTemplateType;
       send: () => Promise<void>;
     }) => {
-      let findPage: jest.SpyInstance;
+      let findPage: jest.Spied<typeof StatusPageService.findBy>;
       let page: StatusPage;
 
       beforeEach(() => {
@@ -334,11 +334,11 @@ describe("the emails a status page sends", () => {
           "findOneBy",
         ).mockResolvedValue(subscriber());
         // The one lookup every subscriber message reads its page from.
-        findPage = getJestSpyOn(StatusPageService, "findBy").mockImplementation(
-          (async () => {
+        findPage = jest
+          .spyOn(StatusPageService, "findBy")
+          .mockImplementation((async () => {
             return [page];
-          }) as never,
-        );
+          }) as never);
         // Of a project that is not blocked.
         getJestSpyOn(ProjectService, "isProjectBlocked").mockResolvedValue(
           false,
@@ -440,7 +440,7 @@ describe("the emails a status page sends", () => {
     }
 
     let service: InvitingService;
-    let findPage: jest.SpyInstance;
+    let findPage: jest.Spied<typeof StatusPageService.findOneById>;
     let page: StatusPage;
 
     function privateUser(): StatusPagePrivateUser {
@@ -456,14 +456,13 @@ describe("the emails a status page sends", () => {
     beforeEach(() => {
       service = new InvitingService();
       getJestSpyOn(service, "updateOneById").mockResolvedValue(1);
-      findPage = getJestSpyOn(
-        StatusPageService,
-        "findOneById",
-      ).mockImplementation((async () => {
-        const read: StatusPage = page;
-        read.requireSsoForLogin = false;
-        return read;
-      }) as never);
+      findPage = jest
+        .spyOn(StatusPageService, "findOneById")
+        .mockImplementation((async () => {
+          const read: StatusPage = page;
+          read.requireSsoForLogin = false;
+          return read;
+        }) as never);
     });
 
     test("reads the page with its logo's project, and shows a logo of its own project", async () => {
@@ -496,10 +495,9 @@ describe("the emails a status page sends", () => {
   });
 
   test("every subscriber notification reads its pages with the logo's project", async () => {
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      StatusPageService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<typeof StatusPageService.findBy> = jest
+      .spyOn(StatusPageService, "findBy")
+      .mockResolvedValue([]);
 
     await StatusPageSubscriberService.getStatusPagesToSendNotification([
       STATUS_PAGE_ID,

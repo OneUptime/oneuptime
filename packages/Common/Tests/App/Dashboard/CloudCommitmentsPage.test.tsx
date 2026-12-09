@@ -136,7 +136,7 @@ let accountsForTest: Array<CloudAccount> = [];
 let commitmentsForTest: Array<CloudCommitment> | Error = [];
 let recommendationsForTest: Array<CloudCostRecommendation> = [];
 let settingsForTest: Array<CloudCostSetting> = [];
-let navigateSpy: jest.SpyInstance<any, any>;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
 
 const pageProps: PageComponentProps = {
   pageRoute: new Route(`/dashboard/${PROJECT_ID}/cloud/commitments`),
@@ -169,9 +169,7 @@ beforeEach(() => {
     Permission.ProjectOwner,
   ]);
   getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(FIXED_NOW);
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    () => {},
-  );
+  navigateSpy = jest.spyOn(Navigation, "navigate").mockImplementation(() => {});
 
   getJestSpyOn(ModelAPI, "getList").mockImplementation(
     async (request: { modelType: unknown }): Promise<unknown> => {

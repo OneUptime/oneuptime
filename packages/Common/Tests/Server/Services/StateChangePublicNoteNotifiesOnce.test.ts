@@ -152,7 +152,9 @@ describe("a scheduled maintenance state change with a public note tells subscrib
     note: ScheduledMaintenancePublicNote;
     props: Record<string, unknown>;
   }>;
-  let createNote: jest.SpyInstance;
+  let createNote: jest.Spied<
+    typeof ScheduledMaintenancePublicNoteService.create
+  >;
 
   beforeEach(() => {
     postedNotes = [];
@@ -163,28 +165,27 @@ describe("a scheduled maintenance state change with a public note tells subscrib
       "findOneBy",
     ).mockResolvedValue(null);
 
-    createNote = getJestSpyOn(
-      ScheduledMaintenancePublicNoteService,
-      "create",
-    ).mockImplementation(async (input: unknown) => {
-      const createBy: {
-        data: ScheduledMaintenancePublicNote;
-        props: Record<string, unknown>;
-      } = input as {
-        data: ScheduledMaintenancePublicNote;
-        props: Record<string, unknown>;
-      };
+    createNote = jest
+      .spyOn(ScheduledMaintenancePublicNoteService, "create")
+      .mockImplementation(async (input: unknown) => {
+        const createBy: {
+          data: ScheduledMaintenancePublicNote;
+          props: Record<string, unknown>;
+        } = input as {
+          data: ScheduledMaintenancePublicNote;
+          props: Record<string, unknown>;
+        };
 
-      const result: OnBeforeCreateResult<ScheduledMaintenancePublicNote> =
-        (await hookOf(
-          ScheduledMaintenancePublicNoteService,
-          "onBeforeCreate",
-        )(createBy)) as OnBeforeCreateResult<ScheduledMaintenancePublicNote>;
+        const result: OnBeforeCreateResult<ScheduledMaintenancePublicNote> =
+          (await hookOf(
+            ScheduledMaintenancePublicNoteService,
+            "onBeforeCreate",
+          )(createBy)) as OnBeforeCreateResult<ScheduledMaintenancePublicNote>;
 
-      postedNotes.push({ note: result.createBy.data, props: createBy.props });
+        postedNotes.push({ note: result.createBy.data, props: createBy.props });
 
-      return result.createBy.data;
-    });
+        return result.createBy.data;
+      });
   });
 
   async function changeState(data: {
@@ -604,10 +605,9 @@ describe("a scheduled maintenance state change with a public note tells subscrib
         key: EVENT_ID.toString(),
       } as unknown as SemaphoreMutex;
       getJestSpyOn(Semaphore, "lock").mockResolvedValue(mutex);
-      const release: jest.SpyInstance = getJestSpyOn(
-        Semaphore,
-        "release",
-      ).mockResolvedValue(undefined);
+      const release: jest.Spied<typeof Semaphore.release> = jest
+        .spyOn(Semaphore, "release")
+        .mockResolvedValue(undefined);
 
       createNote.mockRejectedValue(new Error("The note could not be saved."));
 

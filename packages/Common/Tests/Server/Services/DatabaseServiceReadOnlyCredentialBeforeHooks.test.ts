@@ -293,27 +293,26 @@ function makeHarness(): Harness {
     );
   }
 
-  const repository: jest.SpyInstance = getJestSpyOn(
-    service,
-    "getRepository",
-  ).mockImplementation((): unknown => {
-    return {
-      find: async (): Promise<Array<Label>> => {
-        const label: Label = newLabel();
-        label._id = ROW_ID.toString();
-        return [label];
-      },
-      save: (): never => {
-        throw new Error(REPOSITORY_REACHED);
-      },
-      update: (): never => {
-        throw new Error(REPOSITORY_REACHED);
-      },
-      delete: (): never => {
-        throw new Error(REPOSITORY_REACHED);
-      },
-    };
-  });
+  const repository: jest.Spied<typeof service.getRepository> = jest
+    .spyOn(service, "getRepository")
+    .mockImplementation((): unknown => {
+      return {
+        find: async (): Promise<Array<Label>> => {
+          const label: Label = newLabel();
+          label._id = ROW_ID.toString();
+          return [label];
+        },
+        save: (): never => {
+          throw new Error(REPOSITORY_REACHED);
+        },
+        update: (): never => {
+          throw new Error(REPOSITORY_REACHED);
+        },
+        delete: (): never => {
+          throw new Error(REPOSITORY_REACHED);
+        },
+      };
+    });
 
   return { service, hooks: hooks as HookSpies, repository };
 }

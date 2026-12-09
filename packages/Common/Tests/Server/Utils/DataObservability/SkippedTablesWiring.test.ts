@@ -87,10 +87,10 @@ describe("a collection's snapshot, written down", () => {
     jest.spyOn(DataAssetService, "findAllBy").mockResolvedValue([] as never);
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(TableHealthIngest, "writeMetricRows")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(TableHealthIngest, "writeNewPersonalDataColumns")
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")

@@ -59,9 +59,11 @@ const hook: (name: string) => Hook = (name: string): Hook => {
   ).bind(WorkflowService);
 };
 
-let recordCreated: jest.SpyInstance;
-let recordEarlier: jest.SpyInstance;
-let recordSave: jest.SpyInstance;
+let recordCreated: jest.Spied<typeof WorkflowVersionService.recordCreated>;
+let recordEarlier: jest.Spied<
+  typeof WorkflowVersionService.recordEarlierVersionIfNone
+>;
+let recordSave: jest.Spied<typeof WorkflowVersionService.recordGraphSave>;
 let heldRows: Array<Workflow> = [];
 let loggedErrors: Array<string> = [];
 
@@ -71,13 +73,13 @@ beforeEach(() => {
 
   recordCreated = jest
     .spyOn(WorkflowVersionService, "recordCreated")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   recordEarlier = jest
     .spyOn(WorkflowVersionService, "recordEarlierVersionIfNone")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   recordSave = jest
     .spyOn(WorkflowVersionService, "recordGraphSave")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
 
   jest
     .spyOn(WorkflowService, "findRowsAndHoldUpdateToThem")

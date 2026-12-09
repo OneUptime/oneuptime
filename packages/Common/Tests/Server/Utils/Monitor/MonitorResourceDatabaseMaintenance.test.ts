@@ -192,13 +192,16 @@ let statusTimelineSpy: SpyLike;
 let resolveIncidentsSpy: SpyLike;
 let resolveAlertsSpy: SpyLike;
 
-const processMonitorStepMock: jest.Mock =
-  MonitorCriteriaEvaluator.processMonitorStep as unknown as jest.Mock;
+const processMonitorStepMock: jest.MockedFunction<
+  typeof MonitorCriteriaEvaluator.processMonitorStep
+> = jest.mocked(MonitorCriteriaEvaluator.processMonitorStep);
 
-const findOneByIdMock: jest.Mock =
-  MonitorService.findOneById as unknown as jest.Mock;
+const findOneByIdMock: jest.MockedFunction<typeof MonitorService.findOneById> =
+  jest.mocked(MonitorService.findOneById);
 
-const lockMock: jest.Mock = Semaphore.lock as unknown as jest.Mock;
+const lockMock: jest.MockedFunction<typeof Semaphore.lock> = jest.mocked(
+  Semaphore.lock,
+);
 
 function ongoingWindow(input: {
   databaseServerIds?: Array<string>;

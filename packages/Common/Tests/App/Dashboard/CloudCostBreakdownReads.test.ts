@@ -20,7 +20,6 @@ import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
 import ObjectID from "../../../Types/ObjectID";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
-import { getJestSpyOn } from "../../Spy";
 import {
   CloudCostBreakdownResult,
   CloudCostPlatformLists,
@@ -142,9 +141,10 @@ type AggregateRequest = {
  */
 function stubAggregate(
   answers: Record<string, Array<Record<string, unknown>>>,
-): jest.SpyInstance<any, any> {
-  return getJestSpyOn(AnalyticsModelAPI, "aggregate").mockImplementation(
-    async (request: AggregateRequest): Promise<unknown> => {
+): jest.Spied<typeof AnalyticsModelAPI.aggregate> {
+  return jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(async (request: AggregateRequest): Promise<unknown> => {
       const columns: Array<string> = Object.keys(
         request.aggregateBy.groupBy || {},
       );
@@ -161,12 +161,11 @@ function stubAggregate(
       }
 
       return { data: answer };
-    },
-  );
+    });
 }
 
 function requestsOf(
-  spy: jest.SpyInstance<any, any>,
+  spy: jest.Spied<typeof AnalyticsModelAPI.aggregate>,
 ): Array<AggregateBy<CloudCost>> {
   return spy.mock.calls.map((call: Array<any>): AggregateBy<CloudCost> => {
     return (call[0] as AggregateRequest).aggregateBy;
@@ -272,18 +271,19 @@ describe("the tags a breakdown by tag offers", () => {
 
 describe("the costs summed by their columns", () => {
   test("the whole period by the columns asked, in one currency; every column read as text, every sum as a number", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "accountId,region,service": [
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon EC2",
-          value: "41.5",
-        },
-        { accountId: null, service: "Tax", value: 3 },
-        { accountId: "123456789012", region: "", service: "", value: "x" },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "accountId,region,service": [
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon EC2",
+            value: "41.5",
+          },
+          { accountId: null, service: "Tax", value: 3 },
+          { accountId: "123456789012", region: "", service: "", value: "x" },
+        ],
+      });
 
     const rows: Array<CloudPlatformCostRow> = await fetchCloudCostRows({
       scope: scope(),
@@ -324,9 +324,10 @@ describe("the costs summed by their columns", () => {
   });
 
   test("only the services asked for, when a list is given", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "accountId,region,service,resourceId": [],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "accountId,region,service,resourceId": [],
+      });
 
     await fetchCloudCostRows({
       scope: scope(),
@@ -342,14 +343,15 @@ describe("the costs summed by their columns", () => {
 
 describe("the costs summed by a tag's value", () => {
   test("the one key asked, through the attribute grouping; a cost without the tag is ''", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "tag:team": [
-        { attributes: { team: "web" }, value: 120 },
-        { attributes: { team: "" }, value: "30" },
-        { attributes: null, value: 5 },
-        { value: 1 },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "tag:team": [
+          { attributes: { team: "web" }, value: 120 },
+          { attributes: { team: "" }, value: "30" },
+          { attributes: null, value: 5 },
+          { value: 1 },
+        ],
+      });
 
     const rows: Array<CloudPlatformTaggedCostRow> = await fetchCloudCostTagRows(
       { scope: scope(), tagKey: "team" },
@@ -369,16 +371,17 @@ describe("the costs summed by a tag's value", () => {
   });
 
   test("by place too, when asked: the account and Region of each value's costs", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      [`tag:${ELASTIC_BEANSTALK_ENVIRONMENT_TAG},accountId,region`]: [
-        {
-          attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "shop-prod" },
-          accountId: "123456789012",
-          region: "us-east-1",
-          value: 70,
-        },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        [`tag:${ELASTIC_BEANSTALK_ENVIRONMENT_TAG},accountId,region`]: [
+          {
+            attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "shop-prod" },
+            accountId: "123456789012",
+            region: "us-east-1",
+            value: 70,
+          },
+        ],
+      });
 
     expect(
       await fetchCloudCostTagRows({
@@ -432,16 +435,15 @@ describe("the project's environments and apps", () => {
     orphan._id = "30000000-0000-4000-8000-0000000000ff";
     orphan.name = "orphan";
 
-    const getList: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockImplementation(
-      async (request: { modelType: unknown }): Promise<unknown> => {
-        return request.modelType === CloudResource
-          ? { data: [environment, unknown], count: 2 }
-          : { data: [app, eb, orphan], count: 3 };
-      },
-    );
+    const getList: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockImplementation(
+        async (request: { modelType: unknown }): Promise<unknown> => {
+          return request.modelType === CloudResource
+            ? { data: [environment, unknown], count: 2 }
+            : { data: [app, eb, orphan], count: 3 };
+        },
+      );
 
     expect(await fetchCloudCostPlatformLists()).toEqual({
       environments: [
@@ -557,7 +559,8 @@ describe("a breakdown", () => {
   });
 
   test("by a tag, before any is chosen: nothing read", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({});
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({});
 
     expect(
       await fetchCloudCostBreakdown({ scope: scope(), dimension: "tag" }),
@@ -566,28 +569,29 @@ describe("a breakdown", () => {
   });
 
   test("by environment: each environment's platform costs, what is in none said under the list", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "accountId,region,service": [
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon Elastic Container Service",
-          value: 200,
-        },
-        {
-          accountId: "acme-prod",
-          region: "europe-west1",
-          service: "Cloud Run",
-          value: 90,
-        },
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon EC2",
-          value: 110,
-        },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "accountId,region,service": [
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon Elastic Container Service",
+            value: 200,
+          },
+          {
+            accountId: "acme-prod",
+            region: "europe-west1",
+            service: "Cloud Run",
+            value: 90,
+          },
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon EC2",
+            value: 110,
+          },
+        ],
+      });
 
     const result: CloudCostBreakdownResult = await fetchCloudCostBreakdown({
       scope: scope(),
@@ -612,30 +616,31 @@ describe("a breakdown", () => {
   });
 
   test("by environment with an Elastic Beanstalk one: what carries its name, by place", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "accountId,region,service": [
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon EC2",
-          value: 110,
-        },
-      ],
-      [`tag:${ELASTIC_BEANSTALK_ENVIRONMENT_TAG},accountId,region`]: [
-        {
-          attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "shop-prod" },
-          accountId: "123456789012",
-          region: "us-east-1",
-          value: 60,
-        },
-        {
-          attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "" },
-          accountId: "123456789012",
-          region: "us-east-1",
-          value: 50,
-        },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "accountId,region,service": [
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon EC2",
+            value: 110,
+          },
+        ],
+        [`tag:${ELASTIC_BEANSTALK_ENVIRONMENT_TAG},accountId,region`]: [
+          {
+            attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "shop-prod" },
+            accountId: "123456789012",
+            region: "us-east-1",
+            value: 60,
+          },
+          {
+            attributes: { [ELASTIC_BEANSTALK_ENVIRONMENT_TAG]: "" },
+            accountId: "123456789012",
+            region: "us-east-1",
+            value: 50,
+          },
+        ],
+      });
 
     const result: CloudCostBreakdownResult = await fetchCloudCostBreakdown({
       scope: scope(),
@@ -656,53 +661,54 @@ describe("a breakdown", () => {
   });
 
   test("by app: each app's billed resources; what its environment is billed that is no one app's, and what is in none, under the list", async () => {
-    const aggregate: jest.SpyInstance<any, any> = stubAggregate({
-      "accountId,region,service": [
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon Elastic Container Service",
-          value: 200,
-        },
-        {
-          accountId: "acme-prod",
-          region: "europe-west1",
-          service: "Cloud Run",
-          value: 90,
-        },
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon EC2",
-          value: 110,
-        },
-      ],
-      "accountId,region,service,resourceId": [
-        // ECS bills its tasks, never an app: the environment's.
-        {
-          accountId: "123456789012",
-          region: "us-east-1",
-          service: "Amazon Elastic Container Service",
-          resourceId: "",
-          value: 200,
-        },
-        {
-          accountId: "acme-prod",
-          region: "europe-west1",
-          service: "Cloud Run",
-          resourceId:
-            "//run.googleapis.com/projects/acme-prod/locations/europe-west1/services/checkout",
-          value: 75,
-        },
-        {
-          accountId: "acme-prod",
-          region: "europe-west1",
-          service: "Cloud Run",
-          resourceId: "",
-          value: 15,
-        },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      stubAggregate({
+        "accountId,region,service": [
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon Elastic Container Service",
+            value: 200,
+          },
+          {
+            accountId: "acme-prod",
+            region: "europe-west1",
+            service: "Cloud Run",
+            value: 90,
+          },
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon EC2",
+            value: 110,
+          },
+        ],
+        "accountId,region,service,resourceId": [
+          // ECS bills its tasks, never an app: the environment's.
+          {
+            accountId: "123456789012",
+            region: "us-east-1",
+            service: "Amazon Elastic Container Service",
+            resourceId: "",
+            value: 200,
+          },
+          {
+            accountId: "acme-prod",
+            region: "europe-west1",
+            service: "Cloud Run",
+            resourceId:
+              "//run.googleapis.com/projects/acme-prod/locations/europe-west1/services/checkout",
+            value: 75,
+          },
+          {
+            accountId: "acme-prod",
+            region: "europe-west1",
+            service: "Cloud Run",
+            resourceId: "",
+            value: 15,
+          },
+        ],
+      });
 
     const result: CloudCostBreakdownResult = await fetchCloudCostBreakdown({
       scope: scope(),

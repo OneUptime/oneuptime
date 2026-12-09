@@ -304,8 +304,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * the write is refused to.
      */
     name: "checkTableWritePermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(TablePermission, "checkTableLevelPermissions");
+    spyOnUnderlying: (): jest.Spied<
+      typeof TablePermission.checkTableLevelPermissions
+    > => {
+      return jest.spyOn(TablePermission, "checkTableLevelPermissions");
     },
     rootSkipsUnderlying: true,
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
@@ -319,8 +321,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   {
     // The rows an update or delete may change, read before its hooks run.
     name: "getUpdatableQuery",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(UpdatePermission, "getUpdatableQuery");
+    spyOnUnderlying: (): jest.Spied<
+      typeof UpdatePermission.getUpdatableQuery
+    > => {
+      return jest.spyOn(UpdatePermission, "getUpdatableQuery");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.getUpdatableQuery(
@@ -332,8 +336,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     name: "checkCreatePermissions",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(CreatePermission, "checkCreatePermissions");
+    spyOnUnderlying: (): jest.Spied<
+      typeof CreatePermission.checkCreatePermissions
+    > => {
+      return jest.spyOn(CreatePermission, "checkCreatePermissions");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return ModelPermission.checkCreatePermissions(Label, newLabel(), props);
@@ -345,11 +351,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * held to the column's create list.
      */
     name: "checkComputedColumnsSentOnCreate",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(
-        ColumnPermissions,
-        "checkComputedColumnsSentOnCreate",
-      );
+    spyOnUnderlying: (): jest.Spied<
+      typeof ColumnPermissions.checkComputedColumnsSentOnCreate
+    > => {
+      return jest.spyOn(ColumnPermissions, "checkComputedColumnsSentOnCreate");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return ModelPermission.checkComputedColumnsSentOnCreate(
@@ -365,8 +370,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * goes into a project they are a member of.
      */
     name: "checkCreateInMemberProject",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(CreatePermission, "checkCreateInMemberProject");
+    spyOnUnderlying: (): jest.Spied<
+      typeof CreatePermission.checkCreateInMemberProject
+    > => {
+      return jest.spyOn(CreatePermission, "checkCreateInMemberProject");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return ModelPermission.checkCreateInMemberProject(
@@ -382,8 +389,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * read through another one goes only under a parent its creator may read.
      */
     name: "checkCreateParentPermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(CreatePermission, "checkParentPermission");
+    spyOnUnderlying: (): jest.Spied<
+      typeof CreatePermission.checkParentPermission
+    > => {
+      return jest.spyOn(CreatePermission, "checkParentPermission");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkCreateParentPermission({
@@ -406,8 +415,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * does not have goes only to one its editor may read.
      */
     name: "checkUpdateParentPermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(UpdatePermission, "checkParentPermission");
+    spyOnUnderlying: (): jest.Spied<
+      typeof UpdatePermission.checkParentPermission
+    > => {
+      return jest.spyOn(UpdatePermission, "checkParentPermission");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkUpdateParentPermission({
@@ -431,8 +442,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * lists are records its caller may read.
      */
     name: "checkNamedListsPermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(RelationListPermission, "checkNamedLists");
+    spyOnUnderlying: (): jest.Spied<
+      typeof RelationListPermission.checkNamedLists
+    > => {
+      return jest.spyOn(RelationListPermission, "checkNamedLists");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkNamedListsPermission({
@@ -455,8 +468,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * create permission reaches.
      */
     name: "checkCreateScopePermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(CreateScopePermission, "checkCreateScope");
+    spyOnUnderlying: (): jest.Spied<
+      typeof CreateScopePermission.checkCreateScope
+    > => {
+      return jest.spyOn(CreateScopePermission, "checkCreateScope");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkCreateScopePermission({
@@ -478,8 +493,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * records stay within the caller's permission to update them.
      */
     name: "checkUpdateScopePermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(UpdateScopePermission, "checkUpdateScope");
+    spyOnUnderlying: (): jest.Spied<
+      typeof UpdateScopePermission.checkUpdateScope
+    > => {
+      return jest.spyOn(UpdateScopePermission, "checkUpdateScope");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkUpdateScopePermission({
@@ -502,8 +519,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
      * (07d925ca80): its owners, or the parent it belongs to.
      */
     name: "checkOwnedUpdatePermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(CreateScopePermission, "checkOwnedUpdate");
+    spyOnUnderlying: (): jest.Spied<
+      typeof CreateScopePermission.checkOwnedUpdate
+    > => {
+      return jest.spyOn(CreateScopePermission, "checkOwnedUpdate");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkOwnedUpdatePermission({
@@ -515,8 +534,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     name: "checkUpdateQueryPermissions",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(UpdatePermission, "checkUpdatePermissions");
+    spyOnUnderlying: (): jest.Spied<
+      typeof UpdatePermission.checkUpdatePermissions
+    > => {
+      return jest.spyOn(UpdatePermission, "checkUpdatePermissions");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkUpdateQueryPermissions(
@@ -529,8 +550,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     name: "checkUpdatePermissionByModel",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(UpdatePermission, "checkUpdatePermissionByModel");
+    spyOnUnderlying: (): jest.Spied<
+      typeof UpdatePermission.checkUpdatePermissionByModel
+    > => {
+      return jest.spyOn(UpdatePermission, "checkUpdatePermissionByModel");
     },
     call: async (
       props: DatabaseCommonInteractionProps,
@@ -545,8 +568,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     name: "checkDeleteQueryPermission",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(DeletePermission, "checkDeletePermission");
+    spyOnUnderlying: (): jest.Spied<
+      typeof DeletePermission.checkDeletePermission
+    > => {
+      return jest.spyOn(DeletePermission, "checkDeletePermission");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkDeleteQueryPermission(
@@ -558,8 +583,10 @@ const POSTGRES_WRITE_ENTRY_POINTS: Array<WriteEntryPoint> = [
   },
   {
     name: "checkDeletePermissionByModel",
-    spyOnUnderlying: (): jest.SpyInstance<any, any> => {
-      return getJestSpyOn(DeletePermission, "checkDeletePermissionByModel");
+    spyOnUnderlying: (): jest.Spied<
+      typeof DeletePermission.checkDeletePermissionByModel
+    > => {
+      return jest.spyOn(DeletePermission, "checkDeletePermissionByModel");
     },
     call: async (
       props: DatabaseCommonInteractionProps,
@@ -695,14 +722,14 @@ describe("the Postgres permission layer (ModelPermission)", () => {
 
   describe("reads", () => {
     test("checkReadQueryPermission is not affected: a read-only owner reads exactly as an owner does", async () => {
-      const guard: jest.SpyInstance<any, any> = getJestSpyOn(
+      const guard: jest.Spied<
+        typeof DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite
+      > = jest.spyOn(
         DatabaseCommonInteractionPropsUtil,
         "assertCredentialCanWrite",
       );
-      const underlying: jest.SpyInstance<any, any> = getJestSpyOn(
-        ReadPermission,
-        "checkReadPermission",
-      );
+      const underlying: jest.Spied<typeof ReadPermission.checkReadPermission> =
+        jest.spyOn(ReadPermission, "checkReadPermission");
 
       const asReadOnly: unknown =
         await ModelPermission.checkReadQueryPermission(
@@ -891,7 +918,9 @@ describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", 
   );
 
   test("checkReadPermission is not affected by the read-only mark", async () => {
-    const guard: jest.SpyInstance<any, any> = getJestSpyOn(
+    const guard: jest.Spied<
+      typeof DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite
+    > = jest.spyOn(
       DatabaseCommonInteractionPropsUtil,
       "assertCredentialCanWrite",
     );

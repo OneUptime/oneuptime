@@ -154,21 +154,16 @@ function createRes(): ExpressResponse {
   } as unknown as ExpressResponse;
 }
 
-const globalConfigService: {
-  findOneBy: jest.Mock;
-  updateOneById: jest.Mock;
-} = GlobalConfigService as unknown as {
-  findOneBy: jest.Mock;
-  updateOneById: jest.Mock;
-};
+const globalConfigService: jest.Mocked<typeof GlobalConfigService> =
+  jest.mocked(GlobalConfigService);
 
-const apiMock: { post: jest.Mock } = API as unknown as { post: jest.Mock };
+const apiMock: jest.Mocked<typeof API> = jest.mocked(API);
 const responseMock: { sendJsonObjectResponse: jest.Mock } =
   Response as unknown as {
     sendJsonObjectResponse: jest.Mock;
   };
-const getTelegramConfigMock: jest.Mock =
-  getTelegramConfig as unknown as jest.Mock;
+const getTelegramConfigMock: jest.MockedFunction<typeof getTelegramConfig> =
+  jest.mocked(getTelegramConfig);
 
 describe("Telegram setup endpoints & Bot API helpers", () => {
   beforeEach(() => {

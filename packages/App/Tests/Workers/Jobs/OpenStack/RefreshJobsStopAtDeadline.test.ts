@@ -117,19 +117,18 @@ import {
   REFRESH_OPENSTACK_USAGE_TIME_LIMIT_MS,
 } from "../../../../FeatureSet/Workers/Jobs/OpenStack/RefreshUsage";
 
-const cloudsMock: { findBy: jest.Mock } = OpenStackCloudService as unknown as {
-  findBy: jest.Mock;
-};
-const capacityMock: { refresh: jest.Mock; save: jest.Mock } =
-  OpenStackCapacityRefresh as unknown as {
-    refresh: jest.Mock;
-    save: jest.Mock;
-  };
-const usageMock: { refresh: jest.Mock } = OpenStackUsageRefresh as unknown as {
-  refresh: jest.Mock;
-};
-const budgetsMock: { evaluateCloud: jest.Mock } =
-  OpenStackBudgetEvaluator as unknown as { evaluateCloud: jest.Mock };
+const cloudsMock: jest.Mocked<typeof OpenStackCloudService> = jest.mocked(
+  OpenStackCloudService,
+);
+const capacityMock: jest.Mocked<typeof OpenStackCapacityRefresh> = jest.mocked(
+  OpenStackCapacityRefresh,
+);
+const usageMock: jest.Mocked<typeof OpenStackUsageRefresh> = jest.mocked(
+  OpenStackUsageRefresh,
+);
+const budgetsMock: jest.Mocked<typeof OpenStackBudgetEvaluator> = jest.mocked(
+  OpenStackBudgetEvaluator,
+);
 
 // In the order the runs go through them: by id.
 const CLOUD_IDS: Array<string> = [

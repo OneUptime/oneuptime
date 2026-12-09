@@ -152,11 +152,12 @@ function update<TModel extends BaseModel>(
   } as unknown as UpdateBy<TModel>;
 }
 
-function noDuplicates(): jest.SpyInstance {
-  return getJestSpyOn(
-    UserOnCallShiftReminderService,
-    "countBy",
-  ).mockResolvedValue(new PositiveNumber(0));
+function noDuplicates(): jest.Spied<
+  typeof UserOnCallShiftReminderService.countBy
+> {
+  return jest
+    .spyOn(UserOnCallShiftReminderService, "countBy")
+    .mockResolvedValue(new PositiveNumber(0));
 }
 
 afterEach(() => {
@@ -277,10 +278,10 @@ describe("UserOnCallShiftReminderService.onBeforeCreate", () => {
   });
 
   test("answers a duplicate lead with a message naming it, checked as root on the full key", async () => {
-    const countBy: jest.SpyInstance = getJestSpyOn(
-      UserOnCallShiftReminderService,
-      "countBy",
-    ).mockResolvedValue(new PositiveNumber(1));
+    const countBy: jest.Spied<typeof UserOnCallShiftReminderService.countBy> =
+      jest
+        .spyOn(UserOnCallShiftReminderService, "countBy")
+        .mockResolvedValue(new PositiveNumber(1));
 
     await expect(
       reminderHooks.onBeforeCreate(
@@ -305,7 +306,8 @@ describe("UserOnCallShiftReminderService.onBeforeCreate", () => {
   });
 
   test("checks duplicates only after the lead has been validated (no NaN queries)", async () => {
-    const countBy: jest.SpyInstance = noDuplicates();
+    const countBy: jest.Spied<typeof UserOnCallShiftReminderService.countBy> =
+      noDuplicates();
 
     await expect(
       reminderHooks.onBeforeCreate(
@@ -589,14 +591,14 @@ describe("UserOnCallShiftReminderService.addDefaultReminderForUser", () => {
   });
 
   test("seeds the 24-hour (1440 min) default reminder when a member has none", async () => {
-    const countSpy: jest.SpyInstance = getJestSpyOn(
-      UserOnCallShiftReminderService,
-      "countBy",
-    ).mockResolvedValue(new PositiveNumber(0));
-    const createSpy: jest.SpyInstance = getJestSpyOn(
-      UserOnCallShiftReminderService,
-      "create",
-    ).mockResolvedValue(reminder({ minutesBeforeShift: 1440 }));
+    const countSpy: jest.Spied<typeof UserOnCallShiftReminderService.countBy> =
+      jest
+        .spyOn(UserOnCallShiftReminderService, "countBy")
+        .mockResolvedValue(new PositiveNumber(0));
+    const createSpy: jest.Spied<typeof UserOnCallShiftReminderService.create> =
+      jest
+        .spyOn(UserOnCallShiftReminderService, "create")
+        .mockResolvedValue(reminder({ minutesBeforeShift: 1440 }));
 
     const created: boolean =
       await UserOnCallShiftReminderService.addDefaultReminderForUser(
@@ -623,10 +625,8 @@ describe("UserOnCallShiftReminderService.addDefaultReminderForUser", () => {
     getJestSpyOn(UserOnCallShiftReminderService, "countBy").mockResolvedValue(
       new PositiveNumber(1),
     );
-    const createSpy: jest.SpyInstance = getJestSpyOn(
-      UserOnCallShiftReminderService,
-      "create",
-    );
+    const createSpy: jest.Spied<typeof UserOnCallShiftReminderService.create> =
+      jest.spyOn(UserOnCallShiftReminderService, "create");
 
     const created: boolean =
       await UserOnCallShiftReminderService.addDefaultReminderForUser(

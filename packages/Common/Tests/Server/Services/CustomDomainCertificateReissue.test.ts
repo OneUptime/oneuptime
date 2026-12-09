@@ -122,21 +122,17 @@ const setUpHarness: SetUpHarnessFunction = (data: {
 }): HarnessCalls => {
   const calls: HarnessCalls = { updates: [], ordered: [], orderOptions: [] };
 
-  jest
-    .spyOn(data.service as never, "findOneBy")
-    .mockResolvedValue(data.domain as never);
+  jest.spyOn(data.service, "findOneBy").mockResolvedValue(data.domain as never);
 
-  jest
-    .spyOn(data.service as never, "updateOneBy")
-    .mockImplementation((async (update: {
-      query: Record<string, unknown>;
-      data: Record<string, unknown>;
-    }): Promise<number> => {
-      calls.updates.push({ query: update.query, data: update.data });
-      return data.claimedRowCount === undefined ? 1 : data.claimedRowCount;
-    }) as never);
+  jest.spyOn(data.service, "updateOneBy").mockImplementation((async (update: {
+    query: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }): Promise<number> => {
+    calls.updates.push({ query: update.query, data: update.data });
+    return data.claimedRowCount === undefined ? 1 : data.claimedRowCount;
+  }) as never);
 
-  jest.spyOn(data.service as never, "orderCert").mockImplementation((async (
+  jest.spyOn(data.service, "orderCert").mockImplementation((async (
     domain: {
       fullDomain?: string;
     },
@@ -213,19 +209,17 @@ describe.each(services)("%s.reissueCert", (_name: string, service: unknown) => {
     test("stamps the request before ordering anything", async () => {
       const order: Array<string> = [];
 
-      jest
-        .spyOn(service as never, "findOneBy")
-        .mockResolvedValue(makeDomain() as never);
+      jest.spyOn(service, "findOneBy").mockResolvedValue(makeDomain() as never);
 
       jest
-        .spyOn(service as never, "updateOneBy")
+        .spyOn(service, "updateOneBy")
         .mockImplementation((async (): Promise<number> => {
           order.push("stamp");
           return 1;
         }) as never);
 
       jest
-        .spyOn(service as never, "orderCert")
+        .spyOn(service, "orderCert")
         .mockImplementation((async (): Promise<CertificateOrderOutcome> => {
           order.push("order");
           return CertificateOrderOutcome.Ordered;
@@ -614,18 +608,16 @@ describe.each(services)("%s.reissueCert", (_name: string, service: unknown) => {
     test("selects every field the eligibility checks depend on", async () => {
       const selects: Array<Record<string, unknown>> = [];
 
-      jest
-        .spyOn(service as never, "findOneBy")
-        .mockImplementation((async (find: {
-          select: Record<string, unknown>;
-        }): Promise<DomainRow> => {
-          selects.push(find.select);
-          return makeDomain();
-        }) as never);
+      jest.spyOn(service, "findOneBy").mockImplementation((async (find: {
+        select: Record<string, unknown>;
+      }): Promise<DomainRow> => {
+        selects.push(find.select);
+        return makeDomain();
+      }) as never);
 
-      jest.spyOn(service as never, "updateOneBy").mockResolvedValue(1 as never);
+      jest.spyOn(service, "updateOneBy").mockResolvedValue(1 as never);
       jest
-        .spyOn(service as never, "orderCert")
+        .spyOn(service, "orderCert")
         .mockResolvedValue(CertificateOrderOutcome.Ordered as never);
 
       await (service as ReissueService).reissueCert(DOMAIN_ID);

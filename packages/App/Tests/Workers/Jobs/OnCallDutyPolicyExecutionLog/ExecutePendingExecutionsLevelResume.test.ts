@@ -96,10 +96,7 @@ beforeEach(() => {
   world.away[DANA.toString()] = new Date(START.getTime() + 24 * 60 * 60000);
 
   jest
-    .spyOn(
-      OnCallDutyPolicyExecutionLogService as never,
-      "getPolicyLink" as never,
-    )
+    .spyOn(OnCallDutyPolicyExecutionLogService, "getPolicyLink")
     .mockResolvedValue(null as never);
   jest
     .spyOn(ProjectMilestoneService, "reachInBackground")

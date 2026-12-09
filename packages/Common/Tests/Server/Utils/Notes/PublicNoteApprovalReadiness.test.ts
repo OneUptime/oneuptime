@@ -216,10 +216,9 @@ describe("PublicNoteApprovalEngine.describePolicy active approver counts", () =>
       isRequired: false,
       steps: [],
     });
-    const membershipSpy: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getStepMembership",
-    );
+    const membershipSpy: jest.Spied<
+      typeof PublicNoteApprovalPolicy.getStepMembership
+    > = jest.spyOn(PublicNoteApprovalPolicy, "getStepMembership");
 
     const summary: PublicNoteApprovalPolicySummary =
       await PublicNoteApprovalEngine.describePolicy({
@@ -406,10 +405,9 @@ describe("PublicNoteApprovalEngine.describeNotes active and eligible approver co
         teamIds: [EMPTY_TEAM],
       },
     ]);
-    const membershipSpy: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getStepMembership",
-    );
+    const membershipSpy: jest.Spied<
+      typeof PublicNoteApprovalPolicy.getStepMembership
+    > = jest.spyOn(PublicNoteApprovalPolicy, "getStepMembership");
 
     const summaries: Array<PublicNoteApprovalNoteSummary> =
       await PublicNoteApprovalEngine.describeNotes({

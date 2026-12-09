@@ -26,7 +26,6 @@ import TwoFactorAuthSetupUtil, {
   TWO_FACTOR_AUTH_LAST_METHOD_MESSAGE,
 } from "../../../Types/TwoFactorAuthSetup";
 import TwoFactorAuthStatus from "../../../Types/TwoFactorAuthStatus";
-import { getJestSpyOn } from "../../Spy";
 import {
   afterEach,
   beforeEach,
@@ -67,9 +66,9 @@ type Account = { enableTwoFactorAuth: boolean } | null;
 let accounts: Map<string, Account>;
 let verifiedApps: Map<string, number>;
 let verifiedKeys: Map<string, number>;
-let findUser: jest.SpyInstance;
-let countApps: jest.SpyInstance;
-let countKeys: jest.SpyInstance;
+let findUser: jest.Spied<typeof UserService.findOneBy>;
+let countApps: jest.Spied<typeof UserTotpAuthService.countBy>;
+let countKeys: jest.Spied<typeof UserWebAuthnService.countBy>;
 
 const removed: (
   userId: ObjectID | undefined,
@@ -106,27 +105,31 @@ beforeEach(() => {
   verifiedApps = new Map<string, number>();
   verifiedKeys = new Map<string, number>();
 
-  findUser = getJestSpyOn(UserService, "findOneBy").mockImplementation(
-    async (data: { query: { _id: unknown } }): Promise<User | null> => {
-      const account: Account | undefined = accounts.get(String(data.query._id));
+  findUser = jest
+    .spyOn(UserService, "findOneBy")
+    .mockImplementation(
+      async (data: { query: { _id: unknown } }): Promise<User | null> => {
+        const account: Account | undefined = accounts.get(
+          String(data.query._id),
+        );
 
-      if (!account) {
-        return null;
-      }
+        if (!account) {
+          return null;
+        }
 
-      const user: User = new User();
-      user._id = String(data.query._id);
-      user.enableTwoFactorAuth = account.enableTwoFactorAuth;
-      return user;
-    },
-  );
+        const user: User = new User();
+        user._id = String(data.query._id);
+        user.enableTwoFactorAuth = account.enableTwoFactorAuth;
+        return user;
+      },
+    );
 
-  countApps = getJestSpyOn(UserTotpAuthService, "countBy").mockImplementation(
-    countFor(verifiedApps) as never,
-  );
-  countKeys = getJestSpyOn(UserWebAuthnService, "countBy").mockImplementation(
-    countFor(verifiedKeys) as never,
-  );
+  countApps = jest
+    .spyOn(UserTotpAuthService, "countBy")
+    .mockImplementation(countFor(verifiedApps) as never);
+  countKeys = jest
+    .spyOn(UserWebAuthnService, "countBy")
+    .mockImplementation(countFor(verifiedKeys) as never);
 });
 
 afterEach(() => {
@@ -285,7 +288,7 @@ describe.each([
     service: typeof UserTotpAuthService | typeof UserWebAuthnService,
     modelType: typeof UserTotpAuth | typeof UserWebAuthn,
   ) => {
-    let findRowsAndHold: jest.SpyInstance;
+    let findRowsAndHold: jest.Spied<typeof service.findRowsAndHoldDeleteToThem>;
 
     const row: (isVerified: boolean) => UserTotpAuth | UserWebAuthn = (
       isVerified: boolean,
@@ -321,10 +324,9 @@ describe.each([
     };
 
     beforeEach(() => {
-      findRowsAndHold = getJestSpyOn(
-        service,
-        "findRowsAndHoldDeleteToThem",
-      ).mockResolvedValue([row(true)]);
+      findRowsAndHold = jest
+        .spyOn(service, "findRowsAndHoldDeleteToThem")
+        .mockResolvedValue([row(true)]);
     });
 
     test("refuses the owner removing the last second step while it is on", async () => {

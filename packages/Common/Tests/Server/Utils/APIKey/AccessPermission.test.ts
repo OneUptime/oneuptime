@@ -30,7 +30,6 @@ import Permission, {
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../../Types/Permission";
-import { getJestSpyOn } from "../../../Spy";
 
 /*
  * This class turns an API key into the permission set a request runs under, so
@@ -206,10 +205,9 @@ describe("APIKeyAccessPermission.withApiKeyDefaults", () => {
 });
 
 describe("APIKeyAccessPermission.getApiTenantAccessPermission", () => {
-  const spyFindPermissions: jest.SpyInstance = getJestSpyOn(
-    ApiKeyPermissionService,
-    "findPermissionsByApiKeyId",
-  );
+  const spyFindPermissions: jest.Spied<
+    typeof ApiKeyPermissionService.findPermissionsByApiKeyId
+  > = jest.spyOn(ApiKeyPermissionService, "findPermissionsByApiKeyId");
 
   beforeEach(() => {
     jest.clearAllMocks();

@@ -288,10 +288,12 @@ describe("ClientIdMetadataDocument", () => {
   });
 
   describe("resolve", () => {
-    let guardSpy: jest.SpyInstance;
-    let getSpy: jest.SpyInstance;
-    let cacheSetSpy: jest.SpyInstance;
-    let dateNowSpy: jest.SpyInstance;
+    let guardSpy: jest.Spied<
+      typeof DataSourceEgressGuard.assertUrlAllowedAndPin
+    >;
+    let getSpy: jest.Spied<typeof API.get>;
+    let cacheSetSpy: jest.Spied<typeof InMemoryTTLCache.prototype.set>;
+    let dateNowSpy: jest.Spied<typeof Date.now>;
 
     let now: number = 0;
 
@@ -323,12 +325,9 @@ describe("ClientIdMetadataDocument", () => {
       now = 1_800_000_000_000;
       dateNowSpy = jest.spyOn(Date, "now").mockImplementation((): number => {
         return now;
-      }) as unknown as jest.SpyInstance;
+      });
 
-      guardSpy = jest.spyOn(
-        DataSourceEgressGuard,
-        "assertUrlAllowedAndPin",
-      ) as unknown as jest.SpyInstance;
+      guardSpy = jest.spyOn(DataSourceEgressGuard, "assertUrlAllowedAndPin");
 
       guardSpy.mockImplementation(async (): Promise<unknown> => {
         return {
@@ -339,7 +338,7 @@ describe("ClientIdMetadataDocument", () => {
         };
       });
 
-      getSpy = jest.spyOn(API, "get") as unknown as jest.SpyInstance;
+      getSpy = jest.spyOn(API, "get");
 
       getSpy.mockImplementation(
         async (options: RequestOptionsSeen): Promise<unknown> => {
@@ -347,10 +346,7 @@ describe("ClientIdMetadataDocument", () => {
         },
       );
 
-      cacheSetSpy = jest.spyOn(
-        InMemoryTTLCache.prototype,
-        "set",
-      ) as unknown as jest.SpyInstance;
+      cacheSetSpy = jest.spyOn(InMemoryTTLCache.prototype, "set");
     });
 
     afterEach(() => {

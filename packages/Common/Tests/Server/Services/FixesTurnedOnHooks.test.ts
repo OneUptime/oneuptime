@@ -107,22 +107,13 @@ describe("a Kubernetes cluster's Fixes turned on", () => {
       }) as never);
     // The feeds and markers this hook also writes have their own suites.
     jest
-      .spyOn(
-        KubernetesClusterService as never,
-        "writeKubernetesClusterUpdatedFeed" as never,
-      )
+      .spyOn(KubernetesClusterService, "writeKubernetesClusterUpdatedFeed")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(
-        KubernetesClusterService as never,
-        "writeAiAccessSettingsChangedFeed" as never,
-      )
+      .spyOn(KubernetesClusterService, "writeAiAccessSettingsChangedFeed")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(
-        KubernetesClusterService as never,
-        "markAiAccessConfigured" as never,
-      )
+      .spyOn(KubernetesClusterService, "markAiAccessConfigured")
       .mockResolvedValue(undefined as never);
     jest.spyOn(logger, "error").mockImplementation((): void => {});
   });

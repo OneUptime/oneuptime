@@ -14,7 +14,6 @@ import OneUptimeDate from "../../../Types/Date";
 import Timezone from "../../../Types/Timezone";
 import AggregationIntervalUtil from "../../../Types/BaseDatabase/AggregationIntervalUtil";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import { getJestSpyOn } from "../../Spy";
 import {
   CloudCostPoint,
   CloudCostScope,
@@ -214,15 +213,14 @@ describe("each day of the window", () => {
   });
 
   test("the trend is read summed by day, and filled", async () => {
-    const aggregate: jest.SpyInstance<any, any> = getJestSpyOn(
-      AnalyticsModelAPI,
-      "aggregate",
-    ).mockResolvedValue({
-      data: [
-        { timestamp: "2026-11-02T00:00:00.000Z", value: "12.5" },
-        { timestamp: "2026-11-04T00:00:00.000Z", value: null },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest
+      .spyOn(AnalyticsModelAPI, "aggregate")
+      .mockResolvedValue({
+        data: [
+          { timestamp: "2026-11-02T00:00:00.000Z", value: "12.5" },
+          { timestamp: "2026-11-04T00:00:00.000Z", value: null },
+        ],
+      });
 
     const trend: Array<CloudCostPoint> = await fetchCloudCostTrend(scope());
 
@@ -265,15 +263,14 @@ describe("where the money goes", () => {
   });
 
   test("the window summed once, grouped by the dimension asked for", async () => {
-    const aggregate: jest.SpyInstance<any, any> = getJestSpyOn(
-      AnalyticsModelAPI,
-      "aggregate",
-    ).mockResolvedValue({
-      data: [
-        { service: "Amazon EC2", value: 30 },
-        { service: "Amazon S3", value: 31 },
-      ],
-    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest
+      .spyOn(AnalyticsModelAPI, "aggregate")
+      .mockResolvedValue({
+        data: [
+          { service: "Amazon EC2", value: 30 },
+          { service: "Amazon S3", value: 31 },
+        ],
+      });
 
     const shares: Array<CloudCostShare> = await fetchCloudCostShares({
       scope: scope(),

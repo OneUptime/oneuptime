@@ -91,13 +91,11 @@ const PROPS: DatabaseCommonInteractionProps = {
   userId: ObjectID.generate(),
 };
 
-const commonAPI: { getDatabaseCommonInteractionProps: jest.Mock } =
-  CommonAPI as unknown as { getDatabaseCommonInteractionProps: jest.Mock };
-const probeService: { findBy: jest.Mock } = ProbeService as unknown as {
-  findBy: jest.Mock;
-};
-const monitorProbeService: { findBy: jest.Mock } =
-  MonitorProbeService as unknown as { findBy: jest.Mock };
+const commonAPI: jest.Mocked<typeof CommonAPI> = jest.mocked(CommonAPI);
+const probeService: jest.Mocked<typeof ProbeService> =
+  jest.mocked(ProbeService);
+const monitorProbeService: jest.Mocked<typeof MonitorProbeService> =
+  jest.mocked(MonitorProbeService);
 const responseUtil: { sendJsonObjectResponse: jest.Mock } =
   Response as unknown as { sendJsonObjectResponse: jest.Mock };
 

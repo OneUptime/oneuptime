@@ -298,10 +298,10 @@ let llmSpansForTest: number | Error = 0;
 let createGate: PermissionGateResult = { isAllowed: true };
 let updateGate: PermissionGateResult = { isAllowed: true };
 
-let getListSpy: jest.SpyInstance<any, any>;
-let countSpy: jest.SpyInstance<any, any>;
-let analyticsGetListSpy: jest.SpyInstance<any, any>;
-let navigateSpy: jest.SpyInstance<any, any>;
+let getListSpy: jest.Spied<typeof ModelAPI.getList>;
+let countSpy: jest.Spied<typeof ModelAPI.count>;
+let analyticsGetListSpy: jest.Spied<typeof AnalyticsModelAPI.getList>;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
 let scrolledTo: Array<string> = [];
 // Where a panel's top is, as getBoundingClientRect answers it.
 let panelTop: number = 400;
@@ -326,8 +326,9 @@ beforeEach(() => {
   scrolledTo = [];
   panelTop = 400;
 
-  getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (): Promise<unknown> => {
+  getListSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(async (): Promise<unknown> => {
       if (connectionsForTest instanceof Error) {
         throw connectionsForTest;
       }
@@ -338,35 +339,33 @@ beforeEach(() => {
         skip: 0,
         limit: 100,
       };
-    },
-  );
+    });
 
-  countSpy = getJestSpyOn(ModelAPI, "count").mockImplementation(
-    async (): Promise<number> => {
+  countSpy = jest
+    .spyOn(ModelAPI, "count")
+    .mockImplementation(async (): Promise<number> => {
       if (budgetCountForTest instanceof Error) {
         throw budgetCountForTest;
       }
 
       return budgetCountForTest;
-    },
-  );
+    });
 
-  analyticsGetListSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "getList",
-  ).mockImplementation(async (): Promise<unknown> => {
-    if (llmSpansForTest instanceof Error) {
-      throw llmSpansForTest;
-    }
+  analyticsGetListSpy = jest
+    .spyOn(AnalyticsModelAPI, "getList")
+    .mockImplementation(async (): Promise<unknown> => {
+      if (llmSpansForTest instanceof Error) {
+        throw llmSpansForTest;
+      }
 
-    const data: Array<Span> = [];
+      const data: Array<Span> = [];
 
-    for (let index: number = 0; index < llmSpansForTest; index++) {
-      data.push(new Span());
-    }
+      for (let index: number = 0; index < llmSpansForTest; index++) {
+        data.push(new Span());
+      }
 
-    return { data, count: data.length, skip: 0, limit: 1 };
-  });
+      return { data, count: data.length, skip: 0, limit: 1 };
+    });
 
   getJestSpyOn(PermissionGate, "check").mockImplementation(
     (_model: unknown, action: ModelAction): PermissionGateResult => {
@@ -374,9 +373,9 @@ beforeEach(() => {
     },
   );
 
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    (): void => {},
-  );
+  navigateSpy = jest
+    .spyOn(Navigation, "navigate")
+    .mockImplementation((): void => {});
 
   Object.defineProperty(window.HTMLElement.prototype, "scrollIntoView", {
     configurable: true,

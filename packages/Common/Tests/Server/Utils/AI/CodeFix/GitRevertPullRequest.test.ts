@@ -549,7 +549,7 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
   });
 
   test("omits production summary on public repositories (fail-closed privacy)", async () => {
-    (hostMock.isRepositoryPublic as jest.Mock).mockResolvedValue(null);
+    jest.mocked(hostMock.isRepositoryPublic).mockResolvedValue(null);
 
     await GitRevertPullRequest.createRevertPullRequest({
       projectId: PROJECT_ID,

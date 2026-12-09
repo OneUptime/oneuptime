@@ -442,7 +442,7 @@ async function removeOverride(away: ObjectID): Promise<void> {
     .mockResolvedValue([override] as never);
   // The team rule is not what this is about.
   jest
-    .spyOn(OnCallDutyPolicyUserOverrideService as never, "checkTeamAccess")
+    .spyOn(OnCallDutyPolicyUserOverrideService, "checkTeamAccess")
     .mockResolvedValue(undefined as never);
 
   await (

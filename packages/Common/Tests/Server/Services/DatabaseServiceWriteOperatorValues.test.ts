@@ -98,15 +98,15 @@ describe("Query operators supplied as write values", () => {
      * If the check regresses, the uniqueness check would run its countBy with
      * the operator in the query; make that fail loudly instead.
      */
-    const countSpy: jest.SpyInstance = jest
+    const countSpy: jest.Spied<typeof ProbeService.countBy> = jest
       .spyOn(ProbeService, "countBy")
       .mockImplementation((() => {
         throw new Error("countBy must not run for an operator-carrying create");
-      }) as never) as unknown as jest.SpyInstance;
+      }) as never);
     const hookSpy: jest.SpyInstance = jest.spyOn(
       ProbeService,
       "onBeforeCreate" as never,
-    ) as unknown as jest.SpyInstance;
+    );
 
     const probe: Probe = new Probe();
     (probe as unknown as { key: unknown }).key = new StartsWith("a");

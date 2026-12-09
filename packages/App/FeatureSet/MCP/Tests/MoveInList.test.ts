@@ -344,7 +344,7 @@ describe("the help tools", () => {
 });
 
 describe("a move", () => {
-  let apiCall: jest.SpyInstance;
+  let apiCall: jest.Spied<typeof OneUptimeApiService.makeAuthenticatedApiCall>;
 
   beforeEach(() => {
     apiCall = jest
@@ -354,7 +354,7 @@ describe("a move", () => {
           { _id: ROW_ID, order: 1 },
           { _id: PLACE_ID, order: 2 },
         ],
-      } as never) as unknown as jest.SpyInstance;
+      } as never);
   });
 
   afterEach(() => {
@@ -457,7 +457,7 @@ describe("a move", () => {
 });
 
 describe("a move called by a client", () => {
-  let apiCall: jest.SpyInstance;
+  let apiCall: jest.Spied<typeof OneUptimeApiService.makeAuthenticatedApiCall>;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -466,7 +466,7 @@ describe("a move called by a client", () => {
       .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
       .mockResolvedValue({
         changedRows: [{ _id: ROW_ID, priority: 3 }],
-      } as never) as unknown as jest.SpyInstance;
+      } as never);
   });
 
   afterEach(async () => {

@@ -64,15 +64,8 @@ const DATA_MIGRATIONS_DIR: string = path.join(
   "../../../FeatureSet/Workers/DataMigrations",
 );
 
-const deviceService: {
-  findBy: jest.Mock;
-  updateColumnsByIdWithoutHooks: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-} = NetworkDeviceService as unknown as {
-  findBy: jest.Mock;
-  updateColumnsByIdWithoutHooks: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-};
+const deviceService: jest.Mocked<typeof NetworkDeviceService> =
+  jest.mocked(NetworkDeviceService);
 
 const mockedLogger: { error: jest.Mock } = logger as unknown as {
   error: jest.Mock;

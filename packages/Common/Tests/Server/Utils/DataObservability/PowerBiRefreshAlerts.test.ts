@@ -834,19 +834,19 @@ describe("the five-minute check of failed refreshes", () => {
   });
 
   test("reads the enabled Power BI tools with datasets kept, and writes their rows, stamped now", async () => {
-    const findBy: jest.SpyInstance = jest
+    const findBy: jest.Spied<typeof DataBiConnectionService.findBy> = jest
       .spyOn(DataBiConnectionService, "findBy")
-      .mockResolvedValue([
-        connection([failing]),
-      ]) as unknown as jest.SpyInstance;
+      .mockResolvedValue([connection([failing])]);
 
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(15);
-    const insert: jest.SpyInstance = jest
+    const insert: jest.Spied<typeof MetricService.insertJsonRows> = jest
       .spyOn(MetricService, "insertJsonRows")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const index: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const index: jest.Spied<
+      typeof TelemetryUtil.indexMetricNameServiceNameMap
+    > = jest
       .spyOn(TelemetryUtil, "indexMetricNameServiceNameMap")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     expect(await DataBiRefreshCheck.checkAll(now)).toBe(1);
 
@@ -939,16 +939,18 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
       .spyOn(DataBiConnectionService, "findOneBy")
       .mockResolvedValue(tool({ alertOnFailedRefreshes: true }));
     seedProject();
-    const create: jest.SpyInstance = jest
+    const create: jest.Spied<typeof MonitorService.create> = jest
       .spyOn(MonitorService, "create")
       .mockImplementation((async (args: { data: Monitor }) => {
         args.data.id = monitorId;
 
         return args.data;
-      }) as never) as unknown as jest.SpyInstance;
-    const save: jest.SpyInstance = jest
+      }) as never);
+    const save: jest.Spied<
+      typeof DataBiConnectionService.updateColumnsByIdWithoutHooks
+    > = jest
       .spyOn(DataBiConnectionService, "updateColumnsByIdWithoutHooks")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     expect(
       await DataBiRefreshAlerts.sync({
@@ -983,19 +985,19 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
       .mockResolvedValue(
         tool({ alertOnFailedRefreshes: true, refreshMonitorId: monitorId }),
       );
-    const findMonitor: jest.SpyInstance = jest
+    const findMonitor: jest.Spied<typeof MonitorService.findOneBy> = jest
       .spyOn(MonitorService, "findOneBy")
       .mockResolvedValue({
         id: monitorId,
         name: "Finance Power BI - Failed Refreshes",
-      } as never) as unknown as jest.SpyInstance;
-    const create: jest.SpyInstance = jest.spyOn(
+      } as never);
+    const create: jest.Spied<typeof MonitorService.create> = jest.spyOn(
       MonitorService,
       "create",
-    ) as unknown as jest.SpyInstance;
-    const update: jest.SpyInstance = jest
+    );
+    const update: jest.Spied<typeof MonitorService.updateOneById> = jest
       .spyOn(MonitorService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     expect(
       await DataBiRefreshAlerts.sync({
@@ -1039,13 +1041,13 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
       );
     jest.spyOn(MonitorService, "findOneBy").mockResolvedValue(null);
     seedProject();
-    const create: jest.SpyInstance = jest
+    const create: jest.Spied<typeof MonitorService.create> = jest
       .spyOn(MonitorService, "create")
       .mockImplementation((async (args: { data: Monitor }) => {
         args.data.id = new ObjectID("55555555-5555-4555-8555-555555555555");
 
         return args.data;
-      }) as never) as unknown as jest.SpyInstance;
+      }) as never);
 
     jest
       .spyOn(DataBiConnectionService, "updateColumnsByIdWithoutHooks")
@@ -1071,12 +1073,14 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
       id: monitorId,
       name: "Finance Power BI - Failed Refreshes",
     } as never);
-    const remove: jest.SpyInstance = jest
+    const remove: jest.Spied<typeof MonitorService.deleteOneBy> = jest
       .spyOn(MonitorService, "deleteOneBy")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const save: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const save: jest.Spied<
+      typeof DataBiConnectionService.updateColumnsByIdWithoutHooks
+    > = jest
       .spyOn(DataBiConnectionService, "updateColumnsByIdWithoutHooks")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     expect(
       await DataBiRefreshAlerts.sync({
@@ -1101,10 +1105,10 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
       .mockResolvedValue(
         tool({ tool: DataBiTool.Metabase, alertOnFailedRefreshes: true }),
       );
-    const create: jest.SpyInstance = jest.spyOn(
+    const create: jest.Spied<typeof MonitorService.create> = jest.spyOn(
       MonitorService,
       "create",
-    ) as unknown as jest.SpyInstance;
+    );
 
     expect(
       await DataBiRefreshAlerts.sync({
@@ -1129,9 +1133,9 @@ describe("keeping a Power BI tool's monitor in step with its switch", () => {
   });
 
   test("deleting the tool deletes its monitor", async () => {
-    const remove: jest.SpyInstance = jest
+    const remove: jest.Spied<typeof MonitorService.deleteBy> = jest
       .spyOn(MonitorService, "deleteBy")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
     const deleted: DataBiConnection = tool({ refreshMonitorId: monitorId });
     const kept: DataBiConnection = new DataBiConnection();
 
@@ -1329,7 +1333,9 @@ describe("the datasets Power BI's reader returns, and what the sync keeps of the
     return model;
   }
 
-  function mockRead(read: BiToolRead): jest.SpyInstance {
+  function mockRead(
+    read: BiToolRead,
+  ): jest.Spied<typeof DataBiConnectionService.updateOneById> {
     jest.spyOn(PowerBiConnector, "read").mockResolvedValue(read);
     jest.spyOn(OpenLineageIngest, "readCatalog").mockResolvedValue({
       stores: [],
@@ -1340,7 +1346,7 @@ describe("the datasets Power BI's reader returns, and what the sync keeps of the
 
     return jest
       .spyOn(DataBiConnectionService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
   }
 
   test("each read keeps on the tool the datasets failing now, by what it read", async () => {
@@ -1358,24 +1364,25 @@ describe("the datasets Power BI's reader returns, and what the sync keeps of the
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const update: jest.SpyInstance = mockRead({
-      dashboards: [],
-      usage: null,
-      warnings: [],
-      datasets: [
-        dataset(
-          "ds1",
-          lastOnly(
-            refresh({
-              status: DataBiRefreshStatus.Completed,
-              startedAt: "2026-11-10T09:00:00.000Z",
-              endedAt: "2026-11-10T09:05:00.000Z",
-            }),
+    const update: jest.Spied<typeof DataBiConnectionService.updateOneById> =
+      mockRead({
+        dashboards: [],
+        usage: null,
+        warnings: [],
+        datasets: [
+          dataset(
+            "ds1",
+            lastOnly(
+              refresh({
+                status: DataBiRefreshStatus.Completed,
+                startedAt: "2026-11-10T09:00:00.000Z",
+                endedAt: "2026-11-10T09:05:00.000Z",
+              }),
+            ),
           ),
-        ),
-        dataset("ds2", lastOnly(FAILED_AT_TEN), "Stock"),
-      ],
-    });
+          dataset("ds2", lastOnly(FAILED_AT_TEN), "Stock"),
+        ],
+      });
 
     expect((await DataBiSync.syncConnection(connection.id!)).error).toBe(null);
 
@@ -1405,12 +1412,13 @@ describe("the datasets Power BI's reader returns, and what the sync keeps of the
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const update: jest.SpyInstance = mockRead({
-      dashboards: [],
-      usage: null,
-      warnings: [],
-      datasets: [],
-    });
+    const update: jest.Spied<typeof DataBiConnectionService.updateOneById> =
+      mockRead({
+        dashboards: [],
+        usage: null,
+        warnings: [],
+        datasets: [],
+      });
 
     await DataBiSync.syncConnection(connection.id!);
 

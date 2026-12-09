@@ -73,13 +73,12 @@ function makeGroupResource(data: {
   return resource;
 }
 
-function spyOnFindAllBy(rows: Array<MonitorGroupResource>): jest.SpyInstance {
-  return (
-    jest.spyOn(
-      MonitorGroupResourceService,
-      "findAllBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue(rows as never);
+function spyOnFindAllBy(
+  rows: Array<MonitorGroupResource>,
+): jest.Spied<typeof MonitorGroupResourceService.findAllBy> {
+  return jest
+    .spyOn(MonitorGroupResourceService, "findAllBy")
+    .mockResolvedValue(rows as never);
 }
 
 function toStrings(ids: Array<ObjectID>): Array<string> {
@@ -116,16 +115,13 @@ describe("MonitorGroupService batched status helpers", () => {
         monitorId: ObjectID.generate(),
       });
 
-      const findAllBySpy: jest.SpyInstance = spyOnFindAllBy([
-        rowA1,
-        rowB1,
-        rowA2,
-        rowNoGroup,
-      ]);
-      const anySpy: jest.SpyInstance = jest.spyOn(
+      const findAllBySpy: jest.Spied<
+        typeof MonitorGroupResourceService.findAllBy
+      > = spyOnFindAllBy([rowA1, rowB1, rowA2, rowNoGroup]);
+      const anySpy: jest.Spied<typeof QueryHelper.any> = jest.spyOn(
         QueryHelper,
         "any",
-      ) as unknown as jest.SpyInstance;
+      );
 
       const result: Dictionary<Array<MonitorGroupResource>> =
         await MonitorGroupService.getMonitorGroupResourcesByGroupIds([
@@ -179,7 +175,9 @@ describe("MonitorGroupService batched status helpers", () => {
     });
 
     test("empty input returns {} without querying at all", async () => {
-      const findAllBySpy: jest.SpyInstance = spyOnFindAllBy([]);
+      const findAllBySpy: jest.Spied<
+        typeof MonitorGroupResourceService.findAllBy
+      > = spyOnFindAllBy([]);
 
       const result: Dictionary<Array<MonitorGroupResource>> =
         await MonitorGroupService.getMonitorGroupResourcesByGroupIds([]);
@@ -358,7 +356,9 @@ describe("MonitorGroupService batched status helpers", () => {
     });
 
     test("throws 'Operational state not found.' when groups are requested but no operational status exists", async () => {
-      const findAllBySpy: jest.SpyInstance = spyOnFindAllBy([]);
+      const findAllBySpy: jest.Spied<
+        typeof MonitorGroupResourceService.findAllBy
+      > = spyOnFindAllBy([]);
 
       await expect(
         MonitorGroupService.getCurrentStatusesForMonitorGroups({
@@ -372,11 +372,12 @@ describe("MonitorGroupService batched status helpers", () => {
     });
 
     test("empty group ids return {} without fetching, even when no operational status exists", async () => {
-      const findAllBySpy: jest.SpyInstance = spyOnFindAllBy([]);
-      const resourcesSpy: jest.SpyInstance = jest.spyOn(
-        MonitorGroupService,
-        "getMonitorGroupResourcesByGroupIds",
-      ) as unknown as jest.SpyInstance;
+      const findAllBySpy: jest.Spied<
+        typeof MonitorGroupResourceService.findAllBy
+      > = spyOnFindAllBy([]);
+      const resourcesSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorGroupResourcesByGroupIds
+      > = jest.spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds");
 
       const result: Dictionary<MonitorStatus> =
         await MonitorGroupService.getCurrentStatusesForMonitorGroups({
@@ -392,11 +393,12 @@ describe("MonitorGroupService batched status helpers", () => {
 
     test("uses supplied monitorGroupResources without fetching", async () => {
       const groupA: ObjectID = ObjectID.generate();
-      const findAllBySpy: jest.SpyInstance = spyOnFindAllBy([]);
-      const resourcesSpy: jest.SpyInstance = jest.spyOn(
-        MonitorGroupService,
-        "getMonitorGroupResourcesByGroupIds",
-      ) as unknown as jest.SpyInstance;
+      const findAllBySpy: jest.Spied<
+        typeof MonitorGroupResourceService.findAllBy
+      > = spyOnFindAllBy([]);
+      const resourcesSpy: jest.Spied<
+        typeof MonitorGroupService.getMonitorGroupResourcesByGroupIds
+      > = jest.spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds");
 
       const supplied: Dictionary<Array<MonitorGroupResource>> = {
         [groupA.toString()]: [
@@ -490,41 +492,34 @@ describe("MonitorGroupService batched status helpers", () => {
       };
 
       // --- mocks for the single-group path (3 queries per group) ---
-      (
-        jest.spyOn(
-          MonitorGroupService,
-          "findOneById",
-        ) as unknown as jest.SpyInstance
-      ).mockImplementation((...args: Array<unknown>): Promise<MonitorGroup> => {
-        const findOneById: { id: ObjectID } = args[0] as { id: ObjectID };
-        const group: MonitorGroup = new MonitorGroup();
-        group.id = findOneById.id;
-        group.projectId = projectId;
-        return Promise.resolve(group);
-      });
+      jest
+        .spyOn(MonitorGroupService, "findOneById")
+        .mockImplementation(
+          (...args: Array<unknown>): Promise<MonitorGroup> => {
+            const findOneById: { id: ObjectID } = args[0] as { id: ObjectID };
+            const group: MonitorGroup = new MonitorGroup();
+            group.id = findOneById.id;
+            group.projectId = projectId;
+            return Promise.resolve(group);
+          },
+        );
 
-      (
-        jest.spyOn(
-          MonitorGroupResourceService,
-          "findBy",
-        ) as unknown as jest.SpyInstance
-      ).mockImplementation(
-        (...args: Array<unknown>): Promise<Array<MonitorGroupResource>> => {
-          const findBy: { query: { monitorGroupId: ObjectID } } = args[0] as {
-            query: { monitorGroupId: ObjectID };
-          };
-          return Promise.resolve(
-            rowsByGroup[findBy.query.monitorGroupId.toString()] || [],
-          );
-        },
-      );
+      jest
+        .spyOn(MonitorGroupResourceService, "findBy")
+        .mockImplementation(
+          (...args: Array<unknown>): Promise<Array<MonitorGroupResource>> => {
+            const findBy: { query: { monitorGroupId: ObjectID } } = args[0] as {
+              query: { monitorGroupId: ObjectID };
+            };
+            return Promise.resolve(
+              rowsByGroup[findBy.query.monitorGroupId.toString()] || [],
+            );
+          },
+        );
 
-      (
-        jest.spyOn(
-          MonitorStatusService,
-          "findBy",
-        ) as unknown as jest.SpyInstance
-      ).mockResolvedValue(statuses as never);
+      jest
+        .spyOn(MonitorStatusService, "findBy")
+        .mockResolvedValue(statuses as never);
 
       // --- mock for the batched path (ONE query) ---
       spyOnFindAllBy([

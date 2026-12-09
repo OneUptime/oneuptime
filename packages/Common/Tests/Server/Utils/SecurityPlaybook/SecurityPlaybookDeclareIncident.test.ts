@@ -354,7 +354,7 @@ describe("what a case's incident and its paged alert are linked to", () => {
     policy.name = "Security on-call";
 
     jest
-      .spyOn(SecurityPlaybookActions as never, "findNamed" as never)
+      .spyOn(SecurityPlaybookActions, "findNamed")
       .mockResolvedValue([policy] as never);
     jest.spyOn(SecurityPlaybookActions, "getTemplateValues").mockResolvedValue({
       number: "SEC-12",

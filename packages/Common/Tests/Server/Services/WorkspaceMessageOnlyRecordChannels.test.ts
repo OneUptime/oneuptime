@@ -148,7 +148,7 @@ beforeEach(() => {
 
   jest
     .spyOn(
-      WorkspaceNotificationRuleService as never,
+      WorkspaceNotificationRuleService,
       "getWorkspaceChannelsByNotificationFor",
     )
     .mockImplementation((async (data: { workspaceType: WorkspaceType }) => {
@@ -246,7 +246,7 @@ describe("a message for the record's own channels only (#12682)", () => {
   test("an alert with no channel of its own is posted nowhere", async () => {
     jest
       .spyOn(
-        WorkspaceNotificationRuleService as never,
+        WorkspaceNotificationRuleService,
         "getWorkspaceChannelsByNotificationFor",
       )
       .mockResolvedValue([] as never);

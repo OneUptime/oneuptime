@@ -250,10 +250,10 @@ describe("POST /workflow/manual/run-again/:workflowLogId", () => {
     readRun = jest.spyOn(WorkflowLogService, "findOneById") as never;
     readRun.mockResolvedValue(runRow());
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     jest
-      .spyOn(WorkflowService as never, "findOneUpdatableById")
+      .spyOn(WorkflowService, "findOneUpdatableById")
       .mockResolvedValue(workflowRow() as never);
     queueRun = jest
       .spyOn(QueueWorkflow, "addWorkflowToQueue")
@@ -459,7 +459,7 @@ describe("POST /workflow/manual/run-again/:workflowLogId", () => {
 
     test("someone whose grant does not reach this workflow", async () => {
       jest
-        .spyOn(WorkflowService as never, "findOneUpdatableById")
+        .spyOn(WorkflowService, "findOneUpdatableById")
         .mockResolvedValue(null as never);
 
       expectRefused(await callRoute(), NotAuthorizedException);
@@ -542,12 +542,12 @@ describe("what a run's log row keeps", () => {
 
   beforeEach(() => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     jest
       .spyOn(ProjectService, "isProjectBlocked")
       .mockResolvedValue(false as never);
-    jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+    jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
       plan: null,
       isSubscriptionUnpaid: false,
     } as never);
@@ -556,10 +556,10 @@ describe("what a run's log row keeps", () => {
     created._id = RUN_ID.toString();
 
     createLog = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(created as never) as unknown as RecordedSpy;
     addJob = jest
-      .spyOn(Queue as never, "addJob")
+      .spyOn(Queue, "addJob")
       .mockResolvedValue({} as never) as unknown as RecordedSpy;
   });
 
@@ -617,7 +617,7 @@ describe("what a run's log row keeps", () => {
   });
 
   test("a run refused for the plan's limit: the delivery is not lost", async () => {
-    jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+    jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
       plan: PlanType.Free,
       isSubscriptionUnpaid: false,
     } as never);
@@ -630,7 +630,7 @@ describe("what a run's log row keeps", () => {
   });
 
   test("a run refused for an unpaid subscription, likewise", async () => {
-    jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+    jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
       plan: PlanType.Growth,
       isSubscriptionUnpaid: true,
     } as never);
@@ -643,10 +643,10 @@ describe("what a run's log row keeps", () => {
 
   test("registering a schedule writes no row, so keeps nothing", async () => {
     jest
-      .spyOn(QueueWorkflow as never, "resolveScheduleCron")
+      .spyOn(QueueWorkflow, "resolveScheduleCron")
       .mockResolvedValue({ cron: "*/5 * * * *", error: null } as never);
     jest
-      .spyOn(QueueWorkflow as never, "reconcileSchedule")
+      .spyOn(QueueWorkflow, "reconcileSchedule")
       .mockResolvedValue(undefined as never);
 
     await QueueWorkflow.addWorkflowToQueue(
@@ -673,11 +673,9 @@ describe("what a run's log row keeps", () => {
 
     test("is a test run while the workflow is off", async () => {
       jest
-        .spyOn(WorkflowService as never, "findOneById")
+        .spyOn(WorkflowService, "findOneById")
         .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
-      jest
-        .spyOn(UserService as never, "findOneById")
-        .mockResolvedValue(null as never);
+      jest.spyOn(UserService, "findOneById").mockResolvedValue(null as never);
 
       await askAgain();
 
@@ -686,7 +684,7 @@ describe("what a run's log row keeps", () => {
 
     test("is refused while the workflow is archived", async () => {
       jest
-        .spyOn(WorkflowService as never, "findOneById")
+        .spyOn(WorkflowService, "findOneById")
         .mockResolvedValue(workflowRow({ isArchived: true }) as never);
 
       await expect(askAgain()).rejects.toThrow(
@@ -743,13 +741,13 @@ describe("what a run keeps, at rest", () => {
 describe("a scheduled run, whose row the runner writes when it fires", () => {
   test("keeps what it started with", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     jest
       .spyOn(ProjectService, "isProjectBlocked")
       .mockResolvedValue(false as never);
     // The firing asks the plan first (#12521): none, as with billing off.
-    jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+    jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
       plan: null,
       isSubscriptionUnpaid: false,
     } as never);
@@ -758,13 +756,13 @@ describe("a scheduled run, whose row the runner writes when it fires", () => {
     created.id = RUN_ID;
 
     const createLog: RecordedSpy = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(created as never) as unknown as RecordedSpy;
     jest
-      .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+      .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(new WorkflowLog() as never);
 
     const runner: RunWorkflow = new RunWorkflow();

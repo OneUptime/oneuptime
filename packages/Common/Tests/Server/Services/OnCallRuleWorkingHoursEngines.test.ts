@@ -293,7 +293,7 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
 
   function stubRules(rules: Array<BaseModel>): SpyInstance<() => void> {
     return jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue(rules as never) as unknown as SpyInstance<() => void>;
   }
 
@@ -303,25 +303,23 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
       records: { OnCallDutyPolicy: [POLICY_A, POLICY_B] },
     });
 
-    jest
-      .spyOn(engine.recordService as never, "getRepository" as never)
-      .mockReturnValue({
-        createQueryBuilder: () => {
-          return {
-            relation: () => {
-              return {
-                of: () => {
-                  return {
-                    add: async (): Promise<void> => {
-                      return;
-                    },
-                  };
-                },
-              };
-            },
-          };
-        },
-      } as never);
+    jest.spyOn(engine.recordService, "getRepository").mockReturnValue({
+      createQueryBuilder: () => {
+        return {
+          relation: () => {
+            return {
+              of: () => {
+                return {
+                  add: async (): Promise<void> => {
+                    return;
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as never);
 
     jest
       .spyOn(OnCallDutyPolicyService, "findBy")

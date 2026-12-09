@@ -641,7 +641,7 @@ describe("each channel gets one line of a handoff, the one its rules want", () =
       .mockResolvedValue(RULES);
     jest
       .spyOn(
-        WorkspaceNotificationRuleService as never,
+        WorkspaceNotificationRuleService,
         "getWorkspaceChannelsByNotificationFor",
       )
       .mockResolvedValue([] as never);
@@ -1473,7 +1473,7 @@ describe("posting a policy's handoff", () => {
       jest.spyOn(WorkspaceCreatedMessageFirst, "keep").mockResolvedValue(false);
       jest
         .spyOn(
-          WorkspaceNotificationRuleService as never,
+          WorkspaceNotificationRuleService,
           "createChannelsForRulesThatNowMatch",
         )
         .mockResolvedValue(undefined as never);
@@ -1485,7 +1485,7 @@ describe("posting a policy's handoff", () => {
         ]);
       jest
         .spyOn(
-          WorkspaceNotificationRuleService as never,
+          WorkspaceNotificationRuleService,
           "getWorkspaceChannelsByNotificationFor",
         )
         .mockResolvedValue([] as never);
@@ -1599,7 +1599,7 @@ describe("posting a policy's handoff", () => {
       jest.spyOn(WorkspaceCreatedMessageFirst, "keep").mockResolvedValue(false);
       jest
         .spyOn(
-          WorkspaceNotificationRuleService as never,
+          WorkspaceNotificationRuleService,
           "createChannelsForRulesThatNowMatch",
         )
         .mockResolvedValue(undefined as never);
@@ -1623,7 +1623,7 @@ describe("posting a policy's handoff", () => {
         }) as never);
       jest
         .spyOn(
-          WorkspaceNotificationRuleService as never,
+          WorkspaceNotificationRuleService,
           "getWorkspaceChannelsByNotificationFor",
         )
         .mockResolvedValue([] as never);
@@ -1755,7 +1755,7 @@ describe("each channel hears the hand-off with the mention, or without it - neve
       .mockResolvedValue(RULES);
     jest
       .spyOn(
-        WorkspaceNotificationRuleService as never,
+        WorkspaceNotificationRuleService,
         "getWorkspaceChannelsByNotificationFor",
       )
       .mockResolvedValue([] as never);
@@ -1804,11 +1804,11 @@ describe("each channel hears the hand-off with the mention, or without it - neve
       .spyOn(WorkspaceNotificationRuleService, "getMatchingNotificationRules")
       .mockResolvedValue([]);
     jest
-      .spyOn(WorkspaceNotificationRuleService as never, "getNotificationRules")
+      .spyOn(WorkspaceNotificationRuleService, "getNotificationRules")
       .mockResolvedValue([asks, quiet] as never);
     jest
       .spyOn(
-        WorkspaceNotificationRuleService as never,
+        WorkspaceNotificationRuleService,
         "getWorkspaceChannelsByNotificationFor",
       )
       .mockResolvedValue([

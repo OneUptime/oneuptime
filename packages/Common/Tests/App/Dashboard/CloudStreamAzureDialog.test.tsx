@@ -117,8 +117,8 @@ const SUB_B: string = "22222222-bbbb-4bbb-8bbb-222222222222";
 const GROUP: string = "oneuptime-stream-6f1c3a2e";
 const NOW: Date = new Date("2026-11-06T10:00:00.000Z");
 
-let postSpy: jest.SpyInstance<any, any>;
-let getItemSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
 
 function connection(fields: Partial<CloudConnection> = {}): CloudConnection {
   const item: CloudConnection = new CloudConnection();
@@ -150,10 +150,10 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
+  postSpy = jest.spyOn(API, "post").mockResolvedValue({
     data: { startedAt: NOW.toISOString() },
   });
-  getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(null);
+  getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 
 afterEach(() => {

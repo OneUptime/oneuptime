@@ -188,7 +188,7 @@ describe("a create's error hook", () => {
 
   test("one whose success hook throws reaches onCreateError too: the hook may not have given back what it took", async () => {
     jest
-      .spyOn(service as never, "onCreateSuccess")
+      .spyOn(service, "onCreateSuccess")
       .mockRejectedValue(new Error("The feed could not be written") as never);
 
     const error: unknown = await rejectionOf(

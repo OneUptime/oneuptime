@@ -167,8 +167,8 @@ function app(data: {
 
 let environmentsForTest: Array<CloudResource> = [];
 let appsForTest: Array<CloudApp> = [];
-let aggregateSpy: jest.SpyInstance<any, any>;
-let getListSpy: jest.SpyInstance<any, any>;
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
+let getListSpy: jest.Spied<typeof ModelAPI.getList>;
 
 // Each read's answer, by what it groups by (see aggregateKey).
 let answers: Record<string, Array<Record<string, unknown>>> = {};
@@ -271,30 +271,31 @@ beforeEach(() => {
     ],
   };
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(
-    async (request: {
-      aggregateBy: AggregateBy<CloudCost>;
-    }): Promise<unknown> => {
-      const answer: Array<Record<string, unknown>> | undefined =
-        answers[aggregateKey(request.aggregateBy)];
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(
+      async (request: {
+        aggregateBy: AggregateBy<CloudCost>;
+      }): Promise<unknown> => {
+        const answer: Array<Record<string, unknown>> | undefined =
+          answers[aggregateKey(request.aggregateBy)];
 
-      if (!answer) {
-        throw new Error(`No answer for ${aggregateKey(request.aggregateBy)}`);
-      }
+        if (!answer) {
+          throw new Error(`No answer for ${aggregateKey(request.aggregateBy)}`);
+        }
 
-      return { data: answer };
-    },
-  );
-  getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (request: { modelType: unknown }): Promise<unknown> => {
-      return request.modelType === CloudResource
-        ? { data: environmentsForTest, count: environmentsForTest.length }
-        : { data: appsForTest, count: appsForTest.length };
-    },
-  );
+        return { data: answer };
+      },
+    );
+  getListSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(
+      async (request: { modelType: unknown }): Promise<unknown> => {
+        return request.modelType === CloudResource
+          ? { data: environmentsForTest, count: environmentsForTest.length }
+          : { data: appsForTest, count: appsForTest.length };
+      },
+    );
 });
 
 afterEach(() => {

@@ -52,7 +52,9 @@ import {
 } from "../../FeatureSet/Dashboard/src/Utils/MetricSeriesInvestigation";
 import { CrossSignalQueryParams } from "../../FeatureSet/Dashboard/src/Utils/MetricsCrossSignalPivot";
 
-const getListMock: jest.Mock = ModelAPI.getList as unknown as jest.Mock;
+const getListMock: jest.MockedFunction<typeof ModelAPI.getList> = jest.mocked(
+  ModelAPI.getList,
+);
 const getCurrentProjectIdMock: jest.Mock =
   ProjectUtil.getCurrentProjectId as unknown as jest.Mock;
 

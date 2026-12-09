@@ -374,7 +374,7 @@ function assessmentContext(): unknown {
 describe("a store's impact assessment", () => {
   beforeEach(() => {
     jest
-      .spyOn(ImpactAssessmentDrafter as never, "readContext")
+      .spyOn(ImpactAssessmentDrafter, "readContext")
       .mockImplementation((async () => {
         return assessmentContext();
       }) as never);
@@ -555,7 +555,7 @@ describe("the project's audit evidence", () => {
       .spyOn(DataSecuritySettingService, "findOneBy")
       .mockResolvedValue(setting);
     jest
-      .spyOn(AuditEvidenceDrafter as never, "readContext")
+      .spyOn(AuditEvidenceDrafter, "readContext")
       .mockImplementation((async () => {
         return evidenceContext();
       }) as never);

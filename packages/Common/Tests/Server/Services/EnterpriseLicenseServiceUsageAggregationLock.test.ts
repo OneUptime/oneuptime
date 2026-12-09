@@ -95,8 +95,12 @@ function createGate(): Gate {
   return { promise, open };
 }
 
-const lockMock: jest.Mock = Semaphore.lock as unknown as jest.Mock;
-const releaseMock: jest.Mock = Semaphore.release as unknown as jest.Mock;
+const lockMock: jest.MockedFunction<typeof Semaphore.lock> = jest.mocked(
+  Semaphore.lock,
+);
+const releaseMock: jest.MockedFunction<typeof Semaphore.release> = jest.mocked(
+  Semaphore.release,
+);
 const loggerErrorMock: jest.Mock = logger.error as unknown as jest.Mock;
 
 function installFakeSemaphore(): void {

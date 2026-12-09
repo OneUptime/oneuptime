@@ -350,16 +350,15 @@ function makeHarness(options: { repositoryFails?: boolean } = {}): Harness {
 
   const repository: FakeRepository = makeFakeRepository();
 
-  const getRepository: jest.SpyInstance = getJestSpyOn(
-    service,
-    "getRepository",
-  ).mockImplementation((): unknown => {
-    if (options.repositoryFails) {
-      throw new Error(REPOSITORY_REACHED);
-    }
+  const getRepository: jest.Spied<typeof service.getRepository> = jest
+    .spyOn(service, "getRepository")
+    .mockImplementation((): unknown => {
+      if (options.repositoryFails) {
+        throw new Error(REPOSITORY_REACHED);
+      }
 
-    return repository;
-  });
+      return repository;
+    });
 
   return {
     service,
@@ -844,10 +843,9 @@ describe("DatabaseService: the rows of a project write are looked up by the proj
       Project,
     );
 
-    const onBeforeUpdate: jest.SpyInstance = getJestSpyOn(
-      service,
-      "onBeforeUpdate",
-    ).mockRejectedValue(new Error(HOOK_REACHED));
+    const onBeforeUpdate: jest.Spied<typeof service.onBeforeUpdate> = jest
+      .spyOn(service, "onBeforeUpdate")
+      .mockRejectedValue(new Error(HOOK_REACHED));
 
     const find: MockFunction = getJestMockFunction().mockImplementation(
       async (options: {
@@ -1026,10 +1024,9 @@ describe("DatabaseService: the rows are looked up first only for a service with 
       Label,
     );
     const repository: FakeRepository = withFakeRepository(service);
-    const getUpdatableQuery: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "getUpdatableQuery",
-    );
+    const getUpdatableQuery: jest.Spied<
+      typeof ModelPermission.getUpdatableQuery
+    > = jest.spyOn(ModelPermission, "getUpdatableQuery");
     getJestSpyOn(
       ModelPermission,
       "checkUpdateQueryPermissions",
@@ -1045,10 +1042,9 @@ describe("DatabaseService: the rows are looked up first only for a service with 
     const service: DatabaseService<BaseModel> =
       new LabelServiceWithUpdateSuccess() as unknown as DatabaseService<BaseModel>;
     const repository: FakeRepository = withFakeRepository(service);
-    const getUpdatableQuery: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "getUpdatableQuery",
-    );
+    const getUpdatableQuery: jest.Spied<
+      typeof ModelPermission.getUpdatableQuery
+    > = jest.spyOn(ModelPermission, "getUpdatableQuery");
     getJestSpyOn(
       ModelPermission,
       "checkUpdateQueryPermissions",
@@ -1094,10 +1090,9 @@ describe("DatabaseService: the rows are looked up first only for a service with 
         return { affected: 1 };
       },
     );
-    const checkDeleteQueryPermission: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "checkDeleteQueryPermission",
-    );
+    const checkDeleteQueryPermission: jest.Spied<
+      typeof ModelPermission.checkDeleteQueryPermission
+    > = jest.spyOn(ModelPermission, "checkDeleteQueryPermission");
 
     const result: number = await service.hardDeleteBy({
       query: { _id: OWN_LABEL_ID },
@@ -1120,10 +1115,9 @@ describe("DatabaseService: the rows are looked up first only for a service with 
         return { affected: 1 };
       },
     );
-    const checkDeleteQueryPermission: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "checkDeleteQueryPermission",
-    );
+    const checkDeleteQueryPermission: jest.Spied<
+      typeof ModelPermission.checkDeleteQueryPermission
+    > = jest.spyOn(ModelPermission, "checkDeleteQueryPermission");
 
     const result: number = await service.hardDeleteBy({
       query: { _id: OWN_LABEL_ID },
@@ -1184,10 +1178,9 @@ describe("DatabaseService: onUpdatePermitted runs only once every permission che
       },
     );
 
-    const permitted: jest.SpyInstance = getJestSpyOn(
-      harness.service,
-      "onUpdatePermitted",
-    ).mockRejectedValue(new Error(PERMITTED_REACHED));
+    const permitted: jest.Spied<typeof harness.service.onUpdatePermitted> = jest
+      .spyOn(harness.service, "onUpdatePermitted")
+      .mockRejectedValue(new Error(PERMITTED_REACHED));
 
     return { harness, permitted };
   }
@@ -1294,10 +1287,9 @@ describe("DatabaseService: onCreatePermitted runs only once every permission che
       new PositiveNumber(0),
     );
 
-    const permitted: jest.SpyInstance = getJestSpyOn(
-      harness.service,
-      "onCreatePermitted",
-    ).mockRejectedValue(new Error(PERMITTED_REACHED));
+    const permitted: jest.Spied<typeof harness.service.onCreatePermitted> = jest
+      .spyOn(harness.service, "onCreatePermitted")
+      .mockRejectedValue(new Error(PERMITTED_REACHED));
 
     return { harness, permitted };
   }

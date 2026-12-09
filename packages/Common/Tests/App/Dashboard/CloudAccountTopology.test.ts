@@ -912,37 +912,36 @@ describe("loading an account's topology", () => {
       { _id: INSTANCE.id },
     ];
 
-    const getList: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockImplementation((request: { modelType: unknown }) => {
-      if (request.modelType === CloudResource) {
-        return Promise.resolve({
-          data: rows,
-          count: rows.length,
-          skip: 0,
-          limit: 10000,
-        });
-      }
+    const getList: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockImplementation((request: { modelType: unknown }) => {
+        if (request.modelType === CloudResource) {
+          return Promise.resolve({
+            data: rows,
+            count: rows.length,
+            skip: 0,
+            limit: 10000,
+          });
+        }
 
-      if (request.modelType === IncidentState) {
-        return Promise.resolve({ data: [incidentState], count: 1 });
-      }
+        if (request.modelType === IncidentState) {
+          return Promise.resolve({ data: [incidentState], count: 1 });
+        }
 
-      if (request.modelType === AlertState) {
-        return Promise.resolve({ data: [alertState], count: 1 });
-      }
+        if (request.modelType === AlertState) {
+          return Promise.resolve({ data: [alertState], count: 1 });
+        }
 
-      if (request.modelType === Incident) {
-        return Promise.resolve({ data: [openIncident], count: 1 });
-      }
+        if (request.modelType === Incident) {
+          return Promise.resolve({ data: [openIncident], count: 1 });
+        }
 
-      if (request.modelType === Alert) {
+        if (request.modelType === Alert) {
+          return Promise.resolve({ data: [], count: 0 });
+        }
+
         return Promise.resolve({ data: [], count: 0 });
-      }
-
-      return Promise.resolve({ data: [], count: 0 });
-    });
+      });
 
     const data: ResourceTopologyData = await loadCloudAccountTopology(
       new ObjectID(ACCOUNT_ROW_ID),

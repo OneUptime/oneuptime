@@ -146,11 +146,9 @@ async function load(): Promise<Loaded> {
 
   const lines: Loaded["lines"] = { error: [], warn: [], info: [] };
 
-  jest
-    .spyOn(loggerModule.default as never, "debug" as never)
-    .mockImplementation((() => {
-      return undefined;
-    }) as never);
+  jest.spyOn(loggerModule.default, "debug").mockImplementation((() => {
+    return undefined;
+  }) as never);
 
   for (const level of ["error", "warn", "info"] as const) {
     jest
@@ -163,13 +161,13 @@ async function load(): Promise<Loaded> {
   }
 
   jest
-    .spyOn(gracefulShutdownModule.default as never, "registerHandler" as never)
+    .spyOn(gracefulShutdownModule.default, "registerHandler")
     .mockImplementation((() => {
       return undefined;
     }) as never);
 
   const sleep: jest.Mock = jest
-    .spyOn(sleepModule.default as never, "sleep" as never)
+    .spyOn(sleepModule.default, "sleep")
     .mockImplementation((async () => {
       return undefined;
     }) as never) as unknown as jest.Mock;

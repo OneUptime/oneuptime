@@ -12,7 +12,6 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import StatusPageAnnouncement from "../../../Models/DatabaseModels/StatusPageAnnouncement";
 import SubscriberUpdateNotification from "../../../Types/StatusPage/SubscriberUpdateNotification";
-import { getJestSpyOn } from "../../Spy";
 
 jest.mock("../../../Server/Utils/Express", () => {
   return {
@@ -50,7 +49,7 @@ describe("BaseAPI.updateItem misc data props", () => {
     DatabaseService<StatusPageAnnouncement>
   >;
   let response: ExpressResponse;
-  let updateOneById: jest.SpyInstance<any, any>;
+  let updateOneById: jest.Spied<typeof service.updateOneById>;
 
   type RequestWithBodyFunction = (body: JSONObject) => OneUptimeRequest;
 
@@ -89,7 +88,7 @@ describe("BaseAPI.updateItem misc data props", () => {
       send: jest.fn().mockReturnThis(),
     } as unknown as ExpressResponse;
 
-    updateOneById = getJestSpyOn(service, "updateOneById").mockResolvedValue(1);
+    updateOneById = jest.spyOn(service, "updateOneById").mockResolvedValue(1);
   });
 
   it("hands the notify-subscribers choice to the service with the update", async () => {

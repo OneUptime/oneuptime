@@ -85,15 +85,15 @@ describe("reading a project's invoices (#12385)", () => {
   let stored: Array<Model>;
   let listed: Array<Invoice>;
 
-  let getInvoices: jest.SpyInstance;
-  let refresh: jest.SpyInstance;
-  let findProject: jest.SpyInstance;
-  let create: jest.SpyInstance;
-  let update: jest.SpyInstance;
-  let remove: jest.SpyInstance;
-  let setString: jest.SpyInstance;
-  let lock: jest.SpyInstance;
-  let release: jest.SpyInstance;
+  let getInvoices: jest.Spied<typeof BillingService.getInvoices>;
+  let refresh: jest.Spied<typeof service.refreshSubscriptionStatus>;
+  let findProject: jest.Spied<typeof ProjectService.findOneById>;
+  let create: jest.Spied<typeof service.create>;
+  let update: jest.Spied<typeof service.updateOneById>;
+  let remove: jest.Spied<typeof service.deleteBy>;
+  let setString: jest.Spied<typeof GlobalCache.setString>;
+  let lock: jest.Spied<typeof Semaphore.lock>;
+  let release: jest.Spied<typeof Semaphore.release>;
 
   const read: () => Promise<unknown> = (): Promise<unknown> => {
     return (
@@ -133,14 +133,20 @@ describe("reading a project's invoices (#12385)", () => {
         return cache.get(`${namespace}-${key}`) || null;
       },
     );
-    setString = getJestSpyOn(GlobalCache, "setString").mockImplementation(
-      async (namespace: string, key: string, value: string): Promise<void> => {
-        if (valkeyDown) {
-          unreachable();
-        }
-        cache.set(`${namespace}-${key}`, value);
-      },
-    );
+    setString = jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          if (valkeyDown) {
+            unreachable();
+          }
+          cache.set(`${namespace}-${key}`, value);
+        },
+      );
     getJestSpyOn(GlobalCache, "deleteKey").mockImplementation(
       async (namespace: string, key: string): Promise<void> => {
         if (valkeyDown) {
@@ -149,49 +155,45 @@ describe("reading a project's invoices (#12385)", () => {
         cache.delete(`${namespace}-${key}`);
       },
     );
-    lock = getJestSpyOn(Semaphore, "lock").mockImplementation(
-      async (): Promise<unknown> => {
+    lock = jest
+      .spyOn(Semaphore, "lock")
+      .mockImplementation(async (): Promise<unknown> => {
         if (valkeyDown) {
           throw new Error("Redis client is not connected");
         }
         return { id: "mutex" };
-      },
-    );
-    release = getJestSpyOn(Semaphore, "release").mockResolvedValue(
-      undefined as never,
-    );
+      });
+    release = jest
+      .spyOn(Semaphore, "release")
+      .mockResolvedValue(undefined as never);
 
-    findProject = getJestSpyOn(ProjectService, "findOneById").mockResolvedValue(
-      {
-        id: PROJECT_ID,
-        paymentProviderCustomerId: CUSTOMER_ID,
-      } as never,
-    );
-    refresh = getJestSpyOn(
-      service,
-      "refreshSubscriptionStatus",
-    ).mockResolvedValue(undefined as never);
-    getInvoices = getJestSpyOn(
-      BillingService,
-      "getInvoices",
-    ).mockImplementation(async (): Promise<Array<Invoice>> => {
-      return listed;
-    });
+    findProject = jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+      id: PROJECT_ID,
+      paymentProviderCustomerId: CUSTOMER_ID,
+    } as never);
+    refresh = jest
+      .spyOn(service, "refreshSubscriptionStatus")
+      .mockResolvedValue(undefined as never);
+    getInvoices = jest
+      .spyOn(BillingService, "getInvoices")
+      .mockImplementation(async (): Promise<Array<Invoice>> => {
+        return listed;
+      });
 
     getJestSpyOn(service, "findBy").mockImplementation(
       async (): Promise<Array<Model>> => {
         return stored;
       },
     );
-    create = getJestSpyOn(service, "create").mockImplementation(
-      async (data: { data: Model }): Promise<Model> => {
+    create = jest
+      .spyOn(service, "create")
+      .mockImplementation(async (data: { data: Model }): Promise<Model> => {
         return data.data;
-      },
-    );
-    update = getJestSpyOn(service, "updateOneById").mockResolvedValue(
-      undefined as never,
-    );
-    remove = getJestSpyOn(service, "deleteBy").mockResolvedValue(0 as never);
+      });
+    update = jest
+      .spyOn(service, "updateOneById")
+      .mockResolvedValue(undefined as never);
+    remove = jest.spyOn(service, "deleteBy").mockResolvedValue(0 as never);
 
     getJestSpyOn(logger, "warn").mockImplementation((): void => {
       return undefined;

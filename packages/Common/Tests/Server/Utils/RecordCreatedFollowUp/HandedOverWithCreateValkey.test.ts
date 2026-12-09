@@ -415,7 +415,7 @@ function recordOwnersAdded(
   // Where the take-over's steps are logged: "owners", as each add happens.
   steps?: Array<string>,
 ): void {
-  jest.spyOn(service as never, "addOwners" as never).mockImplementation(((
+  jest.spyOn(service, "addOwners").mockImplementation(((
     _projectId: ObjectID,
     _recordId: ObjectID,
     userIds: Array<ObjectID>,

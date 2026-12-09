@@ -110,8 +110,8 @@ const ENDPOINT: string =
   "https://oneuptime.example.com/telemetry/gcp-pubsub/v1/logs";
 const NOW: Date = new Date("2026-11-06T10:00:00.000Z");
 
-let postSpy: jest.SpyInstance<any, any>;
-let getItemSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
 
 function connection(fields: Partial<CloudConnection> = {}): CloudConnection {
   const item: CloudConnection = new CloudConnection();
@@ -147,7 +147,7 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
+  postSpy = jest.spyOn(API, "post").mockResolvedValue({
     data: {
       streamKey: STREAM_KEY,
       createdAt: NOW.toISOString(),
@@ -155,7 +155,7 @@ beforeEach(() => {
       pushServiceAccount: PUSHER,
     },
   });
-  getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(null);
+  getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 
 afterEach(() => {

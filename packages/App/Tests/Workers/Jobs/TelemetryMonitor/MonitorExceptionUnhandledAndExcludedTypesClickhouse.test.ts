@@ -111,8 +111,9 @@ const integration: typeof describe.skip = endpoint ? describe : describe.skip;
 
 const database: string = `exception_unhandled_types_test_${process.pid}_${Date.now()}`;
 
-const resolvedFingerprints: jest.Mock =
-  TelemetryExceptionService.getResolvedOrArchivedFingerprints as unknown as jest.Mock;
+const resolvedFingerprints: jest.MockedFunction<
+  typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
+> = jest.mocked(TelemetryExceptionService.getResolvedOrArchivedFingerprints);
 
 const projectId: ObjectID = new ObjectID("7800000000000000000000a1");
 

@@ -136,11 +136,13 @@ const integration: typeof describe.skip = endpoint ? describe : describe.skip;
 
 const database: string = `exception_baseline_test_${process.pid}_${Date.now()}`;
 
-const resolvedFingerprints: jest.Mock =
-  TelemetryExceptionService.getResolvedOrArchivedFingerprints as unknown as jest.Mock;
-const findServices: jest.Mock = ServiceService.findBy as unknown as jest.Mock;
-const findProject: jest.Mock =
-  ProjectService.findOneById as unknown as jest.Mock;
+const resolvedFingerprints: jest.MockedFunction<
+  typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
+> = jest.mocked(TelemetryExceptionService.getResolvedOrArchivedFingerprints);
+const findServices: jest.MockedFunction<typeof ServiceService.findBy> =
+  jest.mocked(ServiceService.findBy);
+const findProject: jest.MockedFunction<typeof ProjectService.findOneById> =
+  jest.mocked(ProjectService.findOneById);
 
 const projectId: ObjectID = new ObjectID("7800000000000000000000a1");
 const otherProjectId: ObjectID = new ObjectID("7800000000000000000000a2");

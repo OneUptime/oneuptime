@@ -107,10 +107,12 @@ const TEMPLATE_ID: ObjectID = new ObjectID(
   "44444444-4444-4444-8444-444444444444",
 );
 
-const reconcileDeviceMock: jest.Mock =
-  NetworkAlertPolicyEngineService.reconcileDevice as unknown as jest.Mock;
-const syncPolicyMock: jest.Mock =
-  NetworkAlertPolicyEngineService.syncPolicy as unknown as jest.Mock;
+const reconcileDeviceMock: jest.MockedFunction<
+  typeof NetworkAlertPolicyEngineService.reconcileDevice
+> = jest.mocked(NetworkAlertPolicyEngineService.reconcileDevice);
+const syncPolicyMock: jest.MockedFunction<
+  typeof NetworkAlertPolicyEngineService.syncPolicy
+> = jest.mocked(NetworkAlertPolicyEngineService.syncPolicy);
 const deletePolicyMonitorsMock: jest.Mock =
   NetworkAlertPolicyEngineService.deleteMonitorsOwnedByPolicy as unknown as jest.Mock;
 const setPausedMock: jest.Mock =

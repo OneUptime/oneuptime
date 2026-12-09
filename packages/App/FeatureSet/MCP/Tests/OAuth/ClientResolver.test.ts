@@ -69,34 +69,27 @@ function documentClient(): ResolvedMcpOAuthClient {
 }
 
 describe("ClientResolver", () => {
-  let findSpy: jest.SpyInstance;
-  let touchSpy: jest.SpyInstance;
-  let documentSpy: jest.SpyInstance;
-  let documentsEnabledSpy: jest.SpyInstance;
+  let findSpy: jest.Spied<typeof McpOAuthClientService.findRegisteredClient>;
+  let touchSpy: jest.Spied<typeof McpOAuthClientService.touchLastUsed>;
+  let documentSpy: jest.Spied<typeof ClientIdMetadataDocument.resolve>;
+  let documentsEnabledSpy: jest.Spied<
+    typeof McpOAuthConfig.isClientIdMetadataDocumentEnabled
+  >;
 
   beforeEach(() => {
-    findSpy = jest.spyOn(
-      McpOAuthClientService,
-      "findRegisteredClient",
-    ) as unknown as jest.SpyInstance;
+    findSpy = jest.spyOn(McpOAuthClientService, "findRegisteredClient");
     findSpy.mockResolvedValue(null);
 
-    touchSpy = jest.spyOn(
-      McpOAuthClientService,
-      "touchLastUsed",
-    ) as unknown as jest.SpyInstance;
+    touchSpy = jest.spyOn(McpOAuthClientService, "touchLastUsed");
     touchSpy.mockResolvedValue(undefined);
 
-    documentSpy = jest.spyOn(
-      ClientIdMetadataDocument,
-      "resolve",
-    ) as unknown as jest.SpyInstance;
+    documentSpy = jest.spyOn(ClientIdMetadataDocument, "resolve");
     documentSpy.mockResolvedValue(documentClient());
 
     documentsEnabledSpy = jest.spyOn(
       McpOAuthConfig,
       "isClientIdMetadataDocumentEnabled",
-    ) as unknown as jest.SpyInstance;
+    );
     documentsEnabledSpy.mockReturnValue(true);
   });
 

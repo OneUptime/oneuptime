@@ -218,7 +218,7 @@ async function takeOff(
   const model: BaseModel = models.get(row.id.toString())!;
 
   jest
-    .spyOn(hooks as never, "findRowsAndHoldDeleteToThem" as never)
+    .spyOn(hooks, "findRowsAndHoldDeleteToThem")
     .mockResolvedValue([model] as never);
 
   await hooks.onBeforeDelete({
@@ -314,9 +314,7 @@ beforeEach(() => {
     .mockResolvedValue(undefined as never);
 
   for (const hooks of [userHooks, teamHooks, scheduleHooks]) {
-    jest
-      .spyOn(hooks as never, "findOneById" as never)
-      .mockImplementation(readRowBack as never);
+    jest.spyOn(hooks, "findOneById").mockImplementation(readRowBack as never);
   }
 });
 

@@ -79,18 +79,18 @@ const DIRECT: CloudEndpointSuggestion = {
   via: "shop.example.com",
 };
 
-let getSpy: jest.SpyInstance<any, any>;
-let gateSpy: jest.SpyInstance<any, any>;
+let getSpy: jest.Spied<typeof API.get>;
+let gateSpy: jest.Spied<typeof PermissionGate.checkColumnUpdate>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/monitors/${MONITOR_ID.toString()}`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  getSpy = getJestSpyOn(API, "get").mockResolvedValue({
+  getSpy = jest.spyOn(API, "get").mockResolvedValue({
     data: { suggestions: [SUGGESTION] },
   });
-  gateSpy = getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
+  gateSpy = jest.spyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
     isAllowed: true,
   });
 });
@@ -220,10 +220,9 @@ describe("suggested cloud resources", () => {
     monitor.cloudResources = [existing];
 
     getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(monitor);
-    const updateSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "updateById",
-    ).mockResolvedValue({});
+    const updateSpy: jest.Spied<typeof ModelAPI.updateById> = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue({});
     const onLinked: MockFunction = getJestMockFunction();
 
     await renderSuggestions(onLinked);
@@ -390,10 +389,9 @@ describe("the answer and the link, without React", () => {
     monitor.cloudResources = [already];
 
     getJestSpyOn(ModelAPI, "getItem").mockResolvedValue(monitor);
-    const updateSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "updateById",
-    ).mockResolvedValue({});
+    const updateSpy: jest.Spied<typeof ModelAPI.updateById> = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue({});
 
     await linkCloudResourceToMonitor({
       monitorId: MONITOR_ID,

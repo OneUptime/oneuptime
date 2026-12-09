@@ -1329,7 +1329,7 @@ describePostgres(
 
         // ClickHouse's rows and the other servers' catalogs are stood in for.
         jest
-          .spyOn(TableHealthIngest as never, "writeMetricRows")
+          .spyOn(TableHealthIngest, "writeMetricRows")
           .mockResolvedValue(undefined as never);
         jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
         jest

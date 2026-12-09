@@ -125,9 +125,11 @@ const ownerProps: () => DatabaseCommonInteractionProps =
   };
 
 let table: InMemoryTable;
-let recharge: jest.SpyInstance;
-let aiRecharge: jest.SpyInstance;
-let syncInvoiceDetails: jest.SpyInstance;
+let recharge: jest.Spied<typeof NotificationService.rechargeIfBalanceIsLow>;
+let aiRecharge: jest.Spied<typeof AIBillingService.rechargeIfBalanceIsLow>;
+let syncInvoiceDetails: jest.Spied<
+  typeof BillingService.updateCustomerBusinessDetails
+>;
 
 beforeEach(() => {
   table = useInMemoryTable(ProjectService, [
@@ -152,18 +154,15 @@ beforeEach(() => {
     },
   ]);
 
-  recharge = getJestSpyOn(
-    NotificationService,
-    "rechargeIfBalanceIsLow",
-  ).mockResolvedValue(0);
-  aiRecharge = getJestSpyOn(
-    AIBillingService,
-    "rechargeIfBalanceIsLow",
-  ).mockResolvedValue(0);
-  syncInvoiceDetails = getJestSpyOn(
-    BillingService,
-    "updateCustomerBusinessDetails",
-  ).mockResolvedValue(undefined);
+  recharge = jest
+    .spyOn(NotificationService, "rechargeIfBalanceIsLow")
+    .mockResolvedValue(0);
+  aiRecharge = jest
+    .spyOn(AIBillingService, "rechargeIfBalanceIsLow")
+    .mockResolvedValue(0);
+  syncInvoiceDetails = jest
+    .spyOn(BillingService, "updateCustomerBusinessDetails")
+    .mockResolvedValue(undefined);
 
   const auditLogService: { recordUpdate: () => Promise<void> } =
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires

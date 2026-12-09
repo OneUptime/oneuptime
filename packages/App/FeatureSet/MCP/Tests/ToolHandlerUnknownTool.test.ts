@@ -61,7 +61,7 @@ describe("ToolHandler actionable unknown-tool errors", () => {
     if (data.policy) {
       policySpy = jest
         .spyOn(ToolGenerator, "getServerWritePolicy")
-        .mockReturnValue(data.policy) as unknown as jest.SpyInstance;
+        .mockReturnValue(data.policy);
     }
 
     const [clientTransport, serverTransport]: [

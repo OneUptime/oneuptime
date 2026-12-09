@@ -222,10 +222,9 @@ describe("a create taken out again because its creator could not be made its own
     getJestSpyOn(world.service, "isCreatorOwnerOf").mockResolvedValue(
       false as never,
     );
-    const undo: jest.SpyInstance<any, any> = getJestSpyOn(
-      world.service,
-      "hardDeleteBy",
-    ).mockResolvedValue(1 as never);
+    const undo: jest.Spied<typeof world.service.hardDeleteBy> = jest
+      .spyOn(world.service, "hardDeleteBy")
+      .mockResolvedValue(1 as never);
 
     await expect(
       createOne(world, AN_INCIDENT as unknown as Kind<BaseModel>),

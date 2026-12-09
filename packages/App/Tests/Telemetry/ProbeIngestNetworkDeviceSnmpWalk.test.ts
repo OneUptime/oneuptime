@@ -128,8 +128,8 @@ const diagnosticService: {
   recordReport: jest.Mock;
 };
 
-const deviceService: { findBy: jest.Mock } =
-  NetworkDeviceService as unknown as { findBy: jest.Mock };
+const deviceService: jest.Mocked<typeof NetworkDeviceService> =
+  jest.mocked(NetworkDeviceService);
 
 const responseUtil: {
   sendErrorResponse: jest.Mock;

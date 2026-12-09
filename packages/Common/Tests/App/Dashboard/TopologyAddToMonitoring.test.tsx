@@ -105,10 +105,8 @@ describe("the topology drawer for an unmanaged neighbour", () => {
   });
 
   test("hands the node back so the dialog knows what to pre-fill from", () => {
-    const onAddToMonitoring: jest.Mock<any, any> = jest.fn() as jest.Mock<
-      any,
-      any
-    >;
+    const onAddToMonitoring: jest.Mock<(...args: any) => any> =
+      jest.fn() as jest.Mock<(...args: any) => any>;
 
     renderPanel({
       node: PHONE_NODE,

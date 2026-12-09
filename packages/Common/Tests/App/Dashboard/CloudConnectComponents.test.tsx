@@ -1001,14 +1001,13 @@ describe("a saved connection's test, from the list", () => {
 
   test("runs as the dialog opens, once, for that connection - and says so while it runs", async () => {
     let answer: (value: unknown) => void = (): void => {};
-    const post: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "post",
-    ).mockImplementation((): Promise<unknown> => {
-      return new Promise((resolve: (value: unknown) => void) => {
-        answer = resolve;
+    const post: jest.Spied<typeof API.post> = jest
+      .spyOn(API, "post")
+      .mockImplementation((): Promise<unknown> => {
+        return new Promise((resolve: (value: unknown) => void) => {
+          answer = resolve;
+        });
       });
-    });
 
     await act(async () => {
       render(
@@ -1052,10 +1051,9 @@ describe("a saved connection's test, from the list", () => {
   });
 
   test("Test again sits in the footer beside Close, and runs the test again", async () => {
-    const post: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "post",
-    ).mockResolvedValue({ data: { ...PASS } });
+    const post: jest.Spied<typeof API.post> = jest
+      .spyOn(API, "post")
+      .mockResolvedValue({ data: { ...PASS } });
     const onClose: MockFunction = getJestMockFunction();
 
     await act(async () => {
@@ -1165,10 +1163,9 @@ describe("the way in from an empty All Resources", () => {
     getJestSpyOn(PermissionGate, "check").mockReturnValue({
       isAllowed: true,
     } as PermissionGateResult);
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation((): void => {});
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {});
 
     render(<CloudConnectCallout />);
 

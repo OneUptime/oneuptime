@@ -245,10 +245,9 @@ describe("the project's created state", () => {
         data.states,
         data.lookup,
       ).mockResolvedValue(createdStateId as never);
-      const change: jest.SpyInstance = getJestSpyOn(
-        data.service,
-        "changeEpisodeState",
-      ).mockResolvedValue(undefined as never);
+      const change: jest.Spied<typeof data.service.changeEpisodeState> = jest
+        .spyOn(data.service, "changeEpisodeState")
+        .mockResolvedValue(undefined as never);
       getJestSpyOn(data.service, "updateOneById").mockResolvedValue(
         undefined as never,
       );

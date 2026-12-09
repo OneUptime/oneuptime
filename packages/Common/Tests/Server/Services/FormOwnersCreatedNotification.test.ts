@@ -933,7 +933,7 @@ describe("the owners a dashboard declare picks", () => {
   test("and refused when the incident will carry none of its permission's labels", async () => {
     templateCarrying([]);
     jest
-      .spyOn(DatabaseService as never, "findLabelNames")
+      .spyOn(DatabaseService, "findLabelNames")
       .mockResolvedValue(["Production"] as never);
 
     const attempt: Promise<OnCreate<Incident>> = declare(

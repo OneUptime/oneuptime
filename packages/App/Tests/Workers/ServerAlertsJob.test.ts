@@ -246,10 +246,11 @@ const readCustomChannels: jest.Mock =
   CustomChannelHealthReader.readChannelsThatAreOn as unknown as jest.Mock;
 const readWorkspaceApps: jest.Mock =
   WorkspaceAppHealthStatus.readStatuses as unknown as jest.Mock;
-const readFindingPeriods: jest.Mock =
-  FindingAlertsReader.readPeriods as unknown as jest.Mock;
-const readBackupsSignal: jest.Mock =
-  BackupsAlertReader.read as unknown as jest.Mock;
+const readFindingPeriods: jest.MockedFunction<
+  typeof FindingAlertsReader.readPeriods
+> = jest.mocked(FindingAlertsReader.readPeriods);
+const readBackupsSignal: jest.MockedFunction<typeof BackupsAlertReader.read> =
+  jest.mocked(BackupsAlertReader.read);
 
 const NOW: Date = new Date("2026-11-18T10:00:00.000Z");
 

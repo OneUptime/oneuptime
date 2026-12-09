@@ -142,9 +142,9 @@ const RESOURCES_ROUTE: Route = new Route(
   `/dashboard/${PROJECT_ID}/cloud/resources`,
 );
 
-let postSpy: jest.SpyInstance<any, any>;
-let updateSpy: jest.SpyInstance<any, any>;
-let getItemSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
+let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
 
 const READ_AT: Date = new Date("2026-10-21T10:00:00.000Z");
 const READ_AGAIN_AT: Date = new Date("2026-10-21T10:04:00.000Z");
@@ -186,16 +186,16 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
+  postSpy = jest.spyOn(API, "post").mockResolvedValue({
     data: { queued: true },
   });
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({});
   // The connection as the list asks after a read it started: not read again yet.
-  getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
-    async (): Promise<CloudConnection> => {
+  getItemSpy = jest
+    .spyOn(ModelAPI, "getItem")
+    .mockImplementation(async (): Promise<CloudConnection> => {
       return connection({ lastPulledAt: READ_AT });
-    },
-  );
+    });
 });
 
 afterEach(() => {

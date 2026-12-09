@@ -313,8 +313,8 @@ function withNote(note: string | undefined): JSONObject {
   return note === undefined ? {} : { publicNote: note };
 }
 
-let lock: jest.SpyInstance;
-let release: jest.SpyInstance;
+let lock: jest.Spied<typeof Semaphore.lock>;
+let release: jest.Spied<typeof Semaphore.release>;
 
 beforeEach(() => {
   // Public note approval off: every note is published as it is posted.
@@ -338,10 +338,10 @@ beforeEach(() => {
    * none of these is.
    */
   stubPrivateRecords();
-  lock = getJestSpyOn(Semaphore, "lock").mockResolvedValue({
+  lock = jest.spyOn(Semaphore, "lock").mockResolvedValue({
     key: "state-change",
   });
-  release = getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined);
+  release = jest.spyOn(Semaphore, "release").mockResolvedValue(undefined);
   getJestSpyOn(UserService, "getUserMarkdownString").mockResolvedValue(
     FeedMarkdown.asMarkdown("[Ada Lovelace](mailto:ada@example.com)"),
   );
@@ -374,14 +374,13 @@ describe("StateChangePublicNote.getRefusalMessage", () => {
 });
 
 describe("an incident state change with a public note, role by role", () => {
-  let findTimelines: jest.SpyInstance;
+  let findTimelines: jest.Spied<typeof IncidentStateTimelineService.findOneBy>;
 
   beforeEach(() => {
     // The incident's only state so far is before this one.
-    findTimelines = getJestSpyOn(
-      IncidentStateTimelineService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    findTimelines = jest
+      .spyOn(IncidentStateTimelineService, "findOneBy")
+      .mockResolvedValue(null);
   });
 
   async function changeState(data: {
@@ -541,21 +540,23 @@ describe("an incident state change with a public note, role by role", () => {
 });
 
 describe("a scheduled maintenance state change with a public note, role by role", () => {
-  let createNote: jest.SpyInstance;
-  let findTimelines: jest.SpyInstance;
+  let createNote: jest.Spied<
+    typeof ScheduledMaintenancePublicNoteService.create
+  >;
+  let findTimelines: jest.Spied<
+    typeof ScheduledMaintenanceStateTimelineService.findOneBy
+  >;
 
   beforeEach(() => {
-    findTimelines = getJestSpyOn(
-      ScheduledMaintenanceStateTimelineService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    findTimelines = jest
+      .spyOn(ScheduledMaintenanceStateTimelineService, "findOneBy")
+      .mockResolvedValue(null);
 
-    createNote = getJestSpyOn(
-      ScheduledMaintenancePublicNoteService,
-      "create",
-    ).mockImplementation(async (input: unknown) => {
-      return (input as { data: ScheduledMaintenancePublicNote }).data;
-    });
+    createNote = jest
+      .spyOn(ScheduledMaintenancePublicNoteService, "create")
+      .mockImplementation(async (input: unknown) => {
+        return (input as { data: ScheduledMaintenancePublicNote }).data;
+      });
   });
 
   async function changeState(data: {

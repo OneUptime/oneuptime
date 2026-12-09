@@ -248,7 +248,7 @@ describe("Project Settings -> Domains: Verify Domain", () => {
 
   test("asks check-txt about the domain, and verifies nothing itself", async () => {
     answerCheckTxt(null);
-    const update: jest.SpyInstance<any, any> = getJestSpyOn(
+    const update: jest.Spied<typeof ModelAPI.updateById> = jest.spyOn(
       ModelAPI,
       "updateById",
     );

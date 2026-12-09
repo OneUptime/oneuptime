@@ -561,11 +561,11 @@ describe("WorkspaceRecordChannels.store", () => {
     "%s: stored on the record, as OneUptime",
     async (field: keyof WorkspaceRecord, service: unknown) => {
       const updates: Array<JSONObject> = [];
-      jest
-        .spyOn(service as never, "updateOneById" as never)
-        .mockImplementation((async (data: JSONObject) => {
-          updates.push(data);
-        }) as never);
+      jest.spyOn(service, "updateOneById").mockImplementation((async (
+        data: JSONObject,
+      ) => {
+        updates.push(data);
+      }) as never);
 
       await WorkspaceRecordChannels.store({
         record: { [field]: RECORD_ID },

@@ -640,10 +640,9 @@ describe("what no rule matches yet", () => {
 
 describe("a rule started from what no rule matches", () => {
   test("into a group of the person's own: its rules keep theirs, the new one appended", async () => {
-    const update: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "updateById",
-    ).mockResolvedValue({});
+    const update: jest.Spied<typeof ModelAPI.updateById> = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue({});
     getJestSpyOn(Toast, "success").mockReturnValue("");
     let added: number = 0;
     const own: CloudCostRule = {
@@ -707,10 +706,9 @@ describe("a rule started from what no rule matches", () => {
   });
 
   test("into a new group, named after what it takes", async () => {
-    const create: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "create",
-    ).mockResolvedValue({ data: { _id: SEARCH } });
+    const create: jest.Spied<typeof ModelAPI.create> = jest
+      .spyOn(ModelAPI, "create")
+      .mockResolvedValue({ data: { _id: SEARCH } });
     getJestSpyOn(Toast, "success").mockReturnValue("");
 
     await act(async () => {
@@ -758,14 +756,12 @@ describe("a rule started from what no rule matches", () => {
 
 describe("the first view, one click away", () => {
   test("By team, from owners: a view made per owner team, then opened", async () => {
-    const create: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "create",
-    ).mockResolvedValue({ data: { _id: VIEW } });
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockReturnValue(undefined);
+    const create: jest.Spied<typeof ModelAPI.create> = jest
+      .spyOn(ModelAPI, "create")
+      .mockResolvedValue({ data: { _id: VIEW } });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockReturnValue(undefined);
 
     await act(async () => {
       render(
@@ -807,10 +803,9 @@ describe("the first view, one click away", () => {
   });
 
   test("By a tag names the view after the tag; with no tags it cannot be pressed", async () => {
-    const create: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "create",
-    ).mockResolvedValue({ data: { _id: VIEW } });
+    const create: jest.Spied<typeof ModelAPI.create> = jest
+      .spyOn(ModelAPI, "create")
+      .mockResolvedValue({ data: { _id: VIEW } });
     getJestSpyOn(Navigation, "navigate").mockReturnValue(undefined);
 
     const { rerender } = render(
@@ -1013,39 +1008,38 @@ describe("Where the money goes, by cost group", () => {
     view.name = "By team";
     view.grouping = CloudCostViewGrouping.OwnerTeam;
 
-    const post: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "post",
-    ).mockResolvedValue({
-      data: allocation({
-        total: 1000,
-        groups: [
-          groupResult({
-            id: PAYMENTS,
-            name: "Payments",
-            total: 600,
-            previousTotal: 500,
-          }),
-          groupResult({
-            id: SEARCH,
-            name: "Search",
-            order: 2,
-            total: 250,
-          }),
-          // A shared group that split everything away is left out.
-          groupResult({
-            id: MADE,
-            name: "Support",
-            order: 3,
-            isShared: true,
-            split: CloudCostSharedSplit.Proportional,
-            total: 0,
-            sharedOut: 100,
-          }),
-        ],
-        unallocated: unallocated({ total: 150, cloud: 150 }),
-      }),
-    });
+    const post: jest.Spied<typeof API.post> = jest
+      .spyOn(API, "post")
+      .mockResolvedValue({
+        data: allocation({
+          total: 1000,
+          groups: [
+            groupResult({
+              id: PAYMENTS,
+              name: "Payments",
+              total: 600,
+              previousTotal: 500,
+            }),
+            groupResult({
+              id: SEARCH,
+              name: "Search",
+              order: 2,
+              total: 250,
+            }),
+            // A shared group that split everything away is left out.
+            groupResult({
+              id: MADE,
+              name: "Support",
+              order: 3,
+              isShared: true,
+              split: CloudCostSharedSplit.Proportional,
+              total: 0,
+              sharedOut: 100,
+            }),
+          ],
+          unallocated: unallocated({ total: 150, cloud: 150 }),
+        }),
+      });
 
     await openByGroup([view]);
 
@@ -1082,15 +1076,14 @@ describe("Where the money goes, by cost group", () => {
     view._id = VIEW;
     view.name = "By team";
 
-    const post: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "post",
-    ).mockResolvedValue({
-      data: allocation({
-        basis: CloudCostBasis.Net,
-        groups: [groupResult({ id: PAYMENTS, name: "Payments", total: 600 })],
-      }),
-    });
+    const post: jest.Spied<typeof API.post> = jest
+      .spyOn(API, "post")
+      .mockResolvedValue({
+        data: allocation({
+          basis: CloudCostBasis.Net,
+          groups: [groupResult({ id: PAYMENTS, name: "Payments", total: 600 })],
+        }),
+      });
 
     await openByGroup([view], CloudCostBasis.Net);
 
@@ -1108,10 +1101,9 @@ describe("Where the money goes, by cost group", () => {
     view._id = VIEW;
     view.name = "By team";
 
-    const post: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "post",
-    ).mockResolvedValue({ data: allocation() });
+    const post: jest.Spied<typeof API.post> = jest
+      .spyOn(API, "post")
+      .mockResolvedValue({ data: allocation() });
 
     await openByGroup([view]);
 

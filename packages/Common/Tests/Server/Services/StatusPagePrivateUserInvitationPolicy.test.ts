@@ -83,9 +83,9 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
   let service: TestService;
   let user: StatusPagePrivateUser;
   let statusPage: StatusPage;
-  let update: jest.SpyInstance;
-  let sendMail: jest.SpyInstance;
-  let findStatusPage: jest.SpyInstance;
+  let update: jest.Spied<typeof service.updateOneById>;
+  let sendMail: jest.Spied<typeof MailService.sendMail>;
+  let findStatusPage: jest.Spied<typeof StatusPageService.findOneById>;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -113,14 +113,11 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
     user.email = new Email("private-user@example.com");
     user.isSsoUser = false;
 
-    update = getJestSpyOn(service, "updateOneById").mockResolvedValue(1);
-    sendMail = getJestSpyOn(MailService, "sendMail").mockResolvedValue(
-      undefined,
-    );
-    findStatusPage = getJestSpyOn(
-      StatusPageService,
-      "findOneById",
-    ).mockResolvedValue(statusPage);
+    update = jest.spyOn(service, "updateOneById").mockResolvedValue(1);
+    sendMail = jest.spyOn(MailService, "sendMail").mockResolvedValue(undefined);
+    findStatusPage = jest
+      .spyOn(StatusPageService, "findOneById")
+      .mockResolvedValue(statusPage);
     getJestSpyOn(StatusPageService, "getStatusPageURL").mockResolvedValue(
       STATUS_PAGE_URL,
     );
@@ -218,10 +215,9 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
 
   test("the policy never asks the enterprise facade", async () => {
     installFakeEnterpriseModule();
-    const isFeatureActive: jest.SpyInstance = getJestSpyOn(
-      EnterpriseEdition,
-      "isFeatureActive",
-    );
+    const isFeatureActive: jest.Spied<
+      typeof EnterpriseEdition.isFeatureActive
+    > = jest.spyOn(EnterpriseEdition, "isFeatureActive");
     statusPage.requireSsoForLogin = true;
 
     await service.completeCreation(user);

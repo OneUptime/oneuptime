@@ -498,7 +498,7 @@ describe("IncidentCustomFieldService.onUpdateSuccess: moving a renamed field's v
       const trigger: MockFunction = getJestMockFunction();
       trigger.mockResolvedValue(undefined as never);
       jest
-        .spyOn(target as never, "onTriggerWorkflow" as never)
+        .spyOn(target, "onTriggerWorkflow")
         .mockImplementation(trigger as never);
       return trigger;
     });

@@ -263,7 +263,7 @@ function registerSeverity(
   severity.setValue("projectId", PROJECT_ID);
 
   jest
-    .spyOn(service as never, "findOneBy" as never)
+    .spyOn(service, "findOneBy")
     .mockImplementation((async (): Promise<DatabaseBaseModel> => {
       return severity;
     }) as never);

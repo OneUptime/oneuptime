@@ -131,10 +131,10 @@ describe("a table, as it is collected", () => {
       .mockResolvedValue(data.existing as never);
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(TableHealthIngest, "writeMetricRows")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(TableHealthIngest, "writeNewPersonalDataColumns")
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(DataAssetFeedService, "createDataAssetFeedItem")
@@ -385,10 +385,10 @@ describe("a pipeline, as it runs", () => {
       .mockResolvedValue(undefined as never);
     jest.spyOn(DataPipelineRunService, "create").mockResolvedValue({} as never);
     jest
-      .spyOn(OpenLineageIngest as never, "learnExpectedInterval")
+      .spyOn(OpenLineageIngest, "learnExpectedInterval")
       .mockResolvedValue((data.learnedInterval ?? null) as never);
     jest
-      .spyOn(OpenLineageIngest as never, "learnTypicalDuration")
+      .spyOn(OpenLineageIngest, "learnTypicalDuration")
       .mockResolvedValue(null as never);
     jest
       .spyOn(DataPipelineService, "updateColumnsByIdWithoutHooks")
@@ -604,7 +604,7 @@ describe("who a data alert goes to", () => {
     field: "userId" | "teamId",
     ids: Array<ObjectID>,
   ): ReturnType<typeof jest.spyOn> {
-    return jest.spyOn(service as never, "findBy" as never).mockResolvedValue(
+    return jest.spyOn(service, "findBy").mockResolvedValue(
       ids.map((id: ObjectID) => {
         return { [field]: id };
       }) as never,
@@ -763,7 +763,7 @@ describe("an alert deleted", () => {
 
   async function deleteAlerts(alerts: Array<Alert>): Promise<void> {
     jest
-      .spyOn(AlertService as never, "getMetricRetentionDays" as never)
+      .spyOn(AlertService, "getMetricRetentionDays")
       .mockResolvedValue(30 as never);
     jest
       .spyOn(MutableMetricService, "tombstoneEntityMetrics")

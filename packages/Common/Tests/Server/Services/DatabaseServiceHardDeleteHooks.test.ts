@@ -83,13 +83,11 @@ describe("a hard delete's hooks", () => {
     note.id = NOTE_ID;
     note.projectId = PROJECT_ID;
 
-    jest.spyOn(service as never, "_findBy").mockResolvedValue([note] as never);
+    jest.spyOn(service, "_findBy").mockResolvedValue([note] as never);
     jest
-      .spyOn(service as never, "readRowsShowingImages")
+      .spyOn(service, "readRowsShowingImages")
       .mockResolvedValue([note] as never);
-    jest
-      .spyOn(service as never, "readRowsDeletedWith")
-      .mockResolvedValue([] as never);
+    jest.spyOn(service, "readRowsDeletedWith").mockResolvedValue([] as never);
 
     jest.spyOn(service, "getRepository").mockReturnValue({
       delete: async (): Promise<{ affected: number }> => {

@@ -500,11 +500,11 @@ describe("reissue-ssl with custom domains switched off", () => {
       new FreshAPI();
 
       const reissueSpy: MockedFn = jest
-        .spyOn(freshService as never, "reissueCert")
+        .spyOn(freshService, "reissueCert")
         .mockResolvedValue(undefined as never) as unknown as MockedFn;
 
       const findSpy: MockedFn = jest
-        .spyOn(freshService as never, "findOneBy")
+        .spyOn(freshService, "findOneBy")
         .mockResolvedValue({ _id: "row" } as never) as unknown as MockedFn;
 
       freshResponse.sendErrorResponse.mockClear();

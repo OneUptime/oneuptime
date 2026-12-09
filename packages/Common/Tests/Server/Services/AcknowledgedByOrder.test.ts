@@ -169,13 +169,13 @@ function serveStates<T extends IncidentState | AlertState>(
 ): void {
   const target: Record<string, unknown> = service as Record<string, unknown>;
 
-  jest
-    .spyOn(target as never, "findBy" as never)
-    .mockImplementation((async (): Promise<Array<T>> => {
-      return STATES.map((row: StateRow): T => {
-        return toModel(modelType, row);
-      });
-    }) as never);
+  jest.spyOn(target, "findBy").mockImplementation((async (): Promise<
+    Array<T>
+  > => {
+    return STATES.map((row: StateRow): T => {
+      return toModel(modelType, row);
+    });
+  }) as never);
 
   const findOne: (query: Record<string, unknown>) => T | null = (
     query: Record<string, unknown>,
@@ -207,21 +207,17 @@ function serveStates<T extends IncidentState | AlertState>(
     return null;
   };
 
-  jest
-    .spyOn(target as never, "findOneBy" as never)
-    .mockImplementation((async (findOneBy: {
-      query: Record<string, unknown>;
-    }): Promise<T | null> => {
-      return findOne(findOneBy.query);
-    }) as never);
+  jest.spyOn(target, "findOneBy").mockImplementation((async (findOneBy: {
+    query: Record<string, unknown>;
+  }): Promise<T | null> => {
+    return findOne(findOneBy.query);
+  }) as never);
 
-  jest
-    .spyOn(target as never, "findOneById" as never)
-    .mockImplementation((async (findOneById: {
-      id: ObjectID | string;
-    }): Promise<T | null> => {
-      return findOne({ _id: findOneById.id.toString() });
-    }) as never);
+  jest.spyOn(target, "findOneById").mockImplementation((async (findOneById: {
+    id: ObjectID | string;
+  }): Promise<T | null> => {
+    return findOne({ _id: findOneById.id.toString() });
+  }) as never);
 }
 
 // Lets the fire-and-forget steps of a success hook (the SLA) settle.

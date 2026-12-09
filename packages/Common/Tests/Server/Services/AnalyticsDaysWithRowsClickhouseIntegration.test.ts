@@ -425,7 +425,7 @@ integration(
         ExceptionInstanceService,
       ]) {
         jest
-          .spyOn(service as never, "getDatabaseClient" as never)
+          .spyOn(service, "getDatabaseClient")
           .mockReturnValue(suiteClient as never);
       }
     });

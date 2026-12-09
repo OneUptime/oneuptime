@@ -506,7 +506,7 @@ describe("the request list_incidents sends", () => {
         },
         "makeApiRequest",
       )
-      .mockResolvedValue({ data: [], count: 0 }) as unknown as jest.SpyInstance;
+      .mockResolvedValue({ data: [], count: 0 });
   });
 
   afterEach(() => {
@@ -678,7 +678,7 @@ describe("what an agent reads", () => {
 
           return { data: [projected(stored, passed)], count: 1 };
         },
-      ) as unknown as jest.SpyInstance;
+      );
   }
 
   async function call(
@@ -821,7 +821,7 @@ describe("what an agent reads", () => {
             ),
           );
         },
-      ) as unknown as jest.SpyInstance;
+      );
 
     const answer: JSONObject = await call("get_incident", {
       id: incident._id,

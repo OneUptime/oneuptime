@@ -277,7 +277,7 @@ integration(
 
       for (const service of [LogService, MetricService]) {
         jest
-          .spyOn(service as never, "getDatabaseClient" as never)
+          .spyOn(service, "getDatabaseClient")
           .mockReturnValue(suiteClient as never);
       }
     });

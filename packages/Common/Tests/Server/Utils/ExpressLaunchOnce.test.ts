@@ -27,7 +27,7 @@ async function loadExpress(): Promise<ExpressShape> {
 
   // No signal listeners in a test process.
   jest
-    .spyOn(gracefulShutdown.default as never, "registerHandler" as never)
+    .spyOn(gracefulShutdown.default, "registerHandler")
     .mockImplementation((() => {
       return undefined;
     }) as never);
@@ -36,11 +36,9 @@ async function loadExpress(): Promise<ExpressShape> {
     "../../../Server/Utils/Logger"
   )) as unknown as { default: Record<string, unknown> };
 
-  jest
-    .spyOn(loggerModule.default as never, "debug" as never)
-    .mockImplementation((() => {
-      return undefined;
-    }) as never);
+  jest.spyOn(loggerModule.default, "debug").mockImplementation((() => {
+    return undefined;
+  }) as never);
 
   return (
     (await import("../../../Server/Utils/Express")) as unknown as {

@@ -520,18 +520,16 @@ async function ingestRows(data: {
       }
     }
 
-    jest
-      .spyOn(service as never, "resolveTelemetryResource" as never)
-      .mockResolvedValue({
-        serviceName: "recorded",
-        primaryEntityId: SERVICE_ID,
-        primaryEntityType: ServiceType.OpenTelemetry,
-        dataRententionInDays: 15,
-        serviceRetentionConfig: null,
-        serviceRetentionInDays: null,
-        projectRetentionConfig: null,
-        projectRetentionInDays: 15,
-      } as never);
+    jest.spyOn(service, "resolveTelemetryResource").mockResolvedValue({
+      serviceName: "recorded",
+      primaryEntityId: SERVICE_ID,
+      primaryEntityType: ServiceType.OpenTelemetry,
+      dataRententionInDays: 15,
+      serviceRetentionConfig: null,
+      serviceRetentionInDays: null,
+      projectRetentionConfig: null,
+      projectRetentionInDays: 15,
+    } as never);
   }
 
   jest

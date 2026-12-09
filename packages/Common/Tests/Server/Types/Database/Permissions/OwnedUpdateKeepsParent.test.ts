@@ -110,7 +110,7 @@ beforeEach(() => {
   lookups = [];
 
   jest
-    .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+    .spyOn(OwnedScopePermission, "getAllowedResourceIds")
     .mockImplementation((async (
       _modelType: { new (): BaseModel },
       _props: DatabaseCommonInteractionProps,

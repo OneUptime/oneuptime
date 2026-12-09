@@ -145,14 +145,24 @@ type RepositoryUpdate = Mock<
 
 interface Stubs {
   repositoryUpdate: RepositoryUpdate;
-  updateOneById: jest.SpyInstance;
-  ruleFindOneBy: jest.SpyInstance;
-  startRuleExecution: jest.SpyInstance;
-  alertFeed: jest.SpyInstance;
-  incidentFeed: jest.SpyInstance;
-  alertEpisodeFeed: jest.SpyInstance;
-  incidentEpisodeFeed: jest.SpyInstance;
-  refresh: jest.SpyInstance;
+  updateOneById: jest.Spied<
+    typeof OnCallDutyPolicyExecutionLogService.updateOneById
+  >;
+  ruleFindOneBy: jest.Spied<
+    typeof OnCallDutyPolicyEscalationRuleService.findOneBy
+  >;
+  startRuleExecution: jest.Spied<
+    typeof OnCallDutyPolicyEscalationRuleService.startRuleExecution
+  >;
+  alertFeed: jest.Spied<typeof AlertFeedService.createAlertFeedItem>;
+  incidentFeed: jest.Spied<typeof IncidentFeedService.createIncidentFeedItem>;
+  alertEpisodeFeed: jest.Spied<
+    typeof AlertEpisodeFeedService.createAlertEpisodeFeedItem
+  >;
+  incidentEpisodeFeed: jest.Spied<
+    typeof IncidentEpisodeFeedService.createIncidentEpisodeFeedItem
+  >;
+  refresh: jest.Spied<typeof OnCallPolicyRunMessage.refresh>;
 }
 
 function stub(options?: {
@@ -188,12 +198,10 @@ function stub(options?: {
     repositoryUpdate: repositoryUpdate,
     updateOneById: jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance,
+      .mockResolvedValue(undefined as never),
     ruleFindOneBy: jest
       .spyOn(OnCallDutyPolicyEscalationRuleService, "findOneBy")
-      .mockResolvedValue(
-        options?.hasFirstRule === false ? null : firstRule,
-      ) as unknown as jest.SpyInstance,
+      .mockResolvedValue(options?.hasFirstRule === false ? null : firstRule),
     startRuleExecution: jest
       .spyOn(OnCallDutyPolicyEscalationRuleService, "startRuleExecution")
       .mockResolvedValue({
@@ -201,24 +209,24 @@ function stub(options?: {
         notPaged: [],
         hadScheduleGap: false,
         movesOnAtOnce: false,
-      } as never) as unknown as jest.SpyInstance,
+      } as never),
     alertFeed: jest
       .spyOn(AlertFeedService, "createAlertFeedItem")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance,
+      .mockResolvedValue(undefined as never),
     incidentFeed: jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance,
+      .mockResolvedValue(undefined as never),
     alertEpisodeFeed: jest
       .spyOn(AlertEpisodeFeedService, "createAlertEpisodeFeedItem")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance,
+      .mockResolvedValue(undefined as never),
     incidentEpisodeFeed: jest
       .spyOn(IncidentEpisodeFeedService, "createIncidentEpisodeFeedItem")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance,
+      .mockResolvedValue(undefined as never),
     refresh: jest
       .spyOn(OnCallPolicyRunMessage, "refresh")
       .mockImplementation(() => {
         return undefined;
-      }) as unknown as jest.SpyInstance,
+      }),
   };
 }
 
@@ -238,7 +246,9 @@ afterEach(() => {
 });
 
 describe("executePolicy with a moment to start paging", () => {
-  function stubCreate(): jest.SpyInstance {
+  function stubCreate(): jest.Spied<
+    typeof OnCallDutyPolicyExecutionLogService.create
+  > {
     jest
       .spyOn(OnCallDutyPolicyService, "findOneById")
       .mockResolvedValue(livePolicy());
@@ -247,7 +257,7 @@ describe("executePolicy with a moment to start paging", () => {
       .spyOn(OnCallDutyPolicyExecutionLogService, "create")
       .mockImplementation(async (args: unknown) => {
         return (args as CreateArgs).data;
-      }) as unknown as jest.SpyInstance;
+      });
   }
 
   test("later than now, creates the run waiting, with the moment and what it says", async () => {
@@ -906,7 +916,9 @@ describe("a run OneUptime AI holds", () => {
     isWaitingForOneUptimeAI: true,
   });
 
-  function stubCreate(): jest.SpyInstance {
+  function stubCreate(): jest.Spied<
+    typeof OnCallDutyPolicyExecutionLogService.create
+  > {
     jest
       .spyOn(OnCallDutyPolicyService, "findOneById")
       .mockResolvedValue(livePolicy());
@@ -915,7 +927,7 @@ describe("a run OneUptime AI holds", () => {
       .spyOn(OnCallDutyPolicyExecutionLogService, "create")
       .mockImplementation(async (args: unknown) => {
         return (args as CreateArgs).data;
-      }) as unknown as jest.SpyInstance;
+      });
   }
 
   function claimed(stubs: Stubs): Record<string, unknown> {

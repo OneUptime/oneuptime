@@ -265,10 +265,10 @@ beforeEach(() => {
   nextId = 0;
   BASE = graphOf(BASE_DRAFT);
   read = jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(stored(BASE, 7) as never) as unknown as RecordedSpy;
   update = jest
-    .spyOn(WorkflowService as never, "updateOneById")
+    .spyOn(WorkflowService, "updateOneById")
     .mockResolvedValue(1 as never) as unknown as RecordedSpy;
 });
 

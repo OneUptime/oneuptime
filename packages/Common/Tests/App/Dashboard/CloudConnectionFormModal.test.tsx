@@ -126,19 +126,19 @@ const NO_ROLE: CloudConnectionAwsRoleSetup = {
   externalId: "",
 };
 
-let createSpy: jest.SpyInstance<any, any>;
-let updateSpy: jest.SpyInstance<any, any>;
-let postSpy: jest.SpyInstance<any, any>;
+let createSpy: jest.Spied<typeof ModelAPI.create>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
+let postSpy: jest.Spied<typeof API.post>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/connect`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  createSpy = getJestSpyOn(ModelAPI, "create").mockResolvedValue({});
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  createSpy = jest.spyOn(ModelAPI, "create").mockResolvedValue({});
+  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({});
   getJestSpyOn(ModelAPI, "getList").mockResolvedValue({ data: [], count: 0 });
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
+  postSpy = jest.spyOn(API, "post").mockResolvedValue({
     data: {
       provider: "azure",
       status: "pass",

@@ -210,7 +210,7 @@ const pageProps: PageComponentProps = {
 // How the key ends, as the server keeps it: what the details show.
 let storedHint: string | null = "00aa";
 let keysToMake: Array<string> = [];
-let postSpy: jest.SpyInstance;
+let postSpy: jest.Spied<typeof API.post>;
 
 function holding(permissions: Array<Permission>): void {
   allPermissionsForTest = permissions;
@@ -277,7 +277,7 @@ beforeEach(() => {
   });
 
   // The server makes the key, keeps its hint, and answers the key once.
-  postSpy = getJestSpyOn(API, "post").mockImplementation((async (options: {
+  postSpy = jest.spyOn(API, "post").mockImplementation((async (options: {
     url: unknown;
   }): Promise<unknown> => {
     if (!String(options.url).endsWith(getResetApiKeyRoute(KEY_ID))) {

@@ -84,7 +84,7 @@ interface RequestOptions {
 describe("User two-factor self-service API integration", () => {
   const rows: Map<string, User> = new Map<string, User>();
   let api: UserAPI;
-  let find: jest.SpyInstance;
+  let find: jest.Spied<typeof UserService._findBy>;
   let update: MockFunction;
   let response: ExpressResponse;
   /*
@@ -93,9 +93,11 @@ describe("User two-factor self-service API integration", () => {
    * whose code was entered, then security keys and passkeys. One of each
    * kind set up unless a test says otherwise, and SSO not required.
    */
-  let getRequireSsoForLogin: jest.SpyInstance;
-  let countVerifiedApps: jest.SpyInstance;
-  let countVerifiedKeys: jest.SpyInstance;
+  let getRequireSsoForLogin: jest.Spied<
+    typeof GlobalConfigService.getRequireSsoForLogin
+  >;
+  let countVerifiedApps: jest.Spied<typeof UserTotpAuthService.countBy>;
+  let countVerifiedKeys: jest.Spied<typeof UserWebAuthnService.countBy>;
   let memberProjects: MemberProjectsStandIn;
 
   const requestFor: (data?: RequestOptions) => OneUptimeRequest = (
@@ -157,8 +159,9 @@ describe("User two-factor self-service API integration", () => {
       rows.set(id, row);
     }
 
-    find = getJestSpyOn(UserService, "_findBy").mockImplementation(
-      async (data: FindBy<User>): Promise<Array<User>> => {
+    find = jest
+      .spyOn(UserService, "_findBy")
+      .mockImplementation(async (data: FindBy<User>): Promise<Array<User>> => {
         const predicate: unknown = data.query._id;
         let id: string;
         if (predicate instanceof FindOperator) {
@@ -193,8 +196,7 @@ describe("User two-factor self-service API integration", () => {
           snapshot.isMasterAdmin = row.isMasterAdmin;
         }
         return [snapshot];
-      },
-    );
+      });
     update = getJestMockFunction().mockImplementation(
       async (
         where: { _id: string },
@@ -210,18 +212,15 @@ describe("User two-factor self-service API integration", () => {
     );
     getJestSpyOn(UserService, "getRepository").mockReturnValue({ update });
 
-    getRequireSsoForLogin = getJestSpyOn(
-      GlobalConfigService,
-      "getRequireSsoForLogin",
-    ).mockResolvedValue(false);
-    countVerifiedApps = getJestSpyOn(
-      UserTotpAuthService,
-      "countBy",
-    ).mockResolvedValue(new PositiveNumber(1));
-    countVerifiedKeys = getJestSpyOn(
-      UserWebAuthnService,
-      "countBy",
-    ).mockResolvedValue(new PositiveNumber(0));
+    getRequireSsoForLogin = jest
+      .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+      .mockResolvedValue(false);
+    countVerifiedApps = jest
+      .spyOn(UserTotpAuthService, "countBy")
+      .mockResolvedValue(new PositiveNumber(1));
+    countVerifiedKeys = jest
+      .spyOn(UserWebAuthnService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
     // The caller's projects (#9763): none, unless a test puts them in some.
     memberProjects = standInMemberProjects([]);
   });

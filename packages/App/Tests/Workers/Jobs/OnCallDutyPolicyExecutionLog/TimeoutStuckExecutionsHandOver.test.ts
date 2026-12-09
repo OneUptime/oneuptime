@@ -124,10 +124,7 @@ beforeEach(() => {
 
   // The create hook's feed line and milestone are not what is tested here.
   jest
-    .spyOn(
-      OnCallDutyPolicyExecutionLogService as never,
-      "getPolicyLink" as never,
-    )
+    .spyOn(OnCallDutyPolicyExecutionLogService, "getPolicyLink")
     .mockResolvedValue(null as never);
   jest
     .spyOn(ProjectMilestoneService, "reachInBackground")

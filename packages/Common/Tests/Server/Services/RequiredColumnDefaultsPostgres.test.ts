@@ -244,10 +244,10 @@ describePostgres(
 
       for (const contract of REQUIRED_COLUMN_DEFAULTS) {
         jest
-          .spyOn(contract.service as never, "onTriggerRealtime" as never)
+          .spyOn(contract.service, "onTriggerRealtime")
           .mockResolvedValue(undefined as never);
         jest
-          .spyOn(contract.service as never, "onTriggerWorkflow" as never)
+          .spyOn(contract.service, "onTriggerWorkflow")
           .mockResolvedValue(undefined as never);
       }
     });

@@ -44,16 +44,16 @@ async function collect(data: {
     .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(TableHealthIngest as never, "writeMetricRows")
+    .spyOn(TableHealthIngest, "writeMetricRows")
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+    .spyOn(TableHealthIngest, "writeNewPersonalDataColumns")
     .mockResolvedValue(undefined as never);
 
   const created: Array<string> = [];
 
   jest
-    .spyOn(TableHealthIngest as never, "createAsset")
+    .spyOn(TableHealthIngest, "createAsset")
     .mockImplementation((async (input: {
       table: CollectedTable;
     }): Promise<ObjectID> => {

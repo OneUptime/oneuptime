@@ -978,7 +978,7 @@ describe("the BI tools the map tells of", () => {
       matchedTableCount: 0,
       lineageSummary: SUMMARY,
     });
-    const find: jest.SpyInstance = jest
+    const find: jest.Spied<typeof DataBiConnectionService.findBy> = jest
       .spyOn(DataBiConnectionService, "findBy")
       .mockResolvedValue([
         off,
@@ -998,7 +998,7 @@ describe("the BI tools the map tells of", () => {
           matchedTableCount: 0,
           lineageSummary: { ...SUMMARY, problems: [] },
         }),
-      ] as never) as unknown as jest.SpyInstance;
+      ] as never);
 
     const tools: Array<DataLineageMapBiTool> =
       await DataLineageMapReader.readBiToolsOffTables(PROJECT_ID);
@@ -1032,10 +1032,12 @@ describe("the BI tools the map tells of", () => {
     };
 
     jest.spyOn(DataLineageMapReader, "build").mockResolvedValue(drawn);
-    const readTools: jest.SpyInstance = jest
+    const readTools: jest.Spied<
+      typeof DataLineageMapReader.readBiToolsOffTables
+    > = jest
       .spyOn(DataLineageMapReader, "readBiToolsOffTables")
       .mockResolvedValueOnce([tool])
-      .mockResolvedValueOnce([]) as unknown as jest.SpyInstance;
+      .mockResolvedValueOnce([]);
 
     expect(
       await DataLineageMapReader.read({

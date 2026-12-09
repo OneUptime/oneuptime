@@ -73,8 +73,10 @@ import {
 const USER_ID: ObjectID = new ObjectID("9c000000-0000-4000-8000-000000000001");
 
 let isMasterAdmin: boolean;
-let getRequireSsoForLogin: jest.SpyInstance;
-let findOneById: jest.SpyInstance;
+let getRequireSsoForLogin: jest.Spied<
+  typeof GlobalConfigService.getRequireSsoForLogin
+>;
+let findOneById: jest.Spied<typeof UserService.findOneById>;
 // The person's projects (#9763): none, unless a test puts them in some.
 let memberProjects: MemberProjectsStandIn;
 
@@ -87,21 +89,20 @@ beforeEach(() => {
    */
   confirmEverySession();
 
-  getRequireSsoForLogin = getJestSpyOn(
-    GlobalConfigService,
-    "getRequireSsoForLogin",
-  ).mockResolvedValue(true);
+  getRequireSsoForLogin = jest
+    .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+    .mockResolvedValue(true);
 
   // The account, as each read selects it: its flag, its address, its name.
-  findOneById = getJestSpyOn(UserService, "findOneById").mockImplementation(
-    async (): Promise<User> => {
+  findOneById = jest
+    .spyOn(UserService, "findOneById")
+    .mockImplementation(async (): Promise<User> => {
       const user: User = new User();
       user._id = USER_ID.toString();
       user.isMasterAdmin = isMasterAdmin;
       user.email = new Email("ada@example.com");
       return user;
-    },
-  );
+    });
 
   memberProjects = standInMemberProjects([]);
 
@@ -118,7 +119,9 @@ const selfService: () => DatabaseCommonInteractionProps =
   };
 
 describe("a new password from the profile (UserService.onBeforeUpdate)", () => {
-  let findRowsAndHold: jest.SpyInstance;
+  let findRowsAndHold: jest.Spied<
+    typeof UserService.findRowsAndHoldUpdateToThem
+  >;
 
   const callOnBeforeUpdate: (updateBy: unknown) => Promise<unknown> = async (
     updateBy: unknown,
@@ -147,10 +150,9 @@ describe("a new password from the profile (UserService.onBeforeUpdate)", () => {
   };
 
   beforeEach(() => {
-    findRowsAndHold = getJestSpyOn(
-      UserService,
-      "findRowsAndHoldUpdateToThem",
-    ).mockResolvedValue([]);
+    findRowsAndHold = jest
+      .spyOn(UserService, "findRowsAndHoldUpdateToThem")
+      .mockResolvedValue([]);
   });
 
   test("is refused while the server requires SSO, before the rows are held or the password judged", async () => {
@@ -327,28 +329,26 @@ describe("an authenticator app (UserTotpAuthService.onBeforeCreate)", () => {
 });
 
 describe("a passkey or a security key (UserWebAuthnService)", () => {
-  let storeChallenge: jest.SpyInstance;
-  let consumeChallenge: jest.SpyInstance;
-  let create: jest.SpyInstance;
+  let storeChallenge: jest.Spied<typeof UserWebAuthnService.storeChallenge>;
+  let consumeChallenge: jest.Spied<typeof UserWebAuthnService.consumeChallenge>;
+  let create: jest.Spied<typeof UserWebAuthnService.create>;
 
   beforeEach(() => {
-    storeChallenge = getJestSpyOn(
-      UserWebAuthnService,
-      "storeChallenge",
-    ).mockResolvedValue(undefined);
-    consumeChallenge = getJestSpyOn(
-      UserWebAuthnService,
-      "consumeChallenge",
-    ).mockResolvedValue(
-      JSON.stringify({
-        challenge: "a-challenge",
-        requireUserVerification: true,
-        isPasskey: true,
-      }),
-    );
-    create = getJestSpyOn(UserWebAuthnService, "create").mockResolvedValue(
-      undefined,
-    );
+    storeChallenge = jest
+      .spyOn(UserWebAuthnService, "storeChallenge")
+      .mockResolvedValue(undefined);
+    consumeChallenge = jest
+      .spyOn(UserWebAuthnService, "consumeChallenge")
+      .mockResolvedValue(
+        JSON.stringify({
+          challenge: "a-challenge",
+          requireUserVerification: true,
+          isPasskey: true,
+        }),
+      );
+    create = jest
+      .spyOn(UserWebAuthnService, "create")
+      .mockResolvedValue(undefined);
     getJestSpyOn(UserWebAuthnService, "findBy").mockResolvedValue([]);
     /*
      * The relying party is read from HOST, which a shell may or may not set
@@ -483,42 +483,41 @@ describe("while every project the person is in manages their sign-in (#9763)", (
 
   const PASSPHRASE: string = "five unrelated words make a passphrase";
 
-  let findRowsAndHold: jest.SpyInstance;
-  let countApps: jest.SpyInstance;
-  let storeChallenge: jest.SpyInstance;
-  let consumeChallenge: jest.SpyInstance;
+  let findRowsAndHold: jest.Spied<
+    typeof UserService.findRowsAndHoldUpdateToThem
+  >;
+  let countApps: jest.Spied<typeof UserTotpAuthService.countBy>;
+  let storeChallenge: jest.Spied<typeof UserWebAuthnService.storeChallenge>;
+  let consumeChallenge: jest.Spied<typeof UserWebAuthnService.consumeChallenge>;
 
   beforeEach(() => {
     getRequireSsoForLogin.mockResolvedValue(false);
     memberProjects.setProjects([managingProject("Acme")]);
 
-    findRowsAndHold = getJestSpyOn(
-      UserService,
-      "findRowsAndHoldUpdateToThem",
-    ).mockResolvedValue([]);
+    findRowsAndHold = jest
+      .spyOn(UserService, "findRowsAndHoldUpdateToThem")
+      .mockResolvedValue([]);
 
     // A second step set up behind two-factor authentication, for turning it on.
-    countApps = getJestSpyOn(UserTotpAuthService, "countBy").mockResolvedValue(
-      new PositiveNumber(1),
-    );
+    countApps = jest
+      .spyOn(UserTotpAuthService, "countBy")
+      .mockResolvedValue(new PositiveNumber(1));
     getJestSpyOn(UserWebAuthnService, "countBy").mockResolvedValue(
       new PositiveNumber(0),
     );
 
-    storeChallenge = getJestSpyOn(
-      UserWebAuthnService,
-      "storeChallenge",
-    ).mockResolvedValue(undefined);
-    consumeChallenge = getJestSpyOn(
-      UserWebAuthnService,
-      "consumeChallenge",
-    ).mockResolvedValue(
-      JSON.stringify({
-        challenge: "a-challenge",
-        requireUserVerification: false,
-        isPasskey: false,
-      }),
-    );
+    storeChallenge = jest
+      .spyOn(UserWebAuthnService, "storeChallenge")
+      .mockResolvedValue(undefined);
+    consumeChallenge = jest
+      .spyOn(UserWebAuthnService, "consumeChallenge")
+      .mockResolvedValue(
+        JSON.stringify({
+          challenge: "a-challenge",
+          requireUserVerification: false,
+          isPasskey: false,
+        }),
+      );
     getJestSpyOn(UserWebAuthnService, "create").mockResolvedValue(undefined);
     getJestSpyOn(UserWebAuthnService, "findBy").mockResolvedValue([]);
   });

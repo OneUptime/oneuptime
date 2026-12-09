@@ -652,7 +652,7 @@ beforeEach(() => {
     }) as never);
   jest
     .spyOn(
-      ScheduledMaintenanceStateTimelineService as never,
+      ScheduledMaintenanceStateTimelineService,
       "isLastScheduledMaintenanceState",
     )
     .mockResolvedValue(false as never);

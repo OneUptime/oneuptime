@@ -26,7 +26,9 @@ import PingMonitorSeedIds, {
   PingMonitorSeedIdsUnavailableError,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/PingMonitorSeedIds";
 
-const getListMock: jest.Mock = ModelAPI.getList as unknown as jest.Mock;
+const getListMock: jest.MockedFunction<typeof ModelAPI.getList> = jest.mocked(
+  ModelAPI.getList,
+);
 
 const ONLINE_ID: string = "aaaa1111-0000-4000-8000-000000000001";
 const OFFLINE_ID: string = "aaaa1111-0000-4000-8000-000000000002";

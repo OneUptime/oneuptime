@@ -527,28 +527,26 @@ function registerRecords(): void {
   ];
 
   for (const { service, records } of byService) {
-    jest
-      .spyOn(service as never, "findBy" as never)
-      .mockImplementation((async (findBy: {
-        query: { _id?: unknown };
-      }): Promise<Array<DatabaseBaseModel>> => {
-        // The validator looks ids up with QueryHelper.any (a Raw IN operator).
-        const idFilter: FindOperator<unknown> = findBy.query
-          ._id as FindOperator<unknown>;
-        const requestedIds: Array<string> = (
-          Object.values(idFilter.objectLiteralParameters || {}) as Array<
-            Array<string>
-          >
-        )
-          .flat()
-          .map((id: string) => {
-            return id.toLowerCase();
-          });
-
-        return records.filter((record: DatabaseBaseModel) => {
-          return requestedIds.includes(record._id!.toLowerCase());
+    jest.spyOn(service, "findBy").mockImplementation((async (findBy: {
+      query: { _id?: unknown };
+    }): Promise<Array<DatabaseBaseModel>> => {
+      // The validator looks ids up with QueryHelper.any (a Raw IN operator).
+      const idFilter: FindOperator<unknown> = findBy.query
+        ._id as FindOperator<unknown>;
+      const requestedIds: Array<string> = (
+        Object.values(idFilter.objectLiteralParameters || {}) as Array<
+          Array<string>
+        >
+      )
+        .flat()
+        .map((id: string) => {
+          return id.toLowerCase();
         });
-      }) as never);
+
+      return records.filter((record: DatabaseBaseModel) => {
+        return requestedIds.includes(record._id!.toLowerCase());
+      });
+    }) as never);
   }
 }
 

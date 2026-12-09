@@ -152,10 +152,10 @@ const REFUSED_SESSION_TOKENS: Array<[string, () => string, string]> = [
   ],
 ];
 
-let loggedErrors: jest.SpyInstance;
-let loggedWarnings: jest.SpyInstance;
-let loggedInfo: jest.SpyInstance;
-let loggedDebug: jest.SpyInstance;
+let loggedErrors: jest.Spied<typeof logger.error>;
+let loggedWarnings: jest.Spied<typeof logger.warn>;
+let loggedInfo: jest.Spied<typeof logger.info>;
+let loggedDebug: jest.Spied<typeof logger.debug>;
 
 type RefusalsLoggedFunction = () => Array<string>;
 
@@ -181,16 +181,16 @@ const expectNoErrorOrWarning: ExpectNoErrorOrWarningFunction = (): void => {
 beforeEach(() => {
   jest.clearAllMocks();
 
-  loggedErrors = getJestSpyOn(logger, "error").mockImplementation(() => {
+  loggedErrors = jest.spyOn(logger, "error").mockImplementation(() => {
     return undefined;
   });
-  loggedWarnings = getJestSpyOn(logger, "warn").mockImplementation(() => {
+  loggedWarnings = jest.spyOn(logger, "warn").mockImplementation(() => {
     return undefined;
   });
-  loggedInfo = getJestSpyOn(logger, "info").mockImplementation(() => {
+  loggedInfo = jest.spyOn(logger, "info").mockImplementation(() => {
     return undefined;
   });
-  loggedDebug = getJestSpyOn(logger, "debug").mockImplementation(() => {
+  loggedDebug = jest.spyOn(logger, "debug").mockImplementation(() => {
     return undefined;
   });
 

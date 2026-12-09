@@ -42,13 +42,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
   };
 });
 
-const deviceService: {
-  findBy: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-} = NetworkDeviceService as unknown as {
-  findBy: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-};
+const deviceService: jest.Mocked<typeof NetworkDeviceService> =
+  jest.mocked(NetworkDeviceService);
 
 const mockedLogger: { error: jest.Mock } = logger as unknown as {
   error: jest.Mock;

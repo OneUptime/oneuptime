@@ -159,7 +159,7 @@ const KEYS: JSONObject = {
 
 type Answer = () => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
 
-let postSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
 let organizationAnswer: JSONObject;
 let organizationKeyAnswers: Array<Answer>;
 
@@ -192,8 +192,9 @@ beforeEach(() => {
   });
   organizationAnswer = ORGANIZATION as unknown as JSONObject;
   organizationKeyAnswers = [answer(KEYS)];
-  postSpy = getJestSpyOn(API, "post").mockImplementation(
-    async (request: unknown): Promise<unknown> => {
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockImplementation(async (request: unknown): Promise<unknown> => {
       const url: string = String((request as JSONObject)["url"]);
 
       if (url.endsWith(ORGANIZATION_KEYS_ROUTE)) {
@@ -237,8 +238,7 @@ beforeEach(() => {
       }
 
       return new HTTPResponse(200, {}, {});
-    },
-  );
+    });
 });
 
 afterEach(() => {

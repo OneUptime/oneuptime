@@ -46,13 +46,13 @@ import LlmConnectionFormModal from "../../../../App/FeatureSet/Dashboard/src/Com
 
 const OPENAI_GUIDE: RegExp = /\/telemetry\/ai-provider-accounts#openai$/;
 
-let createSpy: jest.SpyInstance<any, any>;
+let createSpy: jest.Spied<typeof ModelAPI.create>;
 
 beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  createSpy = getJestSpyOn(ModelAPI, "create").mockResolvedValue({});
+  createSpy = jest.spyOn(ModelAPI, "create").mockResolvedValue({});
 });
 
 afterEach(() => {

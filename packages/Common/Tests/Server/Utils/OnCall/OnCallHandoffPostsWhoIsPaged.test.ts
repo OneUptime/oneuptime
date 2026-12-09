@@ -633,7 +633,7 @@ describe("where the lines of a turn nothing pages go", () => {
       ]);
     jest
       .spyOn(
-        WorkspaceNotificationRuleService as never,
+        WorkspaceNotificationRuleService,
         "getWorkspaceChannelsByNotificationFor",
       )
       .mockResolvedValue([] as never);

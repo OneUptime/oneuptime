@@ -103,11 +103,9 @@ const load: LoadFunction = (): Loaded => {
 
       StatusPageService.isMcpServerEnabled.mockResolvedValue(true as never);
 
-      const postSpy: jest.SpyInstance = jest
+      const postSpy: jest.Spied<typeof API.post> = jest
         .spyOn(API, "post")
-        .mockResolvedValue(
-          new HTTPResponse(200, { data: [] }, {}) as never,
-        ) as unknown as jest.SpyInstance;
+        .mockResolvedValue(new HTTPResponse(200, { data: [] }, {}) as never);
 
       /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
       loaded = {

@@ -101,10 +101,9 @@ describe("PublicNoteApprovalPolicy.isRequired", () => {
           value as never,
         );
 
-        const find: jest.SpyInstance = getJestSpyOn(
-          ProjectService,
-          "findOneById",
-        ).mockResolvedValue(project as never);
+        const find: jest.Spied<typeof ProjectService.findOneById> = jest
+          .spyOn(ProjectService, "findOneById")
+          .mockResolvedValue(project as never);
 
         expect(
           await PublicNoteApprovalPolicy.isRequired({
@@ -149,20 +148,19 @@ describe("PublicNoteApprovalPolicy.isRequired", () => {
 
 describe("PublicNoteApprovalPolicy.getSteps", () => {
   test("the kind's steps of the project, with who each names, each once", async () => {
-    const find: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalStepService,
-      "findBy",
-    ).mockResolvedValue([
-      storedStep({
-        id: "s1",
-        name: "  Support  ",
-        order: 1,
-        users: [ALICE, ALICE],
-        teams: [TEAM],
-      }),
-      storedStep({ id: "s2", name: "   ", order: 2 }),
-      storedStep({ id: "s3" }),
-    ] as never);
+    const find: jest.Spied<typeof PublicNoteApprovalStepService.findBy> = jest
+      .spyOn(PublicNoteApprovalStepService, "findBy")
+      .mockResolvedValue([
+        storedStep({
+          id: "s1",
+          name: "  Support  ",
+          order: 1,
+          users: [ALICE, ALICE],
+          teams: [TEAM],
+        }),
+        storedStep({ id: "s2", name: "   ", order: 2 }),
+        storedStep({ id: "s3" }),
+      ] as never);
 
     expect(
       await PublicNoteApprovalPolicy.getSteps({
@@ -284,10 +282,9 @@ describe("PublicNoteApprovalPolicy.assertCanTurnOn", () => {
   });
 
   test("a write that leaves the switches alone, or turns them off, asks nothing", async () => {
-    const getSteps: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getSteps",
-    ).mockResolvedValue([]);
+    const getSteps: jest.Spied<typeof PublicNoteApprovalPolicy.getSteps> = jest
+      .spyOn(PublicNoteApprovalPolicy, "getSteps")
+      .mockResolvedValue([]);
 
     for (const written of [
       {},
@@ -304,10 +301,9 @@ describe("PublicNoteApprovalPolicy.assertCanTurnOn", () => {
   });
 
   test("the maintenance switch is checked against maintenance steps", async () => {
-    const getSteps: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getSteps",
-    ).mockResolvedValue([]);
+    const getSteps: jest.Spied<typeof PublicNoteApprovalPolicy.getSteps> = jest
+      .spyOn(PublicNoteApprovalPolicy, "getSteps")
+      .mockResolvedValue([]);
 
     const refusal: Error = await refusalOf(() => {
       return PublicNoteApprovalPolicy.assertCanTurnOn({
@@ -326,14 +322,13 @@ describe("PublicNoteApprovalPolicy.assertCanTurnOn", () => {
 
 describe("PublicNoteApprovalPolicy: teams", () => {
   test("a person's teams are those they accepted, each once", async () => {
-    const find: jest.SpyInstance = getJestSpyOn(
-      TeamMemberService,
-      "findBy",
-    ).mockResolvedValue([
-      Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
-      Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
-      new TeamMember(),
-    ] as never);
+    const find: jest.Spied<typeof TeamMemberService.findBy> = jest
+      .spyOn(TeamMemberService, "findBy")
+      .mockResolvedValue([
+        Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
+        Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
+        new TeamMember(),
+      ] as never);
 
     expect(
       await PublicNoteApprovalPolicy.getUserTeamIds({
@@ -347,20 +342,19 @@ describe("PublicNoteApprovalPolicy: teams", () => {
   });
 
   test("the members of teams, by team; no teams reads nothing", async () => {
-    const find: jest.SpyInstance = getJestSpyOn(
-      TeamMemberService,
-      "findBy",
-    ).mockResolvedValue([
-      Object.assign(new TeamMember(), {
-        teamId: new ObjectID(TEAM),
-        userId: new ObjectID(ALICE),
-      }),
-      Object.assign(new TeamMember(), {
-        teamId: new ObjectID(TEAM),
-        userId: new ObjectID(ALICE),
-      }),
-      Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
-    ] as never);
+    const find: jest.Spied<typeof TeamMemberService.findBy> = jest
+      .spyOn(TeamMemberService, "findBy")
+      .mockResolvedValue([
+        Object.assign(new TeamMember(), {
+          teamId: new ObjectID(TEAM),
+          userId: new ObjectID(ALICE),
+        }),
+        Object.assign(new TeamMember(), {
+          teamId: new ObjectID(TEAM),
+          userId: new ObjectID(ALICE),
+        }),
+        Object.assign(new TeamMember(), { teamId: new ObjectID(TEAM) }),
+      ] as never);
 
     expect(
       await PublicNoteApprovalPolicy.getTeamMemberIds({
@@ -381,14 +375,15 @@ describe("PublicNoteApprovalPolicy: teams", () => {
   });
 
   test("getStepMembership batches direct user and team membership lookups across steps", async () => {
-    const memberIdsSpy: jest.SpyInstance = getJestSpyOn(
-      ProjectMembership,
-      "getMemberUserIds",
-    ).mockResolvedValue(new Set<string>([ALICE.toLowerCase()]));
-    const teamMembersSpy: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getTeamMemberIds",
-    ).mockResolvedValue({ [TEAM]: [ALICE] });
+    const memberIdsSpy: jest.Spied<typeof ProjectMembership.getMemberUserIds> =
+      jest
+        .spyOn(ProjectMembership, "getMemberUserIds")
+        .mockResolvedValue(new Set<string>([ALICE.toLowerCase()]));
+    const teamMembersSpy: jest.Spied<
+      typeof PublicNoteApprovalPolicy.getTeamMemberIds
+    > = jest
+      .spyOn(PublicNoteApprovalPolicy, "getTeamMemberIds")
+      .mockResolvedValue({ [TEAM]: [ALICE] });
 
     const membership: {
       acceptedUserIds: Set<string>;
@@ -691,10 +686,9 @@ describe("PublicNoteApprovalStepService: every step names somebody", () => {
     getJestSpyOn(PublicNoteApprovalPolicy, "isRequired").mockResolvedValue(
       false,
     );
-    const getSteps: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getSteps",
-    ).mockResolvedValue([]);
+    const getSteps: jest.Spied<typeof PublicNoteApprovalPolicy.getSteps> = jest
+      .spyOn(PublicNoteApprovalPolicy, "getSteps")
+      .mockResolvedValue([]);
 
     await expect(hooks.onBeforeDelete(deleteBy)).resolves.toMatchObject({
       deleteBy,
@@ -744,10 +738,11 @@ describe("ProjectService: turning public note approval on", () => {
   test("checks the projects the update writes, with the update held to them", async () => {
     const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
       projectsOfUpdate([PROJECT_ID]);
-    const assertCanTurnOn: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "assertCanTurnOn",
-    ).mockResolvedValue(undefined);
+    const assertCanTurnOn: jest.Spied<
+      typeof PublicNoteApprovalPolicy.assertCanTurnOn
+    > = jest
+      .spyOn(PublicNoteApprovalPolicy, "assertCanTurnOn")
+      .mockResolvedValue(undefined);
     const updateBy: UpdateBy<Project> = projectUpdate({
       requireApprovalForIncidentPublicNotes: true,
     });
@@ -792,10 +787,9 @@ describe("ProjectService: turning public note approval on", () => {
   test("a write that turns no switch on reads nothing", async () => {
     const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
       projectsOfUpdate([PROJECT_ID]);
-    const assertCanTurnOn: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "assertCanTurnOn",
-    );
+    const assertCanTurnOn: jest.Spied<
+      typeof PublicNoteApprovalPolicy.assertCanTurnOn
+    > = jest.spyOn(PublicNoteApprovalPolicy, "assertCanTurnOn");
 
     for (const data of [
       { name: "Renamed" },

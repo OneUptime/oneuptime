@@ -659,21 +659,19 @@ describe("what dropping would do, before it is asked for", () => {
       return true;
     },
   ): void {
-    jest
-      .spyOn(service as never, "findBy" as never)
-      .mockImplementation((async (findBy: {
-        props: DatabaseCommonInteractionProps;
-      }): Promise<Array<T>> => {
-        if (findBy.props.isRoot) {
-          return all();
-        }
+    jest.spyOn(service, "findBy").mockImplementation((async (findBy: {
+      props: DatabaseCommonInteractionProps;
+    }): Promise<Array<T>> => {
+      if (findBy.props.isRoot) {
+        return all();
+      }
 
-        if (visible instanceof Error) {
-          throw visible;
-        }
+      if (visible instanceof Error) {
+        throw visible;
+      }
 
-        return all().filter(visible);
-      }) as never);
+      return all().filter(visible);
+    }) as never);
   }
 
   async function impactOf(

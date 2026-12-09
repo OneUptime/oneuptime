@@ -107,14 +107,11 @@ beforeEach(() => {
     steps.push("release");
   }) as never);
   jest
-    .spyOn(
-      OnCallDutyPolicyScheduleService as never,
-      "getSingleAttachedPolicyId",
-    )
+    .spyOn(OnCallDutyPolicyScheduleService, "getSingleAttachedPolicyId")
     .mockResolvedValue(undefined as never);
   jest
     .spyOn(
-      OnCallDutyPolicyScheduleService as never,
+      OnCallDutyPolicyScheduleService,
       "sendNotificationToUserOnScheduleHandoff",
     )
     .mockResolvedValue(undefined as never);
@@ -192,10 +189,7 @@ describe("a deleted schedule's user groups drop its people", () => {
     schedule.projectId = PROJECT_ID;
 
     jest
-      .spyOn(
-        OnCallDutyPolicyScheduleService as never,
-        "findRowsAndHoldDeleteToThem",
-      )
+      .spyOn(OnCallDutyPolicyScheduleService, "findRowsAndHoldDeleteToThem")
       .mockResolvedValue([schedule] as never);
     jest
       .spyOn(OnCallDutyPolicyTimeLogService, "endTimeForSchedule")
@@ -257,10 +251,7 @@ describe("a deleted schedule's user groups drop its people", () => {
 
   test("finding them failing never stops the delete", async () => {
     jest
-      .spyOn(
-        OnCallDutyPolicyScheduleService as never,
-        "findRowsAndHoldDeleteToThem",
-      )
+      .spyOn(OnCallDutyPolicyScheduleService, "findRowsAndHoldDeleteToThem")
       .mockResolvedValue([] as never);
     jest
       .spyOn(WorkspaceUserGroupService, "findIdsFollowingSchedules")

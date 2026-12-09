@@ -149,9 +149,7 @@ function registerRecords(
     );
   }) as unknown as jest.Mock;
 
-  jest
-    .spyOn(service as never, "findOneBy" as never)
-    .mockImplementation(findOneBy as never);
+  jest.spyOn(service, "findOneBy").mockImplementation(findOneBy as never);
 
   return findOneBy;
 }

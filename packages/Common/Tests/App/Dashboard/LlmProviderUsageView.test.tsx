@@ -17,7 +17,6 @@ import OneUptimeDate from "../../../Types/Date";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
-import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import LlmProviderUsage, {
   LLM_PROVIDER_USAGE_EMPTY,
@@ -46,9 +45,9 @@ const TILE: RegExp = /^llm-provider-usage-total-[a-z]+$/;
 const TILE_VALUE: RegExp = /^llm-provider-usage-total-[a-z]+-value$/;
 
 let connectionsForTest: Array<LlmObservabilityConnection> = [];
-let navigateSpy: jest.SpyInstance<any, any>;
-let aggregateSpy: jest.SpyInstance<any, any>;
-let getListSpy: jest.SpyInstance<any, any>;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
+let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
+let getListSpy: jest.Spied<typeof ModelAPI.getList>;
 let noUsage: boolean = false;
 
 const HOUR: number = 60 * 60 * 1000;
@@ -151,30 +150,29 @@ beforeEach(() => {
   connectionsForTest = [account(LlmConnectionProvider.OpenAI)];
   noUsage = false;
 
-  getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (): Promise<unknown> => {
+  getListSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(async (): Promise<unknown> => {
       return {
         data: connectionsForTest,
         count: connectionsForTest.length,
         skip: 0,
         limit: 100,
       };
-    },
-  );
+    });
 
-  aggregateSpy = getJestSpyOn(
-    AnalyticsModelAPI,
-    "aggregate",
-  ).mockImplementation(async (args: unknown): Promise<unknown> => {
-    const query: { name: string } = (
-      args as { aggregateBy: { query: { name: string } } }
-    ).aggregateBy.query;
-    return { data: rows(query.name) };
-  });
+  aggregateSpy = jest
+    .spyOn(AnalyticsModelAPI, "aggregate")
+    .mockImplementation(async (args: unknown): Promise<unknown> => {
+      const query: { name: string } = (
+        args as { aggregateBy: { query: { name: string } } }
+      ).aggregateBy.query;
+      return { data: rows(query.name) };
+    });
 
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    (): void => {},
-  );
+  navigateSpy = jest
+    .spyOn(Navigation, "navigate")
+    .mockImplementation((): void => {});
 });
 
 afterEach(() => {
