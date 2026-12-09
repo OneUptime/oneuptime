@@ -1316,6 +1316,23 @@ jobs:
           set -euo pipefail
           docker pull "$APP_IMAGE"
           bash ./Scripts/GHA/check_app_image_edition.sh --image "$APP_IMAGE" --edition enterprise
+      # The ingress's HTTPS goes on this runner's loopback address, port 8443,
+      # not on port 443 of every address, where docker-compose.base.yml
+      # publishes it by default. The suite never uses it: it opens
+      # http://localhost, and with PROVISION_SSL off status-check asks nothing
+      # over HTTPS. And on some runner hosts something holds port 443, which
+      # failed the release's own SaaS job before any test ran (run
+      # 48298908862, #13514). In config.env, which the step below exports
+      # over the job's env. Tests/Ops/IngressPortsInCi.test.js holds every
+      # job that starts the stack to it.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+      # What listens on ports 80 and 443, where the ingress goes by default,
+      # and on 8443, before the stack starts: when a port the ingress needs is
+      # taken, the log names the process that holds it (#13514). It never
+      # fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
       - name: Start Server with release tag
         run: |
           set -euo pipefail
@@ -1458,6 +1475,13 @@ jobs:
           set -euo pipefail
           docker pull "$APP_IMAGE"
           bash ./Scripts/GHA/check_app_image_edition.sh --image "$APP_IMAGE" --edition community
+      # The ingress's HTTPS on this runner's loopback address, and what holds
+      # the ingress's ports before it starts, as in test-e2e-test-saas
+      # (#13514).
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
       - name: Start Server with release tag
         run: |
           set -euo pipefail
@@ -1656,6 +1680,13 @@ jobs:
           set -euo pipefail
           docker pull "$APP_IMAGE"
           bash ./Scripts/GHA/check_app_image_edition.sh --image "$APP_IMAGE" --edition enterprise
+      # The ingress's HTTPS on this runner's loopback address, and what holds
+      # the ingress's ports before it starts, as in test-e2e-test-saas
+      # (#13514).
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
       - name: Start Server with release tag
         run: |
           set -euo pipefail

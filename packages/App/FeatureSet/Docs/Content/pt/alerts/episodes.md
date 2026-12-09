@@ -41,7 +41,7 @@ Vá para **Alertas → Regras → Regras de agrupamento**. A seção **Regras** 
 
 ### Começar por um modelo
 
-Um projeto sem regras de agrupamento vê seis regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
+Um projeto sem regras de agrupamento vê sete regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
 
 | Modelo                                        | Agrupa                                                                    | Janela de tempo |
 | --------------------------------------------- | ------------------------------------------------------------------------- | --------------- |
@@ -51,6 +51,7 @@ Um projeto sem regras de agrupamento vê seis regras prontas em vez de uma lista
 | **Agrupar alertas de serviços conectados** | Um episódio para serviços que chamam uns aos outros no mapa de serviços | 30 minutos      |
 | **Agrupar alertas por gravidade**             | Um episódio por gravidade                                                 | 30 minutos      |
 | **Agrupar repetições do mesmo alerta**        | Um episódio por título de alerta, ignorando números e maiúsculas          | 1 hora          |
+| **Consolidar alertas oscilantes** | Um episódio por monitor com detecção de oscilação, resfriamento e supressão de notificações por alerta | 30 minutos |
 
 ### Criar a sua
 
@@ -65,7 +66,7 @@ Clique em **Criar regra personalizada** abaixo dos modelos, ou em **Criar regra 
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** adiciona uma etapa **Agrupar Por** com sete interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor**, **Agrupar Por Serviços Conectados** e **Agrupar por recurso afetado**. Os rótulos agrupam pelo seu conjunto exato.
+**Personalizado** adiciona uma etapa **Agrupar Por** com oito interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor**, **Agrupar Por Serviços Conectados**, **Agrupar por recurso afetado** e **Agrupar por série de alertas**. Os rótulos agrupam pelo seu conjunto exato.
 
 #### Restringir
 
@@ -76,8 +77,8 @@ Todo o resto que uma regra pode fazer fica recolhido em **Mais campos**, no fim 
 
 | Grupo                            | Configurações                                                                                              |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Plantão e propriedade**        | **Políticas de plantão** a executar quando a regra abre um episódio, e **Proprietários do episódio**.      |
-| **Ciclo de vida do episódio**    | **Aguardar mais alertas**, com um interruptor e uma contagem, depois **Reabrir episódios resolvidos recentemente**, **Aguardar antes de resolver um episódio** e **Resolver episódios inativos**, cada um com um interruptor e seus minutos. |
+| **Plantão e propriedade**        | **Políticas de plantão** a executar quando a regra abre um episódio, e **Proprietários do episódio**, **Notificar no episódio em vez de cada alerta**.      |
+| **Ciclo de vida do episódio**    | **Aguardar mais alertas**, com um interruptor e uma contagem, depois **Reabrir episódios resolvidos recentemente**, **Aguardar antes de resolver um episódio** e **Resolver episódios inativos**, **Detectar e amortecer oscilações**, cada um com um interruptor e seus minutos. |
 | **Detalhes**                     | A **Descrição** da regra, o **Modelo de título do episódio**, o **Modelo de descrição do episódio** e os **Rótulos do episódio**. |
 
 As regras são verificadas de cima para baixo na lista, e a primeira correspondência vence: arraste uma regra para mudar sua posição. Coloque regras específicas acima das amplas. A coluna **Agrupamento** da lista diz em uma frase o que cada regra faz, como "Um episódio por monitor".
@@ -124,7 +125,7 @@ Um episódio percorre seus estados de alerta, a mesma lista que os alertas usam,
 
 - **Sua gravidade sobe com seus alertas.** Ele começa com a gravidade do seu primeiro alerta e assume a de qualquer alerta mais grave que entre nele, sendo "mais grave" o que está mais acima em **Alertas → Configurações → Severidade do alerta**.
 - **Seu estado move seus alertas.** Confirme ou resolva um episódio, ou leve-o a um estado seu, e cada alerta dentro dele se move também, exceto um alerta que já esteja nesse estado ou depois dele. A mudança de cada alerta fica na linha do tempo e no feed do próprio alerta. No Slack e no Microsoft Teams, a mudança de estado do próprio episódio diz quantos dos seus alertas se moveram com ele: uma mensagem, não uma por alerta. Um alerta com um canal próprio também fica sabendo da sua mudança ali, como quando se move sozinho. Um canal em que suas regras de alertas publicam e que não fica sabendo do episódio fica sabendo uma vez dos alertas que ele moveu, em uma única mensagem que os nomeia.
-- **Ele se resolve sozinho** quando todos os seus alertas estão resolvidos. **Aguardar antes de resolver um episódio** o mantém aberto antes por esse número de minutos, caso um alerta volte.
+- **Ele se resolve sozinho** quando todos os seus alertas estão resolvidos. **Aguardar antes de resolver um episódio** o mantém aberto antes por esse número de minutos, caso um alerta volte. Ele também se confirma sozinho quando todos os seus alertas estão confirmados ou resolvidos, interrompendo suas políticas de plantão.
 - **Ele pode reabrir.** Com **Reabrir episódios resolvidos recentemente** ativado, um alerta correspondente que chega dentro dos minutos após a resolução do episódio o reabre, em vez de abrir outro. É o único passo de volta para cima na lista de estados, e ele não reabre os alertas do episódio.
 - **Os alertas que entram são anunciados juntos.** Os alertas que uma regra de agrupamento adiciona ao episódio nos 10 segundos depois que um entra são nomeados em uma única entrada do feed dele, registrada no momento em que o primeiro deles entrou, e essa entrada é publicada uma só vez no canal do Slack ou do Microsoft Teams do episódio. Uma tempestade de mil alertas é uma mensagem, não mil. Os alertas que você mesmo adiciona, ou que são adicionados pela API ou por um workflow, são publicados à medida que você os adiciona.
 - **Os acionamentos dele vêm primeiro.** As regras e os acionamentos de um episódio novo rodam na hora, no servidor que o abriu. Os canais do Slack e do Microsoft Teams dele e sua mensagem **Episódio criado** rodam depois, em um job em segundo plano, e cada worker roda um número fixo desses jobs por vez (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 por padrão): em uma tempestade de alertas, eles esperam sua vez na fila, e os acionamentos nunca esperam nela. Um episódio resolvido antes de seu job rodar não ganha um canal próprio; sua mensagem **Episódio criado** ainda vai para os canais que suas regras indicam. Se esse servidor parar no meio do caminho (um deploy ou uma falha), o job assume cerca de um minuto depois. Ele roda cada etapa que não terminou, e uma política que já acionou não aciona de novo.

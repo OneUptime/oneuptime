@@ -46,7 +46,7 @@ import {
   ReadinessMethodWire,
   ReadinessSummaryWire,
   UserReadinessWire,
-  getVerifiedMethods,
+  getPagedMethods,
   parseReadinessPage,
   parseReadinessSummary,
 } from "../../OnCallPolicy/Readiness/ReadinessTypes";
@@ -229,7 +229,7 @@ export const toResponderReach: (user: UserReadinessWire) => ResponderReach = (
 ): ResponderReach => {
   const channels: Array<string> = [];
 
-  for (const method of getVerifiedMethods(user)) {
+  for (const method of getPagedMethods(user)) {
     if (
       method.isUndelivered !== true &&
       !channels.includes(method.methodType)

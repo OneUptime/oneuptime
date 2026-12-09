@@ -1116,6 +1116,15 @@ describe("hiding related incidents on episodes (visitor view)", () => {
   });
 
   test("Overview: folds grouped incidents into the episode card without showing related incidents, and shows the episode on uptime bar day clicks", async () => {
+    /*
+     * The uptime bars cover the page's last 10 days up to now, so the day it
+     * clicks, Nov 23, is drawn only near NOW: on the real clock the bar was
+     * gone once Nov 23 was more than 10 days ago. afterEach puts the real
+     * timers back.
+     */
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+
     const declared: Date = new Date("2026-11-23T09:00:00.000Z");
 
     mockRespondToRead = (): ReadResponse => {

@@ -41,7 +41,7 @@ Gå til **Advarsler → Regler → Grupperingsregler**. Sidemenuens sektion **Re
 
 ### Start fra en skabelon
 
-Et projekt uden grupperingsregler ser seks færdige regler i stedet for en tom liste; når du har regler, åbner **Opret fra skabelon** på kortet dem. **Tilføj regel** gemmer en med ét klik, aktiveret, sidst i listen og gældende for hver ny advarsel. Rediger den bagefter som enhver anden regel.
+Et projekt uden grupperingsregler ser syv færdige regler i stedet for en tom liste; når du har regler, åbner **Opret fra skabelon** på kortet dem. **Tilføj regel** gemmer en med ét klik, aktiveret, sidst i listen og gældende for hver ny advarsel. Rediger den bagefter som enhver anden regel.
 
 | Skabelon                                      | Grupperer                                                                     | Tidsvindue  |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Et projekt uden grupperingsregler ser seks færdige regler i stedet for en tom l
 | **Gruppér advarsler på forbundne tjenester** | Én episode for tjenester, der kalder hinanden på tjenestekortet | 30 minutter |
 | **Gruppér advarsler efter alvorlighed**       | Én episode pr. alvorsgrad                                                     | 30 minutter |
 | **Gruppér gentagelser af samme advarsel**     | Én episode pr. advarselstitel, uden hensyn til tal og store/små bogstaver     | 1 time      |
+| **Saml flappende advarsler** | Én episode pr. monitor med flapping-registrering, afkøling og undertrykkelse af advarselsnotifikationer | 30 minutter |
 
 ### Opret din egen
 
@@ -65,7 +66,7 @@ Klik på **Opret brugerdefineret regel** under skabelonerne eller på **Opret gr
 
 #### Kombinér felter, for Brugerdefineret
 
-**Brugerdefineret** tilføjer et trin **Gruppér efter** med syv kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester** og **Gruppér efter berørt ressource**. Etiketter grupperer efter deres nøjagtige sæt.
+**Brugerdefineret** tilføjer et trin **Gruppér efter** med otte kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester**, **Gruppér efter berørt ressource** og **Gruppér efter advarselsserie**. Etiketter grupperer efter deres nøjagtige sæt.
 
 #### Afgræns den
 
@@ -76,8 +77,8 @@ Alt andet, en regel kan gøre, er foldet sammen under **Flere felter** sidst på
 
 | Gruppe                    | Indstillinger                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Vagt og ejerskab**      | **Vagtpolitikker**, der skal køre, når reglen åbner en episode, og **Episodeejere**.                       |
-| **Episodens livscyklus**  | **Vent på flere advarsler**, en kontakt med et antal, derefter **Genåbn nyligt løste episoder**, **Vent, før en episode løses** og **Løs stille episoder**, hver en kontakt med sine minutter. |
+| **Vagt og ejerskab**      | **Vagtpolitikker**, der skal køre, når reglen åbner en episode, og **Episodeejere**, **Giv besked om episoden i stedet for hver advarsel**.                       |
+| **Episodens livscyklus**  | **Vent på flere advarsler**, en kontakt med et antal, derefter **Genåbn nyligt løste episoder**, **Vent, før en episode løses** og **Løs stille episoder**, **Registrer og dæmp flapping**, hver en kontakt med sine minutter. |
 | **Detaljer**              | Reglens **Beskrivelse**, **Skabelon for episodetitel**, **Skabelon for episodebeskrivelse** og **Episodeetiketter**. |
 
 Regler kontrolleres oppefra og ned i listen, og det første match vinder: Træk en regel for at ændre dens plads. Sæt specifikke regler over brede. Listens kolonne **Gruppering** siger med én sætning, hvad hver regel gør, for eksempel "Én episode pr. overvågning".
@@ -124,7 +125,7 @@ En episode går gennem dine advarselstilstande, den samme liste, som advarsler b
 
 - **Dens alvorsgrad stiger med dens advarsler.** Den starter med den første advarsels alvorsgrad og overtager alvorsgraden fra enhver mere alvorlig advarsel, der slutter sig til den, hvor "mere alvorlig" betyder højere oppe under **Advarsler → Indstillinger → Advarselsalvor**.
 - **Dens tilstand flytter dens advarsler.** Bekræft eller løs en episode, eller flyt den til en af dine egne tilstande, og hver advarsel i den flytter med, undtagen en advarsel, der allerede er i den tilstand eller efter den. Hver advarsels flytning står i dens egen tidslinje og feed. I Slack og Microsoft Teams siger episodens egen tilstandsændring, hvor mange af dens advarsler der flyttede med: én besked, ikke én pr. advarsel. En advarsel med sin egen kanal får også besked om flytningen dér, som når den flytter alene. En kanal, dine advarselsregler slår op i, og som ikke hører om episoden, får én gang besked om de advarsler, den flyttede, i én besked, der nævner dem.
-- **Den løser sig selv**, når hver advarsel i den er løst. **Vent, før en episode løses** holder den åben i så mange minutter først, hvis nu en advarsel kommer tilbage.
+- **Den løser sig selv**, når hver advarsel i den er løst. **Vent, før en episode løses** holder den åben i så mange minutter først, hvis nu en advarsel kommer tilbage. Den bekræfter også sig selv, når hver advarsel i den er bekræftet eller løst, hvilket stopper dens vagtpolitikker.
 - **Den kan genåbne.** Med **Genåbn nyligt løste episoder** slået til genåbner en matchende advarsel, der kommer inden for minutterne efter, at episoden blev løst, den i stedet for at åbne en ny. Det er det eneste skift tilbage op ad listen over tilstande, og det genåbner ikke episodens advarsler.
 - **Advarsler, der kommer til, meldes samlet.** De advarsler, en grupperingsregel føjer til episoden i de 10 sekunder efter, at én kom til, nævnes i én post i dens feed, dateret til da den første af dem kom til, og den post slås op én gang i episodens Slack- eller Microsoft Teams-kanal. En storm af tusind advarsler er én besked, ikke tusind. Advarsler, du selv tilføjer, eller som tilføjes via API'et eller en arbejdsgang, slås op, i det øjeblik de tilføjes.
 - **Dens tilkald kommer først.** En ny episodes regler og tilkald kører med det samme på den server, der åbnede den. Dens Slack- og Microsoft Teams-kanaler og dens besked **Episode oprettet** kører efter dem i et baggrundsjob, og hver worker kører et fast antal af disse jobs ad gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm af advarsler venter de på deres tur i køen, mens tilkald aldrig venter der. En episode, der er løst, før dens job kører, får ingen egen kanal; dens besked **Episode oprettet** går stadig til de kanaler, dine regler nævner. Stopper serveren undervejs (en udrulning eller et nedbrud), overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og en politik, der allerede har tilkaldt, tilkalder ikke igen.

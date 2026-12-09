@@ -1168,7 +1168,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
                       key={barIdx}
                       className={`status-page-uptime-bar relative overflow-hidden ${
                         isCompact ? "h-3" : "h-4"
-                      } flex-1 rounded-[2px]`}
+                      } flex-1 rounded-none`}
                       style={{
                         backgroundColor: bar.colorHex,
                         ...(edgeColor

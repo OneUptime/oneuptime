@@ -375,4 +375,85 @@ describe("MonitorStatusChangesCard", () => {
       "The last five times this monitor changed status.",
     );
   });
+
+  test("shows a flapping notice and link to grouping rules when status oscillates rapidly, while keeping at most five visible rows (#13248)", () => {
+    const minutesAgo: (minutes: number) => Date = (minutes: number): Date => {
+      return new Date(NOW.getTime() - minutes * 60 * 1000);
+    };
+
+    const flappingRows: Array<MonitorStatusTimeline> = [
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000001",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(2),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000002",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(5),
+        endsAt: minutesAgo(2),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000003",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(9),
+        endsAt: minutesAgo(5),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000004",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(14),
+        endsAt: minutesAgo(9),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000005",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(18),
+        endsAt: minutesAgo(14),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000006",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(22),
+        endsAt: minutesAgo(18),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000007",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: hoursAgo(2),
+        endsAt: minutesAgo(22),
+      }),
+    ];
+
+    renderCard(loaded(flappingRows));
+
+    const notice: HTMLElement = screen.getByTestId("monitor-flapping-notice");
+    expect(notice).toHaveTextContent("Flapping");
+    expect(notice).toHaveTextContent("6 status changes in the last 30 minutes");
+
+    const link: HTMLElement = within(notice).getByRole("link", {
+      name: "Configure flapping protection",
+    });
+    expect(link).toHaveAttribute(
+      "href",
+      RouteUtil.populateRouteParams(
+        RouteMap[PageMap.ALERTS_SETTINGS_GROUPING_RULES] as Route,
+      ).toString(),
+    );
+
+    // Still caps the displayed timeline list at 5 rows
+    expect(screen.getAllByTestId("monitor-status-change-row")).toHaveLength(5);
+  });
+
+  test("does not show a flapping notice when status history is stable", () => {
+    renderCard(loaded(ROWS));
+    expect(screen.queryByTestId("monitor-flapping-notice")).toBeNull();
+  });
 });

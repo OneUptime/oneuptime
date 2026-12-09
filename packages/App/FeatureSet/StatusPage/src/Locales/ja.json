@@ -511,6 +511,8 @@
   "Copy failed": "コピーに失敗しました",
   "Hide": "非表示",
   "Pages in this section": "このセクションのページ",
+  "Collapse sidebar": "サイドバーを折りたたむ",
+  "Expand sidebar": "サイドバーを展開",
   "Navigate to": "移動先",
   "Navigation": "ナビゲーション",
   "markdownCallouts": {

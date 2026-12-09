@@ -1433,9 +1433,9 @@ describe("what happens when an alert is created", () => {
           "AlertLabelRuleEngineService.applyRulesToAlert",
           "AlertOnCallRuleEngineService.applyRulesToAlert",
           "RunbookRuleEngineService.applyRulesToAlert",
+          "AlertGroupingEngineService.processAlert",
           "this.executeAlertOnCallDutyPoliciesAsync",
           "AlertIncidentRuleEngineService.applyRulesToAlert",
-          "AlertGroupingEngineService.processAlert",
           "this.handleAlertWorkspaceOperationsAsync",
           "this.createAlertFeedAsync",
           "this.refreshReminderSchedule",
@@ -1451,8 +1451,8 @@ describe("what happens when an alert is created", () => {
           "**Privacy rules run first**",
           "**Owners and labels are added**",
           "**On-call rules add their policies**, then runbook rules",
-          "**On-call policies run.**",
           "**Grouping rules put it into an episode**",
+          "**On-call policies run.**",
           "**The feed and your chat tools hear of it.**",
           "**Reminders are scheduled**",
         ]),
@@ -1506,9 +1506,9 @@ describe("what happens when an alert is created", () => {
           "AlertLabelRuleEngineService.applyRulesToAlert",
           "AlertOnCallRulesOnOwnerChange.waitForOwnersOfCreate",
           "AlertOnCallRuleEngineService.applyRulesToAlert",
+          "AlertGroupingEngineService.processAlert",
           "this.executeAlertOnCallDutyPoliciesAsync",
           "AlertIncidentRuleEngineService.applyRulesToAlert",
-          "AlertGroupingEngineService.processAlert",
           "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
           "this.handleAlertWorkspaceOperationsAsync",
           "this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt)",
@@ -2285,9 +2285,9 @@ describe("alert episodes and grouping rules", () => {
     );
   });
 
-  it("names the Custom step's seven switches as the form draws them, and the step after it", () => {
+  it("names the Custom step's eight switches as the form draws them, and the step after it", () => {
     const own: string = section(page, "### Create your own");
-    // The form draws them in this order; #13428 added Group By Affected Resource after the others.
+    // The form draws them in this order; #13428 added Group By Affected Resource and #13248 added Group By Alert Series.
     const switches: Array<string> = [
       "Group By Monitor",
       "Group By Alert Severity",
@@ -2296,6 +2296,7 @@ describe("alert episodes and grouping rules", () => {
       "Group By Monitor Labels",
       "Group By Connected Services",
       "Group By Affected Resource",
+      "Group By Alert Series",
     ];
 
     expect(rulesPage).toContain(
@@ -2316,7 +2317,7 @@ describe("alert episodes and grouping rules", () => {
     ).toEqual(switches);
 
     expect(own).toContain(
-      `adds a **Group By** step with seven switches: ${switches
+      `adds a **Group By** step with eight switches: ${switches
         .slice(0, -1)
         .map((title: string): string => {
           return `**${title}**`;
@@ -2354,12 +2355,14 @@ describe("alert episodes and grouping rules", () => {
     expect(boldNames(table[0]?.[1] || "")).toEqual([
       "On-Call Policies",
       GROUPING_RULE_COPY.episodeOwnersTitle,
+      GROUPING_RULE_COPY.suppressAlertNotificationsTitle,
     ]);
     expect(boldNames(table[1]?.[1] || "")).toEqual([
       GROUPING_RULE_COPY.minimumCountTitle[KIND],
       GROUPING_RULE_COPY.reopenWindowTitle,
       GROUPING_RULE_COPY.resolveDelayTitle,
       GROUPING_RULE_COPY.inactivityTimeoutTitle,
+      GROUPING_RULE_COPY.flappingDetectionTitle,
     ]);
     expect(boldNames(table[2]?.[1] || "")).toEqual([
       "Description",
@@ -2514,7 +2517,7 @@ describe("alert episodes and grouping rules", () => {
     );
   });
 
-  it("groups each alert once, right after its own on-call policies run", () => {
+  it("groups each alert once, right before its own on-call policies run", () => {
     const steps: string = onCreateSuccessSteps(
       readCommonSource("Server/Services/AlertService.ts"),
     );
@@ -2522,15 +2525,15 @@ describe("alert episodes and grouping rules", () => {
     expect(
       inOrder(
         positionsIn(steps, [
-          "this.executeAlertOnCallDutyPoliciesAsync",
           "AlertGroupingEngineService.processAlert",
+          "this.executeAlertOnCallDutyPoliciesAsync",
         ]),
       ),
     ).toBe(true);
     // An alert already in an episode is not grouped again.
     expect(engine).toContain("if (alert.alertEpisodeId) {");
     expect(section(page, "## How grouping works")).toContain(
-      "Grouping runs once for each new alert, right after its on-call policies run.",
+      "Grouping runs once for each new alert, right before its on-call policies run.",
     );
   });
 
@@ -2624,9 +2627,7 @@ describe("alert episodes and grouping rules", () => {
       "false, // Don't cascade to alerts - they're already resolved",
     );
     expect(autoResolve).toContain("kind: ALERT_EPISODE_AUTO_RESOLVE,");
-    expect(engine).toContain(
-      "data.rule?.enableResolveDelay && data.rule.resolveDelayMinutes > 0",
-    );
+    expect(engine).toContain("getEffectiveResolveDelayMinutes({");
     expect(page).toContain(
       "**It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first",
     );

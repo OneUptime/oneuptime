@@ -15,8 +15,8 @@ export default class MonitorRuleCriteriaCache {
 
   /*
    * Hands the cache a monitor read already, with the columns getMonitor
-   * reads (name, description, labels): a reader that matches the rules
-   * against many monitors it has read (WhoIsToldService.resolveProject)
+   * reads (name, description, monitorType, labels): a reader that matches the
+   * rules against many monitors it has read (WhoIsToldService.resolveProject)
    * then reads none of them again.
    */
   public seed(monitor: Monitor): void {
@@ -43,6 +43,7 @@ export default class MonitorRuleCriteriaCache {
       select: {
         name: true,
         description: true,
+        monitorType: true,
         labels: { _id: true },
       },
       props: { isRoot: true },

@@ -4,6 +4,7 @@ import { IsBillingEnabled } from "../EnvironmentConfig";
 import CreateBy from "../Types/Database/CreateBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import GroupingRuleCountCheck from "../Utils/Rules/GroupingRuleCountCheck";
+import GroupingRuleFlappingCheck from "../Utils/Rules/GroupingRuleFlappingCheck";
 
 /*
  * The rule's Episode Owners become owners of every episode it opens, and its
@@ -15,9 +16,9 @@ import GroupingRuleCountCheck from "../Utils/Rules/GroupingRuleCountCheck";
  * (GroupingRuleEpisodeOwners).
  *
  * How many matching alerts it waits for before it opens an episode
- * (minimumAlertCount) must be a count the engine can act on: refused
- * otherwise, on every write, before anything is looked up
- * (GroupingRuleCountCheck).
+ * (minimumAlertCount) and its flapping thresholds/windows must be counts the
+ * engine can act on: refused otherwise, on every write, before anything is
+ * looked up (GroupingRuleCountCheck, GroupingRuleFlappingCheck).
  */
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -34,16 +35,31 @@ export class Service extends ProjectReferencesService<Model> {
       count: createBy.data.minimumAlertCount,
       columnTitle: "Minimum Alert Count",
     });
+
+    GroupingRuleFlappingCheck.check({
+      flappingAlertCountThreshold: createBy.data.flappingAlertCountThreshold,
+      flappingWindowMinutes: createBy.data.flappingWindowMinutes,
+      flappingCooldownMinutes: createBy.data.flappingCooldownMinutes,
+    });
   }
 
   protected override async checkUpdateBeforeReferences(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
     GroupingRuleCountCheck.check({
-      count: (updateBy.data as unknown as Record<string, unknown>)[
-        "minimumAlertCount"
-      ],
+      count: data["minimumAlertCount"],
       columnTitle: "Minimum Alert Count",
+    });
+
+    GroupingRuleFlappingCheck.check({
+      flappingAlertCountThreshold: data["flappingAlertCountThreshold"],
+      flappingWindowMinutes: data["flappingWindowMinutes"],
+      flappingCooldownMinutes: data["flappingCooldownMinutes"],
     });
   }
 }

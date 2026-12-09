@@ -61,6 +61,7 @@ interface Counts {
   episodeId: string;
   memberCount: number;
   unresolvedCount: number;
+  unacknowledgedCount: number;
 }
 
 describePostgres("the episode auto-resolve aggregate query", () => {
@@ -168,7 +169,11 @@ describePostgres("the episode auto-resolve aggregate query", () => {
 
   async function count(
     tables: EpisodeMemberTables,
-    page: Array<{ episodeId: string; resolvedOrder: number }>,
+    page: Array<{
+      episodeId: string;
+      resolvedOrder: number;
+      acknowledgedOrder?: number;
+    }>,
   ): Promise<Map<string, Counts>> {
     const rows: Array<Counts> = await database.query(
       getEpisodeMemberCountsSql(tables),
@@ -178,6 +183,9 @@ describePostgres("the episode auto-resolve aggregate query", () => {
         }),
         page.map((entry: { resolvedOrder: number }) => {
           return entry.resolvedOrder;
+        }),
+        page.map((entry: { acknowledgedOrder?: number }) => {
+          return entry.acknowledgedOrder ?? 2;
         }),
       ],
     );
@@ -245,26 +253,31 @@ describePostgres("the episode auto-resolve aggregate query", () => {
         episodeId: allResolved,
         memberCount: 2,
         unresolvedCount: 0,
+        unacknowledgedCount: 0,
       });
       expect(counts.get(mixed)).toEqual({
         episodeId: mixed,
         memberCount: 3,
         unresolvedCount: 2,
+        unacknowledgedCount: 1,
       });
       expect(counts.get(left)).toEqual({
         episodeId: left,
         memberCount: 1,
         unresolvedCount: 0,
+        unacknowledgedCount: 0,
       });
       expect(counts.get(recordGone)).toEqual({
         episodeId: recordGone,
         memberCount: 2,
         unresolvedCount: 0,
+        unacknowledgedCount: 0,
       });
       expect(counts.get(noState)).toEqual({
         episodeId: noState,
         memberCount: 2,
         unresolvedCount: 2,
+        unacknowledgedCount: 2,
       });
       expect(counts.has(empty)).toBe(false);
     });

@@ -14,6 +14,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   isRecordNameAsWritten,
   recordNameInSentence,
@@ -270,6 +271,10 @@ const AlertEpisodeView: FunctionComponent<
             createdAt: true,
             resolvedAt: true,
             alertCount: true,
+            isFlapping: true,
+            flappingDetectedAt: true,
+            flappingResolvedAt: true,
+            reopenCount: true,
             // The What happened card, and who opened it under Created.
             description: true,
             rootCause: true,
@@ -446,6 +451,16 @@ const AlertEpisodeView: FunctionComponent<
 
   const alertCount: number | undefined =
     typeof episode?.alertCount === "number" ? episode.alertCount : undefined;
+  const reopenCount: number =
+    typeof episode?.reopenCount === "number" ? episode.reopenCount : 0;
+  const reopenDescription: string | undefined =
+    reopenCount === 1
+      ? translator.translateText("Reopened once")
+      : reopenCount > 1
+        ? translator.translateTemplate("Reopened {{count}} times", {
+            count: reopenCount.toString(),
+          })
+        : undefined;
 
   /*
    * Who owns the episode, teams first, first in its header. Add owners - the
@@ -539,6 +554,21 @@ const AlertEpisodeView: FunctionComponent<
         </div>
       )}
 
+      {episode?.isFlapping === true && (
+        <div
+          role="status"
+          data-testid="episode-flapping-banner"
+          className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200"
+        >
+          <Pill isMinimal={true} tone={PillTone.Warning} text="Flapping" />
+          <span>
+            {translator.translateText(
+              "Alerts in this episode are repeating rapidly. Auto-resolve is held open for the rule's cooldown and extra reopen notifications are dampened until alerts stabilize.",
+            )}
+          </span>
+        </div>
+      )}
+
       <EventStatBar columns={4} ariaLabel="Episode timing">
         {/*
          * When it was created and by whom, then how long until it was
@@ -593,6 +623,7 @@ const AlertEpisodeView: FunctionComponent<
           label="Alerts"
           icon={IconProp.Alert}
           value={alertCount === undefined ? undefined : alertCount.toString()}
+          description={reopenDescription}
         />
       </EventStatBar>
 

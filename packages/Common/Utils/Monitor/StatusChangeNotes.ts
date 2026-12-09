@@ -408,6 +408,10 @@ export const EPISODE_REOPENED_VIA_API: string =
  * engines): what used to say "Resolved via API." of an incident episode, and
  * nothing of an alert episode.
  */
+export const EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED: string =
+  translationKey("Acknowledged because every incident in it is acknowledged.");
+export const EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED: string =
+  translationKey("Acknowledged because every alert in it is acknowledged.");
 export const EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED: string = translationKey(
   "Resolved because every incident in it is resolved.",
 );
@@ -438,6 +442,8 @@ const STATE_CHANGED_WITH_RECORD_NOTES: ReadonlyArray<StatusChangeNote> = [
   { written: EPISODE_RESOLVED_VIA_API },
   { written: EPISODE_REOPENED_BY_USER },
   { written: EPISODE_REOPENED_VIA_API },
+  { written: EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED },
+  { written: EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED },
   { written: EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED },
   { written: EPISODE_RESOLVED_ALL_ALERTS_RESOLVED },
   { written: EPISODE_RESOLVED_NO_NEW_INCIDENT },
