@@ -330,22 +330,23 @@ and take off roles (Create and Delete Incident Member) but not hand them on.
   in a tooltip the pointer and the keyboard both reach; `?role=loading` hides it, with the state
   actions, until the permission snapshot arrives; an incident's hero never offers it.
 - **The header, by its own width**: the header lays itself out by its own width, beside the side
-  menu (container queries), in production's Inter. For a created and a resolved alert and a
-  created incident at 390, 768, 1024 and 1280px, the exact rows the actions wrap onto, every
-  button inside the header, whole and right-aligned, and the width the header says its actions
-  need beside the pills (`data-actions-beside-from`): narrower, the number and pills, the title
-  on its own line and the actions on theirs under it; from that width, the actions on one row
-  beside the pills and the title under both. The switch happens at exactly that width, not a
-  pixel earlier, and a long title (`?title=long`) reads whole across the header in as many lines
-  as it needs, never cut. All five headers (a new incident, alert and both episodes, and a
-  scheduled maintenance event) in English, German, Persian and Japanese at 390, 768, 1024, 1280
-  and 1440px: the actions beside the pills exactly from the width the header names, never
-  wrapped there or cut, the ⋯ in the top corner, the current state's name whole in the track, the
-  facts on even rows, the AI band's View full report and Show more never overlapping, every
-  word at 4.5:1 or more; and in the dark theme at 1280 and 390px, the dark card with no light
-  panel on it. The AI root cause analysis and a missed start each close the header in a band of
-  their own, and `?role=alert-member` sees an incident's Acknowledge and Resolve locked, each
-  naming the permissions it needs, with no ⋯.
+  menu (container queries), in production's Inter. For a created and a resolved alert, a created
+  alert episode (whose hero offers an alert's four buttons, Declare Incident among them, since
+  #13428) and a created incident at 390, 768, 1024 and 1280px, the exact rows the actions wrap
+  onto, every button inside the header, whole and right-aligned, and the width the header says
+  its actions need beside the pills (`data-actions-beside-from`): narrower, the number and
+  pills, the title on its own line and the actions on theirs under it; from that width, the
+  actions on one row beside the pills and the title under both. The switch happens at exactly
+  that width, not a pixel earlier, and a long title (`?title=long`) reads whole across the
+  header in as many lines as it needs, never cut. All five headers (a new incident, alert and
+  both episodes, and a scheduled maintenance event) in English, German, Persian and Japanese at
+  390, 768, 1024, 1280 and 1440px: the actions beside the pills exactly from the width the
+  header names, never wrapped there or cut, the ⋯ in the top corner, the current state's name
+  whole in the track, the facts on even rows, the AI band's View full report and Show more never
+  overlapping, every word at 4.5:1 or more; and in the dark theme at 1280 and 390px, the dark
+  card with no light panel on it. The AI root cause analysis and a missed start each close the
+  header in a band of their own, and `?role=alert-member` sees an incident's Acknowledge and
+  Resolve locked, each naming the permissions it needs, with no ⋯.
 - **Scheduled maintenance**: every phase's state, duration prefix, actions, overdue notice and
   Starts / Ends / Duration cells with the timezone note; details, feed and resources; Mark as
   Ongoing refreshing in place; `?fail=resend`.
