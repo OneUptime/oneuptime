@@ -215,6 +215,7 @@ import StatusPageForms from "../Utils/StatusPage/StatusPageForms";
 import FormAPI from "./FormAPI";
 import FormRateLimit, {
   FormRateLimitBucket,
+  FormRateLimitFormSource,
 } from "../Middleware/FormRateLimit";
 import resolveClientIp from "../Utils/ClientIp";
 import { PublicFormRequest } from "../../Types/Form/FormFollowUp";
@@ -3090,11 +3091,22 @@ export default class StatusPageAPI extends BaseAPI<
       .getCrudApiPath()
       ?.toString()}${STATUS_PAGE_FORMS_API_PREFIX}`;
 
+    /*
+     * These routes name a form by its id, not its share key, so the
+     * per-form counter keys each form by its :formId: each visitor gets a
+     * bucket per form, as on a form's own link (#13480). Read from
+     * :shareKey, every form of every status page fell in one bucket per
+     * address. The list of a page's forms names none, and counts under
+     * "none". The per-address counter still counts every form together.
+     */
     const formReadLimit: (
       req: ExpressRequest,
       res: ExpressResponse,
       next: NextFunction,
-    ) => Promise<void> = FormRateLimit.getMiddleware(FormRateLimitBucket.Read);
+    ) => Promise<void> = FormRateLimit.getMiddleware(
+      FormRateLimitBucket.Read,
+      FormRateLimitFormSource.FormId,
+    );
 
     const formWriteLimit: (
       req: ExpressRequest,
@@ -3102,6 +3114,7 @@ export default class StatusPageAPI extends BaseAPI<
       next: NextFunction,
     ) => Promise<void> = FormRateLimit.getMiddleware(
       FormRateLimitBucket.Submit,
+      FormRateLimitFormSource.FormId,
     );
 
     /*

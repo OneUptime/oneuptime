@@ -22,8 +22,10 @@ jest.mock("../../../Server/Utils/Logger", () => {
 });
 
 import StatusPageAPI from "../../../Server/API/StatusPageAPI";
+import Redis from "../../../Server/Infrastructure/Redis";
 import FormRateLimit, {
   FormRateLimitBucket,
+  FormRateLimitFormSource,
 } from "../../../Server/Middleware/FormRateLimit";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import FileService from "../../../Server/Services/FileService";
@@ -124,7 +126,8 @@ if (
  * allowlist and hand it to the form's captcha check; what counts each
  * visitor is FormRateLimit, in front of every one of them, through
  * ClientRateLimitCounter, an IPv6 visitor's /64 with it
- * (ClientRateLimitGuard, RateLimitsCountIpv6Networks).
+ * (ClientRateLimitGuard, RateLimitsCountIpv6Networks). It counts each form
+ * by the :formId in its path, a bucket per form for each visitor (#13480).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -1223,5 +1226,215 @@ describe("every forms route is counted per visitor before anything is read", () 
         FormRateLimitBucket.Submit,
       ],
     });
+  });
+
+  /*
+   * The routes name a form by its id and have no :shareKey, so a limiter
+   * reading the share key put every form of every page in one bucket per
+   * visitor (#13480). Each keys its form by the :formId in its path.
+   */
+  it("keys each form by the :formId in its path, never by a share key the routes do not have", () => {
+    const sources: Map<unknown, FormRateLimitFormSource | undefined> =
+      new Map();
+
+    jest.spyOn(FormRateLimit, "getMiddleware").mockImplementation(((
+      _bucket: FormRateLimitBucket,
+      source?: FormRateLimitFormSource,
+    ) => {
+      const limit: (
+        req: ExpressRequest,
+        res: ExpressResponse,
+        next: NextFunction,
+      ) => Promise<void> = async (
+        _req: ExpressRequest,
+        _res: ExpressResponse,
+        next: NextFunction,
+      ): Promise<void> => {
+        next();
+      };
+
+      sources.set(limit, source);
+
+      return limit;
+    }) as never);
+
+    const layers: Array<RouterLayer> = (
+      new StatusPageAPI().getRouter() as unknown as {
+        stack: Array<RouterLayer>;
+      }
+    ).stack;
+
+    const keyedBy: Record<
+      string,
+      Array<FormRateLimitFormSource | undefined>
+    > = {};
+
+    for (const layer of layers) {
+      if (!layer.route || !layer.route.path.startsWith("/status-page/forms")) {
+        continue;
+      }
+
+      const limits: Array<unknown> = layer.route.stack
+        .map((entry: { handle: unknown }): unknown => {
+          return entry.handle;
+        })
+        .filter((handler: unknown): boolean => {
+          return sources.has(handler);
+        });
+
+      for (const method of Object.keys(layer.route.methods)) {
+        keyedBy[`${method.toUpperCase()} ${layer.route.path}`] = limits.map(
+          (limit: unknown): FormRateLimitFormSource | undefined => {
+            return sources.get(limit);
+          },
+        );
+      }
+    }
+
+    // The seven routes, the list of a page's forms among them (it names none).
+    expect(Object.keys(keyedBy)).toHaveLength(7);
+
+    for (const [route, source] of Object.entries(keyedBy)) {
+      expect({ route, source }).toEqual({
+        route,
+        source: [FormRateLimitFormSource.FormId],
+      });
+    }
+  });
+});
+
+/*
+ * The same through the routes themselves, with a Redis that counts (#13480):
+ * two forms of one page are a bucket each for a visitor, both in the
+ * visitor's one per-address counter, and a form id that is not one counts
+ * in the one bucket every such id shares.
+ */
+interface CountingPipeline {
+  incr: (key: string) => CountingPipeline;
+  expire: (key: string, ttlSeconds: number) => CountingPipeline;
+  exec: () => Promise<Array<[null, number]>>;
+}
+
+// INCR and EXPIRE in pipelines, as ClientRateLimitCounter asks.
+function countingRedis(counts: Map<string, number>): {
+  pipeline: () => CountingPipeline;
+} {
+  return {
+    pipeline: (): CountingPipeline => {
+      const results: Array<[null, number]> = [];
+
+      const pipeline: CountingPipeline = {
+        incr: (key: string): CountingPipeline => {
+          const next: number = (counts.get(key) || 0) + 1;
+          counts.set(key, next);
+          results.push([null, next]);
+          return pipeline;
+        },
+        expire: (): CountingPipeline => {
+          results.push([null, 1]);
+          return pipeline;
+        },
+        exec: async (): Promise<Array<[null, number]>> => {
+          return results;
+        },
+      };
+
+      return pipeline;
+    },
+  };
+}
+
+// form:rl:<bucket>:fi:<form>:<visitor>:<window>
+const PER_FORM_KEY: RegExp =
+  /^form:rl:([a-z]+):fi:(k:[0-9a-f-]+|invalid|none):/;
+// form:rl:<bucket>:i:<visitor>:<window>
+const PER_ADDRESS_KEY: RegExp = /^form:rl:([a-z]+):i:/;
+
+describe("each form a status page attaches is counted for a visitor on its own", () => {
+  const getClientMock: ReturnType<typeof jest.fn> =
+    Redis.getClient as unknown as ReturnType<typeof jest.fn>;
+  const isConnectedMock: ReturnType<typeof jest.fn> =
+    Redis.isConnected as unknown as ReturnType<typeof jest.fn>;
+
+  let counts: Map<string, number> = new Map();
+
+  beforeEach(() => {
+    counts = new Map();
+    getClientMock.mockReturnValue(countingRedis(counts));
+    isConnectedMock.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    getClientMock.mockReturnValue(null);
+    isConnectedMock.mockReturnValue(false);
+  });
+
+  // What each per-form counter holds, by bucket and form: "read k:<form id>".
+  function perForm(): Record<string, number> {
+    const found: Record<string, number> = {};
+
+    for (const [key, count] of counts) {
+      const match: RegExpMatchArray | null = key.match(PER_FORM_KEY);
+
+      if (match) {
+        found[`${match[1]} ${match[2]}`] = count;
+      }
+    }
+
+    return found;
+  }
+
+  // What each per-address counter holds, by bucket.
+  function perAddress(): Array<string> {
+    return Array.from(counts.entries())
+      .filter(([key]: [string, number]): boolean => {
+        return PER_ADDRESS_KEY.test(key);
+      })
+      .map(([key, count]: [string, number]): string => {
+        return `${key.match(PER_ADDRESS_KEY)![1]} ${count}`;
+      });
+  }
+
+  it("two forms of one page: a bucket each, and both in the visitor's one per-address counter", async () => {
+    expect(
+      (await send({ port, method: "GET", path: formPath(PAGE_ID, FORM_A) }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await send({ port, method: "GET", path: formPath(PAGE_ID, FORM_C) }))
+        .status,
+    ).toBe(200);
+    await send({
+      port,
+      method: "POST",
+      path: followUpPath(PAGE_ID, FORM_C),
+      body: accessTo(REQUEST_C_ALICE),
+    });
+    // The list of the page's forms names no form.
+    await send({ port, method: "GET", path: listPath(PAGE_ID) });
+
+    expect(perForm()).toEqual({
+      [`read k:${FORM_A.id!.toString()}`]: 1,
+      [`read k:${FORM_C.id!.toString()}`]: 2,
+      "read none": 1,
+    });
+    expect(perAddress()).toEqual(["read 4"]);
+  });
+
+  it("a form id that is not one: the one invalid bucket, whatever it says", async () => {
+    for (const formId of ["not-a-form-id", "%25%25%25", "*"]) {
+      expect(
+        (
+          await send({
+            port,
+            method: "GET",
+            path: `${FORMS_PATH}/${PAGE_ID}/${formId}`,
+          })
+        ).status,
+      ).toBe(404);
+    }
+
+    expect(perForm()).toEqual({ "read invalid": 3 });
+    expect(perAddress()).toEqual(["read 3"]);
   });
 });
