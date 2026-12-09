@@ -18,6 +18,7 @@ import NotificationRuleUpdates, {
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import AcknowledgedStateUtil from "../../../Utils/AcknowledgedState";
+import { STATE_CHANGED_BY_EPISODE } from "../../../Utils/Monitor/StatusChangeNotes";
 import ArrayUtil from "../../../Utils/Array";
 import FeedMarkdown, {
   MarkdownText,
@@ -43,6 +44,7 @@ import WorkspaceNotificationRuleService, {
   WorkspaceMarkdownNotificationOfMany,
 } from "../../Services/WorkspaceNotificationRuleService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import EpisodeAutoAcknowledge from "../Episode/EpisodeAutoAcknowledge";
 import InvestigationGrader from "../AI/SRE/InvestigationGrader";
 import FormFollowUp from "../Form/FormFollowUp";
 import logger, { LogAttributes } from "../Logger";
@@ -275,6 +277,7 @@ export default class AlertStatesChange {
         projectId: data.projectId,
         target: target,
         moved: moved,
+        rootCause: data.rootCause,
       }).catch((error: unknown) => {
         logger.error(
           `Could not finish what follows ${moved.length} alerts moved together into a new state: ${error}`,
@@ -962,12 +965,32 @@ export default class AlertStatesChange {
     projectId: ObjectID;
     target: TargetState;
     moved: Array<MovedAlert>;
+    rootCause: string;
   }): Promise<void> {
     const alertIds: Array<ObjectID> = data.moved.map(
       (alert: MovedAlert): ObjectID => {
         return alert.alertId;
       },
     );
+
+    /*
+     * Roll up acknowledgement to any open alert episodes containing these
+     * alerts (#13511). Skipped when the alerts moved because their episode
+     * cascaded down (STATE_CHANGED_BY_EPISODE).
+     */
+    if (
+      data.target.isAcknowledged &&
+      data.rootCause !== STATE_CHANGED_BY_EPISODE
+    ) {
+      await this.quietly(data.projectId, null, async (): Promise<void> => {
+        await EpisodeAutoAcknowledge.acknowledgeAlertEpisodesIfAllAlertsAcknowledged(
+          {
+            projectId: data.projectId,
+            alertIds: alertIds,
+          },
+        );
+      });
+    }
 
     // First, so a channel hears of the move as soon as it can. Never throws.
     await this.tellOwnChannels({

@@ -68,6 +68,8 @@ import Exception from "../../Types/Exception/Exception";
 import IncidentAlertService from "./IncidentAlertService";
 import ResolvedStateUtil from "../../Utils/ResolvedState";
 import AcknowledgedStateUtil from "../../Utils/AcknowledgedState";
+import EpisodeAutoAcknowledge from "../Utils/Episode/EpisodeAutoAcknowledge";
+import { STATE_CHANGED_BY_EPISODE } from "../../Utils/Monitor/StatusChangeNotes";
 import { StateListType } from "../../Utils/StateOrder";
 import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
@@ -707,6 +709,13 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
       states: incidentStates,
       stateId: createdItem.incidentStateId,
     });
+    const previousStateWasAcknowledged: boolean =
+      AcknowledgedStateUtil.isAcknowledged({
+        list: StateListType.IncidentState,
+        states: incidentStates,
+        stateId:
+          onCreate.carryForward.statusTimelineBeforeThisStatus?.incidentStateId,
+      });
 
     /*
      * The project's first incident or alert a person answered (issue
@@ -836,6 +845,34 @@ export class Service extends ProjectReferencesService<IncidentStateTimeline> {
           {
             projectId: createdItem.projectId?.toString(),
             incidentId: createdItem.incidentId?.toString(),
+          } as LogAttributes,
+        );
+      });
+    }
+
+    /*
+     * Roll up acknowledgement to any open incident episodes containing this
+     * incident (#13511): once every incident in an episode is acknowledged (or
+     * resolved), acknowledge the episode immediately so its on-call policy
+     * stops paging. Fire-and-forget: never blocks or fails the state change.
+     */
+    if (
+      !createdItem.endsAt &&
+      isAcknowledged &&
+      !previousStateWasAcknowledged &&
+      createdItem.rootCause !== STATE_CHANGED_BY_EPISODE
+    ) {
+      EpisodeAutoAcknowledge.acknowledgeIncidentEpisodesIfAllIncidentsAcknowledged(
+        {
+          projectId: projectId,
+          incidentIds: [incidentId],
+        },
+      ).catch((error: Error) => {
+        logger.error(
+          `Auto-acknowledging incident episodes after incident acknowledged failed: ${error}`,
+          {
+            projectId: projectId.toString(),
+            incidentId: incidentId.toString(),
           } as LogAttributes,
         );
       });

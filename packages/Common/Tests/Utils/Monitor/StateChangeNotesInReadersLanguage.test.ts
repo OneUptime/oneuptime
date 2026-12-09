@@ -8,6 +8,8 @@ import StatusChangeCauseWording, {
   INCIDENT_AUTO_RESOLVED,
 } from "../../../Utils/Monitor/StatusChangeCauseWording";
 import {
+  EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+  EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
   EPISODE_ACKNOWLEDGED_BY_USER,
   EPISODE_ACKNOWLEDGED_VIA_API,
   EPISODE_REOPENED_BY_NEW_ALERT,
@@ -177,6 +179,14 @@ const WRITTEN: ReadonlyArray<Written> = [
   { writer: "IncidentEpisodeService", stored: EPISODE_RESOLVED_VIA_API },
   { writer: "IncidentEpisodeService", stored: EPISODE_REOPENED_BY_USER },
   { writer: "IncidentEpisodeService", stored: EPISODE_REOPENED_VIA_API },
+  {
+    writer: "IncidentEpisode AutoAcknowledge",
+    stored: EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+  },
+  {
+    writer: "AlertEpisode AutoAcknowledge",
+    stored: EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+  },
   {
     writer: "IncidentEpisode AutoResolve",
     stored: EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,

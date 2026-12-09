@@ -976,13 +976,24 @@ class IncidentGroupingEngineServiceClass {
 
       if (newEpisode && newEpisode.id) {
         if (incidentsWaiting.length > 0) {
-          // Every incident that waited, then this one.
-          await this.addWaitingIncidentsToNewEpisode({
-            incident: incident,
-            incidentsWaiting: incidentsWaiting,
+          /*
+           * Hold the episode's membership lock while every waiting incident
+           * AND the triggering open incident are inserted, so auto-acknowledge
+           * and auto-resolve never inspect a half-populated episode.
+           */
+          await EpisodeMembershipLock.run({
+            kind: EpisodeMembershipLockKind.Incident,
             episodeId: newEpisode.id,
-            rule: rule,
-            postWorkspaceNotificationLater: postAfterRelease,
+            work: async (): Promise<void> => {
+              // Every incident that waited, then this one.
+              await this.addWaitingIncidentsToNewEpisode({
+                incident: incident,
+                incidentsWaiting: incidentsWaiting,
+                episodeId: newEpisode.id!,
+                rule: rule,
+                postWorkspaceNotificationLater: postAfterRelease,
+              });
+            },
           });
         } else {
           // Add incident to new episode

@@ -58,6 +58,8 @@ import StateChangePostJSON, {
 import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
+import EpisodeAutoAcknowledge from "../Utils/Episode/EpisodeAutoAcknowledge";
+import { STATE_CHANGED_BY_EPISODE } from "../../Utils/Monitor/StatusChangeNotes";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
 import OnCallAcknowledgementTimeout from "../Utils/OnCall/OnCallAcknowledgementTimeout";
 import FindBy from "../Types/Database/FindBy";
@@ -557,11 +559,17 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
       alertId: createdItem.alertId,
     });
 
-    // Whether the alert was resolved in the state before this one.
+    // Whether the alert was resolved or acknowledged in the state before this one.
     const previousAlertStateId: ObjectID | undefined =
       onCreate.carryForward.statusTimelineBeforeThisStatus?.alertStateId;
     const wasResolved: boolean = previousAlertStateId
       ? await AlertStateService.isResolvedAlertState({
+          projectId: createdItem.projectId!,
+          alertStateId: previousAlertStateId,
+        })
+      : false;
+    const wasAcknowledged: boolean = previousAlertStateId
+      ? await AlertStateService.isAcknowledgedAlertState({
           projectId: createdItem.projectId!,
           alertStateId: previousAlertStateId,
         })
@@ -759,6 +767,34 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
       }).catch((error: Error) => {
         logger.error(
           `Resolving linked incidents after alert resolved failed: ${error}`,
+          {
+            projectId: projectId.toString(),
+            alertId: alertId.toString(),
+          } as LogAttributes,
+        );
+      });
+    }
+
+    /*
+     * Roll up acknowledgement to any open alert episodes containing this alert
+     * (#13511): once every alert in an episode is acknowledged (or resolved),
+     * acknowledge the episode immediately so its on-call policy stops paging.
+     * Skipped when this change came from an episode cascade to avoid redundant
+     * work and lock-order inversion. Fire-and-forget: never blocks or fails
+     * the alert state change.
+     */
+    if (
+      !createdItem.endsAt &&
+      isAcknowledged &&
+      !wasAcknowledged &&
+      createdItem.rootCause !== STATE_CHANGED_BY_EPISODE
+    ) {
+      EpisodeAutoAcknowledge.acknowledgeAlertEpisodesIfAllAlertsAcknowledged({
+        projectId: projectId,
+        alertIds: [alertId],
+      }).catch((error: Error) => {
+        logger.error(
+          `Auto-acknowledging alert episodes after alert acknowledged failed: ${error}`,
           {
             projectId: projectId.toString(),
             alertId: alertId.toString(),
