@@ -2329,8 +2329,21 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     };
   }, [fetchExceptions, holdsReads]);
 
+  /*
+   * The chart's reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its bars, or says why it has none, and ends the
+   * chart's loading (#13476).
+   */
+  const histogramReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
+
   // Fetch histogram (occurrences over time, split by handled/unhandled)
   const fetchHistogram: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++histogramReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return histogramReadSequenceRef.current === sequence;
+    };
+
     setHistogramLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2416,6 +2429,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         "/telemetry/exceptions/histogram",
         payload,
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
         []) as unknown as Array<HistogramBucket>;
       setHistogramBuckets(buckets);
@@ -2425,13 +2443,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       );
       setHistogramError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the chart's own card says why it has no bars.
       setHistogramBuckets([]);
       setHistogramBucketIntervalMs(undefined);
       setHistogramBucketTimezone(undefined);
       setHistogramError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setHistogramLoading(false);
+      // Only the newest read ends the loading: the chart waits for its answer.
+      if (isNewest()) {
+        setHistogramLoading(false);
+      }
     }
   }, [
     timeRange,
@@ -2444,28 +2469,39 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     exclusions,
   ]);
 
+  // The read of the chart as it is now, for a row's action (fetchExceptionsRef).
+  const fetchHistogramRef: React.MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(fetchHistogram);
+  fetchHistogramRef.current = fetchHistogram;
+
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      /*
+       * The split exceptions' fingerprints could not be read for this list:
+       * the chart's card says so, with Try again, rather than counting
+       * nothing as if there were nothing (#11116).
+       */
+      if (splitScopeError) {
+        setHistogramBuckets([]);
+        setHistogramBucketIntervalMs(undefined);
+        setHistogramBucketTimezone(undefined);
+        setHistogramError(
+          isRetryingSplitFingerprints ? undefined : splitScopeError,
+        );
+        setHistogramLoading(isRetryingSplitFingerprints);
+      } else {
+        void fetchHistogram();
+      }
     }
 
     /*
-     * The split exceptions' fingerprints could not be read for this list:
-     * the chart's card says so, with Try again, rather than counting
-     * nothing as if there were nothing (#11116).
+     * As the list's: once the chart changes, its reads are held or the
+     * viewer is gone, a read still out is for a chart no longer shown, and
+     * its answer is dropped.
      */
-    if (splitScopeError) {
-      setHistogramBuckets([]);
-      setHistogramBucketIntervalMs(undefined);
-      setHistogramBucketTimezone(undefined);
-      setHistogramError(
-        isRetryingSplitFingerprints ? undefined : splitScopeError,
-      );
-      setHistogramLoading(isRetryingSplitFingerprints);
-      return;
-    }
-
-    void fetchHistogram();
+    return () => {
+      histogramReadSequenceRef.current++;
+    };
   }, [
     fetchHistogram,
     holdsReads,
@@ -2561,12 +2597,25 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [services, translator.language]);
 
   /*
+   * The facets' reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its counts, or says why it has none, and ends the
+   * sidebar's loading (#13476).
+   */
+  const facetReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
+
+  /*
    * Fetch facets from the backend. Counts come from ClickHouse aggregation
    * over the current time window; resource facet values are resolved from
    * the Postgres source-of-truth so every project resource appears in the
    * sidebar (and search hits the full list, not just the loaded subset).
    */
   const fetchFacets: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++facetReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return facetReadSequenceRef.current === sequence;
+    };
+
     setFacetLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2656,6 +2705,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           },
         ),
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       const answer: FacetCountAnswer = mergeFacetCountAnswers(
         parts,
         responses.map(
@@ -2668,13 +2722,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       setTimedOutFacets(answer.timedOutFacets);
       setFacetError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setFacetLoading(false);
-      setHaveFacetsAnswered(true);
+      /*
+       * Only the newest read ends the loading and counts as the facets'
+       * answer, which lets the chips' names be looked up
+       * (haveFacetsAnswered): an older one's names never reach the sidebar.
+       */
+      if (isNewest()) {
+        setFacetLoading(false);
+        setHaveFacetsAnswered(true);
+      }
     }
   }, [
     timeRange,
@@ -2689,21 +2754,29 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   ]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      // As the chart: the sidebar says its counts could not load (#11116).
+      if (splitScopeError) {
+        setFacetData({});
+        setTimedOutFacets([]);
+        setFacetError(
+          isRetryingSplitFingerprints ? undefined : splitScopeError,
+        );
+        setFacetLoading(isRetryingSplitFingerprints);
+        setHaveFacetsAnswered(true);
+      } else {
+        void fetchFacets();
+      }
     }
 
-    // As the chart: the sidebar says its counts could not load (#11116).
-    if (splitScopeError) {
-      setFacetData({});
-      setTimedOutFacets([]);
-      setFacetError(isRetryingSplitFingerprints ? undefined : splitScopeError);
-      setFacetLoading(isRetryingSplitFingerprints);
-      setHaveFacetsAnswered(true);
-      return;
-    }
-
-    void fetchFacets();
+    /*
+     * As the list's: once the facets change, their reads are held or the
+     * viewer is gone, a read still out is for a sidebar no longer shown,
+     * and its answer is dropped.
+     */
+    return () => {
+      facetReadSequenceRef.current++;
+    };
   }, [fetchFacets, holdsReads, splitScopeError, isRetryingSplitFingerprints]);
 
   const [errorClassFacetValues, setErrorClassFacetValues] = useState<
@@ -3588,13 +3661,13 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   /*
    * Resolve or Reopen, Archive or Unarchive in each row's ⋯ menu, as the
    * exception's page offers them; the list and its chart are read again
-   * after each, the list as it is by then (fetchExceptionsRef).
+   * after each, as they are by then (fetchExceptionsRef, fetchHistogramRef).
    */
   const exceptionRowActions: Array<ActionButtonSchema<TelemetryException>> = [
     ...getExceptionRowActions({
       onChanged: (): void => {
         void fetchExceptionsRef.current();
-        void fetchHistogram();
+        void fetchHistogramRef.current();
       },
     }),
     // Assign to me, when it is not the reader's already.

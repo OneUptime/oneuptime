@@ -123,6 +123,10 @@ import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
+import {
+  FacetValue,
+  HistogramBucket,
+} from "../../../UI/Components/TelemetryViewer/types";
 import ProjectUtil from "../../../UI/Utils/Project";
 
 const NOW: Date = new Date("2026-09-28T12:00:00.000Z");
@@ -938,14 +942,15 @@ describe("the Unresolved page asks whether the project has any exception only of
   });
 });
 
-describe("REGRESSION #13476: only the newest read of the list shown lands on it", () => {
+describe("REGRESSION #13476: only the newest read lands on the list, the chart and the facets", () => {
   /*
    * Two quick filter changes put two reads of the list out at once, and
    * each landed as it came back: the older one, back last, put its rows -
    * for a filter no longer selected - and their total over the newer
-   * list's, or put its error in their place. The Split toggle's count and
+   * list's, or put its error in their place. The chart's bars and the
+   * facets' counts were read the same way. The Split toggle's count and
    * the Error Class counts already dropped an answer for a list no longer
-   * shown (isCancelled); now the list's own read does too.
+   * shown (isCancelled); now the list, the chart and the facets do too.
    */
 
   // A read of the list's page, out until the test answers it.
@@ -1041,6 +1046,138 @@ describe("REGRESSION #13476: only the newest read of the list shown lands on it"
     return held.map((read: HeldListRead): unknown => {
       return read.query["exceptionType"];
     });
+  }
+
+  // A request of the chart or the facets, out until the test answers it.
+  interface HeldPost {
+    body: Record<string, unknown>;
+    answer: (data: Record<string, unknown>) => Promise<void>;
+    fail: (message: string) => Promise<void>;
+  }
+
+  /*
+   * From now on each request to `path` waits for the test to answer it, in
+   * whatever order it likes. Every other request answers as before.
+   */
+  function holdPosts(path: string): Array<HeldPost> {
+    const held: Array<HeldPost> = [];
+    const fallback: ((...args: Array<any>) => any) | undefined =
+      postMock.getMockImplementation();
+
+    postMock.mockImplementation((args: unknown): Promise<unknown> => {
+      const request: { url: unknown; data: Record<string, unknown> } = args as {
+        url: unknown;
+        data: Record<string, unknown>;
+      };
+
+      if (!String(request.url).endsWith(path)) {
+        return fallback!(args);
+      }
+
+      return new Promise<unknown>(
+        (
+          resolve: (value: unknown) => void,
+          reject: (reason: Error) => void,
+        ): void => {
+          held.push({
+            body: request.data,
+            answer: async (data: Record<string, unknown>): Promise<void> => {
+              await act(async () => {
+                resolve({ data: data });
+              });
+              await settle();
+            },
+            fail: async (message: string): Promise<void> => {
+              await act(async () => {
+                reject(new Error(message));
+              });
+              await settle();
+            },
+          });
+        },
+      );
+    });
+
+    return held;
+  }
+
+  function heldCharts(): Array<HeldPost> {
+    return holdPosts("/telemetry/exceptions/histogram");
+  }
+
+  function heldFacets(): Array<HeldPost> {
+    return holdPosts("/telemetry/exceptions/facets");
+  }
+
+  // A search, submitted: one change.
+  async function searchFor(text: string): Promise<void> {
+    await act(async () => {
+      viewerProps.onSearchChange(text);
+    });
+    await act(async () => {
+      viewerProps.onSearchSubmit();
+    });
+    await settle();
+  }
+
+  function searchedFor(held: Array<HeldPost>): Array<unknown> {
+    return held.map((request: HeldPost): unknown => {
+      return request.body["messageSearchText"];
+    });
+  }
+
+  function bars(count: number): Array<HistogramBucket> {
+    return [{ time: "2026-09-28T11:00:00.000Z", series: "unhandled", count }];
+  }
+
+  function typeCounts(type: string, count: number): Array<FacetValue> {
+    return [{ value: type, count }];
+  }
+
+  // A row its menu can change: one with an id.
+  function clickableRow(): TelemetryException {
+    const row: TelemetryException = exceptionOf(
+      "RangeError",
+      "x is out of range",
+    );
+    row.id = new ObjectID("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    return row;
+  }
+
+  // Resolve, clicked in a row's menu, its write out until `write` resolves.
+  interface HeldResolve {
+    write: Deferred;
+    isDone: () => boolean;
+  }
+
+  async function resolveWithWriteHeld(
+    row: TelemetryException,
+  ): Promise<HeldResolve> {
+    const write: Deferred = defer();
+    let isDone: boolean = false;
+    updateByIdMock.mockImplementation(async () => {
+      await write.promise;
+    });
+    const resolve: any = viewerProps
+      .renderRow(row)
+      .props.actionButtons.find((button: { title: string }): boolean => {
+        return button.title === "Resolve";
+      });
+    await act(async () => {
+      void resolve.onClick(
+        row,
+        (): void => {
+          isDone = true;
+        },
+        (): void => {},
+      );
+    });
+    return {
+      write,
+      isDone: (): boolean => {
+        return isDone;
+      },
+    };
   }
 
   test("two quick filter changes, the older read back last: the list keeps the newer one's rows and their total", async () => {
@@ -1158,33 +1295,11 @@ describe("REGRESSION #13476: only the newest read of the list shown lands on it"
     const held: Array<HeldListRead> = holdListReads();
     await openAt("");
 
-    const clicked: TelemetryException = exceptionOf(
-      "RangeError",
-      "x is out of range",
-    );
-    clicked.id = new ObjectID("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    const clicked: TelemetryException = clickableRow();
     await held[0]!.answer([clicked], 1);
 
     // Resolve, in the row's menu: its write is out.
-    const write: Deferred = defer();
-    updateByIdMock.mockImplementation(async () => {
-      await write.promise;
-    });
-    const resolve: any = viewerProps
-      .renderRow(clicked)
-      .props.actionButtons.find((button: { title: string }): boolean => {
-        return button.title === "Resolve";
-      });
-    let isDone: boolean = false;
-    await act(async () => {
-      void resolve.onClick(
-        clicked,
-        (): void => {
-          isDone = true;
-        },
-        (): void => {},
-      );
-    });
+    const resolve: HeldResolve = await resolveWithWriteHeld(clicked);
 
     // Meanwhile, a filter.
     await filterByType("TypeError");
@@ -1192,11 +1307,11 @@ describe("REGRESSION #13476: only the newest read of the list shown lands on it"
 
     // The write is back, and the list is read again.
     await act(async () => {
-      write.resolve();
+      resolve.write.resolve();
     });
     await settle();
 
-    expect(isDone).toBe(true);
+    expect(resolve.isDone()).toBe(true);
     expect(updateByIdMock).toHaveBeenCalledTimes(1);
     // Before the fix: read again without the filter, as the list it was clicked on.
     expect(typesAskedFor(held)).toEqual([undefined, "TypeError", "TypeError"]);
@@ -1206,5 +1321,178 @@ describe("REGRESSION #13476: only the newest read of the list shown lands on it"
 
     expect(shownMessages()).toEqual(["x is undefined"]);
     expect(viewerProps.totalCount).toBe(1);
+  });
+
+  test("two quick searches, the older chart read back last: the chart keeps the newer one's bars", async () => {
+    await openAt("");
+    const charts: Array<HeldPost> = heldCharts();
+
+    await searchFor("timeout");
+    await searchFor("deadlock");
+
+    // Both out at once.
+    expect(searchedFor(charts)).toEqual(["timeout", "deadlock"]);
+
+    await charts[1]!.answer({ buckets: bars(3) });
+
+    expect(viewerProps.histogramBuckets).toEqual(bars(3));
+
+    // Before the fix: the older search's bars.
+    await charts[0]!.answer({ buckets: bars(12) });
+
+    expect(viewerProps.histogramBuckets).toEqual(bars(3));
+    expect(viewerProps.histogramLoading).toBe(false);
+    expect(viewerProps.histogramError).toBeUndefined();
+  });
+
+  test("two quick searches, the older facets read back last: the sidebar keeps the newer one's counts", async () => {
+    await openAt("");
+    const facets: Array<HeldPost> = heldFacets();
+
+    await searchFor("timeout");
+    await searchFor("deadlock");
+
+    // Both out at once.
+    expect(searchedFor(facets)).toEqual(["timeout", "deadlock"]);
+
+    await facets[1]!.answer({
+      facets: { exceptionType: typeCounts("DeadlockError", 3) },
+    });
+
+    expect(viewerProps.facetData["exceptionType"]).toEqual(
+      typeCounts("DeadlockError", 3),
+    );
+
+    // Before the fix: the older search's counts, and the facet it timed out on.
+    await facets[0]!.answer({
+      facets: { exceptionType: typeCounts("TimeoutError", 12) },
+      timedOutFacets: ["environment"],
+    });
+
+    expect(viewerProps.facetData["exceptionType"]).toEqual(
+      typeCounts("DeadlockError", 3),
+    );
+    expect(viewerProps.timedOutFacets).toEqual([]);
+    expect(viewerProps.facetLoading).toBe(false);
+    expect(viewerProps.facetError).toBeUndefined();
+  });
+
+  test("the older chart and facets reads failing while the newer ones are out: no error, and both read as loading until the newer ones land", async () => {
+    await openAt("");
+    const charts: Array<HeldPost> = heldCharts();
+    const facets: Array<HeldPost> = heldFacets();
+
+    await searchFor("timeout");
+    await searchFor("deadlock");
+
+    // Before the fix: each said why it failed, and stopped loading.
+    await charts[0]!.fail("The chart could not be read");
+    await facets[0]!.fail("The facets could not be read");
+
+    expect(viewerProps.histogramError).toBeUndefined();
+    expect(viewerProps.histogramLoading).toBe(true);
+    expect(viewerProps.facetError).toBeUndefined();
+    expect(viewerProps.facetLoading).toBe(true);
+
+    await charts[1]!.answer({ buckets: bars(3) });
+    await facets[1]!.answer({
+      facets: { exceptionType: typeCounts("DeadlockError", 3) },
+    });
+
+    expect(viewerProps.histogramBuckets).toEqual(bars(3));
+    expect(viewerProps.histogramLoading).toBe(false);
+    expect(viewerProps.facetData["exceptionType"]).toEqual(
+      typeCounts("DeadlockError", 3),
+    );
+    expect(viewerProps.facetLoading).toBe(false);
+  });
+
+  test("a change whose reads are held - a `@service:` token waiting for its names - drops the chart and facets reads still out for the list before it", async () => {
+    await openAt("");
+    const charts: Array<HeldPost> = heldCharts();
+    const facets: Array<HeldPost> = heldFacets();
+
+    await searchFor("timeout");
+    expect(charts).toHaveLength(1);
+    expect(facets).toHaveLength(1);
+
+    // The new reads wait for the service names: none goes out.
+    serviceListGate = defer();
+    await searchFor("timeout @service:checkout-api");
+
+    expect(charts).toHaveLength(1);
+    expect(facets).toHaveLength(1);
+
+    // Before the fix: the bars and the counts of every service.
+    await charts[0]!.answer({ buckets: bars(12) });
+    await facets[0]!.answer({
+      facets: { exceptionType: typeCounts("TimeoutError", 12) },
+    });
+
+    expect(viewerProps.histogramBuckets).toEqual([]);
+    expect(viewerProps.facetData["exceptionType"]).toBeUndefined();
+
+    // The names are in: the new reads go out, for the one service, and land.
+    await act(async () => {
+      serviceListGate!.resolve();
+    });
+    await settle();
+
+    expect(charts).toHaveLength(2);
+    expect(charts[1]!.body["serviceIds"]).toEqual([SERVICE_ID]);
+    expect(facets).toHaveLength(2);
+    expect(facets[1]!.body["serviceIds"]).toEqual([SERVICE_ID]);
+
+    await charts[1]!.answer({ buckets: bars(2) });
+    await facets[1]!.answer({
+      facets: { exceptionType: typeCounts("TimeoutError", 2) },
+    });
+
+    expect(viewerProps.histogramBuckets).toEqual(bars(2));
+    expect(viewerProps.histogramLoading).toBe(false);
+    expect(viewerProps.facetData["exceptionType"]).toEqual(
+      typeCounts("TimeoutError", 2),
+    );
+    expect(viewerProps.facetLoading).toBe(false);
+  });
+
+  test("a row's Resolve, its write back after a filter change, reads the chart the filter shows, and the filter's own chart read back last never replaces it", async () => {
+    const rows: Array<HeldListRead> = holdListReads();
+    await openAt("");
+    const clicked: TelemetryException = clickableRow();
+    await rows[0]!.answer([clicked], 1);
+    const charts: Array<HeldPost> = heldCharts();
+
+    // Resolve, in the row's menu: its write is out.
+    const resolve: HeldResolve = await resolveWithWriteHeld(clicked);
+
+    // Meanwhile, a filter: the chart is read for it.
+    await filterByType("TypeError");
+    expect(
+      charts.map((request: HeldPost): unknown => {
+        return request.body["exceptionTypes"];
+      }),
+    ).toEqual([["TypeError"]]);
+
+    // The write is back, and the chart is read again.
+    await act(async () => {
+      resolve.write.resolve();
+    });
+    await settle();
+
+    expect(resolve.isDone()).toBe(true);
+    // Before the fix: read again without the filter, as the chart it was clicked on.
+    expect(
+      charts.map((request: HeldPost): unknown => {
+        return request.body["exceptionTypes"];
+      }),
+    ).toEqual([["TypeError"], ["TypeError"]]);
+
+    await charts[1]!.answer({ buckets: bars(1) });
+    // Before the fix: the bars from before Resolve.
+    await charts[0]!.answer({ buckets: bars(5) });
+
+    expect(viewerProps.histogramBuckets).toEqual(bars(1));
+    expect(viewerProps.histogramLoading).toBe(false);
   });
 });
