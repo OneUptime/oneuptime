@@ -109,6 +109,7 @@ class CustomNotificationChannel extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
     type: TableColumnType.ShortText,
+    allowedValues: Object.values(CustomChannelTransport),
     canReadOnRelationQuery: false,
     description:
       "How OneUptime delivers pages to this channel: HTTP webhook or MQTT broker.",

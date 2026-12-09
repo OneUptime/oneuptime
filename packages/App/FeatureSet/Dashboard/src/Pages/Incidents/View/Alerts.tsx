@@ -74,75 +74,61 @@ const IncidentViewAlerts: FunctionComponent<
   const [refreshToggle, setRefreshToggle] = useState<boolean>(false);
 
   /*
-   * Relations are only joined one level deep, so an alert's current state,
-   * severity and monitor cannot be selected through the link row - they are
-   * looked up here by id.
+   * Relations are only joined one level deep, so an alert's current state
+   * cannot be selected through the link row - it is looked up here by id.
    */
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
-  const [alertSeverities, setAlertSeverities] = useState<AlertSeverity[]>([]);
-  const [monitorsById, setMonitorsById] = useState<Record<string, Monitor>>({});
+
+  /*
+   * The linked alerts' severity and monitor, read on the alerts themselves.
+   * A link row reads of its alert only what every reader of the link reads
+   * - its number, title and state - and the link is read by incident roles
+   * who may read no alert, and follows the incident's labels and owners,
+   * not the alert's. An alert's severity and monitor are the alert's own:
+   * the server refuses a read of the links that asks for them. Read from
+   * the alerts, they follow the alert's own read (labels, owners, privacy),
+   * as an episode's members do (FetchEpisodeMembers), and come with the
+   * severity's name and color and the monitor's name, as the alerts list
+   * shows them.
+   */
+  const [linkedAlertsById, setLinkedAlertsById] = useState<
+    Record<string, Alert>
+  >({});
 
   useEffect(() => {
-    const fetchLookups: () => Promise<void> = async (): Promise<void> => {
+    const fetchStates: () => Promise<void> = async (): Promise<void> => {
       const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
       if (!projectId) {
         return;
       }
 
-      const [statesResult, severitiesResult]: [
-        ListResult<AlertState> | null,
-        ListResult<AlertSeverity> | null,
-      ] = await Promise.all([
-        ModelAPI.getList<AlertState>({
-          modelType: AlertState,
-          query: {
-            projectId: projectId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            color: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }).catch(() => {
-          return null;
-        }),
-        ModelAPI.getList<AlertSeverity>({
-          modelType: AlertSeverity,
-          query: {
-            projectId: projectId,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            color: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }).catch(() => {
-          return null;
-        }),
-      ]);
-
-      if (statesResult) {
-        setAlertStates(statesResult.data);
-      }
-      if (severitiesResult) {
-        setAlertSeverities(severitiesResult.data);
+      try {
+        const result: ListResult<AlertState> =
+          await ModelAPI.getList<AlertState>({
+            modelType: AlertState,
+            query: {
+              projectId: projectId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              name: true,
+              color: true,
+              order: true,
+            },
+            sort: {
+              order: SortOrder.Ascending,
+            },
+          });
+        setAlertStates(result.data);
+      } catch {
+        // Silently fail - states just won't show
       }
     };
 
-    void fetchLookups();
+    void fetchStates();
   }, []);
 
   const getStateById: (
@@ -159,21 +145,15 @@ const IncidentViewAlerts: FunctionComponent<
     });
   };
 
-  const getSeverityById: (
-    severityId: ObjectID | string | undefined,
-  ) => AlertSeverity | undefined = (
-    severityId: ObjectID | string | undefined,
-  ): AlertSeverity | undefined => {
-    if (!severityId) {
-      return undefined;
-    }
-    const severityIdStr: string = severityId.toString();
-    return alertSeverities.find((severity: AlertSeverity) => {
-      return severity._id?.toString() === severityIdStr;
-    });
+  const getLinkedAlert: (item: IncidentAlert) => Alert | undefined = (
+    item: IncidentAlert,
+  ): Alert | undefined => {
+    const alertId: string = item.alert?._id?.toString() || "";
+
+    return alertId ? linkedAlertsById[alertId] : undefined;
   };
 
-  const loadMonitorsForLinks: (links: Array<IncidentAlert>) => void = (
+  const loadLinkedAlerts: (links: Array<IncidentAlert>) => void = (
     links: Array<IncidentAlert>,
   ): void => {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
@@ -186,7 +166,7 @@ const IncidentViewAlerts: FunctionComponent<
     const seen: Set<string> = new Set<string>();
 
     for (const link of links) {
-      const idStr: string = link.alert?.monitorId?.toString() || "";
+      const idStr: string = link.alert?._id?.toString() || "";
       if (idStr && !seen.has(idStr)) {
         seen.add(idStr);
         ids.push(new ObjectID(idStr));
@@ -197,8 +177,8 @@ const IncidentViewAlerts: FunctionComponent<
       return;
     }
 
-    ModelAPI.getList<Monitor>({
-      modelType: Monitor,
+    ModelAPI.getList<Alert>({
+      modelType: Alert,
       query: {
         projectId: projectId,
         _id: new Includes(ids),
@@ -207,21 +187,29 @@ const IncidentViewAlerts: FunctionComponent<
       skip: 0,
       select: {
         _id: true,
-        name: true,
+        alertSeverity: {
+          _id: true,
+          name: true,
+          color: true,
+        },
+        monitor: {
+          _id: true,
+          name: true,
+        },
       },
       sort: {},
     })
-      .then((result: ListResult<Monitor>) => {
-        const next: Record<string, Monitor> = {};
-        for (const monitor of result.data) {
-          if (monitor._id) {
-            next[monitor._id.toString()] = monitor;
+      .then((result: ListResult<Alert>) => {
+        const next: Record<string, Alert> = {};
+        for (const alert of result.data) {
+          if (alert._id) {
+            next[alert._id.toString()] = alert;
           }
         }
-        setMonitorsById(next);
+        setLinkedAlertsById(next);
       })
       .catch(() => {
-        // Silently ignore if caller lacks monitor read permission.
+        // A reader who may not read alerts sees no severity or monitor.
       });
   };
 
@@ -303,7 +291,7 @@ const IncidentViewAlerts: FunctionComponent<
         noItemsMessage="No alerts are linked to this incident."
         showRefreshButton={true}
         onFetchSuccess={(data: Array<IncidentAlert>) => {
-          loadMonitorsForLinks(data);
+          loadLinkedAlerts(data);
         }}
         actionButtons={[
           {
@@ -397,17 +385,17 @@ const IncidentViewAlerts: FunctionComponent<
             },
           },
           {
+            // The alert, to find its severity among the alerts read (getLinkedAlert).
             field: {
               alert: {
-                alertSeverityId: true,
+                _id: true,
               },
             },
             title: "Severity",
             type: FieldType.Element,
             getElement: (item: IncidentAlert): ReactElement => {
-              const severity: AlertSeverity | undefined = getSeverityById(
-                item.alert?.alertSeverityId,
-              );
+              const severity: AlertSeverity | undefined =
+                getLinkedAlert(item)?.alertSeverity;
               if (!severity) {
                 return <TableEmptyValue />;
               }
@@ -424,30 +412,28 @@ const IncidentViewAlerts: FunctionComponent<
               );
             },
             getExportValue: (item: IncidentAlert): string => {
-              return getSeverityById(item.alert?.alertSeverityId)?.name || "";
+              return getLinkedAlert(item)?.alertSeverity?.name || "";
             },
           },
           {
+            // The alert, to find its monitor among the alerts read (getLinkedAlert).
             field: {
               alert: {
-                monitorId: true,
+                _id: true,
               },
             },
             title: "Monitor",
             type: FieldType.Element,
             getElement: (item: IncidentAlert): ReactElement => {
-              const monitorId: string = item.alert?.monitorId?.toString() || "";
-              const monitor: Monitor | undefined = monitorId
-                ? monitorsById[monitorId]
-                : undefined;
+              const monitor: Monitor | undefined =
+                getLinkedAlert(item)?.monitor;
               if (!monitor) {
                 return <TableEmptyValue />;
               }
               return <MonitorElement monitor={monitor} />;
             },
             getExportValue: (item: IncidentAlert): string => {
-              const monitorId: string = item.alert?.monitorId?.toString() || "";
-              return (monitorId && monitorsById[monitorId]?.name) || "";
+              return getLinkedAlert(item)?.monitor?.name || "";
             },
           },
           {

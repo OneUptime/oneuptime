@@ -106,6 +106,29 @@ const CREDENTIAL_SETTINGS: Array<string> = [
 ];
 
 /*
+ * Records read as a whole table that hold no credentials, but that a write
+ * names only when its caller may read their table all the same, as it names
+ * a setting that holds credentials (isHeldToTableRead): more roles may write
+ * the record that names one than may read them, and what the record does
+ * with one it names is more than show its name.
+ *
+ * A status page names the forms it shows (StatusPage.forms, #13478). The
+ * roles that may edit a status page may write that list, and the status
+ * page roles among them may read no form; while a form a status page names
+ * takes requests from the page's visitors - and, when it asks its visitors
+ * to sign in, from whoever may sign in to the page (StatusPageForms) - each
+ * one an incident, an alert or a maintenance event that may page someone,
+ * which is why building a form is kept from a domain's member tier (Form).
+ * So a status page names only the forms its editor may read, as the
+ * Dashboard's picker offers them, and keeps one it names already.
+ *
+ * Unlike a setting that holds credentials, they are named by a workflow's
+ * step as the Project Admin it acts as (isReadWithheldFromWorkflow is the
+ * credentials' alone). By table name.
+ */
+const NAMED_ONLY_BY_TABLE_READERS: Array<string> = ["Form"];
+
+/*
  * THE RECORDS A WRITE NAMES ARE RECORDS ITS CALLER MAY READ.
  *
  * A create or an update that names records - in a list (the monitors an
@@ -149,6 +172,9 @@ const CREDENTIAL_SETTINGS: Array<string> = [
  * too, and a write names one only when its caller may read that table
  * (CREDENTIAL_SETTINGS, isHeldToTableRead) - never through a workflow's
  * step, which holds no read of them.
+ * So are the forms a status page shows, which hold no credentials and
+ * which a workflow's step names as the Project Admin it acts as
+ * (NAMED_ONLY_BY_TABLE_READERS).
  * The parent a model is read through, even when it is a list (an
  * announcement's status pages), is the parent rule's
  * (CreatePermission.checkParentPermission,
@@ -321,8 +347,8 @@ export default class RelationListPermission {
   /*
    * Whether a write that names records of `modelType` is held to its
    * caller's read of them: records read one by one (isReadPerRecord), and
-   * the settings that hold credentials, read as a whole table
-   * (isHeldToTableRead).
+   * the settings that hold credentials and the forms a status page shows,
+   * read as a whole table (isHeldToTableRead).
    */
   public static isNamedOnlyWhenRead(modelType: DatabaseBaseModelType): boolean {
     return (
@@ -332,11 +358,22 @@ export default class RelationListPermission {
   }
 
   /*
-   * Whether `modelType` is one of the settings that hold credentials
-   * (CREDENTIAL_SETTINGS): a write names one of its records only when its
-   * caller may read its table.
+   * Whether a write names one of `modelType`'s records only when its caller
+   * may read its table: a setting that holds credentials
+   * (CREDENTIAL_SETTINGS), or a form a status page shows
+   * (NAMED_ONLY_BY_TABLE_READERS).
    */
   public static isHeldToTableRead(modelType: DatabaseBaseModelType): boolean {
+    const tableName: string = new modelType().tableName || "";
+
+    return (
+      CREDENTIAL_SETTINGS.includes(tableName) ||
+      NAMED_ONLY_BY_TABLE_READERS.includes(tableName)
+    );
+  }
+
+  // Whether `modelType` is one of the settings that hold credentials (CREDENTIAL_SETTINGS).
+  public static isCredentialSetting(modelType: DatabaseBaseModelType): boolean {
     return CREDENTIAL_SETTINGS.includes(new modelType().tableName || "");
   }
 
@@ -346,8 +383,17 @@ export default class RelationListPermission {
   }
 
   /*
+   * The records held to their table's read that hold no credentials, by
+   * table name (NAMED_ONLY_BY_TABLE_READERS).
+   */
+  public static getTablesNamedOnlyByTheirReaders(): Array<string> {
+    return [...NAMED_ONLY_BY_TABLE_READERS];
+  }
+
+  /*
    * Whether `props` may read `modelType`'s table at all, as a write that
-   * names a setting that holds credentials asks it (isHeldToTableRead):
+   * names a setting that holds credentials, or a form, asks it
+   * (isHeldToTableRead):
    * OneUptime and master admins may; a workflow's step may not read a
    * setting that holds credentials (isReadWithheldFromWorkflow); anyone else
    * holds one of the table's read permissions, or its read wildcard, and no
@@ -418,7 +464,7 @@ export default class RelationListPermission {
   ): boolean {
     return (
       WorkflowPrincipal.isWorkflow(props) &&
-      RelationListPermission.isHeldToTableRead(modelType)
+      RelationListPermission.isCredentialSetting(modelType)
     );
   }
 
@@ -740,8 +786,8 @@ export default class RelationListPermission {
    * nothing needs looking up: a caller who reads every record of the named
    * model, or who holds no read of it and no block with labels on it, on a
    * write whose service checks its references in the project itself. A
-   * caller who holds no read of a setting that holds credentials
-   * (isHeldToTableRead) may name none of them. A malformed id names no
+   * caller who holds no read of a setting that holds credentials, or of
+   * forms (isHeldToTableRead), may name none of them. A malformed id names no
    * record and is not looked up. The records every project may name
    * (SHARED_RECORD_QUERIES) are reachable to anyone a block with no labels
    * does not keep from the model altogether.
@@ -768,9 +814,10 @@ export default class RelationListPermission {
     const isReader: boolean = tableRead.isReader;
 
     /*
-     * A setting that holds credentials is named only by a caller who may
-     * read its table (CREDENTIAL_SETTINGS): one who may not names none of
-     * them, wherever they are.
+     * A setting that holds credentials, or a form a status page shows, is
+     * named only by a caller who may read its table (CREDENTIAL_SETTINGS,
+     * NAMED_ONLY_BY_TABLE_READERS): one who may not names none of them,
+     * wherever they are.
      */
     if (
       !isReader &&

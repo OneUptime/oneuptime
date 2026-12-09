@@ -95,6 +95,8 @@ const NOT_SECRETS: Record<string, string> = {
   "DataStore.storeKey": "what names the store among the project's stores",
   "DataStoreFinding.findingKey":
     "what names the finding among a store's findings, worked out from where it is",
+  "Incident.alertIncidentGroupingKey":
+    "what the alert incident rule that declared the incident groups later alerts into it by, worked out from their fields as an episode's grouping key is (#13428)",
   "IncidentEpisode.groupingKey":
     "what the grouping rule grouped the episode's incidents by, worked out from their fields",
   "IncidentMeasurement.key": "the name the measurement is charted under",

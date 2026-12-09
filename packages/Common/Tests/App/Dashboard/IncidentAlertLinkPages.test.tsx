@@ -7,7 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -22,7 +22,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * bulk action included - resolves the other side's current state from a
  * separate state list (relations are only joined one level deep), exports
  * real values to CSV, and - on the alert page - that "Declare Incident" is
- * gated on both permissions it needs. The link dialog itself is covered in
+ * gated on both permissions it needs. On the incident page, the linked
+ * alerts' severity and monitor are read on the alerts themselves, once the
+ * table has its rows: they are the alert's own, not labels a link row reads
+ * (#13428 asked for them through the link, and the server refused the
+ * page's whole read). The link dialog itself is covered in
  * IncidentAlertLinkDialog.test.tsx.
  */
 
@@ -69,10 +73,12 @@ import IncidentViewAlerts from "../../../../App/FeatureSet/Dashboard/src/Pages/I
 import AlertViewIncidents from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/View/Incidents";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
+import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Project from "../../../Models/DatabaseModels/Project";
 import User from "../../../Models/DatabaseModels/User";
 import Route from "../../../Types/API/Route";
@@ -290,9 +296,10 @@ describe("the linked alerts and incidents pages", () => {
   });
 
   describe("an incident's Linked Alerts", () => {
+    // It reads the alert states as it opens, and nothing else.
     const openIncidentAlertsPage: () => Promise<CapturedTableProps> =
       async (): Promise<CapturedTableProps> => {
-        return openPage(IncidentViewAlerts, 2);
+        return openPage(IncidentViewAlerts, 1);
       };
 
     beforeEach(() => {
@@ -524,6 +531,175 @@ describe("the linked alerts and incidents pages", () => {
 
         expect(typeof column["getExportValue"]).toBe("function");
       }
+    });
+
+    describe("each linked alert's severity and monitor", () => {
+      const ALERT_ID: string = OTHER_ID;
+      // An alert the read of the alerts leaves out: private, or kept from the reader by a label.
+      const UNREAD_ALERT_ID: string = "0193c0de-3333-4aaa-8bbb-000000000006";
+      const SEVERITY_ID: string = "0193c0de-3333-4aaa-8bbb-000000000007";
+      const MONITOR_ID: string = "0193c0de-3333-4aaa-8bbb-000000000008";
+
+      type LinkToFunction = (alertId: string) => IncidentAlert;
+
+      // A row as the table reads it: the alert through the link, by its labels.
+      const linkTo: LinkToFunction = (alertId: string): IncidentAlert => {
+        const alert: Alert = new Alert();
+        alert._id = alertId;
+        alert.title = "Database is down";
+
+        const link: IncidentAlert = new IncidentAlert();
+        link.alert = alert;
+        return link;
+      };
+
+      // The alert as the read of the alerts returns it.
+      const alertAsRead: () => Alert = (): Alert => {
+        const severity: AlertSeverity = new AlertSeverity();
+        severity._id = SEVERITY_ID;
+        severity.name = "Critical";
+        severity.color = new Color("#ff0000");
+
+        const monitor: Monitor = new Monitor();
+        monitor._id = MONITOR_ID;
+        monitor.name = "Checkout API";
+
+        const alert: Alert = new Alert();
+        alert._id = ALERT_ID;
+        alert.alertSeverity = severity;
+        alert.monitor = monitor;
+        return alert;
+      };
+
+      const alertRequests: () => Array<any> = (): Array<any> => {
+        return getListMock.mock.calls
+          .map((call: Array<any>): any => {
+            return call[0];
+          })
+          .filter((request: any): boolean => {
+            return request.modelType === Alert;
+          });
+      };
+
+      const latestTable: () => CapturedTableProps = (): CapturedTableProps => {
+        return capturedTables[capturedTables.length - 1]!;
+      };
+
+      type FetchRowsFunction = (
+        table: CapturedTableProps,
+        links: Array<IncidentAlert>,
+      ) => Promise<void>;
+
+      // What the table hands the page once it has read its rows.
+      const fetchRows: FetchRowsFunction = async (
+        table: CapturedTableProps,
+        links: Array<IncidentAlert>,
+      ): Promise<void> => {
+        await act(async () => {
+          table["onFetchSuccess"](links, links.length);
+        });
+      };
+
+      test("are read on the alerts themselves, each once, once the table has its rows - never through the link", async () => {
+        const table: CapturedTableProps = await openIncidentAlertsPage();
+
+        const alertFields: Array<string> = (
+          table["columns"] as Array<Record<string, any>>
+        ).flatMap((column: Record<string, any>): Array<string> => {
+          return Object.keys(column["field"]["alert"] || {});
+        });
+
+        expect(alertFields).not.toContain("alertSeverityId");
+        expect(alertFields).not.toContain("monitorId");
+        expect(alertRequests()).toHaveLength(0);
+
+        await fetchRows(table, [
+          linkTo(ALERT_ID),
+          linkTo(UNREAD_ALERT_ID),
+          linkTo(ALERT_ID),
+          new IncidentAlert(),
+        ]);
+
+        await waitFor(() => {
+          expect(alertRequests()).toHaveLength(1);
+        });
+
+        const request: any = alertRequests()[0];
+
+        expect(request.query.projectId.toString()).toBe(PROJECT_ID);
+        expect(
+          request.query._id.values.map((id: ObjectID): string => {
+            return id.toString();
+          }),
+        ).toEqual([ALERT_ID, UNREAD_ALERT_ID]);
+        expect(request.limit).toBe(2);
+        expect(request.select).toEqual({
+          _id: true,
+          alertSeverity: { _id: true, name: true, color: true },
+          monitor: { _id: true, name: true },
+        });
+      });
+
+      test("show once read, and a quiet dash for an alert the reader may not read", async () => {
+        getListMock.mockImplementation(
+          async (request: any): Promise<unknown> => {
+            return request.modelType === Alert
+              ? listResult([alertAsRead()])
+              : listResult([makeState(AlertState)]);
+          },
+        );
+
+        const table: CapturedTableProps = await openIncidentAlertsPage();
+        const link: IncidentAlert = linkTo(ALERT_ID);
+        const unread: IncidentAlert = linkTo(UNREAD_ALERT_ID);
+
+        await fetchRows(table, [link, unread]);
+
+        await waitFor(() => {
+          expect(exportCell(latestTable(), "Severity", link)).toBe("Critical");
+        });
+
+        const latest: CapturedTableProps = latestTable();
+
+        expect(renderCell(latest, "Severity", link)).toContain("Critical");
+        expect(renderCell(latest, "Monitor", link)).toContain("Checkout API");
+        expect(exportCell(latest, "Monitor", link)).toBe("Checkout API");
+
+        for (const title of ["Severity", "Monitor"]) {
+          expect(renderCell(latest, title, unread)).toBe(QUIET_DASH_TEXT);
+          expect(renderCell(latest, title, new IncidentAlert())).toBe(
+            QUIET_DASH_TEXT,
+          );
+          expect(exportCell(latest, title, unread)).toBe("");
+        }
+      });
+
+      test("show a quiet dash to a reader who may not read alerts, and the rest of the row still reads", async () => {
+        getListMock.mockImplementation(
+          async (request: any): Promise<unknown> => {
+            if (request.modelType === Alert) {
+              throw new Error("You do not have permission to read this Alert.");
+            }
+
+            return listResult([makeState(AlertState)]);
+          },
+        );
+
+        const table: CapturedTableProps = await openIncidentAlertsPage();
+        const link: IncidentAlert = linkTo(ALERT_ID);
+
+        await fetchRows(table, [link]);
+
+        await waitFor(() => {
+          expect(alertRequests()).toHaveLength(1);
+        });
+
+        const latest: CapturedTableProps = latestTable();
+
+        expect(renderCell(latest, "Severity", link)).toBe(QUIET_DASH_TEXT);
+        expect(renderCell(latest, "Monitor", link)).toBe(QUIET_DASH_TEXT);
+        expect(renderCell(latest, "Title", link)).toBe("Database is down");
+      });
     });
 
     test("opens the alert from a row", async () => {
