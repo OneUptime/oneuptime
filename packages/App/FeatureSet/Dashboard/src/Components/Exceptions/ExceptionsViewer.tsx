@@ -2178,8 +2178,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     texts: hashedAddressSearchTexts,
   });
 
+  /*
+   * Bumped by every read of the list, when the list it was sent for is no
+   * longer the one shown (below), and on unmount: a read's answer - its
+   * rows, their total, why it failed - lands only while no newer read has
+   * started (#13476). Two reads out at once, after two quick filter
+   * changes, landed in the order they came back: the older one, landing
+   * last, put its rows for a filter no longer selected over the newer
+   * list's, or its error.
+   */
+  const listReadSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
+
   // Fetch exceptions
   const fetchExceptions: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++listReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return listReadSequenceRef.current === sequence;
+    };
+
     setIsLoading(true);
     setError("");
     const readWindow: InBetween<Date> =
@@ -2195,17 +2211,39 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           select: EXCEPTION_LIST_SELECT,
           sort: getExceptionListSortOrder(sort) as never,
         });
+
+      if (!isNewest()) {
+        return;
+      }
+
       setExceptions(result.data || []);
       setListWindow(readWindow);
       setListQuery(query);
       setTotalCount(result.count);
       setHasListAnswered(true);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       setError(API.getFriendlyMessage(err));
     } finally {
-      setIsLoading(false);
+      // Only the newest read ends the loading: the list waits for its answer.
+      if (isNewest()) {
+        setIsLoading(false);
+      }
     }
   }, [query, page, pageSize, sort, timeRange]);
+
+  /*
+   * The read of the list as it is now. A row's Resolve, Archive or Assign
+   * to me reads the list again once its write is back, from the render it
+   * was clicked in: had a filter moved the list on meanwhile, that render's
+   * read, the newest, would put the last list's rows back.
+   */
+  const fetchExceptionsRef: React.MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(fetchExceptions);
+  fetchExceptionsRef.current = fetchExceptions;
 
   /*
    * The page's affected users and trend charts, in one request once its
@@ -2275,15 +2313,37 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [exceptions]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      void fetchExceptions();
     }
 
-    void fetchExceptions();
+    /*
+     * The list changed - its query, page, size or order - or its reads are
+     * held, or the viewer is gone: a read still out is for a list no longer
+     * shown, and its answer is dropped, as the Split toggle's count and the
+     * Error Class counts drop theirs (isCancelled), even while the new
+     * list's read waits to go out.
+     */
+    return () => {
+      listReadSequenceRef.current++;
+    };
   }, [fetchExceptions, holdsReads]);
+
+  /*
+   * The chart's reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its bars, or says why it has none, and ends the
+   * chart's loading (#13476).
+   */
+  const histogramReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
 
   // Fetch histogram (occurrences over time, split by handled/unhandled)
   const fetchHistogram: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++histogramReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return histogramReadSequenceRef.current === sequence;
+    };
+
     setHistogramLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2369,6 +2429,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         "/telemetry/exceptions/histogram",
         payload,
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
         []) as unknown as Array<HistogramBucket>;
       setHistogramBuckets(buckets);
@@ -2378,13 +2443,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       );
       setHistogramError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the chart's own card says why it has no bars.
       setHistogramBuckets([]);
       setHistogramBucketIntervalMs(undefined);
       setHistogramBucketTimezone(undefined);
       setHistogramError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setHistogramLoading(false);
+      // Only the newest read ends the loading: the chart waits for its answer.
+      if (isNewest()) {
+        setHistogramLoading(false);
+      }
     }
   }, [
     timeRange,
@@ -2397,28 +2469,39 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     exclusions,
   ]);
 
+  // The read of the chart as it is now, for a row's action (fetchExceptionsRef).
+  const fetchHistogramRef: React.MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(fetchHistogram);
+  fetchHistogramRef.current = fetchHistogram;
+
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      /*
+       * The split exceptions' fingerprints could not be read for this list:
+       * the chart's card says so, with Try again, rather than counting
+       * nothing as if there were nothing (#11116).
+       */
+      if (splitScopeError) {
+        setHistogramBuckets([]);
+        setHistogramBucketIntervalMs(undefined);
+        setHistogramBucketTimezone(undefined);
+        setHistogramError(
+          isRetryingSplitFingerprints ? undefined : splitScopeError,
+        );
+        setHistogramLoading(isRetryingSplitFingerprints);
+      } else {
+        void fetchHistogram();
+      }
     }
 
     /*
-     * The split exceptions' fingerprints could not be read for this list:
-     * the chart's card says so, with Try again, rather than counting
-     * nothing as if there were nothing (#11116).
+     * As the list's: once the chart changes, its reads are held or the
+     * viewer is gone, a read still out is for a chart no longer shown, and
+     * its answer is dropped.
      */
-    if (splitScopeError) {
-      setHistogramBuckets([]);
-      setHistogramBucketIntervalMs(undefined);
-      setHistogramBucketTimezone(undefined);
-      setHistogramError(
-        isRetryingSplitFingerprints ? undefined : splitScopeError,
-      );
-      setHistogramLoading(isRetryingSplitFingerprints);
-      return;
-    }
-
-    void fetchHistogram();
+    return () => {
+      histogramReadSequenceRef.current++;
+    };
   }, [
     fetchHistogram,
     holdsReads,
@@ -2514,12 +2597,25 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [services, translator.language]);
 
   /*
+   * The facets' reads, numbered as the list's are (listReadSequenceRef):
+   * only the newest lands its counts, or says why it has none, and ends the
+   * sidebar's loading (#13476).
+   */
+  const facetReadSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
+
+  /*
    * Fetch facets from the backend. Counts come from ClickHouse aggregation
    * over the current time window; resource facet values are resolved from
    * the Postgres source-of-truth so every project resource appears in the
    * sidebar (and search hits the full list, not just the loaded subset).
    */
   const fetchFacets: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++facetReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return facetReadSequenceRef.current === sequence;
+    };
+
     setFacetLoading(true);
 
     const dateRange: InBetween<Date> =
@@ -2609,6 +2705,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           },
         ),
       );
+
+      if (!isNewest()) {
+        return;
+      }
+
       const answer: FacetCountAnswer = mergeFacetCountAnswers(
         parts,
         responses.map(
@@ -2621,13 +2722,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       setTimedOutFacets(answer.timedOutFacets);
       setFacetError(undefined);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
-      setFacetLoading(false);
-      setHaveFacetsAnswered(true);
+      /*
+       * Only the newest read ends the loading and counts as the facets'
+       * answer, which lets the chips' names be looked up
+       * (haveFacetsAnswered): an older one's names never reach the sidebar.
+       */
+      if (isNewest()) {
+        setFacetLoading(false);
+        setHaveFacetsAnswered(true);
+      }
     }
   }, [
     timeRange,
@@ -2642,21 +2754,29 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   ]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      // As the chart: the sidebar says its counts could not load (#11116).
+      if (splitScopeError) {
+        setFacetData({});
+        setTimedOutFacets([]);
+        setFacetError(
+          isRetryingSplitFingerprints ? undefined : splitScopeError,
+        );
+        setFacetLoading(isRetryingSplitFingerprints);
+        setHaveFacetsAnswered(true);
+      } else {
+        void fetchFacets();
+      }
     }
 
-    // As the chart: the sidebar says its counts could not load (#11116).
-    if (splitScopeError) {
-      setFacetData({});
-      setTimedOutFacets([]);
-      setFacetError(isRetryingSplitFingerprints ? undefined : splitScopeError);
-      setFacetLoading(isRetryingSplitFingerprints);
-      setHaveFacetsAnswered(true);
-      return;
-    }
-
-    void fetchFacets();
+    /*
+     * As the list's: once the facets change, their reads are held or the
+     * viewer is gone, a read still out is for a sidebar no longer shown,
+     * and its answer is dropped.
+     */
+    return () => {
+      facetReadSequenceRef.current++;
+    };
   }, [fetchFacets, holdsReads, splitScopeError, isRetryingSplitFingerprints]);
 
   const [errorClassFacetValues, setErrorClassFacetValues] = useState<
@@ -3541,20 +3661,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   /*
    * Resolve or Reopen, Archive or Unarchive in each row's ⋯ menu, as the
    * exception's page offers them; the list and its chart are read again
-   * after each.
+   * after each, as they are by then (fetchExceptionsRef, fetchHistogramRef).
    */
   const exceptionRowActions: Array<ActionButtonSchema<TelemetryException>> = [
     ...getExceptionRowActions({
       onChanged: (): void => {
-        void fetchExceptions();
-        void fetchHistogram();
+        void fetchExceptionsRef.current();
+        void fetchHistogramRef.current();
       },
     }),
     // Assign to me, when it is not the reader's already.
     ...getExceptionAssignmentRowActions({
       currentUserId: UserUtil.getUserId(),
       onChanged: (): void => {
-        void fetchExceptions();
+        void fetchExceptionsRef.current();
       },
     }),
   ];
