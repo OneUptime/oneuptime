@@ -24,7 +24,12 @@ import { JSONValue } from "../JSON";
  * reader of these columns treats it as nothing set (no allowlist, no custom
  * code, no token). A switch with no declared default is off when it holds
  * nothing, so false is its default as well, as the dashboard's switches read
- * it (ModelSwitchUtil.getColumnBooleanDefault).
+ * it (ModelSwitchUtil.getColumnBooleanDefault). A list of related records
+ * (TableColumnType.EntityArray, a many-to-many relation such as the forms a
+ * status page attaches) starts with none attached, so the empty list is its
+ * default as well: what the dashboard writes when it takes the last one off,
+ * and what TypeORM makes of null too (it removes every row of the join
+ * table for either).
  *
  * The comparison is exact. A value of another type ("false" for false, "14"
  * for 14) or a blank line where nothing is expected is not the default, and
@@ -136,6 +141,11 @@ export const isPlanGatedColumnDefault: (
 
     if (metadata.type === TableColumnType.Boolean) {
       return value === false;
+    }
+
+    // A list of related records with none attached (see the top of this file).
+    if (metadata.type === TableColumnType.EntityArray) {
+      return Array.isArray(value) && value.length === 0;
     }
 
     return value === "" && EMPTY_TEXT_COLUMN_TYPES.includes(metadata.type);

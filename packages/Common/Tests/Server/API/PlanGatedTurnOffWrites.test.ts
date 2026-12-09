@@ -116,6 +116,8 @@ const RECORD_ID: ObjectID = new ObjectID(
 
 let currentPlan: PlanType = PlanType.Free;
 let writes: Array<Record<string, unknown>> = [];
+// Rows written by save(): a write of a list of related records (#13478).
+let saves: Array<Record<string, unknown>> = [];
 let stored: Record<string, unknown> = {};
 
 const dashboardApi: BaseAPI<Dashboard, DashboardServiceType> = new BaseAPI<
@@ -210,6 +212,12 @@ const stubRepository: (
       writes.push(written);
       return { affected: 1 };
     },
+    save: async (
+      row: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> => {
+      saves.push(row);
+      return row;
+    },
   } as never);
 };
 
@@ -242,6 +250,7 @@ beforeEach(() => {
   setTestBillingEnabled(true);
   currentPlan = PlanType.Free;
   writes = [];
+  saves = [];
   stored = {};
 
   getJestSpyOn(logger, "error").mockImplementation((): void => {
@@ -540,6 +549,34 @@ describe("a status page a Growth trial left with paid features on, on a project 
       put(statusPageApi, { isReportEnabled: "maybe" }),
     ).rejects.toThrow("isReportEnabled must be true or false.");
     expect(writes).toEqual([]);
+  });
+});
+
+/*
+ * The forms a status page attaches (#13478): a list of related records in a
+ * join table, which save() writes. The Forms card writes the whole list,
+ * the empty one once the last form goes. Below Growth that write was refused
+ * ("needs the Growth plan"): the rule knew null as nothing attached, not
+ * the empty list. That attaching one still needs Growth is pinned at the
+ * column check (PlanGatedTurnOff): through this route, the update first
+ * asks the database whether the form is the project's.
+ */
+describe("a status page's forms, which a Growth trial left attached", () => {
+  test("all come off on every plan, as the Forms card writes it: the empty list is saved", async () => {
+    for (const plan of PLANS) {
+      currentPlan = plan;
+      saves = [];
+
+      expect([plan, await put(statusPageApi, { forms: [] })]).toEqual([
+        plan,
+        "saved",
+      ]);
+      expect(
+        saves.map((row: Record<string, unknown>): unknown => {
+          return row["forms"];
+        }),
+      ).toEqual([[]]);
+    }
   });
 });
 

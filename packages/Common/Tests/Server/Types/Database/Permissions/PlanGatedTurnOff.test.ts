@@ -47,6 +47,7 @@ import {
 } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import type { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
+import type { RelationMetadataArgs } from "typeorm/metadata-args/RelationMetadataArgs";
 
 /*
  * A paid feature can always be switched off, on any plan.
@@ -70,6 +71,14 @@ import type { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArg
  *   - anything else needs the plan, and below it is refused with the plan's
  *     name;
  *   - with billing off (every self-hosted install), nothing is refused.
+ *
+ * A plan-gated list of related records - the forms a status page attaches
+ * (#13478) - is no column: TypeORM keeps it as a many-to-many relation, its
+ * records in a join table. Every record starts with none attached, so that
+ * is its default: the empty list, which the dashboard writes when it takes
+ * the last one off, or null, which TypeORM takes alike (both remove every
+ * row of the join table). It declares no default of its own, and has no
+ * column default to agree with. Attaching one is the feature on.
  *
  * Analytics models carry no column-level plan gates today. Their column
  * check (AnalyticsDatabase/ModelPermission) holds the same rule all the
@@ -112,6 +121,10 @@ const PROJECT_ID: ObjectID = new ObjectID(
   "5a000000-0000-4000-8000-000000000001",
 );
 const USER_ID: ObjectID = new ObjectID("5a000000-0000-4000-8000-000000000002");
+// A record a plan-gated list attaches: a form, for a status page's forms.
+const ATTACHED_RECORD_ID: ObjectID = new ObjectID(
+  "5a000000-0000-4000-8000-000000000003",
+);
 
 type ModelType = { new (): BaseModel };
 
@@ -167,31 +180,71 @@ const isPlanAtLeast: (required: PlanType, current: PlanType) => boolean = (
   );
 };
 
-// The column's @Column options, as TypeORM was told them.
+// The column's @Column options, as TypeORM was told them, if it has any.
+const findTypeOrmColumn: (
+  gated: GatedColumn,
+) => ColumnMetadataArgs | undefined = (
+  gated: GatedColumn,
+): ColumnMetadataArgs | undefined => {
+  return getMetadataArgsStorage().columns.find(
+    (candidate: ColumnMetadataArgs): boolean => {
+      return (
+        candidate.target === gated.modelType &&
+        candidate.propertyName === gated.column
+      );
+    },
+  );
+};
+
 const getTypeOrmColumn: (gated: GatedColumn) => ColumnMetadataArgs = (
   gated: GatedColumn,
 ): ColumnMetadataArgs => {
-  const args: ColumnMetadataArgs | undefined =
-    getMetadataArgsStorage().columns.find(
-      (candidate: ColumnMetadataArgs): boolean => {
-        return (
-          candidate.target === gated.modelType &&
-          candidate.propertyName === gated.column
-        );
-      },
-    );
+  const args: ColumnMetadataArgs | undefined = findTypeOrmColumn(gated);
 
   if (!args) {
-    throw new Error(`${gated.label} has no TypeORM @Column metadata`);
+    throw new Error(
+      `${gated.label} has no TypeORM @Column metadata, and is no list of related records (TableColumnType.EntityArray)`,
+    );
   }
 
   return args;
+};
+
+// The relation TypeORM was told the property is, if any.
+const findTypeOrmRelation: (
+  gated: GatedColumn,
+) => RelationMetadataArgs | undefined = (
+  gated: GatedColumn,
+): RelationMetadataArgs | undefined => {
+  return getMetadataArgsStorage().relations.find(
+    (candidate: RelationMetadataArgs): boolean => {
+      return (
+        candidate.target === gated.modelType &&
+        candidate.propertyName === gated.column
+      );
+    },
+  );
+};
+
+// A list of related records (the forms a status page attaches), not a column.
+const isListOfRelatedRecords: (gated: GatedColumn) => boolean = (
+  gated: GatedColumn,
+): boolean => {
+  return gated.metadata.type === TableColumnType.EntityArray;
 };
 
 // The values that put the column back to its default.
 const getDefaultValues: (gated: GatedColumn) => Array<unknown> = (
   gated: GatedColumn,
 ): Array<unknown> => {
+  /*
+   * None attached: the empty list the dashboard writes when it takes the
+   * last one off, or null, which TypeORM takes alike.
+   */
+  if (isListOfRelatedRecords(gated)) {
+    return [[], null];
+  }
+
   const defaultValue: unknown = gated.metadata.defaultValue;
 
   if (defaultValue !== undefined && defaultValue !== null) {
@@ -210,6 +263,9 @@ const getFeatureValue: (gated: GatedColumn) => unknown = (
   const defaultValue: unknown = gated.metadata.defaultValue;
 
   switch (gated.metadata.type) {
+    // One record attached, by id, as the dashboard writes it.
+    case TableColumnType.EntityArray:
+      return [ATTACHED_RECORD_ID.toString()];
     case TableColumnType.Boolean:
       return !(defaultValue === true);
     case TableColumnType.Number:
@@ -401,6 +457,8 @@ describe("the plan-gated columns", () => {
       "Project.telemetryRetentionConfig",
       "Service.retainTelemetryDataForDays",
       "Form.ipWhitelist",
+      // A list of related records, not a column (#13478).
+      "StatusPage.forms",
     ]) {
       expect(labels).toContain(expected);
     }
@@ -411,6 +469,26 @@ describe("the plan-gated columns", () => {
   test.each(GATED_COLUMN_CASES)(
     "%s: its default is one the database holds too",
     (_label: string, gated: GatedColumn) => {
+      /*
+       * A list of related records: a many-to-many relation, whose records
+       * sit in a join table, and no column of its own. Every record starts
+       * with none there: that is its default, and it declares no other.
+       */
+      if (isListOfRelatedRecords(gated)) {
+        expect([gated.label, findTypeOrmRelation(gated)?.relationType]).toEqual(
+          [gated.label, "many-to-many"],
+        );
+        expect([gated.label, findTypeOrmColumn(gated)]).toEqual([
+          gated.label,
+          undefined,
+        ]);
+        expect([gated.label, gated.metadata.defaultValue]).toEqual([
+          gated.label,
+          undefined,
+        ]);
+        return;
+      }
+
       const typeOrm: ColumnMetadataArgs = getTypeOrmColumn(gated);
       const defaultValue: unknown = gated.metadata.defaultValue;
 
@@ -588,6 +666,60 @@ describe("on OneUptime Cloud (billing on)", () => {
     expect(new Project().getTableColumnMetadata("requireSsoForLogin")).toEqual(
       expect.objectContaining({ defaultValue: false }),
     );
+  });
+
+  /*
+   * The first plan-gated list of related records (#13478): a project below
+   * Growth - a trial ended, a move to a lower plan - takes its status page's
+   * forms off, and cannot attach one. The Forms card writes the whole list,
+   * the empty one once the last form goes; an update that takes the last
+   * entry off its list (listChanges) is checked as that same write.
+   */
+  test("a status page's forms: on Free every form comes off (an update) or none is attached (a create), and attaching one needs Growth", () => {
+    const forms: GatedColumn | undefined = GATED_COLUMNS.find(
+      (gated: GatedColumn): boolean => {
+        return gated.label === "StatusPage.forms";
+      },
+    );
+
+    expect(forms).toBeDefined();
+
+    for (const requestType of [
+      DatabaseRequestType.Update,
+      DatabaseRequestType.Create,
+    ]) {
+      for (const value of [[], null]) {
+        expect([
+          requestType,
+          value,
+          checkWrite({
+            gated: forms!,
+            requestType,
+            plan: PlanType.Free,
+            value,
+          }),
+        ]).toEqual([requestType, value, "allowed"]);
+      }
+
+      const oneAttached: Array<string> = [ATTACHED_RECORD_ID.toString()];
+
+      expect(
+        checkWrite({
+          gated: forms!,
+          requestType,
+          plan: PlanType.Free,
+          value: oneAttached,
+        }),
+      ).toBe(refusalFor(PlanType.Growth));
+      expect(
+        checkWrite({
+          gated: forms!,
+          requestType,
+          plan: PlanType.Growth,
+          value: oneAttached,
+        }),
+      ).toBe("allowed");
+    }
   });
 });
 
