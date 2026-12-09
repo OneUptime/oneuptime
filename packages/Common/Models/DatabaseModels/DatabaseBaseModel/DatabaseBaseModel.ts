@@ -1038,11 +1038,32 @@ export default class DatabaseBaseModel extends BaseEntity {
     return Text.pascalCaseToDashes(this.tableName as string);
   }
 
+  /*
+   * JSON.stringify calls a value's toJSON with the value's key, so a value
+   * that holds a model class (a table's modelType, a form's props) calls this
+   * with a key and no model type. The class turns into its name rather than
+   * throwing: Jest's workers send a failed assertion's values to the parent
+   * as JSON, and a throw here reported "Test suite failed to run" in place of
+   * the assertion's diff (#13483). A call with a model and its type is
+   * unchanged.
+   */
+  public static toJSON(key: string): string;
   public static toJSON(
     model: DatabaseBaseModel,
     modelType: DatabaseBaseModelType,
-  ): JSONObject {
-    const json: JSONObject = this.toJSONObject(model, modelType);
+  ): JSONObject;
+  public static toJSON(
+    model: DatabaseBaseModel | string,
+    modelType?: DatabaseBaseModelType,
+  ): JSONObject | string {
+    if (typeof model === "string" && modelType === undefined) {
+      return this.name;
+    }
+
+    const json: JSONObject = this.toJSONObject(
+      model as DatabaseBaseModel,
+      modelType as DatabaseBaseModelType,
+    );
     return JSONFunctions.serialize(json);
   }
 
