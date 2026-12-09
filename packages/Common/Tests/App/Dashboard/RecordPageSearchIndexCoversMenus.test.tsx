@@ -72,11 +72,13 @@ import PermissionGate, {
  * as PageSearchIndexCoversMenus does for the pages that open without a
  * record: every side menu of the Dashboard is found on disk and drawn for
  * real with a record's id, and each page it links to for that record must be
- * in the index, under the menu's section and title. Then the real palette is
- * opened on the record's page and each page's title typed into it: the page
- * must be found, for that record. And off the record's page, "status page
- * sso" and "acme subscribers" must find the page for the records the
- * search answers with.
+ * in the index, under the menu's section and title. Each menu is drawn twice:
+ * as most projects see it, and for a project with monitor groups turned on,
+ * where a status page's menu lists Monitor Group Rules too (#13431). Then
+ * the real palette is opened on the record's page and each page's title
+ * typed into it: the page must be found, for that record. And off the
+ * record's page, "status page sso" and "acme subscribers" must find the
+ * page for the records the search answers with.
  *
  * Nothing is listed per menu: a page added to a record's menu is checked the
  * day it is written, and fails here until the index has it.
@@ -300,49 +302,106 @@ function getPageKeysByPath(): Map<string, Array<string>> {
   return byPath;
 }
 
-// The links of every menu that carry the record's id: the record's pages.
-async function readRecordPageLinks(): Promise<Array<RecordPageLink>> {
+/*
+ * The project as the dashboard stores it, which a status page's menu reads
+ * (ProjectUtil.getCurrentProject) and Search reads.
+ */
+function storeProject(data: { isMonitorGroupsEnabled: boolean }): void {
+  window.localStorage.setItem(
+    `project_${PROJECT_ID}`,
+    JSON.stringify({
+      _id: PROJECT_ID,
+      isFeatureFlagMonitorGroupsEnabled: data.isMonitorGroupsEnabled,
+    }),
+  );
+}
+
+/*
+ * The links of every menu that carry the record's id: the record's pages.
+ * With monitor groups, the menus are drawn for a project that has them
+ * turned on, stored as the dashboard stores it: a status page's menu reads
+ * the project from there, not from its props, and lists Monitor Group Rules
+ * only for such a project (#13431).
+ */
+async function readRecordPageLinks(data: {
+  withMonitorGroups: boolean;
+}): Promise<Array<RecordPageLink>> {
   const links: Array<RecordPageLink> = [];
 
-  for (const file of MENU_FILES) {
-    const menu: string = path
-      .relative(DASHBOARD_SRC, file)
-      .split(path.sep)
-      .join("/");
+  if (data.withMonitorGroups) {
+    storeProject({ isMonitorGroupsEnabled: true });
+  }
 
-    const MenuComponent: FunctionComponent<Record<string, unknown>> = (
-      jest.requireActual(file) as {
-        default: FunctionComponent<Record<string, unknown>>;
-      }
-    ).default;
+  try {
+    for (const file of MENU_FILES) {
+      const menu: string = path
+        .relative(DASHBOARD_SRC, file)
+        .split(path.sep)
+        .join("/");
 
-    goTo(`/dashboard/${PROJECT_ID}`);
+      const MenuComponent: FunctionComponent<Record<string, unknown>> = (
+        jest.requireActual(file) as {
+          default: FunctionComponent<Record<string, unknown>>;
+        }
+      ).default;
 
-    await renderMenu(
-      <MenuComponent
-        modelId={MODEL_ID}
-        monitorType={MonitorType.Website}
-        sliType={SliType.MonitorUptime}
-        project={{ isFeatureFlagMonitorGroupsEnabled: true }}
-      />,
-    );
+      goTo(`/dashboard/${PROJECT_ID}`);
 
-    for (const section of sectionTitlesInOrder()) {
-      for (const link of linksIn(section)) {
-        if (link.href.includes(MODEL_ID.toString())) {
-          links.push({ menu, section, title: link.title, href: link.href });
+      await renderMenu(
+        <MenuComponent
+          modelId={MODEL_ID}
+          monitorType={MonitorType.Website}
+          sliType={SliType.MonitorUptime}
+          project={{ isFeatureFlagMonitorGroupsEnabled: true }}
+        />,
+      );
+
+      for (const section of sectionTitlesInOrder()) {
+        for (const link of linksIn(section)) {
+          if (link.href.includes(MODEL_ID.toString())) {
+            links.push({ menu, section, title: link.title, href: link.href });
+          }
         }
       }
-    }
 
-    cleanup();
+      cleanup();
+    }
+  } finally {
+    window.localStorage.removeItem(`project_${PROJECT_ID}`);
   }
 
   return links;
 }
 
+/*
+ * The menus as most projects see them: with no monitor groups, which a
+ * project turns on for itself (Project.isFeatureFlagMonitorGroupsEnabled).
+ */
 let recordLinks: Array<RecordPageLink> = [];
+// And as a project with monitor groups sees them: the project Search is opened for below.
+let recordLinksWithMonitorGroups: Array<RecordPageLink> = [];
 let pageKeysByPath: Map<string, Array<string>> = new Map();
+
+function isSameLink(a: RecordPageLink, b: RecordPageLink): boolean {
+  return a.menu === b.menu && a.href === b.href;
+}
+
+/*
+ * The pages a menu links to only for a project with monitor groups: a
+ * status page's Monitor Group Rules (#13431). Each is held to the index as
+ * every other page is. A page both drawings link to is held to it as most
+ * projects see it: a status page's Resources page is Monitors there, and is
+ * found by "resources" (its keyword) where monitor groups name it so.
+ */
+function getLinksOnlyWithMonitorGroups(): Array<RecordPageLink> {
+  return recordLinksWithMonitorGroups.filter(
+    (link: RecordPageLink): boolean => {
+      return !recordLinks.some((other: RecordPageLink): boolean => {
+        return isSameLink(link, other);
+      });
+    },
+  );
+}
 
 /*
  * A resource's menu draws another product's pages - its Security Events,
@@ -407,7 +466,10 @@ function givenEveryProductInResources(): void {
 beforeAll(async () => {
   givenEveryProductInResources();
   goTo(`/dashboard/${PROJECT_ID}`);
-  recordLinks = await readRecordPageLinks();
+  recordLinks = await readRecordPageLinks({ withMonitorGroups: false });
+  recordLinksWithMonitorGroups = await readRecordPageLinks({
+    withMonitorGroups: true,
+  });
   pageKeysByPath = getPageKeysByPath();
 }, 300000);
 
@@ -437,13 +499,7 @@ function getRecordPath(page: RecordPageSearchPage): string {
 function openPaletteAt(pathname: string): void {
   cleanup();
   goTo(pathname);
-  window.localStorage.setItem(
-    `project_${PROJECT_ID}`,
-    JSON.stringify({
-      _id: PROJECT_ID,
-      isFeatureFlagMonitorGroupsEnabled: true,
-    }),
-  );
+  storeProject({ isMonitorGroupsEnabled: true });
   render(<DashboardCommandPalette />);
   act((): void => {
     GlobalEvents.dispatchEvent(EventName.COMMAND_PALETTE_TOGGLE);
@@ -556,10 +612,30 @@ describe("the record page index matches the records' menus", () => {
     expect(stale).toEqual([]);
   });
 
+  test("a project with monitor groups is shown every page the others are, and a status page's Monitor Group Rules besides", () => {
+    expect(
+      recordLinks.filter((link: RecordPageLink): boolean => {
+        return !recordLinksWithMonitorGroups.some(
+          (other: RecordPageLink): boolean => {
+            return isSameLink(link, other);
+          },
+        );
+      }),
+    ).toEqual([]);
+
+    expect(
+      getLinksOnlyWithMonitorGroups().map((link: RecordPageLink): string => {
+        return `${link.menu} > ${link.section} > ${link.title}`;
+      }),
+    ).toContain(
+      "Pages/StatusPages/View/SideMenu.tsx > Rules > Monitor Group Rules",
+    );
+  });
+
   test("every page a record's menu links to is in its kind, under the menu's section and title", () => {
     const problems: Array<string> = [];
 
-    for (const link of recordLinks) {
+    for (const link of [...recordLinks, ...getLinksOnlyWithMonitorGroups()]) {
       const where: string = `${link.menu} > ${link.section} > ${link.title}`;
       const kind: RecordPageSearchKind | undefined = getKindOfMenu(link.menu);
       const keys: Array<string> = getPageKeys(link);
@@ -593,7 +669,7 @@ describe("the record page index matches the records' menus", () => {
   test("the index has no page its menus no longer link to", () => {
     const linked: Set<string> = new Set<string>();
 
-    for (const link of recordLinks) {
+    for (const link of [...recordLinks, ...getLinksOnlyWithMonitorGroups()]) {
       for (const key of getPageKeys(link)) {
         linked.add(`${getKindOfMenu(link.menu)?.id}:${key}`);
       }
