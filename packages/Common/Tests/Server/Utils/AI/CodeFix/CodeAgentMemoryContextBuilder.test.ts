@@ -6,6 +6,8 @@ import CodeRepositoryService from "../../../../../Server/Services/CodeRepository
 import IncidentService from "../../../../../Server/Services/IncidentService";
 import ServiceService from "../../../../../Server/Services/ServiceService";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
+import SelectPermission from "../../../../../Server/Types/Database/Permissions/SelectPermission";
+import Select from "../../../../../Server/Types/Database/Select";
 import CodeAgentMemoryContextBuilder, {
   CodeAgentMemoryBuildResult,
   CodeAgentPullRequestOutcome,
@@ -65,7 +67,8 @@ import ReadAudience from "../../../../../Types/BaseDatabase/ReadAudience";
 import PullRequestState from "../../../../../Types/CodeRepository/PullRequestState";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import UserType from "../../../../../Types/UserType";
 import { mockRouter } from "../../../API/Helpers";
 import { credentialCheckProving } from "../../../TestingUtils/CodeFixAgentCredential";
 import {
@@ -1183,6 +1186,339 @@ describe("CodeAgentMemoryContextBuilder.build (privacy, ReadAudience & fail-safe
     expect(result.brief).toContain(
       "Payments DB replica lags by 2s; read-after-write must hit primary.",
     );
+  });
+});
+
+/*
+ * What a run keeps to the server - what started it and the records it
+ * carries (taskContext), what it ended with and changed (taskOutcome,
+ * codeChanges) - nobody reads through the API (AIRun: read: []). A reader's
+ * own read of the runs must leave them out: with a person's props the
+ * permission layer refuses the read (SelectPermission), and the past
+ * outcomes would quietly be none. They are read as OneUptime, for the runs
+ * the reader's read returned and no other.
+ */
+describe("CodeAgentMemoryContextBuilder.readPullRequestOutcomes (what a run keeps to the server)", () => {
+  const KEPT_TO_SERVER: Array<string> = [
+    "taskContext",
+    "taskOutcome",
+    "codeChanges",
+  ];
+
+  // A project member's props, as the server builds them for a request.
+  function memberProps(): DatabaseCommonInteractionProps {
+    return {
+      tenantId: PROJECT_ID,
+      userId: ObjectID.generate(),
+      userType: UserType.User,
+      userTenantAccessPermission: {
+        [PROJECT_ID.toString()]: {
+          _type: "UserTenantAccessPermission",
+          projectId: PROJECT_ID,
+          isBlockPermission: false,
+          permissions: [Permission.ProjectMember, Permission.ProjectUser].map(
+            (permission: Permission): UserPermission => {
+              return {
+                _type: "UserPermission",
+                permission,
+                labelIds: [],
+                isBlockPermission: false,
+              };
+            },
+          ),
+        },
+      },
+    };
+  }
+
+  function makePr(num: number, aiRunId: ObjectID): AIAgentTaskPullRequest {
+    const pr: AIAgentTaskPullRequest = new AIAgentTaskPullRequest();
+    pr._id = ObjectID.generate().toString();
+    pr.projectId = PROJECT_ID;
+    pr.codeRepositoryId = REPO_ID;
+    pr.aiRunId = aiRunId;
+    pr.pullRequestNumber = num;
+    pr.title = `PR_${num}`;
+    pr.pullRequestState = PullRequestState.Merged;
+    pr.productionStatus = FixProductionStatus.Verified;
+    pr.productionStatusAt = new Date("2026-10-12T00:00:00.000Z");
+    return pr;
+  }
+
+  function makeRun(id: ObjectID, fields: Partial<AIRun> = {}): AIRun {
+    const run: AIRun = new AIRun();
+    run._id = id.toString();
+    run.projectId = PROJECT_ID;
+    run.runType = AIRunType.CodeFix;
+    run.codeFixTaskType = CodeFixTaskType.FixException;
+    Object.assign(run, fields);
+    return run;
+  }
+
+  // A run as a read returns it: the columns its select asks for, and no other.
+  function asRead(run: AIRun, select: Select<AIRun>): AIRun {
+    const read: AIRun = new AIRun();
+
+    for (const column of Object.keys(select)) {
+      (read as unknown as Record<string, unknown>)[column] = (
+        run as unknown as Record<string, unknown>
+      )[column];
+    }
+
+    return read;
+  }
+
+  interface RunRead {
+    props: DatabaseCommonInteractionProps;
+    columns: Array<string>;
+    ids: Array<string>;
+  }
+
+  /*
+   * AIRunService.findBy over `runs`: a person's read is held to their
+   * column permissions as the permission layer holds it, and reaches only
+   * `readableByReader`; OneUptime's reaches every run but those
+   * `goneForOneUptime` (deleted since the reader read them).
+   */
+  function serveRuns(data: {
+    runs: Array<AIRun>;
+    readableByReader: Array<ObjectID>;
+    goneForOneUptime?: Array<ObjectID>;
+  }): Array<RunRead> {
+    const reads: Array<RunRead> = [];
+    const byId: Map<string, AIRun> = new Map<string, AIRun>(
+      data.runs.map((run: AIRun): [string, AIRun] => {
+        return [run._id!.toString(), run];
+      }),
+    );
+    const readable: Set<string> = new Set<string>(
+      data.readableByReader.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+    const gone: Set<string> = new Set<string>(
+      (data.goneForOneUptime || []).map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    jest
+      .spyOn(AIRunService, "findBy")
+      .mockImplementation(
+        async (args: Parameters<typeof AIRunService.findBy>[0]) => {
+          const select: Select<AIRun> = args.select || {};
+          const idFilter: {
+            objectLiteralParameters?: Record<string, Array<string>>;
+          } = (args.query as Record<string, unknown>)["_id"] as {
+            objectLiteralParameters?: Record<string, Array<string>>;
+          };
+          const ids: Array<string> = Object.values(
+            idFilter?.objectLiteralParameters || {},
+          ).flat();
+
+          reads.push({
+            props: args.props,
+            columns: Object.keys(select),
+            ids,
+          });
+
+          if (!args.props.isRoot) {
+            SelectPermission.checkSelectPermission(AIRun, select, args.props);
+          }
+
+          return ids
+            .filter((id: string): boolean => {
+              return args.props.isRoot ? !gone.has(id) : readable.has(id);
+            })
+            .map((id: string): AIRun | undefined => {
+              return byId.get(id);
+            })
+            .filter((run: AIRun | undefined): run is AIRun => {
+              return Boolean(run);
+            })
+            .map((run: AIRun): AIRun => {
+              return asRead(run, select);
+            });
+        },
+      );
+
+    return reads;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(IncidentService, "findBy").mockResolvedValue([]);
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([]);
+  });
+
+  test("a person's reader lists the past outcomes of the runs they may read: their own read selects only what they may read, and OneUptime reads what the runs keep to the server for those runs alone", async () => {
+    const visibleRunId: ObjectID = ObjectID.generate();
+    const hiddenRunId: ObjectID = ObjectID.generate();
+    const props: DatabaseCommonInteractionProps = memberProps();
+
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findBy")
+      .mockResolvedValue([makePr(301, visibleRunId), makePr(302, hiddenRunId)]);
+
+    const reads: Array<RunRead> = serveRuns({
+      runs: [
+        makeRun(visibleRunId, {
+          taskOutcome: {
+            summary: "Fixed",
+            filesChanged: [
+              {
+                path: "src/payments/charge.ts",
+                status: CodeTaskFileStatus.Modified,
+                additions: 5,
+                deletions: 2,
+              },
+            ],
+          },
+          codeChanges: {
+            files: [
+              {
+                path: "src/payments/retry.ts",
+                status: CodeTaskFileStatus.Modified,
+                additions: 1,
+                deletions: 1,
+                patch: "@@ -1 +1 @@",
+              },
+            ],
+            isTruncated: false,
+          },
+        }),
+        makeRun(hiddenRunId),
+      ],
+      readableByReader: [visibleRunId],
+    });
+
+    const outcomes: Array<CodeAgentPullRequestOutcome> =
+      await CodeAgentMemoryContextBuilder.readPullRequestOutcomes({
+        projectId: PROJECT_ID,
+        codeRepositoryId: REPO_ID,
+        candidateFilePaths: ["src/payments/charge.ts"],
+        reader: { props },
+      });
+
+    expect(
+      outcomes.map((outcome: CodeAgentPullRequestOutcome) => {
+        return {
+          pullRequestNumber: outcome.pullRequestNumber,
+          changedFiles: outcome.changedFiles,
+          matchedCandidateFiles: outcome.matchedCandidateFiles,
+        };
+      }),
+    ).toEqual([
+      {
+        pullRequestNumber: 301,
+        changedFiles: ["src/payments/retry.ts", "src/payments/charge.ts"],
+        matchedCandidateFiles: ["src/payments/charge.ts"],
+      },
+    ]);
+
+    // The reader's own read: their props, none of what a run keeps to the server.
+    const readerReads: Array<RunRead> = reads.filter((read: RunRead) => {
+      return read.props === props;
+    });
+
+    expect(readerReads).toHaveLength(1);
+    expect(readerReads[0]!.ids.sort()).toEqual(
+      [visibleRunId.toString(), hiddenRunId.toString()].sort(),
+    );
+    expect(
+      readerReads[0]!.columns.filter((column: string): boolean => {
+        return KEPT_TO_SERVER.includes(column);
+      }),
+    ).toEqual([]);
+
+    // OneUptime's: what the runs keep to the server, for the run the reader read alone.
+    const oneUptimeReads: Array<RunRead> = reads.filter((read: RunRead) => {
+      return read.props !== props;
+    });
+
+    expect(oneUptimeReads).toEqual([
+      {
+        props: { isRoot: true },
+        columns: ["_id", ...KEPT_TO_SERVER],
+        ids: [visibleRunId.toString()],
+      },
+    ]);
+  });
+
+  test("fails closed: a run, or a reply's first turn, the reader read but OneUptime no longer reads (deleted since) leaves its pull request out", async () => {
+    const keptRunId: ObjectID = ObjectID.generate();
+    const goneRunId: ObjectID = ObjectID.generate();
+    const replyRunId: ObjectID = ObjectID.generate();
+    const goneFirstTurnId: ObjectID = ObjectID.generate();
+    const props: DatabaseCommonInteractionProps = memberProps();
+
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findBy")
+      .mockResolvedValue([
+        makePr(401, keptRunId),
+        makePr(402, goneRunId),
+        makePr(403, replyRunId),
+      ]);
+
+    const reads: Array<RunRead> = serveRuns({
+      runs: [
+        makeRun(keptRunId),
+        makeRun(goneRunId),
+        makeRun(replyRunId, {
+          codeTaskId: goneFirstTurnId,
+          codeFixTaskType: CodeFixTaskType.CodeRequest,
+        }),
+        // What it carried is unknown once it is gone: it may name a private incident.
+        makeRun(goneFirstTurnId, {
+          codeFixTaskType: CodeFixTaskType.CodeRequest,
+          taskContext: {
+            request: {
+              message: "Fix the checkout timeout.",
+              context: [
+                {
+                  type: CodeTaskContextType.Incident,
+                  label: "Checkout down",
+                  recordId: INCIDENT_PRIVATE_ID.toString(),
+                },
+              ],
+            },
+          },
+        }),
+      ],
+      readableByReader: [keptRunId, goneRunId, replyRunId, goneFirstTurnId],
+      goneForOneUptime: [goneRunId, goneFirstTurnId],
+    });
+
+    const outcomes: Array<CodeAgentPullRequestOutcome> =
+      await CodeAgentMemoryContextBuilder.readPullRequestOutcomes({
+        projectId: PROJECT_ID,
+        codeRepositoryId: REPO_ID,
+        candidateFilePaths: [],
+        reader: { props },
+      });
+
+    expect(
+      outcomes.map((outcome: CodeAgentPullRequestOutcome) => {
+        return outcome.pullRequestNumber;
+      }),
+    ).toEqual([401]);
+
+    // The first turn is read as the reader, then for its taskContext as OneUptime.
+    expect(
+      reads.map((read: RunRead) => {
+        return {
+          asOneUptime: read.props.isRoot === true,
+          columns: read.columns.filter((column: string): boolean => {
+            return KEPT_TO_SERVER.includes(column);
+          }),
+          ids: read.ids.length,
+        };
+      }),
+    ).toEqual([
+      { asOneUptime: false, columns: [], ids: 3 },
+      { asOneUptime: true, columns: KEPT_TO_SERVER, ids: 3 },
+      { asOneUptime: false, columns: [], ids: 1 },
+      { asOneUptime: true, columns: ["taskContext"], ids: 1 },
+    ]);
   });
 });
 

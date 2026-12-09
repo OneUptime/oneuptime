@@ -35,6 +35,7 @@ import AlertService from "../../../Services/AlertService";
 import IncidentService from "../../../Services/IncidentService";
 import ServiceService from "../../../Services/ServiceService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
+import Select from "../../../Types/Database/Select";
 import logger from "../../Logger";
 import ReadAudienceReader, {
   ReadNarrowingPermissions,
@@ -73,6 +74,9 @@ import CodeRepositoryLessonStore, {
  * Security & privacy guarantees:
  *   - Strict ReadAudience / caller permission scoping for every DB read;
  *     never falls back to unrestricted root reads if ReadAudience fails.
+ *     What a run keeps to the server (its context, outcome and diff, which
+ *     nobody reads through the API) is read as OneUptime, only for the runs
+ *     the reader's own read returned (readWhatRunsKeepToServer).
  *   - Private incidents/alerts, deleted records whose privacy cannot be
  *     verified, security cases, Data Security issues, and personal chat PRs
  *     are strictly excluded (fail-closed).
@@ -176,6 +180,14 @@ export interface CodeAgentMemoryContextInput {
   maxChars?: number | undefined;
   lessonBackend?: CodeRepositoryLessonStorageBackend | undefined;
 }
+
+/*
+ * What OneUptime keeps of a run to itself, read through the API by nobody
+ * (AIRun: read: []): what started it and the records it carries
+ * (taskContext), and what it ended with and changed (taskOutcome,
+ * codeChanges).
+ */
+type RunColumnKeptToServer = "taskContext" | "taskOutcome" | "codeChanges";
 
 type MemorySectionKey =
   | "repositoryLessons"
@@ -1491,33 +1503,35 @@ export default class CodeAgentMemoryContextBuilder {
       }
 
       const runIds: Array<ObjectID> = Array.from(runIdMap.values());
-      const runs: Array<AIRun> = await MemoryReads.orNothing(() => {
-        return AIRunService.findBy({
-          query: {
-            projectId: data.projectId,
-            _id: QueryHelper.any(runIds),
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            runType: true,
-            codeFixTaskType: true,
-            codeTaskId: true,
-            taskContext: true,
-            taskOutcome: true,
-            codeChanges: true,
-            carriedIncidentIds: true,
-            carriedAlertIds: true,
-            triggeredByIncidentId: true,
-            triggeredByAlertId: true,
-            triggeredBySecurityCaseId: true,
-            triggeredByDataSecurityIssueId: true,
-          },
-          limit: runIds.length,
-          skip: 0,
-          props: MemoryReads.propsOf(data.reader),
+      const runs: Array<AIRun> =
+        await CodeAgentMemoryContextBuilder.readWhatRunsKeepToServer({
+          projectId: data.projectId,
+          runs: await MemoryReads.orNothing(() => {
+            return AIRunService.findBy({
+              query: {
+                projectId: data.projectId,
+                _id: QueryHelper.any(runIds),
+              },
+              select: {
+                _id: true,
+                projectId: true,
+                runType: true,
+                codeFixTaskType: true,
+                codeTaskId: true,
+                carriedIncidentIds: true,
+                carriedAlertIds: true,
+                triggeredByIncidentId: true,
+                triggeredByAlertId: true,
+                triggeredBySecurityCaseId: true,
+                triggeredByDataSecurityIssueId: true,
+              },
+              limit: runIds.length,
+              skip: 0,
+              props: MemoryReads.propsOf(data.reader),
+            });
+          }),
+          columns: ["taskContext", "taskOutcome", "codeChanges"],
         });
-      });
 
       const runById: Map<string, AIRun> = new Map<string, AIRun>();
 
@@ -1554,30 +1568,34 @@ export default class CodeAgentMemoryContextBuilder {
         const firstTurnIds: Array<ObjectID> = Array.from(
           firstTurnIdMap.values(),
         );
-        const firstTurns: Array<AIRun> = await MemoryReads.orNothing(() => {
-          return AIRunService.findBy({
-            query: {
-              projectId: data.projectId,
-              _id: QueryHelper.any(firstTurnIds),
-            },
-            select: {
-              _id: true,
-              projectId: true,
-              runType: true,
-              codeFixTaskType: true,
-              taskContext: true,
-              carriedIncidentIds: true,
-              carriedAlertIds: true,
-              triggeredByIncidentId: true,
-              triggeredByAlertId: true,
-              triggeredBySecurityCaseId: true,
-              triggeredByDataSecurityIssueId: true,
-            },
-            limit: firstTurnIds.length,
-            skip: 0,
-            props: MemoryReads.propsOf(data.reader),
+        const firstTurns: Array<AIRun> =
+          await CodeAgentMemoryContextBuilder.readWhatRunsKeepToServer({
+            projectId: data.projectId,
+            runs: await MemoryReads.orNothing(() => {
+              return AIRunService.findBy({
+                query: {
+                  projectId: data.projectId,
+                  _id: QueryHelper.any(firstTurnIds),
+                },
+                select: {
+                  _id: true,
+                  projectId: true,
+                  runType: true,
+                  codeFixTaskType: true,
+                  carriedIncidentIds: true,
+                  carriedAlertIds: true,
+                  triggeredByIncidentId: true,
+                  triggeredByAlertId: true,
+                  triggeredBySecurityCaseId: true,
+                  triggeredByDataSecurityIssueId: true,
+                },
+                limit: firstTurnIds.length,
+                skip: 0,
+                props: MemoryReads.propsOf(data.reader),
+              });
+            }),
+            columns: ["taskContext"],
           });
-        });
 
         for (const firstTurn of firstTurns) {
           const key: string = normalizeId(firstTurn.id || firstTurn._id);
@@ -1773,6 +1791,93 @@ export default class CodeAgentMemoryContextBuilder {
       );
       return [];
     }
+  }
+
+  /*
+   * What OneUptime keeps of each run to itself (RunColumnKeptToServer), for
+   * the runs the reader's own read returned (`runs`) and no other: the
+   * `columns` asked for, read as OneUptime.
+   *
+   * Nobody reads them through the API, so the reader's read leaves them
+   * out: made with a person's props it would be refused (SelectPermission),
+   * and every past outcome with it. They serve the code agent's brief, sent
+   * to the Runner working the task and never to a person: a pull request
+   * whose run carries a private or unreadable incident or alert is left out
+   * of it, and only the names of the files a run changed are written in.
+   * A run this read no longer returns (deleted since) is left out, as one
+   * the reader may not read is: what it carries cannot be checked.
+   */
+  private static async readWhatRunsKeepToServer(data: {
+    projectId: ObjectID;
+    runs: Array<AIRun>;
+    columns: Array<RunColumnKeptToServer>;
+  }): Promise<Array<AIRun>> {
+    const runIds: Array<ObjectID> = [];
+
+    for (const run of data.runs) {
+      if (run.id) {
+        runIds.push(run.id);
+      }
+    }
+
+    if (runIds.length === 0) {
+      return [];
+    }
+
+    const select: Select<AIRun> = { _id: true };
+
+    for (const column of data.columns) {
+      select[column] = true;
+    }
+
+    const keptRows: Array<AIRun> = await AIRunService.findBy({
+      query: {
+        projectId: data.projectId,
+        _id: QueryHelper.any(runIds),
+      },
+      select,
+      limit: runIds.length,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const keptById: Map<string, AIRun> = new Map<string, AIRun>();
+
+    for (const kept of keptRows) {
+      const key: string = normalizeId(kept.id || kept._id);
+
+      if (key) {
+        keptById.set(key, kept);
+      }
+    }
+
+    const read: Array<AIRun> = [];
+
+    for (const run of data.runs) {
+      const kept: AIRun | undefined = keptById.get(
+        normalizeId(run.id || run._id),
+      );
+
+      if (!kept) {
+        continue;
+      }
+
+      if (kept.taskContext) {
+        run.taskContext = kept.taskContext;
+      }
+
+      if (kept.taskOutcome) {
+        run.taskOutcome = kept.taskOutcome;
+      }
+
+      if (kept.codeChanges) {
+        run.codeChanges = kept.codeChanges;
+      }
+
+      read.push(run);
+    }
+
+    return read;
   }
 
   private static isRestrictedRun(run: AIRun): boolean {

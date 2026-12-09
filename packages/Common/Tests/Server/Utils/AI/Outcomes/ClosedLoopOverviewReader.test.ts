@@ -14,6 +14,9 @@ import AutoRemediationRuleService from "../../../../../Server/Services/AutoRemed
 import ProjectService from "../../../../../Server/Services/ProjectService";
 import RunnerService from "../../../../../Server/Services/RunnerService";
 import ServiceLevelObjectiveService from "../../../../../Server/Services/ServiceLevelObjectiveService";
+import SelectPermission from "../../../../../Server/Types/Database/Permissions/SelectPermission";
+import APIKeyAccessPermission from "../../../../../Server/Utils/APIKey/AccessPermission";
+import UserPermissionUtil from "../../../../../Server/Utils/UserPermission/UserPermission";
 import AutoMergeEligibilityGate from "../../../../../Server/Utils/AI/CodeFix/AutoMergeEligibilityGate";
 import CodeRepositoryLessonStore, {
   createInMemoryLessonStorageBackend,
@@ -829,6 +832,111 @@ describe("ClosedLoopOverviewReader", () => {
           now: FIXED_NOW,
         }),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    /*
+     * The project's AI switch (Project.enableAi) is read with the caller's
+     * props, and its read list leaves out two of the Project table's
+     * readers: Security Admin, and the SSO marker every signed-in caller
+     * holds. Neither stands alone for a caller the overview serves - a
+     * member holds Project User beside them, an API key Project API Key,
+     * and both read the switch - so the read is refused to none of them
+     * (CallerReadsReadableColumns' ALLOWED_NARROW_READS says why).
+     */
+    test("reads the project's AI switch with the caller's own props, pinned to the project", async () => {
+      const findOneById: SpyInstance<typeof ProjectService.findOneById> = jest
+        .spyOn(ProjectService, "findOneById")
+        .mockResolvedValue({ id: PROJECT_ID, enableAi: false } as Project);
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps({ permissions: [Permission.Viewer] }),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings.projectAiEnabled).toBe(false);
+      expect(findOneById).toHaveBeenCalledTimes(1);
+
+      const read: Parameters<typeof ProjectService.findOneById>[0] =
+        findOneById.mock.calls[0]![0];
+
+      expect(read.select).toEqual({ _id: true, enableAi: true });
+      expect(read.props).toMatchObject({
+        tenantId: PROJECT_ID,
+        userId: USER_ID,
+        isMultiTenantRequest: false,
+      });
+      expect(read.props.isRoot).toBeUndefined();
+      expect(read.props.isMasterAdmin).toBeUndefined();
+    });
+
+    test("a member and an API key granted Security Admin alone read the switch, by the server's own column check", () => {
+      const securityAdmin: UserPermission = {
+        _type: "UserPermission",
+        permission: Permission.SecurityAdmin,
+        labelIds: [],
+        isBlockPermission: false,
+      };
+      const readsTheSwitch: (props: DatabaseCommonInteractionProps) => void = (
+        props: DatabaseCommonInteractionProps,
+      ): void => {
+        SelectPermission.checkSelectPermission<Project>(
+          Project,
+          { _id: true, enableAi: true },
+          props,
+        );
+      };
+
+      // A member's set as AccessTokenService builds it: the defaults, their teams' rows, and Project User.
+      const memberSet: UserTenantAccessPermission =
+        UserPermissionUtil.getDefaultUserTenantAccessPermission(PROJECT_ID);
+      memberSet.permissions = [...memberSet.permissions, securityAdmin];
+
+      expect(() => {
+        readsTheSwitch({
+          tenantId: PROJECT_ID,
+          userId: USER_ID,
+          userType: UserType.User,
+          userTenantAccessPermission: {
+            [PROJECT_ID.toString()]:
+              UserPermissionUtil.withProjectUserPermission(memberSet),
+          },
+        });
+      }).not.toThrow();
+
+      // A key's set: the defaults, Project API Key, and the key's own rows.
+      expect(() => {
+        readsTheSwitch({
+          tenantId: PROJECT_ID,
+          userType: UserType.API,
+          userTenantAccessPermission: {
+            [PROJECT_ID.toString()]: APIKeyAccessPermission.withApiKeyDefaults(
+              PROJECT_ID,
+              [securityAdmin],
+            ),
+          },
+        });
+      }).not.toThrow();
+
+      /*
+       * The SSO marker alone would be refused: a session holds it alone
+       * only across projects, and in one project, as this route is, its
+       * project's SSO refuses it before the route runs.
+       */
+      expect(() => {
+        readsTheSwitch({
+          tenantId: PROJECT_ID,
+          userId: USER_ID,
+          userType: UserType.User,
+          userTenantAccessPermission: {
+            [PROJECT_ID.toString()]:
+              UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+                PROJECT_ID,
+              ),
+          },
+        });
+      }).toThrow(NotAuthorizedException);
     });
   });
 
