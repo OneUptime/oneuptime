@@ -65,7 +65,7 @@ Udløs en advarsel, når dit team bør kigge, før nogen udenfor opdager noget, 
 
 **Advarsler** og **Episoder** er åbne; **AI**, **Arbejdsområde**, **Regler**, **Indstillinger** og **Udvikler** er foldet sammen fra start, og en sektion åbner af sig selv, når du er på en af dens sider. Konfigurationen af advarsler ligger her, ikke i **Projektindstillinger**.
 
-Listen viser **Advarselsnummer**, **Titel**, **Tilstand**, **Alvorlighed**, **Berørte ressourcer** (advarslens monitor først), **Oprettet**, **Varighed**, **Etiketter** og **Ejere**. Vælg advarsler for at handle på flere på én gang: **Bekræft**, **Løs**, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, **Tilføj ejer**, **Fjern ejer**, **Tilføj etiketter**, **Fjern etiketter**, **Tilknyt til hændelse**, **Erklær hændelse** eller slet dem.
+Listen viser **Advarselsnummer**, **Titel**, **Tilstand**, **Alvorlighed**, **Berørte ressourcer** (advarslens monitor først), **Oprettet**, **Varighed**, **Episode**, **Etiketter** og **Ejere**. Vælg advarsler for at handle på flere på én gang: **Bekræft**, **Løs**, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, **Tilføj ejer**, **Fjern ejer**, **Tilføj etiketter**, **Fjern etiketter**, **Tilknyt til hændelse**, **Erklær hændelse** eller slet dem.
 
 Menuen **⋯** for enden af hver advarsels række gør det samme for netop den advarsel: **Bekræft** og **Løs**, så længe advarslen kan tage det skridt, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, indtil du ejer den, og **Tilføj ejer** for at give den videre til en anden.
 
@@ -99,8 +99,8 @@ I det øjeblik en advarsel oprettes, gennemgår OneUptime disse trin i denne ræ
 2. **Privatlivsregler kører først**, så alt efter dem ved, om advarslen er privat.
 3. **Ejere og etiketter tilføjes**: dem, monitorens kriterier eller forespørgslen nævner, derefter dem fra matchende ejer- og etiketregler.
 4. **Vagtregler tilføjer deres politikker**, derefter starter runbook-regler de runbooks, der matcher.
-5. **Vagtpolitikker kører.** Hver politik på advarslen tilkalder sine personer parallelt; at én fejler, stopper ikke de andre. Derefter erklærer den første matchende hændelsesregel en hændelse ud fra advarslen, med det samme eller når dens ventetid er gået.
-6. **Grupperingsregler lægger den i en episode**, når en af dem matcher. Se [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes).
+5. **Grupperingsregler lægger den i en episode**, når en af dem matcher. Se [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes).
+6. **Vagtpolitikker kører.** Hver politik på advarslen tilkalder sine personer parallelt; at én fejler, stopper ikke de andre. Derefter erklærer den første matchende hændelsesregel en hændelse ud fra advarslen, med det samme eller når dens ventetid er gået.
 7. **Feedet og dine chatværktøjer hører om den.** En post **Advarsel oprettet** skrives i **Advarselsfeed** som feedets første post, og de kanaler, dine Slack- og Microsoft Teams-regler nævner, får besked; en regel kan oprette en kanal til advarslen. Reglerne ser de ejere og etiketter, advarslen blev oprettet med, så en regel, der spørger, hvem der ejer en advarsel, eller hvilke etiketter den har, også slår den op. Det, der i mellemtiden er sagt om advarslen, f.eks. de netop tilføjede ejere og hvem der blev tilkaldt, følger efter **Advarsel oprettet** i de kanaler. Tilkaldet venter aldrig på Slack eller Microsoft Teams: når de er langsomme, er det kun disse beskeder, der kommer for sent, og en kanal oprettet til advarslen tilføjer de personer, der allerede er tilkaldt, når dens regel tilføjer folk på vagt.
 8. **Påmindelser planlægges**, når en påmindelsesregel matcher, og **OneUptime AI** undersøger advarslen, når **Undersøg nye advarsler** er slået til under **Advarsler → AI → Indstillinger**, og retter den, når **Ret nye advarsler automatisk** er slået til. Se [AI SRE](/docs/ai/ai-sre).
 

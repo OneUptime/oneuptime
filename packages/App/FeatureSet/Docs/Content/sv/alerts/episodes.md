@@ -41,7 +41,7 @@ Gå till **Larm → Regler → Grupperingsregler**. Avsnittet **Regler** i sidom
 
 ### Börja från en mall
 
-Ett projekt utan grupperingsregler ser sex färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
+Ett projekt utan grupperingsregler ser sju färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
 
 | Mall                                          | Grupperar                                                                     | Tidsfönster |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Ett projekt utan grupperingsregler ser sex färdiga regler i stället för en to
 | **Gruppera larm i anslutna tjänster** | En episod för tjänster som anropar varandra på tjänstekartan | 30 minuter  |
 | **Gruppera larm efter allvarlighetsgrad**     | En episod per allvarlighetsgrad                                               | 30 minuter  |
 | **Gruppera upprepningar av samma larm**       | En episod per larmtitel, utan hänsyn till siffror och skiftläge               | 1 timme     |
+| **Samla fladdrande larm** | En episod per monitor med fladderdetektering, nedkylning och undertryckning av enskilda larmaviseringar | 30 minuter |
 
 ### Skapa en egen
 
@@ -65,7 +66,7 @@ Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa gruppering
 
 #### Kombinera fält, för Anpassad
 
-**Anpassad** lägger till ett steg **Gruppera efter** med sju reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter**, **Gruppera efter anslutna tjänster** och **Gruppera efter påverkad resurs**. Etiketter grupperar efter sin exakta uppsättning.
+**Anpassad** lägger till ett steg **Gruppera efter** med åtta reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter**, **Gruppera efter anslutna tjänster**, **Gruppera efter påverkad resurs** och **Gruppera efter larmserie**. Etiketter grupperar efter sin exakta uppsättning.
 
 #### Avgränsa den
 
@@ -76,8 +77,8 @@ Allt annat som en regel kan göra är hopfällt under **Fler fält** i slutet av
 
 | Grupp                     | Inställningar                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Jour och ägarskap**     | **Jourpolicyer** som ska köras när regeln öppnar en episod, och **Episodägare**.                           |
-| **Episodens livscykel**   | **Vänta på fler larm**, ett reglage med ett antal, sedan **Återöppna nyligen lösta episoder**, **Vänta innan en episod löses** och **Lös tysta episoder**, vart och ett ett reglage med sina minuter. |
+| **Jour och ägarskap**     | **Jourpolicyer** som ska köras när regeln öppnar en episod, och **Episodägare**, **Avisera om episoden i stället för varje larm**.                           |
+| **Episodens livscykel**   | **Vänta på fler larm**, ett reglage med ett antal, sedan **Återöppna nyligen lösta episoder**, **Vänta innan en episod löses** och **Lös tysta episoder**, **Upptäck och dämpa fladdrande larm**, vart och ett ett reglage med sina minuter. |
 | **Detaljer**              | Regelns **Beskrivning**, **Mall för episodtitel**, **Mall för episodbeskrivning** och **Episodetiketter**. |
 
 Regler kontrolleras uppifrån och ned i listan, och den första matchningen vinner: Dra en regel för att ändra dess plats. Placera specifika regler ovanför breda. Listans kolumn **Gruppering** säger i en mening vad varje regel gör, till exempel "En episod per monitor".

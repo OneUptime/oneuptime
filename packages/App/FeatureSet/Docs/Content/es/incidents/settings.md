@@ -680,7 +680,7 @@ Una regla de propietarios de incidentes también puede pertenecer a equipos: **E
 
 **Incidentes → Reglas → Reglas de agrupación** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) reúne incidentes relacionados en un episodio. Cuando cae una base de datos y 20 monitores abren incidentes en cinco minutos, una regla puede poner los 20 en un episodio que tu equipo reconoce y resuelve a la vez. **Alertas → Reglas → Reglas de agrupación** hace lo mismo con las alertas.
 
-**Empieza desde una plantilla.** Un proyecto sin reglas de agrupación ve seis reglas listas para usar en lugar de la lista vacía; una vez que hay reglas, **Crear desde plantilla** en la tarjeta abre las mismas seis. **Añadir regla** guarda una con un solo clic: habilitada, al final de la lista y aplicada a cada incidente nuevo. Edítala después como cualquier otra regla.
+**Empieza desde una plantilla.** Un proyecto sin reglas de agrupación ve siete reglas listas para usar en lugar de la lista vacía; una vez que hay reglas, **Crear desde plantilla** en la tarjeta abre las mismas siete. **Añadir regla** guarda una con un solo clic: habilitada, al final de la lista y aplicada a cada incidente nuevo. Edítala después como cualquier otra regla.
 
 | Plantilla                                       | Agrupa                                                       | Ventana de tiempo |
 | ----------------------------------------------- | ------------------------------------------------------------ | ----------------- |
@@ -690,6 +690,7 @@ Una regla de propietarios de incidentes también puede pertenecer a equipos: **E
 | **Agrupar incidentes de servicios conectados** | Un episodio para los servicios que se llaman entre sí en el mapa de servicios | 30 minutos        |
 | **Agrupar incidentes por gravedad**             | Un episodio por gravedad                                     | 30 minutos        |
 | **Agrupar repeticiones del mismo incidente**    | Un episodio por título de incidente, sin tener en cuenta números ni mayúsculas | 1 hora |
+| **Consolidar incidentes oscilantes** | Un episodio por monitor con 10 minutos de retraso de resolución y 30 minutos de ventana de reapertura | 30 minutos |
 
 **O responde a dos preguntas.** **Crear regla personalizada**, o el botón de creación de la tarjeta, abre un formulario que empieza como una regla que ya funciona:
 

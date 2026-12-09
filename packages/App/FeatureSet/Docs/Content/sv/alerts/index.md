@@ -65,7 +65,7 @@ Utlös ett larm när ditt team bör titta innan någon utanför märker något, 
 
 **Larm** och **Episoder** är öppna; **AI**, **Arbetsyta**, **Regler**, **Inställningar** och **Utvecklare** börjar hopfällda, och ett avsnitt öppnar sig självt när du är på en av dess sidor. Konfigurationen av larm finns här, inte i **Projektinställningar**.
 
-Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Berörda resurser** (larmets monitor först), **Skapad**, **Varaktighet**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
+Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Berörda resurser** (larmets monitor först), **Skapad**, **Varaktighet**, **Episod**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
 
 Menyn **⋯** i slutet av varje larms rad gör samma sak för just det larmet: **Bekräfta** och **Lös** så länge larmet kan ta det steget, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig** tills du äger det, och **Lägg till ägare** för att lämna över det till någon annan.
 
@@ -99,8 +99,8 @@ I samma ögonblick som ett larm skapas går OneUptime igenom de här stegen, i d
 2. **Sekretessregler körs först**, så att allt efter dem vet om larmet är privat.
 3. **Ägare och etiketter läggs till**: de som monitorns kriterier eller begäran anger, sedan de från matchande ägar- och etikettregler.
 4. **Jourregler lägger till sina policyer**, sedan startar runbook-regler de runbooks som matchar.
-5. **Jourpolicyer körs.** Varje policy på larmet larmar sina personer parallellt; att en misslyckas stoppar inte de andra. Sedan deklarerar den första matchande incidentregeln en incident från larmet, direkt eller när dess väntetid är slut.
-6. **Grupperingsregler lägger det i en episod**, när en av dem matchar. Se [Larmepisoder och grupperingsregler](/docs/alerts/episodes).
+5. **Grupperingsregler lägger det i en episod**, när en av dem matchar. Se [Larmepisoder och grupperingsregler](/docs/alerts/episodes).
+6. **Jourpolicyer körs.** Varje policy på larmet larmar sina personer parallellt; att en misslyckas stoppar inte de andra. Sedan deklarerar den första matchande incidentregeln en incident från larmet, direkt eller när dess väntetid är slut.
 7. **Flödet och dina chattverktyg får veta.** En post **Larm skapat** skrivs i **Larmflöde** som flödets första post, och kanalerna som dina Slack- och Microsoft Teams-regler anger meddelas; en regel kan skapa en kanal för larmet. Reglerna ser de ägare och etiketter som larmet skapades med, så en regel som frågar vem som äger ett larm, eller vilka etiketter det har, publicerar det också. Det som har sagts om larmet under tiden, till exempel ägarna som just lades till och vem som larmades, kommer efter **Larm skapat** i de kanalerna. Larmningen väntar aldrig på Slack eller Microsoft Teams: när de är långsamma är det bara de här meddelandena som blir sena, och en kanal som skapats för larmet lägger till de personer som redan larmats när dess regel lägger till jourhavande.
 8. **Påminnelser schemaläggs**, när en påminnelseregel matchar, och **OneUptime AI** utreder larmet när **Utred nya larm** är påslaget under **Larm → AI → Inställningar**, och åtgärdar det när **Åtgärda nya larm automatiskt** är påslaget. Se [AI SRE](/docs/ai/ai-sre).
 

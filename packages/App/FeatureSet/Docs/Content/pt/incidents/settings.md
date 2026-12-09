@@ -680,7 +680,7 @@ Uma regra de proprietários de incidente também pode pertencer a equipes: **Equ
 
 **Incidentes → Regras → Regras de agrupamento** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) junta incidentes relacionados em um episódio. Quando um banco de dados cai e 20 monitores abrem incidentes em cinco minutos, uma regra pode colocar os 20 em um episódio que sua equipe confirma e resolve de uma vez. **Alertas → Regras → Regras de agrupamento** faz o mesmo para alertas.
 
-**Comece por um modelo.** Um projeto sem regras de agrupamento vê seis regras prontas no lugar da lista vazia; depois que há regras, **Criar a partir de modelo** no cartão abre as mesmas seis. **Adicionar regra** salva uma com um único clique — habilitada, no fim da lista e valendo para todo incidente novo. Edite-a depois como qualquer outra regra.
+**Comece por um modelo.** Um projeto sem regras de agrupamento vê sete regras prontas no lugar da lista vazia; depois que há regras, **Criar a partir de modelo** no cartão abre as mesmas sete. **Adicionar regra** salva uma com um único clique — habilitada, no fim da lista e valendo para todo incidente novo. Edite-a depois como qualquer outra regra.
 
 | Modelo                                           | Agrupa                                                       | Janela de tempo |
 | ------------------------------------------------ | ------------------------------------------------------------ | --------------- |
@@ -690,6 +690,7 @@ Uma regra de proprietários de incidente também pode pertencer a equipes: **Equ
 | **Agrupar incidentes de serviços conectados** | Um episódio para serviços que chamam uns aos outros no mapa de serviços | 30 minutos      |
 | **Agrupar incidentes por gravidade**             | Um episódio por severidade                                   | 30 minutos      |
 | **Agrupar repetições do mesmo incidente**        | Um episódio por título de incidente, ignorando números e maiúsculas | 1 hora   |
+| **Consolidar incidentes oscilantes** | Um episódio por monitor com atraso de resolução de 10 minutos e janela de reabertura de 30 minutos | 30 minutos |
 
 **Ou responda a duas perguntas.** **Criar regra personalizada**, ou o botão de criação do cartão, abre um formulário que já começa como uma regra funcionando:
 

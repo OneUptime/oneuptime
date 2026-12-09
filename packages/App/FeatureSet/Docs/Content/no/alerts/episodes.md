@@ -41,7 +41,7 @@ Gå til **Varsler → Regler → Grupperingsregler**. Seksjonen **Regler** i sid
 
 ### Start fra en mal
 
-Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
+Et prosjekt uten grupperingsregler ser sju ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
 
 | Mal                                           | Grupperer                                                                     | Tidsvindu   |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for en tom l
 | **Grupper varsler på tilkoblede tjenester** | Én episode for tjenester som kaller hverandre på tjenestekartet | 30 minutter |
 | **Grupper varsler etter alvorlighetsgrad**    | Én episode per alvorlighetsgrad                                               | 30 minutter |
 | **Grupper gjentakelser av samme varsel**      | Én episode per varseltittel, uten hensyn til tall og store/små bokstaver      | 1 time      |
+| **Samle flappende varsler** | Én episode per monitor med flapping-deteksjon, nedkjøling og demping av enkeltvarsler | 30 minutter |
 
 ### Opprett din egen
 
@@ -65,7 +66,7 @@ Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupp
 
 #### Kombiner felt, for Egendefinert
 
-**Egendefinert** legger til et trinn **Grupper etter** med sju brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester** og **Grupper etter berørt ressurs**. Etiketter grupperer etter det nøyaktige settet sitt.
+**Egendefinert** legger til et trinn **Grupper etter** med åtte brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester**, **Grupper etter berørt ressurs** og **Grupper etter varselserie**. Etiketter grupperer etter det nøyaktige settet sitt.
 
 #### Avgrens den
 
@@ -76,8 +77,8 @@ Alt annet en regel kan gjøre, er foldet sammen under **Flere felt** sist på tr
 
 | Gruppe                    | Innstillinger                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Vakt og eierskap**      | **Vaktpolicyer** som skal kjøre når regelen åpner en episode, og **Episodeeiere**.                         |
-| **Episodens livssyklus**  | **Vent på flere varsler**, en bryter med et antall, deretter **Gjenåpne nylig løste episoder**, **Vent før en episode løses** og **Løs stille episoder**, hver en bryter med sine minutter. |
+| **Vakt og eierskap**      | **Vaktpolicyer** som skal kjøre når regelen åpner en episode, og **Episodeeiere**, **Varsle på episoden i stedet for hvert varsel**.                         |
+| **Episodens livssyklus**  | **Vent på flere varsler**, en bryter med et antall, deretter **Gjenåpne nylig løste episoder**, **Vent før en episode løses** og **Løs stille episoder**, **Oppdag og demp flapping**, hver en bryter med sine minutter. |
 | **Detaljer**              | Regelens **Beskrivelse**, **Mal for episodetittel**, **Mal for episodebeskrivelse** og **Episodeetiketter**. |
 
 Regler kontrolleres ovenfra og ned i listen, og det første samsvaret vinner: Dra en regel for å endre plassen. Sett spesifikke regler over brede. Listens kolonne **Gruppering** sier i én setning hva hver regel gjør, for eksempel "Én episode per overvåking".

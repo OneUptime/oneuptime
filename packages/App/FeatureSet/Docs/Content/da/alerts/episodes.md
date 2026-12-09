@@ -41,7 +41,7 @@ Gå til **Advarsler → Regler → Grupperingsregler**. Sidemenuens sektion **Re
 
 ### Start fra en skabelon
 
-Et projekt uden grupperingsregler ser seks færdige regler i stedet for en tom liste; når du har regler, åbner **Opret fra skabelon** på kortet dem. **Tilføj regel** gemmer en med ét klik, aktiveret, sidst i listen og gældende for hver ny advarsel. Rediger den bagefter som enhver anden regel.
+Et projekt uden grupperingsregler ser syv færdige regler i stedet for en tom liste; når du har regler, åbner **Opret fra skabelon** på kortet dem. **Tilføj regel** gemmer en med ét klik, aktiveret, sidst i listen og gældende for hver ny advarsel. Rediger den bagefter som enhver anden regel.
 
 | Skabelon                                      | Grupperer                                                                     | Tidsvindue  |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Et projekt uden grupperingsregler ser seks færdige regler i stedet for en tom l
 | **Gruppér advarsler på forbundne tjenester** | Én episode for tjenester, der kalder hinanden på tjenestekortet | 30 minutter |
 | **Gruppér advarsler efter alvorlighed**       | Én episode pr. alvorsgrad                                                     | 30 minutter |
 | **Gruppér gentagelser af samme advarsel**     | Én episode pr. advarselstitel, uden hensyn til tal og store/små bogstaver     | 1 time      |
+| **Saml flappende advarsler** | Én episode pr. monitor med flapping-registrering, afkøling og undertrykkelse af advarselsnotifikationer | 30 minutter |
 
 ### Opret din egen
 
@@ -65,7 +66,7 @@ Klik på **Opret brugerdefineret regel** under skabelonerne eller på **Opret gr
 
 #### Kombinér felter, for Brugerdefineret
 
-**Brugerdefineret** tilføjer et trin **Gruppér efter** med syv kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester** og **Gruppér efter berørt ressource**. Etiketter grupperer efter deres nøjagtige sæt.
+**Brugerdefineret** tilføjer et trin **Gruppér efter** med otte kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester**, **Gruppér efter berørt ressource** og **Gruppér efter advarselsserie**. Etiketter grupperer efter deres nøjagtige sæt.
 
 #### Afgræns den
 
@@ -76,8 +77,8 @@ Alt andet, en regel kan gøre, er foldet sammen under **Flere felter** sidst på
 
 | Gruppe                    | Indstillinger                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Vagt og ejerskab**      | **Vagtpolitikker**, der skal køre, når reglen åbner en episode, og **Episodeejere**.                       |
-| **Episodens livscyklus**  | **Vent på flere advarsler**, en kontakt med et antal, derefter **Genåbn nyligt løste episoder**, **Vent, før en episode løses** og **Løs stille episoder**, hver en kontakt med sine minutter. |
+| **Vagt og ejerskab**      | **Vagtpolitikker**, der skal køre, når reglen åbner en episode, og **Episodeejere**, **Giv besked om episoden i stedet for hver advarsel**.                       |
+| **Episodens livscyklus**  | **Vent på flere advarsler**, en kontakt med et antal, derefter **Genåbn nyligt løste episoder**, **Vent, før en episode løses** og **Løs stille episoder**, **Registrer og dæmp flapping**, hver en kontakt med sine minutter. |
 | **Detaljer**              | Reglens **Beskrivelse**, **Skabelon for episodetitel**, **Skabelon for episodebeskrivelse** og **Episodeetiketter**. |
 
 Regler kontrolleres oppefra og ned i listen, og det første match vinder: Træk en regel for at ændre dens plads. Sæt specifikke regler over brede. Listens kolonne **Gruppering** siger med én sætning, hvad hver regel gør, for eksempel "Én episode pr. overvågning".
