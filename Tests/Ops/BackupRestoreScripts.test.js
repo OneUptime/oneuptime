@@ -861,6 +861,8 @@ function runScript(scriptPath, options) {
         "sh",
         "mkdir",
         "date",
+        // Their cd "$(dirname "$0")", into their own folder (#12897).
+        "dirname",
         // Scripts/Install/BackupDumps.sh's (#12903).
         "awk",
         "sort",
@@ -869,6 +871,8 @@ function runScript(scriptPath, options) {
         "sed",
         "mv",
         "rm",
+        // The docker stub's, which keeps what restore.sh hands Valkey (#12896).
+        "cat",
       ]) {
         const found = spawnSync(
           "bash",
@@ -911,6 +915,16 @@ function runScript(scriptPath, options) {
             settings.env || {},
           ),
     });
+
+    /*
+     * A server without Node.js lacks nothing else they run. A command left
+     * out above is "command not found", which bash 5.2 went on past: with
+     * no dirname, cd "$(dirname "$0")" was cd "", which changed nothing.
+     * bash 5.3, the ubuntu-26.04 runner's, refuses cd "" and ended the run.
+     */
+    if (settings.withoutNode) {
+      expect(result.stderr).not.toContain("command not found");
+    }
 
     const backupsFolder = path.join(directory, "Backups");
     const backupLog = path.join(backupsFolder, "backup.log");
