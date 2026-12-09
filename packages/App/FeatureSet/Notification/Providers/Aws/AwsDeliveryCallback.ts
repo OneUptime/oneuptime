@@ -22,15 +22,10 @@ import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { getGlobalChannelProviderConfig } from "../../Config";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 import { getProviderConfigOfAccount } from "../../Utils/StatusCallbackProviderConfig";
+import { writeSmsProviderReport } from "../../Utils/ProviderReportWrite";
 
 const AWS_SNS_HOST_PATTERN: RegExp =
   /^sns\.[a-z]{2}(?:-gov)?-[a-z]{2,12}-[0-9]{1,2}\.amazonaws\.com(?:\.cn)?$/i;
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
 
 export function isValidAwsSnsSubscribeUrl(rawUrl: string): boolean {
   try {
@@ -273,14 +268,6 @@ export async function processAwsSmsStatusCallback(data: {
     return { statusCode: 200, message: "OK" };
   }
 
-  if (
-    smsLog.status &&
-    FINAL_SMS_STATUSES.includes(smsLog.status) &&
-    !FINAL_SMS_STATUSES.includes(nextStatus)
-  ) {
-    return { statusCode: 200, message: "OK" };
-  }
-
   const carrierDesc: string =
     typeof eventPayload["messageStatusDescription"] === "string"
       ? eventPayload["messageStatusDescription"].trim()
@@ -289,29 +276,21 @@ export async function processAwsSmsStatusCallback(data: {
     ? `AWS End User Messaging: ${eventType} (${carrierDesc}).`
     : `AWS End User Messaging reported SMS status: ${eventType}.`;
 
-  await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: smsLog.id,
-    data: {
+  // The final status this report moved the log into, counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeSmsProviderReport({
+      smsLog: smsLog,
       status: nextStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: smsLog.status!,
-    },
-  });
+      statusMessage: statusMessage,
+    });
 
-  if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+  if (deliveryStatus) {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.AwsEndUserMessaging,
       providerConfig: getProviderConfigOfAccount(account),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-      status:
-        nextStatus === SmsStatus.Delivered
-          ? NotificationDeliveryStatus.Delivered
-          : nextStatus === SmsStatus.Undelivered
-            ? NotificationDeliveryStatus.Undelivered
-            : NotificationDeliveryStatus.Failed,
+      status: deliveryStatus,
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),

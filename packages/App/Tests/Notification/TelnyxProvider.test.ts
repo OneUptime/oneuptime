@@ -57,6 +57,7 @@ import ProviderHttpClient, {
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 function generateEd25519Pair(): {
   privateKey: crypto.KeyObject;
@@ -760,6 +761,131 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
         projectId: projectId,
       }),
     );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report sent again counts
+   * nothing more, and neither does a copy whose write lost to the other.
+   */
+  test("TelnyxDeliveryCallback counts each final status once: not for a report sent again, nor for one whose write lost", async () => {
+    const pair: {
+      privateKey: crypto.KeyObject;
+      publicKeyPem: string;
+      rawPublicKeyBase64: string;
+    } = generateEd25519Pair();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Telnyx,
+        providerConfig: { publicKey: pair.rawPublicKeyBase64 },
+        providerSecrets: { apiKey: "KEY_x" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const ts: string = String(Math.floor(Date.now() / 1000));
+    const smsPayload: JSONObject = {
+      data: {
+        event_type: "message.finalized",
+        payload: { to: [{ status: "delivered" }] },
+      },
+    };
+    const smsRaw: string = JSON.stringify(smsPayload);
+    const callPayload: JSONObject = { CallStatus: "completed" };
+    const callRaw: string = JSON.stringify(callPayload);
+
+    const reportSms: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processTelnyxSmsStatusCallback({
+        smsLogIdRaw: row.id.toString(),
+        token: "sms-token-secret",
+        rawBody: smsRaw,
+        body: smsPayload,
+        signatureBase64: signTelnyx(pair.privateKey, ts, smsRaw),
+        timestampHeader: ts,
+      });
+    };
+    const reportCall: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processTelnyxCallStatusCallback({
+        callLogIdRaw: row.id.toString(),
+        token: "call-token-secret",
+        rawBody: callRaw,
+        body: callPayload,
+        signatureBase64: signTelnyx(pair.privateKey, ts, callRaw),
+        timestampHeader: ts,
+      });
+    };
+
+    // An SMS delivered, and Telnyx saying so twice.
+    const sms: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-token-secret",
+    });
+    sms.standIn(SmsLogService);
+    await reportSms(sms);
+    await reportSms(sms);
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-token-secret",
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await reportSms(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call answered - its log said Success as it was placed - reported twice.
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Telnyx TeXML. Call ID: v3:call-1",
+      statusCallbackToken: "call-token-secret",
+    });
+    call.standIn(CallLogService);
+    await reportCall(call);
+    await reportCall(call);
+
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Telnyx TeXML. Call ID: v3:call-2",
+      statusCallbackToken: "call-token-secret",
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Success,
+      statusMessage: "Telnyx reported call status: Success.",
+    });
+    await reportCall(racedCall);
+
     expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });

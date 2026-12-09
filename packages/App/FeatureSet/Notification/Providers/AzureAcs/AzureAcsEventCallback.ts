@@ -37,12 +37,10 @@ import {
   getProviderConfigOfAccount,
   getProviderConfigOfCallback,
 } from "../../Utils/StatusCallbackProviderConfig";
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
+import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../../Utils/ProviderReportWrite";
 
 const AZURE_DTMF_TONE_TO_DIGIT: Readonly<Record<string, string>> = {
   zero: "0",
@@ -305,14 +303,6 @@ export async function processAzureEventGridSmsWebhook(data: {
         continue;
       }
 
-      if (
-        smsLog.status &&
-        FINAL_SMS_STATUSES.includes(smsLog.status) &&
-        !FINAL_SMS_STATUSES.includes(nextStatus)
-      ) {
-        continue;
-      }
-
       const details: string =
         typeof eventData["deliveryStatusDetails"] === "string"
           ? eventData["deliveryStatusDetails"].trim()
@@ -321,29 +311,21 @@ export async function processAzureEventGridSmsWebhook(data: {
         ? `Azure ACS reported SMS status: ${deliveryStatusRaw} (${details}).`
         : `Azure ACS reported SMS status: ${deliveryStatusRaw}.`;
 
-      await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-        id: smsLog.id,
-        data: {
+      // The final status this report moved the log into, counted once.
+      const deliveryStatus: NotificationDeliveryStatus | null =
+        await writeSmsProviderReport({
+          smsLog: smsLog,
           status: nextStatus,
-          statusMessage,
-        },
-        expectedData: {
-          status: smsLog.status!,
-        },
-      });
+          statusMessage: statusMessage,
+        });
 
-      if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+      if (deliveryStatus) {
         NotificationDeliveryMetrics.recordDelivery({
           channel: NotificationDeliveryChannel.SMS,
           provider: NotificationDeliveryProvider.AzureCommunicationServices,
           providerConfig: getProviderConfigOfAccount(account),
           isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-          status:
-            nextStatus === SmsStatus.Delivered
-              ? NotificationDeliveryStatus.Delivered
-              : nextStatus === SmsStatus.Undelivered
-                ? NotificationDeliveryStatus.Undelivered
-                : NotificationDeliveryStatus.Failed,
+          status: deliveryStatus,
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             smsLog.createdAt,
           ),
@@ -395,6 +377,7 @@ export async function processAzureAcsCallEventsWebhook(data: {
       _id: true,
       projectId: true,
       status: true,
+      statusMessage: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
@@ -520,25 +503,28 @@ export async function processAzureAcsCallEventsWebhook(data: {
 
       const statusMessage: string = `Azure ACS call failed (${String(resultInfo["message"] || code || "unknown")}).`;
 
-      if (callLog.status && isCallStatusBeforeAnOutcome(callLog.status)) {
-        await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-          id: callLogId,
-          data: { status: callStatus, statusMessage },
-          expectedData: { status: callLog.status },
+      // How the call ended, if this report wrote it: counted once.
+      const endedAs: NotificationDeliveryStatus | null =
+        await writeCallProviderReport({
+          callLog: callLog,
+          callStatus: callStatus,
+          statusMessage: statusMessage,
+          deliveryStatus: deliveryStatus,
+        });
+
+      if (endedAs) {
+        NotificationDeliveryMetrics.recordDelivery({
+          channel: NotificationDeliveryChannel.Call,
+          provider: NotificationDeliveryProvider.AzureCommunicationServices,
+          providerConfig: getProviderConfigOfCallback(data.query),
+          isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+          status: endedAs,
+          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+            callLog.createdAt,
+          ),
+          projectId: callLog.projectId,
         });
       }
-
-      NotificationDeliveryMetrics.recordDelivery({
-        channel: NotificationDeliveryChannel.Call,
-        provider: NotificationDeliveryProvider.AzureCommunicationServices,
-        providerConfig: getProviderConfigOfCallback(data.query),
-        isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-        status: deliveryStatus,
-        timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-          callLog.createdAt,
-        ),
-        projectId: callLog.projectId,
-      });
 
       if (callLog.userOnCallLogTimelineId) {
         await recordProviderReport({

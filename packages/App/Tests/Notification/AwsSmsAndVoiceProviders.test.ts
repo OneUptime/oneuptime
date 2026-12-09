@@ -52,6 +52,7 @@ import {
   mapAwsSmsEventToStatus,
   processAwsSmsStatusCallback,
 } from "../../FeatureSet/Notification/Providers/Aws/AwsDeliveryCallback";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 describe("AWS End User Messaging & Amazon SNS providers", () => {
   let httpSpy: SpyInstance<typeof ProviderHttpClient.request>;
@@ -616,5 +617,67 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
     }
 
     expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same event SNS delivers again
+   * counts nothing more, and neither does a copy whose write lost to the
+   * other.
+   */
+  test("AwsDeliveryCallback counts an SMS's final status once: not for an event sent again, nor for one whose write lost", async () => {
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AwsEndUserMessaging,
+        providerConfig: { region: "us-east-1" },
+        providerSecrets: { webhookVerifyToken: "verify-tok-123456" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const report: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processAwsSmsStatusCallback({
+        token: "verify-tok-123456",
+        body: {
+          Type: "Notification",
+          Message: JSON.stringify({
+            eventType: "TEXT_DELIVERED",
+            messageId: "eum-msg-3001",
+            context: { oneuptimeSmsLogId: row.id.toString() },
+          }),
+        },
+      });
+    };
+
+    const sms: MessageLogRow = new MessageLogRow({ status: SmsStatus.Sent });
+    sms.standIn(SmsLogService);
+    await report(sms);
+    await report(sms);
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AwsEndUserMessaging,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await report(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -58,6 +58,7 @@ import ProviderHttpClient, {
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 const RSA_PAIR: { privateKeyPem: string; publicKeyPem: string } = ((): {
   privateKeyPem: string;
@@ -698,6 +699,122 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
         projectId: projectId,
       }),
     );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report sent again counts
+   * nothing more, and neither does a copy whose write lost to the other.
+   */
+  test("VonageDeliveryCallback counts each final status once: not for a report sent again, nor for one whose write lost", async () => {
+    const secret: string = "vonage-cb-secret";
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Vonage,
+        providerConfig: {},
+        providerSecrets: { signatureSecret: secret },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const jwt: string = makeHs256Jwt(secret, {
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+
+    const reportSms: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processVonageSmsStatusCallback({
+        smsLogIdRaw: row.id.toString(),
+        token: "sms-tok",
+        body: { status: "rejected", "err-code": "6" },
+        authorizationHeader: `Bearer ${jwt}`,
+      });
+    };
+    const reportCall: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processVonageCallStatusCallback({
+        callLogIdRaw: row.id.toString(),
+        token: "call-tok",
+        body: { status: "completed" },
+        authorizationHeader: `Bearer ${jwt}`,
+      });
+    };
+
+    // An SMS the carrier rejected, and Vonage saying so twice.
+    const sms: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-tok",
+    });
+    sms.standIn(SmsLogService);
+    await reportSms(sms);
+    await reportSms(sms);
+
+    expect(sms.columns).toEqual(
+      expect.objectContaining({
+        status: SmsStatus.Undelivered,
+        errorCode: "6",
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.Undelivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-tok",
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Undelivered });
+    await reportSms(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call answered - its log said Success as it was placed - reported twice.
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Vonage Voice. Call UUID: call-1",
+      statusCallbackToken: "call-tok",
+    });
+    call.standIn(CallLogService);
+    await reportCall(call);
+    await reportCall(call);
+
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Vonage Voice. Call UUID: call-2",
+      statusCallbackToken: "call-tok",
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Success,
+      statusMessage: "Vonage reported call status: completed.",
+    });
+    await reportCall(racedCall);
+
     expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });

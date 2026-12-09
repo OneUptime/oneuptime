@@ -54,6 +54,7 @@ import ProviderHttpClient, {
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 const TEST_ACCESS_KEY: string = Buffer.from(
   "azure-acs-super-secret-32-byte-key!!",
@@ -615,5 +616,126 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
       }),
     );
     expect(metricsSpy).toHaveBeenCalledTimes(3);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same event sent again counts
+   * nothing more, and neither does a copy whose write lost to the other.
+   */
+  test("counts each final status once: not for an event sent again, nor for one whose write lost", async () => {
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        providerConfig: { endpoint: "https://my-org.communication.azure.com" },
+        providerSecrets: { webhookSecret: "eg-secret-77" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const reportSms: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processAzureEventGridSmsWebhook({
+        token: "eg-secret-77",
+        events: [
+          {
+            eventType: "Microsoft.Communication.SMSDeliveryReportReceived",
+            data: {
+              messageId: "acs-sms-msg-701",
+              deliveryStatus: "Delivered",
+              tag: row.id.toString(),
+            },
+          },
+        ],
+      });
+    };
+    const reportCall: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processAzureAcsCallEventsWebhook({
+        callLogIdRaw: row.id.toString(),
+        token: "azure-call-tok",
+        events: [
+          {
+            type: "Microsoft.Communication.CreateCallFailed",
+            data: {
+              resultInformation: { code: 486, message: "Busy Here" },
+            },
+          },
+        ],
+      });
+    };
+
+    // An SMS delivered, and Event Grid delivering its report twice.
+    const sms: MessageLogRow = new MessageLogRow({ status: SmsStatus.Sent });
+    sms.standIn(SmsLogService);
+    await reportSms(sms);
+    await reportSms(sms);
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await reportSms(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call the line was busy for, its event sent twice.
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage:
+        "Accepted by Azure Communication Services Call Automation. Connection ID: conn-1",
+      statusCallbackToken: "azure-call-tok",
+    });
+    call.standIn(CallLogService);
+    await reportCall(call);
+    await reportCall(call);
+
+    expect(call.columns).toEqual(
+      expect.objectContaining({
+        status: CallStatus.Busy,
+        statusMessage: "Azure ACS call failed (Busy Here).",
+      }),
+    );
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        status: NotificationDeliveryStatus.NotAnswered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage:
+        "Accepted by Azure Communication Services Call Automation. Connection ID: conn-2",
+      statusCallbackToken: "azure-call-tok",
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Busy,
+      statusMessage: "Azure ACS call failed (Busy Here).",
+    });
+    await reportCall(racedCall);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });

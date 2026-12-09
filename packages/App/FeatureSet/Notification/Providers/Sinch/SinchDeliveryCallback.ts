@@ -36,12 +36,10 @@ import {
   getProviderConfigOfAccount,
   getProviderConfigOfCallback,
 } from "../../Utils/StatusCallbackProviderConfig";
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
+import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../../Utils/ProviderReportWrite";
 
 export function mapSinchSmsStatus(raw: string | undefined): SmsStatus | null {
   switch ((raw || "").trim().toLowerCase()) {
@@ -215,46 +213,28 @@ export async function processSinchSmsStatusCallback(data: {
     return { statusCode: 200, message: "OK" };
   }
 
-  if (
-    smsLog.status &&
-    FINAL_SMS_STATUSES.includes(smsLog.status) &&
-    !FINAL_SMS_STATUSES.includes(nextStatus)
-  ) {
-    return { statusCode: 200, message: "OK" };
-  }
-
   const code: string | undefined =
     data.body["code"] !== undefined && data.body["code"] !== null
       ? String(data.body["code"])
       : undefined;
   const statusMessage: string = `Sinch reported SMS status: ${rawStatus}${code ? ` (code ${code})` : ""}.`;
 
-  await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: smsLogId,
-    data: {
+  // The final status this report moved the log into, counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeSmsProviderReport({
+      smsLog: smsLog,
       status: nextStatus,
-      statusMessage,
-      ...(code && nextStatus !== SmsStatus.Delivered
-        ? { errorCode: code }
-        : {}),
-    },
-    expectedData: {
-      status: smsLog.status!,
-    },
-  });
+      statusMessage: statusMessage,
+      errorCode: nextStatus !== SmsStatus.Delivered ? code : undefined,
+    });
 
-  if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+  if (deliveryStatus) {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Sinch,
       providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-      status:
-        nextStatus === SmsStatus.Delivered
-          ? NotificationDeliveryStatus.Delivered
-          : nextStatus === SmsStatus.Undelivered
-            ? NotificationDeliveryStatus.Undelivered
-            : NotificationDeliveryStatus.Failed,
+      status: deliveryStatus,
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
@@ -397,6 +377,7 @@ export async function processSinchVoiceCallback(data: {
         _id: true,
         projectId: true,
         status: true,
+        statusMessage: true,
         userOnCallLogTimelineId: true,
         createdAt: true,
       },
@@ -426,26 +407,28 @@ export async function processSinchVoiceCallback(data: {
       if (mapped) {
         const statusMessage: string = `Sinch DiCE reported call outcome: ${String(data.body["result"] || mapped.callStatus)} (${String(data.body["reason"] || "completed")}).`;
 
-        await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-          id: callLogId,
-          data: {
-            status: mapped.callStatus,
-            statusMessage,
-          },
-          expectedData: { status: callLog.status },
-        });
+        // How the call ended, if this report wrote it: counted once.
+        const deliveryStatus: NotificationDeliveryStatus | null =
+          await writeCallProviderReport({
+            callLog: callLog,
+            callStatus: mapped.callStatus,
+            statusMessage: statusMessage,
+            deliveryStatus: mapped.deliveryStatus,
+          });
 
-        NotificationDeliveryMetrics.recordDelivery({
-          channel: NotificationDeliveryChannel.Call,
-          provider: NotificationDeliveryProvider.Sinch,
-          providerConfig: getProviderConfigOfAccount(signedBy.account),
-          isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-          status: mapped.deliveryStatus,
-          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-            callLog.createdAt,
-          ),
-          projectId: callLog.projectId,
-        });
+        if (deliveryStatus) {
+          NotificationDeliveryMetrics.recordDelivery({
+            channel: NotificationDeliveryChannel.Call,
+            provider: NotificationDeliveryProvider.Sinch,
+            providerConfig: getProviderConfigOfAccount(signedBy.account),
+            isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+            status: deliveryStatus,
+            timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+              callLog.createdAt,
+            ),
+            projectId: callLog.projectId,
+          });
+        }
 
         if (callLog.userOnCallLogTimelineId) {
           await recordProviderReport({

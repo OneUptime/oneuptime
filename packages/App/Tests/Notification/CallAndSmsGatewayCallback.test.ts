@@ -22,6 +22,7 @@ import SmsStatus from "Common/Types/SmsStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import ObjectID from "Common/Types/ObjectID";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 jest.mock("../../FeatureSet/Notification/Config", () => {
   const actual: Record<string, unknown> = jest.requireActual(
@@ -328,8 +329,10 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
         statusMessage: "Line busy (SIP 486)",
         errorCode: "486",
       },
+      // Held to the message read too: of two reports at once, one writes (#13497).
       expectedData: {
         status: CallStatus.Calling,
+        statusMessage: null,
       },
     });
     expect(timelineReportSpy).toHaveBeenCalledWith({
@@ -506,5 +509,100 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
     });
 
     expect(res.statusCode).toBe(400);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report the gateway sends
+   * again counts nothing more, and neither does a copy whose write lost to
+   * the other.
+   */
+  test("counts each final status once: not for a report sent again, nor for one whose write lost", async () => {
+    const report: (
+      channel: string,
+      row: MessageLogRow,
+      status: string,
+    ) => Promise<void> = async (
+      channel: string,
+      row: MessageLogRow,
+      status: string,
+    ): Promise<void> => {
+      const res: { statusCode: number; bodyText: string } =
+        await invokeCallback({
+          channel: channel,
+          logId: row.id.toString(),
+          token: TOKEN,
+          body: { status: status },
+          secret: SECRET,
+        });
+
+      expect(res.statusCode).toBe(200);
+    };
+
+    // An SMS delivered, and the gateway saying so twice.
+    const sms: MessageLogRow = new MessageLogRow({
+      projectId: PROJECT_ID,
+      status: SmsStatus.Sent,
+      statusCallbackToken: TOKEN,
+    });
+    sms.standIn(SmsLogService);
+    await report("sms", sms, "delivered");
+    await report("sms", sms, "delivered");
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      projectId: PROJECT_ID,
+      status: SmsStatus.Sent,
+      statusCallbackToken: TOKEN,
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await report("sms", raced, "delivered");
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call answered - its log said Success as it was placed - reported twice.
+    const call: MessageLogRow = new MessageLogRow({
+      projectId: PROJECT_ID,
+      status: CallStatus.Success,
+      statusMessage: "Sent to the SMS and call gateway (HTTP 202).",
+      statusCallbackToken: TOKEN,
+    });
+    call.standIn(CallLogService);
+    await report("call", call, "completed");
+    await report("call", call, "completed");
+
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      projectId: PROJECT_ID,
+      status: CallStatus.Success,
+      statusMessage: "Sent to the SMS and call gateway (HTTP 202).",
+      statusCallbackToken: TOKEN,
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Success,
+      statusMessage: "Gateway reported call status: Success.",
+    });
+    await report("call", racedCall, "completed");
+
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });

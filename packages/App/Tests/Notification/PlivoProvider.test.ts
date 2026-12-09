@@ -59,6 +59,7 @@ import ProviderHttpClient, {
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 describe("PlivoWebhookSignature (V3 HMAC-SHA256)", () => {
   test("verifies POST and GET V3 signatures including comma-separated rotation headers and rejects tampering", () => {
@@ -643,6 +644,142 @@ describe("Plivo SMS, Plivo XML Voice, Incoming Call & Delivery Callbacks", () =>
         projectId: projectId,
       }),
     );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report sent again counts
+   * nothing more, and neither does a copy whose write lost to the other.
+   * Plivo can report an answered call twice - "in-progress" to the machine
+   * detection URL, then "completed" to the hangup URL - in the same words
+   * on the log.
+   */
+  test("PlivoDeliveryCallback counts each final status once: not for a report sent again, nor for one whose write lost", async () => {
+    const authToken: string = "plivo-cb-auth-token";
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Plivo,
+        providerConfig: { authId: "MA_CB" },
+        providerSecrets: { authToken },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const reportSms: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      const url: string = `https://oneuptime.example/notification/sms/plivo-status-callback/${row.id.toString()}/sms-t`;
+      const body: Record<string, string> = { Status: "delivered" };
+
+      await processPlivoSmsStatusCallback({
+        smsLogIdRaw: row.id.toString(),
+        token: "sms-t",
+        fullUrl: url,
+        body: body,
+        signatureHeader: computePlivoV3Signature({
+          method: "POST",
+          url: url,
+          nonce: "n1",
+          authToken,
+          params: body,
+        }),
+        nonce: "n1",
+      });
+    };
+    const reportCall: (
+      row: MessageLogRow,
+      callStatus: string,
+    ) => Promise<void> = async (
+      row: MessageLogRow,
+      callStatus: string,
+    ): Promise<void> => {
+      const url: string = `https://oneuptime.example/notification/call/plivo-status-callback/${row.id.toString()}/call-t`;
+      const body: Record<string, string> = { CallStatus: callStatus };
+
+      await processPlivoCallStatusCallback({
+        callLogIdRaw: row.id.toString(),
+        token: "call-t",
+        fullUrl: url,
+        body: body,
+        signatureHeader: computePlivoV3Signature({
+          method: "POST",
+          url: url,
+          nonce: "n2",
+          authToken,
+          params: body,
+        }),
+        nonce: "n2",
+      });
+    };
+
+    // An SMS delivered, and Plivo saying so twice.
+    const sms: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-t",
+    });
+    sms.standIn(SmsLogService);
+    await reportSms(sms);
+    await reportSms(sms);
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-t",
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await reportSms(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call answered: in progress, then completed, and completed again.
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Plivo Voice. Request UUID: call-1",
+      statusCallbackToken: "call-t",
+    });
+    call.standIn(CallLogService);
+    await reportCall(call, "in-progress");
+    await reportCall(call, "completed");
+    await reportCall(call, "completed");
+
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Plivo Voice. Request UUID: call-2",
+      statusCallbackToken: "call-t",
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Busy,
+      statusMessage: "Plivo reported call status: Busy.",
+    });
+    await reportCall(racedCall, "busy");
+
     expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });
