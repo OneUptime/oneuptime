@@ -13,7 +13,8 @@
  *
  * Here the checker reads the real installers, and copies of them changed,
  * with upstream's checksum files stood in for: nothing here downloads. The
- * OpenStack Agent Checksums workflow runs it against upstream itself.
+ * OpenStack Agent Checksums workflow, held to its purpose at the end, runs it
+ * against upstream itself.
  */
 
 "use strict";
@@ -22,6 +23,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
 
 const {
   ARCHITECTURES,
@@ -39,6 +41,7 @@ const {
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Scripts/Release/OpenStackAgentChecksums.js";
+const WORKFLOW = ".github/workflows/openstack-agent-checksums.yml";
 const AGENT_DIR = "agents/OpenStackAgent";
 
 // What upstream publishes for the releases these tests name.
@@ -878,3 +881,76 @@ describe("annotation: a GitHub Actions error on a file's line", () => {
   });
 });
 
+/* ---------------------------------------------------------- the workflow */
+
+describe("the OpenStack Agent Checksums workflow", () => {
+  const workflow = yaml.load(read(WORKFLOW));
+  const on = workflow.on || workflow[true];
+  const job = workflow.jobs.check;
+
+  // The modules of this folder the script requires.
+  const requires = [
+    ...read(SCRIPT).matchAll(/require\("(\.{1,2}\/[^"]+)"\)/g),
+  ].map((match) => {
+    return path.posix.join(path.posix.dirname(SCRIPT), `${match[1]}.js`);
+  });
+
+  test("runs on every pull request that changes the installers, the check or what it requires", () => {
+    expect(on.pull_request.paths.sort()).toEqual(
+      [WORKFLOW, SCRIPT, ...requires, `${AGENT_DIR}/**`].sort(),
+    );
+    for (const { file } of INSTALLERS) {
+      expect(file.startsWith(`${AGENT_DIR}/`)).toBe(true);
+    }
+    // A release's pull request too: 18.5.0's is where the E2E found #13457.
+    expect(on.pull_request.branches).toBeUndefined();
+  });
+
+  test("and every week, and by hand, never on a push", () => {
+    expect(on.schedule).toHaveLength(1);
+    expect(on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* \d$/);
+    expect(on).toHaveProperty("workflow_dispatch");
+    expect(on).not.toHaveProperty("push");
+  });
+
+  test("reads the repository and nothing more, with no token or secret", () => {
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(job.permissions).toBeUndefined();
+    const steps = JSON.stringify(job.steps);
+    expect(steps).not.toContain("secrets.");
+    expect(steps).not.toContain("github.token");
+  });
+
+  test("runs the check with plain Node.js, from a checkout of what it reads", () => {
+    expect(
+      job.steps
+        .map((step) => {
+          return step.run;
+        })
+        .filter(Boolean),
+    ).toEqual([`node ${SCRIPT} check`]);
+    expect(typeof job["timeout-minutes"]).toBe("number");
+
+    const checkout = job.steps.find((step) => {
+      return String(step.uses || "").startsWith("actions/checkout@");
+    });
+    const folders = checkout.with["sparse-checkout"].trim().split("\n");
+    for (const file of [
+      SCRIPT,
+      ...requires,
+      ...INSTALLERS.map(({ file: installer }) => {
+        return installer;
+      }),
+    ]) {
+      expect(
+        folders.some((folder) => {
+          return file.startsWith(`${folder}/`);
+        }),
+      ).toBe(true);
+    }
+    // What it requires besides is Node's own.
+    for (const required of requires) {
+      expect(read(required)).not.toMatch(/require\("\.{1,2}\//);
+    }
+  });
+});
