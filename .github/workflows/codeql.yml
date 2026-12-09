@@ -58,8 +58,10 @@ jobs:
     runs-on: ubuntu-latest
     # Full-repository JavaScript/TypeScript analysis (extraction, TRAP import
     # and all 89 default queries) outgrew 120 minutes and timed out on pull
-    # requests (#9279). Give it 4 hours so it completes instead of cancelling.
-    timeout-minutes: 240
+    # requests (#9279), and then 4 hours: 2 h 45 to 3 h 35 on pull requests
+    # in early December, and cancelled at 240 minutes on the 18.5.0 release
+    # pull request (#13451). 6 hours is the most a GitHub-hosted job may run.
+    timeout-minutes: 360
     permissions:
       # actions: read is what the CodeQL action reads its own run with.
       actions: read
