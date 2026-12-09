@@ -1,3 +1,5 @@
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+
 /*
  * Copy for the Status Page -> Settings -> Forms card (StatusPageFormsCard).
  * Kept in a standalone, React-free module so unit and i18n tests can import
@@ -6,6 +8,15 @@
 
 export const STATUS_PAGE_FORMS_CARD_TEST_ID: string = "status-page-forms-card";
 export const STATUS_PAGE_FORMS_PICKER_TEST_ID: string = "status-page-forms";
+
+/*
+ * Below the plan that sells status page forms: what the page still has
+ * attached, and Remove Forms, which takes every one off (#13480).
+ */
+export const STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID: string =
+  "status-page-forms-plan-leftover";
+export const STATUS_PAGE_FORMS_REMOVE_TEST_ID: string =
+  "status-page-forms-remove";
 
 export const StatusPageFormsCopy: {
   cardTitle: string;
@@ -17,6 +28,8 @@ export const StatusPageFormsCopy: {
   openFormsLink: string;
   publicPageSignInFormNotice: string;
   disabledFormNotice: string;
+  planLeftoverNotice: string;
+  removeFormsButton: string;
 } = {
   cardTitle: "Forms",
   cardDescription:
@@ -31,6 +44,15 @@ export const StatusPageFormsCopy: {
     "Forms that require sign-in only appear to signed-in visitors on private status pages.",
   disabledFormNotice:
     "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.",
+  /*
+   * A template: the card fills in the plan's name. Below that plan the
+   * status page shows no forms, and the one change the server takes is
+   * the empty list (PlanGatedColumnDefault), so this says both.
+   */
+  planLeftoverNotice: translationKey(
+    "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.",
+  ),
+  removeFormsButton: translationKey("Remove Forms"),
 };
 
 export const isSameFormIdList: (

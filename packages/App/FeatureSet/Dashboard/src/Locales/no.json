@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "Vis alle forespørsler til innloggede besøkende",
   "Show Related Incidents on Episodes": "Vis relaterte hendelser på episoder",
   "Visitors see an episode's individual incidents listed under it and on its page.": "Besøkende ser en episodes enkelthendelser oppført under den og på siden dens.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøkende ser bare de berørte ressursene på en episode, ikke enkelthendelsene."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøkende ser bare de berørte ressursene på en episode, ikke enkelthendelsene.",
+  "Remove Forms": "Fjern skjemaer",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Abonnementet ditt omfatter ikke skjemaer på statussider, så besøkende ser ikke disse skjemaene. Du kan fjerne dem, men for å tilknytte skjemaer igjen trenger du {{planName}}-abonnementet."
 }

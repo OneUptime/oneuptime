@@ -2,15 +2,15 @@ import Form from "Common/Models/DatabaseModels/Form";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import SubscriptionPlan, {
-  PlanType,
-} from "Common/Types/Billing/SubscriptionPlan";
+import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { Yellow } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { StatusPageAccess } from "Common/Types/StatusPage/StatusPageAccess";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import Dropdown, {
   DropdownOption,
@@ -19,6 +19,10 @@ import Dropdown, {
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Link from "Common/UI/Components/Link/Link";
+import {
+  getPlanNeededToChangeColumn,
+  getPlanNeededToWriteColumn,
+} from "Common/UI/Components/ModelSwitch/ModelSwitchUtil";
 import Pill from "Common/UI/Components/Pill/Pill";
 import SaveStatus from "Common/UI/Components/SaveStatus/SaveStatus";
 import useSaveOnChange, {
@@ -26,14 +30,12 @@ import useSaveOnChange, {
 } from "Common/UI/Components/SaveStatus/useSaveOnChange";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
-import { BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
-import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -50,6 +52,8 @@ import StatusPageFormsCopy, {
   isSameFormIdList,
   STATUS_PAGE_FORMS_CARD_TEST_ID,
   STATUS_PAGE_FORMS_PICKER_TEST_ID,
+  STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID,
+  STATUS_PAGE_FORMS_REMOVE_TEST_ID,
 } from "./StatusPageFormsCopy";
 import {
   getAccessOfStatusPage,
@@ -78,29 +82,16 @@ const getFormIds: (forms: Array<Form>) => Array<string> = (
   });
 };
 
-const isPlanLockedForForms: () => boolean = (): boolean => {
-  if (!BILLING_ENABLED) {
-    return false;
-  }
-
-  const currentPlan: PlanType | null = ProjectUtil.getCurrentPlan();
-
-  if (!currentPlan) {
-    return false;
-  }
-
-  return !SubscriptionPlan.isFeatureAccessibleOnCurrentPlan(
-    PlanType.Growth,
-    currentPlan,
-    getAllEnvVars(),
-  );
-};
-
 interface InnerPickerProps {
   statusPageId: ObjectID;
   hasPrivateUserSession: boolean;
   initialForms: Array<Form>;
   projectForms: Array<Form>;
+  /*
+   * Whether the project's forms were read: the list is refused to a reader
+   * without Form read, and to every reader below the plan that sells forms.
+   */
+  isProjectFormsRead: boolean;
 }
 
 const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
@@ -118,8 +109,23 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
     statusPageModel,
     "forms",
   );
-  const planLocked: boolean = isPlanLockedForForms();
-  const isDisabled: boolean = !updateGate.isAllowed || planLocked;
+
+  /*
+   * The plan attaching forms needs, while the project is below it (null on
+   * the plan, and with billing off). Below it the status page shows no
+   * forms (StatusPageForms), and the server takes one change of the
+   * column: every form taken off, the empty list - a paid feature can
+   * always be switched off (PlanGatedColumnDefault). Taking one off and
+   * leaving the rest attached still needs the plan. So the picker is
+   * locked there, with the plan's pill beside it as on every setting a
+   * plan sells, and forms a trial or a higher plan left attached come off
+   * together with Remove Forms (#13480).
+   */
+  const planNeeded: PlanType | null = getPlanNeededToChangeColumn(
+    statusPageModel,
+    "forms",
+  );
+  const isDisabled: boolean = !updateGate.isAllowed || Boolean(planNeeded);
 
   /*
    * The project's forms come last, so they win: read on the Form itself,
@@ -228,6 +234,23 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
     },
   );
 
+  /*
+   * Forms still attached below the plan, shown to someone who may change
+   * them: what the page shows its visitors (nothing), and Remove Forms.
+   * Only while taking every form off needs no plan, which is the rule the
+   * server holds the write to (getPlanNeededToWriteColumn).
+   */
+  const isPlanLeftover: boolean =
+    Boolean(planNeeded) &&
+    updateGate.isAllowed &&
+    setting.value.length > 0 &&
+    !getPlanNeededToWriteColumn(statusPageModel, "forms", []);
+
+  // Every form off at once: the one change the server takes below the plan.
+  const removeAllForms: () => void = (): void => {
+    setting.change([]);
+  };
+
   const handleChange: (
     value: DropdownValue | Array<DropdownValue> | null,
   ) => void = (value: DropdownValue | Array<DropdownValue> | null): void => {
@@ -282,10 +305,12 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
           >
             {translator.translateText(StatusPageFormsCopy.pickerLabel)}
           </label>
-          {planLocked ? (
+          {planNeeded ? (
             <Pill
               color={Yellow}
-              text={`${PlanType.Growth}+`}
+              text={translator.translateTemplate("{{planName}} Plan", {
+                planName: planNeeded,
+              })}
               isUserContent={true}
             />
           ) : (
@@ -310,7 +335,39 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
         {translator.translateText(StatusPageFormsCopy.pickerDescription)}
       </p>
 
-      {props.projectForms.length === 0 && selectedForms.length === 0 ? (
+      {isPlanLeftover && planNeeded ? (
+        <div
+          className="space-y-3"
+          data-testid={STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID}
+        >
+          <Alert
+            type={AlertType.WARNING}
+            title={translator.translateTemplate(
+              StatusPageFormsCopy.planLeftoverNotice,
+              { planName: planNeeded },
+            )}
+          />
+          <div>
+            <Button
+              title={StatusPageFormsCopy.removeFormsButton}
+              buttonStyle={ButtonStyleType.NORMAL}
+              icon={IconProp.Close}
+              dataTestId={STATUS_PAGE_FORMS_REMOVE_TEST_ID}
+              onClick={removeAllForms}
+            />
+          </div>
+        </div>
+      ) : (
+        <></>
+      )}
+
+      {/*
+       * Only where the project's forms were read: below the plan, or without
+       * Form read, the list is refused, and the project may well have forms.
+       */}
+      {props.isProjectFormsRead &&
+      props.projectForms.length === 0 &&
+      selectedForms.length === 0 ? (
         <p className="text-xs text-gray-500">
           {translator.translateText(StatusPageFormsCopy.noFormsYet)}{" "}
           <Link
@@ -366,6 +423,7 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const [statusPage, setStatusPage] = useState<StatusPage | null>(null);
   const [projectForms, setProjectForms] = useState<Array<Form>>([]);
+  const [isProjectFormsRead, setIsProjectFormsRead] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -432,6 +490,7 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
 
         setStatusPage(loadedPage);
         setProjectForms(formsList?.data || []);
+        setIsProjectFormsRead(formsList !== null);
       } catch (err) {
         if (isCurrent) {
           setError(API.getFriendlyMessage(err));
@@ -470,6 +529,7 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
         hasPrivateUserSession={hasPrivateUserSession}
         initialForms={statusPage.forms || []}
         projectForms={projectForms}
+        isProjectFormsRead={isProjectFormsRead}
       />
     );
   };

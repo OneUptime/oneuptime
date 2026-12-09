@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "向已登录访客显示所有请求",
   "Show Related Incidents on Episodes": "在片段上显示相关事件",
   "Visitors see an episode's individual incidents listed under it and on its page.": "访客会在片段下方及其详情页上看到该片段包含的各个事件。",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "访客在片段上只会看到受影响的资源，而不会看到其各个事件。"
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "访客在片段上只会看到受影响的资源，而不会看到其各个事件。",
+  "Remove Forms": "移除表单",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的套餐不包含状态页表单，因此访客看不到这些表单。您可以移除它们，但再次关联表单需要 {{planName}} 套餐。"
 }

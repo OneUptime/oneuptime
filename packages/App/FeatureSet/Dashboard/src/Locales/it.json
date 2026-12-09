@@ -69938,5 +69938,7 @@
   "Show All Requests to Signed-In Visitors": "Mostra tutte le richieste ai visitatori autenticati",
   "Show Related Incidents on Episodes": "Mostra incidenti correlati negli episodi",
   "Visitors see an episode's individual incidents listed under it and on its page.": "I visitatori vedono i singoli incidenti di un episodio elencati sotto di esso e nella sua pagina.",
-  "Visitors see only the affected resources on an episode, not its individual incidents.": "I visitatori vedono solo le risorse interessate in un episodio, non i suoi singoli incidenti."
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "I visitatori vedono solo le risorse interessate in un episodio, non i suoi singoli incidenti.",
+  "Remove Forms": "Rimuovi moduli",
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Il tuo piano non include i moduli sulle pagine di stato, quindi i visitatori non vedono questi moduli. Puoi rimuoverli, ma per collegare di nuovo dei moduli serve il piano {{planName}}."
 }
