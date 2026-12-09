@@ -55,6 +55,24 @@ jest.mock("../../../Server/Infrastructure/GlobalCache", () => {
   };
 });
 
+/*
+ * A self-hosted server, which these tests were written for: not whatever
+ * config.env says of billing, which Common Test's test-setup.sh turns on.
+ * With billing on, a signed-in route first reads its project's plan
+ * (CallerPlan.withPlan, ProjectService.getCurrentPlan) from a database this
+ * suite has none of, and answers 500 before it asks anything of its own.
+ */
+jest.mock("../../../Server/EnvironmentConfig", () => {
+  return {
+    __esModule: true,
+    ...(jest.requireActual("../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    IsBillingEnabled: false,
+  };
+});
+
 describe("MatrixAPI over HTTP", () => {
   let app: RunningApp;
   const spies: Array<SpyInstance<(...args: Array<any>) => any>> = [];
