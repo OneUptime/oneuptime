@@ -9,8 +9,11 @@ import IncidentEpisodeMemberService, {
   INCIDENT_ALREADY_IN_EPISODE_MESSAGE,
 } from "../../../Server/Services/IncidentEpisodeMemberService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
+import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisodeFeedService";
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupingRuleService";
+import IncidentService from "../../../Server/Services/IncidentService";
+import IncidentSeverityService from "../../../Server/Services/IncidentSeverityService";
 import { RecordInAnotherEpisodeException } from "../../../Server/Utils/Episode/EpisodeSingleMembershipCheck";
 import { EpisodeOpenState } from "../../../Server/Utils/Episode/EpisodeMembershipLock";
 import EpisodeMembersAddedPost from "../../../Server/Utils/Episode/EpisodeMembersAddedPost";
@@ -18,10 +21,13 @@ import OnCallPoliciesStart, {
   OnCallPoliciesStarted,
   OnCallPoliciesStartRecord,
 } from "../../../Server/Utils/OnCall/OnCallPoliciesStart";
+import WaitingRunsOnRecordChange from "../../../Server/Utils/OnCall/WaitingRunsOnRecordChange";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import FindOneBy from "../../../Server/Types/Database/FindOneBy";
 import FindOneByID from "../../../Server/Types/Database/FindOneByID";
+import UpdateByID from "../../../Server/Types/Database/UpdateByID";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import { AlertEpisodeMemberAddedBy } from "../../../Models/DatabaseModels/AlertEpisodeMember";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
@@ -31,6 +37,8 @@ import IncidentEpisodeMember, {
   IncidentEpisodeMemberAddedBy,
 } from "../../../Models/DatabaseModels/IncidentEpisodeMember";
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
+import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
+import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
@@ -45,6 +53,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { FindOperator } from "typeorm";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -1032,5 +1041,894 @@ describe("the incident grouping engine, its add refused (#13596)", () => {
     // The take-out is tried, and logged, before the add's error goes on.
     expect(tookOut).toBeGreaterThanOrEqual(0);
     expect(grouped).toBeGreaterThan(tookOut);
+  });
+});
+
+/*
+ * AN EPISODE A RULE OPENS ONCE ENOUGH INCIDENTS WAITED IS NAMED AFTER, AND
+ * AS SEVERE AS, THE INCIDENTS THAT JOINED IT (#13624).
+ *
+ * A rule that waits for more incidents opens its episode with the oldest
+ * one that waited: its title, description and severity. In a project that
+ * allows an incident in only one episode, that incident can be put in
+ * another episode - by a person or a workflow - between the rule's read of
+ * the incidents that waited and its add, which then skips it. The episode
+ * is then named after the oldest incident that did join it, in its title
+ * and description and in the templates they are written again from as
+ * incidents join, and is as severe as the most severe of them - never the
+ * skipped one's, though the adds only raise it - set as it starts, with no
+ * "severity changed" entry. That is done holding its membership lock, so
+ * its paging, which runs beside the rule, reads it so. An episode fewer
+ * incidents joined than the rule waits for stays open with them. One the
+ * oldest waiting incident joined is opened as before.
+ *
+ * The engine runs as written down to the rows of the episode and its
+ * members, which a database in memory holds, with locks that exclude as
+ * Valkey's do. The alert engine's is in
+ * AlertGroupingFlappingAndSuppression.test.ts.
+ */
+describe("the incident grouping engine names the episode it opens once enough incidents waited after, and as severe as, the incidents that joined it (#13624)", () => {
+  // Another episode: a person's, or a workflow's.
+  const OTHER_EPISODE_ID: ObjectID = new ObjectID(
+    "0194e9a1-6a0e-4b00-8000-000000013624",
+  );
+  const POLICY_ID: ObjectID = new ObjectID(
+    "0194e9a1-6a0e-4b00-8000-0000000136f2",
+  );
+  // Where a stand-in stops an episode's paging, once it was claimed.
+  const STOPPED_AT_ITS_PAGES: string = "Stopped at its pages";
+
+  const engine: Record<string, AnyFunction> =
+    IncidentGroupingEngineService as unknown as Record<string, AnyFunction>;
+
+  interface Severity {
+    id: ObjectID;
+    name: string;
+    // Lower is more severe, as Incidents > Settings > Incident Severity lists them.
+    order: number;
+  }
+
+  const CRITICAL: Severity = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136a1"),
+    name: "Critical",
+    order: 1,
+  };
+  const MAJOR: Severity = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136a2"),
+    name: "Major",
+    order: 2,
+  };
+  const MINOR: Severity = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136a3"),
+    name: "Minor",
+    order: 3,
+  };
+  const SEVERITIES: Array<Severity> = [CRITICAL, MAJOR, MINOR];
+
+  // An incident of the group, as the rule reads one that waited.
+  interface IncidentShape {
+    id: ObjectID;
+    title: string;
+    description: string;
+    monitorName: string;
+    severity: Severity;
+    isPrivate?: boolean | undefined;
+  }
+
+  // The oldest that waited: the incident the episode is opened with.
+  const OLDEST: IncidentShape = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136b1"),
+    title: "Checkout is down",
+    description: "Checkout answers 503",
+    monitorName: "checkout-api",
+    severity: CRITICAL,
+  };
+  const OLDER: IncidentShape = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136b2"),
+    title: "Checkout is slow",
+    description: "Checkout answers in 9 s",
+    monitorName: "checkout-web",
+    severity: MINOR,
+  };
+  // The incident being grouped: the one that makes the count.
+  const NEWEST: IncidentShape = {
+    id: RECORD_ID,
+    title: "Checkout is flaky",
+    description: "Checkout fails one request in ten",
+    monitorName: "checkout-worker",
+    severity: MAJOR,
+  };
+  // One that joins the episode once it is open.
+  const LATER: IncidentShape = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136b3"),
+    title: "Checkout is still flaky",
+    description: "Checkout fails one request in twenty",
+    monitorName: "checkout-worker",
+    severity: MINOR,
+  };
+  const INCIDENTS: Array<IncidentShape> = [OLDEST, OLDER, NEWEST, LATER];
+
+  const TITLE_TEMPLATE: string =
+    "{{incidentTitle}} on {{monitorName}} (incidents: {{incidentCount}})";
+  const DESCRIPTION_TEMPLATE: string =
+    "{{incidentDescription}} - {{incidentSeverity}}";
+
+  // An episode as the stand-in database holds it.
+  interface StoredEpisode {
+    incidentIds: Set<string>;
+    title: string;
+    description: string | null;
+    titleTemplate: string | null;
+    descriptionTemplate: string | null;
+    incidentSeverityId: string | null;
+    incidentCount: number;
+  }
+
+  // What an episode is named, and how severe it is.
+  interface EpisodeName {
+    title: string;
+    description: string | null;
+    titleTemplate: string | null;
+    descriptionTemplate: string | null;
+    severity: string | null;
+  }
+
+  interface PagingRead extends EpisodeName {
+    episodeId: string;
+  }
+
+  // The project's episodes, by id.
+  let episodes: Map<string, StoredEpisode> = new Map();
+  // The episodes grouping opened, in the order it opened them.
+  let openedEpisodeIds: Array<string> = [];
+  // Each episode as its paging read it back, under its membership lock.
+  let pagingReads: Array<PagingRead> = [];
+  // The episodes whose on-call policies paged: their start was claimed.
+  let pagedEpisodeIds: Array<string> = [];
+  // The paging of each episode opened, as its create's chain runs it.
+  let pagings: Array<Promise<void>> = [];
+  // The incidents marked as waiting, or no longer: "<incident>:<its group's key>".
+  let waitMarks: Array<string> = [];
+  // The entries written to the episodes' feeds, as their markdown.
+  let episodeFeedEntries: Array<string> = [];
+  // The rule's open episode, as the next incident of its group finds it.
+  let openEpisodeId: ObjectID | null = null;
+
+  function severityById(severityId: string | null): Severity | undefined {
+    return SEVERITIES.find((severity: Severity): boolean => {
+      return severity.id.toString() === severityId;
+    });
+  }
+
+  function asSeverity(severity: Severity): IncidentSeverity {
+    const model: IncidentSeverity = new IncidentSeverity(severity.id);
+    model.name = severity.name;
+    model.order = severity.order;
+    return model;
+  }
+
+  // An incident as the rule reads it: with its monitor's and severity's names.
+  function newIncident(shape: IncidentShape): Incident {
+    const incident: Incident = new Incident(shape.id);
+    incident.projectId = PROJECT_ID;
+    incident.title = shape.title;
+    incident.description = shape.description;
+    incident.isPrivate = shape.isPrivate === true;
+    incident.incidentSeverityId = shape.severity.id;
+    incident.incidentSeverity = asSeverity(shape.severity);
+
+    const monitor: Monitor = new Monitor();
+    monitor.name = shape.monitorName;
+    incident.monitors = [monitor];
+
+    return incident;
+  }
+
+  // The rule: it waits for `count` incidents, named as its templates say.
+  function newRule(data: {
+    count: number;
+    hasTemplates: boolean;
+  }): IncidentGroupingRule {
+    const rule: IncidentGroupingRule = new IncidentGroupingRule(RULE_ID);
+    rule.name = "Checkout incidents";
+    rule.enableMinimumIncidentCount = true;
+    rule.minimumIncidentCount = data.count;
+
+    if (data.hasTemplates) {
+      rule.episodeTitleTemplate = TITLE_TEMPLATE;
+      rule.episodeDescriptionTemplate = DESCRIPTION_TEMPLATE;
+    }
+
+    return rule;
+  }
+
+  // The ids a read asks for (QueryHelper.any).
+  function idsIn(condition: unknown): Set<string> {
+    return new Set<string>(
+      Object.values(
+        (condition as FindOperator<unknown>).objectLiteralParameters || {},
+      )
+        .flat()
+        .map((id: unknown): string => {
+          return String(id);
+        }),
+    );
+  }
+
+  function nameOf(stored: StoredEpisode): EpisodeName {
+    return {
+      title: stored.title,
+      description: stored.description,
+      titleTemplate: stored.titleTemplate,
+      descriptionTemplate: stored.descriptionTemplate,
+      severity: severityById(stored.incidentSeverityId)?.name || null,
+    };
+  }
+
+  // The one episode grouping opened.
+  function openedEpisode(): StoredEpisode {
+    expect(openedEpisodeIds).toHaveLength(1);
+    return episodes.get(openedEpisodeIds[0]!)!;
+  }
+
+  function incidentIdsOf(...shapes: Array<IncidentShape>): Array<string> {
+    return shapes.map((shape: IncidentShape): string => {
+      return shape.id.toString();
+    });
+  }
+
+  // An episode as a read gives it: an empty column is null.
+  function asRead(episodeId: string, stored: StoredEpisode): IncidentEpisode {
+    const episode: IncidentEpisode = new IncidentEpisode(
+      new ObjectID(episodeId),
+    );
+    episode.projectId = PROJECT_ID;
+    episode.incidentGroupingRuleId = RULE_ID;
+    episode.title = stored.title;
+    episode.description = stored.description as string;
+    episode.titleTemplate = stored.titleTemplate as string;
+    episode.descriptionTemplate = stored.descriptionTemplate as string;
+    episode.incidentCount = stored.incidentCount;
+
+    const severity: Severity | undefined = severityById(
+      stored.incidentSeverityId,
+    );
+
+    if (severity) {
+      episode.incidentSeverityId = severity.id;
+      episode.incidentSeverity = asSeverity(severity);
+    }
+
+    episode.onCallDutyPolicies = [new OnCallDutyPolicy(POLICY_ID)];
+
+    return episode;
+  }
+
+  // An empty column, as the database stores one: null.
+  function storedText(value: unknown): string | null {
+    return value === null || value === undefined ? null : String(value);
+  }
+
+  // The columns a write gives an episode, as the database stores them.
+  function write(stored: StoredEpisode, data: Record<string, unknown>): void {
+    for (const [column, value] of Object.entries(data)) {
+      if (column === "title") {
+        stored.title = String(value);
+      } else if (column === "description") {
+        stored.description = storedText(value);
+      } else if (column === "titleTemplate") {
+        stored.titleTemplate = storedText(value);
+      } else if (column === "descriptionTemplate") {
+        stored.descriptionTemplate = storedText(value);
+      } else if (column === "incidentSeverityId") {
+        stored.incidentSeverityId = storedText(value);
+      }
+    }
+  }
+
+  /*
+   * A new episode's on-call policies, paged as its create's chain pages
+   * them, beside the rule that opened it: nothing waits for it. Stopped once
+   * their start is claimed (below).
+   */
+  function pageAsItsCreateDoes(episodeId: ObjectID): Promise<void> {
+    const episode: IncidentEpisode = new IncidentEpisode(episodeId);
+    episode.projectId = PROJECT_ID;
+    episode.incidentGroupingRuleId = RULE_ID;
+
+    return (
+      IncidentEpisodeService as unknown as {
+        executeEpisodeOnCallDutyPoliciesAsync: (
+          episode: IncidentEpisode,
+          stage: StartingStage,
+        ) => Promise<void>;
+      }
+    )
+      .executeEpisodeOnCallDutyPoliciesAsync(episode, StartingStage.Open)
+      .catch((error: Error): void => {
+        expect(error.message).toBe(STOPPED_AT_ITS_PAGES);
+      });
+  }
+
+  /*
+   * The engine, its reads and writes of the episode and its members stood
+   * in by a database in memory, with locks that exclude as Valkey's do. The
+   * project's one rule matches every incident and waits for `rule`'s count;
+   * `waiting` waited for it, oldest first, and `takenMeanwhile` were put in
+   * another episode after the rule read them. The member's create answers
+   * as its hook does in a project that allows an incident in only one
+   * episode, and a new episode's on-call policies page, as its create's
+   * chain pages them, beside the rule that opened it.
+   */
+  function standInWorld(data: {
+    rule: IncidentGroupingRule;
+    waiting: Array<IncidentShape>;
+    takenMeanwhile: Array<IncidentShape>;
+  }): void {
+    episodes = new Map();
+    openedEpisodeIds = [];
+    pagingReads = [];
+    pagedEpisodeIds = [];
+    pagings = [];
+    waitMarks = [];
+    episodeFeedEntries = [];
+    openEpisodeId = null;
+
+    new InMemoryLocks().install();
+
+    if (data.takenMeanwhile.length > 0) {
+      episodes.set(OTHER_EPISODE_ID.toString(), {
+        incidentIds: new Set<string>(incidentIdsOf(...data.takenMeanwhile)),
+        title: "Another episode",
+        description: null,
+        titleTemplate: null,
+        descriptionTemplate: null,
+        incidentSeverityId: null,
+        incidentCount: data.takenMeanwhile.length,
+      });
+    }
+
+    jest
+      .spyOn(RuleSetCache, "findEnabledRules")
+      .mockResolvedValue([data.rule] as never);
+    jest
+      .spyOn(engine, "doesIncidentMatchRule")
+      .mockResolvedValue(true as never);
+    jest
+      .spyOn(engine, "buildGroupingKey")
+      .mockResolvedValue("checkout" as never);
+    jest
+      .spyOn(IncidentEpisodeMemberService, "findHoldingEpisodeId")
+      .mockResolvedValue(null);
+    jest
+      .spyOn(engine, "findMatchingActiveEpisode")
+      .mockImplementation((async (): Promise<IncidentEpisode | null> => {
+        return openEpisodeId ? new IncidentEpisode(openEpisodeId) : null;
+      }) as never);
+    jest.spyOn(engine, "readEpisodeOpenState").mockImplementation((async (
+      _projectId: ObjectID,
+      episodeId: ObjectID,
+    ): Promise<EpisodeOpenState> => {
+      return episodes.has(episodeId.toString())
+        ? EpisodeOpenState.Open
+        : EpisodeOpenState.Missing;
+    }) as never);
+    // The ones that waited, newest first, as the rule reads them.
+    jest
+      .spyOn(engine, "findIncidentsWaitingForEpisode")
+      .mockImplementation((async (): Promise<Array<Incident>> => {
+        return [...data.waiting].reverse().map(newIncident);
+      }) as never);
+    jest.spyOn(engine, "waitForEpisode").mockImplementation((async (
+      incident: Incident,
+      groupingWaitKey: string | null,
+    ): Promise<void> => {
+      waitMarks.push(`${incident.id?.toString()}:${groupingWaitKey}`);
+    }) as never);
+    jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(true);
+    jest
+      .spyOn(WaitingRunsOnRecordChange, "startForIncidentEpisode")
+      .mockResolvedValue(0);
+    jest
+      .spyOn(IncidentEpisodeFeedService, "createIncidentEpisodeFeedItem")
+      .mockImplementation(
+        async (entry: { feedInfoInMarkdown: string }): Promise<void> => {
+          episodeFeedEntries.push(entry.feedInfoInMarkdown);
+        },
+      );
+
+    // A new episode, as its create writes it, paged by its create's chain.
+    jest
+      .spyOn(IncidentEpisodeService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<IncidentEpisode>,
+        ): Promise<IncidentEpisode> => {
+          const episode: IncidentEpisode = createBy.data;
+          const episodeId: string = episode.id!.toString();
+
+          episodes.set(episodeId, {
+            incidentIds: new Set<string>(),
+            title: episode.title!,
+            description: storedText(episode.description),
+            titleTemplate: storedText(episode.titleTemplate),
+            descriptionTemplate: storedText(episode.descriptionTemplate),
+            incidentSeverityId: storedText(episode.incidentSeverityId),
+            incidentCount: 0,
+          });
+          openedEpisodeIds.push(episodeId);
+          pagings.push(pageAsItsCreateDoes(episode.id!));
+
+          return episode;
+        },
+      );
+
+    /*
+     * A membership created as the member's hook lets one be: not of an
+     * episode the incident is in already, nor - in a project that allows an
+     * incident in only one - of any other episode once it is in one.
+     */
+    jest
+      .spyOn(IncidentEpisodeMemberService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<IncidentEpisodeMember>,
+        ): Promise<IncidentEpisodeMember> => {
+          const incidentId: string = createBy.data.incidentId!.toString();
+          const episode: StoredEpisode | undefined = episodes.get(
+            createBy.data.incidentEpisodeId!.toString(),
+          );
+
+          if (!episode) {
+            throw new Error("The episode is gone.");
+          }
+
+          if (episode.incidentIds.has(incidentId)) {
+            throw new BadDataException(INCIDENT_ALREADY_IN_EPISODE_MESSAGE);
+          }
+
+          for (const other of episodes.values()) {
+            if (other.incidentIds.has(incidentId)) {
+              throw new RecordInAnotherEpisodeException(
+                "This incident is in another episode already.",
+              );
+            }
+          }
+
+          episode.incidentIds.add(incidentId);
+
+          return createBy.data;
+        },
+      );
+
+    // Whether an episode holds any incident, as one read of its members says.
+    jest
+      .spyOn(IncidentEpisodeMemberService, "findOneBy")
+      .mockImplementation(
+        async (
+          read: FindOneBy<IncidentEpisodeMember>,
+        ): Promise<IncidentEpisodeMember | null> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["incidentEpisodeId"]),
+          );
+
+          return episode && episode.incidentIds.size > 0
+            ? new IncidentEpisodeMember()
+            : null;
+        },
+      );
+
+    jest
+      .spyOn(IncidentEpisodeService, "deleteOneById")
+      .mockImplementation(
+        async (deleteBy: { id: ObjectID }): Promise<number> => {
+          return episodes.delete(deleteBy.id.toString()) ? 1 : 0;
+        },
+      );
+
+    // An episode read: by its paging, under its membership lock, or by a write.
+    jest
+      .spyOn(IncidentEpisodeService, "findOneById")
+      .mockImplementation(
+        async (
+          read: FindOneByID<IncidentEpisode>,
+        ): Promise<IncidentEpisode | null> => {
+          const episodeId: string = read.id.toString();
+          const stored: StoredEpisode | undefined = episodes.get(episodeId);
+
+          if (!stored) {
+            return null;
+          }
+
+          if ((read.select as JSONObject | undefined)?.["onCallDutyPolicies"]) {
+            pagingReads.push({ episodeId: episodeId, ...nameOf(stored) });
+          }
+
+          return asRead(episodeId, stored);
+        },
+      );
+
+    jest
+      .spyOn(IncidentEpisodeService, "updateOneById")
+      .mockImplementation(
+        async (update: UpdateByID<IncidentEpisode>): Promise<number> => {
+          const stored: StoredEpisode | undefined = episodes.get(
+            update.id.toString(),
+          );
+
+          if (!stored) {
+            return 0;
+          }
+
+          write(stored, update.data as Record<string, unknown>);
+          return 1;
+        },
+      );
+
+    // Its count, up by as many as were added (countIncidentsAdded).
+    jest
+      .spyOn(
+        IncidentEpisodeService,
+        "atomicAddToColumnsByIdAndGetValuesWithoutHooks",
+      )
+      .mockImplementation((async (input: {
+        id: ObjectID;
+        add: { incidentCount?: number };
+      }): Promise<{ incidentCount: number } | null> => {
+        const stored: StoredEpisode | undefined = episodes.get(
+          input.id.toString(),
+        );
+
+        if (!stored) {
+          return null;
+        }
+
+        stored.incidentCount += input.add.incidentCount || 0;
+        return { incidentCount: stored.incidentCount };
+      }) as never);
+
+    // Its title and description, written again while its count holds.
+    jest
+      .spyOn(IncidentEpisodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockImplementation((async (input: {
+        id: ObjectID;
+        data: Record<string, unknown>;
+        expectedData: { incidentCount?: number };
+      }): Promise<boolean> => {
+        const stored: StoredEpisode | undefined = episodes.get(
+          input.id.toString(),
+        );
+
+        if (
+          !stored ||
+          stored.incidentCount !== input.expectedData.incidentCount
+        ) {
+          return false;
+        }
+
+        write(stored, input.data);
+        return true;
+      }) as never);
+
+    // The incidents added, with their severities, for the most severe of them.
+    jest
+      .spyOn(IncidentService, "findBy")
+      .mockImplementation(
+        async (read: FindBy<Incident>): Promise<Array<Incident>> => {
+          const ids: Set<string> = idsIn((read.query as JSONObject)["_id"]);
+
+          return INCIDENTS.filter((shape: IncidentShape): boolean => {
+            return ids.has(shape.id.toString());
+          }).map(newIncident);
+        },
+      );
+    jest
+      .spyOn(IncidentSeverityService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<IncidentSeverity>,
+        ): Promise<Array<IncidentSeverity>> => {
+          const ids: Set<string> = idsIn((read.query as JSONObject)["_id"]);
+
+          return SEVERITIES.filter((severity: Severity): boolean => {
+            return ids.has(severity.id.toString());
+          }).map(asSeverity);
+        },
+      );
+    jest
+      .spyOn(IncidentSeverityService, "findOneById")
+      .mockImplementation(
+        async (
+          read: FindOneByID<IncidentSeverity>,
+        ): Promise<IncidentSeverity | null> => {
+          const severity: Severity | undefined = severityById(
+            read.id.toString(),
+          );
+
+          return severity ? asSeverity(severity) : null;
+        },
+      );
+
+    // An episode's pages start once their start is claimed: counted there.
+    jest
+      .spyOn(OnCallPoliciesStart, "claim")
+      .mockImplementation(
+        async (claim: {
+          record: OnCallPoliciesStartRecord;
+        }): Promise<OnCallPoliciesStarted> => {
+          pagedEpisodeIds.push(
+            String(
+              (claim.record as { triggeredByIncidentEpisodeId: ObjectID })
+                .triggeredByIncidentEpisodeId,
+            ),
+          );
+
+          throw new Error(STOPPED_AT_ITS_PAGES);
+        },
+      );
+  }
+
+  // The result grouping hands back for an incident.
+  interface Grouped {
+    grouped: boolean;
+    episodeId?: ObjectID;
+    isNewEpisode?: boolean;
+    isWaitingForMore?: boolean;
+  }
+
+  // The incident grouped as its create groups it, and the episodes it opened paged.
+  async function group(shape: IncidentShape): Promise<Grouped> {
+    const result: Grouped = await IncidentGroupingEngineService.processIncident(
+      newIncident(shape),
+    );
+
+    await Promise.all(pagings);
+
+    return result;
+  }
+
+  // The rule waits for 3, and the oldest that waited went into another episode.
+  function standInOldestTaken(
+    older: IncidentShape = OLDER,
+    hasTemplates: boolean = true,
+  ): void {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: hasTemplates }),
+      waiting: [OLDEST, older],
+      takenMeanwhile: [OLDEST],
+    });
+  }
+
+  // Named after the incident that waited after the oldest; as severe as NEWEST.
+  const NAMED_AFTER_OLDER: EpisodeName = {
+    title: "Checkout is slow on checkout-web (incidents: 2)",
+    description: "Checkout answers in 9 s - Minor",
+    titleTemplate:
+      "Checkout is slow on checkout-web (incidents: {{incidentCount}})",
+    descriptionTemplate: "Checkout answers in 9 s - Minor",
+    severity: "Major",
+  };
+
+  test("REGRESSION: the oldest incident that waited went into another episode meanwhile: the episode is named after the oldest that joined, and is as severe as the most severe of them - set as it starts, not announced as a change", async () => {
+    standInOldestTaken();
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(incidentIdsOf(OLDER, NEWEST));
+    // Neither "Checkout is down on checkout-api" nor Critical: OLDEST is not in it.
+    expect(nameOf(episode)).toEqual(NAMED_AFTER_OLDER);
+    expect(episodeFeedEntries).toEqual([]);
+  });
+
+  test("REGRESSION: its paging, which runs beside the rule, reads it named after, and as severe as, the incidents that joined it", async () => {
+    standInOldestTaken();
+
+    await group(NEWEST);
+
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...NAMED_AFTER_OLDER },
+    ]);
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  test("REGRESSION: it keeps that name as more incidents join it, and its severity rises only for them", async () => {
+    standInOldestTaken();
+
+    await group(NEWEST);
+
+    openEpisodeId = new ObjectID(openedEpisodeIds[0]!);
+
+    const joined: Grouped = await group(LATER);
+
+    expect(joined).toMatchObject({
+      grouped: true,
+      isNewEpisode: false,
+      episodeId: openEpisodeId,
+    });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(
+      incidentIdsOf(OLDER, NEWEST, LATER),
+    );
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (incidents: 3)",
+    });
+  });
+
+  test("REGRESSION: the first incident that joined is private: the episode reads 'Private incident' where its title and description would be", async () => {
+    standInOldestTaken({ ...OLDER, isPrivate: true });
+
+    await group(NEWEST);
+
+    expect(nameOf(openedEpisode())).toEqual({
+      title: "Private incident on checkout-web (incidents: 2)",
+      description: "Private incident - Minor",
+      titleTemplate:
+        "Private incident on checkout-web (incidents: {{incidentCount}})",
+      descriptionTemplate: "Private incident - Minor",
+      severity: "Major",
+    });
+  });
+
+  test("REGRESSION: a rule with no templates: the episode is named after the monitor of the first incident that joined, and has no description", async () => {
+    standInOldestTaken(OLDER, false);
+
+    await group(NEWEST);
+
+    expect(nameOf(openedEpisode())).toEqual({
+      title: "checkout-web",
+      description: null,
+      titleTemplate: null,
+      descriptionTemplate: null,
+      severity: "Major",
+    });
+  });
+
+  /*
+   * FEWER JOINED THAN THE RULE WAITS FOR: IT STAYS OPEN WITH THEM (#13624).
+   * The count was met when the rule looked, by incidents that are all still
+   * ongoing; the ones put elsewhere are in another episode, not over. The
+   * episode is not taken out again - only one that holds no incident is
+   * (#13596) - and the incidents in it do not go back to waiting.
+   */
+  test("REGRESSION: fewer incidents joined than the rule waits for - the others went into another episode meanwhile: the episode stays open with them, named after the first, and as severe as theirs", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST, OLDER],
+    });
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+    expect(result.isWaitingForMore).toBeUndefined();
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(incidentIdsOf(NEWEST));
+    expect(nameOf(episode)).toEqual({
+      title: "Checkout is flaky on checkout-worker (incidents: 1)",
+      description: "Checkout fails one request in ten - Major",
+      titleTemplate:
+        "Checkout is flaky on checkout-worker (incidents: {{incidentCount}})",
+      descriptionTemplate: "Checkout fails one request in ten - Major",
+      severity: "Major",
+    });
+
+    // Nothing goes back to waiting, and it pages, once.
+    expect(waitMarks).toEqual([]);
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  interface OpenedAsBefore {
+    name: string;
+    waiting: Array<IncidentShape>;
+    takenMeanwhile: Array<IncidentShape>;
+    incidentIds: Array<string>;
+    title: string;
+    severity: string;
+    // The episode's feed, as the adds' raise writes it.
+    feed: Array<string>;
+  }
+
+  /*
+   * THE OLDEST THAT WAITED JOINED: THE EPISODE IS OPENED AS BEFORE. Named
+   * after it, and as severe as the most severe of those that joined - the
+   * adds raise it when one is more severe, and its feed says so - and
+   * nothing else writes it.
+   */
+  const OPENED_AS_BEFORE: Array<OpenedAsBefore> = [
+    {
+      name: "every one that waited joined",
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [],
+      incidentIds: incidentIdsOf(OLDEST, OLDER, NEWEST),
+      title: "Checkout is down on checkout-api (incidents: 3)",
+      severity: "Critical",
+      feed: [],
+    },
+    {
+      name: "one that waited after it went into another episode",
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDER],
+      incidentIds: incidentIdsOf(OLDEST, NEWEST),
+      title: "Checkout is down on checkout-api (incidents: 2)",
+      severity: "Critical",
+      feed: [],
+    },
+    {
+      name: "a more severe incident joined it, and raised it",
+      waiting: [OLDER],
+      takenMeanwhile: [],
+      incidentIds: incidentIdsOf(OLDER, NEWEST),
+      title: "Checkout is slow on checkout-web (incidents: 2)",
+      severity: "Major",
+      feed: ["Episode severity changed to **Major**"],
+    },
+  ];
+
+  test.each(OPENED_AS_BEFORE)(
+    "the oldest incident that waited joined - $name: the episode is opened as before",
+    async (opened: OpenedAsBefore) => {
+      standInWorld({
+        rule: newRule({
+          count: opened.waiting.length + 1,
+          hasTemplates: true,
+        }),
+        waiting: opened.waiting,
+        takenMeanwhile: opened.takenMeanwhile,
+      });
+
+      const result: Grouped = await group(NEWEST);
+
+      expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+      const episode: StoredEpisode = openedEpisode();
+
+      expect([...episode.incidentIds]).toEqual(opened.incidentIds);
+      expect(episode.title).toBe(opened.title);
+      expect(nameOf(episode).severity).toBe(opened.severity);
+      expect(episodeFeedEntries).toEqual(opened.feed);
+      expect(pagingReads).toEqual([
+        { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+      ]);
+
+      // Only a raise writes it again: nothing names it anew.
+      for (const call of jest.mocked(IncidentEpisodeService.updateOneById).mock
+        .calls) {
+        expect(Object.keys(call[0].data)).toEqual(["incidentSeverityId"]);
+      }
+    },
+  );
+
+  test("a name that cannot be written again is logged, and grouping goes on: the episode keeps the name it was opened with, and pages", async () => {
+    standInOldestTaken();
+    jest
+      .mocked(IncidentEpisodeService.updateOneById)
+      .mockRejectedValue(new Error("The database is gone"));
+    jest.mocked(logger.error).mockClear();
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+    expect(openedEpisode().title).toBe(
+      "Checkout is down on checkout-api (incidents: 2)",
+    );
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+    expect(
+      jest
+        .mocked(logger.error)
+        .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+          return String(call[0]);
+        }),
+    ).toContain(
+      `Error naming episode ${openedEpisodeIds[0]} after the incidents that joined it, rather than incident ${OLDEST.id.toString()}, which went into another episode: Error: The database is gone`,
+    );
   });
 });

@@ -2030,9 +2030,11 @@ export class Service extends ProjectReferencesService<Model> {
 
   /*
    * The most severe of these severities: the lowest order, as the project's
-   * severity settings list them. Null when none of them is known.
+   * severity settings list them. Null when none of them is known. Also what
+   * a grouping rule's new episode takes when the incident it was opened with
+   * did not join it (IncidentGroupingEngineService, #13624).
    */
-  private async getMostSevereSeverityId(
+  public async getMostSevereSeverityId(
     severityIds: Array<ObjectID>,
   ): Promise<ObjectID | null> {
     if (severityIds.length === 0) {
