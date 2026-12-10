@@ -281,7 +281,7 @@ const postgresFindings = (answer, settings, finding) => {
   const bundled = database.host === POSTGRES_SERVICE;
   const its = bundled ? "PostgreSQL" : `The PostgreSQL at ${where}`;
   const readLog = bundled
-    ? "Read its log with npm run logs --services=postgres."
+    ? "Read its log with npm run logs -- postgres."
     : `Check that the PostgreSQL at ${where} runs, and that this server can reach it.`;
   const details = answer.said ? [answer.said] : [];
   const fixOf = {
@@ -358,7 +358,7 @@ const postgresFindings = (answer, settings, finding) => {
       "postgres-starting",
       "warn",
       `${its} is still starting, or recovering after it stopped, so it does not take connections yet.`,
-      `Wait a minute, then run npm run doctor again.${bundled ? " npm run logs --services=postgres shows how far it is." : ""}`,
+      `Wait a minute, then run npm run doctor again.${bundled ? " npm run logs -- postgres shows how far it is." : ""}`,
     ],
     "shutting-down": [
       "postgres-shutting-down",
@@ -468,7 +468,7 @@ const valkeyFindings = (answer, finding) => {
         "valkey",
         "fix",
         "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
-        "Read its log with npm run logs --services=valkey.",
+        "Read its log with npm run logs -- valkey.",
         answer.said ? [answer.said] : [],
       ),
     ];
@@ -548,7 +548,7 @@ const clickhouseFindings = (answer, finding) => {
         "clickhouse",
         "fix",
         "ClickHouse does not answer inside its container, so OneUptime cannot store or show telemetry.",
-        "Read its log with npm run logs --services=clickhouse.",
+        "Read its log with npm run logs -- clickhouse.",
         answer.said ? [answer.said] : [],
       ),
     ];

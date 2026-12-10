@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab स्टैंडअलोन त्वरित शुरुआत
 ```bash
@@ -69,7 +69,7 @@ PostgreSQL प्रोजेक्ट, मॉनिटर, घटनाएँ, 
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse लॉग, मेट्रिक्स, ट्रेस और मॉ
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey बैकग्राउंड जॉब की क्यू और ल�
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime केवल-पढ़ने वाली क्वेरी रीड
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 रेप्लिका शुरू करें, या उसका पता ठीक करें, फिर `npm start` चलाएँ। इसका उपयोग बंद करने के लिए, `DATABASE_READ_REPLICA_HOST` खाली करें और `npm start` चलाएँ।
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 `DATABASE_SSL_REJECT_UNAUTHORIZED=true` सेट करें, PostgreSQL के प्रमाणपत्र पर हस्ताक्षर करने वाले CA को `DATABASE_SSL_CA` में रखें, जब तक कि किसी सार्वजनिक CA ने हस्ताक्षर न किए हों, और `npm start` चलाएँ। जब प्रमाणपत्र जाँच में पास नहीं होता, तो OneUptime कनेक्ट नहीं होता, और ऐप का लॉग कारण बताता है:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 देखें कि ऐप को आपकी values से क्या मिलता है:
@@ -548,7 +548,7 @@ Valkey अपनी डिस्क पर नहीं लिख सका। �
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ OneUptime की क्यू रखने वाला Valkey पिछले �
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, `config.env` में `VALKEY_APPEND_ONLY=yes` सेट करें, फिर `npm start` चलाएँ। इसे चालू करने के लिए Valkey एक बार रीस्टार्ट होता है, और वह रीस्टार्ट उसका रखा हुआ नहीं बचाता।
@@ -607,7 +607,7 @@ ClickHouse इंसर्ट अस्वीकार कर रहा है, 
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 डिस्क पर जगह खाली करें, फिर `config.env` में `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` घटाएँ ताकि एक साथ कम इंसर्ट चलें, और `npm start` चलाएँ।
@@ -706,7 +706,7 @@ kubectl get pvc
 OneUptime शुरू होते समय स्कीमा सिंक करता है। पढ़ें कि सिंक ने क्या लॉग किया, और ClickHouse में कॉलम का प्रकार:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime वह टेलीमेट्री अस्वीकार कर�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 हर प्रोजेक्ट के लिए: `config.env` में `VALKEY_MAX_MEMORY` से Valkey को ज़्यादा मेमोरी दें, फिर पता करें कि क्यू में इतना कुछ क्यों है: पीछे चल रहे वर्कर, या ClickHouse जो उनका सहेजा जाने वाला डेटा अस्वीकार कर रहा है। एक प्रोजेक्ट के लिए: उसके **इंजेशन बजट** पेज पर उसके बजट सेट करें, या `config.env` में `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` बढ़ाएँ। फिर `npm start` चलाएँ।
@@ -809,7 +809,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 OneUptime के प्रोब `probe-1` और `probe-2` को `NET_RAW` दी जाती है। आपका खुद चलाया प्रोब: उसके `docker run` में `--cap-add NET_RAW` जोड़ें, या उसकी Compose सेवा में `cap_add: [NET_RAW]` जोड़ें।
@@ -828,7 +828,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -912,7 +912,7 @@ To report every failed check of a public address instead of holding it while a g
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -927,7 +927,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -945,7 +945,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 फिर उसे दोबारा शुरू करने के लिए `npm start` चलाएँ। दूसरे प्रोब के लिए `probe-2` का उपयोग करें।
@@ -1120,7 +1120,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 `config.env` में सेटिंग ठीक करें, फिर `npm start` चलाएँ: OneUptime शुरू होते समय अपने स्टार्टअप माइग्रेशन चलाता है।
@@ -1159,7 +1159,7 @@ Enterprise लाइसेंस समाप्त हो गया है य�
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1174,7 +1174,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i license
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1277,10 +1277,10 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-जब `worker` कंटेनर चलते हैं, तो `npm run logs --services=worker` भी पढ़ें।
+जब `worker` कंटेनर चलते हैं, तो `npm run logs -- worker` भी पढ़ें।
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1301,7 +1301,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1369,7 +1369,7 @@ kubectl logs job/<job>
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

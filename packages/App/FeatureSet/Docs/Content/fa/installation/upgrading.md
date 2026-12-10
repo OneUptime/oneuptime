@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 برنامه مهاجرت‌ها را هنگام راه‌اندازی اجرا می‌کند. لاگ آن را بخوانید، سپس OneUptime را دوباره راه‌اندازی کنید:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

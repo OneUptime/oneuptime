@@ -83,7 +83,7 @@ In der Enterprise Edition zeigt **Admin Dashboard > OneUptime-Zustand > Hintergr
 
 So arbeitet wieder ein Server die Warteschlangen ab:
 
-- **Docker Compose:** Setzen Sie `DISABLE_QUEUE_WORKERS=false` in `config.env`, damit der `app`-Container sie abarbeitet. Oder behalten Sie die `worker`-Container: Tragen Sie `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` und `COMPOSE_PROFILES=worker` in `config.env` ein, damit `npm start` und `npm run update` sie behalten. Führen Sie dann `npm start` aus. Laufen die `worker`-Container, lesen Sie ihr Log mit `npm run logs --services=worker`.
+- **Docker Compose:** Setzen Sie `DISABLE_QUEUE_WORKERS=false` in `config.env`, damit der `app`-Container sie abarbeitet. Oder behalten Sie die `worker`-Container: Tragen Sie `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` und `COMPOSE_PROFILES=worker` in `config.env` ein, damit `npm start` und `npm run update` sie behalten. Führen Sie dann `npm start` aus. Laufen die `worker`-Container, lesen Sie ihr Log mit `npm run logs -- worker`.
 - **Kubernetes:** Sehen Sie nach, warum die Worker-Pods keine Jobs übernehmen:
 
   ```bash
@@ -93,7 +93,7 @@ So arbeitet wieder ein Server die Warteschlangen ab:
 
   Pods, die immer wieder neu starten, fehlt oft Arbeitsspeicher: Erhöhen Sie `worker.resources` und führen Sie dann `helm upgrade` aus.
 
-Sind es die Warteschlangen, die `WORKER_QUEUES=-critical` den kritischen Workern überlässt (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` und `RecordCreatedFollowUp`), nennt die Abhilfe stattdessen die kritischen Worker. Prüfen Sie unter Docker Compose, dass `COMPOSE_PROFILES` den Eintrag `critical-worker` enthält, führen Sie `npm start` aus und lesen Sie ihr Log mit `npm run logs --services=critical-worker`: Die Jobs dieser Warteschlangen sagen dort, warum sie fehlschlagen. Sehen Sie unter Kubernetes auf dieselbe Weise nach, warum die `<release>-critical-worker`-Pods keine Jobs übernehmen, und in ihrem Log, warum die Jobs dieser Warteschlangen fehlschlagen; erhöhen Sie `criticalWorker.resources` für Pods, die immer wieder neu starten. Fallen die kritischen Worker zurück, nennt OneUptime-Zustand `CRITICAL_WORKER_REPLICAS` unter Docker Compose und `criticalWorker.keda.maxReplicas` oder `criticalWorker.replicaCount` unter Kubernetes.
+Sind es die Warteschlangen, die `WORKER_QUEUES=-critical` den kritischen Workern überlässt (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` und `RecordCreatedFollowUp`), nennt die Abhilfe stattdessen die kritischen Worker. Prüfen Sie unter Docker Compose, dass `COMPOSE_PROFILES` den Eintrag `critical-worker` enthält, führen Sie `npm start` aus und lesen Sie ihr Log mit `npm run logs -- critical-worker`: Die Jobs dieser Warteschlangen sagen dort, warum sie fehlschlagen. Sehen Sie unter Kubernetes auf dieselbe Weise nach, warum die `<release>-critical-worker`-Pods keine Jobs übernehmen, und in ihrem Log, warum die Jobs dieser Warteschlangen fehlschlagen; erhöhen Sie `criticalWorker.resources` für Pods, die immer wieder neu starten. Fallen die kritischen Worker zurück, nennt OneUptime-Zustand `CRITICAL_WORKER_REPLICAS` unter Docker Compose und `criticalWorker.keda.maxReplicas` oder `criticalWorker.replicaCount` unter Kubernetes.
 
 Manche verwalteten Valkey- und Redis-Dienste beantworten `CLIENT LIST` nicht. Dort kann OneUptime die Worker nicht zählen und sagt das, statt die Warteschlangen für gesund zu erklären: Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen **Warteschlangen-Worker** als Prüfung, die nicht laufen konnte, und die Seite Hintergrund-Warteschlangen zeigt ihre Worker als unbekannt. Eine Warteschlange, deren geplante Jobs zu spät sind, wird weiterhin genannt.
 
@@ -111,7 +111,7 @@ Ein Job, der nicht gestartet ist oder immer wieder fehlschlägt, ist etwas zu be
 
 Ein stehen gebliebener Job läuft wieder, sobald sein Zeitplan zurück ist: Jeder Server, der die Warteschlangen abarbeitet, legt seine Zeitpläne wieder an, wenn er startet, wenn seine Verbindung zu Valkey zurückkommt und binnen zwei Minuten, nachdem Valkey während seines Laufs einen davon verloren hat, durch ein `FLUSHALL`, durch Verdrängung, wenn die `maxmemory-policy` von Valkey nicht `noeviction` ist, oder durch ein Entfernen im Warteschlangen-Dashboard. Jeden Zeitplan, den er wieder anlegt, protokolliert er als Fehler, mit `was missing from Valkey and was added again`. Um zu sehen, warum ein Job fehlschlägt, suchen Sie im Log dieser Server nach dem Namen des Jobs:
 
-- **Docker Compose:** `npm run logs --services=app` oder `npm run logs --services=worker`, wenn die `worker`-Container die Warteschlangen abarbeiten.
+- **Docker Compose:** `npm run logs -- app` oder `npm run logs -- worker`, wenn die `worker`-Container die Warteschlangen abarbeiten.
 - **Kubernetes:** `kubectl logs deploy/<release>-app` oder `kubectl logs deploy/<release>-worker`, wenn `worker.enabled` gesetzt ist.
 
 ### Wenn Hintergrundjobs immer wieder fehlschlagen

@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 应用会在启动时运行迁移。读取它的日志，然后重启 OneUptime：
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

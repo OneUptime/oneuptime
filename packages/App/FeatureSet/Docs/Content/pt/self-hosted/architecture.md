@@ -83,7 +83,7 @@ Quando nenhum servidor pega tarefas de uma fila, as tarefas dela esperam e nenhu
 
 Para que um servidor volte a processar as filas:
 
-- **Docker Compose:** defina `DISABLE_QUEUE_WORKERS=false` no `config.env`, para que o contêiner `app` as processe. Ou mantenha os contêineres `worker`: coloque `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES=worker` no `config.env`, para que o `npm start` e o `npm run update` os mantenham. Depois execute `npm start`. Se os contêineres `worker` rodam, leia o log deles com `npm run logs --services=worker`.
+- **Docker Compose:** defina `DISABLE_QUEUE_WORKERS=false` no `config.env`, para que o contêiner `app` as processe. Ou mantenha os contêineres `worker`: coloque `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES=worker` no `config.env`, para que o `npm start` e o `npm run update` os mantenham. Depois execute `npm start`. Se os contêineres `worker` rodam, leia o log deles com `npm run logs -- worker`.
 - **Kubernetes:** veja por que os pods de worker não pegam tarefas:
 
   ```bash
@@ -93,7 +93,7 @@ Para que um servidor volte a processar as filas:
 
   Pods que reiniciam sem parar muitas vezes estão com pouca memória: aumente `worker.resources` e depois execute `helm upgrade`.
 
-Quando as filas são as que `WORKER_QUEUES=-critical` deixa para os workers críticos (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), a correção nomeia os workers críticos. No Docker Compose, verifique se o `COMPOSE_PROFILES` nomeia `critical-worker`, execute `npm start` e leia o log deles com `npm run logs --services=critical-worker`: as tarefas dessas filas dizem ali por que falham. No Kubernetes, veja da mesma forma por que os pods `<release>-critical-worker` não pegam tarefas, e no log deles por que as tarefas dessas filas falham; aumente `criticalWorker.resources` para pods que reiniciam sem parar. Quando os workers críticos ficam para trás, a Integridade do OneUptime nomeia `CRITICAL_WORKER_REPLICAS` no Docker Compose, e `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` no Kubernetes.
+Quando as filas são as que `WORKER_QUEUES=-critical` deixa para os workers críticos (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), a correção nomeia os workers críticos. No Docker Compose, verifique se o `COMPOSE_PROFILES` nomeia `critical-worker`, execute `npm start` e leia o log deles com `npm run logs -- critical-worker`: as tarefas dessas filas dizem ali por que falham. No Kubernetes, veja da mesma forma por que os pods `<release>-critical-worker` não pegam tarefas, e no log deles por que as tarefas dessas filas falham; aumente `criticalWorker.resources` para pods que reiniciam sem parar. Quando os workers críticos ficam para trás, a Integridade do OneUptime nomeia `CRITICAL_WORKER_REPLICAS` no Docker Compose, e `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` no Kubernetes.
 
 Alguns serviços gerenciados de Valkey e Redis não respondem a `CLIENT LIST`. Neles, o OneUptime não consegue contar os workers, e diz isso em vez de dizer que as filas estão saudáveis: o topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam **Workers das filas** como uma verificação que não pôde rodar, e a página Filas em segundo plano mostra os workers delas como desconhecidos. Uma fila cujas tarefas agendadas estão atrasadas continua sendo nomeada.
 
@@ -111,7 +111,7 @@ Uma tarefa que não começou, ou que continua falhando, é algo a corrigir quand
 
 Uma tarefa que parou volta a rodar assim que o agendamento dela volta: cada servidor que processa as filas recoloca os agendamentos dele ao iniciar, quando a conexão dele com o Valkey volta, e em até dois minutos depois que o Valkey perde um enquanto ele roda, por um `FLUSHALL`, por despejo quando a `maxmemory-policy` dele não é `noeviction`, ou por uma remoção no painel das filas. Ele registra cada agendamento que recoloca como um erro, com `was missing from Valkey and was added again`. Para ver por que uma tarefa falha, procure o nome dela no log desses servidores:
 
-- **Docker Compose:** `npm run logs --services=app`, ou `npm run logs --services=worker` quando os contêineres `worker` processam as filas.
+- **Docker Compose:** `npm run logs -- app`, ou `npm run logs -- worker` quando os contêineres `worker` processam as filas.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, ou `kubectl logs deploy/<release>-worker` quando `worker.enabled` está definido.
 
 ### Quando as tarefas em segundo plano continuam falhando

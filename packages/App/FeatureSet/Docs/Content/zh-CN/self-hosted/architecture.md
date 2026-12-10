@@ -83,7 +83,7 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
 要让服务器重新处理队列：
 
-- **Docker Compose：** 在 `config.env` 中设置 `DISABLE_QUEUE_WORKERS=false`，让 `app` 容器处理队列。或者保留 `worker` 容器：在 `config.env` 中写入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，这样 `npm start` 和 `npm run update` 会保留它们。然后运行 `npm start`。如果 `worker` 容器在运行，请用 `npm run logs --services=worker` 读取它们的日志。
+- **Docker Compose：** 在 `config.env` 中设置 `DISABLE_QUEUE_WORKERS=false`，让 `app` 容器处理队列。或者保留 `worker` 容器：在 `config.env` 中写入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，这样 `npm start` 和 `npm run update` 会保留它们。然后运行 `npm start`。如果 `worker` 容器在运行，请用 `npm run logs -- worker` 读取它们的日志。
 - **Kubernetes：** 查看 worker Pod 为什么不获取任务：
 
   ```bash
@@ -93,7 +93,7 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
   反复重启的 Pod 通常是内存不足：调高 `worker.resources`，然后运行 `helm upgrade`。
 
-当这些队列是 `WORKER_QUEUES=-critical` 留给 critical worker 的那些队列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）时，修复方法会改为指向 critical worker。在 Docker Compose 上，检查 `COMPOSE_PROFILES` 是否包含 `critical-worker`，运行 `npm start`，并用 `npm run logs --services=critical-worker` 读取它们的日志：这些队列的任务会在其中说明失败的原因。在 Kubernetes 上，用同样的方法查看 `<release>-critical-worker` Pod 为什么不获取任务，并在它们的日志中查看这些队列的任务为什么失败；对于反复重启的 Pod，请调高 `criticalWorker.resources`。当 critical worker 处理不过来时，OneUptime 健康状况会在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
+当这些队列是 `WORKER_QUEUES=-critical` 留给 critical worker 的那些队列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）时，修复方法会改为指向 critical worker。在 Docker Compose 上，检查 `COMPOSE_PROFILES` 是否包含 `critical-worker`，运行 `npm start`，并用 `npm run logs -- critical-worker` 读取它们的日志：这些队列的任务会在其中说明失败的原因。在 Kubernetes 上，用同样的方法查看 `<release>-critical-worker` Pod 为什么不获取任务，并在它们的日志中查看这些队列的任务为什么失败；对于反复重启的 Pod，请调高 `criticalWorker.resources`。当 critical worker 处理不过来时，OneUptime 健康状况会在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
 
 有些托管的 Valkey 和 Redis 服务不响应 `CLIENT LIST`。在这些服务上，OneUptime 无法统计 worker 的数量，它会如实说明，而不是把队列报告为正常：**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会把 **队列工作进程** 列为一项无法运行的检查，后台队列页面会把它们的 worker 显示为未知。计划任务延迟的队列仍会被指出。
 
@@ -111,7 +111,7 @@ OneUptime 在这些队列上运行约 280 个计划任务：值班升级、心�
 
 停止的任务在其计划恢复后会再次运行：每个处理队列的服务器都会在启动时、在它与 Valkey 的连接恢复时，以及在 Valkey 运行期间丢失某个计划后的两分钟内把计划放回去，丢失的原因可能是 `FLUSHALL`、在 `maxmemory-policy` 不是 `noeviction` 时被驱逐，或在队列面板中被删除。它会把放回的每个计划记录为一条错误，带有 `was missing from Valkey and was added again`。要查看任务为什么失败，请在这些服务器的日志中查找该任务的名称：
 
-- **Docker Compose：** `npm run logs --services=app`，或在由 `worker` 容器处理队列时使用 `npm run logs --services=worker`。
+- **Docker Compose：** `npm run logs -- app`，或在由 `worker` 容器处理队列时使用 `npm run logs -- worker`。
 - **Kubernetes：** `kubectl logs deploy/<release>-app`，或在设置了 `worker.enabled` 时使用 `kubectl logs deploy/<release>-worker`。
 
 ### 后台任务持续失败时

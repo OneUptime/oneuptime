@@ -87,7 +87,7 @@ Eine neue Version bringt Ihre Datenbank mit Migrationen auf den neuesten Stand. 
 @tab Docker Compose
 Die App führt die Migrationen beim Start aus. Lesen Sie ihr Protokoll und starten Sie OneUptime dann neu:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

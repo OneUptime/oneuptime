@@ -83,7 +83,7 @@ Wanneer geen enkele server taken uit een wachtrij haalt, wachten de taken ervan 
 
 Zo laat u een server de wachtrijen weer afwerken:
 
-- **Docker Compose:** stel `DISABLE_QUEUE_WORKERS=false` in `config.env` in, zodat de `app`-container ze afwerkt. Of houd de `worker`-containers: zet `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` en `COMPOSE_PROFILES=worker` in `config.env`, zodat `npm start` en `npm run update` ze behouden. Voer daarna `npm start` uit. Draaien de `worker`-containers, lees dan hun log met `npm run logs --services=worker`.
+- **Docker Compose:** stel `DISABLE_QUEUE_WORKERS=false` in `config.env` in, zodat de `app`-container ze afwerkt. Of houd de `worker`-containers: zet `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` en `COMPOSE_PROFILES=worker` in `config.env`, zodat `npm start` en `npm run update` ze behouden. Voer daarna `npm start` uit. Draaien de `worker`-containers, lees dan hun log met `npm run logs -- worker`.
 - **Kubernetes:** kijk waarom de worker-pods geen taken oppakken:
 
   ```bash
@@ -93,7 +93,7 @@ Zo laat u een server de wachtrijen weer afwerken:
 
   Pods die steeds opnieuw starten, hebben vaak te weinig geheugen: verhoog `worker.resources` en voer daarna `helm upgrade` uit.
 
-Zijn het de wachtrijen die `WORKER_QUEUES=-critical` aan de kritieke workers overlaat (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` en `RecordCreatedFollowUp`), dan noemt de oplossing in plaats daarvan de kritieke workers. Controleer bij Docker Compose of `COMPOSE_PROFILES` `critical-worker` noemt, voer `npm start` uit en lees hun log met `npm run logs --services=critical-worker`: de taken van die wachtrijen zeggen daar waarom ze mislukken. Kijk bij Kubernetes op dezelfde manier waarom de `<release>-critical-worker`-pods geen taken oppakken, en in hun log waarom de taken van die wachtrijen mislukken; verhoog `criticalWorker.resources` voor pods die steeds opnieuw starten. Lopen de kritieke workers achter, dan noemt OneUptime-gezondheid `CRITICAL_WORKER_REPLICAS` bij Docker Compose, en `criticalWorker.keda.maxReplicas` of `criticalWorker.replicaCount` bij Kubernetes.
+Zijn het de wachtrijen die `WORKER_QUEUES=-critical` aan de kritieke workers overlaat (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` en `RecordCreatedFollowUp`), dan noemt de oplossing in plaats daarvan de kritieke workers. Controleer bij Docker Compose of `COMPOSE_PROFILES` `critical-worker` noemt, voer `npm start` uit en lees hun log met `npm run logs -- critical-worker`: de taken van die wachtrijen zeggen daar waarom ze mislukken. Kijk bij Kubernetes op dezelfde manier waarom de `<release>-critical-worker`-pods geen taken oppakken, en in hun log waarom de taken van die wachtrijen mislukken; verhoog `criticalWorker.resources` voor pods die steeds opnieuw starten. Lopen de kritieke workers achter, dan noemt OneUptime-gezondheid `CRITICAL_WORKER_REPLICAS` bij Docker Compose, en `criticalWorker.keda.maxReplicas` of `criticalWorker.replicaCount` bij Kubernetes.
 
 Sommige beheerde Valkey- en Redis-diensten beantwoorden `CLIENT LIST` niet. Daar kan OneUptime de workers niet tellen, en zegt het dat in plaats van de wachtrijen gezond te noemen: het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen **Wachtrijworkers** als een controle die niet kon worden uitgevoerd, en de pagina Achtergrondwachtrijen toont hun workers als onbekend. Een wachtrij waarvan de geplande taken te laat zijn, wordt nog steeds genoemd.
 
@@ -111,7 +111,7 @@ Een taak die niet is gestart, of blijft mislukken, is iets om op te lossen wanne
 
 Een taak die stopte, draait weer zodra haar schema terug is: elke server die de wachtrijen afwerkt, zet zijn schema's terug wanneer hij start, wanneer zijn verbinding met Valkey terugkomt, en binnen twee minuten nadat Valkey er een verliest terwijl hij draait, door een `FLUSHALL`, door verdringing wanneer de `maxmemory-policy` ervan niet `noeviction` is, of door een verwijdering in het wachtrijdashboard. Hij logt elk schema dat hij terugzet als een fout, met `was missing from Valkey and was added again`. Om te zien waarom een taak mislukt, zoekt u in het log van die servers naar de naam van de taak:
 
-- **Docker Compose:** `npm run logs --services=app`, of `npm run logs --services=worker` wanneer de `worker`-containers de wachtrijen afwerken.
+- **Docker Compose:** `npm run logs -- app`, of `npm run logs -- worker` wanneer de `worker`-containers de wachtrijen afwerken.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, of `kubectl logs deploy/<release>-worker` wanneer `worker.enabled` is ingesteld.
 
 ### Wanneer achtergrondtaken blijven mislukken
