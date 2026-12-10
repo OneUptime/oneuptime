@@ -126,7 +126,8 @@ describes:
 |-----------|-------------|---------|
 | `encryptionSecretRotation.previousSecret.existingSecret.name` | Name of a Secret you made holding the key `encryptionSecret` replaces. Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS`: it reads what either key encrypted, and writes with the new one. | `nil` |
 | `encryptionSecretRotation.previousSecret.existingSecret.passwordKey` | Key inside that Secret. | `encryption-secret` |
-| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret`. | `false` |
+| `encryptionSecretRotation.previousSecret.file` | Path inside the pods to a file holding the key `encryptionSecret` replaces (for example, mounted from a Secrets Store CSI volume via `extraVolumes` and `extraVolumeMounts`). Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS_FILE`. Set this or `existingSecret.name`, not both. | `nil` |
+| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret` (`existingSecret.name` or `file`). | `false` |
 
 ### Keys read from a file
 
@@ -156,7 +157,7 @@ A pod can also read a secret from a file, such as one the Secrets Store CSI
 Driver mounts from HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or
 Google Secret Manager. Set `NAME_FILE` to the file's path, and OneUptime reads
 `NAME` from it, without the spaces and line breaks around it. That works for
-`ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
+`ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
 `CLICKHOUSE_PASSWORD`, Valkey's passwords, the server's `GLOBAL_EMAIL_` and
 `GLOBAL_TWILIO_AUTH_TOKEN` secrets, `VAPID_PRIVATE_KEY` and
 `LETS_ENCRYPT_ACCOUNT_KEY`, as it did for `DATABASE_PASSWORD`.

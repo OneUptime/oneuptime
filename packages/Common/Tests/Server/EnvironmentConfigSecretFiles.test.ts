@@ -33,12 +33,19 @@ interface SecretFileReadShape {
 
 interface EnvironmentConfigShape {
   EncryptionSecret: { toString: () => string };
+  EncryptionSecretPrevious: { toString: () => string } | null;
   IsEncryptionSecretInsecure: boolean;
   EncryptionSecretWarning: string | null;
   ClusterKey: { toString: () => string };
   RedisPassword: string;
   ClickhousePassword: string;
   SecretFileReads: ReadonlyArray<SecretFileReadShape>;
+}
+
+interface PreviousEncryptionSecretShape {
+  default: {
+    get: () => { toString: () => string } | null;
+  };
 }
 
 interface EncryptionShape {
@@ -51,6 +58,8 @@ interface EncryptionShape {
 const MANAGED_KEYS: Array<string> = [
   "ENCRYPTION_SECRET",
   "ENCRYPTION_SECRET_FILE",
+  "ENCRYPTION_SECRET_PREVIOUS",
+  "ENCRYPTION_SECRET_PREVIOUS_FILE",
   "ONEUPTIME_SECRET",
   "ONEUPTIME_SECRET_FILE",
   "VALKEY_PASSWORD",
@@ -118,6 +127,16 @@ async function loadEncryption(
   return (await import(
     "../../Server/Utils/Encryption"
   )) as unknown as EncryptionShape;
+}
+
+async function loadPreviousEncryptionSecret(
+  overrides: Record<string, string>,
+): Promise<PreviousEncryptionSecretShape> {
+  setEnvironment(overrides);
+
+  return (await import(
+    "../../Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret"
+  )) as unknown as PreviousEncryptionSecretShape;
 }
 
 // Each secret read from a file is said as the process starts: not here.
@@ -263,6 +282,112 @@ describe("a secret in a file and in its variable", () => {
           `ONEUPTIME_SECRET is read from ${file}, the file ONEUPTIME_SECRET_FILE names. ONEUPTIME_SECRET is set too, and is not used: the file wins.`,
         ),
       ),
+    );
+  });
+});
+
+describe("ENCRYPTION_SECRET_PREVIOUS_FILE (#13039)", () => {
+  const NEW_KEY: string = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f";
+
+  it("loads EncryptionSecretPrevious from file and decrypts data written with the old key while encrypting with the new key", async () => {
+    const before: EncryptionShape = await loadEncryption({
+      ENCRYPTION_SECRET: KEY,
+    });
+    const storedWithOldKey: string =
+      await before.default.encrypt(STORED_PLAIN_TEXT);
+
+    const newKeyFile: string = secretFile(
+      "new_encryption_secret",
+      `${NEW_KEY}\n`,
+    );
+    const oldKeyFile: string = secretFile(
+      "previous_encryption_secret",
+      `${KEY}\n`,
+    );
+
+    const duringRotation: EncryptionShape = await loadEncryption({
+      ENCRYPTION_SECRET_FILE: newKeyFile,
+      ENCRYPTION_SECRET_PREVIOUS_FILE: oldKeyFile,
+    });
+
+    // Reads ciphertext encrypted with the previous key from file.
+    expect(await duringRotation.default.decrypt(storedWithOldKey)).toBe(
+      STORED_PLAIN_TEXT,
+    );
+
+    const config: EnvironmentConfigShape = (await import(
+      "../../Server/EnvironmentConfig"
+    )) as unknown as EnvironmentConfigShape;
+    const previousHelper: PreviousEncryptionSecretShape = (await import(
+      "../../Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret"
+    )) as unknown as PreviousEncryptionSecretShape;
+
+    expect(config.EncryptionSecret.toString()).toBe(NEW_KEY);
+    expect(config.EncryptionSecretPrevious?.toString()).toBe(KEY);
+    expect(previousHelper.default.get()?.toString()).toBe(KEY);
+
+    // Writes use the new key only, so data written during rotation decrypts with the new key alone.
+    const storedWithNewKey: string =
+      await duringRotation.default.encrypt("fresh-secret");
+    const afterRotation: EncryptionShape = await loadEncryption({
+      ENCRYPTION_SECRET_FILE: newKeyFile,
+    });
+
+    expect(await afterRotation.default.decrypt(storedWithNewKey)).toBe(
+      "fresh-secret",
+    );
+  });
+
+  it("treats ENCRYPTION_SECRET_PREVIOUS_FILE holding the same key as ENCRYPTION_SECRET_FILE as no previous key in PreviousEncryptionSecret", async () => {
+    const sameFile: string = secretFile("same_secret", `${KEY}\n`);
+    const previousHelper: PreviousEncryptionSecretShape =
+      await loadPreviousEncryptionSecret({
+        ENCRYPTION_SECRET_FILE: sameFile,
+        ENCRYPTION_SECRET_PREVIOUS_FILE: sameFile,
+      });
+
+    expect(previousHelper.default.get()).toBeNull();
+  });
+
+  it("lets ENCRYPTION_SECRET_PREVIOUS_FILE win over ENCRYPTION_SECRET_PREVIOUS and logs without the secret value", async () => {
+    const said: Array<string> = [];
+    jest.spyOn(console, "log").mockImplementation((...line: unknown[]) => {
+      said.push(line.join(" "));
+    });
+    const oldKeyFile: string = secretFile("prev_wins", `${KEY}\n`);
+
+    const config: EnvironmentConfigShape = await loadConfig({
+      ENCRYPTION_SECRET: NEW_KEY,
+      ENCRYPTION_SECRET_PREVIOUS: "stale-env-value",
+      ENCRYPTION_SECRET_PREVIOUS_FILE: oldKeyFile,
+    });
+
+    expect(config.EncryptionSecretPrevious?.toString()).toBe(KEY);
+    expect(said).toContainEqual(
+      expect.stringMatching(
+        loggedLine(
+          `ENCRYPTION_SECRET_PREVIOUS is read from ${oldKeyFile}, the file ENCRYPTION_SECRET_PREVIOUS_FILE names. ENCRYPTION_SECRET_PREVIOUS is set too, and is not used: the file wins.`,
+        ),
+      ),
+    );
+    expect(said.join("\n")).not.toContain(KEY);
+    expect(said.join("\n")).not.toContain("stale-env-value");
+  });
+
+  it("stops the process when ENCRYPTION_SECRET_PREVIOUS_FILE cannot be read or is empty", async () => {
+    const missing: string = path.join(DIRECTORY, "missing-previous-key");
+    const empty: string = secretFile("empty_previous_key", "\n  \n");
+
+    await expect(
+      loadConfig({ ENCRYPTION_SECRET_PREVIOUS_FILE: missing }),
+    ).rejects.toThrow(
+      `ENCRYPTION_SECRET_PREVIOUS_FILE is ${missing}, but OneUptime cannot read that file`,
+    );
+
+    await expect(
+      loadConfig({ ENCRYPTION_SECRET_PREVIOUS_FILE: empty }),
+    ).rejects.toThrow(
+      `ENCRYPTION_SECRET_PREVIOUS_FILE is ${empty}, but that file is empty`,
     );
   });
 });

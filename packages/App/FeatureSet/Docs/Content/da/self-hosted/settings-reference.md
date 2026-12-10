@@ -91,6 +91,7 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#skift-databasens-adgangskode) |
 | `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#roter-encryption_secret) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
+| `ENCRYPTION_SECRET_PREVIOUS_FILE` | A file that holds ENCRYPTION_SECRET_PREVIOUS, read in its place. | text |  | `encryptionSecretRotation.previousSecret.file` | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
 | `VALKEY_PASSWORD_FILE` | A file that holds VALKEY_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |

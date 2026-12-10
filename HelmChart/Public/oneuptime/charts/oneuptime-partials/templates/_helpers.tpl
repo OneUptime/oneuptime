@@ -3846,14 +3846,24 @@ project's owners about its custom domains' certificates (#12983).
       key: encryption-secret
   {{- end }}
   {{- end }}
-{{- $previousEncryptionSecret := ((($.Values.encryptionSecretRotation).previousSecret).existingSecret) | default dict }}
-{{- if $previousEncryptionSecret.name }}
+{{- $previousEncryption := (($.Values.encryptionSecretRotation).previousSecret) | default dict }}
+{{- $previousEncryptionSecret := $previousEncryption.existingSecret | default dict }}
+{{- $previousEncryptionSecretName := trim (toString ($previousEncryptionSecret.name | default "")) }}
+{{- $previousEncryptionSecretFile := trim (toString ($previousEncryption.file | default "")) }}
+{{- if and $previousEncryptionSecretName $previousEncryptionSecretFile }}
+{{- fail "encryptionSecretRotation.previousSecret.existingSecret.name and encryptionSecretRotation.previousSecret.file are both set. Set only one: existingSecret.name for a Kubernetes Secret, or file for a mounted file path (ENCRYPTION_SECRET_PREVIOUS_FILE). See https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret" }}
+{{- end }}
+{{- if $previousEncryptionSecretName }}
 # The key encryptionSecret replaces, while it is rotated (#12875): read, never written with.
 - name: ENCRYPTION_SECRET_PREVIOUS
   valueFrom:
     secretKeyRef:
-      name: {{ $previousEncryptionSecret.name }}
+      name: {{ $previousEncryptionSecretName }}
       key: {{ $previousEncryptionSecret.passwordKey | default "encryption-secret" }}
+{{- else if $previousEncryptionSecretFile }}
+# The file holding the key encryptionSecret replaces, while it is rotated (#13039): read, never written with.
+- name: ENCRYPTION_SECRET_PREVIOUS_FILE
+  value: {{ include "oneuptime.envValue" $previousEncryptionSecretFile }}
 {{- end }}
 
 {{- /*

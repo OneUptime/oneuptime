@@ -69,6 +69,7 @@
     {"name":"DATABASE_PASSWORD_FILE","group":"secrets","type":"string","restart":"recreate","readBy":["app"],"owner":"oneuptime"},
     {"name":"ENCRYPTION_SECRET_FILE","group":"secrets","type":"string","restart":"recreate","readBy":["app"],"owner":"oneuptime"},
     {"name":"ENCRYPTION_SECRET_PREVIOUS","group":"secrets","type":"secret","secret":true,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"ENCRYPTION_SECRET_PREVIOUS_FILE","group":"secrets","type":"string","restart":"process","readBy":["app"],"helm":"encryptionSecretRotation.previousSecret.file","owner":"oneuptime"},
     {"name":"ONEUPTIME_SECRET_FILE","group":"secrets","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"REGISTER_PROBE_KEY_FILE","group":"secrets","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"VALKEY_PASSWORD_FILE","group":"secrets","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},

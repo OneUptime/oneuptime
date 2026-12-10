@@ -347,7 +347,7 @@
         },
         "encryptionSecretRotation": {
             "type": "object",
-            "description": "Rotating encryptionSecret on an install that holds data: the Secret holding the key it replaces (ENCRYPTION_SECRET_PREVIOUS), and the Job that encrypts every stored value again with the new key.",
+            "description": "Rotating encryptionSecret on an install that holds data: the Secret or mounted file holding the key it replaces (ENCRYPTION_SECRET_PREVIOUS or ENCRYPTION_SECRET_PREVIOUS_FILE), and the Job that encrypts every stored value again with the new key.",
             "properties": {
                 "previousSecret": {
                     "type": "object",
@@ -369,6 +369,13 @@
                                 }
                             },
                             "additionalProperties": false
+                        },
+                        "file": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "Path inside the pods to a file holding the previous ENCRYPTION_SECRET (sets ENCRYPTION_SECRET_PREVIOUS_FILE). Leave empty when using existingSecret."
                         }
                     },
                     "additionalProperties": false

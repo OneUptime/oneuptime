@@ -91,6 +91,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#byt-databasens-lösenord) |
 | `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#rotera-encryption_secret) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
+| `ENCRYPTION_SECRET_PREVIOUS_FILE` | A file that holds ENCRYPTION_SECRET_PREVIOUS, read in its place. | text |  | `encryptionSecretRotation.previousSecret.file` | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
 | `VALKEY_PASSWORD_FILE` | A file that holds VALKEY_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |

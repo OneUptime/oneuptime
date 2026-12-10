@@ -961,7 +961,8 @@ export const AllowEncryptionSecretMismatch: boolean =
  * OneUptime reads what either key encrypted, finds a hash either key made,
  * and writes with ENCRYPTION_SECRET only. Null when unset or empty
  * (Encryption.getPreviousSecret also takes one equal to ENCRYPTION_SECRET for
- * none). Set by npm run rotate-encryption-secret, or the Helm chart's
+ * none). Set by npm run rotate-encryption-secret, from a file via
+ * ENCRYPTION_SECRET_PREVIOUS_FILE (#13039), or by the Helm chart's
  * encryptionSecretRotation.previousSecret.
  */
 export const EncryptionSecretPrevious: ObjectID | null = process.env[

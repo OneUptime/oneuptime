@@ -144,6 +144,14 @@ const SecretsSettings: SettingGroupDefinition = {
         "The ENCRYPTION_SECRET before a rotation, read while the rotation runs.",
     },
     {
+      name: "ENCRYPTION_SECRET_PREVIOUS_FILE",
+      type: SettingType.String,
+      description:
+        "A file that holds ENCRYPTION_SECRET_PREVIOUS, read in its place.",
+      helm: "encryptionSecretRotation.previousSecret.file",
+      isSecret: false,
+    },
+    {
       name: "ONEUPTIME_SECRET_FILE",
       type: SettingType.String,
       description: "A file that holds ONEUPTIME_SECRET, read in its place.",
