@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "카나리 실패, 오류율, 지연 시간, 예외, SLO, 모니터, 데이터 부족 또는 검증 검사가 실패하거나 검사 대상을 읽을 수 없을 때 실행됩니다.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "현재 요금제에는 상태 페이지 양식이 포함되어 있지 않아 방문자에게 이 양식이 표시되지 않습니다. 양식을 제거할 수는 있지만 다시 연결하려면 {{planName}} 요금제가 필요합니다.",
   "Notify on episode instead of each alert": "개별 경고 대신 에피소드로 알림",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "이 규칙이 경고를 에피소드로 그룹화할 때 개별 경고의 온콜 호출, 소유자 이메일 및 채팅 메시지를 억제합니다. 대신 에피소드에서 알림을 구성하세요.",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "이 규칙이 경고를 에피소드로 그룹화하면 해당 경고의 온콜 호출, 소유자 이메일 및 채팅 메시지를 건너뜁니다. 에피소드에서 알림을 구성하세요.",
   "Detect and dampen flapping": "플래핑 감지 및 완화",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "경고가 빠르게 반복될 때 에피소드를 플래핑 상태로 표시하고, 쿨다운 기간 동안 자동 해결을 보류하며, 추가 재개 알림을 줄입니다.",
   "Flapping Alert Threshold": "플래핑 경고 임계값",

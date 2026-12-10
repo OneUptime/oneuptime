@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "当金丝雀验证失败、错误率、延迟、异常、SLO、监视器、数据不足或校验失败时，或无法读取所检查的内容时运行。",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的套餐不包含状态页表单，因此访客看不到这些表单。您可以移除它们，但再次关联表单需要 {{planName}} 套餐。",
   "Notify on episode instead of each alert": "仅按片段通知，而非逐条警报通知",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "当此规则将警报归入片段时，抑制单条警报的值班呼叫、负责人邮件和聊天消息。请改为在片段上配置通知。",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "当此规则将警报归入片段时，跳过该警报的值班呼叫、负责人邮件和聊天消息。请在片段上配置通知。",
   "Detect and dampen flapping": "检测并抑制抖动",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "当警报快速重复触发时将片段标记为抖动，在冷却期内保持自动解决处于打开状态，并抑制多余的重新打开通知。",
   "Flapping Alert Threshold": "抖动警报数量阈值",
