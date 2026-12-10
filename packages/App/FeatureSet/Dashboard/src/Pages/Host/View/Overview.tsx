@@ -33,6 +33,7 @@ import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgen
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
 import AiResourceType from "Common/Types/ResourceAiAgent/AiResourceType";
 import GoldenMetricTile, {
+  GoldenMetricTileTone,
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
 import { HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/HostMetricDescriptions";
@@ -205,7 +206,79 @@ interface OverviewStats {
   filesystemMountpoint: string | null;
   load1m: number | null;
   runningProcessCount: number | null;
+  // Android agent power and thermal metrics (null on non-Android hosts).
+  batteryPercent: number | null;
+  batteryPlugged: boolean | null;
+  temperatureCelsius: number | null;
+  thermalStatus: number | null;
 }
+
+const ANDROID_BATTERY_LOW_PERCENT: number = 20;
+const ANDROID_BATTERY_CRITICAL_PERCENT: number = 10;
+const ANDROID_TEMPERATURE_WARM_CELSIUS: number = 45;
+const ANDROID_TEMPERATURE_HOT_CELSIUS: number = 55;
+const ANDROID_TEMPERATURE_BAR_MAX_CELSIUS: number = 70;
+
+const ANDROID_THERMAL_STATUS_LABELS: Readonly<Record<number, string>> = {
+  0: translationKey("Normal"),
+  1: translationKey("Light"),
+  2: translationKey("Moderate"),
+  3: translationKey("Severe"),
+  4: translationKey("Critical"),
+  5: translationKey("Emergency"),
+  6: translationKey("Shutdown"),
+};
+
+export function getAndroidThermalStatusLabel(
+  status: number | null,
+): string | undefined {
+  if (status === null || !Number.isFinite(status)) {
+    return undefined;
+  }
+  return ANDROID_THERMAL_STATUS_LABELS[Math.round(status)];
+}
+
+export function getAndroidTemperatureTone(data: {
+  temperatureCelsius: number | null;
+  thermalStatus: number | null;
+}): GoldenMetricTileTone | undefined {
+  const hasTemp: boolean =
+    data.temperatureCelsius !== null &&
+    Number.isFinite(data.temperatureCelsius);
+  const hasStatus: boolean =
+    data.thermalStatus !== null && Number.isFinite(data.thermalStatus);
+
+  if (!hasTemp && !hasStatus) {
+    return undefined;
+  }
+
+  if (
+    (hasStatus && (data.thermalStatus as number) >= 3) ||
+    (hasTemp &&
+      (data.temperatureCelsius as number) >= ANDROID_TEMPERATURE_HOT_CELSIUS)
+  ) {
+    return "danger";
+  }
+
+  if (
+    (hasStatus && (data.thermalStatus as number) >= 2) ||
+    (hasTemp &&
+      (data.temperatureCelsius as number) >= ANDROID_TEMPERATURE_WARM_CELSIUS)
+  ) {
+    return "warning";
+  }
+
+  return "positive";
+}
+
+const formatTemperature: (value: number | null) => string = (
+  value: number | null,
+): string => {
+  if (value === null || !isFinite(value)) {
+    return EMPTY_VALUE_MARK;
+  }
+  return `${formatReaderFigure(value, { decimals: 1 })} °C`;
+};
 
 // One mount point the host reports (HostFilesystemsTable).
 type MountInfo = HostMount;
@@ -282,6 +355,10 @@ const HostOverview: FunctionComponent<
   const [memorySeries, setMemorySeries] = useState<Array<SeriesPoint>>([]);
   const [diskSeries, setDiskSeries] = useState<Array<SeriesPoint>>([]);
   const [networkSeries, setNetworkSeries] = useState<Array<SeriesPoint>>([]);
+  const [batterySeries, setBatterySeries] = useState<Array<SeriesPoint>>([]);
+  const [temperatureSeries, setTemperatureSeries] = useState<
+    Array<SeriesPoint>
+  >([]);
   const [availabilitySeries, setAvailabilitySeries] = useState<
     Array<SeriesPoint>
   >([]);
@@ -551,6 +628,13 @@ const HostOverview: FunctionComponent<
         "oneuptime.host.heartbeat",
         AggregationType.Count,
       );
+      const isAndroidHost: boolean = HostOperatingSystem.isAndroid(item.osType);
+      const emptyAggregate: () => Promise<AggregatedResult> =
+        (): Promise<AggregatedResult> => {
+          return Promise.resolve({
+            data: [],
+          } as unknown as AggregatedResult);
+        };
 
       const [
         cpuUserResult,
@@ -562,7 +646,15 @@ const HostOverview: FunctionComponent<
         networkResult,
         processFallbackResult,
         heartbeatResult,
+        batteryChargeResult,
+        batteryPluggedResult,
+        temperatureResult,
+        thermalStatusResult,
       ]: [
+        AggregatedResult,
+        AggregatedResult,
+        AggregatedResult,
+        AggregatedResult,
         AggregatedResult,
         AggregatedResult,
         AggregatedResult,
@@ -628,6 +720,42 @@ const HostOverview: FunctionComponent<
           modelType: Metric,
           aggregateBy: heartbeatAggregate,
         }),
+        isAndroidHost
+          ? AnalyticsModelAPI.aggregate<Metric>({
+              modelType: Metric,
+              aggregateBy: buildAggregateBy(
+                "hw.battery.charge",
+                AggregationType.Avg,
+              ),
+            })
+          : emptyAggregate(),
+        isAndroidHost
+          ? AnalyticsModelAPI.aggregate<Metric>({
+              modelType: Metric,
+              aggregateBy: buildAggregateBy(
+                "android.battery.plugged",
+                AggregationType.Max,
+              ),
+            })
+          : emptyAggregate(),
+        isAndroidHost
+          ? AnalyticsModelAPI.aggregate<Metric>({
+              modelType: Metric,
+              aggregateBy: buildAggregateBy(
+                "hw.temperature",
+                AggregationType.Avg,
+              ),
+            })
+          : emptyAggregate(),
+        isAndroidHost
+          ? AnalyticsModelAPI.aggregate<Metric>({
+              modelType: Metric,
+              aggregateBy: buildAggregateBy(
+                "android.thermal.status",
+                AggregationType.Max,
+              ),
+            })
+          : emptyAggregate(),
       ]);
 
       const receivingGapsInWindow: Array<ReceivingGap> =
@@ -948,6 +1076,23 @@ const HostOverview: FunctionComponent<
         }
       }
 
+      const batteryPct: number | null = isAndroidHost
+        ? meanFromBuckets(batteryChargeResult, 100)
+        : null;
+      const latestBatteryPlugged: number | null = isAndroidHost
+        ? latestFromBuckets(batteryPluggedResult)
+        : null;
+      const batteryPlugged: boolean | null =
+        latestBatteryPlugged === null ? null : latestBatteryPlugged >= 0.5;
+      const temperatureCelsius: number | null = isAndroidHost
+        ? meanFromBuckets(temperatureResult, 1)
+        : null;
+      const latestThermalStatus: number | null = isAndroidHost
+        ? latestFromBuckets(thermalStatusResult)
+        : null;
+      const thermalStatus: number | null =
+        latestThermalStatus === null ? null : Math.round(latestThermalStatus);
+
       setStats({
         cpuPercent: cpuPct,
         memoryPercent: meanFromBuckets(memResult, 100),
@@ -955,6 +1100,10 @@ const HostOverview: FunctionComponent<
         filesystemMountpoint: fullestMount ? fullestMount.mountpoint : null,
         load1m: latestFromBuckets(loadResult),
         runningProcessCount: runningProcessCount,
+        batteryPercent: batteryPct,
+        batteryPlugged: batteryPlugged,
+        temperatureCelsius: temperatureCelsius,
+        thermalStatus: thermalStatus,
       });
 
       const cpuUserSeries: Array<TimeValuePoint> = seriesFromBuckets(
@@ -1115,6 +1264,13 @@ const HostOverview: FunctionComponent<
           return a.x.getTime() - b.x.getTime();
         });
 
+      const batteryChargePoints: Array<TimeValuePoint> = isAndroidHost
+        ? seriesFromBuckets(batteryChargeResult, 100)
+        : [];
+      const temperaturePoints: Array<TimeValuePoint> = isAndroidHost
+        ? seriesFromBuckets(temperatureResult, 1)
+        : [];
+
       setCpuSeries(
         cpuTotalSeries.length > 0
           ? [{ seriesName: "CPU %", data: cpuTotalSeries }]
@@ -1141,6 +1297,16 @@ const HostOverview: FunctionComponent<
         ].filter((s: SeriesPoint | null): s is SeriesPoint => {
           return s !== null;
         }),
+      );
+      setBatterySeries(
+        batteryChargePoints.length > 0
+          ? [{ seriesName: "Battery", data: batteryChargePoints }]
+          : [],
+      );
+      setTemperatureSeries(
+        temperaturePoints.length > 0
+          ? [{ seriesName: "Temperature", data: temperaturePoints }]
+          : [],
       );
 
       /*
@@ -1684,6 +1850,33 @@ const HostOverview: FunctionComponent<
       return cpuSublabel;
     })();
 
+    const isAndroidHost: boolean = HostOperatingSystem.isAndroid(host?.osType);
+    const batterySublabel: string | undefined =
+      s.batteryPlugged === null
+        ? undefined
+        : s.batteryPlugged
+          ? "Plugged in"
+          : "On battery";
+    const thermalStatusLabel: string | undefined = getAndroidThermalStatusLabel(
+      s.thermalStatus,
+    );
+    const temperatureTone: GoldenMetricTileTone | undefined =
+      getAndroidTemperatureTone({
+        temperatureCelsius: s.temperatureCelsius,
+        thermalStatus: s.thermalStatus,
+      });
+    const temperatureBarPercent: number | null =
+      s.temperatureCelsius !== null
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              (s.temperatureCelsius / ANDROID_TEMPERATURE_BAR_MAX_CELSIUS) *
+                100,
+            ),
+          )
+        : null;
+
     /*
      * Each bar is coloured where the Hosts list colours it (HostFacts): a
      * busy CPU amber, never red - a host at work, its load says when work
@@ -1700,7 +1893,11 @@ const HostOverview: FunctionComponent<
           icon={IconProp.ChartBar}
           iconColor="blue"
           value={formatPercent(s.cpuPercent)}
-          sublabel={cpuSublabel}
+          sublabel={
+            isAndroidHost && s.cpuPercent === null
+              ? "Unavailable without device owner"
+              : cpuSublabel
+          }
           percent={s.cpuPercent}
           thresholds={{
             warn: HOST_CPU_BUSY_PERCENT,
@@ -1740,44 +1937,75 @@ const HostOverview: FunctionComponent<
           }}
           description={HOST_METRIC_DESCRIPTIONS.filesystem}
         />
-        {/*
-         * Amber once there is more work than cores, never red: the rules
-         * call a high load one to look at, never critical, and the host's
-         * Needs attention says so in amber.
-         */}
-        <GoldenMetricTile
-          title="Load avg (1m)"
-          icon={IconProp.Heartbeat}
-          iconColor="emerald"
-          value={formatNumber(s.load1m)}
-          sublabel={loadSublabel}
-          percent={loadSaturationPct}
-          thresholds={{
-            warn: HOST_LOAD_QUEUING_PERCENT,
-            danger: Number.POSITIVE_INFINITY,
-          }}
-          description={HOST_METRIC_DESCRIPTIONS.loadAverage}
-        />
-        <GoldenMetricTile
-          title="Processes"
-          icon={IconProp.List}
-          iconColor="slate"
-          value={formatInt(runningProcessCount)}
-          sublabel={(() => {
-            if (runningProcessCount === null) {
-              return undefined;
-            }
-            if (totalProcessCount !== null) {
-              return translator.translateTemplate(
-                "running · {{total}} total",
-                withSentenceDigits({ total: String(totalProcessCount) }),
-                { setsValuesApart: true },
-              );
-            }
-            return tx("running");
-          })()}
-          description={HOST_METRIC_DESCRIPTIONS.processes}
-        />
+        {!isAndroidHost ? (
+          <Fragment>
+            {/*
+             * Amber once there is more work than cores, never red: the rules
+             * call a high load one to look at, never critical, and the host's
+             * Needs attention says so in amber.
+             */}
+            <GoldenMetricTile
+              title="Load avg (1m)"
+              icon={IconProp.Heartbeat}
+              iconColor="emerald"
+              value={formatNumber(s.load1m)}
+              sublabel={loadSublabel}
+              percent={loadSaturationPct}
+              thresholds={{
+                warn: HOST_LOAD_QUEUING_PERCENT,
+                danger: Number.POSITIVE_INFINITY,
+              }}
+              description={HOST_METRIC_DESCRIPTIONS.loadAverage}
+            />
+            <GoldenMetricTile
+              title="Processes"
+              icon={IconProp.List}
+              iconColor="slate"
+              value={formatInt(runningProcessCount)}
+              sublabel={(() => {
+                if (runningProcessCount === null) {
+                  return undefined;
+                }
+                if (totalProcessCount !== null) {
+                  return translator.translateTemplate(
+                    "running · {{total}} total",
+                    withSentenceDigits({ total: String(totalProcessCount) }),
+                    { setsValuesApart: true },
+                  );
+                }
+                return tx("running");
+              })()}
+              description={HOST_METRIC_DESCRIPTIONS.processes}
+            />
+          </Fragment>
+        ) : (
+          <Fragment>
+            <GoldenMetricTile
+              title="Battery"
+              icon={IconProp.Bolt}
+              iconColor="emerald"
+              value={formatPercent(s.batteryPercent)}
+              sublabel={batterySublabel}
+              percent={s.batteryPercent}
+              higherIsBetter={true}
+              thresholds={{
+                warn: ANDROID_BATTERY_LOW_PERCENT,
+                danger: ANDROID_BATTERY_CRITICAL_PERCENT,
+              }}
+              description={HOST_METRIC_DESCRIPTIONS.battery}
+            />
+            <GoldenMetricTile
+              title="Temperature"
+              icon={IconProp.Fire}
+              iconColor="amber"
+              value={formatTemperature(s.temperatureCelsius)}
+              sublabel={thermalStatusLabel}
+              percent={temperatureBarPercent}
+              tone={temperatureTone}
+              description={HOST_METRIC_DESCRIPTIONS.temperature}
+            />
+          </Fragment>
+        )}
       </div>
     );
   };
@@ -2087,6 +2315,20 @@ const HostOverview: FunctionComponent<
         />
       );
 
+    const temperatureYAxis: YAxis = {
+      legend: "°C",
+      options: {
+        type: YAxisType.Number,
+        min: 0,
+        max: "auto",
+        precision: YAxisPrecision.OneDecimal,
+        formatter: (value: number): string => {
+          return `${formatReaderFigure(value, { decimals: 1 })} °C`;
+        },
+      },
+    };
+    const isAndroidHost: boolean = HostOperatingSystem.isAndroid(host?.osType);
+
     /*
      * Drag-to-zoom is named once per section, at the right of its heading,
      * while the pointer is anywhere over the section: the chart cards are a
@@ -2174,6 +2416,44 @@ const HostOverview: FunctionComponent<
             })}
           </div>
         </div>
+        {isAndroidHost ? (
+          <div className="group/zoomhint mb-6">
+            <div data-testid="host-android-power-thermal-charts">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-gray-900">
+                    {translator.translateText("Power and thermal")}
+                  </h2>
+                  <p className="text-xs text-gray-500">
+                    {translator.translateText(
+                      "Battery charge and device temperature over the selected time range",
+                    )}
+                  </p>
+                </div>
+                <TimeRangeZoomHint revealOnHover={true} />
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {renderChartCard({
+                  title: "Battery",
+                  icon: IconProp.Bolt,
+                  iconColor: "emerald",
+                  data: batterySeries,
+                  description: HOST_METRIC_DESCRIPTIONS.batteryChart,
+                })}
+                {renderChartCard({
+                  title: "Temperature",
+                  icon: IconProp.Fire,
+                  iconColor: "amber",
+                  data: temperatureSeries,
+                  yAxis: temperatureYAxis,
+                  description: HOST_METRIC_DESCRIPTIONS.temperatureChart,
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <Fragment />
+        )}
       </Fragment>
     );
   };
@@ -2482,6 +2762,13 @@ const HostOverview: FunctionComponent<
               title: "Process Count (cached)",
               description: HOST_METRIC_DESCRIPTIONS.processCountCached,
               fieldType: FieldType.Element,
+              showIf: (item: Host): boolean => {
+                return (
+                  !HostOperatingSystem.isAndroid(item.osType) &&
+                  item.processCount !== undefined &&
+                  item.processCount !== null
+                );
+              },
               // In the reader's digits, as the Processes tile's "۲۱۴" (#7106).
               getElement: (item: Host): ReactElement => {
                 return item.processCount === undefined ||
