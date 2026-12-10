@@ -65,7 +65,12 @@ import { DataSource } from "typeorm";
  *     it;
  *   - a rule that cannot open its episode all the same - in a project with
  *     no state an episode can start in - says so on the record's feed, with
- *     why, and uses no number.
+ *     why, and uses no number;
+ *   - a rule that waits for more records, whose oldest waiting record went
+ *     into another episode before the rule added it - in a project that
+ *     allows a record in only one - names the episode it opens after the
+ *     records that joined it, makes it as severe as theirs, and keeps that
+ *     name as the next one joins (#13624).
  *
  * Opt in with RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
@@ -150,6 +155,8 @@ interface RuleShape {
   descriptionTemplate?: string | undefined;
   groupByTitle?: boolean | undefined;
   groupBySeverity?: boolean | undefined;
+  // How many matching records it waits for before it opens an episode.
+  waitFor?: number | undefined;
   time: TimeSettings;
 }
 
@@ -168,6 +175,12 @@ interface Kind {
   countColumn: "incidentCount" | "alertCount";
   ruleIdColumn: "incidentGroupingRuleId" | "alertGroupingRuleId";
   episodeIdKey: "incidentEpisodeId" | "alertEpisodeId";
+  // The engine's read of the records waiting for their rule to open one.
+  waitingMethod:
+    | "findIncidentsWaitingForEpisode"
+    | "findAlertsWaitingForEpisode";
+  // The project's switch that allows a record in only one episode.
+  oneEpisodeColumn: "limitIncidentsToOneEpisode" | "limitAlertsToOneEpisode";
   process: (record: GroupedRecord) => Promise<GroupingResult>;
   newRule: (data: {
     id: ObjectID;
@@ -200,6 +213,8 @@ const KINDS: Array<Kind> = [
     countColumn: "incidentCount",
     ruleIdColumn: "incidentGroupingRuleId",
     episodeIdKey: "incidentEpisodeId",
+    waitingMethod: "findIncidentsWaitingForEpisode",
+    oneEpisodeColumn: "limitIncidentsToOneEpisode",
     process: (record: GroupedRecord): Promise<GroupingResult> => {
       return IncidentGroupingEngineService.processIncident(
         record as Incident,
@@ -222,6 +237,10 @@ const KINDS: Array<Kind> = [
       }
       rule.groupByIncidentTitle = Boolean(data.shape.groupByTitle);
       rule.groupBySeverity = Boolean(data.shape.groupBySeverity);
+      if (data.shape.waitFor !== undefined) {
+        rule.enableMinimumIncidentCount = true;
+        rule.minimumIncidentCount = data.shape.waitFor;
+      }
       rule.enableTimeWindow = data.shape.time.enableTimeWindow;
       rule.timeWindowMinutes = 60;
       rule.enableReopenWindow = data.shape.time.enableReopenWindow;
@@ -269,6 +288,8 @@ const KINDS: Array<Kind> = [
     countColumn: "alertCount",
     ruleIdColumn: "alertGroupingRuleId",
     episodeIdKey: "alertEpisodeId",
+    waitingMethod: "findAlertsWaitingForEpisode",
+    oneEpisodeColumn: "limitAlertsToOneEpisode",
     process: (record: GroupedRecord): Promise<GroupingResult> => {
       return AlertGroupingEngineService.processAlert(record as Alert);
     },
@@ -289,6 +310,10 @@ const KINDS: Array<Kind> = [
       }
       rule.groupByAlertTitle = Boolean(data.shape.groupByTitle);
       rule.groupBySeverity = Boolean(data.shape.groupBySeverity);
+      if (data.shape.waitFor !== undefined) {
+        rule.enableMinimumAlertCount = true;
+        rule.minimumAlertCount = data.shape.waitFor;
+      }
       rule.enableTimeWindow = data.shape.time.enableTimeWindow;
       rule.timeWindowMinutes = 60;
       rule.enableReopenWindow = data.shape.time.enableReopenWindow;
@@ -543,15 +568,19 @@ describePostgres(
     // Each record's number, as the project's counter would have given it.
     let nextNumber: number = 100;
 
-    // A record of the project, stored and as its create hands it to grouping.
+    /*
+     * A record of the project, stored and as its create hands it to
+     * grouping: of the project's Critical severity unless another is given.
+     */
     async function insertRecord(
       kind: Kind,
       seeded: Seeded,
-      data: { title: string; description: string },
+      data: { title: string; description: string; severityId?: ObjectID },
     ): Promise<GroupedRecord> {
       const k: string = kind.name;
       const lower: string = k.toLowerCase();
       const recordId: string = ObjectID.generate().toString();
+      const severityId: ObjectID = data.severityId || seeded.severityId;
       const slugColumn: string = k === "Incident" ? `,"slug"` : "";
       const slugValue: string = k === "Incident" ? `,'s${recordId}'` : "";
       nextNumber++;
@@ -563,7 +592,7 @@ describePostgres(
           data.title,
           data.description,
           seeded.stateId.toString(),
-          seeded.severityId.toString(),
+          severityId.toString(),
           nextNumber,
           `#${nextNumber}`,
         ],
@@ -573,10 +602,93 @@ describePostgres(
         id: new ObjectID(recordId),
         projectId: seeded.projectId,
         stateId: seeded.stateId,
-        severityId: seeded.severityId,
+        severityId: severityId,
         title: data.title,
         description: data.description,
       });
+    }
+
+    // A severity of the project's, less severe than Critical.
+    async function insertSeverity(
+      kind: Kind,
+      seeded: Seeded,
+      data: { name: string; order: number },
+    ): Promise<ObjectID> {
+      const severityId: string = ObjectID.generate().toString();
+
+      await database.query(
+        `INSERT INTO "${kind.name}Severity" ("_id","projectId","name","slug","color","order","version") VALUES ($1,$2,$3,$4,'#ff0',$5,1)`,
+        [
+          severityId,
+          seeded.projectId.toString(),
+          data.name,
+          `s${severityId}`,
+          data.order,
+        ],
+      );
+
+      return new ObjectID(severityId);
+    }
+
+    /*
+     * The record put in an episode of the project's other than the rule's,
+     * by a person: the episode, and the record's first membership in it, as
+     * the member's create writes it in a project that allows a record in
+     * only one episode.
+     */
+    async function putInAnotherEpisode(
+      kind: Kind,
+      seeded: Seeded,
+      record: GroupedRecord,
+    ): Promise<string> {
+      const k: string = kind.name;
+      const lower: string = k.toLowerCase();
+      const episodeId: string = ObjectID.generate().toString();
+
+      await database.query(
+        `INSERT INTO "${k}Episode" ("_id","projectId","title","current${k}StateId","isManuallyCreated","version") VALUES ($1,$2,'Picked by hand',$3,true,1)`,
+        [episodeId, seeded.projectId.toString(), seeded.stateId.toString()],
+      );
+      await database.query(
+        `INSERT INTO "${k}EpisodeMember" ("_id","projectId","${lower}EpisodeId","${lower}Id","addedBy","isFirstMembership","version") VALUES ($1,$2,$3,$4,'manual',true,1)`,
+        [
+          ObjectID.generate().toString(),
+          seeded.projectId.toString(),
+          episodeId,
+          record.id!.toString(),
+        ],
+      );
+
+      return episodeId;
+    }
+
+    // The records in an episode, as its member rows hold them.
+    async function recordIdsInEpisode(
+      kind: Kind,
+      episodeId: ObjectID,
+    ): Promise<Array<string>> {
+      const lower: string = kind.name.toLowerCase();
+      const rows: Array<{ recordId: string }> = await database.query(
+        `SELECT "${lower}Id" AS "recordId" FROM "${kind.name}EpisodeMember" WHERE "${lower}EpisodeId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt"`,
+        [episodeId.toString()],
+      );
+
+      return rows.map((row: { recordId: string }): string => {
+        return row.recordId;
+      });
+    }
+
+    async function severityIdOfEpisode(
+      kind: Kind,
+      episodeId: ObjectID,
+    ): Promise<string | null> {
+      const lower: string = kind.name.toLowerCase();
+      const rows: Array<{ severityId: string | null }> = await database.query(
+        `SELECT "${lower}SeverityId" AS "severityId" FROM "${kind.name}Episode" WHERE "_id" = $1`,
+        [episodeId.toString()],
+      );
+
+      return rows[0]?.severityId || null;
     }
 
     // Groups the record as its create does, and waits for a new episode's chain.
@@ -835,6 +947,133 @@ describePostgres(
         expect(entries[0]!.markdown).toBe(
           `⚠️ The **Checkout** grouping rule matched this ${noun} but could not open an episode for it, so the ${noun} is in no episode. You can add it to one from the ${noun}s list.\n\nCreated ${noun} state not found for this project. Please add created ${noun} state from settings.`,
         );
+      });
+
+      /*
+       * A RULE THAT WAITS, WHOSE OLDEST WAITING RECORD ANOTHER EPISODE TOOK
+       * MEANWHILE (#13624). In a project that allows a record in only one
+       * episode, a person puts the oldest record that waited in an episode
+       * of their own once the rule has read the records that waited, and the
+       * rule's add of it is refused. The episode it opens is named after,
+       * and as severe as, the records that did join it - written to the real
+       * columns through the episode's own update - and keeps that name as the
+       * next record joins it.
+       */
+      test("REGRESSION (#13624): a rule that waits, whose oldest waiting record went into another episode meanwhile, names the episode after the records that joined it, makes it as severe as theirs, and keeps that name as the next joins", async () => {
+        const seeded: Seeded = await seed(kind, {
+          titleTemplate: `${kind.titleVariable} (${kind.countVariable})`,
+          descriptionTemplate: kind.descriptionVariable,
+          waitFor: 3,
+          time: TIME_SETTINGS_OFF,
+        });
+        const minorSeverityId: ObjectID = await insertSeverity(kind, seeded, {
+          name: "Minor",
+          order: 3,
+        });
+
+        await database.query(
+          `UPDATE "Project" SET "${kind.oneEpisodeColumn}" = true WHERE "_id" = $1`,
+          [seeded.projectId.toString()],
+        );
+
+        // The oldest waits, Critical; the next waits too, Minor.
+        const oldest: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is down",
+          description: "First",
+        });
+        expect((await group(kind, oldest)).isWaitingForMore).toBe(true);
+
+        const older: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is slow",
+          description: "Second",
+          severityId: minorSeverityId,
+        });
+        expect((await group(kind, older)).isWaitingForMore).toBe(true);
+
+        // A person takes the oldest once the rule has read the ones that waited.
+        const readWaiting: AnyFunction = kind.engine[kind.waitingMethod]!.bind(
+          kind.engine,
+        );
+        let otherEpisodeId: string | null = null;
+        const waitingRead: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.engine, kind.waitingMethod)
+          .mockImplementation(
+            async (...args: Array<any>): Promise<Array<GroupedRecord>> => {
+              const waiting: Array<GroupedRecord> = await readWaiting(...args);
+
+              otherEpisodeId = await putInAnotherEpisode(kind, seeded, oldest);
+
+              return waiting;
+            },
+          );
+
+        try {
+          const newest: GroupedRecord = await insertRecord(kind, seeded, {
+            title: "Checkout is flaky",
+            description: "Third",
+            severityId: minorSeverityId,
+          });
+
+          const opened: GroupingResult = await group(kind, newest);
+
+          expect(opened.grouped).toBe(true);
+          expect(opened.isNewEpisode).toBe(true);
+          expect(otherEpisodeId).not.toBeNull();
+
+          expect(await recordIdsInEpisode(kind, opened.episodeId!)).toEqual([
+            older.id!.toString(),
+            newest.id!.toString(),
+          ]);
+          // The oldest stays where the person put it.
+          expect(
+            await recordIdsInEpisode(kind, new ObjectID(otherEpisodeId!)),
+          ).toEqual([oldest.id!.toString()]);
+
+          // Named after the oldest that joined, not "Checkout is down", nor Critical.
+          const episode: StoredEpisode = await episodeOf(
+            kind,
+            opened.episodeId!,
+          );
+          expect(episode.title).toBe("Checkout is slow (2)");
+          expect(episode.titleTemplate).toBe(
+            `Checkout is slow (${kind.countVariable})`,
+          );
+          expect(episode.description).toBe("Second");
+          expect(episode.descriptionTemplate).toBe("Second");
+          expect(episode.count).toBe(2);
+          expect(await severityIdOfEpisode(kind, opened.episodeId!)).toBe(
+            minorSeverityId.toString(),
+          );
+
+          waitingRead.mockRestore();
+
+          // The next record of the group joins it, and its name follows the count.
+          const later: GroupedRecord = await insertRecord(kind, seeded, {
+            title: "Checkout is still flaky",
+            description: "Fourth",
+            severityId: minorSeverityId,
+          });
+
+          const joined: GroupingResult = await group(kind, later);
+
+          expect(joined.grouped).toBe(true);
+          expect(joined.isNewEpisode).toBe(false);
+          expect(joined.episodeId!.toString()).toBe(
+            opened.episodeId!.toString(),
+          );
+
+          const written: StoredEpisode = await episodeOf(
+            kind,
+            opened.episodeId!,
+          );
+          expect(written.title).toBe("Checkout is slow (3)");
+          expect(written.count).toBe(3);
+          expect(await severityIdOfEpisode(kind, opened.episodeId!)).toBe(
+            minorSeverityId.toString(),
+          );
+        } finally {
+          waitingRead.mockRestore();
+        }
       });
     });
   },

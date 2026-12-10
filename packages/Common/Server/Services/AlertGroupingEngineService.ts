@@ -23,6 +23,7 @@ import GroupingRuleEpisodeOwners, {
 } from "../Utils/Rules/GroupingRuleEpisodeOwners";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import QueryHelper from "../Types/Database/QueryHelper";
 import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertService from "./AlertService";
@@ -147,6 +148,13 @@ interface NewEpisodeAdds {
   isAlertAdded: boolean;
   // Any alert is in it by the rule: that one, or one that waited for it.
   isAnyAlertAdded: boolean;
+  /*
+   * The alerts the rule put in it, in the order it added them: the ones
+   * that waited, oldest first, then the alert being grouped. The episode
+   * is named after the first of them (nameEpisodeAfterAlertsThatJoined,
+   * #13624).
+   */
+  alertsAdded: Array<Alert>;
 }
 
 /*
@@ -191,6 +199,20 @@ interface EpisodeTemplateValues {
   alertDescription: string | undefined;
   monitorName: string | undefined;
   alertSeverity: string | undefined;
+}
+
+/*
+ * What an episode takes from the alert it is named after (getEpisodeTexts):
+ * its title and description, and the templates it keeps to write them again
+ * as alerts join. A template is undefined where the rule has none, and so
+ * is the description, where the rule has no description template or it
+ * comes out empty.
+ */
+interface EpisodeTexts {
+  title: string;
+  description: string | undefined;
+  titleTemplate: string | undefined;
+  descriptionTemplate: string | undefined;
 }
 
 // What grouping an alert needs of each of the project's grouping rules.
@@ -1081,7 +1103,17 @@ class AlertGroupingEngineServiceClass {
       /*
        * An episode opens with its group's first alert: the oldest one that
        * waited - its title, monitor and severity are the episode's - or this
-       * one, when none did.
+       * one, when none did. In a project that allows an alert in only one
+       * episode, it can be put in another between this read and its add,
+       * which then skips it: the episode is named after, and as severe as,
+       * the alerts that did join it (nameEpisodeAfterAlertsThatJoined,
+       * #13624). It stays open with them, even when fewer joined than the
+       * rule waits for. The rule's count was met when it looked, by alerts
+       * that are all still ongoing - the ones put elsewhere are in another
+       * episode, not over. Taking it out again would delete an episode that
+       * holds alerts, as only one that holds none is taken out (#13596):
+       * its delete runs its workflows and uses up its number, and the
+       * alerts in it would have to leave it and wait again.
        */
       const openingAlert: Alert =
         alertsWaiting[alertsWaiting.length - 1] || alert;
@@ -1143,6 +1175,7 @@ class AlertGroupingEngineServiceClass {
                 added = {
                   isAlertAdded: isAlertAdded,
                   isAnyAlertAdded: isAlertAdded,
+                  alertsAdded: isAlertAdded ? [alert] : [],
                 };
               }
             } catch (error) {
@@ -1162,6 +1195,18 @@ class AlertGroupingEngineServiceClass {
 
               throw error;
             }
+
+            /*
+             * Named after, and as severe as, the alerts that joined it,
+             * before the lock is given back - so before its paging reads
+             * it (#13624).
+             */
+            await this.nameEpisodeAfterAlertsThatJoined({
+              episodeId: newEpisode.id,
+              rule: rule,
+              openingAlert: openingAlert,
+              alertsAdded: added.alertsAdded,
+            });
 
             return {
               ...added,
@@ -1787,8 +1832,9 @@ class AlertGroupingEngineServiceClass {
    * no more. Says whether the alert that arrived last was added - not when
    * it could not be: in the episode already, or in another one in a project
    * that allows an alert in only one, and the rule did not group it
-   * (#13554) - and whether any alert was, so that an episode none joined is
-   * taken out again (#13596).
+   * (#13554) - whether any alert was, so that an episode none joined is
+   * taken out again (#13596), and which were, in the order they were added,
+   * so that it is named after the first of them (#13624).
    */
   @CaptureSpan()
   private async addWaitingAlertsToNewEpisode(data: {
@@ -1841,6 +1887,11 @@ class AlertGroupingEngineServiceClass {
     return {
       isAlertAdded: added.has(data.alert.id!.toString()),
       isAnyAlertAdded: added.size > 0,
+      alertsAdded: [...alertsWaitingOldestFirst, data.alert].filter(
+        (candidate: Alert): boolean => {
+          return Boolean(candidate.id) && added.has(candidate.id!.toString());
+        },
+      ),
     };
   }
 
@@ -1910,6 +1961,201 @@ class AlertGroupingEngineServiceClass {
   }
 
   /*
+   * AN EPISODE A RULE OPENED IS NAMED AFTER, AND AS SEVERE AS, THE ALERTS
+   * THAT JOINED IT (#13624). It is opened with the oldest alert that waited
+   * for it: its title and description, the templates they are written again
+   * from as alerts join, and its severity are that alert's
+   * (createNewEpisode). In a project that allows an alert in only one
+   * episode, that alert can be put in another between the rule's read of
+   * the alerts that waited and its add, which then skips it
+   * (AlertEpisodeMemberService.addAlertsGroupedByRule). Left so, the episode
+   * would be named after an alert it does not hold, and stay as severe as
+   * it: the adds only ever raise its severity. So it is written again as if
+   * the first alert that joined had opened it - its title and description
+   * at the count its adds left it at, as countAlertsAdded writes them - and
+   * its severity is the most severe of the alerts it holds: those the rule
+   * added, raised to once by their add (addAlertsGroupedByRule), and any
+   * added on its own meanwhile, which its own create raised it to (#13623).
+   * Only what differs is written, so an episode the first
+   * that joined names the same (a rule that groups by title, say) keeps its
+   * name. Called holding its membership lock, which its create's
+   * paging reads it under (AlertEpisodeService), so it never pages as the
+   * alert it does not hold. Nothing changes when the alert it was opened
+   * with joined it, nor when none did (takeOutEpisodeNoAlertJoined). Never
+   * throws: one that cannot be written again is logged, and keeps the name
+   * and severity it was opened with.
+   */
+  @CaptureSpan()
+  private async nameEpisodeAfterAlertsThatJoined(data: {
+    episodeId: ObjectID;
+    rule: AlertGroupingRule;
+    openingAlert: Alert;
+    // As they were added: the first is the oldest that joined.
+    alertsAdded: Array<Alert>;
+  }): Promise<void> {
+    const firstAlertAdded: Alert | undefined = data.alertsAdded[0];
+
+    if (
+      !firstAlertAdded ||
+      firstAlertAdded.id?.toString() === data.openingAlert.id?.toString()
+    ) {
+      return;
+    }
+
+    const logAttributes: LogAttributes = {
+      projectId: firstAlertAdded.projectId?.toString(),
+      alertEpisodeId: data.episodeId.toString(),
+    };
+
+    try {
+      const episode: AlertEpisode | null =
+        await AlertEpisodeService.findOneById({
+          id: data.episodeId,
+          select: {
+            title: true,
+            description: true,
+            titleTemplate: true,
+            descriptionTemplate: true,
+            alertSeverityId: true,
+            alertCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      // Deleted meanwhile: nothing is left to name.
+      if (!episode) {
+        return;
+      }
+
+      /*
+       * At its count as its adds left it - as many as joined, should their
+       * count not have been written.
+       */
+      const texts: EpisodeTexts = this.getEpisodeTexts({
+        alert: firstAlertAdded,
+        rule: data.rule,
+        alertCount: episode.alertCount || data.alertsAdded.length,
+      });
+
+      /*
+       * As severe as the alerts it holds: the ones the rule added, and any
+       * put in it on its own meanwhile - by a person, a workflow, a data
+       * alert's cause - whose own add raised it to theirs (#13623). Not the
+       * alert it was opened with, which is not in it.
+       */
+      const alertSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfAlertsIn({
+          projectId: firstAlertAdded.projectId!,
+          episodeId: data.episodeId,
+        });
+
+      const changes: QueryDeepPartialEntity<AlertEpisode> = {};
+
+      if (episode.title !== texts.title) {
+        changes.title = texts.title;
+      }
+
+      // The rule writes a description only from a template of its own.
+      if (
+        data.rule.episodeDescriptionTemplate &&
+        (episode.description || undefined) !== texts.description
+      ) {
+        changes.description = texts.description || null;
+      }
+
+      if (
+        texts.titleTemplate !== undefined &&
+        episode.titleTemplate !== texts.titleTemplate
+      ) {
+        changes.titleTemplate = texts.titleTemplate;
+      }
+
+      if (
+        texts.descriptionTemplate !== undefined &&
+        episode.descriptionTemplate !== texts.descriptionTemplate
+      ) {
+        changes.descriptionTemplate = texts.descriptionTemplate;
+      }
+
+      if (
+        alertSeverityId &&
+        episode.alertSeverityId?.toString() !== alertSeverityId.toString()
+      ) {
+        changes.alertSeverityId = alertSeverityId;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        return;
+      }
+
+      await AlertEpisodeService.updateOneById({
+        id: data.episodeId,
+        data: changes,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened with alert ${data.openingAlert.id?.toString()}, which went into another episode meanwhile: named after alert ${firstAlertAdded.id?.toString()}, and as severe as the alerts that joined it`,
+        logAttributes,
+      );
+    } catch (error) {
+      logger.error(
+        `Error naming episode ${data.episodeId.toString()} after the alerts that joined it, rather than alert ${data.openingAlert.id?.toString()}, which went into another episode: ${error}`,
+        logAttributes,
+      );
+    }
+  }
+
+  /*
+   * The most severe of the severities of the alerts an episode holds, as its
+   * member rows say: every add raises an episode's severity to its alert's
+   * when that is the more severe - a grouping rule's, Add Alerts', and a
+   * member created on its own (AlertEpisodeMemberService, #13623) - so this
+   * is the severity an episode holding them has. Null when none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfAlertsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const alertIds: Array<ObjectID> =
+      await AlertEpisodeMemberService.getAlertsInEpisode(data.episodeId);
+
+    if (alertIds.length === 0) {
+      return null;
+    }
+
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        _id: QueryHelper.any(alertIds),
+        projectId: data.projectId,
+      },
+      select: {
+        alertSeverityId: true,
+      },
+      limit: alertIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await AlertEpisodeMemberService.getMostSevereSeverityId(
+      alerts
+        .map((alert: Alert): ObjectID | undefined => {
+          return alert.alertSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
+  }
+
+  /*
    * THE EPISODE A RULE OPENS FOR AN ALERT, AS IT IS CREATED - READ ONLY
    * (#12124): its title and description from the rule's templates, with the
    * alert's count of 1 - the title held to the length a title holds - and
@@ -1924,30 +2170,18 @@ class AlertGroupingEngineServiceClass {
     alert: Alert;
     rule: AlertGroupingRule;
   }): AlertEpisode {
-    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
-      data.alert,
-    );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      alert: data.alert,
+      rule: data.rule,
+      alertCount: 1, // Initial alert count
+    });
 
     const episode: AlertEpisode = new AlertEpisode();
     episode.projectId = data.alert.projectId!;
-    // Held to the length a title holds (fitEpisodeTitle).
-    episode.title = fitEpisodeTitle(
-      this.generateEpisodeTitle(
-        data.alert,
-        data.rule,
-        templateValues,
-        1, // Initial alert count
-      ),
-    );
+    episode.title = texts.title;
 
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      data.rule.episodeDescriptionTemplate,
-      1, // Initial alert count
-    );
-
-    if (description) {
-      episode.description = description;
+    if (texts.description) {
+      episode.description = texts.description;
     }
 
     // Its severity is the alert's.
@@ -1969,9 +2203,6 @@ class AlertGroupingEngineServiceClass {
      */
     episodeId?: ObjectID | undefined,
   ): Promise<AlertEpisode | null> {
-    const templateValues: EpisodeTemplateValues =
-      this.getEpisodeTemplateValues(alert);
-
     // Its title, description and severity, as planNewEpisode works them out.
     const newEpisode: AlertEpisode = this.planNewEpisode({
       alert: alert,
@@ -1983,20 +2214,21 @@ class AlertGroupingEngineServiceClass {
     }
 
     /*
-     * Store preprocessed templates for dynamic variable updates
-     * Static variables are replaced, dynamic ones (like {{alertCount}}) remain as placeholders
+     * The templates it keeps, to write its title and description again as
+     * alerts join (AlertEpisodeService.countAlertsAdded): the rule's, with
+     * the alert's values filled in and {{alertCount}} left to fill.
      */
-    if (rule.episodeTitleTemplate) {
-      newEpisode.titleTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeTitleTemplate,
-      );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      alert: alert,
+      rule: rule,
+      alertCount: 1, // Initial alert count
+    });
+
+    if (texts.titleTemplate !== undefined) {
+      newEpisode.titleTemplate = texts.titleTemplate;
     }
-    if (rule.episodeDescriptionTemplate) {
-      newEpisode.descriptionTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeDescriptionTemplate,
-      );
+    if (texts.descriptionTemplate !== undefined) {
+      newEpisode.descriptionTemplate = texts.descriptionTemplate;
     }
     newEpisode.alertGroupingRuleId = rule.id!;
     newEpisode.groupingKey = this.getGroupingKeyToStore(
@@ -2263,6 +2495,48 @@ class AlertGroupingEngineServiceClass {
         : alert.description,
       monitorName: alert.monitor?.name,
       alertSeverity: alert.alertSeverity?.name,
+    };
+  }
+
+  /*
+   * What an episode of the rule takes from the alert it is named after: its
+   * title - held to the length a title holds (fitEpisodeTitle) - and its
+   * description at a count of its alerts, and the templates it keeps to
+   * write them again as alerts join. The templates are the rule's,
+   * preprocessed: the alert's values filled in, {{alertCount}} left to
+   * fill. Written once as the episode is created, with the count of 1
+   * (createNewEpisode), and again for the alerts that joined it when the one
+   * it was opened with did not (nameEpisodeAfterAlertsThatJoined, #13624).
+   */
+  private getEpisodeTexts(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+    alertCount: number;
+  }): EpisodeTexts {
+    const values: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.alert,
+    );
+
+    return {
+      title: fitEpisodeTitle(
+        this.generateEpisodeTitle(
+          data.alert,
+          data.rule,
+          values,
+          data.alertCount,
+        ),
+      ),
+      description: this.generateEpisodeDescription(
+        values,
+        data.rule.episodeDescriptionTemplate,
+        data.alertCount,
+      ),
+      titleTemplate: data.rule.episodeTitleTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeTitleTemplate)
+        : undefined,
+      descriptionTemplate: data.rule.episodeDescriptionTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeDescriptionTemplate)
+        : undefined,
     };
   }
 

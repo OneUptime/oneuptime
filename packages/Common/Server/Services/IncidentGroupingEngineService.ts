@@ -23,6 +23,7 @@ import GroupingRuleEpisodeOwners, {
 } from "../Utils/Rules/GroupingRuleEpisodeOwners";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import QueryHelper from "../Types/Database/QueryHelper";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentService from "./IncidentService";
@@ -117,6 +118,13 @@ interface NewEpisodeAdds {
   isIncidentAdded: boolean;
   // Any incident is in it by the rule: that one, or one that waited for it.
   isAnyIncidentAdded: boolean;
+  /*
+   * The incidents the rule put in it, in the order it added them: the ones
+   * that waited, oldest first, then the incident being grouped. The episode
+   * is named after the first of them (nameEpisodeAfterIncidentsThatJoined,
+   * #13624).
+   */
+  incidentsAdded: Array<Incident>;
 }
 
 /*
@@ -163,6 +171,20 @@ interface EpisodeTemplateValues {
   incidentDescription: string | undefined;
   monitorName: string | undefined;
   incidentSeverity: string | undefined;
+}
+
+/*
+ * What an episode takes from the incident it is named after
+ * (getEpisodeTexts): its title and description, and the templates it keeps
+ * to write them again as incidents join. A template is undefined where the
+ * rule has none, and so is the description, where the rule has no
+ * description template or it comes out empty.
+ */
+interface EpisodeTexts {
+  title: string;
+  description: string | undefined;
+  titleTemplate: string | undefined;
+  descriptionTemplate: string | undefined;
 }
 
 // What grouping an incident needs of each of the project's grouping rules.
@@ -1039,7 +1061,18 @@ class IncidentGroupingEngineServiceClass {
       /*
        * An episode opens with its group's first incident: the oldest one
        * that waited - its title, monitor and severity are the episode's -
-       * or this one, when none did.
+       * or this one, when none did. In a project that allows an incident in
+       * only one episode, it can be put in another between this read and
+       * its add, which then skips it: the episode is named after, and as
+       * severe as, the incidents that did join it
+       * (nameEpisodeAfterIncidentsThatJoined, #13624). It stays open with
+       * them, even when fewer joined than the rule waits for. The rule's
+       * count was met when it looked, by incidents that are all still
+       * ongoing - the ones put elsewhere are in another episode, not over.
+       * Taking it out again would delete an episode that holds incidents,
+       * as only one that holds none is taken out (#13596): its delete runs
+       * its workflows and uses up its number, and the incidents in it would
+       * have to leave it and wait again.
        */
       const openingIncident: Incident =
         incidentsWaiting[incidentsWaiting.length - 1] || incident;
@@ -1102,6 +1135,7 @@ class IncidentGroupingEngineServiceClass {
                 added = {
                   isIncidentAdded: isIncidentAdded,
                   isAnyIncidentAdded: isIncidentAdded,
+                  incidentsAdded: isIncidentAdded ? [incident] : [],
                 };
               }
             } catch (error) {
@@ -1121,6 +1155,18 @@ class IncidentGroupingEngineServiceClass {
 
               throw error;
             }
+
+            /*
+             * Named after, and as severe as, the incidents that joined it,
+             * before the lock is given back - so before its paging reads
+             * it (#13624).
+             */
+            await this.nameEpisodeAfterIncidentsThatJoined({
+              episodeId: newEpisode.id,
+              rule: rule,
+              openingIncident: openingIncident,
+              incidentsAdded: added.incidentsAdded,
+            });
 
             return {
               ...added,
@@ -1727,8 +1773,9 @@ class IncidentGroupingEngineServiceClass {
    * wait no more. Says whether the incident that arrived last was added -
    * not when it could not be: in the episode already, or in another one in
    * a project that allows an incident in only one, and the rule did not
-   * group it - and whether any incident was, so that an episode none joined
-   * is taken out again (#13596).
+   * group it - whether any incident was, so that an episode none joined is
+   * taken out again (#13596), and which were, in the order they were added,
+   * so that it is named after the first of them (#13624).
    */
   @CaptureSpan()
   private async addWaitingIncidentsToNewEpisode(data: {
@@ -1781,6 +1828,11 @@ class IncidentGroupingEngineServiceClass {
     return {
       isIncidentAdded: added.has(data.incident.id!.toString()),
       isAnyIncidentAdded: added.size > 0,
+      incidentsAdded: [...incidentsWaitingOldestFirst, data.incident].filter(
+        (candidate: Incident): boolean => {
+          return Boolean(candidate.id) && added.has(candidate.id!.toString());
+        },
+      ),
     };
   }
 
@@ -1850,6 +1902,205 @@ class IncidentGroupingEngineServiceClass {
   }
 
   /*
+   * AN EPISODE A RULE OPENED IS NAMED AFTER, AND AS SEVERE AS, THE INCIDENTS
+   * THAT JOINED IT (#13624). It is opened with the oldest incident that
+   * waited for it: its title and description, the templates they are
+   * written again from as incidents join, and its severity are that
+   * incident's (createNewEpisode). In a project that allows an incident in
+   * only one episode, that incident can be put in another between the
+   * rule's read of the incidents that waited and its add, which then skips
+   * it (IncidentEpisodeMemberService.addIncidentsGroupedByRule). Left so,
+   * the episode would be named after an incident it does not hold, and stay
+   * as severe as it: the adds only ever raise its severity. So it is written
+   * again as if the first incident that joined had opened it - its title
+   * and description at the count its adds left it at, as
+   * countIncidentsAdded writes them - and its severity is the most severe of
+   * the incidents it holds: those the rule added, raised to once by their
+   * add (addIncidentsGroupedByRule), and any added on its own meanwhile,
+   * which its own create raised it to (#13623). It is set as the severity
+   * the episode starts at, not announced as a change. Only what differs is
+   * written, so an episode
+   * the first that joined names the same (a rule that groups by title, say)
+   * keeps its name. Called holding its membership lock, which its
+   * create's paging reads it under (IncidentEpisodeService), so it never
+   * pages as the incident it does not hold. Nothing changes when the
+   * incident it was opened with joined it, nor when none did
+   * (takeOutEpisodeNoIncidentJoined). Never throws: one that cannot be
+   * written again is logged, and keeps the name and severity it was opened
+   * with.
+   */
+  @CaptureSpan()
+  private async nameEpisodeAfterIncidentsThatJoined(data: {
+    episodeId: ObjectID;
+    rule: IncidentGroupingRule;
+    openingIncident: Incident;
+    // As they were added: the first is the oldest that joined.
+    incidentsAdded: Array<Incident>;
+  }): Promise<void> {
+    const firstIncidentAdded: Incident | undefined = data.incidentsAdded[0];
+
+    if (
+      !firstIncidentAdded ||
+      firstIncidentAdded.id?.toString() === data.openingIncident.id?.toString()
+    ) {
+      return;
+    }
+
+    const logAttributes: LogAttributes = {
+      projectId: firstIncidentAdded.projectId?.toString(),
+      incidentEpisodeId: data.episodeId.toString(),
+    };
+
+    try {
+      const episode: IncidentEpisode | null =
+        await IncidentEpisodeService.findOneById({
+          id: data.episodeId,
+          select: {
+            title: true,
+            description: true,
+            titleTemplate: true,
+            descriptionTemplate: true,
+            incidentSeverityId: true,
+            incidentCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      // Deleted meanwhile: nothing is left to name.
+      if (!episode) {
+        return;
+      }
+
+      /*
+       * At its count as its adds left it - as many as joined, should their
+       * count not have been written.
+       */
+      const texts: EpisodeTexts = this.getEpisodeTexts({
+        incident: firstIncidentAdded,
+        rule: data.rule,
+        incidentCount: episode.incidentCount || data.incidentsAdded.length,
+      });
+
+      /*
+       * As severe as the incidents it holds: the ones the rule added, and
+       * any put in it on its own meanwhile - by a person or a workflow -
+       * whose own add raised it to theirs (#13623). Not the incident it was
+       * opened with, which is not in it.
+       */
+      const incidentSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfIncidentsIn({
+          projectId: firstIncidentAdded.projectId!,
+          episodeId: data.episodeId,
+        });
+
+      const changes: QueryDeepPartialEntity<IncidentEpisode> = {};
+
+      if (episode.title !== texts.title) {
+        changes.title = texts.title;
+      }
+
+      // The rule writes a description only from a template of its own.
+      if (
+        data.rule.episodeDescriptionTemplate &&
+        (episode.description || undefined) !== texts.description
+      ) {
+        changes.description = texts.description || null;
+      }
+
+      if (
+        texts.titleTemplate !== undefined &&
+        episode.titleTemplate !== texts.titleTemplate
+      ) {
+        changes.titleTemplate = texts.titleTemplate;
+      }
+
+      if (
+        texts.descriptionTemplate !== undefined &&
+        episode.descriptionTemplate !== texts.descriptionTemplate
+      ) {
+        changes.descriptionTemplate = texts.descriptionTemplate;
+      }
+
+      if (
+        incidentSeverityId &&
+        episode.incidentSeverityId?.toString() !== incidentSeverityId.toString()
+      ) {
+        changes.incidentSeverityId = incidentSeverityId;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        return;
+      }
+
+      await IncidentEpisodeService.updateOneById({
+        id: data.episodeId,
+        data: changes,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened with incident ${data.openingIncident.id?.toString()}, which went into another episode meanwhile: named after incident ${firstIncidentAdded.id?.toString()}, and as severe as the incidents that joined it`,
+        logAttributes,
+      );
+    } catch (error) {
+      logger.error(
+        `Error naming episode ${data.episodeId.toString()} after the incidents that joined it, rather than incident ${data.openingIncident.id?.toString()}, which went into another episode: ${error}`,
+        logAttributes,
+      );
+    }
+  }
+
+  /*
+   * The most severe of the severities of the incidents an episode holds, as
+   * its member rows say: every add raises an episode's severity to its
+   * incident's when that is the more severe - a grouping rule's, Add
+   * Incidents', and a member created on its own (IncidentEpisodeMemberService,
+   * #13623) - so this is the severity an episode holding them has. Null when
+   * none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfIncidentsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const incidentIds: Array<ObjectID> =
+      await IncidentEpisodeMemberService.getIncidentsInEpisode(data.episodeId);
+
+    if (incidentIds.length === 0) {
+      return null;
+    }
+
+    const incidents: Array<Incident> = await IncidentService.findBy({
+      query: {
+        _id: QueryHelper.any(incidentIds),
+        projectId: data.projectId,
+      },
+      select: {
+        incidentSeverityId: true,
+      },
+      limit: incidentIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await IncidentEpisodeMemberService.getMostSevereSeverityId(
+      incidents
+        .map((incident: Incident): ObjectID | undefined => {
+          return incident.incidentSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
+  }
+
+  /*
    * THE EPISODE A RULE OPENS FOR AN INCIDENT, AS IT IS CREATED - READ ONLY
    * (#12124): its title and description from the rule's templates, with the
    * incident's count of 1 - the title held to the length a title holds - and
@@ -1864,30 +2115,18 @@ class IncidentGroupingEngineServiceClass {
     incident: Incident;
     rule: IncidentGroupingRule;
   }): IncidentEpisode {
-    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
-      data.incident,
-    );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      incident: data.incident,
+      rule: data.rule,
+      incidentCount: 1, // Initial incident count
+    });
 
     const episode: IncidentEpisode = new IncidentEpisode();
     episode.projectId = data.incident.projectId!;
-    // Held to the length a title holds (fitEpisodeTitle).
-    episode.title = fitEpisodeTitle(
-      this.generateEpisodeTitle(
-        data.incident,
-        data.rule,
-        templateValues,
-        1, // Initial incident count
-      ),
-    );
+    episode.title = texts.title;
 
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      data.rule.episodeDescriptionTemplate,
-      1, // Initial incident count
-    );
-
-    if (description) {
-      episode.description = description;
+    if (texts.description) {
+      episode.description = texts.description;
     }
 
     // Its severity is the incident's.
@@ -1909,9 +2148,6 @@ class IncidentGroupingEngineServiceClass {
      */
     episodeId?: ObjectID | undefined,
   ): Promise<IncidentEpisode | null> {
-    const templateValues: EpisodeTemplateValues =
-      this.getEpisodeTemplateValues(incident);
-
     // Its title, description and severity, as planNewEpisode works them out.
     const newEpisode: IncidentEpisode = this.planNewEpisode({
       incident: incident,
@@ -1923,20 +2159,22 @@ class IncidentGroupingEngineServiceClass {
     }
 
     /*
-     * Store preprocessed templates for dynamic variable updates
-     * Static variables are replaced, dynamic ones (like {{incidentCount}}) remain as placeholders
+     * The templates it keeps, to write its title and description again as
+     * incidents join (IncidentEpisodeService.countIncidentsAdded): the
+     * rule's, with the incident's values filled in and {{incidentCount}}
+     * left to fill.
      */
-    if (rule.episodeTitleTemplate) {
-      newEpisode.titleTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeTitleTemplate,
-      );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      incident: incident,
+      rule: rule,
+      incidentCount: 1, // Initial incident count
+    });
+
+    if (texts.titleTemplate !== undefined) {
+      newEpisode.titleTemplate = texts.titleTemplate;
     }
-    if (rule.episodeDescriptionTemplate) {
-      newEpisode.descriptionTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeDescriptionTemplate,
-      );
+    if (texts.descriptionTemplate !== undefined) {
+      newEpisode.descriptionTemplate = texts.descriptionTemplate;
     }
     newEpisode.incidentGroupingRuleId = rule.id!;
     newEpisode.groupingKey = this.getGroupingKeyToStore(
@@ -2205,6 +2443,49 @@ class IncidentGroupingEngineServiceClass {
         : incident.description,
       monitorName: incident.monitors?.[0]?.name,
       incidentSeverity: incident.incidentSeverity?.name,
+    };
+  }
+
+  /*
+   * What an episode of the rule takes from the incident it is named after:
+   * its title - held to the length a title holds (fitEpisodeTitle) - and its
+   * description at a count of its incidents, and the templates it keeps to
+   * write them again as incidents join. The templates are the rule's,
+   * preprocessed: the incident's values filled in, {{incidentCount}} left
+   * to fill. Written once as the episode is created, with the count of 1
+   * (createNewEpisode), and again for the incidents that joined it when the
+   * one it was opened with did not (nameEpisodeAfterIncidentsThatJoined,
+   * #13624).
+   */
+  private getEpisodeTexts(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+    incidentCount: number;
+  }): EpisodeTexts {
+    const values: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.incident,
+    );
+
+    return {
+      title: fitEpisodeTitle(
+        this.generateEpisodeTitle(
+          data.incident,
+          data.rule,
+          values,
+          data.incidentCount,
+        ),
+      ),
+      description: this.generateEpisodeDescription(
+        values,
+        data.rule.episodeDescriptionTemplate,
+        data.incidentCount,
+      ),
+      titleTemplate: data.rule.episodeTitleTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeTitleTemplate)
+        : undefined,
+      descriptionTemplate: data.rule.episodeDescriptionTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeDescriptionTemplate)
+        : undefined,
     };
   }
 
