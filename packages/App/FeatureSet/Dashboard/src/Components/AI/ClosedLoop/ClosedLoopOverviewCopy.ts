@@ -94,12 +94,15 @@ export const CLOSED_LOOP_COPY: {
   sloFrozenCount: PluralTemplate;
   policyRulesLabel: string;
   policyRulesCount: PluralTemplate;
+  // The AI rules could not be counted: never said to be none.
+  policyRulesUnknownValue: string;
   productionReviewsLabel: string;
   productionReviewsCoverageTemplate: string;
   sandboxLabel: string;
   sandboxIsolatedValue: string;
   sandboxHostValue: string;
   sandboxUnconfiguredValue: string;
+  // No Runner said, or the Runners could not be read: never Not configured.
   sandboxUnknownValue: string;
   relatedInsightsSettingsLink: string;
   relatedProjectAiSettingsLink: string;
@@ -229,6 +232,7 @@ export const CLOSED_LOOP_COPY: {
     one: "{{count}} rule",
     other: "{{count}} rules",
   },
+  policyRulesUnknownValue: translationKey("Unknown"),
   productionReviewsLabel: translationKey("Production Reviews"),
   productionReviewsCoverageTemplate: translationKey(
     "{{enabled}} of {{total}} repositories",

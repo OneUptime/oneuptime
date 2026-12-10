@@ -60,7 +60,7 @@ import {
   readDeclaredCodeChangeTaskContext,
 } from "../../../../Utils/AiRemediation/DeclaredCodeChange";
 import { describeGitOpsOwner } from "../../../../Utils/AiRemediation/GitOpsOwnership";
-import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import { MarkdownText, mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 import Semaphore, { SemaphoreMutex } from "../../../Infrastructure/Semaphore";
 import AIRunService from "../../../Services/AIRunService";
 import AlertFeedService from "../../../Services/AlertFeedService";
@@ -72,7 +72,10 @@ import IncidentService from "../../../Services/IncidentService";
 import ProjectService, { CurrentPlan } from "../../../Services/ProjectService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import CommandPlanExecutor from "../../AutoRemediation/CommandPlanExecutor";
-import { getCodeTaskPageUrl } from "../../AutoRemediation/DeclaredCodeChanges";
+import {
+  DECLARED_CODE_ROLLED_BACK_MESSAGE,
+  getCodeTaskPageUrl,
+} from "../../AutoRemediation/DeclaredCodeChanges";
 import logger from "../../Logger";
 import ProductBrandingText from "../../ProductBrandingText";
 import ServerProducts from "../../ServerProducts/ServerProducts";
@@ -127,6 +130,14 @@ import RemediationCodeRepositories from "./RemediationCodeRepositories";
  * card. A fix that was rolled back (isFixRolledBack) gets neither: its card
  * offers no pull request, and the server refuses one
  * (DeclaredCodeChanges.start).
+ *
+ * WITHDRAWN WITH ITS FIX (#13507). A pull request proposed while the fix ran
+ * is withdrawn once its rollback settled (triggerAfterVerification): the
+ * plan marks the proposal withdrawn, so it is withdrawn once, and the feed
+ * says so in a note of its own. Not by editing the proposal's note: a feed
+ * is a log nobody edits, and that note went to the incident's or alert's
+ * Slack and Microsoft Teams channels too, which only another message
+ * reaches.
  */
 
 const LOCK_NAMESPACE: string = "GitOpsLastingFixTrigger";
@@ -137,6 +148,8 @@ const MAX_EXISTING_TASKS_CHECKED: number = 25;
 export enum GitOpsLastingFixOutcomeKind {
   Enqueued = "enqueued",
   Proposed = "proposed",
+  // A proposal withdrawn: its fix was rolled back (#13507).
+  Withdrawn = "withdrawn",
   Deduped = "deduped",
   Skipped = "skipped",
 }
@@ -499,7 +512,8 @@ export default class GitOpsLastingFixTrigger {
    * put back (read from the plan as stored, where verification recorded
    * it), else the first that ran which Argo CD or Flux reconciles back on
    * its own. A change that never ran has nothing to keep, and a fix that
-   * was rolled back gets nothing. Never throws.
+   * was rolled back gets nothing: the pull request proposed for it while it
+   * ran is withdrawn instead (#13507). Never throws.
    */
   @CaptureSpan()
   public static async triggerAfterVerification(data: {
@@ -544,6 +558,19 @@ export default class GitOpsLastingFixTrigger {
           fallback: suggestion.commandPlan,
         });
 
+      /*
+       * A fix that was rolled back has no change to keep (#13500): what was
+       * proposed for it is withdrawn, whichever step it was proposed for,
+       * whether or not that step ran (#13507).
+       */
+      if (stored.plan && isFixRolledBack(stored.plan)) {
+        return await GitOpsLastingFixTrigger.withdrawProposal({
+          suggestion,
+          projectId: suggestion.projectId,
+          suggestionId: suggestion.id,
+        });
+      }
+
       // Only a change that ran has anything to keep.
       const ran: AiRemediationCommandPlan = {
         commands: (stored.plan?.commands || []).filter(
@@ -582,6 +609,88 @@ export default class GitOpsLastingFixTrigger {
         kind: GitOpsLastingFixOutcomeKind.Skipped,
         skipReason: GitOpsLastingFixSkipReason.Error,
       };
+    }
+  }
+
+  /*
+   * The lasting pull request proposed for a fix that was then rolled back
+   * (#13507): its card no longer offers it and the server refuses it
+   * (#13500), but its note on the feed still asked for it. Marked withdrawn
+   * on the plan, and the feed says so - once: a proposal withdrawn already
+   * is left as it is. Read again under the lock a proposal is recorded
+   * under, so one recorded while the fix was being rolled back is withdrawn
+   * too, and none is recorded once the rollback shows (trigger, step 0).
+   */
+  private static async withdrawProposal(data: {
+    suggestion: AutoRemediationSuggestion;
+    projectId: ObjectID;
+    suggestionId: ObjectID;
+  }): Promise<GitOpsLastingFixTriggerResult> {
+    const mutex: SemaphoreMutex | null =
+      await GitOpsLastingFixTrigger.lockSuggestion(data.suggestionId);
+
+    try {
+      const plan: AiRemediationCommandPlan | null = (
+        await GitOpsLastingFixTrigger.readStoredSuggestion({
+          projectId: data.projectId,
+          suggestionId: data.suggestionId,
+          fallback: data.suggestion.commandPlan,
+        })
+      ).plan;
+      const proposal: {
+        sequence: number;
+        lastingFix: AiRemediationGitOpsLastingFix;
+      } | null = GitOpsLastingFixTrigger.findExistingPlanLastingFix(plan);
+
+      if (
+        !plan ||
+        !isFixRolledBack(plan) ||
+        proposal?.lastingFix.status !==
+          AiRemediationGitOpsLastingFixStatus.Proposed
+      ) {
+        return {
+          kind: GitOpsLastingFixOutcomeKind.Skipped,
+          skipReason: GitOpsLastingFixSkipReason.RolledBack,
+        };
+      }
+
+      await CommandPlanExecutor.recordGitOpsLastingFix({
+        suggestionId: data.suggestionId,
+        sequence: proposal.sequence,
+        lastingFix: {
+          ...proposal.lastingFix,
+          status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+        },
+      });
+
+      const command: AiRemediationCommand | undefined = plan.commands.find(
+        (candidate: AiRemediationCommand): boolean => {
+          return candidate.sequence === proposal.sequence;
+        },
+      );
+
+      await GitOpsLastingFixTrigger.postFeedNote({
+        suggestion: data.suggestion,
+        markdown: GitOpsLastingFixTrigger.buildWithdrawnFeedMarkdown({
+          repositoryFullName: proposal.lastingFix.repositoryFullName,
+          change: command
+            ? getLastingGitOpsChange({
+                command: command.command,
+                gitOps: command.gitOps,
+                revertWatch: command.revertWatch,
+              })
+            : null,
+        }),
+      });
+
+      return {
+        kind: GitOpsLastingFixOutcomeKind.Withdrawn,
+        repositoryId: proposal.lastingFix.repositoryId,
+        repositoryFullName: proposal.lastingFix.repositoryFullName,
+        sequence: proposal.sequence,
+      };
+    } finally {
+      await GitOpsLastingFixTrigger.unlockSuggestion(mutex);
     }
   }
 
@@ -1191,6 +1300,23 @@ export default class GitOpsLastingFixTrigger {
         : "the live kubectl change is temporary under GitOps reconciliation";
 
     return mdText`${product} AI matched ${data.repositoryFullName} as the owning GitOps repository (${why}). Open the remediation card to approve the lasting GitOps pull request with one click: ${data.change.sentence}.`.toString();
+  }
+
+  /*
+   * The proposal's withdrawal (#13507), in the words the server refuses
+   * its pull request with (DeclaredCodeChanges.start), naming what was
+   * proposed as the proposal's note named it.
+   */
+  private static buildWithdrawnFeedMarkdown(data: {
+    repositoryFullName: string;
+    change: LastingGitOpsChange | null;
+  }): string {
+    const product: string = ProductBrandingText.getProductName();
+    const what: MarkdownText | string = data.change
+      ? mdText`: ${data.change.sentence}`
+      : "";
+
+    return mdText`${product} AI withdrew the lasting GitOps pull request it proposed in ${data.repositoryFullName}${what}. ${DECLARED_CODE_ROLLED_BACK_MESSAGE}`.toString();
   }
 
   private static async postFeedNote(data: {

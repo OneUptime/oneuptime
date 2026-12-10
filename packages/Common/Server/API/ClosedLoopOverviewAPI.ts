@@ -38,8 +38,10 @@ import CommonAPI from "./CommonAPI";
  *     (Detected -> Fixed -> Verified in Production -> Lessons Learned),
  *     per-lane earned autonomy badges, and folded safety-guard status. The
  *     project's AI switch is null when it could not be read - unknown,
- *     never on (#13481) - and a read that failed is named in
- *     degradedSources.
+ *     never on (#13481) - as are the rule counts when its AI rules could
+ *     not be counted, and the sandbox when its Runners could not be read -
+ *     unknown, never no rules or Not configured (#13507). A read that
+ *     failed is named in degradedSources.
  *
  *   POST /closed-loop-overview/autonomy
  *     Tightens or loosens autonomy for a single code-fix lane strictly within
