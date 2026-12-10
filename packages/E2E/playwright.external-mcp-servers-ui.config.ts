@@ -14,7 +14,7 @@ import path from "path";
  * the switch that asks before it turns a server off, a phone, dark mode
  * and German.
  */
-const port: string = process.env["EXTERNAL_MCP_SERVERS_FIXTURE_PORT"] || "4397";
+const port: string = process.env["EXTERNAL_MCP_SERVERS_FIXTURE_PORT"] || "4396";
 
 export default defineConfig({
   testDir: "./ExternalMcpServers",
