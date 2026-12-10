@@ -1,4 +1,13 @@
-import ProjectReferencesService from "./ProjectReferencesService";
+import ProjectReferencesService, {
+  ProjectReferenceWrite,
+} from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
+import HostCollectionRules, {
+  HOST_COLLECTION_SAVED_SELECT,
+  HostCollectionWriteChange,
+  SavedHostCollectionState,
+} from "../Utils/HostCollection/HostCollectionRules";
 import HostLabelRuleEngineService from "./HostLabelRuleEngineService";
 import HostOwnerRuleEngineService from "./HostOwnerRuleEngineService";
 import Model from "../../Models/DatabaseModels/Host";
@@ -9,6 +18,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import ResourceAiAccessSettings, {
   ResourceAiAccessFeedItem,
+  ResourceAiAccessWriteCarryForward,
 } from "../Utils/AI/ResourceAccess/ResourceAiAccessSettings";
 import ResourceAiDeleteCleanup from "../Utils/AI/ResourceAccess/ResourceAiDeleteCleanup";
 import AiResourceType from "../../Types/ResourceAiAgent/AiResourceType";
@@ -269,9 +279,25 @@ export function getHostNeedsAttentionConditions(): Array<HostNeedsAttentionCondi
   ];
 }
 
+interface HostWriteCarryForward {
+  hostCollectionCreateChange?: HostCollectionWriteChange | null | undefined;
+  hostCollectionChanges?: Array<HostCollectionWriteChange> | undefined;
+}
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * `collectionProbe` is checked by HostCollectionRules so self-hosted global
+   * probes are allowed while OneUptime Cloud shared probes and other projects'
+   * probes are refused.
+   */
+  protected override getRelationsCheckedByService(
+    _write?: ProjectReferenceWrite,
+  ): Array<string> {
+    return ["collectionProbe"];
   }
 
   /*
@@ -364,6 +390,16 @@ export class Service extends ProjectReferencesService<Model> {
     this.writeHostCreatedFeed(createdItem, onCreate).catch((error: Error) => {
       logger.error(error);
     });
+
+    const createCarry: HostWriteCarryForward | null =
+      (onCreate.carryForward as HostWriteCarryForward | null) || null;
+
+    if (createCarry?.hostCollectionCreateChange?.probeId) {
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        createCarry.hostCollectionCreateChange.probeId,
+        ProbePendingWorkFeature.HostCollection,
+      );
+    }
 
     return createdItem;
   }
@@ -1092,10 +1128,18 @@ export class Service extends ProjectReferencesService<Model> {
       createBy,
     });
 
+    const hostCollectionCreateChange: HostCollectionWriteChange | null =
+      await HostCollectionRules.checkCreate(createBy);
+
     // Named after its host name when nobody gave it a name.
     DiscoveredResourceCreate.fillName({ createBy, naming: HOST_NAMING });
 
-    return { createBy, carryForward: null };
+    return {
+      createBy,
+      carryForward: hostCollectionCreateChange
+        ? ({ hostCollectionCreateChange } as HostWriteCarryForward)
+        : null,
+    };
   }
 
   /*
@@ -1150,13 +1194,47 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
 
-    return {
-      updateBy,
-      carryForward: await ResourceAiAccessSettings.checkUpdate({
+    const aiCarryForward: ResourceAiAccessWriteCarryForward | null =
+      await ResourceAiAccessSettings.checkUpdate({
         resourceType: AiResourceType.Host,
         service: this,
         updateBy,
-      }),
+      });
+
+    let hostCollectionChanges: Array<HostCollectionWriteChange> | undefined =
+      undefined;
+
+    if (HostCollectionRules.hasProbeSettingWrite(updateBy.data)) {
+      const savedHosts: Array<SavedHostCollectionState> = await this.findBy({
+        query: updateBy.query,
+        select: HOST_COLLECTION_SAVED_SELECT as Select<Model>,
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      hostCollectionChanges = await HostCollectionRules.checkUpdate({
+        updateBy,
+        savedHosts,
+      });
+    }
+
+    const carryForward:
+      | (ResourceAiAccessWriteCarryForward & HostWriteCarryForward)
+      | HostWriteCarryForward
+      | ResourceAiAccessWriteCarryForward
+      | null = hostCollectionChanges
+      ? {
+          ...(aiCarryForward || {}),
+          hostCollectionChanges,
+        }
+      : aiCarryForward;
+
+    return {
+      updateBy,
+      carryForward,
     };
   }
 
@@ -1215,6 +1293,44 @@ export class Service extends ProjectReferencesService<Model> {
         });
       },
     });
+
+    const updateCarry: HostWriteCarryForward | null =
+      (onUpdate.carryForward as HostWriteCarryForward | null) || null;
+
+    if (
+      updateCarry?.hostCollectionChanges &&
+      updateCarry.hostCollectionChanges.length > 0
+    ) {
+      const updatedIdSet: Set<string> = new Set<string>(
+        updatedItemIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      );
+
+      for (const change of updateCarry.hostCollectionChanges) {
+        if (
+          !change.hostId ||
+          !updatedIdSet.has(change.hostId.toString()) ||
+          !change.isProbeCollectionChanged
+        ) {
+          continue;
+        }
+
+        await this.updateColumnsByIdWithoutHooks({
+          id: change.hostId,
+          data: HostCollectionRules.buildPostUpdateServerFields(
+            change,
+          ) as never,
+        });
+
+        if (change.probeId) {
+          ProbePendingWorkHints.markPendingWithoutWaiting(
+            change.probeId,
+            ProbePendingWorkFeature.HostCollection,
+          );
+        }
+      }
+    }
 
     return onUpdate;
   }
