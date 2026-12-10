@@ -611,6 +611,7 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
       <div className="flex items-center justify-end border-t border-gray-200 pt-4">
         <Button
           title={importButtonTitle}
+          isTitleTranslated={true}
           buttonStyle={ButtonStyleType.PRIMARY}
           isLoading={isImporting}
           disabled={parsed.rows.length === 0 || isImporting}
