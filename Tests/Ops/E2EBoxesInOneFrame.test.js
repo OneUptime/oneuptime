@@ -350,10 +350,10 @@ function pageFnMutates(fn) {
 /*
  * Classifies what a function run in the page (via evaluate or evaluateAll)
  * returns:
- *   - "box": a getBoundingClientRect() or flat object holding a position (or
- *     only coordinates) with no nested box/array properties;
- *   - "compound": an object holding nested boxes beside other things, or an
- *     array of boxes/compounds;
+ *   - "box": a getBoundingClientRect() or flat object holding only box
+ *     coordinates (positions/sizes) with no nested box/array properties;
+ *   - "compound": an object holding nested boxes or positions beside other
+ *     non-coordinate things, or an array of boxes/compounds;
  *   - "edge": an absolute position number or array of position numbers (not
  *     a translation-invariant relative distance `pos - pos`);
  *   - "none": a boolean, string, void, relative distance, or style holding
@@ -656,6 +656,29 @@ function classifyPageRead(fn) {
     );
   };
 
+  const holdsPos = (property) => {
+    if (ts.isPropertyAssignment(property)) {
+      return isPosition(property.initializer);
+    }
+
+    if (ts.isShorthandPropertyAssignment(property)) {
+      return positions.has(property.name.text);
+    }
+
+    return ts.isSpreadAssignment(property) && isPureBox(property.expression);
+  };
+  const holdsCoord = (property) => {
+    if (ts.isPropertyAssignment(property)) {
+      return isCoordinate(property.initializer);
+    }
+
+    if (ts.isShorthandPropertyAssignment(property)) {
+      return positions.has(property.name.text) || sizes.has(property.name.text);
+    }
+
+    return ts.isSpreadAssignment(property) && isPureBox(property.expression);
+  };
+
   const isPureBox = (node) => {
     const value = unwrap(node);
 
@@ -701,7 +724,7 @@ function classifyPageRead(fn) {
     }
 
     if (ts.isObjectLiteralExpression(value)) {
-      // An object holding nested boxes/arrays of boxes is compound, not a single flat box.
+      // An object holding nested boxes/arrays or non-coordinate properties is compound, not a flat box.
       if (
         value.properties.some((property) => {
           return (
@@ -712,38 +735,26 @@ function classifyPageRead(fn) {
         return false;
       }
 
-      const holdsPos = (property) => {
-        if (ts.isPropertyAssignment(property)) {
-          return isPosition(property.initializer);
+      const isBoxPropName = (property) => {
+        if (ts.isSpreadAssignment(property)) {
+          return isPureBox(property.expression);
         }
 
-        if (ts.isShorthandPropertyAssignment(property)) {
-          return positions.has(property.name.text);
-        }
+        const name =
+          (ts.isPropertyAssignment(property) ||
+            ts.isShorthandPropertyAssignment(property)) &&
+          (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+            ? property.name.text
+            : null;
 
-        return (
-          ts.isSpreadAssignment(property) && isPureBox(property.expression)
-        );
-      };
-      const holdsCoord = (property) => {
-        if (ts.isPropertyAssignment(property)) {
-          return isCoordinate(property.initializer);
-        }
-
-        if (ts.isShorthandPropertyAssignment(property)) {
-          return (
-            positions.has(property.name.text) || sizes.has(property.name.text)
-          );
-        }
-
-        return (
-          ts.isSpreadAssignment(property) && isPureBox(property.expression)
-        );
+        return name !== null && (POSITIONS.has(name) || SIZES.has(name));
       };
 
       return (
-        value.properties.some(holdsPos) ||
-        (value.properties.length > 0 && value.properties.every(holdsCoord))
+        value.properties.length > 0 &&
+        (value.properties.every(holdsCoord) ||
+          (value.properties.some(holdsPos) &&
+            value.properties.every(isBoxPropName)))
       );
     }
 
@@ -820,7 +831,10 @@ function classifyPageRead(fn) {
     }
 
     if (ts.isObjectLiteralExpression(value)) {
-      return value.properties.some(propHoldsNestedBox);
+      return (
+        value.properties.some(propHoldsNestedBox) ||
+        value.properties.some(holdsPos)
+      );
     }
 
     return false;
@@ -2529,6 +2543,17 @@ describe("the reader of box reads", () => {
         "    return rows;",
         "  });",
         "}",
+        "async function nameLayout(locator: Locator) {",
+        "  return locator.evaluate((el) => {",
+        "    const rect = el.getBoundingClientRect();",
+        "    return {",
+        "      text: el.textContent || '',",
+        "      isCutShort: el.scrollWidth > el.clientWidth,",
+        "      left: rect.left,",
+        "      right: rect.right,",
+        "    };",
+        "  });",
+        "}",
         "test('compound', async ({ page }) => {",
         "  // Compound + box in one statement.",
         "  expectBeside(await placeOf(page), await boxOf(tile));",
@@ -2542,6 +2567,18 @@ describe("the reader of box reads", () => {
         "  const firstRows = await rowLayouts(sectionA);",
         "  const secondRows = await rowLayouts(sectionB);",
         "  expect(firstRows[0].box.left).toBe(secondRows[0].box.left);",
+        "  await page.click('#next');",
+        "  // Flat mixed object (text + positions) compared with a box.",
+        "  const cut = await nameLayout(nameLine);",
+        "  expect(cut.isCutShort).toBe(true);",
+        "  const cell = await boxOf(container);",
+        "  expect(cut.right).toBeLessThanOrEqual(cell.x + cell.width);",
+        "  await page.click('#next');",
+        "  // Allowed: two independent flat mixed objects never compared.",
+        "  const layout = await nameLayout(firstLink);",
+        "  expect(layout.isCutShort).toBe(false);",
+        "  const cluster = await nameLayout(secondLink);",
+        "  expect(cluster.isCutShort).toBe(false);",
         "  await page.click('#next');",
         "  // Allowed: independent compound reads never compared with each other.",
         "  const dotA = await placeOf(page);",
@@ -2559,9 +2596,10 @@ describe("the reader of box reads", () => {
     );
 
     expect(reads).toEqual([
-      { kind: "statement", line: 26, names: ["placeOf(page)", "boxOf(tile)"] },
-      { kind: "compared", line: 29, names: ["dark", "boxOf(tile)"] },
-      { kind: "compared", line: 34, names: ["firstRows", "secondRows"] },
+      { kind: "statement", line: 37, names: ["placeOf(page)", "boxOf(tile)"] },
+      { kind: "compared", line: 40, names: ["dark", "boxOf(tile)"] },
+      { kind: "compared", line: 45, names: ["firstRows", "secondRows"] },
+      { kind: "compared", line: 50, names: ["cut", "cell"] },
     ]);
   });
 
