@@ -734,17 +734,14 @@ describePostgres(
       });
     }
 
-    // An incident episode's "severity changed" entries, as stored.
+    // An episode's "severity changed" entries, as stored (#13648).
     async function severityChangedEntriesOf(
       kind: Kind,
       episodeId: ObjectID,
     ): Promise<Array<string>> {
-      if (kind.name !== "Incident") {
-        return [];
-      }
-
+      const lower: string = kind.name.toLowerCase();
       const rows: Array<{ markdown: string }> = await database.query(
-        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "IncidentEpisodeFeed" WHERE "incidentEpisodeId" = $1 AND "incidentEpisodeFeedEventType" = 'SeverityChanged' ORDER BY "createdAt"`,
+        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "${kind.name}EpisodeFeed" WHERE "${lower}EpisodeId" = $1 AND "${lower}EpisodeFeedEventType" = 'SeverityChanged' ORDER BY "postedAt", "createdAt"`,
         [episodeId.toString()],
       );
 
@@ -1253,11 +1250,7 @@ describePostgres(
           );
           expect(
             await severityChangedEntriesOf(kind, opened.episodeId!),
-          ).toEqual(
-            kind.name === "Incident"
-              ? ["Episode severity changed to **Critical**"]
-              : [],
-          );
+          ).toEqual(["Episode severity changed to **Critical**"]);
 
           // Title reflects all 3 records in the episode, not the stale 2 read before rename (#13665).
           const episode: StoredEpisode = await episodeOf(

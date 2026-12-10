@@ -2757,13 +2757,18 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The episode's severity. With onlyIfHigher - how an episode's severity
-   * follows the alerts that join it - written only when it is the more
-   * severe, and only over the severity it was compared with, so two alerts
-   * joining at the same moment leave the episode at the more severe of them
-   * (EpisodeSeverityRaise, #13647). Written through the episode's own
-   * update: a write that lands starts the episode's runs waiting for working
-   * hours (onUpdateSuccess), and a raise that writes nothing starts nothing.
+   * The episode's severity, and an entry in its feed naming the severity it
+   * changed to (#13648). With onlyIfHigher - how an episode's severity follows
+   * the alerts that join it - written only when it is the more severe, and
+   * only over the severity it was compared with, so two alerts joining at the
+   * same moment leave the episode at the more severe of them, with an entry
+   * for each severity written (EpisodeSeverityRaise, #13647). Written through
+   * the episode's own update: a write that lands starts the episode's runs
+   * waiting for working hours (onUpdateSuccess), and a raise that writes
+   * nothing starts nothing and adds no entry. Each entry is filed at the
+   * `updatedAt` the write itself stored (`onUpdatedAt`), so two writes whose
+   * post-update hooks finish out of order still appear in the feed in the
+   * order the database committed them (#13666).
    */
   @CaptureSpan()
   public async updateEpisodeSeverity(data: {
@@ -2773,11 +2778,17 @@ export class Service extends ProjectReferencesService<Model> {
   }): Promise<void> {
     const { episodeId, severityId, onlyIfHigher } = data;
 
+    // The episode's project, as last read: its entry is filed under it.
+    const episodeAsRead: { projectId?: ObjectID | undefined } = {};
+    // When this call's write of the severity landed, from the UPDATE itself.
+    let severityWrittenAt: Date | undefined = undefined;
+
     const readEpisode: () => Promise<EpisodeSeverityAsRead | null> =
       async (): Promise<EpisodeSeverityAsRead | null> => {
         const episode: Model | null = await this.findOneById({
           id: episodeId,
           select: {
+            projectId: true,
             version: true,
             alertSeverity: {
               order: true,
@@ -2788,9 +2799,11 @@ export class Service extends ProjectReferencesService<Model> {
           },
         });
 
-        if (!episode) {
+        if (!episode || !episode.projectId) {
           return null;
         }
+
+        episodeAsRead.projectId = episode.projectId;
 
         return {
           severityOrder:
@@ -2801,7 +2814,54 @@ export class Service extends ProjectReferencesService<Model> {
         };
       };
 
-    if (!onlyIfHigher) {
+    if (onlyIfHigher) {
+      const isRaised: boolean = await EpisodeSeverityRaise.raise({
+        episodeId: episodeId,
+        readEpisode: readEpisode,
+        readNewSeverityOrder: async (): Promise<number | null> => {
+          const newSeverity: AlertSeverity | null =
+            await AlertSeverityService.findOneById({
+              id: severityId,
+              select: {
+                order: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+
+          return typeof newSeverity?.order === "number"
+            ? newSeverity.order
+            : null;
+        },
+        writeAtVersion: async (version: number): Promise<boolean> => {
+          severityWrittenAt = undefined;
+
+          const written: number = await this.updateOneBy({
+            query: {
+              _id: episodeId.toString(),
+              version: version,
+            },
+            data: {
+              alertSeverityId: severityId,
+            },
+            onUpdatedAt: (updatedAt: Date): void => {
+              severityWrittenAt = updatedAt;
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+          return written > 0;
+        },
+      });
+
+      // As severe already, or made so meanwhile: nothing changed to say.
+      if (!isRaised) {
+        return;
+      }
+    } else {
       if (!(await readEpisode())) {
         throw new BadDataException("Episode not found.");
       }
@@ -2811,50 +2871,39 @@ export class Service extends ProjectReferencesService<Model> {
         data: {
           alertSeverityId: severityId,
         },
+        onUpdatedAt: (updatedAt: Date): void => {
+          severityWrittenAt = updatedAt;
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+    }
+
+    // Create feed entry for severity change
+    const newSeverity: AlertSeverity | null =
+      await AlertSeverityService.findOneById({
+        id: severityId,
+        select: {
+          name: true,
+          color: true,
+        },
         props: {
           isRoot: true,
         },
       });
 
-      return;
+    if (newSeverity && episodeAsRead.projectId) {
+      await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
+        alertEpisodeId: episodeId,
+        projectId: episodeAsRead.projectId,
+        alertEpisodeFeedEventType: AlertEpisodeFeedEventType.SeverityChanged,
+        displayColor: newSeverity.color || Yellow500,
+        feedInfoInMarkdown:
+          mdText`Episode severity changed to **${newSeverity.name || "Unknown"}**`.toString(),
+        ...(severityWrittenAt ? { postedAt: severityWrittenAt } : {}),
+      });
     }
-
-    await EpisodeSeverityRaise.raise({
-      episodeId: episodeId,
-      readEpisode: readEpisode,
-      readNewSeverityOrder: async (): Promise<number | null> => {
-        const newSeverity: AlertSeverity | null =
-          await AlertSeverityService.findOneById({
-            id: severityId,
-            select: {
-              order: true,
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-
-        return typeof newSeverity?.order === "number"
-          ? newSeverity.order
-          : null;
-      },
-      writeAtVersion: async (version: number): Promise<boolean> => {
-        const written: number = await this.updateOneBy({
-          query: {
-            _id: episodeId.toString(),
-            version: version,
-          },
-          data: {
-            alertSeverityId: severityId,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-
-        return written > 0;
-      },
-    });
   }
 
   /*
@@ -2931,6 +2980,7 @@ export class Service extends ProjectReferencesService<Model> {
         set: {
           lastAlertAddedAt: OneUptimeDate.getCurrentDate(),
         },
+        keepUpdatedAtMonotonic: true,
       });
 
     // Deleted meanwhile: nothing left to count.

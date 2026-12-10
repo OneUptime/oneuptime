@@ -220,6 +220,7 @@ describe.each(KINDS)("$plural added to an episode (#12325)", (kind: Kind) => {
     expect(
       (statement["set"][kind.lastAddedColumn] as Date).getTime(),
     ).toBeGreaterThanOrEqual(before);
+    expect(statement["keepUpdatedAtMonotonic"]).toBe(true);
 
     expect(stubs.membersCounted).not.toHaveBeenCalled();
     expect(stubs.updated).not.toHaveBeenCalled();

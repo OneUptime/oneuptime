@@ -3115,6 +3115,8 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
   let waitMarks: Array<string> = [];
   // The rule's open episode, as the next alert of its group finds it.
   let openEpisodeId: ObjectID | null = null;
+  // The episode's feed entries written by its raises (#13648).
+  let episodeFeedEntries: Array<string> = [];
 
   function severityById(severityId: string | null): Severity | undefined {
     return SEVERITIES.find((severity: Severity): boolean => {
@@ -3302,6 +3304,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     pagings = [];
     waitMarks = [];
     openEpisodeId = null;
+    episodeFeedEntries = [];
 
     new InMemoryLocks().install();
 
@@ -3373,6 +3376,13 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     jest
       .spyOn(WaitingRunsOnRecordChange, "startForAlertEpisode")
       .mockResolvedValue(0);
+    jest
+      .spyOn(AlertEpisodeFeedService, "createAlertEpisodeFeedItem")
+      .mockImplementation(
+        async (entry: { feedInfoInMarkdown: string }): Promise<void> => {
+          episodeFeedEntries.push(entry.feedInfoInMarkdown);
+        },
+      );
 
     // A new episode, as its create writes it, paged by its create's chain.
     jest
@@ -3758,6 +3768,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     expect([...episode.alertIds]).toEqual(alertIdsOf(OLDER, NEWEST));
     // Neither "Checkout is down on checkout-api" nor Critical: OLDEST is not in it.
     expect(nameOf(episode)).toEqual(NAMED_AFTER_OLDER);
+    expect(episodeFeedEntries).toEqual([]);
   });
 
   test("REGRESSION: its paging, which runs beside the rule, reads it named after, and as severe as, the alerts that joined it", async () => {
@@ -3934,6 +3945,9 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       title: "Checkout is slow on checkout-web (alerts: 3)",
       severity: "Critical",
     });
+    expect(episodeFeedEntries).toEqual([
+      "Episode severity changed to **Critical**",
+    ]);
     expect(pagingReads).toEqual([
       { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
     ]);
@@ -3960,6 +3974,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       title: "Checkout is slow on checkout-web (alerts: 3)",
       severity: "Major",
     });
+    expect(episodeFeedEntries).toEqual([]);
     expect(pagingReads).toEqual([
       { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
     ]);
@@ -4160,12 +4175,15 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     alertIds: Array<string>;
     title: string;
     severity: string;
+    // The episode's feed, as the adds' raise writes it (#13648).
+    feed: Array<string>;
   }
 
   /*
    * THE OLDEST THAT WAITED JOINED: THE EPISODE IS OPENED AS BEFORE. Named
    * after it, and as severe as the most severe of those that joined - the
-   * adds raise it when one is more severe - and nothing else writes it.
+   * adds raise it when one is more severe, and its feed says so (#13648) -
+   * and nothing else writes it.
    */
   const OPENED_AS_BEFORE: Array<OpenedAsBefore> = [
     {
@@ -4175,6 +4193,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       alertIds: alertIdsOf(OLDEST, OLDER, NEWEST),
       title: "Checkout is down on checkout-api (alerts: 3)",
       severity: "Critical",
+      feed: [],
     },
     {
       name: "one that waited after it went into another episode",
@@ -4183,6 +4202,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       alertIds: alertIdsOf(OLDEST, NEWEST),
       title: "Checkout is down on checkout-api (alerts: 2)",
       severity: "Critical",
+      feed: [],
     },
     {
       name: "a more severe alert joined it, and raised it",
@@ -4191,6 +4211,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       alertIds: alertIdsOf(OLDER, NEWEST),
       title: "Checkout is slow on checkout-web (alerts: 2)",
       severity: "Major",
+      feed: ["Episode severity changed to **Major**"],
     },
   ];
 
@@ -4215,6 +4236,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       expect([...episode.alertIds]).toEqual(opened.alertIds);
       expect(episode.title).toBe(opened.title);
       expect(nameOf(episode).severity).toBe(opened.severity);
+      expect(episodeFeedEntries).toEqual(opened.feed);
       expect(pagingReads).toEqual([
         { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
       ]);

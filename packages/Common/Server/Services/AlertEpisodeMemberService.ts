@@ -2068,10 +2068,11 @@ export class Service extends ProjectReferencesService<Model> {
    * (onCreateSuccess), or the most severe of several added together, once
    * (updateEpisodeAfterAddingTogether) - when that is more severe than its
    * own (onlyIfHigher). Written as a grouping rule writes its raise
-   * (AlertEpisodeService.updateEpisodeSeverity), so the episode's on-call
-   * rules, which match its severity, see it as they see every raise: its
-   * runs waiting for working hours start at once (onUpdateSuccess). Nothing
-   * when none of them is known. Throws as the write does.
+   * (AlertEpisodeService.updateEpisodeSeverity, whose feed entry says what
+   * it rose to), so the episode's on-call rules, which match its severity,
+   * see it as they see every raise: its runs waiting for working hours start
+   * at once (onUpdateSuccess). Nothing when none of them is known. Throws as
+   * the write does.
    */
   private async raiseEpisodeSeverity(data: {
     alertEpisodeId: ObjectID;
