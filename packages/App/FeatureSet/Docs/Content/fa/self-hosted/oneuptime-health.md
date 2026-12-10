@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab شروع سریع مستقل
 ```bash
@@ -69,7 +69,7 @@ PostgreSQL پروژه‌ها، مانیتورها، حوادث، صفحه‌ها
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse لاگ‌ها، متریک‌ها، ترِیس‌ها و نتایج �
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey صف‌های کارهای پس‌زمینه و به‌روزرسانی�
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime پرس‌وجوهای فقط‌خواندنی را به یک رپلی�
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 رپلیکا را راه‌اندازی کنید، یا نشانی‌اش را اصلاح کنید، سپس `npm start` را اجرا کنید. برای کنار گذاشتن آن، `DATABASE_READ_REPLICA_HOST` را خالی کنید و `npm start` را اجرا کنید.
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 `DATABASE_SSL_REJECT_UNAUTHORIZED=true` را تنظیم کنید، CA امضاکنندهٔ گواهی PostgreSQL را در `DATABASE_SSL_CA` بگذارید، مگر آنکه یک CA عمومی آن را امضا کرده باشد، و `npm start` را اجرا کنید. وقتی گواهی پذیرفته نشود، OneUptime وصل نمی‌شود، و لاگ برنامه دلیلش را می‌گوید:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 ببینید برنامه از مقادیر شما چه می‌گیرد:
@@ -548,7 +548,7 @@ Valkey نتوانست روی دیسک خود بنویسد. تا وقتی که ب
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ Valkeyای که صف‌های OneUptime را نگه می‌دارد در روز 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 برای اینکه کارهای صف پس از راه‌اندازی دوباره نگه داشته شوند، `VALKEY_APPEND_ONLY=yes` را در `config.env` تنظیم کنید، سپس `npm start` را اجرا کنید. Valkey یک بار دوباره راه‌اندازی می‌شود تا آن را روشن کند، و همین راه‌اندازی دوباره آنچه را در خود داشت نگه نمی‌دارد.
@@ -607,7 +607,7 @@ ClickHouse درج‌ها را رد می‌کند، پس OneUptime تله‌مت�
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 فضای دیسک را آزاد کنید، سپس `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` را در `config.env` پایین بیاورید تا درج‌های کمتری هم‌زمان اجرا شوند، و `npm start` را اجرا کنید.
@@ -706,7 +706,7 @@ kubectl get pvc
 OneUptime هنگام راه‌اندازی طرح‌واره را همگام می‌کند. آنچه را همگام‌سازی در لاگ نوشته است، و نوع ستون را در ClickHouse بخوانید:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime تله‌متری‌ای را که از پس آن برنمی‌آید 
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 برای همهٔ پروژه‌ها: با `VALKEY_MAX_MEMORY` در `config.env` حافظهٔ بیشتری به Valkey بدهید، سپس پیدا کنید چرا صف این‌قدر پر است: کارگرهایی که عقب افتاده‌اند، یا ClickHouse که آنچه را آن‌ها ذخیره می‌کنند رد می‌کند. برای یک پروژه: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید، یا `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` را در `config.env` بالا ببرید. سپس `npm start` را اجرا کنید.
@@ -809,7 +809,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 پراب‌های OneUptime، یعنی `probe-1` و `probe-2`، قابلیت `NET_RAW` را دارند. پرابی که خودتان اجرا می‌کنید: `--cap-add NET_RAW` را به `docker run` آن، یا `cap_add: [NET_RAW]` را به سرویس Compose آن اضافه کنید.
@@ -828,7 +828,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -912,7 +912,7 @@ To report every failed check of a public address instead of holding it while a g
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -927,7 +927,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -945,7 +945,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 سپس `npm start` را اجرا کنید تا دوباره راه‌اندازی شود. برای پراب دوم، `probe-2` را به کار ببرید.
@@ -1120,7 +1120,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 تنظیم را در `config.env` درست کنید، سپس `npm start` را اجرا کنید: OneUptime هر بار که راه‌اندازی می‌شود، مهاجرت‌های هنگام راه‌اندازی‌اش را اجرا می‌کند.
@@ -1159,7 +1159,7 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1174,7 +1174,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i license
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1277,10 +1277,10 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-وقتی کانتینرهای `worker` اجرا می‌شوند، `npm run logs --services=worker` را هم بخوانید.
+وقتی کانتینرهای `worker` اجرا می‌شوند، `npm run logs -- worker` را هم بخوانید.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1301,7 +1301,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1369,7 +1369,7 @@ OneUptime وقتی نتواند آنچه را بررسی می‌کند بخوا�
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

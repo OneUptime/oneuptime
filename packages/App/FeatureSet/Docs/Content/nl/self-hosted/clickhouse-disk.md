@@ -116,7 +116,7 @@ Voer de statements hieronder uit in `clickhouse-client`, en lees het log van Cli
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash
@@ -170,7 +170,7 @@ Voer de statements hieronder uit in `clickhouse-client`, op uw installatie:
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash

@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab スタンドアロン・クイックスタート
 ```bash
@@ -69,7 +69,7 @@ PostgreSQL には、プロジェクト、モニター、インシデント、ス
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse には、ログ、メトリクス、トレース、モニターの結
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey には、バックグラウンドジョブのキューとライブ更新�
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime は読み取り専用のクエリをリードレプリカに送りま�
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 レプリカを起動するか、そのアドレスを直してから、`npm start` を実行します。使うのをやめるには、`DATABASE_READ_REPLICA_HOST` を空にして `npm start` を実行します。
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 `DATABASE_SSL_REJECT_UNAUTHORIZED=true` を設定し、公開 CA が署名したのでなければ、PostgreSQL の証明書に署名した CA を `DATABASE_SSL_CA` に入れて、`npm start` を実行します。証明書が確認を通らない場合、OneUptime は接続せず、アプリのログにその理由が示されます:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 values からアプリが何を受け取っているかを確認します:
@@ -548,7 +548,7 @@ Valkey がディスクに書き込めませんでした。書き込めるよう�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ OneUptime のキューを保持する Valkey が、直近一日以内に再起�
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 再起動をまたいでキューのジョブを保つには、`config.env` で `VALKEY_APPEND_ONLY=yes` を設定してから、`npm start` を実行します。これをオンにするために Valkey は一度再起動し、その再起動では保持していたものは保たれません。
@@ -607,7 +607,7 @@ ClickHouse が挿入を拒否しているため、OneUptime はテレメトリ�
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 ディスクの空き容量を増やしてから、同時に実行される挿入が減るよう `config.env` の `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` を下げ、`npm start` を実行します。
@@ -706,7 +706,7 @@ kubectl get pvc
 OneUptime は起動時にスキーマを同期します。同期のログと、ClickHouse での列の型を読みます:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime は、処理が追いつかないテレメトリを拒否し、送信�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 すべてのプロジェクトの場合: `config.env` の `VALKEY_MAX_MEMORY` で Valkey にメモリを増やしてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`config.env` の `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` を引き上げます。その後 `npm start` を実行します。
@@ -809,7 +809,7 @@ Helm の values で `probes.<name>.monitorFetchLimit` を引き上げ (たとえ
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 OneUptime のプローブ `probe-1` と `probe-2` には `NET_RAW` が与えられています。自分で動かすプローブでは: その `docker run` に `--cap-add NET_RAW` を、またはその Compose サービスに `cap_add: [NET_RAW]` を追加します。
@@ -828,7 +828,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -912,7 +912,7 @@ To report every failed check of a public address instead of holding it while a g
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -927,7 +927,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -945,7 +945,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 その後 `npm start` を実行して、もう一度起動します。二つ目のプローブには `probe-2` を使います。
@@ -1120,7 +1120,7 @@ OneUptime が起動するたびに、また Kubernetes では各 migrate Job で
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 `config.env` の設定を直してから、`npm start` を実行します: OneUptime は起動するときに、起動時のマイグレーションを実行します。
@@ -1159,7 +1159,7 @@ Enterprise ライセンスが期限切れか無効なため、Enterprise Edition
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1174,7 +1174,7 @@ WhatsApp や Telegram など、サーバーのメッセージングチャネル�
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1277,10 +1277,10 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-`worker` コンテナーが動いている場合は、`npm run logs --services=worker` も読みます。
+`worker` コンテナーが動いている場合は、`npm run logs -- worker` も読みます。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1301,7 +1301,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1369,7 +1369,7 @@ OneUptime は、確認対象を読み取れなかったときは、正常とみ�
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

@@ -83,7 +83,7 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
 서버가 다시 큐를 처리하게 하려면:
 
-- **Docker Compose:** `config.env`에 `DISABLE_QUEUE_WORKERS=false`를 설정해 `app` 컨테이너가 처리하게 하세요. 또는 `worker` 컨테이너를 유지하세요. `config.env`에 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과 `COMPOSE_PROFILES=worker`를 넣으면 `npm start`와 `npm run update`가 이 컨테이너를 유지합니다. 그런 다음 `npm start`를 실행하세요. `worker` 컨테이너가 실행 중이면 `npm run logs --services=worker`로 로그를 읽으세요.
+- **Docker Compose:** `config.env`에 `DISABLE_QUEUE_WORKERS=false`를 설정해 `app` 컨테이너가 처리하게 하세요. 또는 `worker` 컨테이너를 유지하세요. `config.env`에 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과 `COMPOSE_PROFILES=worker`를 넣으면 `npm start`와 `npm run update`가 이 컨테이너를 유지합니다. 그런 다음 `npm start`를 실행하세요. `worker` 컨테이너가 실행 중이면 `npm run logs -- worker`로 로그를 읽으세요.
 - **Kubernetes:** worker 파드가 작업을 가져가지 않는 이유를 확인하세요:
 
   ```bash
@@ -93,7 +93,7 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
   계속 다시 시작되는 파드는 대개 메모리가 부족합니다. `worker.resources`를 늘린 다음 `helm upgrade`를 실행하세요.
 
-그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs --services=critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
+그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs -- critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
 
 일부 관리형 Valkey와 Redis 서비스는 `CLIENT LIST`에 응답하지 않습니다. 그런 곳에서는 OneUptime이 워커 수를 셀 수 없으므로, 큐가 정상이라고 하는 대신 셀 수 없다고 알립니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 **큐 워커**를 실행할 수 없었던 검사로 알려 주고, 백그라운드 큐 페이지는 그 워커를 알 수 없음으로 표시합니다. 예약 작업이 늦어지는 큐는 여전히 알려 줍니다.
 
@@ -111,7 +111,7 @@ OneUptime은 이 큐에서 280개 정도의 예약 작업을 실행합니다. �
 
 멈춘 작업은 일정이 돌아오면 다시 실행됩니다. 큐를 처리하는 각 서버는 시작할 때와 Valkey 연결이 돌아올 때 일정을 되돌려 놓고, 실행 중에 Valkey가 `FLUSHALL`, `maxmemory-policy`가 `noeviction`이 아닐 때의 축출, 또는 큐 대시보드에서의 삭제로 일정을 잃으면 2분 안에 되돌려 놓습니다. 되돌려 놓은 일정마다 `was missing from Valkey and was added again`과 함께 오류로 기록합니다. 작업이 실패하는 이유를 보려면 그 서버들의 로그에서 작업 이름을 찾아 읽으세요:
 
-- **Docker Compose:** `npm run logs --services=app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs --services=worker`.
+- **Docker Compose:** `npm run logs -- app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs -- worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, 또는 `worker.enabled`를 설정했을 때는 `kubectl logs deploy/<release>-worker`.
 
 ### 백그라운드 작업이 계속 실패할 때

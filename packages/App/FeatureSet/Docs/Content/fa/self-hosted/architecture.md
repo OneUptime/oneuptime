@@ -83,7 +83,7 @@ flowchart TB
 
 برای اینکه سروری دوباره صف‌ها را پردازش کند:
 
-- **Docker Compose:** در `config.env` مقدار `DISABLE_QUEUE_WORKERS=false` را تنظیم کنید تا کانتینر `app` آن‌ها را پردازش کند. یا کانتینرهای `worker` را نگه دارید: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` و `COMPOSE_PROFILES=worker` را در `config.env` بگذارید تا `npm start` و `npm run update` آن‌ها را نگه دارند. سپس `npm start` را اجرا کنید. اگر کانتینرهای `worker` اجرا می‌شوند، لاگ آن‌ها را با `npm run logs --services=worker` بخوانید.
+- **Docker Compose:** در `config.env` مقدار `DISABLE_QUEUE_WORKERS=false` را تنظیم کنید تا کانتینر `app` آن‌ها را پردازش کند. یا کانتینرهای `worker` را نگه دارید: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` و `COMPOSE_PROFILES=worker` را در `config.env` بگذارید تا `npm start` و `npm run update` آن‌ها را نگه دارند. سپس `npm start` را اجرا کنید. اگر کانتینرهای `worker` اجرا می‌شوند، لاگ آن‌ها را با `npm run logs -- worker` بخوانید.
 - **Kubernetes:** ببینید چرا پادهای کارگر کاری برنمی‌دارند:
 
   ```bash
@@ -93,7 +93,7 @@ flowchart TB
 
   پادهایی که پیوسته دوباره راه‌اندازی می‌شوند اغلب حافظه کم دارند: `worker.resources` را افزایش دهید، سپس `helm upgrade` را اجرا کنید.
 
-وقتی این صف‌ها همان‌هایی باشند که `WORKER_QUEUES=-critical` به کارگرهای بحرانی وامی‌گذارد (`WorkerCritical`، `MonitorIngest`، `TelemetryMonitorEvaluation` و `RecordCreatedFollowUp`)، راه‌حل به‌جای آن کارگرهای بحرانی را نام می‌برد. در Docker Compose، بررسی کنید که `COMPOSE_PROFILES` نام `critical-worker` را داشته باشد، `npm start` را اجرا کنید، و لاگ آن‌ها را با `npm run logs --services=critical-worker` بخوانید: کارهای آن صف‌ها همان‌جا می‌گویند چرا ناموفق می‌شوند. در Kubernetes، به همان روش ببینید چرا پادهای `<release>-critical-worker` کاری برنمی‌دارند، و در لاگ آن‌ها ببینید چرا کارهای آن صف‌ها ناموفق می‌شوند؛ برای پادهایی که پیوسته دوباره راه‌اندازی می‌شوند، `criticalWorker.resources` را افزایش دهید. وقتی کارگرهای بحرانی عقب می‌افتند، سلامت OneUptime در Docker Compose `CRITICAL_WORKER_REPLICAS` را نام می‌برد، و در Kubernetes `criticalWorker.keda.maxReplicas` یا `criticalWorker.replicaCount` را.
+وقتی این صف‌ها همان‌هایی باشند که `WORKER_QUEUES=-critical` به کارگرهای بحرانی وامی‌گذارد (`WorkerCritical`، `MonitorIngest`، `TelemetryMonitorEvaluation` و `RecordCreatedFollowUp`)، راه‌حل به‌جای آن کارگرهای بحرانی را نام می‌برد. در Docker Compose، بررسی کنید که `COMPOSE_PROFILES` نام `critical-worker` را داشته باشد، `npm start` را اجرا کنید، و لاگ آن‌ها را با `npm run logs -- critical-worker` بخوانید: کارهای آن صف‌ها همان‌جا می‌گویند چرا ناموفق می‌شوند. در Kubernetes، به همان روش ببینید چرا پادهای `<release>-critical-worker` کاری برنمی‌دارند، و در لاگ آن‌ها ببینید چرا کارهای آن صف‌ها ناموفق می‌شوند؛ برای پادهایی که پیوسته دوباره راه‌اندازی می‌شوند، `criticalWorker.resources` را افزایش دهید. وقتی کارگرهای بحرانی عقب می‌افتند، سلامت OneUptime در Docker Compose `CRITICAL_WORKER_REPLICAS` را نام می‌برد، و در Kubernetes `criticalWorker.keda.maxReplicas` یا `criticalWorker.replicaCount` را.
 
 برخی سرویس‌های مدیریت‌شدهٔ Valkey و Redis به `CLIENT LIST` پاسخ نمی‌دهند. آنجا OneUptime نمی‌تواند کارگرها را بشمارد، و به‌جای آنکه صف‌ها را سالم بنامد همین را می‌گوید: بالای **سلامت OneUptime**، `npm run doctor` و `HelmChart/Public/diagnose.sh` **کارگرهای صف** را بررسی‌ای می‌نامند که نتوانست اجرا شود، و صفحهٔ صف‌های پس‌زمینه کارگرهای آن‌ها را نامعلوم نشان می‌دهد. صفی که کارهای زمان‌بندی‌شده‌اش عقب افتاده‌اند همچنان نام برده می‌شود.
 
@@ -111,7 +111,7 @@ OneUptime حدود ۲۸۰ کار زمان‌بندی‌شده را روی این
 
 کاری که متوقف شده، همین که زمان‌بندی‌اش برگردد دوباره اجرا می‌شود: هر سروری که صف‌ها را پردازش می‌کند زمان‌بندی‌هایش را هنگام راه‌اندازی، وقتی اتصالش به Valkey برمی‌گردد، و تا دو دقیقه پس از آنکه Valkey در حین اجرای آن یکی را از دست بدهد دوباره برقرار می‌کند، چه بر اثر یک `FLUSHALL`، چه بر اثر بیرون‌رانی وقتی `maxmemory-policy` آن `noeviction` نیست، چه بر اثر حذفی در داشبورد صف. هر زمان‌بندی را که دوباره برقرار می‌کند به‌صورت یک خطا، با `was missing from Valkey and was added again`، در لاگ می‌نویسد. برای اینکه ببینید چرا یک کار ناموفق می‌شود، در لاگ همان سرورها به دنبال نام کار بگردید:
 
-- **Docker Compose:** `npm run logs --services=app`، یا `npm run logs --services=worker` وقتی کانتینرهای `worker` صف‌ها را پردازش می‌کنند.
+- **Docker Compose:** `npm run logs -- app`، یا `npm run logs -- worker` وقتی کانتینرهای `worker` صف‌ها را پردازش می‌کنند.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`، یا `kubectl logs deploy/<release>-worker` وقتی `worker.enabled` تنظیم شده است.
 
 ### وقتی کارهای پس‌زمینه پیوسته ناموفق می‌شوند

@@ -83,7 +83,7 @@ Når ingen server tar jobber fra en kø, venter jobbene i den, og ingen av dem k
 
 Slik får du en server til å ta køene igjen:
 
-- **Docker Compose:** sett `DISABLE_QUEUE_WORKERS=false` i `config.env`, slik at `app`-containeren tar dem. Eller behold `worker`-containerne: Legg `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` og `COMPOSE_PROFILES=worker` i `config.env`, slik at `npm start` og `npm run update` beholder dem. Kjør deretter `npm start`. Hvis `worker`-containerne kjører, leser du loggen deres med `npm run logs --services=worker`.
+- **Docker Compose:** sett `DISABLE_QUEUE_WORKERS=false` i `config.env`, slik at `app`-containeren tar dem. Eller behold `worker`-containerne: Legg `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` og `COMPOSE_PROFILES=worker` i `config.env`, slik at `npm start` og `npm run update` beholder dem. Kjør deretter `npm start`. Hvis `worker`-containerne kjører, leser du loggen deres med `npm run logs -- worker`.
 - **Kubernetes:** se hvorfor worker-podene ikke tar noen jobber:
 
   ```bash
@@ -93,7 +93,7 @@ Slik får du en server til å ta køene igjen:
 
   Pods som stadig starter på nytt, mangler ofte minne: øk `worker.resources`, og kjør deretter `helm upgrade`.
 
-Når køene er dem `WORKER_QUEUES=-critical` overlater til de kritiske workerne (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` og `RecordCreatedFollowUp`), nevner løsningen de kritiske workerne i stedet. På Docker Compose sjekker du at `COMPOSE_PROFILES` nevner `critical-worker`, kjører `npm start` og leser loggen deres med `npm run logs --services=critical-worker`: Der sier jobbene i de køene hvorfor de feiler. På Kubernetes ser du på samme måte hvorfor `<release>-critical-worker`-podene ikke tar noen jobber, og i loggen deres hvorfor jobbene i de køene feiler; øk `criticalWorker.resources` for pods som stadig starter på nytt. Når de kritiske workerne henger etter, nevner OneUptime-tilstand `CRITICAL_WORKER_REPLICAS` på Docker Compose, og `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` på Kubernetes.
+Når køene er dem `WORKER_QUEUES=-critical` overlater til de kritiske workerne (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` og `RecordCreatedFollowUp`), nevner løsningen de kritiske workerne i stedet. På Docker Compose sjekker du at `COMPOSE_PROFILES` nevner `critical-worker`, kjører `npm start` og leser loggen deres med `npm run logs -- critical-worker`: Der sier jobbene i de køene hvorfor de feiler. På Kubernetes ser du på samme måte hvorfor `<release>-critical-worker`-podene ikke tar noen jobber, og i loggen deres hvorfor jobbene i de køene feiler; øk `criticalWorker.resources` for pods som stadig starter på nytt. Når de kritiske workerne henger etter, nevner OneUptime-tilstand `CRITICAL_WORKER_REPLICAS` på Docker Compose, og `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` på Kubernetes.
 
 Noen administrerte Valkey- og Redis-tjenester svarer ikke på `CLIENT LIST`. Der kan ikke OneUptime telle workerne, og sier det i stedet for å si at køene er i orden: Toppen av **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nevner **Køworkere** som en sjekk som ikke kunne kjøre, og siden Bakgrunnskøer viser workerne deres som ukjente. En kø med forsinkede planlagte jobber nevnes fortsatt.
 
@@ -111,7 +111,7 @@ En jobb som ikke har startet, eller som stadig feiler, er noe som må rettes nå
 
 En jobb som stoppet, kjører igjen når tidsplanen er tilbake: Hver server som tar køene, legger tidsplanene sine tilbake når den starter, når tilkoblingen til Valkey kommer tilbake, og innen to minutter etter at Valkey mister én mens den kjører, ved en `FLUSHALL`, ved eviction når `maxmemory-policy` ikke er `noeviction`, eller ved en fjerning i kødashbordet. Den logger hver tidsplan den legger tilbake som en feil, med `was missing from Valkey and was added again`. For å se hvorfor en jobb feiler, leser du loggen til disse serverne etter jobbens navn:
 
-- **Docker Compose:** `npm run logs --services=app`, eller `npm run logs --services=worker` når `worker`-containerne tar køene.
+- **Docker Compose:** `npm run logs -- app`, eller `npm run logs -- worker` når `worker`-containerne tar køene.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, eller `kubectl logs deploy/<release>-worker` når `worker.enabled` er satt.
 
 ### Når bakgrunnsjobber stadig feiler
