@@ -40,6 +40,13 @@ import logger, { LogAttributes } from "../Logger";
  * MAX_SEVERITY_RAISE_ATTEMPTS it gives up, logged, rather than write over
  * what it did not compare with. No lock is taken: the database decides, with
  * Valkey or without it.
+ *
+ * What lowers a severity is a person's own choice, or the grouping rule that
+ * names a new episode after the records that joined it (#13624). A record
+ * that joins while that rename runs can have its raise compare with the
+ * severity the rename then replaces, so once the rename's severity is in,
+ * the episode is raised again to the records it holds
+ * (raiseEpisodeToAlertsItHolds, raiseEpisodeToIncidentsItHolds).
  */
 
 /*

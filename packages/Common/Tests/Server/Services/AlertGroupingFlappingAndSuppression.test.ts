@@ -44,6 +44,7 @@ import FindBy from "../../../Server/Types/Database/FindBy";
 import FindOneBy from "../../../Server/Types/Database/FindOneBy";
 import FindOneByID from "../../../Server/Types/Database/FindOneByID";
 import UpdateByID from "../../../Server/Types/Database/UpdateByID";
+import UpdateOneBy from "../../../Server/Types/Database/UpdateOneBy";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import AiFirstResponder from "../../../Server/Utils/AI/FirstResponder/AiFirstResponder";
 import AIAlertInvestigationRunner from "../../../Server/Utils/AI/SRE/AlertInvestigationRunner";
@@ -3080,6 +3081,11 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     descriptionTemplate: string | null;
     alertSeverityId: string | null;
     alertCount: number;
+    /*
+     * Its version, which every write through its service moves on: a raise
+     * is written only at the version it read (EpisodeSeverityRaise, #13647).
+     */
+    version: number;
   }
 
   // What an episode is named, and how severe it is.
@@ -3204,6 +3210,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     episode.titleTemplate = stored.titleTemplate as string;
     episode.descriptionTemplate = stored.descriptionTemplate as string;
     episode.alertCount = stored.alertCount;
+    episode.version = stored.version;
 
     const severity: Severity | undefined = severityById(stored.alertSeverityId);
 
@@ -3271,7 +3278,9 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
    * another episode after the rule read them. `addedOnItsOwn` is put in the
    * new episode on its own as the rule adds the alert being grouped, its
    * own create counting it and raising the episode's severity to its own
-   * when that is the more severe (#13623). The member's create answers as
+   * when that is the more severe (#13623); `addedOnItsOwnAsNamed` likewise,
+   * once the rename has read the alerts the episode holds, as its write
+   * lands (#13647). The member's create answers as
    * its hook does in a project that allows an alert in only one episode,
    * and a new episode's on-call policies page, as its create's chain pages
    * them, beside the rule that opened it.
@@ -3281,6 +3290,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     waiting: Array<AlertShape>;
     takenMeanwhile: Array<AlertShape>;
     addedOnItsOwn?: AlertShape | undefined;
+    addedOnItsOwnAsNamed?: AlertShape | undefined;
   }): void {
     episodes = new Map();
     openedEpisodeIds = [];
@@ -3292,6 +3302,26 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
 
     new InMemoryLocks().install();
 
+    /*
+     * The follow-ons of an alert's own create, once it is in the episode: it
+     * is counted, and raises the episode's severity to its own when that is
+     * the more severe (#13623).
+     */
+    async function addOnItsOwn(
+      episodeId: ObjectID,
+      shape: AlertShape,
+    ): Promise<void> {
+      await AlertEpisodeService.countAlertsAdded({
+        episodeId: episodeId,
+        added: 1,
+      });
+      await AlertEpisodeService.updateEpisodeSeverity({
+        episodeId: episodeId,
+        severityId: shape.severity.id,
+        onlyIfHigher: true,
+      });
+    }
+
     if (data.takenMeanwhile.length > 0) {
       episodes.set(OTHER_EPISODE_ID.toString(), {
         alertIds: new Set<string>(alertIdsOf(...data.takenMeanwhile)),
@@ -3301,6 +3331,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
         descriptionTemplate: null,
         alertSeverityId: null,
         alertCount: data.takenMeanwhile.length,
+        version: 1,
       });
     }
 
@@ -3356,6 +3387,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
             descriptionTemplate: storedText(episode.descriptionTemplate),
             alertSeverityId: storedText(episode.alertSeverityId),
             alertCount: 0,
+            version: 1,
           });
           openedEpisodeIds.push(episodeId);
           pagings.push(pageAsItsCreateDoes(episode.id!));
@@ -3411,16 +3443,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
             openedEpisodeIds.includes(episodeId.toString())
           ) {
             episode.alertIds.add(data.addedOnItsOwn.id.toString());
-
-            await AlertEpisodeService.countAlertsAdded({
-              episodeId: episodeId,
-              added: 1,
-            });
-            await AlertEpisodeService.updateEpisodeSeverity({
-              episodeId: episodeId,
-              severityId: data.addedOnItsOwn.severity.id,
-              onlyIfHigher: true,
-            });
+            await addOnItsOwn(episodeId, data.addedOnItsOwn);
           }
 
           return createBy.data;
@@ -3495,6 +3518,15 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
         },
       );
 
+    /*
+     * A write by id: the rename's. `addedOnItsOwnAsNamed` is put in the new
+     * episode on its own as it lands - once the rename has read the
+     * alerts the episode holds - and its own create counts it and
+     * raises the episode's severity to its own, should its own be more
+     * severe than the one the rename is about to replace (#13647).
+     */
+    let isAddedAsNamed: boolean = false;
+
     jest
       .spyOn(AlertEpisodeService, "updateOneById")
       .mockImplementation(
@@ -3507,7 +3539,42 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
             return 0;
           }
 
+          if (
+            data.addedOnItsOwnAsNamed &&
+            !isAddedAsNamed &&
+            Object.prototype.hasOwnProperty.call(update.data, "title")
+          ) {
+            isAddedAsNamed = true;
+            stored.alertIds.add(data.addedOnItsOwnAsNamed.id.toString());
+            await addOnItsOwn(update.id, data.addedOnItsOwnAsNamed);
+          }
+
           write(stored, update.data as Record<string, unknown>);
+          stored.version++;
+          return 1;
+        },
+      );
+
+    // A write by query: a raise's, held to the version it read (#13647).
+    jest
+      .spyOn(AlertEpisodeService, "updateOneBy")
+      .mockImplementation(
+        async (update: UpdateOneBy<AlertEpisode>): Promise<number> => {
+          const query: JSONObject = update.query as JSONObject;
+          const stored: StoredEpisode | undefined = episodes.get(
+            String(query["_id"]),
+          );
+
+          if (
+            !stored ||
+            (typeof query["version"] === "number" &&
+              query["version"] !== stored.version)
+          ) {
+            return 0;
+          }
+
+          write(stored, update.data as Record<string, unknown>);
+          stored.version++;
           return 1;
         },
       );
@@ -3799,6 +3866,40 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     ]);
   });
 
+  /*
+   * AN ALERT PUT IN THE NEW EPISODE ON ITS OWN AS THE RULE NAMES IT IS NOT
+   * LOWERED BELOW (#13647). The rename reads the alerts the episode holds,
+   * then writes the most severe of their severities: Major, lower than the
+   * Critical it was opened with. A data alert joins it on its own in
+   * between, Critical: its own raise finds the episode Critical already and
+   * writes nothing. The rename's write would leave the episode at Major,
+   * holding a Critical alert; once it is in, the episode is raised again to
+   * the alerts it holds, before its paging reads it.
+   */
+  test("REGRESSION: an alert put in the new episode on its own once the rename read the alerts it holds, as severe as the severity the rename replaces, is not lowered below", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwnAsNamed: CONSEQUENCE,
+    });
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(
+      alertIdsOf(OLDER, NEWEST, CONSEQUENCE),
+    );
+    // Critical, for the data alert in it: not Major, as the rename read them.
+    expect(nameOf(episode).severity).toBe("Critical");
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
+  });
+
   interface OpenedAsBefore {
     name: string;
     waiting: Array<AlertShape>;
@@ -3866,9 +3967,19 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
       ]);
 
       // Only a raise writes it again: nothing names it anew.
-      for (const call of jest.mocked(AlertEpisodeService.updateOneById).mock
-        .calls) {
-        expect(Object.keys(call[0].data)).toEqual(["alertSeverityId"]);
+      for (const written of [
+        ...jest
+          .mocked(AlertEpisodeService.updateOneById)
+          .mock.calls.map((call: [UpdateByID<AlertEpisode>]) => {
+            return call[0].data;
+          }),
+        ...jest
+          .mocked(AlertEpisodeService.updateOneBy)
+          .mock.calls.map((call: [UpdateOneBy<AlertEpisode>]) => {
+            return call[0].data;
+          }),
+      ]) {
+        expect(Object.keys(written)).toEqual(["alertSeverityId"]);
       }
     },
   );
