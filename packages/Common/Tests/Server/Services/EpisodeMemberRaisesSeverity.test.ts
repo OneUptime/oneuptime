@@ -79,7 +79,8 @@ jest.mock("../../../Server/Utils/Logger");
  * The member services, the episode services' raise and update hook, and the
  * grouping engines run as written. The reads and writes around them are
  * stand-ins: one episode, at a severity its service reads and its raise
- * writes, the project's severities, and the records with theirs. A member
+ * writes - held to the version it read (#13647) - the project's severities,
+ * and the records with theirs. A member
  * create runs the member service's own success hook, as DatabaseService runs
  * it once the row is in.
  */
@@ -205,6 +206,7 @@ const KINDS: Array<Kind> = [
       episode.title = EPISODE_TITLE;
       episode.episodeNumberWithPrefix = "AE-7";
       episode.isPrivate = false;
+      episode.version = world.episodeVersion;
 
       // Its severity, with the order the raise compares (alertSeverity.order).
       if (severityId) {
@@ -277,9 +279,15 @@ const KINDS: Array<Kind> = [
       episode.title = EPISODE_TITLE;
       episode.episodeNumberWithPrefix = "IE-7";
       episode.isPrivate = false;
+      episode.version = world.episodeVersion;
 
+      // Its severity, with the order the raise compares (incidentSeverity.order).
       if (severityId) {
+        const severity: IncidentSeverity = new IncidentSeverity();
+        severity._id = severityId;
+        severity.order = SEVERITIES[severityId]!.order;
         episode.incidentSeverityId = new ObjectID(severityId);
+        episode.incidentSeverity = severity;
       }
 
       return episode;
@@ -342,6 +350,11 @@ function valuesOf(model: DatabaseBaseModel): Record<string, unknown> {
 interface World {
   // The episode's severity: what its service reads, and what a raise writes.
   episodeSeverityId: string | null;
+  /*
+   * The episode's version, which every write of it moves on: a raise's
+   * write is held to the one it read (EpisodeSeverityRaise, #13647).
+   */
+  episodeVersion: number;
   // The records there are, and the severity each has.
   records: Record<string, string | null>;
   /*
@@ -458,10 +471,52 @@ function stubWorld(kind: Kind): void {
     }) as never);
 
   /*
-   * The episode's write: its severity, as a raise writes it - then the
-   * episode service's own onUpdateSuccess, as DatabaseService runs it once
-   * the row is written.
+   * The episode's write: its severity, as a raise writes it - by id, or by
+   * a query that names the version the raise read, written only while the
+   * episode is still at it - then the episode service's own onUpdateSuccess
+   * with the row written, as DatabaseService runs it.
    */
+  const writeEpisode: (update: {
+    query: JSONObject;
+    data: JSONObject;
+    props: DatabaseCommonInteractionProps;
+  }) => Promise<number> = async (update: {
+    query: JSONObject;
+    data: JSONObject;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<number> => {
+    const expectedVersion: unknown = update.query["version"];
+    const isWritten: boolean =
+      typeof expectedVersion !== "number" ||
+      expectedVersion === world.episodeVersion;
+    const severityId: unknown = update.data[kind.severityIdColumn];
+
+    if (isWritten) {
+      world.episodeVersion++;
+    }
+
+    if (isWritten && severityId) {
+      world.episodeSeverityId = idOf(severityId);
+      world.events.push(
+        `severity: ${SEVERITIES[world.episodeSeverityId]!.name}`,
+      );
+    }
+
+    await hookOf(kind.episodeService, "onUpdateSuccess")(
+      {
+        updateBy: {
+          query: update.query,
+          data: update.data,
+          props: update.props,
+        },
+        carryForward: null,
+      },
+      isWritten ? [EPISODE_ID] : [],
+    );
+
+    return isWritten ? 1 : 0;
+  };
+
   jest
     .spyOn(kind.episodeService, "updateOneById")
     .mockImplementation((async (update: {
@@ -469,28 +524,20 @@ function stubWorld(kind: Kind): void {
       data: JSONObject;
       props: DatabaseCommonInteractionProps;
     }) => {
-      const severityId: unknown = update.data[kind.severityIdColumn];
-
-      if (severityId) {
-        world.episodeSeverityId = idOf(severityId);
-        world.events.push(
-          `severity: ${SEVERITIES[world.episodeSeverityId]!.name}`,
-        );
-      }
-
-      await hookOf(kind.episodeService, "onUpdateSuccess")(
-        {
-          updateBy: {
-            query: { _id: update.id },
-            data: update.data,
-            props: update.props,
-          },
-          carryForward: null,
-        },
-        [update.id],
-      );
-
-      return 1;
+      return await writeEpisode({
+        query: { _id: update.id },
+        data: update.data,
+        props: update.props,
+      });
+    }) as never);
+  jest
+    .spyOn(kind.episodeService, "updateOneBy")
+    .mockImplementation((async (update: {
+      query: JSONObject;
+      data: JSONObject;
+      props: DatabaseCommonInteractionProps;
+    }) => {
+      return await writeEpisode(update);
     }) as never);
 
   // Its runs waiting for working hours, as a write of its severity starts them.
@@ -655,6 +702,7 @@ describe.each(KINDS)(
     beforeEach(() => {
       world = {
         episodeSeverityId: MINOR_ID,
+        episodeVersion: 1,
         records: {
           [recordId(1)]: CRITICAL_ID,
           [recordId(2)]: MINOR_ID,
@@ -810,6 +858,7 @@ describe.each(KINDS)(
     beforeEach(() => {
       world = {
         episodeSeverityId: MINOR_ID,
+        episodeVersion: 1,
         records: {
           [recordId(1)]: MAJOR_ID,
           [recordId(2)]: CRITICAL_ID,
