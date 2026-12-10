@@ -2784,7 +2784,10 @@ export class Service extends ProjectReferencesService<Model> {
    * entry for each severity written (EpisodeSeverityRaise, #13647). Written
    * through the episode's own update: a write that lands starts the
    * episode's runs waiting for working hours (onUpdateSuccess), and a raise
-   * that writes nothing starts nothing and adds no entry.
+   * that writes nothing starts nothing and adds no entry. Each entry is filed
+   * at the `updatedAt` the write itself stored (`onUpdatedAt`), so two writes
+   * whose post-update hooks finish out of order still appear in the feed in
+   * the order the database committed them (#13666).
    */
   @CaptureSpan()
   public async updateEpisodeSeverity(
@@ -2794,6 +2797,8 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<void> {
     // The episode's project, as last read: its entry is filed under it.
     const episodeAsRead: { projectId?: ObjectID | undefined } = {};
+    // When this call's write of the severity landed, from the UPDATE itself.
+    let severityWrittenAt: Date | undefined = undefined;
 
     const readEpisode: () => Promise<EpisodeSeverityAsRead | null> =
       async (): Promise<EpisodeSeverityAsRead | null> => {
@@ -2847,6 +2852,8 @@ export class Service extends ProjectReferencesService<Model> {
             : null;
         },
         writeAtVersion: async (version: number): Promise<boolean> => {
+          severityWrittenAt = undefined;
+
           const written: number = await this.updateOneBy({
             query: {
               _id: episodeId.toString(),
@@ -2854,6 +2861,9 @@ export class Service extends ProjectReferencesService<Model> {
             },
             data: {
               incidentSeverityId: severityId,
+            },
+            onUpdatedAt: (updatedAt: Date): void => {
+              severityWrittenAt = updatedAt;
             },
             props: {
               isRoot: true,
@@ -2877,6 +2887,9 @@ export class Service extends ProjectReferencesService<Model> {
         id: episodeId,
         data: {
           incidentSeverityId: severityId,
+        },
+        onUpdatedAt: (updatedAt: Date): void => {
+          severityWrittenAt = updatedAt;
         },
         props: {
           isRoot: true,
@@ -2906,6 +2919,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: newSeverity.color || Yellow500,
         feedInfoInMarkdown:
           mdText`Episode severity changed to **${newSeverity.name || "Unknown"}**`.toString(),
+        ...(severityWrittenAt ? { postedAt: severityWrittenAt } : {}),
       });
     }
   }
@@ -2984,6 +2998,7 @@ export class Service extends ProjectReferencesService<Model> {
         set: {
           lastIncidentAddedAt: OneUptimeDate.getCurrentDate(),
         },
+        keepUpdatedAtMonotonic: true,
       });
 
     // Deleted meanwhile: nothing left to count.

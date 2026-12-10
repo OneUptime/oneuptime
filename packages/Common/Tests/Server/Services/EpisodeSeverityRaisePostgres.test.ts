@@ -520,5 +520,235 @@ describePostgres(
         }
       }, 120_000);
     });
+
+    describe("Incident episode severity feed order when hooks finish out of order (#13666)", () => {
+      const incidentKind: Kind = KINDS[1]!;
+
+      test("REGRESSION: first raise's update hooks are held until the second raise writes its feed entry — Postgres feed still reads Major, then Critical", async () => {
+        const episodeId: string = await seedEpisode(incidentKind, "Minor");
+
+        let signalMajorCommitted!: () => void;
+        let releaseMajorHooks!: () => void;
+        const majorCommitted: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            signalMajorCommitted = resolve;
+          },
+        );
+        const majorHooksHold: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            releaseMajorHooks = resolve;
+          },
+        );
+
+        let waitingRunCalls: number = 0;
+        waitingRuns.mockImplementation(async (): Promise<number> => {
+          waitingRunCalls++;
+          // First raise (Major): Postgres has committed its UPDATE; stall its hooks.
+          if (waitingRunCalls === 1) {
+            signalMajorCommitted();
+            await majorHooksHold;
+          }
+          return 0;
+        });
+
+        try {
+          const majorRaise: Promise<void> = incidentKind.raise(
+            episodeId,
+            severityIdOf(incidentKind, "Major"),
+          );
+
+          await majorCommitted;
+
+          // Critical commits its UPDATE and writes its feed entry while Major's hooks are still held.
+          await incidentKind.raise(
+            episodeId,
+            severityIdOf(incidentKind, "Critical"),
+          );
+
+          // Now let Major's hooks finish so Major inserts its feed entry LAST.
+          releaseMajorHooks();
+          await majorRaise;
+        } finally {
+          waitingRuns.mockImplementation(async (): Promise<number> => {
+            return 0;
+          });
+        }
+
+        expect(await episodeRow(incidentKind, episodeId)).toEqual({
+          severityId: severityIdOf(incidentKind, "Critical"),
+          version: 3,
+        });
+
+        // Prove the interleaving really happened: Major's row was inserted AFTER Critical's.
+        const byInsertion: Array<{
+          markdown: string;
+          postedAt: Date;
+          createdAt: Date;
+        }> = await database.query(
+          `SELECT "feedInfoInMarkdown" AS "markdown", "postedAt", "createdAt" FROM "IncidentEpisodeFeed" WHERE "incidentEpisodeId" = $1 AND "incidentEpisodeFeedEventType" = 'SeverityChanged' ORDER BY "createdAt" ASC`,
+          [episodeId],
+        );
+        expect(
+          byInsertion.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          "Episode severity changed to **Critical**",
+          "Episode severity changed to **Major**",
+        ]);
+
+        // Ordered by postedAt alone (Dashboard UI query): Major, then Critical.
+        const byPostedAtOnly: Array<{ markdown: string; postedAt: Date }> =
+          await database.query(
+            `SELECT "feedInfoInMarkdown" AS "markdown", "postedAt" FROM "IncidentEpisodeFeed" WHERE "incidentEpisodeId" = $1 AND "incidentEpisodeFeedEventType" = 'SeverityChanged' ORDER BY "postedAt" ASC`,
+            [episodeId],
+          );
+        expect(
+          byPostedAtOnly.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          "Episode severity changed to **Major**",
+          "Episode severity changed to **Critical**",
+        ]);
+        expect(new Date(byPostedAtOnly[0]!.postedAt).getTime()).toBeLessThan(
+          new Date(byPostedAtOnly[1]!.postedAt).getTime(),
+        );
+
+        // Ordered by postedAt, createdAt: Major, then Critical.
+        expect(await severityChangedEntries(incidentKind, episodeId)).toEqual([
+          "Episode severity changed to **Major**",
+          "Episode severity changed to **Critical**",
+        ]);
+      }, 120_000);
+
+      test("REGRESSION: three raises in rapid succession with interleaved countIncidentsAdded and reversed hook completion still read Minor, Major, Critical", async () => {
+        const episodeId: string = await seedEpisode(incidentKind, "Warning");
+
+        let signalMinorCommitted!: () => void;
+        let signalMajorCommitted!: () => void;
+        let releaseMinorHooks!: () => void;
+        let releaseMajorHooks!: () => void;
+        const minorCommitted: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            signalMinorCommitted = resolve;
+          },
+        );
+        const majorCommitted: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            signalMajorCommitted = resolve;
+          },
+        );
+        const minorHooksHold: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            releaseMinorHooks = resolve;
+          },
+        );
+        const majorHooksHold: Promise<void> = new Promise<void>(
+          (resolve: () => void): void => {
+            releaseMajorHooks = resolve;
+          },
+        );
+
+        let waitingRunCalls: number = 0;
+        waitingRuns.mockImplementation(async (): Promise<number> => {
+          waitingRunCalls++;
+          const callNumber: number = waitingRunCalls;
+          if (callNumber === 1) {
+            signalMinorCommitted();
+            await minorHooksHold;
+          } else if (callNumber === 2) {
+            signalMajorCommitted();
+            await majorHooksHold;
+          }
+          return 0;
+        });
+
+        try {
+          const minorRaise: Promise<void> = incidentKind.raise(
+            episodeId,
+            severityIdOf(incidentKind, "Minor"),
+          );
+          await minorCommitted;
+
+          // Another incident's count increment lands in the same millisecond between raises.
+          await IncidentEpisodeService.countIncidentsAdded({
+            episodeId: new ObjectID(episodeId),
+            added: 1,
+          });
+
+          const majorRaise: Promise<void> = incidentKind.raise(
+            episodeId,
+            severityIdOf(incidentKind, "Major"),
+          );
+          await majorCommitted;
+
+          await IncidentEpisodeService.countIncidentsAdded({
+            episodeId: new ObjectID(episodeId),
+            added: 1,
+          });
+
+          // Critical finishes and inserts its feed entry first.
+          await incidentKind.raise(
+            episodeId,
+            severityIdOf(incidentKind, "Critical"),
+          );
+
+          // Then Major finishes and inserts its entry second.
+          releaseMajorHooks();
+          await majorRaise;
+
+          // Finally Minor finishes and inserts its entry last.
+          releaseMinorHooks();
+          await minorRaise;
+        } finally {
+          waitingRuns.mockImplementation(async (): Promise<number> => {
+            return 0;
+          });
+        }
+
+        // Inserted in exact reverse order: Critical, Major, Minor.
+        const byInsertion: Array<{ markdown: string }> = await database.query(
+          `SELECT "feedInfoInMarkdown" AS "markdown" FROM "IncidentEpisodeFeed" WHERE "incidentEpisodeId" = $1 AND "incidentEpisodeFeedEventType" = 'SeverityChanged' ORDER BY "createdAt" ASC`,
+          [episodeId],
+        );
+        expect(
+          byInsertion.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          "Episode severity changed to **Critical**",
+          "Episode severity changed to **Major**",
+          "Episode severity changed to **Minor**",
+        ]);
+
+        // Ordered by postedAt (both alone and with createdAt tie-breaker): Minor, Major, Critical.
+        const byPostedAt: Array<{ markdown: string; postedAt: Date }> =
+          await database.query(
+            `SELECT "feedInfoInMarkdown" AS "markdown", "postedAt" FROM "IncidentEpisodeFeed" WHERE "incidentEpisodeId" = $1 AND "incidentEpisodeFeedEventType" = 'SeverityChanged' ORDER BY "postedAt" ASC`,
+            [episodeId],
+          );
+        expect(
+          byPostedAt.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          "Episode severity changed to **Minor**",
+          "Episode severity changed to **Major**",
+          "Episode severity changed to **Critical**",
+        ]);
+        expect(new Date(byPostedAt[0]!.postedAt).getTime()).toBeLessThan(
+          new Date(byPostedAt[1]!.postedAt).getTime(),
+        );
+        expect(new Date(byPostedAt[1]!.postedAt).getTime()).toBeLessThan(
+          new Date(byPostedAt[2]!.postedAt).getTime(),
+        );
+        expect(await severityChangedEntries(incidentKind, episodeId)).toEqual([
+          "Episode severity changed to **Minor**",
+          "Episode severity changed to **Major**",
+          "Episode severity changed to **Critical**",
+        ]);
+      }, 120_000);
+    });
   },
 );
