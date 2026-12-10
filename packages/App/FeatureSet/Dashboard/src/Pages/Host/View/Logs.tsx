@@ -2,6 +2,12 @@ import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
+import Route from "Common/Types/API/Route";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import AppLink from "../../../Components/AppLink/AppLink";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import React, {
   Fragment,
   FunctionComponent,
@@ -87,6 +93,7 @@ const HostLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
           hostIdentifier: true,
           name: true,
           osType: true,
+          collectionMethod: true,
         },
       });
 
@@ -139,9 +146,35 @@ const HostLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
   }
 
   const isAndroid: boolean = HostOperatingSystem.isAndroid(host.osType);
+  const isAgentless: boolean =
+    host.collectionMethod === HostCollectionMethod.Probe;
 
   return (
     <Fragment>
+      {isAgentless ? (
+        <div className="mb-4">
+          <Alert
+            type={AlertType.INFO}
+            strongTitle="This host is monitored without an agent."
+            title={
+              <span>
+                Agentless probe monitoring collects host metrics, disks, and
+                services. To stream host logs here,{" "}
+                <AppLink
+                  to={RouteUtil.populateRouteParams(
+                    RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
+                    { modelId },
+                  )}
+                  className="font-medium underline"
+                >
+                  upgrade this host to the OpenTelemetry Collector
+                </AppLink>
+                .
+              </span>
+            }
+          />
+        </div>
+      ) : null}
       {isAndroid ? (
         <div className="mb-5">
           <HostLogSessions

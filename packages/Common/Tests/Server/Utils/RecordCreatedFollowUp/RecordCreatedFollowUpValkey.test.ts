@@ -45,6 +45,11 @@ import VideoCallRuleExecutor from "../../../../Server/Utils/VideoCall/VideoCallR
 import ChannelMembersNotAddedNotice from "../../../../Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
 import WorkspaceCreatedMessageFirst from "../../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import CreatedFollowUpSteps from "../../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import OnCallRulesPagingOfCreate, {
+  ON_CALL_RULES_PAGING_VALUE,
+} from "../../../../Server/Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
+import { OnCallRulesPaging } from "../../../../Server/Utils/OnCall/OnCallRulePageAs";
+import { OnCallRulePagingHold } from "../../../../Server/Utils/OnCall/OnCallRulePagingHold";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
@@ -373,6 +378,83 @@ describe("a new incident's follow-up job on BullMQ", () => {
     } finally {
       RecordCreatedFollowUp.JOB_BACKOFF_MS = backoffMs;
     }
+  });
+
+  /*
+   * #13626: what the incident's on-call rules paged, told to its job as soon
+   * as they ran, reaches the job that takes its create over once its server
+   * stopped - through BullMQ's progress, a hold's moment with it. How a
+   * take-over of each kind of record pages with it is
+   * TakeOverPagesAsItsRulesPaged's.
+   */
+  test("what its on-call rules paged, told to its job where it was made, reaches the job that takes it over, through the job's progress", async () => {
+    const paging: OnCallRulesPaging = {
+      addedPolicyIds: ["a held policy"],
+      observerPolicyIds: ["an observers' policy"],
+      holds: new Map<string, OnCallRulePagingHold>([
+        [
+          "a held policy",
+          {
+            pagingStartsAt: new Date("2026-12-11T09:00:00.000Z"),
+            waitingStatusMessage: "Waiting for working hours.",
+          },
+        ],
+      ]),
+    };
+    const runs: Array<{ isTakeOver: boolean; paging: OnCallRulesPaging }> = [];
+
+    jest
+      .spyOn(IncidentService, "runCreatedFollowUpJob")
+      .mockImplementation(
+        async (data: {
+          isTakeOver: boolean;
+          steps: CreatedFollowUpSteps;
+        }): Promise<void> => {
+          runs.push({
+            isTakeOver: data.isTakeOver,
+            paging: await OnCallRulesPagingOfCreate.getForTakeOver({
+              steps: data.steps,
+              record: {},
+              workOut: async (): Promise<OnCallRulesPaging> => {
+                throw new Error("The rules are worked out again");
+              },
+            }),
+          });
+        },
+      );
+    startWorker(1);
+
+    const { handle, incidentId } = created({ projectId: project() });
+    expect(await handle.isQueued()).toBe(true);
+
+    OnCallRulesPagingOfCreate.tellJob({ followUp: handle, paging: paging });
+
+    const jobId: string = RecordCreatedFollowUp.getJobId(
+      CreatedRecordType.Incident,
+      incidentId,
+    );
+    let told: boolean = false;
+    for (let read: number = 0; read < 200 && !told; read++) {
+      const queued: BullMQ.Job | undefined = await queue.getJob(jobId);
+      told = Boolean(
+        (queued?.progress as { values?: JSONObject } | undefined)?.values?.[
+          ON_CALL_RULES_PAGING_VALUE
+        ],
+      );
+      if (!told) {
+        await sleep(25);
+      }
+    }
+    expect(told).toBe(true);
+
+    // The server stops: its lease is no longer kept, and nothing is handed over.
+    (handle as unknown as { stopHeartbeat: () => void }).stopHeartbeat();
+
+    await waitUntil(() => {
+      return runs.length > 0;
+    }, LEASE_MS + 5000);
+
+    expect(runs).toEqual([{ isTakeOver: true, paging: paging }]);
   });
 
   test("REGRESSION (AC1): the server stops right after the incident's create - its job takes every step over once the lease runs out: its owner rules, pages, grouping and SLA", async () => {

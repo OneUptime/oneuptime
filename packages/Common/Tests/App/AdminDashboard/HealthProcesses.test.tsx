@@ -85,6 +85,7 @@ import { JSONObject } from "../../../Types/JSON";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { linksIn } from "../Dashboard/SideMenuHarness";
 
 const LOCALES_DIR: string = path.join(
   __dirname,
@@ -456,23 +457,17 @@ describe("the page", () => {
 
   /*
    * Every edition gets it from the Health menu, OneUptime Health's only menu
-   * since the landing page's grid of tools, where it came after Capacity,
-   * went (#12795).
+   * since the landing page's grid of tools went (#12795). It is the first
+   * of the parts under Components, as its tile is the first on Overview
+   * (#13562).
    */
-  test("is in the Health menu of every edition, after Background Queues", async () => {
+  test("is in the Health menu of every edition, first under Components", async () => {
     await renderIn("en", <HealthSideMenu />);
 
-    const queues: HTMLElement = screen
-      .getByText("Background Queues")
-      .closest("a") as HTMLElement;
-    const processes: HTMLElement = screen
-      .getByText("Processes")
-      .closest("a") as HTMLElement;
-
-    expect(
-      queues.compareDocumentPosition(processes) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(linksIn("Components")[0]).toEqual({
+      title: "Processes",
+      href: "/admin/health/processes",
+    });
   });
 });
 

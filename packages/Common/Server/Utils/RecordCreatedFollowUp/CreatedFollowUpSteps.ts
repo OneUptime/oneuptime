@@ -14,7 +14,9 @@ import logger, { LogAttributes } from "../Logger";
  *
  * The progress also carries what one step hands to a later one (`get`,
  * `set`), such as who could not be added to the new channels, so a later
- * run has it too. Values are kept as JSON.
+ * run has it too. Values are kept as JSON. One that a step works out part-way
+ * through, and that a later run of the step must not work out again, is kept
+ * at once (`keep`): what a record's on-call rules paged (#13626).
  *
  * Run where the record was made, when there is no job, nothing is kept:
  * every step runs once, in order, as it always did (`here`).
@@ -129,6 +131,19 @@ export default class CreatedFollowUpSteps {
   // Kept with the next step's progress.
   public set(name: string, value: JSONValue): void {
     this.values[name] = value;
+  }
+
+  /*
+   * Kept with the progress at once, not with the next step done: for what a
+   * step works out part-way through that a run of it after this one fails or
+   * stops must find, rather than work out again - what a record's on-call
+   * rules paged (OnCallRulesPagingOfCreate, #13626). Best effort, as every
+   * save is: one that fails means a later run works it out again.
+   */
+  public async keep(name: string, value: JSONValue): Promise<void> {
+    this.values[name] = value;
+
+    await this.save();
   }
 
   public getProgress(): CreatedFollowUpProgress {

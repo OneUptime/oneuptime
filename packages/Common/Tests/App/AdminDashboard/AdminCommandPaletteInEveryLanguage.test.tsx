@@ -29,6 +29,11 @@ import {
   getAdminPageIndexEntries,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import * as AdminPageSearchIndex from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import {
+  PaletteCommandMatch,
+  PaletteMatchRank,
+  filterPaletteCommands,
+} from "../../../UI/Components/CommandPalette/PaletteFilter";
 import { PaletteCommand } from "../../../UI/Components/CommandPalette/Types";
 import Navigation from "../../../UI/Utils/Navigation";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -303,6 +308,56 @@ describe("the Admin Dashboard's search names its pages as the menus do", () => {
       expect(missing).toEqual([]);
     },
   );
+
+  /*
+   * OneUptime Health's menu, regrouped (#13562): searching the name the
+   * menu gives a page, in the reader's language, finds that page by its
+   * whole name, folded section or not.
+   */
+  test.each(["en", ...ADMIN_DASHBOARD_LANGUAGES])(
+    "%s: finds every page of the Health menu by the menu's name for it",
+    (language: string) => {
+      const commands: Array<PaletteCommand> = commandsIn(language);
+      const words: AdminPaletteWords = wordsIn(language);
+      const health: Array<MenuItem> = readMenu("Pages/Health/SideMenu.tsx");
+
+      expect(health).toHaveLength(19);
+
+      const unfound: Array<string> = health
+        .filter((item: MenuItem): boolean => {
+          const entry: AdminPageIndexEntry | undefined = ENTRIES.find(
+            (candidate: AdminPageIndexEntry): boolean => {
+              return candidate.page === item.page;
+            },
+          );
+
+          return (
+            !entry ||
+            !filterPaletteCommands(
+              commands,
+              words.text(item.name.text || ""),
+            ).some((match: PaletteCommandMatch): boolean => {
+              return (
+                match.command.id === entry.id &&
+                match.rank === PaletteMatchRank.TitleExact
+              );
+            })
+          );
+        })
+        .map((item: MenuItem): string => {
+          return `${item.page}: ${item.name.text}`;
+        });
+
+      expect(unfound).toEqual([]);
+    },
+  );
+
+  test("finds the Health landing page by its old name, Instance Overview (#13562)", () => {
+    expect(
+      filterPaletteCommands(commandsIn("en"), "instance overview")[0]?.command
+        .id,
+    ).toBe("admin-health-overview");
+  });
 });
 
 describe("the Admin Dashboard's search, in the reader's language", () => {

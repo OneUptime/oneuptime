@@ -3698,7 +3698,6 @@
   "Failed Job": "失敗したジョブ",
   "Failed Jobs": "失敗したジョブ",
   "Last error: {{error}}": "最後のエラー: {{error}}",
-  "Instance Overview": "インスタンスの概要",
   "Datastores": "データストア",
   "Diagnostics": "診断",
   "Maintenance": "メンテナンス",

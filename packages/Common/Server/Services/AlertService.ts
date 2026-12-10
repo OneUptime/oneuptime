@@ -178,6 +178,7 @@ import CreatedFollowUpSteps, {
 import PagingLeftToJob, {
   PAGING_STEP,
 } from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
+import OnCallRulesPagingOfCreate from "../Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
 import MonitorCreateAdditionsUtil, {
   MONITOR_ADDITIONS_STEP,
   MonitorCreateAdditions,
@@ -1672,6 +1673,18 @@ export class Service extends ProjectReferencesService<Model> {
         }
 
         /*
+         * What they page, told to the alert's follow-up job at once: a job
+         * that takes its steps over from this server pages with it, rather
+         * than working the rules out again once the policies they added are
+         * on the alert - which would page a held one right away, and write
+         * their entry twice (OnCallRulesPagingOfCreate, #13626).
+         */
+        OnCallRulesPagingOfCreate.tellJob({
+          followUp: followUp,
+          paging: onCallRulesPaging,
+        });
+
+        /*
          * Many records opening at once look like an outage: people take
          * every page OneUptime AI holds in the project (AiFirstResponder).
          * One created resolved was over before it was recorded.
@@ -2508,6 +2521,12 @@ export class Service extends ProjectReferencesService<Model> {
    *     upstream cause it has (MonitorCreateAdditions, #12533), and is
    *     skipped when that server told the job it was in;
    *   - runbooks start only when no rule started one for it;
+   *   - its on-call rules page what they paged where it was made, when
+   *     that server told the job (OnCallRulesPagingOfCreate, #13626):
+   *     worked out again, they would find the policies they added on the
+   *     alert already, page one they held right away, and write their
+   *     entry twice. They are worked out only when nothing was kept, and
+   *     what they page is kept for a later run;
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
    *     failed paging step is not done: it throws, and the job runs again
@@ -2724,23 +2743,39 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Its on-call rules first, which say what it pages, then the pages, as
-     * where it was made: one step, so a later run of the job works out the
-     * rules' paging again. Not caught: a paging step that fails throws, and
-     * the job runs again from it, paging only what has not run.
+     * where it was made, in one step. Not caught: a paging step that fails
+     * throws, and the job runs again from it, paging only what has not run.
+     *
+     * What the rules page is what they paged where it was made, when that
+     * server got as far as them and told the job - or as an earlier run of
+     * this job worked it out. Worked out again, they would find the policies
+     * they added on the alert already: one they held until working hours, or
+     * for OneUptime AI, would page right away, and their entries would be
+     * written twice. So they are worked out only when nothing was kept, and
+     * what they page is kept (OnCallRulesPagingOfCreate, #13626).
      */
     await steps.run(PAGING_STEP, async () => {
-      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+      const onCallRulesPaging: OnCallRulesPaging =
+        await OnCallRulesPagingOfCreate.getForTakeOver({
+          steps: steps,
+          record: createdItem,
+          workOut: async (): Promise<OnCallRulesPaging> => {
+            try {
+              return (
+                (await AlertOnCallRuleEngineService.applyRulesToAlert(
+                  createdItem,
+                )) || getNoOnCallRulesPaging()
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert on-call rules failed in AlertService.takeOverCreated: ${error}`,
+                logAttributes,
+              );
 
-      try {
-        onCallRulesPaging =
-          (await AlertOnCallRuleEngineService.applyRulesToAlert(createdItem)) ||
-          onCallRulesPaging;
-      } catch (error) {
-        logger.error(
-          `Apply alert on-call rules failed in AlertService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
-      }
+              return getNoOnCallRulesPaging();
+            }
+          },
+        });
 
       // Many records opening at once look like an outage (AiFirstResponder).
       if (createdItem.projectId && isOngoing) {

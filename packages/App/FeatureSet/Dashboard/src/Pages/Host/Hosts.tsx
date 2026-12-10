@@ -4,6 +4,11 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
+import {
+  getProbeStatusLabel,
+  getProbeStatusPillClassName,
+} from "../../Components/HostCollector/HostProbeCollectionCard";
 import HostOwnerTeam from "Common/Models/DatabaseModels/HostOwnerTeam";
 import HostOwnerUser from "Common/Models/DatabaseModels/HostOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
@@ -427,6 +432,10 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           collectorConfig: {
             name: true,
           },
+          collectionMethod: true,
+          collectionProtocol: true,
+          collectionStatus: true,
+          collectionErrorCode: true,
           // What the host last reported, for Status, CPU, Memory and Disk.
           latestCpuPercent: true,
           latestMemoryPercent: true,
@@ -694,6 +703,26 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
              */
             hideBelowLargeScreen: true,
             getElement: (item: Host): ReactElement => {
+              if (item.collectionMethod === HostCollectionMethod.Probe) {
+                return (
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <span
+                      className={getProbeStatusPillClassName(
+                        item.collectionStatus,
+                      )}
+                      data-testid="host-probe-status-pill"
+                    >
+                      {getProbeStatusLabel(item.collectionStatus)}
+                    </span>
+                    <div
+                      className={HOSTS_COLLECTOR_CONFIG_LABEL_CLASS_NAME}
+                      data-testid="host-probe-protocol-label"
+                    >
+                      Probe · {item.collectionProtocol || "Agentless"}
+                    </div>
+                  </div>
+                );
+              }
               // A collector installed by hand: nothing OneUptime manages.
               if (!isHostCollectorManaged(item)) {
                 return <TableEmptyValue screenReaderText="Installed by hand" />;

@@ -117,6 +117,65 @@ describe("CreatedFollowUpSteps", () => {
     expect(later.get("anythingElse")).toBeUndefined();
   });
 
+  /*
+   * What a step works out part-way through, and a run after one that fails
+   * or stops must find rather than work out again - what a record's on-call
+   * rules paged (#13626) - is kept at once, not with the next step done.
+   */
+  test("a value kept part-way through a step is saved at once - the step not done - for a run after one that fails", async () => {
+    const saved: Saved = [];
+    const steps: CreatedFollowUpSteps = stepsSaving(saved, {
+      done: ["privacy"],
+      values: { earlier: 1 },
+    });
+
+    await expect(
+      steps.run("paging", async () => {
+        await steps.keep("on-call rules paging", { observerPolicyIds: ["a"] });
+        throw new Error("The database is gone");
+      }),
+    ).rejects.toThrow("The database is gone");
+
+    expect(saved).toEqual([
+      {
+        done: ["privacy"],
+        values: {
+          earlier: 1,
+          "on-call rules paging": { observerPolicyIds: ["a"] },
+        },
+      },
+    ]);
+
+    const later: CreatedFollowUpSteps = stepsSaving([], saved[0]);
+    expect(later.isDone("paging")).toBe(false);
+    expect(later.get("on-call rules paging")).toEqual({
+      observerPolicyIds: ["a"],
+    });
+  });
+
+  test("a value kept where nothing is saved is still there for the steps after it", async () => {
+    const steps: CreatedFollowUpSteps = CreatedFollowUpSteps.here();
+
+    await steps.keep("on-call rules paging", { observerPolicyIds: [] });
+
+    expect(steps.get("on-call rules paging")).toEqual({
+      observerPolicyIds: [],
+    });
+  });
+
+  test("a value kept whose save fails is no error: a later run works it out again", async () => {
+    const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
+      save: async (): Promise<void> => {
+        throw new Error("Valkey is gone");
+      },
+    });
+
+    await expect(
+      steps.keep("on-call rules paging", { observerPolicyIds: [] }),
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
   test("a save that fails only means the step is done again by a later run: the run goes on", async () => {
     const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
       save: async (): Promise<void> => {

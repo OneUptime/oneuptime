@@ -3698,7 +3698,6 @@
   "Failed Job": "失败的任务",
   "Failed Jobs": "失败的任务",
   "Last error: {{error}}": "最后一个错误：{{error}}",
-  "Instance Overview": "实例概览",
   "Datastores": "数据存储",
   "Diagnostics": "诊断",
   "Maintenance": "维护",

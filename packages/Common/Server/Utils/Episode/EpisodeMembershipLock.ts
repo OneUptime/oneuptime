@@ -23,7 +23,8 @@ import logger, { LogAttributes } from "../Logger";
  *     (#13596);
  *   - the grouping engine opening a new episode, from before the episode
  *     exists - its id is picked first - until the incidents it opens it
- *     with are in it, and, when none of them could join it, until it is
+ *     with are in it and it is named after, and as severe as, those that
+ *     joined (#13624), and, when none of them could join it, until it is
  *     taken out again (#13596);
  *   - a new episode's paging, while it reads the episode back: so it pages
  *     one a rule opened only once the rule is done with it, and one that

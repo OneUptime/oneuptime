@@ -3698,7 +3698,6 @@
   "Failed Job": "Mislykket jobb",
   "Failed Jobs": "Mislykkede jobber",
   "Last error: {{error}}": "Siste feil: {{error}}",
-  "Instance Overview": "Oversikt over instansen",
   "Datastores": "Datalagre",
   "Diagnostics": "Diagnostikk",
   "Maintenance": "Vedlikehold",
