@@ -5790,6 +5790,7 @@
   "Cleared in the last 24 hours": "زالت خلال آخر 24 ساعة",
   "How to fix": "طريقة الإصلاح",
   "What to do": "ما يجب فعله",
+  "Components": "المكونات",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "احتاجت إلى إصلاح من {{start}} إلى {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "تحذير من {{start}} إلى {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "تحتاج إلى إصلاح منذ {{start}} ({{duration}}).",

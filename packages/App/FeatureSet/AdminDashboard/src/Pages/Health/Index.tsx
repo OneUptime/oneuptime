@@ -5,6 +5,7 @@ import EnterprisePluginPage, {
 } from "../../Enterprise/EnterprisePluginPage";
 import { EnterprisePluginComponent } from "../../Enterprise/EnterprisePlugins";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
+import HealthTiles from "../../Components/HealthTiles/HealthTiles";
 import { EnterpriseHealthNote } from "./EnterpriseHealthUpgrade";
 import HealthPage from "./HealthPage";
 import {
@@ -16,6 +17,7 @@ import InstallationHealthSummary, {
 } from "./InstallationHealthSummary";
 import MonitorOneUptimeLine from "./MonitorOneUptimeLine";
 import Route from "Common/Types/API/Route";
+import { InstallationHealthComponent } from "Common/Types/InstallationHealth/InstallationHealthComponents";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
@@ -27,8 +29,9 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  * whether live updates reach this browser, #12776), whose first line is the
  * verdict. What it found is handed to what is under it
  * (InstallationHealthFindingsContext, #12795), so the page says one thing:
- * the Enterprise Edition's live overview (the enterprise plugin) colours its
- * tiles by it.
+ * a tile for each part of OneUptime, coloured by the findings about it
+ * (HealthTiles, #13561), on every edition. The Enterprise Edition's live
+ * overview (the enterprise plugin) draws the same tiles with its figures.
  *
  * Nothing else (#13558). Each card that went deeper lives on the page it is
  * about, and a finding's title opens that page: the network check and the
@@ -45,6 +48,16 @@ const Health: FunctionComponent = (): ReactElement => {
   });
   const healthOverview: EnterprisePluginComponent | undefined =
     getAdminDashboardPlugins().HealthOverview;
+  /*
+   * Where the Valkey page draws only the Enterprise Edition's offer, its
+   * tile is no link: a tile is the way to what there is to see (#12785).
+   */
+  const unlinked: Array<InstallationHealthComponent> = isEnterprisePluginShown({
+    plugin: getAdminDashboardPlugins().HealthRedis,
+  })
+    ? []
+    : [InstallationHealthComponent.Valkey];
+  const tiles: ReactElement = <HealthTiles unlinked={unlinked} />;
 
   return (
     <HealthPage
@@ -58,9 +71,14 @@ const Health: FunctionComponent = (): ReactElement => {
         />
         <EnterprisePluginPage
           plugin={healthOverview}
+          // The same tiles while the Enterprise overview downloads.
+          loadingElement={tiles}
           renderUpsell={(): ReactElement => {
-            // Said at the end of the page instead, quietly.
-            return <></>;
+            /*
+             * The tiles, without the Enterprise Edition's figures: what it
+             * adds is said at the end of the page instead, quietly.
+             */
+            return tiles;
           }}
         />
         <footer

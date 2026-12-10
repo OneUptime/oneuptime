@@ -4950,9 +4950,7 @@ export default class InstallationHealthUtil {
    * The catalogue entry a finding is of: the longest id it is, or starts
    * with followed by "-", so "valkey-memory-queue" is a "valkey-memory".
    */
-  private static getCatalogueId(
-    id: string,
-  ): InstallationHealthFindingId | null {
+  public static getCatalogueId(id: string): InstallationHealthFindingId | null {
     let found: InstallationHealthFindingId | null = null;
 
     for (const candidate of Object.values(InstallationHealthFindingId)) {
