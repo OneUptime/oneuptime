@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` 决定每个 Pod 和卷的大小。`small` 为每个服务运行一个 Pod，适合一个团队或试用。`medium` 为每个服务运行两个 Pod，并开启自动伸缩，适合生产环境。使用 `scale: auto` 时，chart 会根据集群的节点在两者之间选择。[规模与容量规划](/docs/installation/sizing)说明了每种配置能保留多少遥测数据。没有 `scale` 时，每个服务运行一个 CPU 和内存都很少的 Pod，安装说明会指出这样会缺少什么。
+`scale` 决定每个 Pod 和卷的大小。`small` 为每个服务运行一个 Pod，适合一个团队或试用。`medium` 为每个服务运行两个 Pod，并开启自动伸缩，适合生产环境。使用 `scale: auto` 时，chart 会根据集群的节点在两者之间选择。[规模与容量规划](/docs/installation/sizing)说明了每种配置能保留多少遥测数据。没有 `scale` 时，每个服务运行一个 CPU 和内存都很少的 Pod，安装说明会指出这样会缺少什么。也可以让脚本读取你的集群并为你生成 `values.yaml`：参见[或者让 configure.sh 来生成](#或者让-configuresh-来生成)。
 
 然后安装 chart：
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **已生效的标志：** `kubectl get pods` 显示每个 Pod 都是 `Running`，并且该地址能打开 OneUptime。接下来的步骤见[自托管指南](/docs/installation/self-hosting-guide)：HTTPS、管理员账号，以及邮件、短信和电话。
 
 要在集群内部检查，运行 `helm test my-oneuptime --logs`。它会询问 OneUptime 自身出了什么问题，例如连不上的数据库或失败的迁移，并把每个问题连同修复方法一起打印出来。新服务器还没完成的设置步骤，例如邮件和 HTTPS，会被列出，但不会让测试失败。
+
+### 或者让 configure.sh 来生成
+
+`configure.sh` 会读取你的集群、询问与 Docker Compose 安装程序相同的问题，并为 chart 生成带注释的 `values.yaml`：
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+它会询问大家打开的地址、访问 OneUptime 的方式（chart 自带的负载均衡器、你的 ingress 控制器、你的 Gateway，或每个节点上的端口）、HTTPS 终止的位置（在带 Let's Encrypt 证书的 chart 网关处、在你的 ingress 控制器、Gateway 或代理处，还是不启用）、规模、是否使用你自己的数据库，以及是否由 GitOps 工具安装 chart。每个问题都会提供符合所读取集群情况的默认选项。
+
+它使用 `kubectl get` 读取 `kubectl` 当前上下文对应的集群，不会修改集群中的任何内容：
+
+- 节点，用来判断它们运行在哪个云上，以及 `scale: auto` 会根据节点选择哪种规模；
+- `LoadBalancer` Service 在该集群中能否获得地址：云厂商的负载均衡器、MetalLB 或 Cilium；
+- ingress 类、Gateway 以及 cert-manager 的 ClusterIssuer；
+- StorageClass：当没有默认项时，它会说明并列出可选的项；
+- 命名空间的 Pod Security 级别，以及集群是否为 OpenShift 或 GKE Autopilot；
+- 集群中是否已经运行了 KEDA 或 CloudNativePG；
+- 该地址的 DNS 解析结果。
+
+它写入的配置分别用一个词 `exposure` 和 `tls` 说明访问 OneUptime 的方式和 TLS 终止位置，并在每项设置旁附带注释。它会用 `helm template` 对照 chart 校验这些配置，然后输出用于以此配置安装 OneUptime 的 `helm upgrade --install` 命令。它不会询问任何密码，也不会将密码写入文件。你自己的数据库以及使用 `helm template` 渲染 chart 的 GitOps 工具需要 Secret；针对这些情况，它会生成 `oneuptime-secrets.sh`，其中包含首次安装前执行一次的 `kubectl create secret` 命令。
+
+要在不提问的情况下运行（例如在 CI 中），将 `ONEUPTIME_HOST` 及其他回答设为环境变量即可；`bash configure.sh --help` 会列出所有变量：
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+它需要 `kubectl`、`helm` 以及 bash 3.2 或更高版本（即 macOS 自带的 `/bin/bash`）。如果无法访问集群，它会仅根据你的回答生成配置。
 
 ### 创建管理员账号
 

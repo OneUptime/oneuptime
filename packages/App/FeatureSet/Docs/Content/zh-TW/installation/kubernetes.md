@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` 決定每個 Pod 和磁碟區的大小。`small` 為每個服務執行一個 Pod，適合單一團隊或試用。`medium` 為每個服務執行兩個 Pod 並啟用自動調整規模，適合正式環境。使用 `scale: auto` 時，chart 會依據你叢集的節點在兩者之間選擇。[規模與容量規劃](/docs/installation/sizing) 說明每種規模會保留多少遙測資料。沒有 `scale` 時，每個服務以很少的 CPU 和記憶體執行一個 Pod，安裝說明會指出這樣會少了什麼。
+`scale` 決定每個 Pod 和磁碟區的大小。`small` 為每個服務執行一個 Pod，適合單一團隊或試用。`medium` 為每個服務執行兩個 Pod 並啟用自動調整規模，適合正式環境。使用 `scale: auto` 時，chart 會依據你叢集的節點在兩者之間選擇。[規模與容量規劃](/docs/installation/sizing) 說明每種規模會保留多少遙測資料。沒有 `scale` 時，每個服務以很少的 CPU 和記憶體執行一個 Pod，安裝說明會指出這樣會少了什麼。也可以讓腳本讀取你的叢集並為你產生 `values.yaml`：請參閱[或者讓 configure.sh 來產生](#或者讓-configuresh-來產生)。
 
 然後安裝 chart：
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **已生效的標誌：** `kubectl get pods` 顯示每個 Pod 都是 `Running`，而且該位址能開啟 OneUptime。接下來的步驟請見[自架部署指南](/docs/installation/self-hosting-guide)：HTTPS、管理員帳號，以及電子郵件、簡訊和電話。
 
 要在叢集內部檢查，請執行 `helm test my-oneuptime --logs`。它會詢問 OneUptime 自身出了什麼問題，例如連不上的資料庫或失敗的遷移，並把每個問題連同修正方法一起印出來。新伺服器還沒完成的設定步驟，例如電子郵件和 HTTPS，會被列出，但不會讓測試失敗。
+
+### 或者讓 configure.sh 來產生
+
+`configure.sh` 會讀取你的叢集、詢問與 Docker Compose 安裝程式相同的問題，並為 chart 產生附註解的 `values.yaml`：
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+它會詢問大家開啟的位址、存取 OneUptime 的方式（chart 內建的負載平衡器、你的 ingress 控制器、你的 Gateway，或每個節點上的連接埠）、HTTPS 終止的位置（在具備 Let's Encrypt 憑證的 chart 閘道、你的 ingress 控制器、Gateway 或代理，或不啟用）、規模、是否使用你自己的資料庫，以及是否由 GitOps 工具安裝 chart。每個問題都會提供符合所讀取叢集環境的預設回答。
+
+它透過 `kubectl get` 讀取 `kubectl` 目前上下文對應的叢集，不會更改叢集中的任何內容：
+
+- 節點，用來判斷它們運行在哪個雲端，以及 `scale: auto` 會依節點選擇哪種規模；
+- `LoadBalancer` Service 在此叢集中能否取得位址：雲端業者的負載平衡器、MetalLB 或 Cilium；
+- ingress 類別、Gateway 與 cert-manager 的 ClusterIssuer；
+- StorageClass：當沒有預設值時，它會說明並提供現有選項；
+- 命名空間的 Pod Security 等級，以及叢集是否為 OpenShift 或 GKE Autopilot；
+- 叢集中是否已在執行 KEDA 或 CloudNativePG；
+- 該位址的 DNS 解析結果。
+
+它寫入的值分別以一個字詞 `exposure` 與 `tls` 表示大家如何連到 OneUptime 以及 TLS 在何處終止，並為每個設定加上註解。它會以 `helm template` 對照 chart 檢查這些值，然後輸出用來以此設定安裝 OneUptime 的 `helm upgrade --install` 指令。它不會詢問任何密碼，也不會將密碼寫入檔案。你自己的資料庫，以及以 `helm template` 轉譯 chart 的 GitOps 工具，都需要 Secret；針對這些情況，它會產生 `oneuptime-secrets.sh`，包含首次安裝前執行一次的 `kubectl create secret` 指令。
+
+若要在不提問的情況下執行（例如在 CI 中），將 `ONEUPTIME_HOST` 與其他回答設為環境變數即可；`bash configure.sh --help` 會列出所有變數：
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+它需要 `kubectl` 與 `helm`，以及 bash 3.2 或更新版本，也就是 macOS 內建的 `/bin/bash`。若沒有可連線的叢集，它會僅依據你的回答寫入設定值。
 
 ### 建立管理員帳號
 

@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` dimensjonerer hver pod og hvert volum. `small` kjører én pod av hver tjeneste, for ett team eller en prøveperiode. `medium` kjører to av hver, med autoskalering, for produksjon. Med `scale: auto` velger chartet mellom de to ut fra nodene i klyngen. [Dimensjonering](/docs/installation/sizing) sier hvor mye telemetri hver av dem beholder. Uten `scale` kjører hver tjeneste én pod med lite CPU og minne, og installasjonsnotatene sier hva det utelater.
+`scale` dimensjonerer hver pod og hvert volum. `small` kjører én pod av hver tjeneste, for ett team eller en prøveperiode. `medium` kjører to av hver, med autoskalering, for produksjon. Med `scale: auto` velger chartet mellom de to ut fra nodene i klyngen. [Dimensjonering](/docs/installation/sizing) sier hvor mye telemetri hver av dem beholder. Uten `scale` kjører hver tjeneste én pod med lite CPU og minne, og installasjonsnotatene sier hva det utelater. Eller la et skript lese klyngen din og skrive `values.yaml` for deg: se [Eller la configure.sh skrive den](#eller-la-configuresh-skrive-den).
 
 Installer deretter chartet:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **Det virket når** `kubectl get pods` viser hver pod som `Running` og adressen åpner OneUptime. [Selv-hosting-veiledning](/docs/installation/self-hosting-guide) fortsetter derfra: HTTPS, administratorkontoen, og e-post, SMS og anrop.
 
 For å sjekke det fra innsiden av klyngen kjører du `helm test my-oneuptime --logs`. Den spør OneUptime hva som er galt med det, for eksempel en database det ikke når, eller en migrering som feilet, og skriver ut hvert problem med løsningen. Oppsettstegene en ny server fortsatt har åpne, som e-post og HTTPS, blir listet opp og får ikke testen til å feile.
+
+### Eller la configure.sh skrive den
+
+`configure.sh` leser klyngen din, stiller de samme spørsmålene som Docker Compose-installasjonsprogrammet og skriver en kommentert `values.yaml` for chartet:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+Det spør om adressen folk åpner; hvordan de når OneUptime (chartets egen lastbalanserer, din ingress-kontroller, din Gateway eller en port på hver node); hvor HTTPS slutter (ved chartets gateway med et sertifikat fra Let's Encrypt, ved din ingress-kontroller, Gateway eller proxy, eller ingen steder); størrelsen; dine egne databaser, hvis noen; og om et GitOps-verktøy installerer chartet. Hvert spørsmål foreslår svaret som passer klyngen det leste.
+
+Det leser klyngen i `kubectl`s gjeldende kontekst med `kubectl get` og endrer ingenting der:
+
+- nodene, for å se hvilken sky de kjører i og hva `scale: auto` ville valgt ut fra dem;
+- om en `LoadBalancer`-Service får en adresse der: en skys lastbalanserere, MetalLB eller Cilium;
+- ingress-klassene, Gateways og cert-managers ClusterIssuers;
+- StorageClasses: når ingen er standard, sier det fra og foreslår dem som finnes;
+- navnerommets Pod Security-nivå, og om klyngen er OpenShift eller GKE Autopilot;
+- om KEDA eller CloudNativePG allerede kjører der;
+- hva adressen slås opp til.
+
+Verdiene det skriver angir hvordan folk når OneUptime og hvor TLS slutter med ett ord hver, `exposure` og `tls`, med en kommentar til hver innstilling. Det sjekker dem mot chartet med `helm template` og skriver deretter ut `helm upgrade --install`-kommandoen som installerer OneUptime med dem. Det spør ikke om noe passord og skriver ingen til en fil. Dine egne databaser, og et GitOps-verktøy som rendrer chartet med `helm template`, trenger Secrets, og for dem skriver det `oneuptime-secrets.sh`, med `kubectl create secret`-kommandoene som skal kjøres én gang før den første installasjonen.
+
+For å kjøre det uten spørsmål, for eksempel i CI, sett `ONEUPTIME_HOST` og ethvert annet svar som en variabel; `bash configure.sh --help` lister dem opp:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+Det krever `kubectl` og `helm`, og bash 3.2 eller nyere, macOS sin `/bin/bash`. Uten en klynge det kan nå, skriver det verdiene ut fra svarene dine alene.
 
 ### Opprett administratorkontoen
 
