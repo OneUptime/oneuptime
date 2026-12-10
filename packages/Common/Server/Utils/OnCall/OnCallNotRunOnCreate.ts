@@ -29,6 +29,13 @@ export type OnCallNotRunRecord =
   | { incidentEpisodeId: ObjectID };
 
 /*
+ * How the line opens: what a later run of the record's paging step looks for
+ * in its feed, so that the line is written once however often that step
+ * runs (hasFeedItem, #13554).
+ */
+export const ON_CALL_NOT_RUN_FEED_TITLE: string = "No one was paged.";
+
+/*
  * What an incident, alert or episode created already acknowledged or
  * resolved says in its feed instead of paging (StartingStage): one plain
  * line, naming the on-call policies that were not run, so "why was nobody
@@ -39,6 +46,12 @@ export type OnCallNotRunRecord =
  *
  * A record with no on-call policy - none picked, none added by a rule - says
  * nothing: there was nobody to page.
+ *
+ * The record's paging step claims the start of its on-call policies before
+ * it writes the line (OnCallPoliciesStart), and its follow-up job runs that
+ * step again when a run of it stops or fails. So a run that finds the start
+ * claimed asks the feed whether the line is in (hasFeedItem) before it
+ * writes it, and a write that fails throws, failing the step (#13554).
  */
 export default class OnCallNotRunOnCreate {
   /*
@@ -46,6 +59,9 @@ export default class OnCallNotRunOnCreate {
    * paging would have written one. It stays on the record and is not posted
    * to Slack or Microsoft Teams - nobody there is being called to act.
    * Nothing is written when the record lists no policy that still exists.
+   * Throws when the line could not be written, rather than going on without
+   * it: the record's paging step fails with it, and its follow-up job runs
+   * that step again (#13554).
    */
   public static async createFeedItem(data: {
     record: OnCallNotRunRecord;
@@ -74,6 +90,7 @@ export default class OnCallNotRunOnCreate {
         incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
         displayColor: Gray500,
         feedInfoInMarkdown: feedInfoInMarkdown,
+        throwIfNotWritten: true,
       });
       return;
     }
@@ -85,6 +102,7 @@ export default class OnCallNotRunOnCreate {
         alertFeedEventType: AlertFeedEventType.OnCallPolicy,
         displayColor: Gray500,
         feedInfoInMarkdown: feedInfoInMarkdown,
+        throwIfNotWritten: true,
       });
       return;
     }
@@ -96,6 +114,7 @@ export default class OnCallNotRunOnCreate {
         alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
         displayColor: Gray500,
         feedInfoInMarkdown: feedInfoInMarkdown,
+        throwIfNotWritten: true,
       });
       return;
     }
@@ -106,7 +125,98 @@ export default class OnCallNotRunOnCreate {
       incidentEpisodeFeedEventType: IncidentEpisodeFeedEventType.OnCallPolicy,
       displayColor: Gray500,
       feedInfoInMarkdown: feedInfoInMarkdown,
+      throwIfNotWritten: true,
     });
+  }
+
+  /*
+   * Whether the record's feed has the line already: asked by a run of its
+   * paging step that finds the start of its on-call policies claimed by an
+   * earlier run (OnCallPoliciesStart), which may have stopped - or failed to
+   * write the line - between the two (#13554). Its own on-call entries are
+   * read, by the words the line opens with, as OneUptime. Throws on a failed
+   * read: the follow-up job runs the step again.
+   */
+  public static async hasFeedItem(data: {
+    record: OnCallNotRunRecord;
+    projectId: ObjectID;
+  }): Promise<boolean> {
+    const record: OnCallNotRunRecord = data.record;
+
+    if ("incidentId" in record) {
+      return Boolean(
+        await IncidentFeedService.findOneBy({
+          query: {
+            incidentId: record.incidentId,
+            projectId: data.projectId,
+            incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
+            feedInfoInMarkdown: QueryHelper.search(ON_CALL_NOT_RUN_FEED_TITLE),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        }),
+      );
+    }
+
+    if ("alertId" in record) {
+      return Boolean(
+        await AlertFeedService.findOneBy({
+          query: {
+            alertId: record.alertId,
+            projectId: data.projectId,
+            alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+            feedInfoInMarkdown: QueryHelper.search(ON_CALL_NOT_RUN_FEED_TITLE),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        }),
+      );
+    }
+
+    if ("alertEpisodeId" in record) {
+      return Boolean(
+        await AlertEpisodeFeedService.findOneBy({
+          query: {
+            alertEpisodeId: record.alertEpisodeId,
+            projectId: data.projectId,
+            alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
+            feedInfoInMarkdown: QueryHelper.search(ON_CALL_NOT_RUN_FEED_TITLE),
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        }),
+      );
+    }
+
+    return Boolean(
+      await IncidentEpisodeFeedService.findOneBy({
+        query: {
+          incidentEpisodeId: record.incidentEpisodeId,
+          projectId: data.projectId,
+          incidentEpisodeFeedEventType:
+            IncidentEpisodeFeedEventType.OnCallPolicy,
+          feedInfoInMarkdown: QueryHelper.search(ON_CALL_NOT_RUN_FEED_TITLE),
+        },
+        select: {
+          _id: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+    );
   }
 
   // How the record's own feed names it: either kind of episode is an episode.
@@ -147,7 +257,7 @@ export default class OnCallNotRunOnCreate {
     const stateWord: string =
       data.stage === StartingStage.Resolved ? "resolved" : "acknowledged";
 
-    return mdText`📞 **No one was paged.** This ${data.noun} was created already ${stateWord}, so its on-call ${isOne ? "policy" : "policies"} ${listed} ${isOne ? "was" : "were"} not run.`;
+    return mdText`📞 **${ON_CALL_NOT_RUN_FEED_TITLE}** This ${data.noun} was created already ${stateWord}, so its on-call ${isOne ? "policy" : "policies"} ${listed} ${isOne ? "was" : "were"} not run.`;
   }
 
   /*
