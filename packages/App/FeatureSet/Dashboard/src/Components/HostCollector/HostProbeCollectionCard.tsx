@@ -70,7 +70,7 @@ export function getProbeStatusPillClassName(
   status: HostCollectionStatus | undefined,
 ): string {
   switch (status) {
-    case HostCollectionStatus.Collecting:
+    case HostCollectionStatus.Succeeded:
       return "inline-flex items-center rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700";
     case HostCollectionStatus.Pending:
       return "inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700";
@@ -87,7 +87,7 @@ export function getProbeStatusLabel(
   status: HostCollectionStatus | undefined,
 ): string {
   switch (status) {
-    case HostCollectionStatus.Collecting:
+    case HostCollectionStatus.Succeeded:
       return "Collecting";
     case HostCollectionStatus.Pending:
       return "Pending";
@@ -483,6 +483,7 @@ const HostProbeCollectionCard: FunctionComponent<
         buttons={[
           {
             title: "Try Again",
+            icon: IconProp.Refresh,
             buttonStyle: ButtonStyleType.OUTLINE,
             isLoading: isBusy,
             onClick: () => {
@@ -491,6 +492,7 @@ const HostProbeCollectionCard: FunctionComponent<
           },
           {
             title: "Switch to Collector",
+            icon: IconProp.Server,
             buttonStyle: ButtonStyleType.NORMAL,
             isLoading: isBusy,
             onClick: () => {
