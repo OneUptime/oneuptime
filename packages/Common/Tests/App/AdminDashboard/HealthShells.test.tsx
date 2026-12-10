@@ -739,12 +739,21 @@ describe("Health > Diagnostic Logs", () => {
 describe("Health > Overview (the landing page)", () => {
   const expectOnlyWhatNeedsAttention: () => Promise<void> =
     async (): Promise<void> => {
-      expect(
-        await screen.findByTestId("installation-health"),
-      ).toBeInTheDocument();
-      expect(screen.getByTestId("health-landing-footer")).toHaveTextContent(
-        MONITOR_ONEUPTIME_COPY.title,
+      const card: HTMLElement = await screen.findByTestId(
+        "installation-health",
       );
+      const footer: HTMLElement = screen.getByTestId("health-landing-footer");
+
+      // The verdict opens the page (#13559).
+      expect(screen.getByTestId("page").firstElementChild).toBe(card);
+      expect(footer).toHaveTextContent(MONITOR_ONEUPTIME_COPY.title);
+      // The doctor's command opens the footer, and is not in the card.
+      expect(footer.firstElementChild).toBe(
+        within(footer).getByTestId("installation-health-description"),
+      );
+      expect(
+        within(card).queryByTestId("installation-health-description"),
+      ).toBeNull();
 
       // The cards that went deeper are on the pages they are about (#13558).
       for (const card of [

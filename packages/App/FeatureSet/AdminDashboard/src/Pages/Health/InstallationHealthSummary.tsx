@@ -9,6 +9,7 @@ import {
   formatHistoryMoment,
   readFindingsHistory,
 } from "./FindingsHistoryData";
+import HealthVerdictBand, { HealthVerdictTone } from "./HealthVerdictBand";
 import HistoryPeriodRow from "./HistoryPeriodRow";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
@@ -66,9 +67,8 @@ import {
   TemplateValues,
   translationKey,
 } from "Common/Types/Translator";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Card from "Common/UI/Components/Card/Card";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ErrorMessageText from "Common/UI/Components/ErrorMessage/ErrorMessageText";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
@@ -113,6 +113,12 @@ import React, {
  * days, and what cleared in the last 24 hours, so a finding that came and
  * went overnight is still on the page in the morning.
  *
+ * The verdict opens the card, in a band of its colour (#13559,
+ * HealthVerdictBand): red while something needs fixing, amber while
+ * something is to watch or a check could not run, green when all is
+ * well, grey before the first answer or when none came. The doctor's
+ * command is at the foot of the page (InstallationHealthDoctorLine).
+ *
  * Beside the server's findings, the ones only this browser can make
  * (BrowserHealthFindings): where the page was opened, against HOST and
  * HTTP_PROTOCOL (#12777), and, on the Health page, whether live updates
@@ -131,10 +137,12 @@ export const INSTALLATION_HEALTH_COPY: {
   loadFailed: string;
   readTheGuide: string;
   recheck: string;
+  tryAgain: string;
   checkedAt: string;
   needFixing: { one: string; other: string };
   toWatch: { one: string; other: string };
 } = {
+  // The card's name, said by a screen reader: its band says the verdict (#13559).
   title: translationKey("What needs attention"),
   description: translationKey(
     "Checked every 5 minutes, worst first. On the server, npm run doctor also checks the containers, the address and the certificate.",
@@ -148,10 +156,12 @@ export const INSTALLATION_HEALTH_COPY: {
   loadFailed: translationKey("What needs attention could not be read."),
   readTheGuide: translationKey("Read the guide"),
   recheck: translationKey("Re-check"),
+  // Reads it again, when the answer could not be read.
+  tryAgain: translationKey("Try again"),
   checkedAt: translationKey("Checked {{time}}"),
   /*
-   * The verdict, the card's first line when something is listed (#12795):
-   * "2 need fixing · 1 to watch".
+   * The verdict, the band's headline when something is listed (#12795,
+   * #13559): "2 need fixing · 1 to watch".
    */
   needFixing: {
     one: "{{count}} needs fixing",
@@ -211,6 +221,31 @@ export const getInstallationHealthDescription: (
       })
     : INSTALLATION_HEALTH_COPY.description;
 };
+
+/*
+ * How What needs attention is checked, and the command that checks the
+ * server from its shell (#12793): a hint for a day the Admin Dashboard
+ * will not open, so at the foot of the page, under everything that says
+ * how this server is doing (#13559). The command is drawn as one, with a
+ * copy button (#7539), in the reader's language around it.
+ */
+export const InstallationHealthDoctorLine: FunctionComponent =
+  (): ReactElement => {
+    const translator: Translator = useTranslator();
+
+    return (
+      <p
+        className="break-words text-sm text-gray-500"
+        data-testid="installation-health-description"
+      >
+        <WhereToLookWords
+          text={translator.translateTemplate(
+            getInstallationHealthDescription(getPageServerInstallKind()),
+          )}
+        />
+      </p>
+    );
+  };
 
 /*
  * The card's state: still loading, the answer, or a read that failed, with
@@ -875,307 +910,335 @@ const InstallationHealthSummary: FunctionComponent<
         )
       : null;
 
-  return (
-    <Card
-      title={INSTALLATION_HEALTH_COPY.title}
-      description={
-        /*
-         * The doctor's command drawn as one, with a copy button (#7539), in
-         * the reader's language around it.
-         */
-        <p data-testid="installation-health-description">
-          <WhereToLookWords
-            text={translator.translateTemplate(
-              getInstallationHealthDescription(getPageServerInstallKind()),
-            )}
-          />
-        </p>
-      }
-      buttons={[
-        {
-          title: INSTALLATION_HEALTH_COPY.recheck,
-          icon: IconProp.Refresh,
-          buttonStyle: ButtonStyleType.OUTLINE,
-          isLoading: isRechecking,
-          disabled: state.kind === "loading" || isRechecking,
-          onClick: handleRecheck,
-        },
-      ]}
-    >
-      <div data-testid="installation-health">
-        {state.kind === "loading" ? (
-          <div data-testid="installation-health-skeleton">
-            <DetailListSkeleton fields={3} columns={1} />
-          </div>
-        ) : state.kind === "failed" ? (
-          /*
-           * What failed, then the server's own answer: why and what to do,
-           * and for a failure nobody explained, its reference and where to
-           * look. Try again reads it again. Below it, what this browser
-           * found itself, which is often why.
-           */
-          <div className="space-y-3">
-            <ErrorMessage
-              message={state.message}
-              whatFailed={translator.translateTemplate(
+  // The verdict's colour: red for what is broken only (#13559).
+  const tone: HealthVerdictTone =
+    state.kind !== "answer"
+      ? HealthVerdictTone.Unknown
+      : fixCount > 0
+        ? HealthVerdictTone.NeedsFixing
+        : isAllRight
+          ? HealthVerdictTone.AllRight
+          : HealthVerdictTone.ToWatch;
+
+  const recheckButton: ReactElement = (
+    <Button
+      title={INSTALLATION_HEALTH_COPY.recheck}
+      icon={IconProp.Refresh}
+      buttonStyle={ButtonStyleType.OUTLINE}
+      isLoading={isRechecking}
+      disabled={state.kind === "loading" || isRechecking}
+      onClick={handleRecheck}
+      dataTestId="installation-health-recheck"
+    />
+  );
+
+  // When the answer was checked, then Re-check: at the verdict's end.
+  const checkedAndRecheck: ReactElement = (
+    <>
+      {checkedAtText ? (
+        <span data-testid="installation-health-checked-at">
+          {translator.translateTemplate(INSTALLATION_HEALTH_COPY.checkedAt, {
+            time: checkedAtText,
+          })}
+        </span>
+      ) : (
+        <></>
+      )}
+      {recheckButton}
+    </>
+  );
+
+  const getVerdictBand: () => ReactElement = (): ReactElement => {
+    if (state.kind === "loading") {
+      /*
+       * The verdict's shape, and Re-check, which waits for the first answer:
+       * the same button as once it came.
+       */
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.Unknown}
+          aside={checkedAndRecheck}
+        />
+      );
+    }
+
+    if (state.kind === "failed") {
+      /*
+       * What failed, then the server's own answer: why and what to do, and
+       * for a failure nobody explained, its reference and where to look.
+       * Try again reads it again. A page that was no answer at all (a
+       * proxy's) is said by the headline alone. Below the band, what this
+       * browser found itself, which is often why.
+       */
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.Unknown}
+          headline={
+            <span data-testid="installation-health-load-failed">
+              {translator.translateTemplate(
                 INSTALLATION_HEALTH_COPY.loadFailed,
               )}
-              onRefreshClick={handleRecheck}
+            </span>
+          }
+        >
+          {state.message === INSTALLATION_HEALTH_COPY.loadError ? (
+            <></>
+          ) : (
+            <ErrorMessageText message={state.message} hideWhatFailed={true} />
+          )}
+          <div className="mt-3">
+            <Button
+              title={INSTALLATION_HEALTH_COPY.tryAgain}
+              icon={IconProp.Refresh}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              onClick={handleRecheck}
+              dataTestId="refresh-button"
             />
-            {findings.length > 0 ? (
-              <FindingList findings={findings} onActed={handleRecheck} />
-            ) : (
-              <></>
-            )}
           </div>
-        ) : isAllRight ? (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                className="flex items-center gap-2 text-sm text-gray-700"
-                data-testid="installation-health-all-right"
-              >
-                <Icon
-                  icon={IconProp.CheckCircle}
-                  size={SizeProp.Regular}
-                  className="h-5 w-5 flex-shrink-0 text-green-500"
-                />
-                {translator.translateTemplate(
-                  INSTALLATION_HEALTH_COPY.allRight,
-                )}
-              </div>
-              {checkedAtText ? (
+        </HealthVerdictBand>
+      );
+    }
+
+    if (isAllRight) {
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.AllRight}
+          headline={
+            <span data-testid="installation-health-all-right">
+              {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
+            </span>
+          }
+          aside={checkedAndRecheck}
+        />
+      );
+    }
+
+    /*
+     * The verdict (#12795): how many need fixing and how many to watch, and
+     * under it since when something has. Nothing found while some checks
+     * could not run says so instead (#12759).
+     */
+    return (
+      <HealthVerdictBand
+        tone={tone}
+        dataTestId="installation-health-verdict"
+        dataLevel={
+          fixCount > 0
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn
+        }
+        headline={
+          fixCount + warnCount === 0 ? (
+            <UncheckedSummary answer={state.answer} />
+          ) : (
+            /*
+             * Each count wraps as one piece on a phone, never "3 to" then
+             * "watch". The spaces either side of the mark are read, so a
+             * screen reader says the counts apart; the mark is not.
+             */
+            <>
+              {fixCount > 0 ? (
                 <span
-                  className="text-xs text-gray-500"
-                  data-testid="installation-health-checked-at"
+                  className="inline-block text-red-700"
+                  data-testid="installation-health-fix-count"
                 >
-                  {translator.translateTemplate(
-                    INSTALLATION_HEALTH_COPY.checkedAt,
-                    {
-                      time: checkedAtText,
-                    },
+                  {translator.translatePlural(
+                    INSTALLATION_HEALTH_COPY.needFixing,
+                    fixCount,
                   )}
                 </span>
               ) : (
                 <></>
               )}
+              {fixCount > 0 && warnCount > 0 ? (
+                <>
+                  {" "}
+                  <span
+                    aria-hidden="true"
+                    className="font-normal text-gray-400"
+                  >
+                    <InlineSeparator markOnly={true} />
+                  </span>{" "}
+                </>
+              ) : (
+                <></>
+              )}
+              {warnCount > 0 ? (
+                <span
+                  className="inline-block text-amber-700"
+                  data-testid="installation-health-warn-count"
+                >
+                  {translator.translatePlural(
+                    INSTALLATION_HEALTH_COPY.toWatch,
+                    warnCount,
+                  )}
+                </span>
+              ) : (
+                <></>
+              )}
+            </>
+          )
+        }
+        aside={checkedAndRecheck}
+      >
+        {firstOpenedAt ? (
+          <span data-testid="installation-health-verdict-since">
+            {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+              time: formatHistoryMoment(firstOpenedAt),
+              duration: formatHistoryDuration(
+                Math.max(
+                  0,
+                  Math.floor(
+                    (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
+                  ),
+                ),
+              ),
+            })}
+          </span>
+        ) : null}
+      </HealthVerdictBand>
+    );
+  };
+
+  /*
+   * What is under the verdict: the findings, worst first, then what the
+   * scheduled doctor found, what cleared in the last 24 hours and the way
+   * to the last 30 days. A failed read with nothing this browser found has
+   * nothing under it.
+   */
+  const hasBody: boolean = state.kind !== "failed" || findings.length > 0;
+
+  return (
+    <section
+      className="mb-5 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+      aria-label={translator.translateTemplate(INSTALLATION_HEALTH_COPY.title)}
+      aria-busy={state.kind === "loading" || isRechecking}
+      data-testid="installation-health"
+    >
+      {getVerdictBand()}
+      {hasBody ? (
+        <div className="px-5 py-5 md:px-6">
+          {state.kind === "loading" ? (
+            <div data-testid="installation-health-skeleton">
+              <DetailListSkeleton fields={3} columns={1} />
             </div>
-            {infoFindings.length > 0 ? (
+          ) : state.kind === "failed" ? (
+            <FindingList findings={findings} onActed={handleRecheck} />
+          ) : isAllRight ? (
+            infoFindings.length > 0 ? (
               <FindingList findings={infoFindings} />
             ) : (
               <></>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {/*
-               * The verdict, in one line (#12795): how many need fixing and
-               * how many to watch, red while anything needs fixing, and
-               * since when something has.
-               */}
-              <div
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"
-                data-testid="installation-health-verdict"
-                data-level={
-                  fixCount > 0
-                    ? InstallationHealthLevel.Fix
-                    : InstallationHealthLevel.Warn
-                }
-              >
-                {/* Nothing found, and some checks could not run (#12759). */}
-                {fixCount + warnCount === 0 ? (
-                  <UncheckedSummary answer={state.answer} />
-                ) : (
-                  <Icon
-                    icon={
-                      fixCount > 0
-                        ? IconProp.CircleClose
-                        : IconProp.ExclaimationCircle
-                    }
-                    size={SizeProp.Regular}
-                    className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
-                  />
+            )
+          ) : /* What only the scheduled doctor found is listed under its views, below. */
+          listed.own.length > 0 || (state.answer.unchecked || []).length > 0 ? (
+            <FindingList
+              findings={listed.own}
+              history={record}
+              now={now}
+              after={<UncheckedRows answer={state.answer} />}
+              onActed={handleRecheck}
+            />
+          ) : (
+            <></>
+          )}
+          {state.kind === "answer" && state.answer.selfHeartbeat ? (
+            <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
+          ) : (
+            <></>
+          )}
+          <HostChecksGroups
+            lines={hostChecksLines}
+            bySource={listed.bySource}
+            renderFindings={(
+              viewFindings: Array<InstallationHealthFinding>,
+            ): ReactElement => {
+              return (
+                <FindingList
+                  findings={viewFindings}
+                  history={record}
+                  now={now}
+                  onActed={handleRecheck}
+                />
+              );
+            }}
+          />
+          {clearedRecently.length > 0 ? (
+            <div
+              className="mt-4 space-y-2 border-t border-gray-100 pt-4"
+              data-testid="installation-health-cleared"
+            >
+              <h3 className="text-sm font-semibold text-gray-900">
+                {translator.translateTemplate(
+                  FINDINGS_HISTORY_COPY.clearedRecently,
                 )}
-                {fixCount > 0 ? (
-                  <span
-                    className="font-semibold text-red-700"
-                    data-testid="installation-health-fix-count"
-                  >
-                    {translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.needFixing,
-                      fixCount,
-                    )}
-                  </span>
-                ) : (
-                  <></>
+              </h3>
+              <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+                {clearedRecently.map(
+                  (period: InstallationHealthHistoryPeriod): ReactElement => {
+                    return (
+                      <HistoryPeriodRow
+                        key={`${period.findingKey}-${period.openedAt}`}
+                        period={period}
+                        now={now}
+                        words={translator.translateTemplate(
+                          period.worstFinding.words,
+                          getReaderValues(period.worstFinding),
+                        )}
+                        dataTestId="installation-health-cleared-period"
+                      >
+                        <ChangedShortlyBefore
+                          changes={
+                            record
+                              ? getInstanceChangesShortlyBefore({
+                                  changes: record.changes,
+                                  at: period.openedAt,
+                                })
+                              : []
+                          }
+                        />
+                      </HistoryPeriodRow>
+                    );
+                  },
                 )}
-                {fixCount > 0 && warnCount > 0 ? (
-                  <span aria-hidden="true" className="text-gray-400">
-                    <InlineSeparator markOnly={true} />
-                  </span>
-                ) : (
-                  <></>
-                )}
-                {warnCount > 0 ? (
-                  <span
-                    className="font-semibold text-amber-700"
-                    data-testid="installation-health-warn-count"
-                  >
-                    {translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.toWatch,
-                      warnCount,
-                    )}
-                  </span>
-                ) : (
-                  <></>
-                )}
-                {firstOpenedAt ? (
-                  <span
-                    className="text-xs text-gray-500"
-                    data-testid="installation-health-verdict-since"
-                  >
-                    {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
-                      time: formatHistoryMoment(firstOpenedAt),
-                      duration: formatHistoryDuration(
-                        Math.max(
-                          0,
-                          Math.floor(
-                            (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
-                          ),
-                        ),
-                      ),
-                    })}
-                  </span>
-                ) : (
-                  <></>
-                )}
-              </div>
-              {checkedAtText ? (
-                <span
-                  className="text-xs text-gray-500"
-                  data-testid="installation-health-checked-at"
+              </ul>
+            </div>
+          ) : (
+            <></>
+          )}
+          {state.kind === "answer" ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              {notRecordedSince ? (
+                <p
+                  className="text-xs text-amber-700"
+                  data-testid="installation-health-not-recorded"
                 >
                   {translator.translateTemplate(
-                    INSTALLATION_HEALTH_COPY.checkedAt,
-                    {
-                      time: checkedAtText,
-                    },
+                    FINDINGS_HISTORY_COPY.notRecordedSince,
+                    { time: formatHistoryMoment(notRecordedSince) },
                   )}
-                </span>
+                </p>
               ) : (
-                <></>
+                <span />
               )}
-            </div>
-            {/* What only the scheduled doctor found is listed under its views, below. */}
-            {listed.own.length > 0 ||
-            (state.answer.unchecked || []).length > 0 ? (
-              <FindingList
-                findings={listed.own}
-                history={record}
-                now={now}
-                after={<UncheckedRows answer={state.answer} />}
-                onActed={handleRecheck}
-              />
-            ) : (
-              <></>
-            )}
-          </div>
-        )}
-        {state.kind === "answer" && state.answer.selfHeartbeat ? (
-          <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
-        ) : (
-          <></>
-        )}
-        <HostChecksGroups
-          lines={hostChecksLines}
-          bySource={listed.bySource}
-          renderFindings={(
-            viewFindings: Array<InstallationHealthFinding>,
-          ): ReactElement => {
-            return (
-              <FindingList
-                findings={viewFindings}
-                history={record}
-                now={now}
-                onActed={handleRecheck}
-              />
-            );
-          }}
-        />
-        {clearedRecently.length > 0 ? (
-          <div
-            className="mt-4 space-y-2 border-t border-gray-100 pt-4"
-            data-testid="installation-health-cleared"
-          >
-            <h3 className="text-sm font-semibold text-gray-900">
-              {translator.translateTemplate(
-                FINDINGS_HISTORY_COPY.clearedRecently,
-              )}
-            </h3>
-            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {clearedRecently.map(
-                (period: InstallationHealthHistoryPeriod): ReactElement => {
-                  return (
-                    <HistoryPeriodRow
-                      key={`${period.findingKey}-${period.openedAt}`}
-                      period={period}
-                      now={now}
-                      words={translator.translateTemplate(
-                        period.worstFinding.words,
-                        getReaderValues(period.worstFinding),
-                      )}
-                      dataTestId="installation-health-cleared-period"
-                    >
-                      <ChangedShortlyBefore
-                        changes={
-                          record
-                            ? getInstanceChangesShortlyBefore({
-                                changes: record.changes,
-                                at: period.openedAt,
-                              })
-                            : []
-                        }
-                      />
-                    </HistoryPeriodRow>
-                  );
-                },
-              )}
-            </ul>
-          </div>
-        ) : (
-          <></>
-        )}
-        {state.kind === "answer" ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-            {notRecordedSince ? (
-              <p
-                className="text-xs text-amber-700"
-                data-testid="installation-health-not-recorded"
-              >
-                {translator.translateTemplate(
-                  FINDINGS_HISTORY_COPY.notRecordedSince,
-                  { time: formatHistoryMoment(notRecordedSince) },
+              <Link
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.HEALTH_HISTORY] as Route,
                 )}
-              </p>
-            ) : (
-              <span />
-            )}
-            <Link
-              to={RouteUtil.populateRouteParams(
-                RouteMap[PageMap.HEALTH_HISTORY] as Route,
-              )}
-              className="text-sm text-indigo-600 hover:underline"
-              dataTestId="installation-health-see-history"
-            >
-              {translator.translateTemplate(FINDINGS_HISTORY_COPY.seeHistory)}
-            </Link>
-          </div>
-        ) : (
-          <></>
-        )}
-      </div>
-    </Card>
+                className="text-sm text-indigo-600 hover:underline"
+                dataTestId="installation-health-see-history"
+              >
+                {translator.translateTemplate(FINDINGS_HISTORY_COPY.seeHistory)}
+              </Link>
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+    </section>
   );
 };
 
