@@ -1,3 +1,4 @@
+import { isCaretInSight } from "./InSight";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
   SuggestionMenuState,
@@ -35,6 +36,13 @@ import React, {
  * editor to anything else, puts it away as Escape does; and nothing in
  * front of the editor - a dialog, a menu - has it drawn over it. It stayed
  * up over the Version History dialog a press on the page had opened.
+ *
+ * And it is drawn while its "/" or "@" can be seen (#13602; InSight): once
+ * the page, or the box the editor scrolls in, has taken them out of sight -
+ * past the window's edge, under the full-screen view's bar, under the
+ * page's sticky header - it is hidden, and it comes back with them, its
+ * pick as it was. It stayed up over words it had nothing to do with. An
+ * Escape while it is hidden is the page's, and puts it away on its way.
  */
 
 export interface ComponentProps<T> {
@@ -96,9 +104,22 @@ const SuggestionMenu: <T>(props: ComponentProps<T>) => ReactElement = <T,>(
   const listRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
   const [, setRevision] = useState<number>(0);
   const owner: HTMLElement | null = state.owner;
+  const caret: SuggestionCaretRect | null = state.isOpen
+    ? state.getCaret?.() || state.caret
+    : null;
+  const isCaretSeen: boolean = Boolean(
+    caret && (!owner || isCaretInSight(caret, owner)),
+  );
 
-  // The item picked stays in view as the arrows move through a long list.
+  /*
+   * The item picked stays in view as the arrows move through a long list:
+   * once the list can be seen, so a hidden one scrolls nothing.
+   */
   useEffect(() => {
+    if (!isCaretSeen) {
+      return;
+    }
+
     const selected: Element | null | undefined = listRef.current?.querySelector(
       "[aria-selected='true']",
     );
@@ -109,7 +130,7 @@ const SuggestionMenu: <T>(props: ComponentProps<T>) => ReactElement = <T,>(
     ) {
       (selected as HTMLElement).scrollIntoView({ block: "nearest" });
     }
-  }, [state.selectedIndex, state.items]);
+  }, [state.selectedIndex, state.items, isCaretSeen]);
 
   /*
    * Drawn again where the caret may have moved without the editor saying
@@ -197,6 +218,52 @@ const SuggestionMenu: <T>(props: ComponentProps<T>) => ReactElement = <T,>(
     };
   }, [state.isOpen, owner, props.store]);
 
+  /*
+   * Escape pressed while its "/" or "@" is out of sight (#13602): nothing of
+   * it can be seen, so the Escape is the page's, as with nothing open - a
+   * postmortem written full screen leaves on it, not on the next one - and
+   * the list is put away on its way, as a press outside puts it away. Heard
+   * before the editor, which would spend the Escape on the list.
+   */
+  useEffect(() => {
+    if (!state.isOpen || !owner) {
+      return undefined;
+    }
+
+    const onKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (
+        (event.key !== "Escape" && event.key !== "Esc") ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.target instanceof Node) ||
+        !owner.contains(event.target)
+      ) {
+        return;
+      }
+
+      const shown: SuggestionMenuState<T> = props.store.getState();
+      const where: SuggestionCaretRect | null = shown.isOpen
+        ? shown.getCaret?.() || shown.caret
+        : null;
+
+      if (where && !isCaretInSight(where, owner)) {
+        props.store.dismiss();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+
+    return (): void => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [state.isOpen, owner, props.store]);
+
   if (!state.isOpen) {
     return <></>;
   }
@@ -214,8 +281,6 @@ const SuggestionMenu: <T>(props: ComponentProps<T>) => ReactElement = <T,>(
     return <></>;
   }
 
-  const caret: SuggestionCaretRect | null = state.getCaret?.() || state.caret;
-
   if (!caret) {
     return <></>;
   }
@@ -228,10 +293,16 @@ const SuggestionMenu: <T>(props: ComponentProps<T>) => ReactElement = <T,>(
         style={caretStyle(caret)}
         data-testid={`${props.dataTestId}-caret`}
       />
+      {/*
+       * Its "/" or "@" out of sight: hidden where it is, open and placed as
+       * ever, so it comes back with them as it was - its pick, and where its
+       * list was scrolled to. Nothing hidden is pressed, nor read out.
+       */}
       <LayeredPopover
         anchorRef={anchorRef}
         isFieldPopup={true}
         gap={6}
+        isHidden={!isCaretSeen}
         dataTestId={props.dataTestId}
       >
         <div

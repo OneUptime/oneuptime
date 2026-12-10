@@ -3,12 +3,14 @@ import LayeredPopover, {
   LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
   LAYERED_POPOVER_CLASS_NAME,
   LAYERED_POPOVER_ENTERED_ATTRIBUTE,
+  LAYERED_POPOVER_HIDDEN_ATTRIBUTE,
   LAYERED_POPOVER_MIN_HEIGHT_PX,
   LAYERED_POPOVER_WINDOW_PADDING_PX,
   LayeredPopoverAlignment,
   LayeredPopoverSide,
   chooseLayeredPopoverSide,
   getLayeredMenuHeight,
+  getClipBoxesAround,
   getLayeredPopoverPlacement,
   isReadRightToLeft,
   isReferenceClippedByAncestor,
@@ -120,6 +122,8 @@ interface MenuProps {
   onClose?: (() => void) | undefined;
   // The control has a Tooltip of its own.
   hasTooltip?: boolean | undefined;
+  // Its owner hides it, open.
+  isHidden?: boolean | undefined;
 }
 
 // A control that opens a menu, as the toolbars draw theirs.
@@ -153,6 +157,7 @@ function MenuControl(props: MenuProps): ReactElement {
           align={props.align}
           side={props.side}
           windowPaddingPx={props.windowPaddingPx}
+          isHidden={props.isHidden}
           dataTestId="menu-layer"
           onClose={() => {
             props.onClose?.();
@@ -265,7 +270,28 @@ describe("LayeredPopover - drawn on the page's body, never inside its control's 
     expect(screen.getByText("Choose the columns")).toBeInTheDocument();
   });
 
-  test("Tooltip.css hides it while its control is scrolled out of sight", () => {
+  test("hidden by its owner, it stays open and placed where it is: its layer marked, and unmarked as it is shown again (#13602)", () => {
+    const { rerender } = render(<MenuControl />);
+    fireEvent.click(trigger());
+
+    const layer: HTMLElement = layerOf(screen.getByTestId("menu"));
+
+    expect(layer).not.toHaveAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE);
+
+    rerender(<MenuControl isHidden={true} />);
+
+    // The same layer, what it holds still in it.
+    expect(layerOf(screen.getByTestId("menu"))).toBe(layer);
+    expect(layer).toHaveAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE, "true");
+    expect(trigger()).toHaveAttribute("aria-expanded", "true");
+
+    rerender(<MenuControl isHidden={false} />);
+
+    expect(layer).not.toHaveAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE);
+    expect(layerOf(screen.getByTestId("menu"))).toBe(layer);
+  });
+
+  test("Tooltip.css hides it while its control is scrolled out of sight, and while its owner hides it - the layer whole, so nothing of it is pressed", () => {
     const css: string = fs.readFileSync(
       path.join(__dirname, "../../../UI/Components/Tooltip/Tooltip.css"),
       "utf8",
@@ -273,6 +299,9 @@ describe("LayeredPopover - drawn on the page's body, never inside its control's 
 
     expect(css.replace(/\s+/g, " ")).toContain(
       `.${LAYERED_POPOVER_CLASS_NAME}[data-popper-reference-hidden] { visibility: hidden; pointer-events: none; }`,
+    );
+    expect(css.replace(/\s+/g, " ")).toContain(
+      `.${LAYERED_POPOVER_CLASS_NAME}[${LAYERED_POPOVER_HIDDEN_ATTRIBUTE}] { visibility: hidden; pointer-events: none; }`,
     );
 
     const source: string = fs.readFileSync(
@@ -1105,6 +1134,69 @@ describe("LayeredPopover - placed against the window", () => {
     } finally {
       Reflect.deleteProperty(document, "fullscreenElement");
       fullscreenRoot.remove();
+    }
+  });
+
+  test("getClipBoxesAround: the boxes that cut off what overflows them, innermost first, on the axes they do - an element's own only when asked (#13602)", () => {
+    const outer: HTMLDivElement = document.createElement("div");
+    outer.style.overflow = "hidden";
+    const inner: HTMLDivElement = document.createElement("div");
+    inner.style.overflowY = "auto";
+    const element: HTMLDivElement = document.createElement("div");
+    element.style.overflowX = "clip";
+    const plain: HTMLDivElement = document.createElement("div");
+
+    outer.appendChild(inner);
+    inner.appendChild(plain);
+    plain.appendChild(element);
+    document.body.appendChild(outer);
+
+    placeAt(outer, { left: 0, top: 0, width: 800, height: 600 });
+    placeAt(inner, { left: 10, top: 64, width: 700, height: 500 });
+    placeAt(element, { left: 20, top: 100, width: 300, height: 200 });
+
+    try {
+      // A box that cuts off nothing (`plain`) is not among them.
+      expect(getClipBoxesAround(element, false)).toEqual([
+        {
+          left: 10,
+          top: 64,
+          right: 710,
+          bottom: 564,
+          clipsX: false,
+          clipsY: true,
+        },
+        {
+          left: 0,
+          top: 0,
+          right: 800,
+          bottom: 600,
+          clipsX: true,
+          clipsY: true,
+        },
+      ]);
+      // Its own, for what is drawn inside it: sideways only.
+      expect(getClipBoxesAround(element, true)[0]).toEqual({
+        left: 20,
+        top: 100,
+        right: 320,
+        bottom: 300,
+        clipsX: true,
+        clipsY: false,
+      });
+      expect(getClipBoxesAround(element, true)).toHaveLength(3);
+
+      // A fixed box escapes those around it that are no containing block of it.
+      plain.style.position = "fixed";
+
+      expect(getClipBoxesAround(element, false)).toEqual([]);
+
+      // A transform makes `inner` its containing block: it cuts it off again, and `outer` with it.
+      inner.style.transform = "translateZ(0)";
+
+      expect(getClipBoxesAround(element, false)).toHaveLength(2);
+    } finally {
+      outer.remove();
     }
   });
 
