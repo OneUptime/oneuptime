@@ -20,5 +20,7 @@ export default interface UpdateBy<TBaseModel extends BaseModel> {
    * named here or in `data`, not both.
    */
   listChanges?: ListChanges | undefined;
+  // See UpdateOneBy.onUpdatedAt.
+  onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
   props: DatabaseCommonInteractionProps;
 }

@@ -2009,6 +2009,23 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
   }
 
   /*
+   * Turns a timestamp returned by `RETURNING` into a valid `Date`, or
+   * undefined when the row did not carry one.
+   */
+  private parseReturnedDate(value: unknown): Date | undefined {
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? undefined : value;
+    }
+
+    if (typeof value === "string" || typeof value === "number") {
+      const parsed: Date = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+    }
+
+    return undefined;
+  }
+
+  /*
    * The rows a delete removes, with what they show to everyone - their
    * project and the columns PublishedImages reads - read as root, the
    * deleted rows included, since a hard delete removes those too. The rows
@@ -8220,6 +8237,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * _updateBy().
    */
   public static readonly SET_UPDATE_CHUNK_SIZE: number = 5_000;
+
+  /*
+   * Advances `"updatedAt"` by at least one millisecond past the row's
+   * previous `"updatedAt"`, truncated to milliseconds to match JavaScript's
+   * `Date` precision: two writes to the same row that ask for their stored
+   * `updatedAt` (UpdateOneBy.onUpdatedAt) get strictly increasing timestamps
+   * in the order Postgres committed them, even when both land inside the
+   * same millisecond or across a backward clock step (#13666).
+   */
+  public static readonly MONOTONIC_UPDATED_AT_SQL: string = `GREATEST(date_trunc('milliseconds', clock_timestamp()), COALESCE(date_trunc('milliseconds', "updatedAt") + interval '1 millisecond', date_trunc('milliseconds', clock_timestamp())))`;
 
   /*
    * Rows per statement of updateManyByIdWithoutHooks, unless Postgres'
@@ -15169,8 +15196,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         },
       );
 
+      const onUpdatedAt: ((updatedAt: Date) => void) | undefined =
+        beforeUpdateBy.onUpdatedAt || updateBy.onUpdatedAt;
+      const wantsUpdatedAt: boolean = typeof onUpdatedAt === "function";
+
       const returnedColumns: Array<string> = Array.from(
-        new Set<string>([...rowWriteSqlColumns, ...publishedColumns]),
+        new Set<string>([
+          ...rowWriteSqlColumns,
+          ...publishedColumns,
+          ...(wantsUpdatedAt ? ["updatedAt"] : []),
+        ]),
       );
 
       /*
@@ -15416,6 +15451,13 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           ...updateData,
           // Never the update's own value: see getRowWriteSql.
           ...rowWriteSqlValues,
+          ...(wantsUpdatedAt
+            ? {
+                updatedAt: (): string => {
+                  return DatabaseService.MONOTONIC_UPDATED_AT_SQL;
+                },
+              }
+            : {}),
           version: (): string => {
             return '"version" + 1';
           },
@@ -15666,6 +15708,13 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
               ...updateData,
               // Never the update's own value: see getRowWriteSql.
               ...rowWriteSqlValues,
+              ...(wantsUpdatedAt
+                ? {
+                    updatedAt: (): string => {
+                      return DatabaseService.MONOTONIC_UPDATED_AT_SQL;
+                    },
+                  }
+                : {}),
               /*
                * save() bumps the @VersionColumn automatically; update() does
                * not, so emulate it to keep the audit counter behaviour
@@ -15791,6 +15840,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         }
 
         affectedItems.push(item);
+
+        if (wantsUpdatedAt) {
+          const storedUpdatedAt: Date | undefined = this.parseReturnedDate(
+            storedByWrite?.["updatedAt"],
+          );
+
+          if (storedUpdatedAt) {
+            onUpdatedAt!(storedUpdatedAt);
+          }
+        }
 
         // What decides its images, unless it could not be read back (above).
         if (!isStoredRowUnread) {
@@ -16532,6 +16591,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       miscDataProps: updateById.miscDataProps,
       auditLogIncludeColumns: updateById.auditLogIncludeColumns,
       ...(listWrite ? { listEntryWrites: listWrite.writes } : {}),
+      ...(updateById.onUpdatedAt
+        ? { onUpdatedAt: updateById.onUpdatedAt }
+        : {}),
       props: updateById.props,
     });
   }
@@ -18113,6 +18175,13 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     id: ObjectID;
     add: Partial<Record<keyof TBaseModel, number>>;
     set?: PartialEntity<TBaseModel> | undefined;
+    /*
+     * Never move `"updatedAt"` backwards below what the row already holds
+     * (`GREATEST(CURRENT_TIMESTAMP, COALESCE("updatedAt", CURRENT_TIMESTAMP))`),
+     * so a count write landing in the same millisecond as a monotonic write
+     * (UpdateOneBy.onUpdatedAt) does not reset `"updatedAt"` behind it (#13666).
+     */
+    keepUpdatedAtMonotonic?: boolean | undefined;
   }): Promise<Partial<Record<keyof TBaseModel, number>> | null> {
     const methodName: string = "atomicAddToColumnsByIdAndGetValuesWithoutHooks";
 
@@ -18180,6 +18249,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     input: {
       id: ObjectID;
       add: Partial<Record<keyof TBaseModel, number>>;
+      keepUpdatedAtMonotonic?: boolean | undefined;
     },
     // What `set` stores (getHookFreeWriteValues).
     set: ObjectLiteral,
@@ -18258,8 +18328,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     if (metadata.updateDateColumn) {
+      const updateDateName: string = `"${metadata.updateDateColumn.databaseName}"`;
       setClauses.push(
-        `"${metadata.updateDateColumn.databaseName}" = CURRENT_TIMESTAMP`,
+        input.keepUpdatedAtMonotonic
+          ? `${updateDateName} = GREATEST(CURRENT_TIMESTAMP, COALESCE(${updateDateName}, CURRENT_TIMESTAMP))`
+          : `${updateDateName} = CURRENT_TIMESTAMP`,
       );
     }
 
