@@ -53,6 +53,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -146,7 +147,47 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
     delete: true,
   },
 })
-@Index(["projectId", "currentIncidentStateId"]) // Active-incident counters on dashboard
+/*
+ * Partial covering index for active/state-filtered Incident COUNT(*) queries
+ * (SideMenu active badge, Home overview, Active Incidents single- and
+ * cross-project counts, Header bell counts, #11923), owned by
+ * OptimizeAlertAndIncidentCountIndexes1809351000000:
+ *   ("currentIncidentStateId", "projectId") INCLUDE ("isPrivate", "_id")
+ *   WHERE "deletedAt" IS NULL
+ * Leading with currentIncidentStateId lets both single-project IN (...) and
+ * multi-project OR / LEFT JOIN IncidentState counts seek strictly over the
+ * queried states instead of scanning historical resolved rows, while
+ * INCLUDE ("isPrivate", "_id") and WHERE "deletedAt" IS NULL enable
+ * index-only scans with zero heap fetches for both admins and non-admin
+ * members subject to IncidentPrivacyFilter. Replaces the non-partial
+ * ("projectId", "currentIncidentStateId") index. TypeORM's @Index decorator
+ * cannot express INCLUDE (...), so UNSYNCHRONIZED_INDEX keeps the schema
+ * builder from dropping it.
+ */
+@Index(
+  "IDX_incident_state_project_active",
+  ["currentIncidentStateId", "projectId"],
+  {
+    ...UNSYNCHRONIZED_INDEX,
+    where: '"deletedAt" IS NULL',
+  },
+)
+/*
+ * Partial covering index for project-wide Incident COUNT(*) queries (All
+ * Incidents list capped and uncapped counts, /incident/count, #11923),
+ * owned by OptimizeAlertAndIncidentCountIndexes1809351000000:
+ *   ("projectId", "isPrivate") INCLUDE ("_id")
+ *   WHERE "deletedAt" IS NULL
+ * Enables index-only scans with zero heap fetches for both admins and
+ * non-admin members without indexing currentIncidentStateId (keeping state
+ * transitions HOT-update friendly), createdAt (preserving the
+ * ("projectId", "createdAt") list-page index plan), or _id as a key column
+ * (keeping primary-key lookups for PagedFind row hydration on Incident_pkey).
+ */
+@Index("IDX_incident_project_active_count", ["projectId", "isPrivate"], {
+  ...UNSYNCHRONIZED_INDEX,
+  where: '"deletedAt" IS NULL',
+})
 /*
  * The Incidents list, newest first - the order every read of incidents takes
  * when it asks for none (DatabaseService.getReadSort): the page's ids are

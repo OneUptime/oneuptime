@@ -1385,6 +1385,7 @@ import { AddAlertFlappingAndGroupingControls1809349000000 } from "./180934900000
 import { AddAlertEpisodeFlappingIndex1809349010000 } from "./1809349010000-AddAlertEpisodeFlappingIndex";
 import { AddAgentlessHostCollection1809350000000 } from "./1809350000000-AddAgentlessHostCollection";
 import { AddAgentlessHostCollectionIndexesAndKeys1809350010000 } from "./1809350010000-AddAgentlessHostCollectionIndexesAndKeys";
+import { OptimizeAlertAndIncidentCountIndexes1809351000000 } from "./1809351000000-OptimizeAlertAndIncidentCountIndexes";
 
 export default [
   InitialMigration,
@@ -2774,4 +2775,5 @@ export default [
   AddAlertEpisodeFlappingIndex1809349010000,
   AddAgentlessHostCollection1809350000000,
   AddAgentlessHostCollectionIndexesAndKeys1809350010000,
+  OptimizeAlertAndIncidentCountIndexes1809351000000,
 ];
