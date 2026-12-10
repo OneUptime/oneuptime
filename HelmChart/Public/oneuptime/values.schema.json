@@ -8044,6 +8044,10 @@
                     "type": "integer",
                     "minimum": 1
                 },
+                "telemetryFanInMaxBatchRowsSessionReplay": {
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
                     "minimum": 1
@@ -8053,6 +8057,14 @@
                     "minimum": 1
                 },
                 "telemetryFanInMaxPendingRows": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxBatchBytes": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxPendingBytes": {
                     "type": "integer",
                     "minimum": 1
                 },
@@ -8611,6 +8623,10 @@
                     "type": "integer",
                     "minimum": 1
                 },
+                "telemetryFanInMaxBatchRowsSessionReplay": {
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
                     "minimum": 1
@@ -8620,6 +8636,14 @@
                     "minimum": 1
                 },
                 "telemetryFanInMaxPendingRows": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxBatchBytes": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxPendingBytes": {
                     "type": "integer",
                     "minimum": 1
                 },
@@ -9599,6 +9623,10 @@
                     "type": "integer",
                     "minimum": 1
                 },
+                "telemetryFanInMaxBatchRowsSessionReplay": {
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
                     "minimum": 1
@@ -9608,6 +9636,14 @@
                     "minimum": 1
                 },
                 "telemetryFanInMaxPendingRows": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxBatchBytes": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "telemetryFanInMaxPendingBytes": {
                     "type": "integer",
                     "minimum": 1
                 },

@@ -1048,6 +1048,41 @@ describe("what the export carries", () => {
       '"yes please" is neither true nor false',
     );
   });
+
+  test("fan-in session replay batch rows and byte caps go to app, worker and telemetryWriter values (#13037)", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
+        TELEMETRY_FANIN_MAX_BATCH_BYTES: "16777216",
+        TELEMETRY_FANIN_MAX_PENDING_BYTES: "67108864",
+      }),
+      TEMPLATE,
+    );
+
+    for (const tier of ["app", "worker", "telemetryWriter"]) {
+      expect(
+        valueAt(
+          result.values,
+          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
+        ),
+      ).toBe(500);
+      expect(
+        valueAt(result.values, `${tier}.telemetryFanInMaxBatchBytes`),
+      ).toBe(16777216);
+      expect(
+        valueAt(result.values, `${tier}.telemetryFanInMaxPendingBytes`),
+      ).toBe(67108864);
+    }
+
+    expect(result.values.extraEnv).toBeUndefined();
+    expect(carriedKeys(result)).toEqual(
+      expect.arrayContaining([
+        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+        "TELEMETRY_FANIN_MAX_BATCH_BYTES",
+        "TELEMETRY_FANIN_MAX_PENDING_BYTES",
+      ]),
+    );
+  });
 });
 
 describe("the file the export writes", () => {

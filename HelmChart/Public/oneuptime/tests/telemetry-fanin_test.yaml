@@ -1,0 +1,234 @@
+# Fan-in telemetry writer settings (#13037): app.*, worker.* and
+# telemetryWriter.* hold the batch row caps (including the session replay
+# per-table cap), byte caps, wait window, concurrency, pending limits and
+# retry budget. All four workloads that run the fan-in writer (app, worker,
+# critical-worker and telemetry-writer) receive them through one partial,
+# oneuptime.env.telemetryFanIn, with int64 formatting so large counts and byte
+# caps never render in scientific notation.
+suite: Telemetry fan-in writer settings
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: renders every fan-in default as a plain integer string into app, worker, critical-worker and telemetry-writer
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS
+            value: "100000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            value: "2000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_WAIT_MS
+            value: "5000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
+            value: "4"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+            value: "200000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+            value: "33554432"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+            value: "134217728"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+            value: "6"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
+            value: "250"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
+            value: "10000"
+
+  - it: passes custom app fan-in settings through, including large values without scientific notation
+    templates:
+      - templates/app.yaml
+    set:
+      app.telemetryFanInMaxBatchRows: 1000000
+      app.telemetryFanInMaxBatchRowsSessionReplay: 500
+      app.telemetryFanInMaxBatchBytes: 67108864
+      app.telemetryFanInMaxPendingBytes: 268435456
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS
+            value: "1000000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            value: "500"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+            value: "67108864"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+            value: "268435456"
+
+  - it: passes worker fan-in settings into both worker and critical-worker pods
+    templates:
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      worker.telemetryFanInMaxBatchRowsSessionReplay: 750
+      worker.telemetryFanInMaxBatchBytes: 16777216
+      worker.telemetryFanInMaxPendingBytes: 67108864
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            value: "750"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+            value: "16777216"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+            value: "67108864"
+
+  - it: passes telemetryWriter fan-in settings independently of worker and app
+    templates:
+      - templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      app.telemetryFanInMaxBatchRowsSessionReplay: 400
+      worker.telemetryFanInMaxBatchRowsSessionReplay: 600
+      telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay: 1200
+      telemetryWriter.telemetryFanInMaxBatchBytes: 50331648
+      telemetryWriter.telemetryFanInMaxPendingBytes: 201326592
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            value: "1200"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+            value: "50331648"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+            value: "201326592"
+
+  - it: refuses app.telemetryFanInMaxBatchRowsSessionReplay below one
+    templates:
+      - templates/app.yaml
+    set:
+      app.telemetryFanInMaxBatchRowsSessionReplay: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/app/telemetryFanInMaxBatchRowsSessionReplay': minimum: got 0, want 1
+
+  - it: refuses worker.telemetryFanInMaxBatchRowsSessionReplay as a string
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      worker.telemetryFanInMaxBatchRowsSessionReplay: "2000"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/worker/telemetryFanInMaxBatchRowsSessionReplay': got string, want integer
+
+  - it: refuses telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay below one
+    templates:
+      - templates/telemetry-writer.yaml
+    set:
+      telemetryWriter.enabled: true
+      telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay: -1
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/telemetryWriter/telemetryFanInMaxBatchRowsSessionReplay': minimum: got -1, want 1
+
+  - it: refuses telemetryFanInMaxBatchBytes below one
+    templates:
+      - templates/app.yaml
+    set:
+      app.telemetryFanInMaxBatchBytes: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/app/telemetryFanInMaxBatchBytes': minimum: got 0, want 1
+
+  - it: refuses telemetryFanInMaxPendingBytes below one
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      worker.telemetryFanInMaxPendingBytes: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/worker/telemetryFanInMaxPendingBytes': minimum: got 0, want 1

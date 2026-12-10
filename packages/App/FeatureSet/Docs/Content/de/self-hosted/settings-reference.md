@@ -823,7 +823,7 @@ Auf Kubernetes wird eine Einstellung, die für verschiedene Teile von OneUptime 
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` |  | a whole number |  | `incomingRequests.maxRequestsPerJob` | npm start / helm upgrade |
 | `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | `app.telemetryFanInMaxBatchRowsSessionReplay`, `worker.telemetryFanInMaxBatchRowsSessionReplay`, `telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_PENDING_ROWS` | Backpressure cap. | a whole number, 1 or more | `200000` | `app.telemetryFanInMaxPendingRows`, `worker.telemetryFanInMaxPendingRows`, `telemetryWriter.telemetryFanInMaxPendingRows` | npm start / helm upgrade |
@@ -897,8 +897,8 @@ Auf Kubernetes wird eine Einstellung, die für verschiedene Teile von OneUptime 
 | `TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_HOLD_MAX_MS` |  | a whole number of milliseconds, 0 or more | `3600000` |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `60000` |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_BATCH_BYTES` |  | a whole number, 1 or more | `33554432` |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_PENDING_BYTES` |  | a whole number, 1 or more | `134217728` |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_BYTES` | Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS. | a whole number, 1 or more | `33554432` | `app.telemetryFanInMaxBatchBytes`, `worker.telemetryFanInMaxBatchBytes`, `telemetryWriter.telemetryFanInMaxBatchBytes` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container, paired with TELEMETRY_FANIN_MAX_PENDING_ROWS. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_LOG_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `1000` |  | npm start / helm upgrade |
 | `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` |  | true or false | `false` |  | npm start / helm upgrade |
