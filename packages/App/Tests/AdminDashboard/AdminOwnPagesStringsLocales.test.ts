@@ -921,7 +921,7 @@ describe("the Admin Dashboard's own pages", () => {
       "By Question",
       "What People Said",
       "No answers yet",
-      "Instance Overview",
+      // "Instance Overview" left with its menu entry, now Overview (#13562).
       "Background Queues",
       "Datastores",
       "ClickHouse capacity policy",

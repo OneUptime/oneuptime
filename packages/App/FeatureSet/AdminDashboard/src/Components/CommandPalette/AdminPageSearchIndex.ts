@@ -142,7 +142,8 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
   {
     id: "admin-health-overview",
     page: PageMap.HEALTH,
-    title: "Instance Overview",
+    // Named as the page and the side menu name it; found by its old name too (#13562).
+    title: "Overview",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Activity,
@@ -150,6 +151,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     keywords: [
       "health",
       "oneuptime health",
+      "instance overview",
       "status",
       "diagnostics",
       "system health",

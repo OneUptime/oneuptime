@@ -3698,7 +3698,6 @@
   "Failed Job": "실패한 작업",
   "Failed Jobs": "실패한 작업",
   "Last error: {{error}}": "마지막 오류: {{error}}",
-  "Instance Overview": "인스턴스 개요",
   "Datastores": "데이터스토어",
   "Diagnostics": "진단",
   "Maintenance": "유지 관리",

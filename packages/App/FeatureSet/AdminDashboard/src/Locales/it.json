@@ -3698,7 +3698,6 @@
   "Failed Job": "Job non riuscito",
   "Failed Jobs": "Job non riusciti",
   "Last error: {{error}}": "Ultimo errore: {{error}}",
-  "Instance Overview": "Panoramica dell'istanza",
   "Datastores": "Datastore",
   "Diagnostics": "Diagnostica",
   "Maintenance": "Manutenzione",
