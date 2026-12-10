@@ -1,3 +1,5 @@
+import { COMMENT_THREAD_ATTRIBUTE } from "./CollaborativeEditorExtensions";
+import { prefersReducedMotion } from "../../Utils/BringIntoView";
 import { Editor } from "@tiptap/core";
 import { Mark, MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Transaction } from "@tiptap/pm/state";
@@ -258,7 +260,56 @@ export const removeStalePendingComments: (
   return removed;
 };
 
-// Shows a thread's words: the caret moved to them, scrolled into the middle.
+/*
+ * How a thread's words, just brought into view, light up for a moment so the
+ * eye lands on them (#13590): a stronger amber with a soft ring, held while
+ * the view scrolls to them, then fading back to however the words are drawn
+ * - highlighted while the thread is open, plain once it is resolved. No
+ * last frame is given, so the fade ends on the page's own look for them.
+ */
+export const REVEALED_WORDS_KEYFRAMES: Array<Keyframe> = [
+  {
+    offset: 0,
+    backgroundColor: "rgba(250, 204, 21, 0.9)",
+    boxShadow: "0 0 0 3px rgba(250, 204, 21, 0.45)",
+  },
+  {
+    offset: 0.4,
+    backgroundColor: "rgba(250, 204, 21, 0.9)",
+    boxShadow: "0 0 0 3px rgba(250, 204, 21, 0.45)",
+    easing: "ease-out",
+  },
+];
+
+export const REVEALED_WORDS_TIMING: KeyframeAnimationOptions = {
+  duration: 1600,
+};
+
+// A thread's words as the page draws them: every piece, in the order they come.
+const getThreadElements: (
+  editor: Editor,
+  threadId: string,
+) => Array<HTMLElement> = (
+  editor: Editor,
+  threadId: string,
+): Array<HTMLElement> => {
+  return Array.from(
+    editor.view.dom.querySelectorAll<HTMLElement>(
+      `[${COMMENT_THREAD_ATTRIBUTE}]`,
+    ),
+  ).filter((element: HTMLElement): boolean => {
+    return element.getAttribute(COMMENT_THREAD_ATTRIBUTE) === threadId;
+  });
+};
+
+/*
+ * Shows a thread's words: the caret moved to them, and the words themselves
+ * scrolled into the middle of the view and lit up for a moment
+ * (REVEALED_WORDS_KEYFRAMES). For a reader who asks for less motion
+ * (prefers-reduced-motion), the view jumps there and nothing flashes: the
+ * open thread's words are drawn stronger all the same. Whether the thread
+ * has words in the document.
+ */
 export const revealCommentThread: (
   editor: Editor,
   threadId: string,
@@ -273,16 +324,36 @@ export const revealCommentThread: (
 
   editor.commands.setTextSelection(range.from);
 
+  const isCalm: boolean = prefersReducedMotion();
+  let words: Array<HTMLElement> = [];
+
   try {
-    const at: { node: globalThis.Node } = editor.view.domAtPos(range.from);
-    const element: Element | null =
-      at.node instanceof Element ? at.node : at.node.parentElement;
+    words = getThreadElements(editor, threadId);
+
+    // The words, or - drawn some other way - what their first position is in.
+    let element: Element | null = words[0] || null;
+
+    if (!element) {
+      const at: { node: globalThis.Node } = editor.view.domAtPos(range.from);
+      element = at.node instanceof Element ? at.node : at.node.parentElement;
+    }
 
     if (element && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "center", behavior: "smooth" });
+      element.scrollIntoView({
+        block: "center",
+        behavior: isCalm ? "auto" : "smooth",
+      });
     }
   } catch {
     // A position the view does not draw yet: the caret is moved all the same.
+  }
+
+  if (!isCalm) {
+    for (const element of words) {
+      if (typeof element.animate === "function") {
+        element.animate(REVEALED_WORDS_KEYFRAMES, REVEALED_WORDS_TIMING);
+      }
+    }
   }
 
   return true;
