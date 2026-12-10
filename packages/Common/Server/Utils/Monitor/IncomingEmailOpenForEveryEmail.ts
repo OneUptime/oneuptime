@@ -774,7 +774,7 @@ _The rest of this reply is not shown._`.toString();
               ),
               createdAt: QueryHelper.greaterThanEqualTo(since),
             },
-            limit: MAX_OPENED_FROM_EMAILS_PER_HOUR,
+            upTo: MAX_OPENED_FROM_EMAILS_PER_HOUR,
             props: {
               isRoot: true,
             },
@@ -788,7 +788,7 @@ _The rest of this reply is not shown._`.toString();
               ),
               createdAt: QueryHelper.greaterThanEqualTo(since),
             },
-            limit: MAX_OPENED_FROM_EMAILS_PER_HOUR,
+            upTo: MAX_OPENED_FROM_EMAILS_PER_HOUR,
             props: {
               isRoot: true,
             },

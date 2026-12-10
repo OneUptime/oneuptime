@@ -526,6 +526,7 @@ export default class RecurrenceFixWatch {
                 ),
               ),
             } as never,
+            upTo: 1,
             props: { isRoot: true },
           })
         : await AlertService.countBy({
@@ -536,6 +537,7 @@ export default class RecurrenceFixWatch {
                 await AlertStateService.getUnresolvedAlertStateIds(projectId),
               ),
             } as never,
+            upTo: 1,
             props: { isRoot: true },
           });
 

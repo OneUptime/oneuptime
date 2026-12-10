@@ -4314,12 +4314,14 @@ ${alertSeverity.name}
   ): Promise<boolean> {
     const alertCount: PositiveNumber = await this.countBy({
       query: {
+        projectId: proojectId,
         monitorId: monitorId,
         currentAlertStateId: QueryHelper.any(
           await AlertStateService.getUnresolvedAlertStateIds(proojectId),
         ),
         isCreatedAutomatically: false,
       },
+      upTo: 1,
       props: {
         isRoot: true,
       },
