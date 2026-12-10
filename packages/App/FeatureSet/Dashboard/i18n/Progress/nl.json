@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69680,
-    "untranslated": 7396
+    "keys": 69679,
+    "untranslated": 7395
   },
   "sameAsEnglish": [
     " is",
@@ -225,6 +225,7 @@
     "HTML, CSS & JavaScript",
     "HTTP {{status}}",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Headers",
     "Headers (JSON)",
@@ -232,6 +233,7 @@
     "Histogram",
     "Hop",
     "Host",
+    "Host: {{value}}",
     "HostProcess",
     "Hosts",
     "Hunt",
@@ -476,6 +478,7 @@
     "Qtree",
     "Query",
     "Query {{number}}",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -518,6 +521,8 @@
     "SLI %",
     "SLO {{name}}",
     "SLOs",
+    "SNMPv2c (Community String)",
+    "SNMPv2c Community String",
     "SQL Server",
     "SSH",
     "SVM",

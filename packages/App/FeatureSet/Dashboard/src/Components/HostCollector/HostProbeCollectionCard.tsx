@@ -28,16 +28,32 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
   useCallback,
   useEffect,
+  useId,
+  useMemo,
   useState,
 } from "react";
 
@@ -45,6 +61,15 @@ export interface HostProbeCollectionCardProps {
   hostId: ObjectID;
   onChanged?: (() => void) | undefined;
 }
+
+const PROTOCOL_DROPDOWN_OPTIONS: Array<DropdownOption> = Object.values(
+  HostCollectionProtocol,
+).map((proto: HostCollectionProtocol): DropdownOption => {
+  return getNamedDropdownOption(
+    proto,
+    HostCollectionProtocolUtil.getDisplayName(proto),
+  );
+});
 
 export async function retryHostProbeCollection(
   hostId: ObjectID,
@@ -63,6 +88,25 @@ export async function retryHostProbeCollection(
 
   if (response instanceof HTTPErrorResponse) {
     throw response;
+  }
+}
+
+export function getProbeStatusPillTone(
+  status: HostCollectionStatus | undefined,
+): PillTone {
+  switch (status) {
+    case HostCollectionStatus.Succeeded:
+      return PillTone.Success;
+    case HostCollectionStatus.Pending:
+      return PillTone.Info;
+    case HostCollectionStatus.AuthFailed:
+    case HostCollectionStatus.UntrustedIdentity:
+    case HostCollectionStatus.Failed:
+      return PillTone.Danger;
+    case HostCollectionStatus.Paused:
+      return PillTone.Paused;
+    default:
+      return PillTone.Neutral;
   }
 }
 
@@ -88,25 +132,29 @@ export function getProbeStatusLabel(
 ): string {
   switch (status) {
     case HostCollectionStatus.Succeeded:
-      return "Collecting";
+      return translationKey("Collecting");
     case HostCollectionStatus.Pending:
-      return "Pending";
+      return translationKey("Pending");
     case HostCollectionStatus.AuthFailed:
-      return "Paused (Auth failed)";
+      return translationKey("Paused (Auth failed)");
     case HostCollectionStatus.UntrustedIdentity:
-      return "Paused (Untrusted identity)";
+      return translationKey("Paused (Untrusted identity)");
     case HostCollectionStatus.Failed:
-      return "Failed";
+      return translationKey("Failed");
     case HostCollectionStatus.Paused:
-      return "Paused";
+      return translationKey("Paused");
     default:
-      return "Pending";
+      return translationKey("Pending");
   }
 }
 
 const HostProbeCollectionCard: FunctionComponent<
   HostProbeCollectionCardProps
 > = (props: HostProbeCollectionCardProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const protocolInputId: string = useId();
+  const probeInputId: string = useId();
+  const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const [host, setHost] = useState<Host | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -176,7 +224,11 @@ const HostProbeCollectionCard: FunctionComponent<
   }, [loadHost]);
 
   useEffect(() => {
-    if (!projectId || host?.collectionMethod === HostCollectionMethod.Probe) {
+    if (
+      !projectId ||
+      !host ||
+      host.collectionMethod === HostCollectionMethod.Probe
+    ) {
       return;
     }
 
@@ -211,7 +263,7 @@ const HostProbeCollectionCard: FunctionComponent<
         },
       )
       .catch(() => {});
-  }, [projectId, host?.collectionMethod, switchProbeId]);
+  }, [projectId, host, switchProbeId]);
 
   const handleRetry: () => Promise<void> = async (): Promise<void> => {
     setError("");
@@ -331,6 +383,24 @@ const HostProbeCollectionCard: FunctionComponent<
     }
   };
 
+  const probeOptions: Array<DropdownOption> = useMemo(() => {
+    return probes.map((p: Probe): DropdownOption => {
+      const id: string = p._id?.toString() || "";
+      return getNamedDropdownOption(id, p.name || id);
+    });
+  }, [probes]);
+
+  const matchingProfileOptions: Array<DropdownOption> = useMemo(() => {
+    return profiles
+      .filter((p: HostCredentialProfile): boolean => {
+        return p.protocol === switchProtocol;
+      })
+      .map((p: HostCredentialProfile): DropdownOption => {
+        const id: string = p._id?.toString() || "";
+        return getNamedDropdownOption(id, p.name || id);
+      });
+  }, [profiles, switchProtocol]);
+
   if (isLoading || !host) {
     return <></>;
   }
@@ -339,12 +409,6 @@ const HostProbeCollectionCard: FunctionComponent<
     host.collectionMethod === HostCollectionMethod.Probe;
 
   if (!isProbeHost) {
-    const matchingProfiles: Array<HostCredentialProfile> = profiles.filter(
-      (p: HostCredentialProfile): boolean => {
-        return p.protocol === switchProtocol;
-      },
-    );
-
     return (
       <div className="mt-6">
         <FoldedSection
@@ -362,32 +426,42 @@ const HostProbeCollectionCard: FunctionComponent<
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  Protocol
-                </label>
-                <select
-                  value={switchProtocol}
-                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                    setSwitchProtocol(e.target.value as HostCollectionProtocol);
-                    setSwitchProfileId("");
-                  }}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+                <label
+                  htmlFor={protocolInputId}
+                  className="block text-sm font-medium text-gray-700"
                 >
-                  {Object.values(HostCollectionProtocol).map(
-                    (proto: HostCollectionProtocol): ReactElement => {
-                      return (
-                        <option key={proto} value={proto}>
-                          {HostCollectionProtocolUtil.getDisplayName(proto)}
-                        </option>
-                      );
-                    },
-                  )}
-                </select>
+                  {translator.translateText("Protocol")}
+                </label>
+                <div className="mt-1">
+                  <Dropdown
+                    inputId={protocolInputId}
+                    dataTestId="switch-probe-protocol-dropdown"
+                    options={PROTOCOL_DROPDOWN_OPTIONS}
+                    value={findDropdownOption(
+                      PROTOCOL_DROPDOWN_OPTIONS,
+                      switchProtocol,
+                    )}
+                    isClearable={false}
+                    onChange={(
+                      next: DropdownValue | Array<DropdownValue> | null,
+                    ): void => {
+                      const picked: string | null =
+                        readPickedDropdownValue(next);
+                      if (
+                        picked &&
+                        HostCollectionProtocolUtil.isValid(picked)
+                      ) {
+                        setSwitchProtocol(picked);
+                        setSwitchProfileId("");
+                      }
+                    }}
+                  />
+                </div>
               </div>
 
               <div>
                 <label className="block text-sm font-medium text-gray-700">
-                  Host Address (IP or DNS)
+                  {translator.translateText("Host Address (IP or DNS)")}
                 </label>
                 <input
                   type="text"
@@ -400,54 +474,56 @@ const HostProbeCollectionCard: FunctionComponent<
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  Probe
-                </label>
-                <select
-                  value={switchProbeId}
-                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                    setSwitchProbeId(e.target.value);
-                  }}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+                <label
+                  htmlFor={probeInputId}
+                  className="block text-sm font-medium text-gray-700"
                 >
-                  {probes.map((p: Probe): ReactElement => {
-                    return (
-                      <option
-                        key={p._id?.toString()}
-                        value={p._id?.toString() || ""}
-                      >
-                        {p.name || p._id?.toString()}
-                      </option>
-                    );
-                  })}
-                </select>
+                  {translator.translateText("Probe")}
+                </label>
+                <div className="mt-1">
+                  <Dropdown
+                    inputId={probeInputId}
+                    dataTestId="switch-probe-probe-dropdown"
+                    options={probeOptions}
+                    value={findDropdownOption(probeOptions, switchProbeId)}
+                    isClearable={false}
+                    placeholder={translator.translateText("Select a probe")}
+                    isPlaceholderTranslated={true}
+                    onChange={(
+                      next: DropdownValue | Array<DropdownValue> | null,
+                    ): void => {
+                      setSwitchProbeId(readPickedDropdownValue(next) || "");
+                    }}
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  Credential Profile
-                </label>
-                <select
-                  value={switchProfileId}
-                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-                    setSwitchProfileId(e.target.value);
-                  }}
-                  className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+                <label
+                  htmlFor={profileInputId}
+                  className="block text-sm font-medium text-gray-700"
                 >
-                  <option value="">Select a profile...</option>
-                  {matchingProfiles.map(
-                    (p: HostCredentialProfile): ReactElement => {
-                      return (
-                        <option
-                          key={p._id?.toString()}
-                          value={p._id?.toString() || ""}
-                        >
-                          {p.name}
-                        </option>
-                      );
-                    },
-                  )}
-                </select>
+                  {translator.translateText("Credential Profile")}
+                </label>
+                <div className="mt-1">
+                  <Dropdown
+                    inputId={profileInputId}
+                    dataTestId="switch-probe-profile-dropdown"
+                    options={matchingProfileOptions}
+                    value={findDropdownOption(
+                      matchingProfileOptions,
+                      switchProfileId,
+                    )}
+                    isClearable={false}
+                    placeholder={translator.translateText("Select a profile")}
+                    isPlaceholderTranslated={true}
+                    onChange={(
+                      next: DropdownValue | Array<DropdownValue> | null,
+                    ): void => {
+                      setSwitchProfileId(readPickedDropdownValue(next) || "");
+                    }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -474,6 +550,7 @@ const HostProbeCollectionCard: FunctionComponent<
       host.collectionErrorCode as HostCollectionErrorCode | undefined,
     ) && presentedIdentity?.fingerprint256,
   );
+  const pollIntervalMinutes: number = host.collectionIntervalInMinutes || 1;
 
   return (
     <div className="mb-6" data-testid="host-probe-collection-card">
@@ -507,26 +584,29 @@ const HostProbeCollectionCard: FunctionComponent<
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <div className="text-xs font-medium text-gray-500">Status</div>
+              <div className="text-xs font-medium text-gray-500">
+                {translator.translateText("Status")}
+              </div>
               <div className="mt-1">
-                <span
-                  className={getProbeStatusPillClassName(host.collectionStatus)}
-                >
-                  {getProbeStatusLabel(host.collectionStatus)}
-                </span>
+                <Pill
+                  text={getProbeStatusLabel(host.collectionStatus)}
+                  tone={getProbeStatusPillTone(host.collectionStatus)}
+                />
               </div>
             </div>
 
             <div>
               <div className="text-xs font-medium text-gray-500">
-                Protocol & Target
+                {translator.translateText("Protocol & Target")}
               </div>
               <div className="mt-1 text-sm text-gray-900">
-                {host.collectionProtocol
-                  ? HostCollectionProtocolUtil.getDisplayName(
-                      host.collectionProtocol,
-                    )
-                  : "-"}{" "}
+                {host.collectionProtocol ? (
+                  HostCollectionProtocolUtil.getDisplayName(
+                    host.collectionProtocol,
+                  )
+                ) : (
+                  <EmptyValue />
+                )}{" "}
                 <span className="font-mono text-xs text-gray-600">
                   {host.collectionAddress}:{host.collectionPort}
                 </span>
@@ -535,16 +615,16 @@ const HostProbeCollectionCard: FunctionComponent<
 
             <div>
               <div className="text-xs font-medium text-gray-500">
-                Assigned Probe
+                {translator.translateText("Assigned Probe")}
               </div>
               <div className="mt-1 text-sm text-gray-900">
-                {host.collectionProbe?.name || "-"}
+                {host.collectionProbe?.name || <EmptyValue />}
               </div>
             </div>
 
             <div>
               <div className="text-xs font-medium text-gray-500">
-                Credential Profile
+                {translator.translateText("Credential Profile")}
               </div>
               <div className="mt-1 text-sm text-gray-900">
                 <AppLink
@@ -553,30 +633,37 @@ const HostProbeCollectionCard: FunctionComponent<
                   )}
                   className="text-indigo-600 hover:underline"
                 >
-                  {host.hostCredentialProfile?.name || "Manage profiles"}
+                  {host.hostCredentialProfile?.name ||
+                    translator.translateTemplate("Manage profiles")}
                 </AppLink>
               </div>
             </div>
 
             <div>
               <div className="text-xs font-medium text-gray-500">
-                Poll Interval
+                {translator.translateText("Poll Interval")}
               </div>
               <div className="mt-1 text-sm text-gray-900">
-                Every {host.collectionIntervalInMinutes || 1} min
+                {translator.translatePlural(
+                  {
+                    one: "Every {{count}} minute",
+                    other: "Every {{count}} minutes",
+                  },
+                  pollIntervalMinutes,
+                )}
               </div>
             </div>
 
             <div>
               <div className="text-xs font-medium text-gray-500">
-                Last Collected
+                {translator.translateText("Last Collected")}
               </div>
               <div className="mt-1 text-sm text-gray-900">
                 {host.lastCollectionAt
                   ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                       host.lastCollectionAt,
                     )
-                  : "Never"}
+                  : translator.translateText("Never")}
               </div>
             </div>
           </div>
@@ -584,10 +671,14 @@ const HostProbeCollectionCard: FunctionComponent<
           {host.collectionErrorMessage && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-4">
               <div className="text-sm font-medium text-red-700">
-                Collection error
                 {host.collectionErrorCode
-                  ? ` (${host.collectionErrorCode})`
-                  : ""}
+                  ? translator.translateTemplate(
+                      "Collection error ({{code}})",
+                      {
+                        code: host.collectionErrorCode,
+                      },
+                    )
+                  : translator.translateText("Collection error")}
               </div>
               <p className="mt-1 text-xs text-red-700">
                 {host.collectionErrorMessage}
@@ -596,9 +687,14 @@ const HostProbeCollectionCard: FunctionComponent<
               {isIdentityError && presentedIdentity && (
                 <div className="mt-3 space-y-2 rounded border border-gray-200 bg-white p-3">
                   <div className="font-mono text-xs text-gray-800">
-                    Presented fingerprint:{" "}
-                    {presentedIdentity.sshFingerprint ||
-                      presentedIdentity.fingerprint256}
+                    {translator.translateTemplate(
+                      "Presented fingerprint: {{value}}",
+                      {
+                        value:
+                          presentedIdentity.sshFingerprint ||
+                          presentedIdentity.fingerprint256,
+                      },
+                    )}
                   </div>
                   <Button
                     title="Trust new fingerprint & retry"

@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69680,
-    "untranslated": 7369
+    "keys": 69679,
+    "untranslated": 7368
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -291,6 +291,7 @@
     "Prompt",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -317,6 +318,8 @@
     "SLI %",
     "SLO {{name}}",
     "SLOs",
+    "SNMPv2c (Community String)",
+    "SNMPv2c Community String",
     "SQL Server",
     "SSH",
     "SVM",

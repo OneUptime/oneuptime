@@ -7,8 +7,9 @@ import Host from "Common/Models/DatabaseModels/Host";
 import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import {
   getProbeStatusLabel,
-  getProbeStatusPillClassName,
+  getProbeStatusPillTone,
 } from "../../Components/HostCollector/HostProbeCollectionCard";
+import Pill from "Common/UI/Components/Pill/Pill";
 import HostOwnerTeam from "Common/Models/DatabaseModels/HostOwnerTeam";
 import HostOwnerUser from "Common/Models/DatabaseModels/HostOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
@@ -706,19 +707,21 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
               if (item.collectionMethod === HostCollectionMethod.Probe) {
                 return (
                   <div className="flex min-w-0 flex-col items-start gap-1">
-                    <span
-                      className={getProbeStatusPillClassName(
-                        item.collectionStatus,
-                      )}
-                      data-testid="host-probe-status-pill"
-                    >
-                      {getProbeStatusLabel(item.collectionStatus)}
+                    <span data-testid="host-probe-status-pill">
+                      <Pill
+                        text={getProbeStatusLabel(item.collectionStatus)}
+                        tone={getProbeStatusPillTone(item.collectionStatus)}
+                      />
                     </span>
                     <div
                       className={HOSTS_COLLECTOR_CONFIG_LABEL_CLASS_NAME}
                       data-testid="host-probe-protocol-label"
                     >
-                      Probe · {item.collectionProtocol || "Agentless"}
+                      {item.collectionProtocol
+                        ? translator.translateTemplate("Probe · {{protocol}}", {
+                            protocol: item.collectionProtocol,
+                          })
+                        : translator.translateText("Probe · Agentless")}
                     </div>
                   </div>
                 );

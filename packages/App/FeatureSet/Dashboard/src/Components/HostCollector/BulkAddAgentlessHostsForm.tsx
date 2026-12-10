@@ -1,4 +1,5 @@
 import AppLink from "../AppLink/AppLink";
+import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Host from "Common/Models/DatabaseModels/Host";
@@ -10,22 +11,38 @@ import HostCollectionProtocol, {
   HostCollectionProtocolUtil,
 } from "Common/Types/HostCollection/HostCollectionProtocol";
 import ObjectID from "Common/Types/ObjectID";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
+import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import API from "Common/UI/Utils/API/API";
+import { getErrorInSentenceText } from "Common/UI/Utils/ErrorInSentence";
+import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import HostBulkCsvParser, {
   BulkHostParseError,
   BulkHostParseResult,
   MAX_BULK_IMPORT_HOSTS,
   ParsedBulkHostRow,
 } from "Common/Utils/HostCollection/HostBulkCsvParser";
-import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
-import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
-import API from "Common/UI/Utils/API/API";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -39,14 +56,32 @@ const SAMPLE_CSV_PLACEHOLDER: string = `address,name,port,trusted_fingerprint
 10.0.1.11,web-prod-02,22
 db-replica-01.internal,db-replica-01`;
 
+interface BulkImportFailure {
+  address: string;
+  errorMessage: string;
+}
+
 interface BulkImportSummary {
   created: number;
-  failed: Array<{ address: string; reason: string }>;
+  failed: Array<BulkImportFailure>;
 }
+
+const PROTOCOL_DROPDOWN_OPTIONS: Array<DropdownOption> = Object.values(
+  HostCollectionProtocol,
+).map((proto: HostCollectionProtocol): DropdownOption => {
+  return getNamedDropdownOption(
+    proto,
+    HostCollectionProtocolUtil.getDisplayName(proto),
+  );
+});
 
 const BulkAddAgentlessHostsForm: FunctionComponent<
   BulkAddAgentlessHostsFormProps
 > = (props: BulkAddAgentlessHostsFormProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const protocolInputId: string = useId();
+  const probeInputId: string = useId();
+  const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
   const [protocol, setProtocol] = useState<HostCollectionProtocol>(
@@ -200,7 +235,7 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
     setImportProgress(0);
 
     let createdCount: number = 0;
-    const failed: Array<{ address: string; reason: string }> = [];
+    const failed: Array<BulkImportFailure> = [];
 
     for (let i: number = 0; i < parsed.rows.length; i++) {
       const row: ParsedBulkHostRow = parsed.rows[i]!;
@@ -235,7 +270,7 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
       } catch (err) {
         failed.push({
           address: row.address,
-          reason: API.getFriendlyMessage(err),
+          errorMessage: API.getFriendlyMessage(err),
         });
       }
 
@@ -250,66 +285,138 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
     }
   };
 
+  const probeOptions: Array<DropdownOption> = useMemo(() => {
+    return probes.map((p: Probe): DropdownOption => {
+      const id: string = p._id?.toString() || "";
+      return getNamedDropdownOption(id, p.name || id);
+    });
+  }, [probes]);
+
+  const profileOptions: Array<DropdownOption> = useMemo(() => {
+    return matchingProfiles.map((p: HostCredentialProfile): DropdownOption => {
+      const id: string = p._id?.toString() || "";
+      return getNamedDropdownOption(id, p.name || id);
+    });
+  }, [matchingProfiles]);
+
+  const noProbesText: string = translator.translateTemplate(
+    "No project probes found",
+  );
+  const noProfilesText: string = translator.translateTemplate(
+    "No {{protocol}} profiles yet",
+    { protocol },
+  );
+
+  const pollIntervalText: string = formatCompactDuration(translator, {
+    minutes: intervalMinutes,
+  });
+
+  const importButtonTitle: string = isImporting
+    ? translator.translateTemplate("Importing {{completed}} / {{total}}...", {
+        completed: translator.formatNumber(importProgress),
+        total: translator.formatNumber(parsed.rows.length),
+      })
+    : parsed.rows.length > 0
+      ? translator.translatePlural(
+          {
+            one: "Import {{count}} Host",
+            other: "Import {{count}} Hosts",
+          },
+          parsed.rows.length,
+        )
+      : translator.translateTemplate("Import Hosts");
+
+  const importSummaryTitle: string = importSummary
+    ? importSummary.failed.length > 0
+      ? translator.translateTemplate("{{count}} failed: {{details}}", {
+          count: translator.formatNumber(importSummary.failed.length),
+          details: importSummary.failed
+            .slice(0, 3)
+            .map((failure: BulkImportFailure): string => {
+              const message: string = getErrorInSentenceText({
+                message: failure.errorMessage,
+                translator,
+              });
+              return `${failure.address} (${message})`;
+            })
+            .join("; "),
+        })
+      : translator.translateTemplate(
+          "Your assigned probe will begin polling shortly.",
+        )
+    : "";
+
   return (
     <div className="space-y-4" data-testid="bulk-add-agentless-hosts-form">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
-          <label className="block text-sm font-medium text-gray-700">
-            Protocol
-          </label>
-          <select
-            value={protocol}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setProtocol(e.target.value as HostCollectionProtocol);
-              setImportSummary(null);
-            }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+          <label
+            htmlFor={protocolInputId}
+            className="block text-sm font-medium text-gray-700"
           >
-            {Object.values(HostCollectionProtocol).map(
-              (proto: HostCollectionProtocol): ReactElement => {
-                return (
-                  <option key={proto} value={proto}>
-                    {HostCollectionProtocolUtil.getDisplayName(proto)}
-                  </option>
-                );
-              },
-            )}
-          </select>
+            {translator.translateText("Protocol")}
+          </label>
+          <div className="mt-1">
+            <Dropdown
+              inputId={protocolInputId}
+              dataTestId="bulk-agentless-protocol-dropdown"
+              options={PROTOCOL_DROPDOWN_OPTIONS}
+              value={findDropdownOption(PROTOCOL_DROPDOWN_OPTIONS, protocol)}
+              isClearable={false}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                const picked: string | null = readPickedDropdownValue(next);
+                if (picked && HostCollectionProtocolUtil.isValid(picked)) {
+                  setProtocol(picked);
+                  setImportSummary(null);
+                }
+              }}
+            />
+          </div>
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700">
-            Probe
-          </label>
-          <select
-            value={probeId}
-            disabled={isLoadingOptions}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setProbeId(e.target.value);
-            }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+          <label
+            htmlFor={probeInputId}
+            className="block text-sm font-medium text-gray-700"
           >
-            {probes.length === 0 ? (
-              <option value="">No project probes found</option>
-            ) : (
-              probes.map((p: Probe): ReactElement => {
-                return (
-                  <option
-                    key={p._id?.toString()}
-                    value={p._id?.toString() || ""}
-                  >
-                    {p.name || p._id?.toString()}
-                  </option>
-                );
-              })
-            )}
-          </select>
+            {translator.translateText("Probe")}
+          </label>
+          <div className="mt-1">
+            <Dropdown
+              inputId={probeInputId}
+              dataTestId="bulk-agentless-probe-dropdown"
+              options={probeOptions}
+              value={findDropdownOption(probeOptions, probeId)}
+              isLoading={isLoadingOptions}
+              disabled={isLoadingOptions}
+              isClearable={false}
+              placeholder={
+                probes.length === 0
+                  ? noProbesText
+                  : translator.translateText("Select a probe")
+              }
+              isPlaceholderTranslated={true}
+              noOptionsMessage={(): string => {
+                return noProbesText;
+              }}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                setProbeId(readPickedDropdownValue(next) || "");
+              }}
+            />
+          </div>
         </div>
 
         <div>
           <div className="flex items-center justify-between">
-            <label className="block text-sm font-medium text-gray-700">
-              Credential Profile
+            <label
+              htmlFor={profileInputId}
+              className="block text-sm font-medium text-gray-700"
+            >
+              {translator.translateText("Credential Profile")}
             </label>
             <AppLink
               to={RouteUtil.populateRouteParams(
@@ -317,43 +424,49 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
               )}
               className="text-xs font-medium text-indigo-600 hover:underline"
             >
-              Manage
+              {translator.translateTemplate("Manage")}
             </AppLink>
           </div>
-          <select
-            value={credentialProfileId}
-            disabled={isLoadingOptions}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setCredentialProfileId(e.target.value);
-            }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
-          >
-            {matchingProfiles.length === 0 ? (
-              <option value="">No {protocol} profiles yet</option>
-            ) : (
-              matchingProfiles.map((p: HostCredentialProfile): ReactElement => {
-                return (
-                  <option
-                    key={p._id?.toString()}
-                    value={p._id?.toString() || ""}
-                  >
-                    {p.name}
-                  </option>
-                );
-              })
-            )}
-          </select>
+          <div className="mt-1">
+            <Dropdown
+              inputId={profileInputId}
+              dataTestId="bulk-agentless-profile-dropdown"
+              options={profileOptions}
+              value={findDropdownOption(profileOptions, credentialProfileId)}
+              isLoading={isLoadingOptions}
+              disabled={isLoadingOptions}
+              isClearable={false}
+              placeholder={
+                matchingProfiles.length === 0
+                  ? noProfilesText
+                  : translator.translateText("Select a profile")
+              }
+              isPlaceholderTranslated={true}
+              noOptionsMessage={(): string => {
+                return noProfilesText;
+              }}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                setCredentialProfileId(readPickedDropdownValue(next) || "");
+              }}
+            />
+          </div>
         </div>
       </div>
 
       <div>
         <div className="flex items-center justify-between">
           <label className="block text-sm font-medium text-gray-700">
-            Hosts (CSV or one IP / hostname per line, up to{" "}
-            {MAX_BULK_IMPORT_HOSTS})
+            {translator.translateTemplate(
+              "Hosts (CSV or one IP / hostname per line, up to {{max}})",
+              {
+                max: translator.formatNumber(MAX_BULK_IMPORT_HOSTS),
+              },
+            )}
           </label>
           <label className="cursor-pointer text-xs font-medium text-indigo-600 hover:underline">
-            Upload .csv file
+            {translator.translateText("Upload .csv file")}
             <input
               type="file"
               accept=".csv,.txt"
@@ -374,23 +487,30 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
           data-testid="bulk-hosts-textarea"
         />
         <p className="mt-1 text-xs text-gray-500">
-          Optional CSV columns:{" "}
-          <span className="font-mono">
-            address,name,port,trusted_fingerprint
-          </span>
-          . Lines starting with <span className="font-mono">#</span> are
-          ignored.
+          <TranslatedSentence
+            template="Optional CSV columns: {{columns}}. Lines starting with {{comment}} are ignored."
+            slots={{
+              columns: (
+                <code className="font-mono">
+                  address,name,port,trusted_fingerprint
+                </code>
+              ),
+              comment: <code className="font-mono">#</code>,
+            }}
+          />
         </p>
       </div>
 
       <FoldedSection
-        title="Advanced"
-        summary={`Poll every ${intervalMinutes}m`}
+        title={MORE_FIELDS_SECTION_TITLE}
+        summary={translator.translateTemplate("Poll every {{interval}}", {
+          interval: pollIntervalText,
+        })}
         defaultCollapsed={true}
       >
         <div className="pt-2">
           <label className="block text-sm font-medium text-gray-700">
-            Poll Interval (minutes)
+            {translator.translateText("Poll Interval (minutes)")}
           </label>
           <input
             type="number"
@@ -414,24 +534,55 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
           data-testid="bulk-hosts-preview"
         >
           <div className="font-medium text-gray-900">
-            Ready to import: {parsed.rows.length} host
-            {parsed.rows.length === 1 ? "" : "s"}
-            {parsed.duplicateCount > 0
-              ? ` · ${parsed.duplicateCount} duplicate skipped`
-              : ""}
-            {parsed.errors.length > 0
-              ? ` · ${parsed.errors.length} invalid line${parsed.errors.length === 1 ? "" : "s"}`
-              : ""}
+            {translator.translatePlural(
+              {
+                one: "Ready to import: {{count}} host",
+                other: "Ready to import: {{count}} hosts",
+              },
+              parsed.rows.length,
+            )}
+            {parsed.duplicateCount > 0 ? (
+              <>
+                <InlineSeparator />
+                {translator.translatePlural(
+                  {
+                    one: "{{count}} duplicate skipped",
+                    other: "{{count}} duplicates skipped",
+                  },
+                  parsed.duplicateCount,
+                )}
+              </>
+            ) : null}
+            {parsed.errors.length > 0 ? (
+              <>
+                <InlineSeparator />
+                {translator.translatePlural(
+                  {
+                    one: "{{count}} invalid line",
+                    other: "{{count}} invalid lines",
+                  },
+                  parsed.errors.length,
+                )}
+              </>
+            ) : null}
           </div>
           {parsed.errors.length > 0 && (
             <ul className="mt-2 list-disc space-y-0.5 pl-4 text-red-700">
-              {parsed.errors.slice(0, 5).map((err: BulkHostParseError) => {
-                return (
-                  <li key={err.line}>
-                    Line {err.line}: {err.reason}
-                  </li>
-                );
-              })}
+              {parsed.errors
+                .slice(0, 5)
+                .map((parseError: BulkHostParseError) => {
+                  return (
+                    <li key={parseError.line}>
+                      {translator.translateTemplate(
+                        "Line {{line}}: {{reason}}",
+                        {
+                          line: translator.formatNumber(parseError.line),
+                          reason: parseError.reason,
+                        },
+                      )}
+                    </li>
+                  );
+                })}
             </ul>
           )}
         </div>
@@ -446,27 +597,20 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
               ? AlertType.SUCCESS
               : AlertType.WARNING
           }
-          strongTitle={`Imported ${importSummary.created} host${importSummary.created === 1 ? "" : "s"}.`}
-          title={
-            importSummary.failed.length > 0
-              ? `${importSummary.failed.length} failed: ${importSummary.failed
-                  .slice(0, 3)
-                  .map((f: { address: string; reason: string }): string => {
-                    return `${f.address} (${f.reason})`;
-                  })
-                  .join("; ")}`
-              : "Your assigned probe will begin polling shortly."
-          }
+          strongTitle={translator.translatePlural(
+            {
+              one: "Imported {{count}} host.",
+              other: "Imported {{count}} hosts.",
+            },
+            importSummary.created,
+          )}
+          title={importSummaryTitle}
         />
       )}
 
       <div className="flex items-center justify-end border-t border-gray-200 pt-4">
         <Button
-          title={
-            isImporting
-              ? `Importing ${importProgress} / ${parsed.rows.length}...`
-              : `Import ${parsed.rows.length || ""} Host${parsed.rows.length === 1 ? "" : "s"}`
-          }
+          title={importButtonTitle}
           buttonStyle={ButtonStyleType.PRIMARY}
           isLoading={isImporting}
           disabled={parsed.rows.length === 0 || isImporting}
