@@ -37,7 +37,10 @@ import React, {
 } from "react";
 
 /*
- * DOWNTIME AND LOST TELEMETRY, ON THE HEALTH PAGE OF EVERY EDITION (#12761).
+ * DOWNTIME AND LOST TELEMETRY, ON THE HISTORY PAGE OF EVERY EDITION (#12761),
+ * under what needed attention in the last 30 days. It was on the landing
+ * page, where the not-receiving and lost-telemetry findings say what is
+ * happening now (#13558).
  *
  * When a user asks why an hour of their logs is missing, or why a heartbeat
  * monitor paged at 02:00, the answer is in two records OneUptime keeps of

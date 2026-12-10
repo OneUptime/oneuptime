@@ -35,7 +35,7 @@ OneUptime은 트레이스, 메트릭, 로그를 OTLP로 설정한 엔드포인�
 
 ## 이 OneUptime으로 보내기
 
-자체 호스팅 OneUptime에서는 스위치 하나로 텔레메트리를 자체 프로젝트로 보냅니다. `config.env`나 Helm 값을 바꿀 필요도, 다시 시작할 필요도 없습니다. 마스터 관리자가 **Admin Dashboard → 설정 → 서버 → 이 OneUptime 모니터링**을 열고(**OneUptime 상태**의 **OneUptime 모니터링** 카드에서도 열립니다) **OneUptime 자체 텔레메트리 보내기**를 켭니다. 그러면 다음을 만들거나, 전에 만든 것을 다시 찾습니다:
+자체 호스팅 OneUptime에서는 스위치 하나로 텔레메트리를 자체 프로젝트로 보냅니다. `config.env`나 Helm 값을 바꿀 필요도, 다시 시작할 필요도 없습니다. 마스터 관리자가 **Admin Dashboard → 설정 → 서버 → 이 OneUptime 모니터링**을 열고(**OneUptime 상태** 하단의 **OneUptime 모니터링** 줄에서도 열립니다) **OneUptime 자체 텔레메트리 보내기**를 켭니다. 그러면 다음을 만들거나, 전에 만든 것을 다시 찾습니다:
 
 - 프로젝트 **OneUptime (this instance)**: 스위치를 켠 마스터 관리자가 소유합니다.
 - 그 프로젝트의 서버 [수집 키](/docs/telemetry/ingestion-keys): OneUptime의 서비스가 이 키로 보냅니다.

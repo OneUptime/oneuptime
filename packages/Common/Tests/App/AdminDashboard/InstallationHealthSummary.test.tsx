@@ -1552,7 +1552,7 @@ describe("the card", () => {
     expect(screen.queryByText("Available on every edition")).toBeNull();
   });
 
-  test("a shared visitor address's row says what its card would, and the card stays out", async () => {
+  test("a shared visitor address's row says where people sign in from and what to set, once", async () => {
     const answer: JSONObject = answerOf({
       ...busyFacts(),
       sharedVisitorAddresses: [{ address: "10.0.0.5", people: 4 }],
@@ -1599,9 +1599,8 @@ describe("the card", () => {
         name: VISITOR_ADDRESSES_COPY.composeGuide,
       }),
     ).toHaveAttribute("href", VISITOR_ADDRESSES_COMPOSE_GUIDE);
-    // Said once: the card that says the same is not on the page.
+    // Said once: no card says the same on the page (#13558).
     expect(screen.getAllByTestId("visitor-addresses")).toHaveLength(1);
-    expect(screen.queryByText(VISITOR_ADDRESSES_COPY.title)).toBeNull();
   });
 });
 

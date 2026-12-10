@@ -986,8 +986,6 @@ describe("the Admin Dashboard's own pages", () => {
       // Glued from "ClickHouse is", "reachable" / "not reachable" and "from this instance.".
       "ClickHouse is reachable from this instance.",
       "ClickHouse is not reachable from this instance.",
-      "Fullest of {{count}} disks",
-      "Fullest of {{count}} disks_one",
       "Recorded {{time}}",
       "Pending migrations (run in order)",
       "and {{count}} more…",

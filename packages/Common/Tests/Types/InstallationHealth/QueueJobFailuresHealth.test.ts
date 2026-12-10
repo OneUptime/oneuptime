@@ -323,7 +323,7 @@ describe("the doctor's finding", () => {
 });
 
 describe("the queues' findings link to a page the edition has", () => {
-  test("on the Community Edition: the failing jobs to the overview that lists them, a backlog to Capacity", () => {
+  test("on the Community Edition: the failing jobs to Background Queues, which lists them, a backlog to Capacity", () => {
     const community: Array<InstallationHealthFinding> =
       InstallationHealthUtil.evaluate(
         facts(
@@ -343,7 +343,10 @@ describe("the queues' findings link to a page the edition has", () => {
       ),
     ).toEqual([
       [InstallationHealthFindingId.QueueBacklog, "/admin/health/capacity"],
-      [InstallationHealthFindingId.BackgroundJobsFailing, "/admin/health"],
+      [
+        InstallationHealthFindingId.BackgroundJobsFailing,
+        "/admin/health/queues",
+      ],
     ]);
   });
 

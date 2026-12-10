@@ -35,7 +35,7 @@ OneUptime 通过 OTLP 把它的追踪、指标和日志发送到你设置的端�
 
 ## 发送到此 OneUptime
 
-在自托管的 OneUptime 上，一个开关就能把它的遥测数据发送到它自己的一个项目中，无需更改 `config.env` 或 Helm values，也无需重启。主管理员打开 **Admin Dashboard → 设置 → 服务器 → 监控此 OneUptime**（**OneUptime 健康状况** 的 **监控 OneUptime** 卡片也会打开它），然后开启 **发送 OneUptime 自身的遥测数据**。它会创建以下内容，或者重新找到它之前创建的那些：
+在自托管的 OneUptime 上，一个开关就能把它的遥测数据发送到它自己的一个项目中，无需更改 `config.env` 或 Helm values，也无需重启。主管理员打开 **Admin Dashboard → 设置 → 服务器 → 监控此 OneUptime**（**OneUptime 健康状况** 底部的 **监控 OneUptime** 一行也会打开它），然后开启 **发送 OneUptime 自身的遥测数据**。它会创建以下内容，或者重新找到它之前创建的那些：
 
 - 一个项目 **OneUptime (this instance)**，归开启它的主管理员所有。
 - 其中的一个服务器[摄取密钥](/docs/telemetry/ingestion-keys)，OneUptime 的服务用它发送数据。
