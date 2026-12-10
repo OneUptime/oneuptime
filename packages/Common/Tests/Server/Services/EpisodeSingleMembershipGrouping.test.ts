@@ -1146,7 +1146,21 @@ describe("the incident grouping engine names the episode it opens once enough in
     monitorName: "checkout-worker",
     severity: MINOR,
   };
-  const INCIDENTS: Array<IncidentShape> = [OLDEST, OLDER, NEWEST, LATER];
+  // One a person puts in the new episode on its own as the rule fills it.
+  const PUT_IN_BY_HAND: IncidentShape = {
+    id: new ObjectID("0194e9a1-6a0e-4b00-8000-0000000136b4"),
+    title: "Orders are not saved",
+    description: "No order written for 20 minutes",
+    monitorName: "orders-api",
+    severity: CRITICAL,
+  };
+  const INCIDENTS: Array<IncidentShape> = [
+    OLDEST,
+    OLDER,
+    NEWEST,
+    LATER,
+    PUT_IN_BY_HAND,
+  ];
 
   const TITLE_TEMPLATE: string =
     "{{incidentTitle}} on {{monitorName}} (incidents: {{incidentCount}})";
@@ -1355,8 +1369,11 @@ describe("the incident grouping engine names the episode it opens once enough in
    * in by a database in memory, with locks that exclude as Valkey's do. The
    * project's one rule matches every incident and waits for `rule`'s count;
    * `waiting` waited for it, oldest first, and `takenMeanwhile` were put in
-   * another episode after the rule read them. The member's create answers
-   * as its hook does in a project that allows an incident in only one
+   * another episode after the rule read them. `addedOnItsOwn` is put in the
+   * new episode on its own as the rule adds the incident being grouped, its
+   * own create counting it and raising the episode's severity to its own
+   * when that is the more severe (#13623). The member's create answers as
+   * its hook does in a project that allows an incident in only one
    * episode, and a new episode's on-call policies page, as its create's
    * chain pages them, beside the rule that opened it.
    */
@@ -1364,6 +1381,7 @@ describe("the incident grouping engine names the episode it opens once enough in
     rule: IncidentGroupingRule;
     waiting: Array<IncidentShape>;
     takenMeanwhile: Array<IncidentShape>;
+    addedOnItsOwn?: IncidentShape | undefined;
   }): void {
     episodes = new Map();
     openedEpisodeIds = [];
@@ -1497,6 +1515,31 @@ describe("the incident grouping engine names the episode it opens once enough in
 
           episode.incidentIds.add(incidentId);
 
+          const episodeId: ObjectID = createBy.data.incidentEpisodeId!;
+
+          /*
+           * Put in it on its own as the rule adds the incident being
+           * grouped: its own create counts it and raises the episode's
+           * severity to its own, when that is the more severe (#13623).
+           */
+          if (
+            data.addedOnItsOwn &&
+            incidentId === NEWEST.id.toString() &&
+            openedEpisodeIds.includes(episodeId.toString())
+          ) {
+            episode.incidentIds.add(data.addedOnItsOwn.id.toString());
+
+            await IncidentEpisodeService.countIncidentsAdded({
+              episodeId: episodeId,
+              added: 1,
+            });
+            await IncidentEpisodeService.updateEpisodeSeverity(
+              episodeId,
+              data.addedOnItsOwn.severity.id,
+              true, // onlyIfHigher
+            );
+          }
+
           return createBy.data;
         },
       );
@@ -1515,6 +1558,27 @@ describe("the incident grouping engine names the episode it opens once enough in
           return episode && episode.incidentIds.size > 0
             ? new IncidentEpisodeMember()
             : null;
+        },
+      );
+
+    // The incidents an episode holds, as its member rows say.
+    jest
+      .spyOn(IncidentEpisodeMemberService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<IncidentEpisodeMember>,
+        ): Promise<Array<IncidentEpisodeMember>> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["incidentEpisodeId"]),
+          );
+
+          return [...(episode?.incidentIds || [])].map(
+            (incidentId: string): IncidentEpisodeMember => {
+              const member: IncidentEpisodeMember = new IncidentEpisodeMember();
+              member.incidentId = new ObjectID(incidentId);
+              return member;
+            },
+          );
         },
       );
 
@@ -1824,6 +1888,45 @@ describe("the incident grouping engine names the episode it opens once enough in
     // Nothing goes back to waiting, and it pages, once.
     expect(waitMarks).toEqual([]);
     expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  /*
+   * AN INCIDENT PUT IN THE NEW EPISODE ON ITS OWN MEANWHILE KEEPS THE
+   * SEVERITY ITS ADD RAISED IT TO (#13623, #13624). A person puts an
+   * incident in the episode the rule just opened, through the API or a
+   * workflow, as the rule fills it, and its own create raises the episode to
+   * its severity. The episode is named after the first incident the rule
+   * added, and its severity is the most severe of all the incidents it
+   * holds: never lowered below one in it.
+   */
+  test("REGRESSION: an incident put in the new episode on its own as the rule filled it keeps the severity its add raised it to, and the episode is named after the first incident the rule added", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwn: PUT_IN_BY_HAND,
+    });
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(
+      incidentIdsOf(OLDER, NEWEST, PUT_IN_BY_HAND),
+    );
+    // Critical for the incident put in it, though OLDEST - also Critical - is not.
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (incidents: 3)",
+      severity: "Critical",
+    });
+    // Never changed: it was opened Critical, and stays so.
+    expect(episodeFeedEntries).toEqual([]);
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
   });
 
   interface OpenedAsBefore {

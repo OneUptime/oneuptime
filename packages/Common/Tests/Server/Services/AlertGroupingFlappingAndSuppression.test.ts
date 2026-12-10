@@ -3053,7 +3053,18 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     monitorName: "checkout-worker",
     severity: MINOR,
   };
-  const ALERTS: Array<AlertShape> = [OLDEST, OLDER, NEWEST, LATER];
+  /*
+   * One put in the new episode on its own as the rule fills it: a data
+   * alert, in its cause's episode (DataAlertCause).
+   */
+  const CONSEQUENCE: AlertShape = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000b4"),
+    title: "Orders table is stale",
+    description: "No order written for 20 minutes",
+    monitorName: "orders-table",
+    severity: CRITICAL,
+  };
+  const ALERTS: Array<AlertShape> = [OLDEST, OLDER, NEWEST, LATER, CONSEQUENCE];
 
   const TITLE_TEMPLATE: string =
     "{{alertTitle}} on {{monitorName}} (alerts: {{alertCount}})";
@@ -3257,8 +3268,11 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
    * in by a database in memory, with locks that exclude as Valkey's do. The
    * project's one rule matches every alert and waits for `rule`'s count;
    * `waiting` waited for it, oldest first, and `takenMeanwhile` were put in
-   * another episode after the rule read them. The member's create answers
-   * as its hook does in a project that allows an alert in only one episode,
+   * another episode after the rule read them. `addedOnItsOwn` is put in the
+   * new episode on its own as the rule adds the alert being grouped, its
+   * own create counting it and raising the episode's severity to its own
+   * when that is the more severe (#13623). The member's create answers as
+   * its hook does in a project that allows an alert in only one episode,
    * and a new episode's on-call policies page, as its create's chain pages
    * them, beside the rule that opened it.
    */
@@ -3266,6 +3280,7 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     rule: AlertGroupingRule;
     waiting: Array<AlertShape>;
     takenMeanwhile: Array<AlertShape>;
+    addedOnItsOwn?: AlertShape | undefined;
   }): void {
     episodes = new Map();
     openedEpisodeIds = [];
@@ -3383,6 +3398,31 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
 
           episode.alertIds.add(alertId);
 
+          const episodeId: ObjectID = createBy.data.alertEpisodeId!;
+
+          /*
+           * Put in it on its own as the rule adds the alert being grouped:
+           * its own create counts it and raises the episode's severity to
+           * its own, when that is the more severe (#13623).
+           */
+          if (
+            data.addedOnItsOwn &&
+            alertId === NEWEST.id.toString() &&
+            openedEpisodeIds.includes(episodeId.toString())
+          ) {
+            episode.alertIds.add(data.addedOnItsOwn.id.toString());
+
+            await AlertEpisodeService.countAlertsAdded({
+              episodeId: episodeId,
+              added: 1,
+            });
+            await AlertEpisodeService.updateEpisodeSeverity({
+              episodeId: episodeId,
+              severityId: data.addedOnItsOwn.severity.id,
+              onlyIfHigher: true,
+            });
+          }
+
           return createBy.data;
         },
       );
@@ -3401,6 +3441,27 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
           return episode && episode.alertIds.size > 0
             ? new AlertEpisodeMember()
             : null;
+        },
+      );
+
+    // The alerts an episode holds, as its member rows say.
+    jest
+      .spyOn(AlertEpisodeMemberService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<AlertEpisodeMember>,
+        ): Promise<Array<AlertEpisodeMember>> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["alertEpisodeId"]),
+          );
+
+          return [...(episode?.alertIds || [])].map(
+            (alertId: string): AlertEpisodeMember => {
+              const member: AlertEpisodeMember = new AlertEpisodeMember();
+              member.alertId = new ObjectID(alertId);
+              return member;
+            },
+          );
         },
       );
 
@@ -3699,6 +3760,43 @@ describe("AlertGroupingEngineService: an episode a rule opens once enough alerts
     // Nothing goes back to waiting, and it pages, once.
     expect(waitMarks).toEqual([]);
     expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  /*
+   * AN ALERT PUT IN THE NEW EPISODE ON ITS OWN MEANWHILE KEEPS THE SEVERITY
+   * ITS ADD RAISED IT TO (#13623, #13624). A data alert joins its cause's
+   * episode on its own (DataAlertCause) - here, as the rule fills the
+   * episode it opened - and its own create raises the episode to its
+   * severity. The episode is named after the first alert the rule added,
+   * and its severity is the most severe of all the alerts it holds: never
+   * lowered below one in it.
+   */
+  test("REGRESSION: an alert put in the new episode on its own as the rule filled it keeps the severity its add raised it to, and the episode is named after the first alert the rule added", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwn: CONSEQUENCE,
+    });
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(
+      alertIdsOf(OLDER, NEWEST, CONSEQUENCE),
+    );
+    // Critical for the data alert in it, though OLDEST - also Critical - is not.
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (alerts: 3)",
+      severity: "Critical",
+    });
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
   });
 
   interface OpenedAsBefore {

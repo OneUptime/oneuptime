@@ -1915,8 +1915,11 @@ class IncidentGroupingEngineServiceClass {
    * again as if the first incident that joined had opened it - its title
    * and description at the count its adds left it at, as
    * countIncidentsAdded writes them - and its severity is the most severe of
-   * theirs, as an episode opened with all of them gets: set as it starts,
-   * not announced as a change. Only what differs is written, so an episode
+   * the incidents it holds: those the rule added, raised to once by their
+   * add (addIncidentsGroupedByRule), and any added on its own meanwhile,
+   * which its own create raised it to (#13623). It is set as the severity
+   * the episode starts at, not announced as a change. Only what differs is
+   * written, so an episode
    * the first that joined names the same (a rule that groups by title, say)
    * keeps its name. Called holding its membership lock, which its
    * create's paging reads it under (IncidentEpisodeService), so it never
@@ -1980,16 +1983,17 @@ class IncidentGroupingEngineServiceClass {
         incidentCount: episode.incidentCount || data.incidentsAdded.length,
       });
 
+      /*
+       * As severe as the incidents it holds: the ones the rule added, and
+       * any put in it on its own meanwhile - by a person or a workflow -
+       * whose own add raised it to theirs (#13623). Not the incident it was
+       * opened with, which is not in it.
+       */
       const incidentSeverityId: ObjectID | null =
-        await IncidentEpisodeMemberService.getMostSevereSeverityId(
-          data.incidentsAdded
-            .map((joined: Incident): ObjectID | undefined => {
-              return joined.incidentSeverityId;
-            })
-            .filter((id: ObjectID | undefined): id is ObjectID => {
-              return Boolean(id);
-            }),
-        );
+        await this.getMostSevereSeverityOfIncidentsIn({
+          projectId: firstIncidentAdded.projectId!,
+          episodeId: data.episodeId,
+        });
 
       const changes: QueryDeepPartialEntity<IncidentEpisode> = {};
 
@@ -2048,6 +2052,52 @@ class IncidentGroupingEngineServiceClass {
         logAttributes,
       );
     }
+  }
+
+  /*
+   * The most severe of the severities of the incidents an episode holds, as
+   * its member rows say: every add raises an episode's severity to its
+   * incident's when that is the more severe - a grouping rule's, Add
+   * Incidents', and a member created on its own (IncidentEpisodeMemberService,
+   * #13623) - so this is the severity an episode holding them has. Null when
+   * none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfIncidentsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const incidentIds: Array<ObjectID> =
+      await IncidentEpisodeMemberService.getIncidentsInEpisode(data.episodeId);
+
+    if (incidentIds.length === 0) {
+      return null;
+    }
+
+    const incidents: Array<Incident> = await IncidentService.findBy({
+      query: {
+        _id: QueryHelper.any(incidentIds),
+        projectId: data.projectId,
+      },
+      select: {
+        incidentSeverityId: true,
+      },
+      limit: incidentIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await IncidentEpisodeMemberService.getMostSevereSeverityId(
+      incidents
+        .map((incident: Incident): ObjectID | undefined => {
+          return incident.incidentSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
   }
 
   /*

@@ -1973,8 +1973,10 @@ class AlertGroupingEngineServiceClass {
    * it: the adds only ever raise its severity. So it is written again as if
    * the first alert that joined had opened it - its title and description
    * at the count its adds left it at, as countAlertsAdded writes them - and
-   * its severity is the most severe of theirs, as an episode opened with
-   * all of them gets. Only what differs is written, so an episode the first
+   * its severity is the most severe of the alerts it holds: those the rule
+   * added, raised to once by their add (addAlertsGroupedByRule), and any
+   * added on its own meanwhile, which its own create raised it to (#13623).
+   * Only what differs is written, so an episode the first
    * that joined names the same (a rule that groups by title, say) keeps its
    * name. Called holding its membership lock, which its create's
    * paging reads it under (AlertEpisodeService), so it never pages as the
@@ -2037,16 +2039,17 @@ class AlertGroupingEngineServiceClass {
         alertCount: episode.alertCount || data.alertsAdded.length,
       });
 
+      /*
+       * As severe as the alerts it holds: the ones the rule added, and any
+       * put in it on its own meanwhile - by a person, a workflow, a data
+       * alert's cause - whose own add raised it to theirs (#13623). Not the
+       * alert it was opened with, which is not in it.
+       */
       const alertSeverityId: ObjectID | null =
-        await AlertEpisodeMemberService.getMostSevereSeverityId(
-          data.alertsAdded
-            .map((joined: Alert): ObjectID | undefined => {
-              return joined.alertSeverityId;
-            })
-            .filter((id: ObjectID | undefined): id is ObjectID => {
-              return Boolean(id);
-            }),
-        );
+        await this.getMostSevereSeverityOfAlertsIn({
+          projectId: firstAlertAdded.projectId!,
+          episodeId: data.episodeId,
+        });
 
       const changes: QueryDeepPartialEntity<AlertEpisode> = {};
 
@@ -2105,6 +2108,51 @@ class AlertGroupingEngineServiceClass {
         logAttributes,
       );
     }
+  }
+
+  /*
+   * The most severe of the severities of the alerts an episode holds, as its
+   * member rows say: every add raises an episode's severity to its alert's
+   * when that is the more severe - a grouping rule's, Add Alerts', and a
+   * member created on its own (AlertEpisodeMemberService, #13623) - so this
+   * is the severity an episode holding them has. Null when none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfAlertsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const alertIds: Array<ObjectID> =
+      await AlertEpisodeMemberService.getAlertsInEpisode(data.episodeId);
+
+    if (alertIds.length === 0) {
+      return null;
+    }
+
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        _id: QueryHelper.any(alertIds),
+        projectId: data.projectId,
+      },
+      select: {
+        alertSeverityId: true,
+      },
+      limit: alertIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await AlertEpisodeMemberService.getMostSevereSeverityId(
+      alerts
+        .map((alert: Alert): ObjectID | undefined => {
+          return alert.alertSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
   }
 
   /*
