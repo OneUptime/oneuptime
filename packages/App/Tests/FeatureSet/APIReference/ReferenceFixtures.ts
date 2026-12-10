@@ -6,7 +6,6 @@ import {
 } from "../../../FeatureSet/APIReference/Utils/I18n";
 import {
   buildReferenceNavigation,
-  buildSearchIndex,
   findAdjacentPages,
   findNavLocation,
   ReferenceNavSection,
@@ -452,7 +451,6 @@ export async function renderPage(
       showMasterAdminApis: options?.showMasterAdminApis ?? true,
       currentPage: fixture.slug,
       navSections: navSections,
-      searchIndex: buildSearchIndex(navSections),
       pager: findAdjacentPages(navSections, fixture.slug),
       currentLocation: findNavLocation(navSections, fixture.slug),
       ...(options && "helpLinks" in options
