@@ -1974,9 +1974,9 @@ class AlertGroupingEngineServiceClass {
    * the first alert that joined had opened it - its title and description
    * at the count its adds left it at, as countAlertsAdded writes them - and
    * its severity is the most severe of theirs, as an episode opened with
-   * all of them gets. Only what differs is written: an episode the first
-   * that joined names the same - by a rule that groups by title, say -
-   * keeps its name. Called holding its membership lock, which its create's
+   * all of them gets. Only what differs is written, so an episode the first
+   * that joined names the same (a rule that groups by title, say) keeps its
+   * name. Called holding its membership lock, which its create's
    * paging reads it under (AlertEpisodeService), so it never pages as the
    * alert it does not hold. Nothing changes when the alert it was opened
    * with joined it, nor when none did (takeOutEpisodeNoAlertJoined). Never

@@ -1916,9 +1916,9 @@ class IncidentGroupingEngineServiceClass {
    * and description at the count its adds left it at, as
    * countIncidentsAdded writes them - and its severity is the most severe of
    * theirs, as an episode opened with all of them gets: set as it starts,
-   * not announced as a change. Only what differs is written: an episode the
-   * first that joined names the same - by a rule that groups by title, say
-   * - keeps its name. Called holding its membership lock, which its
+   * not announced as a change. Only what differs is written, so an episode
+   * the first that joined names the same (a rule that groups by title, say)
+   * keeps its name. Called holding its membership lock, which its
    * create's paging reads it under (IncidentEpisodeService), so it never
    * pages as the incident it does not hold. Nothing changes when the
    * incident it was opened with joined it, nor when none did
