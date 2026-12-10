@@ -1976,13 +1976,15 @@ describe("when several policies page", () => {
    * The incident feed's own docs say what its Execute On-Call Policy does
    * (#7839): it pages until somebody it paged answers, the incident
    * acknowledged or not; it is turned off on a resolved incident; and the
-   * archived policies, which page nobody, are not offered.
+   * archived policies, which page nobody, are not offered. It picks one
+   * policy or several, and each pages its own people (#13651), as the
+   * dialog's description says it.
    */
   it("says on the incident feed's page what Execute On-Call Policy does by where the incident stands", () => {
     const feedPage: string = readPage("en", "incidents/notes-owners-and-feed");
 
     expect(feedPage).toContain(
-      "- **Execute On-Call Policy** — page a policy on demand. It pages the policy's people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered.",
+      "- **Execute On-Call Policy** — page one or more policies on demand. Each policy you pick pages its people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered.",
     );
 
     // Goes on until answered, whoever acknowledged: a policy started by hand.
