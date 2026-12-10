@@ -3188,17 +3188,15 @@ describe(`${SERVER}`, () => {
   const logger: string = source("agents/InfrastructureAgent/utils/logger.go");
   const page: string = englishPage(SERVER);
 
-  it("is categorized under Infrastructure and keeps its name for existing monitors", () => {
-    const infrastructureCategory:
-      | { label: string; monitorTypes: Array<MonitorType> }
-      | undefined = MonitorTypeHelper.getMonitorTypeCategories().find(
-      (category: { label: string; monitorTypes: Array<MonitorType> }) => {
-        return category.monitorTypes.includes(MonitorType.Server);
-      },
-    );
+  it("is not offered by Create Monitor, and keeps its name for existing monitors", () => {
+    for (const category of MonitorTypeHelper.getMonitorTypeCategories()) {
+      expect(category.monitorTypes).not.toContain(MonitorType.Server);
+    }
 
-    expect(infrastructureCategory?.label).toBe("Infrastructure");
     expect(monitorTypeProps(MonitorType.Server).title).toBe("Server / VM");
+    expect(page).toContain(
+      "**Create Monitor** no longer offers **Server / VM**.",
+    );
   });
 
   it("the agent reports every 30 seconds, and straight away when it starts", () => {
