@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Выполняется при провале канареечной проверки, превышении ошибок, задержки, исключений, нарушении SLO, монитора, нехватке данных, ошибке валидации или когда проверяемое не удаётся прочитать.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ваш тариф не включает формы на страницах статуса, поэтому посетители не видят эти формы. Вы можете убрать их, но чтобы снова привязать формы, нужен тариф {{planName}}.",
   "Notify on episode instead of each alert": "Уведомлять об эпизоде вместо каждого оповещения",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "Подавляет индивидуальные вызовы дежурных, письма владельцам и сообщения в чат, когда правило объединяет оповещение в эпизод. Настройте уведомления для самого эпизода.",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "Пропускает вызовы дежурных, письма владельцам и сообщения в чат для каждого оповещения, которое это правило объединяет в эпизод. Настройте уведомления для эпизода.",
   "Detect and dampen flapping": "Обнаруживать и сглаживать флаппинг",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "Помечает эпизод как нестабильный при быстром повторении оповещений, задерживает автозакрытие на время остывания и подавляет лишние уведомления о повторном открытии.",
   "Flapping Alert Threshold": "Порог оповещений для флаппинга",
@@ -69972,5 +69972,13 @@
   "In an episode": "В эпизоде",
   "Not in an episode": "Не в эпизоде",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} смен статуса за последние {{minutes}} мин.",
-  "Configure flapping protection": "Настроить защиту от флаппинга"
+  "Configure flapping protection": "Настроить защиту от флаппинга",
+  "Enable Flapping Detection": "Включить обнаружение флаппинга",
+  "Flapping Cooldown (Minutes)": "Период остывания флаппинга (минуты)",
+  "Flapping Detected At": "Время обнаружения флаппинга",
+  "Flapping Resolved At": "Время устранения флаппинга",
+  "Flapping Window (Minutes)": "Окно флаппинга (минуты)",
+  "Is Flapping?": "Флаппинг?",
+  "Notify On Episode Only": "Уведомлять только об эпизоде",
+  "Reopen Count": "Количество повторных открытий"
 }

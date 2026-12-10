@@ -1136,6 +1136,11 @@ describe("an alert's steps", () => {
     await waitFor(ended);
     await turns();
 
+    /*
+     * Grouping runs before the pages (#13515): a grouping rule that notifies
+     * on the episode instead of each alert decides there whether the alert's
+     * own pages, owner emails and channels are skipped.
+     */
     expect(steps).toEqual([
       "privacy",
       "first state",
@@ -1146,9 +1151,9 @@ describe("an alert's steps", () => {
       "on-call rules",
       "first responder",
       "runbooks",
+      "grouping",
       "paging",
       "incident rules",
-      "grouping",
       "owners waited for",
       "handed over: Job",
       "held messages handed over",
@@ -1279,19 +1284,24 @@ describe("an alert's steps", () => {
       steps: jobSteps().steps,
     });
 
+    /*
+     * Grouping before the pages, as where it was made (#13515), and its
+     * owners told once grouping has decided whether the alert's own
+     * notifications are skipped for its episode's.
+     */
     expect(steps).toEqual([
       "privacy",
       "first state",
       "owners picked",
       "owner rules",
-      "owners told",
       "label rules",
       "runbooks",
+      "grouping",
+      "owners told",
       "on-call rules",
       "first responder",
       "paging",
       "incident rules",
-      "grouping",
       "channels",
       "Alert Created",
       "note",
