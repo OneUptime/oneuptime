@@ -57,7 +57,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { DataSource } from "typeorm";
+import { DataSource, QueryRunner } from "typeorm";
 
 /*
  * DEVICES ALREADY IN NETWORK DEVICES GET THEIR MONITORS (OneUptime issue
@@ -796,6 +796,10 @@ describePostgres(
      * enough that Postgres would read one whole rather than look anything
      * up; on a table of every project's monitors the index is the cheaper
      * way, so plans are asked for with a whole read of a table ruled out.
+     * enable_seqscan, which rules it out, is a setting of the session: it is
+     * turned off, planned under and reset on one connection, not on
+     * whichever one the pool hands each statement, since the first run's
+     * work still in flight may hold another (#13524).
      */
     const ranAs: (
       query: string,
@@ -804,11 +808,14 @@ describePostgres(
       query: string,
       parameters: Array<unknown>,
     ): Promise<Array<PlanNode>> => {
-      await database.query("SET enable_seqscan = off");
+      const queryRunner: QueryRunner = database.createQueryRunner();
+      await queryRunner.connect();
 
       try {
+        await queryRunner.query("SET enable_seqscan = off");
+
         const result: Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }> =
-          await database.query(
+          await queryRunner.query(
             `EXPLAIN (ANALYZE, FORMAT JSON) ${query}`,
             parameters,
           );
@@ -824,7 +831,8 @@ describePostgres(
         visit(result[0]!["QUERY PLAN"][0]!.Plan);
         return nodes;
       } finally {
-        await database.query("RESET enable_seqscan");
+        await queryRunner.query("RESET enable_seqscan");
+        await queryRunner.release();
       }
     };
 
