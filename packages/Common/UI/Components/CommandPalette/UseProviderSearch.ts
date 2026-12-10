@@ -13,16 +13,40 @@ export const PROVIDER_SEARCH_MIN_QUERY_LENGTH: number = 2;
 export interface ProviderSearchSection {
   provider: PaletteSearchProvider;
   results: Array<PaletteSearchResult>;
-  /** True from the moment the debounced search fires until this provider settles. */
+  /**
+   * True from the moment a searchable query is entered (including while the
+   * debounce waits to fire) until this provider settles for that query.
+   */
   isPending: boolean;
 }
+
+interface ProviderSearchState {
+  /** Trimmed query the stored results and pending flags belong to. */
+  query: string;
+  /** Provider array reference the stored results and pending flags belong to. */
+  providers: Array<PaletteSearchProvider>;
+  resultsByProviderId: Record<string, Array<PaletteSearchResult>>;
+  pendingByProviderId: Record<string, boolean>;
+}
+
+const EMPTY_SEARCH_STATE: ProviderSearchState = {
+  query: "",
+  providers: [],
+  resultsByProviderId: {},
+  pendingByProviderId: {},
+};
 
 /**
  * Runs every provider in parallel against the query, 200ms after the user
  * stops typing and only once the query is at least 2 characters.
  *
- * - Stale responses are discarded: each debounced dispatch bumps a sequence
- *   token, and a response only lands if its token is still current.
+ * - Stale rows are dropped at once: results belong to the trimmed query and
+ *   provider set that produced them, so rows found for earlier words are never
+ *   listed or opened by Enter while new words wait for debounce or search
+ *   (#13537).
+ * - Stale responses are discarded: every query/provider change and debounced
+ *   dispatch bumps a sequence token, and a response only lands if its token is
+ *   still current.
  * - Providers are isolated: one rejecting shows an empty section for that
  *   provider and never disturbs the others (and never throws).
  *
@@ -37,28 +61,25 @@ const useProviderSearch: (
   providers: Array<PaletteSearchProvider>,
   query: string,
 ): Array<ProviderSearchSection> => {
-  const [resultsByProviderId, setResultsByProviderId] = useState<
-    Record<string, Array<PaletteSearchResult>>
-  >({});
-  const [pendingByProviderId, setPendingByProviderId] = useState<
-    Record<string, boolean>
-  >({});
+  const [state, setState] = useState<ProviderSearchState>(EMPTY_SEARCH_STATE);
   const sequenceRef: React.MutableRefObject<number> = useRef<number>(0);
 
   const trimmedQuery: string = query.trim();
+  const shouldSearch: boolean =
+    providers.length > 0 &&
+    trimmedQuery.length >= PROVIDER_SEARCH_MIN_QUERY_LENGTH;
 
   useEffect(() => {
-    if (providers.length === 0) {
+    // Any query or provider change invalidates responses still in flight.
+    sequenceRef.current++;
+
+    if (!shouldSearch) {
+      setState(EMPTY_SEARCH_STATE);
       return undefined;
     }
 
-    if (trimmedQuery.length < PROVIDER_SEARCH_MIN_QUERY_LENGTH) {
-      // Invalidate anything still in flight and clear old results.
-      sequenceRef.current++;
-      setResultsByProviderId({});
-      setPendingByProviderId({});
-      return undefined;
-    }
+    // Drop the previous query's stored rows while we wait for the debounce.
+    setState(EMPTY_SEARCH_STATE);
 
     const debounceTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
       const sequence: number = ++sequenceRef.current;
@@ -67,63 +88,96 @@ const useProviderSearch: (
       providers.forEach((provider: PaletteSearchProvider) => {
         allPending[provider.id] = true;
       });
-      setPendingByProviderId(allPending);
+
+      setState({
+        query: trimmedQuery,
+        providers,
+        resultsByProviderId: {},
+        pendingByProviderId: allPending,
+      });
+
+      const settleProvider: (
+        providerId: string,
+        results: Array<PaletteSearchResult>,
+      ) => void = (
+        providerId: string,
+        results: Array<PaletteSearchResult>,
+      ): void => {
+        if (sequence !== sequenceRef.current) {
+          return; // A newer query or provider set has superseded this search.
+        }
+        setState((previous: ProviderSearchState): ProviderSearchState => {
+          if (
+            previous.query !== trimmedQuery ||
+            previous.providers !== providers
+          ) {
+            return previous;
+          }
+          return {
+            ...previous,
+            resultsByProviderId: {
+              ...previous.resultsByProviderId,
+              [providerId]: results,
+            },
+            pendingByProviderId: {
+              ...previous.pendingByProviderId,
+              [providerId]: false,
+            },
+          };
+        });
+      };
 
       providers.forEach((provider: PaletteSearchProvider) => {
         provider
           .search(trimmedQuery)
           .then((results: Array<PaletteSearchResult>) => {
-            if (sequence !== sequenceRef.current) {
-              return; // A newer query has been dispatched since.
-            }
-            setResultsByProviderId(
-              (
-                previous: Record<string, Array<PaletteSearchResult>>,
-              ): Record<string, Array<PaletteSearchResult>> => {
-                return { ...previous, [provider.id]: results };
-              },
-            );
-            setPendingByProviderId(
-              (previous: Record<string, boolean>): Record<string, boolean> => {
-                return { ...previous, [provider.id]: false };
-              },
-            );
+            settleProvider(provider.id, results);
           })
           .catch(() => {
             // A failed provider simply shows nothing — never an error state.
-            if (sequence !== sequenceRef.current) {
-              return;
-            }
-            setResultsByProviderId(
-              (
-                previous: Record<string, Array<PaletteSearchResult>>,
-              ): Record<string, Array<PaletteSearchResult>> => {
-                return { ...previous, [provider.id]: [] };
-              },
-            );
-            setPendingByProviderId(
-              (previous: Record<string, boolean>): Record<string, boolean> => {
-                return { ...previous, [provider.id]: false };
-              },
-            );
+            settleProvider(provider.id, []);
           });
       });
     }, PROVIDER_SEARCH_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(debounceTimer);
+      sequenceRef.current++;
     };
-  }, [trimmedQuery, providers]);
+  }, [trimmedQuery, providers, shouldSearch]);
+
+  const isStateCurrent: boolean =
+    state.query === trimmedQuery && state.providers === providers;
 
   return useMemo(() => {
+    if (!shouldSearch) {
+      return providers.map((provider: PaletteSearchProvider) => {
+        return {
+          provider,
+          results: [],
+          isPending: false,
+        };
+      });
+    }
+
+    if (!isStateCurrent) {
+      return providers.map((provider: PaletteSearchProvider) => {
+        return {
+          provider,
+          results: [],
+          isPending: true,
+        };
+      });
+    }
+
     return providers.map((provider: PaletteSearchProvider) => {
       return {
         provider,
-        results: resultsByProviderId[provider.id] || [],
-        isPending: Boolean(pendingByProviderId[provider.id]),
+        results: state.resultsByProviderId[provider.id] || [],
+        isPending: Boolean(state.pendingByProviderId[provider.id]),
       };
     });
-  }, [providers, resultsByProviderId, pendingByProviderId]);
+  }, [providers, shouldSearch, isStateCurrent, state]);
 };
 
 export default useProviderSearch;

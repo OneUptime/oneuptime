@@ -25,6 +25,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import DashboardCommandPalette from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette";
+import { PROVIDER_SEARCH_DEBOUNCE_MS } from "../../../UI/Components/CommandPalette/UseProviderSearch";
 import Help, {
   HELP_ASK_GROUP_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Help";
@@ -319,17 +320,25 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = (): void => {};
 });
 
+let previousFetch: unknown;
+
 beforeEach(() => {
   // Search's panel schedules its enter frame; fake timers keep it inside act().
   jest.useFakeTimers();
   window.localStorage.clear();
   getListMock.mockResolvedValue({ data: [], count: 0 } as never);
+  previousFetch = (globalThis as unknown as { fetch: unknown }).fetch;
+  (globalThis as unknown as { fetch: unknown }).fetch =
+    (): Promise<unknown> => {
+      return Promise.reject(new Error("offline"));
+    };
 });
 
 afterEach(() => {
   cleanup();
   jest.clearAllTimers();
   jest.useRealTimers();
+  (globalThis as unknown as { fetch: unknown }).fetch = previousFetch;
   navigateMock.mockReset();
   getListMock.mockReset();
 });
@@ -511,7 +520,7 @@ describe.each([...DASHBOARD_LANGUAGES])(
       expect(within(dialog).queryByText("Keyboard shortcuts")).toBeNull();
     });
 
-    test("Search is named, prompts and hints in the language", () => {
+    test("Search is named, prompts and hints in the language", async () => {
       render(inLanguage(instance(), <DashboardCommandPalette />));
 
       const search: HTMLElement = openSearch();
@@ -541,6 +550,18 @@ describe.each([...DASHBOARD_LANGUAGES])(
       }
 
       typeInSearch("zqxwvzqxwv");
+
+      // While Search waits to query records and docs, it says Searching… in the language.
+      expect(
+        screen.getByTestId("command-palette-searching-empty"),
+      ).toHaveTextContent(valueOf(locale, "Searching…"));
+      expect(screen.queryByText("Searching…")).toBeNull();
+
+      await act(async () => {
+        jest.advanceTimersByTime(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
       expect(screen.getByTestId("command-palette-empty")).toHaveTextContent(
         valueOf(locale, "No results found."),

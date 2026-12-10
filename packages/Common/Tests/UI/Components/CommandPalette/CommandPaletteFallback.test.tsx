@@ -79,33 +79,51 @@ function askCommand(
 /*
  * A record search that has not answered yet: it answers when the test says
  * so, as a slow server would, so what the palette shows while it searches
- * can be looked at for as long as needed.
+ * can be looked at for as long as needed. Each dispatch appends to `queries`
+ * and keeps its own resolver so tests can answer one query and hold the next.
  */
 interface HeldSearch {
   provider: PaletteSearchProvider;
+  queries: Array<string>;
   answer: (results: Array<PaletteSearchResult>) => Promise<void>;
+  answerAt: (
+    index: number,
+    results: Array<PaletteSearchResult>,
+  ) => Promise<void>;
 }
 
 function heldSearch(): HeldSearch {
-  let answerSearch: (
-    results: Array<PaletteSearchResult>,
-  ) => void = (): void => {};
+  const resolvers: Array<(results: Array<PaletteSearchResult>) => void> = [];
+  const queries: Array<string> = [];
 
   return {
     provider: {
       id: "things",
       title: "Things",
-      search: (): Promise<Array<PaletteSearchResult>> => {
+      search: (searchText: string): Promise<Array<PaletteSearchResult>> => {
+        queries.push(searchText);
         return new Promise<Array<PaletteSearchResult>>(
           (resolve: (results: Array<PaletteSearchResult>) => void) => {
-            answerSearch = resolve;
+            resolvers.push(resolve);
           },
         );
       },
     },
+    queries,
     answer: async (results: Array<PaletteSearchResult>): Promise<void> => {
+      const latest:
+        | ((results: Array<PaletteSearchResult>) => void)
+        | undefined = resolvers[resolvers.length - 1];
       await act(async () => {
-        answerSearch(results);
+        latest?.(results);
+      });
+    },
+    answerAt: async (
+      index: number,
+      results: Array<PaletteSearchResult>,
+    ): Promise<void> => {
+      await act(async () => {
+        resolvers[index]?.(results);
       });
     },
   };
@@ -525,5 +543,255 @@ describe("CommandPalette: what a search that found nothing offers", () => {
     );
 
     expect(fallback).not.toHaveBeenCalled();
+  });
+
+  test("typing more words after records were found drops the stale rows at once, offers the fallback, and Enter runs the fallback while the new search is held (#13537)", async () => {
+    const openedStaleRow: Mock<() => void> = jest.fn<() => void>();
+    const asked: Mock<() => void> = jest.fn<() => void>();
+    const closed: Mock<() => void> = jest.fn<() => void>();
+    const foundNothing: Mock<(query: string) => void> =
+      jest.fn<(query: string) => void>();
+    const held: HeldSearch = heldSearch();
+
+    render(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[held.provider]}
+        isOpen={true}
+        onClose={closed}
+        onSearchFoundNothing={foundNothing}
+        getFallbackCommands={askCommand(asked)}
+      />,
+    );
+
+    // 1. First query finds records and selects the first row.
+    typeQuery("zzzz");
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    await held.answer([
+      { id: "one", title: "The zzzz thing", onSelect: openedStaleRow },
+      { id: "two", title: "Another zzzz thing", onSelect: (): void => {} },
+    ]);
+
+    expect(
+      screen.getByTestId("command-palette-option-things-one"),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(offer()).toBeNull();
+
+    /*
+     * 2. User keeps typing (extending the previous query with a question).
+     * Even during the debounce window, stale rows disappear immediately and
+     * the fallback is listed and selected while Searching… is indicated.
+     */
+    typeQuery("zzzz how do I fix this?");
+
+    expect(
+      screen.queryByTestId("command-palette-option-things-one"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("command-palette-option-things-two"),
+    ).toBeNull();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    const offeredDuringDebounce: HTMLElement | null = offer();
+    expect(offeredDuringDebounce).toHaveTextContent(
+      "Ask: zzzz how do I fix this?",
+    );
+    expect(offeredDuringDebounce).toHaveAttribute("aria-selected", "true");
+    expect(resultCount()).toBe("1 result");
+    expect(screen.getByRole("combobox")).toHaveAttribute(
+      "aria-activedescendant",
+      "command-palette-option-fallback-ask",
+    );
+    expect(foundNothing).not.toHaveBeenCalled();
+
+    // 3. Debounce fires and the new record search is held in flight.
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+
+    expect(held.queries).toEqual(["zzzz", "zzzz how do I fix this?"]);
+    expect(
+      screen.queryByTestId("command-palette-option-things-one"),
+    ).toBeNull();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    expect(offer()).toBe(offeredDuringDebounce);
+    expect(offer()).toHaveAttribute("aria-selected", "true");
+
+    // 4. Enter runs the fallback, NEVER the stale row from "zzzz".
+    expect(
+      fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+        key: "Enter",
+      }),
+    ).toBe(false);
+
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(foundNothing.mock.calls).toEqual([["zzzz how do I fix this?"]]);
+  });
+
+  test("Enter pressed during the debounce right after typing more words runs the fallback, never the previous query's row (#13537)", async () => {
+    const openedStaleRow: Mock<() => void> = jest.fn<() => void>();
+    const asked: Mock<() => void> = jest.fn<() => void>();
+    const closed: Mock<() => void> = jest.fn<() => void>();
+    const foundNothing: Mock<(query: string) => void> =
+      jest.fn<(query: string) => void>();
+    const held: HeldSearch = heldSearch();
+
+    render(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[held.provider]}
+        isOpen={true}
+        onClose={closed}
+        onSearchFoundNothing={foundNothing}
+        getFallbackCommands={askCommand(asked)}
+      />,
+    );
+
+    typeQuery("zzzz");
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    await held.answer([
+      { id: "one", title: "The zzzz thing", onSelect: openedStaleRow },
+    ]);
+
+    // Type new words and hit Enter immediately, before debounce fires.
+    typeQuery("zzzz why did it fail?");
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(foundNothing.mock.calls).toEqual([["zzzz why did it fail?"]]);
+  });
+
+  test("typing more words with no fallback drops the stale rows, shows Searching…, and ignores Enter until the new search answers (#13537)", async () => {
+    const openedStaleRow: Mock<() => void> = jest.fn<() => void>();
+    const openedFreshRow: Mock<() => void> = jest.fn<() => void>();
+    const closed: Mock<() => void> = jest.fn<() => void>();
+    const held: HeldSearch = heldSearch();
+
+    render(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[held.provider]}
+        isOpen={true}
+        onClose={closed}
+        getFallbackCommands={(): Array<PaletteCommand> => {
+          return [];
+        }}
+      />,
+    );
+
+    typeQuery("zzzz");
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    await held.answer([
+      { id: "old", title: "Old zzzz thing", onSelect: openedStaleRow },
+    ]);
+    expect(
+      screen.getByTestId("command-palette-option-things-old"),
+    ).toBeInTheDocument();
+
+    // Keep typing with no fallback offer: stale row gone, Searching… shown immediately.
+    typeQuery("zzzz second");
+    expect(
+      screen.queryByTestId("command-palette-option-things-old"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("command-palette-searching-empty"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("command-palette-empty")).toBeNull();
+    expect(resultCount()).toBe("0 results");
+    expect(screen.getByRole("combobox")).not.toHaveAttribute(
+      "aria-activedescendant",
+    );
+
+    // Enter during debounce does not open the stale row.
+    expect(
+      fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+        key: "Enter",
+      }),
+    ).toBe(true);
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+
+    // Debounce fires; new search is held in flight. Still Searching…, Enter still ignored.
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    expect(
+      screen.queryByTestId("command-palette-option-things-old"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("command-palette-searching-empty"),
+    ).toBeInTheDocument();
+    expect(
+      fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+        key: "Enter",
+      }),
+    ).toBe(true);
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+
+    // New search answers with fresh rows: now Enter opens the fresh row.
+    await held.answer([
+      { id: "fresh", title: "Fresh second thing", onSelect: openedFreshRow },
+    ]);
+    expect(
+      screen.getByTestId("command-palette-option-things-fresh"),
+    ).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(openedFreshRow).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  test("when the new search answers with rows after stale rows were dropped, the fresh rows replace the fallback and Enter opens them (#13537)", async () => {
+    const openedStaleRow: Mock<() => void> = jest.fn<() => void>();
+    const openedFreshRow: Mock<() => void> = jest.fn<() => void>();
+    const asked: Mock<() => void> = jest.fn<() => void>();
+    const closed: Mock<() => void> = jest.fn<() => void>();
+    const held: HeldSearch = heldSearch();
+
+    render(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[held.provider]}
+        isOpen={true}
+        onClose={closed}
+        getFallbackCommands={askCommand(asked)}
+      />,
+    );
+
+    typeQuery("zzzz");
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    await held.answer([
+      { id: "old", title: "Old zzzz thing", onSelect: openedStaleRow },
+    ]);
+
+    typeQuery("zzzz fresh");
+    expect(
+      screen.queryByTestId("command-palette-option-things-old"),
+    ).toBeNull();
+    expect(offer()).toHaveTextContent("Ask: zzzz fresh");
+
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS + 10);
+    await held.answer([
+      { id: "fresh", title: "Fresh zzzz result", onSelect: openedFreshRow },
+    ]);
+
+    expect(offer()).toBeNull();
+    expect(
+      screen.getByTestId("command-palette-option-things-fresh"),
+    ).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(openedStaleRow).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+    expect(openedFreshRow).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 });
