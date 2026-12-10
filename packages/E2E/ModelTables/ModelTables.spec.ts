@@ -481,9 +481,11 @@ test.describe("the Incidents list of the screenshot", () => {
 /*
  * The maintainer, on the alerts list: "why do we have a monitors column when
  * we have monitors in the affected resources anyway? You can remove them in
- * the UI". The screenshot: a Monitor column naming "oneuptime-test - High
- * Node Memory Utili..." beside Affected Resources naming the same monitor
- * again, then the cluster, on every row. The Monitor column is gone.
+ * the UI". The Monitor column is gone, and #13644 refined Affected Resources
+ * to keep rows on one line: concrete linked resources (clusters, databases,
+ * services) show first with a +N popover for extras while omitting the
+ * triggering monitor, and standalone monitor alerts with no linked resources
+ * fall back to naming their monitor.
  */
 test.describe("the Alerts list of the screenshot", () => {
   /*
@@ -528,13 +530,19 @@ test.describe("the Alerts list of the screenshot", () => {
     "oneuptime-test - HPA Saturated at Max Replicas",
   ];
   const CLUSTER: string = "oneuptime-test";
-  // The service ?services=1 links the first alert to as well.
+  // The service ?services=1 links to the first alert (beside the cluster) and second alert (alone).
   const SERVICE: string = "checkout-api";
-  // The first alert's monitor with ?data=long: a name with nowhere to break.
-  const LONG_MONITOR: string =
-    "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1";
+  const SERVICE_ID: string = "64000000-0000-4000-8000-000000000001";
+  // The standalone API monitor on the last alert (no linked resources -> monitor fallback).
+  const STANDALONE_MONITOR: string =
+    "public-gateway - Checkout API Latency Elevated";
+  // The standalone monitor with ?data=long: a name with nowhere to break.
+  const LONG_STANDALONE_MONITOR: string =
+    "public-gateway - CheckoutApiLatencyThresholdBreachedAcrossAllEdgeRegionsInEuWest1";
   const PENDING_MONITOR_ID: string = "60000000-0000-4000-8000-000000000013";
-  const FIRST_MONITOR_ID: string = "60000000-0000-4000-8000-000000000011";
+  const STANDALONE_MONITOR_ID: string = "60000000-0000-4000-8000-000000000015";
+  const ALERT_ROW_COUNT: number = 7;
+  const STANDALONE_ROW_INDEX: number = 6;
 
   function rows(page: Page): Locator {
     return bodyRows(page, "alerts-table");
@@ -574,7 +582,7 @@ test.describe("the Alerts list of the screenshot", () => {
     return row.locator("> td").nth(index);
   }
 
-  test("each row names its monitor once: no Monitor column, and Affected Resources lists the monitor first, then the cluster", async ({
+  test("no Monitor column: Affected Resources shows linked resources without repeating the monitor, and falls back to the monitor when none are linked", async ({
     page,
   }: {
     page: Page;
@@ -586,27 +594,42 @@ test.describe("the Alerts list of the screenshot", () => {
       page.getByRole("columnheader", { name: "Monitor", exact: true }),
     ).toHaveCount(0);
 
-    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(ALERT_ROW_COUNT);
 
     for (const [index, monitorName] of ROW_MONITORS.entries()) {
       const row: Locator = rows(page).nth(index);
-      const resources: Locator = (
-        await cell(page, row, "Affected Resources")
-      ).getByRole("link");
+      const resourcesCell: Locator = await cell(
+        page,
+        row,
+        "Affected Resources",
+      );
+      const resources: Locator = resourcesCell.getByRole("link");
 
-      await expect(resources).toHaveText([monitorName, CLUSTER]);
-      // Once in the row, not twice side by side.
-      await expect(row.getByText(monitorName, { exact: true })).toHaveCount(1);
+      // Concrete cluster linked: shows only the cluster, omitting the triggering monitor.
+      await expect(resources).toHaveText([CLUSTER]);
+      await expect(
+        resourcesCell.getByTestId("affected-resources-more"),
+      ).toHaveCount(0);
+      await expect(row.getByText(monitorName, { exact: true })).toHaveCount(0);
+      await expect(resources.first().locator("svg")).toHaveCount(1);
     }
 
-    // Each name beside its own type's icon: the monitor's, the cluster's.
-    const firstRowLinks: Locator = (
-      await cell(page, rows(page).first(), "Affected Resources")
-    ).getByRole("link");
+    // Standalone monitor alert (no concrete resource linked): falls back to the monitor.
+    const standaloneResources: Locator = await cell(
+      page,
+      rows(page).nth(STANDALONE_ROW_INDEX),
+      "Affected Resources",
+    );
 
-    for (const link of await firstRowLinks.all()) {
-      await expect(link.locator("svg")).toHaveCount(1);
-    }
+    await expect(standaloneResources.getByRole("link")).toHaveText([
+      STANDALONE_MONITOR,
+    ]);
+    await expect(
+      standaloneResources.getByTestId("affected-resources-more"),
+    ).toHaveCount(0);
+    await expect(
+      standaloneResources.getByRole("link").first().locator("svg"),
+    ).toHaveCount(1);
 
     await screenshot(page, "alerts-1280");
   });
@@ -651,23 +674,106 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-1600");
   });
 
-  test("a monitor named in Affected Resources opens the monitor", async ({
+  test("a standalone alert's monitor named in Affected Resources opens the monitor", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, ALERTS);
 
-    await (await cell(page, rows(page).first(), "Affected Resources"))
-      .getByRole("link", { name: FIRST_MONITOR })
+    await (
+      await cell(
+        page,
+        rows(page).nth(STANDALONE_ROW_INDEX),
+        "Affected Resources",
+      )
+    )
+      .getByRole("link", { name: STANDALONE_MONITOR })
       .click();
 
     await expect
       .poll((): string => {
         return pathOf(page);
       })
-      .toBe(`/dashboard/${PROJECT}/monitors/${FIRST_MONITOR_ID}`);
+      .toBe(`/dashboard/${PROJECT}/monitors/${STANDALONE_MONITOR_ID}`);
     await expect(page.getByTestId("fixture-trail")).toHaveText("Monitor");
+  });
+
+  test("an alert linked to several resources keeps its row to one line with a +N popover, naming each extra resource's type and omitting the monitor", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?services=1`);
+
+    const multiRow: Locator = rows(page).first();
+    const resourcesCell: Locator = await cell(
+      page,
+      multiRow,
+      "Affected Resources",
+    );
+
+    // Primary concrete resource inline; extra service folded into +1; triggering monitor omitted.
+    await expect(resourcesCell.getByRole("link")).toHaveText([CLUSTER]);
+    await expect(
+      multiRow.getByText(FIRST_MONITOR, { exact: true }),
+    ).toHaveCount(0);
+
+    const moreButton: Locator = resourcesCell.getByTestId(
+      "affected-resources-more",
+    );
+
+    await expect(moreButton).toBeVisible();
+    await expect(moreButton).toHaveText("+1");
+    await expect(moreButton).toHaveAttribute("aria-label", "1 more resource");
+
+    /*
+     * Uniform single-line row height: Affected Resources stays on one 24px line,
+     * matching single-resource rows (ALT-9 and ALT-7).
+     */
+    const listBox: Box = await box(
+      resourcesCell.locator('[data-table-list="true"]'),
+    );
+
+    expect(Math.round(listBox.height)).toBe(24);
+
+    const heights: Array<number> = await rowHeights(rows(page));
+
+    expect(Math.abs(heights[0]! - heights[1]!)).toBeLessThanOrEqual(1);
+    expect(Math.abs(heights[0]! - heights[3]!)).toBeLessThanOrEqual(1);
+
+    // Clicking +1 opens the popover without navigating the row.
+    await moreButton.click();
+
+    const popover: Locator = page.getByTestId("affected-resources-popover");
+
+    await expect(popover).toBeVisible();
+    expect((await fixture(page)).navigations).toEqual([]);
+
+    const popoverItems: Locator = popover.getByTestId(
+      "affected-resources-popover-item",
+    );
+
+    await expect(popoverItems).toHaveCount(1);
+    await expect(
+      popoverItems.first().getByRole("link", { name: SERVICE, exact: true }),
+    ).toBeVisible();
+    await expect(popoverItems.first()).toContainText("Service");
+    await expect(popover.getByText(FIRST_MONITOR, { exact: true })).toHaveCount(
+      0,
+    );
+
+    // Clicking the extra resource inside the popover opens its page.
+    await popoverItems
+      .first()
+      .getByRole("link", { name: SERVICE, exact: true })
+      .click();
+
+    await expect
+      .poll((): string => {
+        return pathOf(page);
+      })
+      .toBe(`/dashboard/${PROJECT}/service/${SERVICE_ID}`);
   });
 
   test("an alert with no monitor names what it is about; one linked to nothing shows the quiet dash", async ({
@@ -716,10 +822,22 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(rows(page)).toHaveCount(1);
     await expect(
-      (await cell(page, rows(page).first(), "Affected Resources")).getByRole(
-        "link",
-      ),
-    ).toHaveText([PENDING_MONITOR, CLUSTER]);
+      rows(page).first().getByText("Pod Stuck in Pending", { exact: true }),
+    ).toHaveCount(1);
+
+    const filteredResources: Locator = await cell(
+      page,
+      rows(page).first(),
+      "Affected Resources",
+    );
+
+    await expect(filteredResources.getByRole("link")).toHaveText([CLUSTER]);
+    await expect(
+      filteredResources.getByTestId("affected-resources-more"),
+    ).toHaveCount(0);
+    await expect(
+      rows(page).first().getByText(PENDING_MONITOR, { exact: true }),
+    ).toHaveCount(0);
 
     const alertReads: Array<{ query: Record<string, unknown> }> = (
       await fixture(page)
@@ -740,7 +858,7 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-filtered-by-monitor-1280");
   });
 
-  test("on a phone, each card names its monitor once, under Affected Resources, with no Monitor line", async ({
+  test("on a phone, cards have no Monitor line: linked rows name their resource and standalone rows fall back to their monitor", async ({
     page,
   }: {
     page: Page;
@@ -749,7 +867,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
     const cards: Locator = page.locator("#alerts-table-body > div");
 
-    await expect(cards).toHaveCount(6);
+    await expect(cards).toHaveCount(ALERT_ROW_COUNT);
 
     const firstCard: Locator = cards.first();
     const fields: Array<string> = (
@@ -761,7 +879,19 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(fields).toContain("Affected Resources");
     expect(fields).not.toContain("Monitor");
     await expect(
+      firstCard.getByRole("link", { name: CLUSTER, exact: true }),
+    ).toHaveCount(1);
+    await expect(
       firstCard.getByText(FIRST_MONITOR, { exact: true }),
+    ).toHaveCount(0);
+
+    const standaloneCard: Locator = cards.nth(STANDALONE_ROW_INDEX);
+
+    await expect(
+      standaloneCard.getByRole("link", {
+        name: STANDALONE_MONITOR,
+        exact: true,
+      }),
     ).toHaveCount(1);
 
     await expectNoSidewaysScroll(page);
@@ -860,24 +990,24 @@ test.describe("the Alerts list of the screenshot", () => {
   }
 
   /*
-   * The Monitor field a card had shown the whole name, wrapping. With the
-   * column gone, the card names its monitor under Affected Resources only,
-   * and that list cut it short - "oneuptime-test - High Node Memory
-   * Utili..." - on a screen with no pointer to show the rest.
+   * On a phone, there is no pointer to show a name cut short in full, so a
+   * card's Affected Resources wraps a long name onto a second line beside its
+   * icon rather than truncating it.
    */
-  test("on a phone, a card names its monitor in full: the name runs onto a second line, which starts beside the icon", async ({
+  test("on a phone, a card names a standalone alert's monitor in full: the name runs onto a second line, which starts beside the icon", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, ALERTS, 390, 900);
 
-    const firstCard: Locator = page.locator("#alerts-table-body > div").first();
+    const cards: Locator = page.locator("#alerts-table-body > div");
+    const standaloneCard: Locator = cards.nth(STANDALONE_ROW_INDEX);
     const layout: NameLayout = await nameLayout(
-      firstCard.getByRole("link", { name: FIRST_MONITOR }),
+      standaloneCard.getByRole("link", { name: STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(FIRST_MONITOR);
+    expect(layout.text).toBe(STANDALONE_MONITOR);
     expect(layout.isCutShort).toBe(false);
     expect(layout.endsInEllipsis).toBe(false);
     // Too long for one line on a phone: two lines, each beside the icon.
@@ -897,14 +1027,14 @@ test.describe("the Alerts list of the screenshot", () => {
 
     // The cluster, short enough, keeps to one line.
     const cluster: NameLayout = await nameLayout(
-      firstCard.getByRole("link", { name: CLUSTER, exact: true }),
+      cards.first().getByRole("link", { name: CLUSTER, exact: true }),
     );
 
     expect(cluster.lineLefts).toHaveLength(1);
     expect(cluster.isCutShort).toBe(false);
   });
 
-  test("on a phone, a monitor's name with nowhere to break breaks anyway, and nothing passes the screen's edge", async ({
+  test("on a phone, a resource name with nowhere to break breaks anyway, and nothing passes the screen's edge", async ({
     page,
   }: {
     page: Page;
@@ -914,11 +1044,11 @@ test.describe("the Alerts list of the screenshot", () => {
     const layout: NameLayout = await nameLayout(
       page
         .locator("#alerts-table-body > div")
-        .first()
-        .getByRole("link", { name: LONG_MONITOR }),
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: LONG_STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(LONG_MONITOR);
+    expect(layout.text).toBe(LONG_STANDALONE_MONITOR);
     expect(layout.isCutShort).toBe(false);
     expect(layout.lineLefts.length).toBeGreaterThanOrEqual(3);
     expect(layout.itemRight).toBeLessThanOrEqual(390);
@@ -927,7 +1057,7 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-long-390");
   });
 
-  test("on a laptop, a monitor's name cut short at its column's end shows in full under the pointer", async ({
+  test("on a laptop, a long resource name cut short at its column's end shows in full under the pointer", async ({
     page,
   }: {
     page: Page;
@@ -935,8 +1065,12 @@ test.describe("the Alerts list of the screenshot", () => {
     await open(page, ALERTS);
 
     const link: Locator = (
-      await cell(page, rows(page).first(), "Affected Resources")
-    ).getByRole("link", { name: FIRST_MONITOR });
+      await cell(
+        page,
+        rows(page).nth(STANDALONE_ROW_INDEX),
+        "Affected Resources",
+      )
+    ).getByRole("link", { name: STANDALONE_MONITOR });
     const layout: NameLayout = await nameLayout(link);
 
     // A row keeps each name to its one line, ending in "...".
@@ -953,19 +1087,19 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(link.locator("xpath=..")).toHaveAttribute(
       "title",
-      FIRST_MONITOR,
+      STANDALONE_MONITOR,
     );
   });
 
   /*
-   * On a Persian (or an Arabic) page, a row's English monitor name was laid
+   * On a Persian (or an Arabic) page, a row's English resource name was laid
    * out as a line of the page's: too long for its column, it was cut at its
    * start, its "..." on the left and its first words out of sight. Its name
    * is a line of its own beside its icon now (#6740), read left to right:
    * cut at its own end, its start in sight, its icon at the line's start -
    * on the right, as the page's lines start.
    */
-  test("in Persian, a monitor's English name cut short in its row keeps its start: it reads left to right and ends in '...' at its own end, its icon on its right", async ({
+  test("in Persian, an English resource name cut short in its row keeps its start: it reads left to right and ends in '...' at its own end, its icon on its right", async ({
     page,
   }: {
     page: Page;
@@ -973,11 +1107,11 @@ test.describe("the Alerts list of the screenshot", () => {
     await open(page, `${ALERTS}?lang=fa`);
 
     const link: Locator = rows(page)
-      .first()
-      .getByRole("link", { name: FIRST_MONITOR });
+      .nth(STANDALONE_ROW_INDEX)
+      .getByRole("link", { name: STANDALONE_MONITOR });
     const layout: NameLayout = await nameLayout(link);
 
-    expect(layout.text).toBe(FIRST_MONITOR);
+    expect(layout.text).toBe(STANDALONE_MONITOR);
     expect(layout.nameDir).toBe("ltr");
     // One line, cut at its own end, which draws the "...".
     expect(layout.lineLefts).toHaveLength(1);
@@ -995,7 +1129,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(link.locator("xpath=..")).toHaveAttribute(
       "title",
-      FIRST_MONITOR,
+      STANDALONE_MONITOR,
     );
 
     // The cluster's name, short enough, is whole, beside its icon.
@@ -1300,8 +1434,8 @@ test.describe("the Alerts list of the screenshot", () => {
       );
 
       const link: Locator = rows(page)
-        .first()
-        .getByRole("link", { name: FIRST_MONITOR });
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: STANDALONE_MONITOR });
       const layout: NameLayout = await nameLayout(link);
 
       // Long enough to fill its column, as the name of the screenshot is.
@@ -1341,14 +1475,15 @@ test.describe("the Alerts list of the screenshot", () => {
   }
 
   /*
-   * A service among a row's resources (?services=1 links the first alert
-   * to one, after its monitor and the cluster). Its colour stands where
-   * their icons do (ServiceElement's alignWithIcons), so its name starts
-   * where theirs do; and its link, tabbed onto, is as wide as its colour
-   * and name. Drawn as a row of its own, its 12px colour and gap put its
-   * name 8px before theirs, and its link ran the column's whole width: its
-   * ring was cut off at the column's edges, and a click past its name's
-   * end opened the service rather than the row.
+   * A service among the Affected Resources column (?services=1 links the
+   * second alert to checkout-api alone, beside the first alert's cluster and
+   * the standalone alert's monitor). Its colour stands where their icons do
+   * (ServiceElement's alignWithIcons), so its name starts where theirs do down
+   * the column; and its link, tabbed onto, is as wide as its colour and name.
+   * Drawn as a row of its own, its 12px colour and gap put its name 8px before
+   * theirs, and its link ran the column's whole width: its ring was cut off at
+   * the column's edges, and a click past its name's end opened the service
+   * rather than the row.
    */
   interface ResourceStart {
     text: string;
@@ -1365,7 +1500,10 @@ test.describe("the Alerts list of the screenshot", () => {
     markColour: string;
   }
 
-  for (const language of ["en", "fa"]) {
+  for (const [language, width] of [
+    ["en", 1280],
+    ["fa", 1440],
+  ] as Array<[string, number]>) {
     test(`a service's colour stands where the others' icons do, its name starts where theirs do, and its link tabbed onto is as wide as its colour and name (${language})`, async ({
       page,
     }: {
@@ -1376,26 +1514,46 @@ test.describe("the Alerts list of the screenshot", () => {
         language === "en"
           ? `${ALERTS}?services=1`
           : `${ALERTS}?services=1&lang=${language}`,
+        width,
       );
 
-      // The first row's Affected Resources: the cell naming its monitor.
-      const resources: Locator = rows(page)
-        .first()
-        .locator("> td")
-        .filter({
-          has: page.getByRole("link", { name: FIRST_MONITOR, exact: true }),
-        });
+      // Primary resource of row 0 (cluster + +1), row 1 (service), row 6 (monitor).
+      await expect(
+        rows(page).first().getByRole("link", { name: CLUSTER, exact: true }),
+      ).toBeVisible();
+      await expect(
+        rows(page).nth(1).getByRole("link", { name: SERVICE, exact: true }),
+      ).toBeVisible();
+      await expect(
+        rows(page)
+          .nth(STANDALONE_ROW_INDEX)
+          .getByRole("link", { name: STANDALONE_MONITOR, exact: true }),
+      ).toBeVisible();
 
-      await expect(resources.getByRole("link")).toHaveText([
-        FIRST_MONITOR,
-        CLUSTER,
-        SERVICE,
-      ]);
-
-      const starts: Array<ResourceStart> = await resources
+      const starts: Array<ResourceStart> = await page
+        .locator("#alerts-table-body")
         .getByTestId("record-link-name")
         .evaluateAll((names: Array<Element>): Array<ResourceStart> => {
-          return names.map((name: Element): ResourceStart => {
+          const wanted: Array<string> = [
+            "oneuptime-test",
+            "checkout-api",
+            "public-gateway - Checkout API Latency Elevated",
+          ];
+          const picked: Array<Element> = [];
+
+          for (const target of wanted) {
+            const match: Element | undefined = names.find(
+              (name: Element): boolean => {
+                return (name.textContent || "").trim() === target;
+              },
+            );
+
+            if (match) {
+              picked.push(match);
+            }
+          }
+
+          return picked.map((name: Element): ResourceStart => {
             const row: Element = name.parentElement as Element;
             const room: Element = row.firstElementChild!
               .firstElementChild as Element;
@@ -1434,16 +1592,16 @@ test.describe("the Alerts list of the screenshot", () => {
         starts.map((each: ResourceStart): string => {
           return each.text;
         }),
-      ).toEqual([FIRST_MONITOR, CLUSTER, SERVICE]);
+      ).toEqual([CLUSTER, SERVICE, STANDALONE_MONITOR]);
 
-      const monitor: ResourceStart = starts[0]!;
+      const cluster: ResourceStart = starts[0]!;
 
       for (const each of starts) {
-        // Every name starts where the monitor's does.
-        expect(Math.abs(each.nameStart - monitor.nameStart)).toBeLessThan(1);
+        // Every name starts where the cluster's does down the column.
+        expect(Math.abs(each.nameStart - cluster.nameStart)).toBeLessThan(1);
         // After a 20px room, in one place on its line.
-        expect(Math.abs(each.roomLeft - monitor.roomLeft)).toBeLessThan(1);
-        expect(Math.abs(each.roomTop - monitor.roomTop)).toBeLessThan(1);
+        expect(Math.abs(each.roomLeft - cluster.roomLeft)).toBeLessThan(1);
+        expect(Math.abs(each.roomTop - cluster.roomTop)).toBeLessThan(1);
         expect(Math.round(each.roomWidth)).toBe(20);
         expect(Math.round(each.roomHeight)).toBe(20);
         // Its icon or colour in its room's middle.
@@ -1452,9 +1610,9 @@ test.describe("the Alerts list of the screenshot", () => {
       }
 
       // The service's own colour, in the room an icon takes.
-      expect(starts[2]!.markColour).toBe("rgb(99, 102, 241)");
+      expect(starts[1]!.markColour).toBe("rgb(99, 102, 241)");
 
-      const link: Locator = resources.getByRole("link", {
+      const link: Locator = rows(page).nth(1).getByRole("link", {
         name: SERVICE,
         exact: true,
       });
@@ -1463,7 +1621,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
       expectRingRoundIconAndName(await focusedLinkOf(link));
 
-      await screenshot(page, `alerts-${language}-1280-service-focused`);
+      await screenshot(page, `alerts-${language}-${width}-service-focused`);
     });
   }
 
@@ -1477,11 +1635,11 @@ test.describe("the Alerts list of the screenshot", () => {
     const layout: NameLayout = await nameLayout(
       page
         .locator("#alerts-table-body > div")
-        .first()
-        .getByRole("link", { name: LONG_MONITOR }),
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: LONG_STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(LONG_MONITOR);
+    expect(layout.text).toBe(LONG_STANDALONE_MONITOR);
     expect(layout.nameDir).toBe("ltr");
     // A card wraps it rather than cut it short.
     expect(layout.isCutShort).toBe(false);
@@ -1570,38 +1728,43 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-filtered-by-monitor-390");
   });
 
-  test("in the dark theme, the monitor's and the cluster's names read at WCAG AA", async ({
+  test("in the dark theme, the cluster's and the standalone monitor's names read at WCAG AA", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, `${ALERTS}?theme=dark`);
 
-    const resources: Locator = await cell(
-      page,
-      rows(page).first(),
-      "Affected Resources",
-    );
+    for (const rowIndex of [0, STANDALONE_ROW_INDEX]) {
+      const resources: Locator = await cell(
+        page,
+        rows(page).nth(rowIndex),
+        "Affected Resources",
+      );
+      const links: Array<Locator> = await resources.getByRole("link").all();
 
-    for (const link of await resources.getByRole("link").all()) {
-      const colours: { color: string; background: string } =
-        await link.evaluate((element: Element) => {
-          // The first box behind the name that paints a background.
-          let behind: Element | null = element;
-          let background: string = "rgba(0, 0, 0, 0)";
-          while (behind) {
-            background = getComputedStyle(behind).backgroundColor;
-            if (background !== "rgba(0, 0, 0, 0)") {
-              break;
+      expect(links.length).toBeGreaterThan(0);
+
+      for (const link of links) {
+        const colours: { color: string; background: string } =
+          await link.evaluate((element: Element) => {
+            // The first box behind the name that paints a background.
+            let behind: Element | null = element;
+            let background: string = "rgba(0, 0, 0, 0)";
+            while (behind) {
+              background = getComputedStyle(behind).backgroundColor;
+              if (background !== "rgba(0, 0, 0, 0)") {
+                break;
+              }
+              behind = behind.parentElement;
             }
-            behind = behind.parentElement;
-          }
-          return { color: getComputedStyle(element).color, background };
-        });
+            return { color: getComputedStyle(element).color, background };
+          });
 
-      expect(
-        contrast(colours.color, colours.background),
-      ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrast(colours.color, colours.background),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
 
     await screenshot(page, "alerts-1280-dark");
@@ -1747,7 +1910,7 @@ test.describe("the Alerts list of the screenshot", () => {
     // The chip's own clear still works folded.
     await bar.getByRole("button", { name: "Clear Monitor filter" }).click();
 
-    await expect(cards).toHaveCount(6);
+    await expect(cards).toHaveCount(ALERT_ROW_COUNT);
     await expect(
       bar.getByRole("button", { name: "Filter", exact: true }),
     ).toHaveAttribute("aria-expanded", "false");
