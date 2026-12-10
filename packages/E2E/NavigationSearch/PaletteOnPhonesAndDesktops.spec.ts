@@ -129,6 +129,8 @@ interface Counted {
   searchesFoundNothing: Array<{ source?: string; query_length?: number }>;
   // With ?docs=held, the docs searches asked and not answered yet.
   heldDocsSearches: Array<string>;
+  // With ?members=held, the teammate searches asked and not answered yet.
+  heldMemberSearches: Array<string>;
 }
 
 const pageErrors: Map<Page, Array<string>> = new Map();
@@ -165,6 +167,8 @@ async function open(
     as?: "admin" | "reader";
     // The docs search answers only when the spec says so (HeaderFixture.js).
     docs?: "held";
+    // The teammate search answers only when the spec says so (HeaderFixture.js).
+    members?: "held";
   },
 ): Promise<void> {
   await page.setViewportSize({ width: options.width, height: HEIGHT });
@@ -175,6 +179,7 @@ async function open(
     options.theme === "dark" ? "theme=dark" : "",
     options.as ? `as=${options.as}` : "",
     options.docs ? `docs=${options.docs}` : "",
+    options.members ? `members=${options.members}` : "",
   ]
     .filter(Boolean)
     .join("&");
@@ -582,6 +587,131 @@ test.describe("Ask AI while Search still searches the docs", () => {
       expect(answered.askAiRequests).toHaveLength(1);
       expect(answered.searchesFoundNothing).toHaveLength(1);
       await expect(palette(page)).toHaveCount(0);
+    });
+
+    /*
+     * Rows found for earlier words must not linger or be opened by Enter while
+     * Search searches new words (#13537): here Ada Lovelace is the sole row
+     * found for "lovelace", then more words (a question) are typed while both
+     * the teammate and docs searches for the new words are held. Ada's stale
+     * row disappears at once, Ask AI is offered and selected, and Enter asks
+     * AI rather than opening Ada's page.
+     */
+    test(`${lang}: typing a question after records were found drops the stale rows and Enter asks AI while the new search is held (#13537)`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      const words: PageWords = wordsOf(lang);
+      const extendedQuestion: string = `lovelace ${words.question}`;
+      await open(page, {
+        width: LAPTOP,
+        lang: lang,
+        theme: "light",
+        docs: "held",
+        members: "held",
+      });
+      await openSearch(page, LAPTOP);
+      await search(page, "lovelace");
+
+      await expect
+        .poll(async () => {
+          return (await counted(page)).heldMemberSearches;
+        })
+        .toEqual(["lovelace"]);
+      await expect
+        .poll(async () => {
+          return (await counted(page)).heldDocsSearches;
+        })
+        .toEqual([expect.stringContaining("q=lovelace")]);
+
+      // Answer the first search so Ada Lovelace is settled and selected.
+      await page.evaluate(() => {
+        const w: {
+          __answerHeldMemberSearches: () => void;
+          __answerHeldDocsSearches: () => void;
+        } = window as unknown as {
+          __answerHeldMemberSearches: () => void;
+          __answerHeldDocsSearches: () => void;
+        };
+        w.__answerHeldMemberSearches();
+        w.__answerHeldDocsSearches();
+      });
+
+      const teammate: Locator = option(page, `members-members-${ADA_ID}`);
+      await expect(teammate).toBeVisible();
+      await expect(teammate).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("command-palette-searching")).toHaveCount(
+        0,
+      );
+
+      // Keep typing a question while the new record and docs searches stay held.
+      await search(page, extendedQuestion);
+
+      await expect
+        .poll(async () => {
+          return (await counted(page)).heldMemberSearches;
+        })
+        .toEqual([extendedQuestion.toLowerCase()]);
+      await expect
+        .poll(async () => {
+          return (await counted(page)).heldDocsSearches;
+        })
+        .toEqual([
+          expect.stringContaining(`q=${encodeURIComponent(extendedQuestion)}`),
+        ]);
+
+      // Stale teammate row is gone; Search shows Searching… and offers Ask AI.
+      await expect(teammate).toHaveCount(0);
+      await expect(page.getByTestId("command-palette-searching")).toBeVisible();
+      const ask: Locator = option(page, "fallback-ask-ai-question");
+      await expect(ask).toBeVisible();
+      await expect(ask).toHaveAttribute("aria-selected", "true");
+      await expect(ask).toContainText(words.askAi(extendedQuestion));
+
+      await page.keyboard.press("Enter");
+
+      await expect(palette(page)).toHaveCount(0);
+      // Never navigated to Ada's stale user page.
+      await expect(page.getByTestId("current-route")).toHaveText(
+        `${PROJECT_PATH}/home`,
+      );
+      await expect
+        .poll(async () => {
+          return (await counted(page)).askAiRequests;
+        })
+        .toEqual([{ prompt: extendedQuestion, open: true }]);
+
+      const asked: Counted = await counted(page);
+      expect(asked.heldMemberSearches).toHaveLength(1);
+      expect(asked.heldDocsSearches).toHaveLength(1);
+      expect(asked.searchesFoundNothing).toEqual([
+        expect.objectContaining({
+          source: "command_palette",
+          query_length: extendedQuestion.length,
+        }),
+      ]);
+
+      // Answering the held searches after Search closed changes nothing.
+      await page.evaluate(() => {
+        const w: {
+          __answerHeldMemberSearches: () => void;
+          __answerHeldDocsSearches: () => void;
+        } = window as unknown as {
+          __answerHeldMemberSearches: () => void;
+          __answerHeldDocsSearches: () => void;
+        };
+        w.__answerHeldMemberSearches();
+        w.__answerHeldDocsSearches();
+      });
+      const answered: Counted = await counted(page);
+      expect(answered.heldMemberSearches).toEqual([]);
+      expect(answered.heldDocsSearches).toEqual([]);
+      expect(answered.askAiRequests).toHaveLength(1);
+      expect(answered.searchesFoundNothing).toHaveLength(1);
+      await expect(page.getByTestId("current-route")).toHaveText(
+        `${PROJECT_PATH}/home`,
+      );
     });
   }
 });
