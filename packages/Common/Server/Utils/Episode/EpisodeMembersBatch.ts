@@ -12,18 +12,21 @@ import FeedMarkdown, {
  * Each is added through its member service's own create, so it is the same
  * row, with the same follow-ons on the incident or alert, as one added on
  * its own. The episode's side is written once for all of them: one feed
- * entry and one Slack / Microsoft Teams post that name them all, and the
- * count up by as many. A member created with EPISODE_MEMBER_ADDED_TOGETHER_KEY leaves
- * that side to whoever is adding them.
+ * entry and one Slack / Microsoft Teams post that name them all, the count
+ * up by as many, and the severity raised at most once, to the most severe
+ * of them. A member created with EPISODE_MEMBER_ADDED_TOGETHER_KEY leaves
+ * that side to whoever is adding them; one added on its own writes it
+ * itself, its severity raised to its record's when that is the more severe
+ * (#13623).
  */
 
 /*
  * miscDataProps on a member's create: one of several added together, so its
- * create writes no entry on the episode and leaves the episode's count and
- * last-added time alone - the batch writes them once. Honoured for root
- * writes only: miscDataProps is part of the public create API, and an API
- * client must not be able to add to an episode without the episode's own
- * entry saying so.
+ * create writes no entry on the episode and leaves the episode's count,
+ * last-added time and severity alone - the batch writes them once. Honoured
+ * for root writes only: miscDataProps is part of the public create API, and
+ * an API client must not be able to add to an episode without the episode's
+ * own entry saying so.
  */
 export const EPISODE_MEMBER_ADDED_TOGETHER_KEY: string = "addedTogether";
 
