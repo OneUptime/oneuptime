@@ -3,7 +3,9 @@ import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertEpisodeMember, {
   AlertEpisodeMemberAddedBy,
 } from "../../../Models/DatabaseModels/AlertEpisodeMember";
-import { AlertFeedEventType } from "../../../Models/DatabaseModels/AlertFeed";
+import AlertFeed, {
+  AlertFeedEventType,
+} from "../../../Models/DatabaseModels/AlertFeed";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -28,6 +30,7 @@ import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
 import AutoRemediationRuleEngineService from "../../../Server/Services/AutoRemediationRuleEngineService";
 import MonitorService from "../../../Server/Services/MonitorService";
+import OnCallDutyPolicyExecutionLogService from "../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import RunbookExecutionService from "../../../Server/Services/RunbookExecutionService";
 import RunbookRuleEngineService from "../../../Server/Services/RunbookRuleEngineService";
@@ -48,6 +51,7 @@ import CreatedNotificationHold from "../../../Server/Utils/Notification/CreatedN
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import RecordCreatedFollowUp from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import GroupingRuleFlappingCheck from "../../../Server/Utils/Rules/GroupingRuleFlappingCheck";
 import MonitorRuleCriteriaCache from "../../../Server/Utils/Rules/MonitorRuleCriteriaCache";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
@@ -1498,5 +1502,281 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       ).toBe("(COLUMN IS NOT NULL)");
       expect(read.mock.calls[0]![0].props).toEqual({ isRoot: true });
     });
+  });
+
+  /*
+   * ITS FEED SAYS ONCE THAT THE RULE SKIPPED ITS PAGES, HOWEVER ITS RUNS
+   * STOP (#13540).
+   *
+   * Paging claims the start of the alert's on-call policies
+   * (OnCallPoliciesStart), then writes the entry that says the rule skipped
+   * its pages. A run that found the start claimed wrote no entry: it took
+   * the claim to mean the entry was in. A run that stopped between the two -
+   * the job's own, or the server's that made the alert - or whose write
+   * failed left the alert's feed without it for good, and nobody could tell
+   * from it why nobody was paged.
+   */
+  describe("the entry that says the rule skipped its pages (#13540)", () => {
+    // Whether the alert's on-call start is claimed, as its row holds it.
+    let marked: boolean = false;
+    // The alert's feed, as the database holds it.
+    let feedRows: Array<AlertFeed> = [];
+    // How many of the next writes to the alert's feed fail.
+    let writesToFail: number = 0;
+
+    /*
+     * The feed read as the database reads it: the alert's entries of the
+     * kind asked for, whose text has what the query looks for in it (the
+     * `%...%` of its case-insensitive LIKE).
+     */
+    function feedRowsAsRead(read: FindOneBy<AlertFeed>): Array<AlertFeed> {
+      const query: Record<string, unknown> = read.query as Record<
+        string,
+        unknown
+      >;
+      const textFilter: { objectLiteralParameters?: JSONObject } | undefined =
+        query["feedInfoInMarkdown"] as
+          | { objectLiteralParameters?: JSONObject }
+          | undefined;
+      const lookedFor: Array<string> = Object.values(
+        textFilter?.objectLiteralParameters || {},
+      ).map((pattern: unknown): string => {
+        return String(pattern).replace(/^%|%$/g, "");
+      });
+
+      return feedRows.filter((row: AlertFeed): boolean => {
+        return (
+          row.alertId?.toString() === String(query["alertId"]) &&
+          (!query["alertFeedEventType"] ||
+            row.alertFeedEventType === query["alertFeedEventType"]) &&
+          lookedFor.every((text: string): boolean => {
+            return (row.feedInfoInMarkdown || "").toLowerCase().includes(text);
+          })
+        );
+      });
+    }
+
+    /*
+     * The paging step as it runs: its start claimed only while unclaimed,
+     * nobody paged before, and its entry written as the feed writes it,
+     * into the feed above. The rule groups the alert into its episode and
+     * notifies on the episode instead of each alert.
+     */
+    function standInPagingAndFeed(job: JobSteps): void {
+      isGrouped = true;
+      marked = false;
+      feedRows = [];
+      writesToFail = 0;
+
+      job.feed.mockRestore();
+
+      jest
+        .spyOn(alertService, "claimOnCallPoliciesStart")
+        .mockImplementation(async (): Promise<boolean> => {
+          if (marked) {
+            return false;
+          }
+
+          marked = true;
+          return true;
+        });
+      jest
+        .spyOn(OnCallDutyPolicyExecutionLogService, "findBy")
+        .mockResolvedValue([]);
+      jest
+        .spyOn(AlertFeedService, "create")
+        .mockImplementation(
+          async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
+            if (writesToFail > 0) {
+              writesToFail--;
+              throw new Error("The database is gone");
+            }
+
+            feedRows.push(createBy.data);
+            return createBy.data;
+          },
+        );
+      jest
+        .spyOn(AlertFeedService, "findOneBy")
+        .mockImplementation(
+          async (read: FindOneBy<AlertFeed>): Promise<AlertFeed | null> => {
+            return feedRowsAsRead(read)[0] || null;
+          },
+        );
+    }
+
+    /*
+     * The job taking over the alert's steps, run again from the progress
+     * it saved whenever a run throws, as the queue runs it, up to its
+     * attempts. How many runs it took.
+     */
+    async function runJobUntilItSucceeds(): Promise<number> {
+      // How far it got, as the queue keeps it between runs.
+      const job: { progress?: CreatedFollowUpProgress } = {};
+      const save: (progress: CreatedFollowUpProgress) => Promise<void> = async (
+        progress: CreatedFollowUpProgress,
+      ): Promise<void> => {
+        job.progress = progress;
+      };
+
+      for (
+        let run: number = 1;
+        run <= RecordCreatedFollowUp.JOB_ATTEMPTS;
+        run++
+      ) {
+        try {
+          await AlertService.runCreatedFollowUpJob({
+            alertId: ALERT_ID,
+            context: CONTEXT,
+            isTakeOver: true,
+            steps: new CreatedFollowUpSteps({
+              progress: job.progress,
+              save: save,
+            }),
+          });
+
+          return run;
+        } catch {
+          // The queue runs it again, from the first step not done.
+        }
+      }
+
+      throw new Error("The job never got to the end of its steps");
+    }
+
+    // The entries in its feed that say its pages were skipped.
+    function suppressionEntries(): Array<string> {
+      return feedRows
+        .map((row: AlertFeed): string => {
+          return row.feedInfoInMarkdown || "";
+        })
+        .filter((text: string): boolean => {
+          return text.includes("Alert notifications suppressed");
+        });
+    }
+
+    // Nobody paged, and the feed says why once, naming the rule.
+    function expectSaidOnce(job: JobSteps): void {
+      expect(job.pages).not.toHaveBeenCalled();
+
+      const entries: Array<string> = suppressionEntries();
+
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toContain(`grouping rule **${RULE_NAME}**`);
+    }
+
+    test("its first run writes the entry once, and does not look for it first", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+      expect(AlertFeedService.findOneBy).not.toHaveBeenCalled();
+    });
+
+    test("REGRESSION: its first write fails: the paging step fails with it, and the job's next run writes the entry", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      writesToFail = 1;
+
+      expect(await runJobUntilItSucceeds()).toBe(2);
+
+      expectSaidOnce(job);
+    });
+
+    test("REGRESSION: a run that stopped after claiming the start, before the entry: the next run writes it", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      jest
+        .spyOn(AlertFeedService, "createAlertFeedItem")
+        .mockRejectedValueOnce(new Error("The worker stopped"));
+
+      expect(await runJobUntilItSucceeds()).toBe(2);
+
+      expectSaidOnce(job);
+    });
+
+    test("REGRESSION: taking over from the server that made it, which claimed the start and stopped before the entry, the job writes it", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      marked = true;
+
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+    });
+
+    test("its steps run again from the start - a take-over after a server that wrote the entry - and its feed still says it once", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+
+      // Every step, as where it was made, the entry written.
+      expect(await runJobUntilItSucceeds()).toBe(1);
+      // Then every step again, its job knowing none of them done.
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+    });
+  });
+});
+
+/*
+ * AN ALERT FEED ENTRY ITS CALLER WRITES AGAIN (#13540).
+ *
+ * An alert's feed entry that cannot be written is logged and dropped: most
+ * are not worth stopping for. The one that says a grouping rule skipped the
+ * alert's pages is written again by the next run of its paging step, so its
+ * write throws instead (throwIfNotWritten) - but not for a Slack or Microsoft
+ * Teams post that fails: the entry is in.
+ */
+describe("AlertFeedService.createAlertFeedItem: an entry its caller writes again (#13540)", () => {
+  function entry(): Parameters<typeof AlertFeedService.createAlertFeedItem>[0] {
+    return {
+      alertId: ALERT_ID,
+      projectId: PROJECT_ID,
+      alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+      feedInfoInMarkdown: "🔕 **Alert notifications suppressed**",
+    };
+  }
+
+  test("an entry that cannot be written is dropped, as ever, unless its caller writes it again: then the write throws", async () => {
+    jest
+      .spyOn(AlertFeedService, "create")
+      .mockRejectedValue(new Error("The database is gone"));
+
+    await expect(
+      AlertFeedService.createAlertFeedItem(entry()),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      AlertFeedService.createAlertFeedItem({
+        ...entry(),
+        throwIfNotWritten: true,
+      }),
+    ).rejects.toThrow("The database is gone");
+  });
+
+  test("once the entry is in, a Slack or Microsoft Teams post that fails throws nothing", async () => {
+    const write: SpyInstance<typeof AlertFeedService.create> = jest
+      .spyOn(AlertFeedService, "create")
+      .mockImplementation(
+        async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
+          return createBy.data;
+        },
+      );
+    jest
+      .spyOn(AlertFeedService, "sendWorkspaceNotification")
+      .mockRejectedValue(new Error("Slack is gone"));
+
+    await expect(
+      AlertFeedService.createAlertFeedItem({
+        ...entry(),
+        workspaceNotification: { sendWorkspaceNotification: true },
+        throwIfNotWritten: true,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(write).toHaveBeenCalledTimes(1);
   });
 });

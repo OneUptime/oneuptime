@@ -217,6 +217,15 @@ const ALERT_STATE_KEYS: Array<string> = [
 const ALERT_SEVERITY_KEYS: Array<string> = ["alertSeverityId", "alertSeverity"];
 
 /*
+ * The title of the entry an alert's feed gets when a grouping rule set to
+ * notify on the episode instead of each alert skipped its pages (#13248):
+ * written by its paging, and what a later run of its paging looks for, so
+ * the entry is written once however often that runs (#13540).
+ */
+const NOTIFICATIONS_SUPPRESSED_FEED_TITLE: string =
+  "Alert notifications suppressed";
+
+/*
  * What an update does to one alert's monitor: sets it, moves it or clears
  * it. An alert whose monitor the update leaves as it was has none.
  */
@@ -2446,7 +2455,9 @@ export class Service extends ProjectReferencesService<Model> {
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
    *     failed paging step is not done: it throws, and the job runs again
-   *     from it;
+   *     from it. The entry that says a grouping rule skipped its pages is
+   *     written unless its feed has it, as one that failed throws too
+   *     (#13540);
    *   - its incident rules leave an alert linked to an incident alone, and
    *     grouping one that has an episode. Whether the rule that grouped it
    *     skips the alert's own pages, and the rule's name its feed gives
@@ -2924,6 +2935,37 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Whether the alert's feed says already that a grouping rule skipped its
+   * pages: asked by a run of its paging that finds its on-call start
+   * claimed by an earlier one, which may have stopped - or failed to write
+   * the entry - between the two (#13540). Its own on-call entries are read,
+   * by the entry's title. Throws on a failed read: the follow-up job runs
+   * the step again.
+   */
+  private async hasNotificationsSuppressedFeedItem(
+    alert: Model,
+  ): Promise<boolean> {
+    return Boolean(
+      await AlertFeedService.findOneBy({
+        query: {
+          alertId: alert.id!,
+          projectId: alert.projectId!,
+          alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+          feedInfoInMarkdown: QueryHelper.search(
+            NOTIFICATIONS_SUPPRESSED_FEED_TITLE,
+          ),
+        },
+        select: {
+          _id: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+    );
+  }
+
+  /*
    * Creates the alert's own channels and adds its people to them. Hands back
    * who could not be added, for the channels to be told after "Alert
    * Created".
@@ -3254,7 +3296,18 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       }
 
       if (suppression?.suppress) {
-        if (!started.startedBefore) {
+        /*
+         * Its feed says why nobody was paged, once (#13540). The start is
+         * claimed before the entry is written, so a run that finds it
+         * claimed comes after one that may have stopped - or failed to
+         * write the entry - in between: it writes the entry unless the feed
+         * has it. A write that fails throws, and the follow-up job runs this
+         * step again.
+         */
+        if (
+          !started.startedBefore ||
+          !(await this.hasNotificationsSuppressedFeedItem(createdItem))
+        ) {
           const ruleLabel: string =
             suppression.ruleName || "Alert Grouping Rule";
           await AlertFeedService.createAlertFeedItem({
@@ -3263,7 +3316,8 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
             alertFeedEventType: AlertFeedEventType.OnCallPolicy,
             displayColor: Gray500,
             feedInfoInMarkdown:
-              mdText`🔕 **Alert notifications suppressed** — On-call paging and individual alert notifications were skipped because grouping rule **${ruleLabel}** grouped this alert into an episode.`.toString(),
+              mdText`🔕 **${NOTIFICATIONS_SUPPRESSED_FEED_TITLE}** — On-call paging and individual alert notifications were skipped because grouping rule **${ruleLabel}** grouped this alert into an episode.`.toString(),
+            throwIfNotWritten: true,
           });
         }
         return;
