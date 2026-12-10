@@ -1815,6 +1815,10 @@ describe("PrioritizeReleaseRuns.sh", () => {
         "  printf '4\\tmain\\tschedule\\tIron Bank Preflight\\n'",
         "  printf '5\\tfix-thing\\tpull_request\\tDependency Audit\\n'",
         "  printf '6\\trelease-17.0.1\\tpull_request\\tBuild\\n'",
+        "  printf '7\\tmain\\tschedule\\tCodeQL Advanced\\n'",
+        "  printf '8\\tmain\\tworkflow_dispatch\\tCodeQL Advanced\\n'",
+        "  printf '9\\tfix-thing\\tpull_request\\tCodeQL Advanced\\n'",
+        "  printf '10\\trefs/pull/6573/merge\\tpull_request\\tCodeQL Advanced\\n'",
         "fi",
         "",
       ].join("\n"),
@@ -1826,7 +1830,7 @@ describe("PrioritizeReleaseRuns.sh", () => {
     fs.rmSync(bin, { recursive: true, force: true });
   });
 
-  test("cancels everything but the release's own runs and the scheduled scans of what shipped", () => {
+  test("cancels everything but the release's own runs and the kept scheduled scans", () => {
     const result = childProcess.spawnSync(
       "bash",
       [path.join(REPO_ROOT, PRIORITIZE), "release-17.0.1", "--once"],
@@ -1844,6 +1848,7 @@ describe("PrioritizeReleaseRuns.sh", () => {
     expect(result.stdout.trim().split("\n")).toEqual([
       "would cancel 4 (main, schedule): Iron Bank Preflight",
       "would cancel 5 (fix-thing, pull_request): Dependency Audit",
+      "would cancel 9 (fix-thing, pull_request): CodeQL Advanced",
     ]);
   });
 });

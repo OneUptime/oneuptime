@@ -1,0 +1,15 @@
+# CodeQL JavaScript/TypeScript shard: packages/Common/Tests outside Server
+# (App, UI, Types, Utils, Helpers, Models, Scripts, etc.).
+#
+# Paired with codeql-config-js-common-tests-server.yml so every file under
+# packages/Common/Tests is scanned by exactly one shard (#13000).
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/Common/Tests
+
+paths-ignore:
+  - packages/Common/Server/Static/Vendor
+  - packages/Common/Tests/Server

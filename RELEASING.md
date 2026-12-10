@@ -160,10 +160,13 @@ release's own jobs queued for hours. (`main` no longer runs every pull request
 check again on each merge: those run nightly on `main` instead,
 `Tests/Ops/PullRequestChecksNotOnPush.test.js`.) Cancelled runs can be re-run
 once the release is out; nobody waits on `main`'s CI while a release is in
-flight. It leaves the scheduled scans of what has already shipped alone (the
-Vulnerability Re-scan and Dependency Audit's weekly run, `KEPT_SCHEDULED_SCANS`
-in the script): each is one short job, and with a release most days, cancelling
-them hid every vulnerability published that week.
+flight. It leaves the scheduled security scans and the stable channel's daily
+promotion alone (Vulnerability Re-scan, Dependency Audit's weekly run, CodeQL
+Advanced's nightly scan on `main`, and Promote a Release to the Stable Channel,
+`KEPT_SCHEDULED_SCANS` in the script): with a release most days, cancelling
+them hid newly published vulnerabilities and left `main` without a completed
+nightly CodeQL scan. Pull request runs of those workflows for other pull
+requests are still cancelled.
 
 ### 5. Fix every red check in the release branch
 

@@ -2603,34 +2603,51 @@ with the generator's unit tests still running when it fails.
 `.github/workflows/codeql.yml` is CodeQL's advanced setup, to replace the
 default setup configured in the repository settings. The suite pins that it
 scans pull requests, nightly and on demand but never a push, analyses the same
-languages with the same build modes and default query suite under the same
-categories (so the alerts carry over), and runs nothing until the
-`CODEQL_ADVANCED_SETUP` repository variable is `true` - GitHub refuses an
-advanced setup's results while default setup is on.
+languages with the same build modes and default query suite (keeping default
+setup's `/language:<lang>` categories for unsharded languages and distinct
+`/language:javascript-typescript/shard:<shard>` categories for the parallel
+JS/TS shards), is never cancelled on its nightly run by
+`Scripts/Release/PrioritizeReleaseRuns.sh` (`KEPT_SCHEDULED_SCANS`), and runs
+nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
+GitHub refuses an advanced setup's results while default setup is on.
 
-Those languages are actions, go, javascript-typescript and python, each
-uploaded under default setup's category for it (`/language:python` for
-python). When the repository gains a language, default setup starts scanning
-it by itself and this setup does not, so the suite reads git's index for the
-files CodeQL reads as code, by the extensions its documentation lists: default
-setup keeps a language only when its analysis succeeds, and an analysis needs
-such files. Each language with code must be in the matrix or in the suite's
+Those languages are actions, go, javascript-typescript and python. When the
+repository gains a language, default setup starts scanning it by itself and
+this setup does not, so the suite reads git's index for the files CodeQL reads
+as code, by the extensions its documentation lists: default setup keeps a
+language only when its analysis succeeds, and an analysis needs such files.
+Each language with code must be in the matrix or in the suite's
 `LEFT_OUT_LANGUAGES` with the reason: C/C++, C#, Java/Kotlin and Swift, none of
 which default setup scanned on 12 October 2026. Each language in the matrix
 must have code outside `paths-ignore`, because an analysis that finds none
 fails, and a left-out language whose code is gone comes off the list.
 
-It also pins the configuration the setup reads,
-`.github/codeql/codeql-config.yml`: a `paths-ignore` and nothing else (queries,
-packs or threat models would change what default setup analysed), naming only
-`packages/Common/Server/Static/Vendor`, the third-party browser assets vendored
-for offline installs. So that list cannot grow to hide OneUptime's own code,
-every directory on it must be a plain path with a README that says it holds
-vendored third-party files, names the configuration, and lists every file in
-it with its source under `## Contents` - a file added there without its row
-fails, as does a row whose file is gone. The suite also checks that the
-product code guard (`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the
-same list rather than keeping its own.
+JavaScript/TypeScript is split into five disjoint path shards
+(`codeql-config-js-*.yml` in `.github/codeql/`) so full-repository scans finish
+well inside GitHub-hosted runner limits (#13000): `common` (`packages/Common`
+outside `Tests`), `common-tests-server` (`packages/Common/Tests/Server`),
+`common-tests` (`packages/Common/Tests` outside `Server`), `app`
+(`packages/App`), and the catch-all `other` (omitting `paths` and excluding
+only `packages/Common`, `packages/App` and vendored directories, so new
+packages and top-level directories are covered automatically). The suite checks
+that every shard config sets only `paths` and `paths-ignore` (preserving the
+default query suite, threat model and overlay analysis), uses plain existing
+paths, skips every globally ignored vendored directory, leaves no orphan config
+files in `.github/codeql/`, partitions every non-vendored file in the
+repository with zero gaps and zero overlaps, and keeps every shard non-empty
+and within 35% of JS/TS files and lines of code.
+
+It also pins the base configuration `.github/codeql/codeql-config.yml`: a
+`paths-ignore` and nothing else (queries, packs or threat models would change
+what default setup analysed), naming only `packages/Common/Server/Static/Vendor`,
+the third-party browser assets vendored for offline installs. So that list
+cannot grow to hide OneUptime's own code, every directory on it must be a plain
+path with a README that says it holds vendored third-party files, names the
+configuration, and lists every file in it with its source under `## Contents` -
+a file added there without its row fails, as does a row whose file is gone. The
+suite also checks that the product code guard
+(`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the same list rather
+than keeping its own.
 
 ### `JestIgnorePatterns.test.js`
 
