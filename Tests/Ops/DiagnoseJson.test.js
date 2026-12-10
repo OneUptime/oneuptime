@@ -139,6 +139,7 @@ describe("diagnose.sh --json (#12821)", () => {
     expect(reportOf(result)).toEqual({
       schemaVersion: 1,
       tool: "diagnose-sh",
+      toolVersion: "unreleased",
       version: "18.4.0",
       checkedAt: expect.stringMatching(
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
@@ -302,6 +303,7 @@ describe("diagnose.sh --json (#12821)", () => {
     const report = reportOf(result);
 
     expect(result.status).toBe(2);
+    expect(report.toolVersion).toBe("unreleased");
     expect(report.version).toBeNull();
     expect(report.target).toEqual({
       kind: "kubernetes",
