@@ -62,7 +62,7 @@ För att skriva utan något annat på skärmen klickar du på **Helskärm**, den
 
 Diskutera efteranalysen där den skrivs. **Kommentarer**, bredvid efteranalysen på en bred skärm och annars under den, visar de öppna trådarna: först de som gäller efteranalysens ord, i den ordning orden kommer, och sedan de som gäller hela efteranalysen. Panelen visas så länge det finns öppna trådar, och knappen i kortets rubrikrad som räknar dem, **Visa kommentarer** eller **Dölj kommentarer**, visar och döljer den.
 
-- För att kommentera några ord markerar du dem och klickar på **Kommentar** i menyn ovanför dem. Orden förblir markerade så länge tråden är öppen: klicka på dem för att öppna tråden, eller klicka på trådens citat av dem för att hitta dem.
+- För att kommentera några ord markerar du dem och klickar på **Kommentar** i menyn ovanför dem. Orden förblir markerade så länge tråden är öppen: klicka på dem för att öppna tråden, eller klicka på tråden för att hitta dem: de kommer fram och lyser upp en kort stund.
 - För att kommentera hela efteranalysen klickar du på **Kommentera efteranalysen**, plusknappen högst upp i **Kommentarer**. På en efteranalys som ingen har kommenterat ännu öppnar **Visa kommentarer** panelen **Kommentarer** med rutan för den första kommentaren.
 - **Svar**, under en tråd, besvarar den, och **Lös**, bocken på dess första kommentar, stänger den. **Visa lösta trådar** visar de stängda, var och en med vem som löste den, och **Öppna igen**, där **Lös** fanns, öppnar en av dem på nytt.
 - I en kommentars meny **⋯** kan dess skribent välja **Redigera**, och dess skribent, en Projektägare eller en Projektadministratör kan välja **Ta bort**. Att ta bort kommentaren som inleder en tråd tar också bort dess svar.

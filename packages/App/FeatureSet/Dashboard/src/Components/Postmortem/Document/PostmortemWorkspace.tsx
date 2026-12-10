@@ -887,6 +887,10 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
             setActiveThreadId(threadId);
             setCommentsChoice(true);
           },
+          // A press elsewhere lets the open thread go - not one being written, whose words stay marked.
+          onPressAwayFromThreads: (): void => {
+            setActiveThreadId(pendingComment?.pendingThreadId || null);
+          },
           onEditor: setEditor,
           onCommentPositionsChange: setPositions,
           // Escape in the postmortem leaves full screen, when no list of the editor's took it.
