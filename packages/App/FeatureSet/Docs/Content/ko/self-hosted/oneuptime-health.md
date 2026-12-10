@@ -905,6 +905,8 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 글로벌 프로브가 인터넷에 연결되었다가 연결을 잃었습니다. 프로브는 시작할 때와 10분마다 자체 프록시 설정을 거쳐 HTTPS로 잘 알려진 사이트에 요청하는데, 발견 사항에 나온 시각 이후로 어느 사이트에도 닿지 못했습니다. 다시 닿을 때까지 프로브는 공개 주소에 대한 실패한 검사의 결과를 보류하므로, 그 모니터들은 각각 인시던트를 여는 대신 상태를 유지하며, 사설 주소에 대한 검사는 계속 보고합니다. **모니터 테스트** 실행은 절대 보류되지 않습니다. 방화벽 규칙, 프록시(`HTTP_PROXY`, `HTTPS_PROXY`), DNS 리졸버, NAT 게이트웨이 등 프로브가 인터넷으로 나가는 경로를 복구하세요. 시작한 뒤로 사이트에 한 번도 닿지 못한 프로브는 에어갭 환경으로 간주되며, 실패한 검사를 이전처럼 보고합니다. 직접 실행하는 프로브는 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`로 모든 결과를 보고합니다.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 프로브의 로그에 연결을 잃은 시각과 이유, 다시 인터넷에 닿은 시각이 나옵니다:
 
 :::tabs

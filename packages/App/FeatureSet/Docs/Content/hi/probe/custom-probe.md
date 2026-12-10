@@ -450,6 +450,8 @@ Synthetic मॉनिटर जिन सीमाओं में चलता
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime के व्यस्त होने पर प्रोब की मेमोरी में रखे जाने वाले न भेजे गए नेटवर्क डिवाइस पोल परिणामों की अधिकतम संख्या, 1 से 20000 तक। |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false` पर सेट करें, ताकि प्रोब की लॉग की गई चेतावनियाँ और त्रुटियाँ, वे समय जब वह OneUptime तक नहीं पहुँच सका, या उसकी स्टार्टअप सेटिंग्स उसके चेक-इन के साथ न भेजी जाएँ: वे उसके अपने लॉग में रहती हैं। [चेक-इन करते समय प्रोब क्या भेजता है](#चेक-इन-करते-समय-प्रोब-क्या-भेजता-है) देखें। |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### नेटवर्क डिस्कवरी
 
 | वेरिएबल | डिफ़ॉल्ट | यह क्या करता है |
@@ -564,6 +566,8 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 - सार्वजनिक पतों की अपनी विफल जाँचों के नतीजे तब तक रोके रखता है जब तक वह फिर से साइटों तक नहीं पहुँचता, जैसा OneUptime Cloud के प्रोब करते हैं, ताकि उनके मॉनिटर एक साथ डाउन होने के बजाय अपनी स्थिति बनाए रखें। विफल जाँच साइटों से फिर से पूछती है, इसलिए रोकना पहली विफल जाँच से शुरू होता है। निजी पतों की जाँचें (RFC 1918, CGNAT और IPv6 यूनीक-लोकल पते, सिंगल-लेबल नाम, `.local` या `.internal` पर ख़त्म होने वाले नाम, और ऐसे पतों में रिज़ॉल्व होने वाले नाम) फिर भी रिपोर्ट होती हैं, और हर Test Monitor रन भी।
 
 हर विफल जाँच को जैसी है वैसी रिपोर्ट करने के लिए `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` सेट करें। जो प्रोब शुरू होने के बाद से इनमें से किसी साइट तक नहीं पहुँचा, जैसे एयर-गैप्ड नेटवर्क में कोई प्रोब, वह कभी कोई नतीजा नहीं रोकता: वह हर जाँच वैसे ही रिपोर्ट करता है जैसे हमेशा करता था।
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 जब एक से ज़्यादा प्रोब एक ही मॉनिटर की जाँच करते हैं, तो OneUptime उस प्रोब का नाम भी लेता है जो वह विफल करता है जो दूसरे पास करते हैं: कम से कम 10 ऐसे मॉनिटर की उसकी 80% से ज़्यादा जाँचें, जिन्हें किसी दूसरे प्रोब ने पिछले 10 मिनट में अप देखा। OneUptime स्वास्थ्य यह बताता है, और कस्टम प्रोब का पेज **दूसरे प्रोब** के अंतर्गत।
 

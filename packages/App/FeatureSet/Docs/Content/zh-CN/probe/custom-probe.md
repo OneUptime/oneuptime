@@ -450,6 +450,8 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 繁忙时探测器在内存中缓存的最大未发送网络设备轮询结果数，范围 1 到 20000。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | 设为 `false` 时，上报时不发送探测器记录的任何警告和错误、它无法访问 OneUptime 的时间以及它的启动设置：它们只保留在它自己的日志中。请参阅[探测器上报时发送的内容](#探测器上报时发送的内容)。 |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### 网络发现
 
 | 变量 | 默认值 | 作用 |
@@ -564,6 +566,8 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 - 保留它对公网地址的失败检查结果，直到它再次能访问这些站点，就像 OneUptime Cloud 的探测器那样，这样它们的监视器会保持原有状态，而不会同时全部变为宕机。失败的检查会再次询问这些站点，因此从第一次失败开始就会保留结果。对私有地址（RFC 1918、CGNAT 和 IPv6 唯一本地地址、单标签名称、以 `.local` 或 `.internal` 结尾的名称，以及解析到这类地址的名称）的检查仍会被报告，每次测试监视器的运行也一样。
 
 设置 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 可以按原样报告每一次失败的检查。自启动以来从未访问到这些站点的探测器（例如位于隔离网络中的探测器）从不保留结果：它会像以往一样报告每一项检查。
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 当有多个探测器检查相同的监视器时，OneUptime 还会指出在其他探测器通过的检查上失败的探测器：在最近 10 分钟内另一个探测器看到正常运行的至少 10 个监视器中，它的检查有超过 80% 失败。OneUptime 健康状况会说明这一点，自定义探测器的页面也会在 **其他探测器** 下说明。
 

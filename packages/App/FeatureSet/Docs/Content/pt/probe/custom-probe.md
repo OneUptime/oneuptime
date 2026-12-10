@@ -450,6 +450,8 @@ Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, 
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de rede não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Defina como `false` para não enviar com as comunicações nenhum dos avisos e erros que a sonda registra, as vezes em que ela não conseguiu alcançar o OneUptime, nem as configurações de inicialização dela: eles ficam no próprio log dela. Veja [O que uma sonda envia quando se comunica](#o-que-uma-sonda-envia-quando-se-comunica). |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### Descoberta de rede
 
 | Variável | Padrão | O que faz |
@@ -564,6 +566,8 @@ Uma sonda que alcança a internet verifica se ainda alcança ao iniciar e a cada
 - segura os resultados das verificações com falha de endereços públicos até alcançar os sites de novo, como fazem as sondas do OneUptime Cloud, para que os monitores delas mantenham o status em vez de caírem todos de uma vez. Uma verificação com falha consulta os sites de novo, então a retenção começa com a primeira. As verificações de endereços privados (endereços RFC 1918, CGNAT e IPv6 unique-local, nomes de um só rótulo, nomes que terminam em `.local` ou `.internal`, e nomes que resolvem para esses endereços) continuam sendo reportadas, assim como toda execução de Testar monitor.
 
 Defina `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` para reportar toda verificação com falha como ela é. Uma sonda que não alcançou nenhum desses sites desde que iniciou, como uma em uma rede isolada, nunca segura um resultado: ela reporta toda verificação como sempre fez.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 Quando mais de uma sonda verifica os mesmos monitores, o OneUptime também nomeia uma sonda que falha onde as outras passam: mais de 80% das verificações dela de pelo menos 10 monitores que outra sonda viu no ar nos últimos 10 minutos. A Integridade do OneUptime diz isso, e a página de uma sonda personalizada, em **Outras sondas**.
 

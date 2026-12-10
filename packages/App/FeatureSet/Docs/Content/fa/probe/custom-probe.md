@@ -450,6 +450,8 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | حداکثر نتایج ارسال‌نشده دستگاه‌های شبکه در حافظه پراب هنگام شلوغی OneUptime، از 1 تا 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | روی `false` بگذارید تا هیچ‌کدام از هشدارها و خطاهایی که پراب در لاگ ثبت می‌کند، دفعاتی که نتوانست به OneUptime برسد، یا تنظیمات راه‌اندازی‌اش همراه اعلام حضورهایش فرستاده نشود: در لاگ خودش می‌مانند. [پراب هنگام اعلام حضور چه می‌فرستد](#پراب-هنگام-اعلام-حضور-چه-میفرستد) را ببینید. |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### کشف شبکه
 
 | متغیر | پیش‌فرض | چه می‌کند |
@@ -564,6 +566,8 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 - نتیجهٔ بررسی‌های ناموفقش روی نشانی‌های عمومی را تا وقتی دوباره به آن سایت‌ها برسد نگه می‌دارد، همان‌طور که پراب‌های OneUptime Cloud می‌کنند، تا مانیتورهای آن‌ها وضعیتشان را حفظ کنند، به‌جای آنکه همه با هم از کار افتاده شوند. یک بررسی ناموفق دوباره از آن سایت‌ها می‌پرسد، پس نگه داشتن از نخستین بررسی آغاز می‌شود. بررسی‌های نشانی‌های خصوصی (نشانی‌های RFC 1918، CGNAT و IPv6 unique-local، نام‌های تک‌بخشی، نام‌هایی که به `.local` یا `.internal` ختم می‌شوند، و نام‌هایی که به چنین نشانی‌هایی تفکیک می‌شوند) همچنان گزارش می‌شوند، و هر اجرای آزمایش مانیتور هم همین‌طور.
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` را تنظیم کنید تا هر بررسی ناموفق همان‌طور که هست گزارش شود. پرابی که از هنگام راه‌اندازی به هیچ‌کدام از این سایت‌ها نرسیده است، مانند پرابی در یک شبکهٔ ایزوله، هرگز نتیجه‌ای را نگه نمی‌دارد: هر بررسی را همان‌طور که همیشه گزارش می‌کرد گزارش می‌کند.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 وقتی بیش از یک پراب همان مانیتورها را بررسی می‌کند، OneUptime پرابی را هم نام می‌برد که در آنچه پراب‌های دیگر موفق می‌شوند ناموفق می‌شود: بیش از ۸۰٪ بررسی‌هایش روی دست‌کم ۱۰ مانیتور که پراب دیگری در ۱۰ دقیقهٔ گذشته آن‌ها را بالا دیده است. سلامت OneUptime این را می‌گوید، و صفحهٔ یک پراب سفارشی زیر **پراب‌های دیگر**.
 
