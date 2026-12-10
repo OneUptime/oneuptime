@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import Project from "Common/Models/DatabaseModels/Project";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
@@ -11,6 +12,7 @@ import GlobalConfigUtil from "Common/UI/Utils/GlobalConfig";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "Common/UI/Utils/Permission";
+import ProductEvents from "Common/UI/Utils/ProductEvents";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Realtime from "Common/UI/Utils/Realtime";
 import UserUtil from "Common/UI/Utils/User";
@@ -34,8 +36,9 @@ import EventName from "../../App/FeatureSet/Dashboard/src/Utils/EventName";
  * App.tsx does, so the header's Search, the phone menu's and the keys open
  * it (PaletteOnPhonesAndDesktops.spec.ts): its Glossary, its docs search
  * and the project's people are answered here, Ask AI's and a new tab's
- * openings are counted, and ?as=admin (a Project Admin, the default) or
- * ?as=reader (who reads services and nothing else) is who is searching.
+ * openings are counted, as are the searches it reports found nothing, and
+ * ?as=admin (a Project Admin, the default) or ?as=reader (who reads
+ * services and nothing else) is who is searching.
  *
  * The header's reads are answered here, with nothing sent: the counts, the
  * current on-call lookup, whether the signed-in person (Morgan Lee) has
@@ -145,10 +148,23 @@ function installPaletteFixture(counted) {
   counted.opened = [];
   counted.askAiRequests = [];
   counted.memberSearches = [];
+  counted.searchesFoundNothing = [];
 
   GlobalEvents.addEventListener(EventName.AI_CHAT_TOGGLE, (event) => {
     if (event && event.detail) {
       counted.askAiRequests.push(event.detail);
+    }
+  });
+
+  /*
+   * A search Search reports as one that found nothing: once its pages,
+   * records and docs have all been searched and its list has stayed empty
+   * (CommandPalette's SEARCH_FOUND_NOTHING_SETTLE_MS). Off Cloud, as here,
+   * the report holds how long the words were, never the words.
+   */
+  ProductEvents.subscribe((name, properties) => {
+    if (name === ProductEventName.SearchFoundNothing) {
+      counted.searchesFoundNothing.push(properties);
     }
   });
 

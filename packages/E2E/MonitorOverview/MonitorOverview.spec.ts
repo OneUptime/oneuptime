@@ -2396,11 +2396,16 @@ test.describe("refresh and polling", () => {
     expect(Object.keys(probeRead?.select || {})).toContain("lastMonitoringLog");
     expect(await listRequestsFor(page, /^Probe$/)).toHaveLength(0);
 
-    // The newest five status rows.
+    /*
+     * The newest twenty status rows (MONITOR_OVERVIEW_STATUS_ROW_LIMIT): the
+     * Status Changes card draws the newest five, and counts the changes of
+     * the last 30 minutes among all twenty to say the monitor is flapping
+     * (#13515). Never the 90-day history, which the uptime summary holds.
+     */
     const timelineRead: RecordedModelRequest | undefined = (
       await listRequestsFor(page, /^MonitorStatusTimeline$/)
     )[0];
-    expect(timelineRead?.limit).toBe(5);
+    expect(timelineRead?.limit).toBe(20);
     expect(timelineRead?.sort).toEqual({ startsAt: "DESC" });
     expect(Object.keys(timelineRead?.query || {}).sort()).toEqual([
       "monitorId",
