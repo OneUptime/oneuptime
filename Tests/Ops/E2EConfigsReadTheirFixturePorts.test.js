@@ -31,6 +31,13 @@
  * below, so that a server which reads its port in a way this cannot see is
  * not passed unread. The list only holds configs that still exist and whose
  * fixture server still reads no port variable.
+ *
+ * Session Replay's fixture serves the recorded site on a second port, which
+ * its config hands the server but does not wait on, so Scripts/RunUiSuites.js
+ * (which keeps two suites off one port by the ports their configs wait on)
+ * cannot keep another suite off it. It was 4213, SLO burn rate's port, so the
+ * two could not run at once on one machine (#13637); now it is a port no
+ * other suite's config or fixture server names.
  */
 
 const fs = require("fs");
@@ -59,6 +66,11 @@ const PORT_NUMBER = /^\d+$/;
 const NODE_COMMAND = /^\s*node\s+(?:--\S+\s+)*(\S+\.[cm]?js)(?:\s|$)/;
 // Calls a port is read through before its default: Number(process.env.X) || 4223.
 const PORT_PARSERS = new Set(["Number", "parseInt", "String"]);
+// The port of a loopback URL written out: //127.0.0.1:4213, //localhost:4213.
+const LOOPBACK_URL_PORT = /\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/g;
+const SESSION_REPLAY_CONFIG = "playwright.session-replay-ui.config.ts";
+const SESSION_REPLAY_SERVER = "SessionReplay/Fixture/server.js";
+const RECORDED_SITE_PORT = "SESSION_REPLAY_ASSET_PORT";
 
 function parse(file, source) {
   return ts.createSourceFile(
@@ -415,6 +427,26 @@ function portsOf(file, source, readFile = readIfThere) {
   return reading;
 }
 
+/*
+ * The ports a config or a fixture server names: the defaults of the port
+ * variables it reads, and the ports of the loopback URLs it writes out.
+ */
+function portsNamedIn(file, source) {
+  const ports = new Set(
+    [...portVariablesReadIn(parse(file, source)).values()].filter(
+      (fallback) => {
+        return fallback !== null;
+      },
+    ),
+  );
+
+  for (const match of source.matchAll(LOOPBACK_URL_PORT)) {
+    ports.add(match[1]);
+  }
+
+  return ports;
+}
+
 const configs = fs
   .readdirSync(E2E_DIR)
   .filter((name) => {
@@ -694,5 +726,63 @@ describe("every Playwright config in packages/E2E waits on the port its fixture 
     }
 
     expect(found).toEqual([]);
+  });
+});
+
+describe("Session Replay's recorded site", () => {
+  test("the reader names the ports a file gives its port variables and writes in loopback URLs, and no other number", () => {
+    expect([
+      ...portsNamedIn(
+        "a.ts",
+        [
+          'const port: string = process.env["SUITE_FIXTURE_PORT"] || "4223";',
+          "const other = Number(process.env.OTHER_PORT ?? 4224);",
+          'const pinned = "http://127.0.0.1:4225/dashboard";',
+          'const site = "http://localhost:4226";',
+          "const timeout = 4227;",
+          'const unrelated = "https://example.com:4228";',
+        ].join("\n"),
+      ),
+    ]).toEqual(["4223", "4224", "4225", "4226"]);
+  });
+
+  test("is on a port no other suite's config or fixture server names, since its config does not wait on it (#13637)", () => {
+    const server = path.join(E2E_DIR, SESSION_REPLAY_SERVER);
+    const sitePort = portVariablesReadIn(
+      parse(server, fs.readFileSync(server, "utf8")),
+    ).get(RECORDED_SITE_PORT);
+    const replay = readings.get(SESSION_REPLAY_CONFIG);
+
+    expect(sitePort).toMatch(PORT_NUMBER);
+    // The suite's config hands the server the site's port (checked above).
+    expect(replay.fromAVariable).toEqual([SESSION_REPLAY_SERVER]);
+
+    const namedElsewhere = [];
+
+    for (const [name, reading] of readings) {
+      if (name === SESSION_REPLAY_CONFIG) {
+        continue;
+      }
+
+      for (const file of [
+        name,
+        ...reading.fromAVariable,
+        ...reading.fixedPort,
+      ]) {
+        const absolute = path.join(E2E_DIR, file);
+
+        if (
+          portsNamedIn(absolute, fs.readFileSync(absolute, "utf8")).has(
+            sitePort,
+          )
+        ) {
+          namedElsewhere.push(
+            `packages/E2E/${file} (${name}) names ${sitePort}, the port ${SESSION_REPLAY_SERVER} serves the recorded site on (${RECORDED_SITE_PORT}): move one of them to a port nothing else names`,
+          );
+        }
+      }
+    }
+
+    expect(namedElsewhere).toEqual([]);
   });
 });

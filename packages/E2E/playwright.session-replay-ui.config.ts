@@ -4,12 +4,12 @@ import path from "path";
 /*
  * SESSION_REPLAY_FIXTURE_PORT moves the fixture's page off 4212, and
  * SESSION_REPLAY_ASSET_PORT its recorded site - the second origin a replay
- * loads its assets from (SessionReplay/README.md) - off 4213. The server
+ * loads its assets from (SessionReplay/README.md) - off 4215. The server
  * reads both, and is handed them as read here
  * (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
  */
 const port: string = process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
-const assetPort: string = process.env["SESSION_REPLAY_ASSET_PORT"] || "4213";
+const assetPort: string = process.env["SESSION_REPLAY_ASSET_PORT"] || "4215";
 
 export default defineConfig({
   testDir: "./SessionReplay",

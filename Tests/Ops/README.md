@@ -2558,7 +2558,10 @@ too, with the server's default, or handed to the server in the webServer's
 `env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
 writes its port as a number. It reads the configs and servers with TypeScript's
 parser. The configs whose fixture server listens on a port written into it, and
-reads no variable, are listed with why (Alerts, Pencil Button).
+reads no variable, are listed with why (Alerts, Pencil Button). Session Replay's
+fixture also serves the recorded site on a port its config does not wait on, so
+`Scripts/RunUiSuites.js` cannot keep another suite off it: no other suite's
+config or fixture server names that port. It was 4213, SLO burn rate's.
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 
