@@ -18,7 +18,16 @@ import logger, { LogAttributes } from "../Logger";
  * So both hold the episode's membership lock for their steps:
  *
  *   - the grouping engine, from the moment it checks the episode is (still)
- *     open or reopens it until the incident is in it;
+ *     open until the incident is in it, and reopens a resolved one only
+ *     once the incident is in it - an add that is refused reopens nothing
+ *     (#13596);
+ *   - the grouping engine opening a new episode, from before the episode
+ *     exists - its id is picked first - until the incidents it opens it
+ *     with are in it, and, when none of them could join it, until it is
+ *     taken out again (#13596);
+ *   - a new episode's paging, while it reads the episode back: so it pages
+ *     one a rule opened only once the rule is done with it, and one that
+ *     was taken out not at all (#13596);
  *   - IncidentEpisode:AutoResolve and AlertEpisode:AutoResolve, while they
  *     count the episode's unresolved members again and resolve it;
  *   - the ResolveInactiveEpisodes jobs, while they check again that the
@@ -26,9 +35,10 @@ import logger, { LogAttributes } from "../Logger";
  *
  * It is not the episode's state change lock (StateChangeLock): the reopen
  * and the resolve take that one inside this one, for each state change.
- * Nothing takes this one while holding a state change lock, and the
- * grouping engine takes it inside its grouping key's lock, which the jobs
- * never take, so the locks are always taken in the same order.
+ * Nothing takes this one while holding a state change lock, the grouping
+ * engine takes it inside its grouping key's lock, which the jobs never
+ * take, and a new episode's paging takes it holding no other lock, so the
+ * locks are always taken in the same order.
  *
  * Without Valkey - or when the lock cannot be had in time - the work goes
  * ahead without it, as a state change does: grouping and auto-resolve keep
