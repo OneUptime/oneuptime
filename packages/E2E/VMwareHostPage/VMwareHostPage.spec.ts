@@ -1217,16 +1217,11 @@ test.describe("on a phone, in dark mode and in German", () => {
     await expect(
       all.getByRole("button", { name: "View all 7 virtual machines" }),
     ).toBeVisible();
-    const lastRow: { bottom: number } | null = await busiest
-      .getByTestId("vmware-host-busy-vm")
-      .last()
-      .evaluate((row: Element): { bottom: number } => {
-        return { bottom: row.getBoundingClientRect().bottom };
-      });
-    const allTop: number = await all.evaluate((row: Element): number => {
-      return row.getBoundingClientRect().top;
-    });
-    expect(allTop).toBeGreaterThanOrEqual((lastRow?.bottom || 0) - 1);
+    const [lastRow, allBox] = (await boxesInOneFrame([
+      busiest.getByTestId("vmware-host-busy-vm").last(),
+      all,
+    ])) as [FrameBox, FrameBox];
+    expect(allBox.y).toBeGreaterThanOrEqual(lastRow.y + lastRow.height - 1);
 
     await expectNoSidewaysScroll(page);
     await screenshot(page, "overview-768");

@@ -1196,13 +1196,9 @@ test.describe("a monitor's Status Timeline", () => {
     ).toBeInViewport();
 
     // The axis' labels never run into each other.
-    const ticks: Array<{ x: number; width: number }> = [];
-    for (const tick of await page
-      .getByTestId("status-timeline-axis")
-      .locator("span")
-      .all()) {
-      ticks.push(await boxOf(tick));
-    }
+    const ticks: Array<FrameBox> = await boxesInOneFrame(
+      await page.getByTestId("status-timeline-axis").locator("span").all(),
+    );
     ticks.sort((a: { x: number }, b: { x: number }) => {
       return a.x - b.x;
     });
@@ -1560,9 +1556,6 @@ test.describe("an incident's State Timeline", () => {
     const heightsInHeader: () => Promise<Array<number>> = async (): Promise<
       Array<number>
     > => {
-      const switchBox: { height: number } = await boxOf(
-        page.getByTestId("status-timeline-view-switch"),
-      );
       const actions: Locator = page.getByTestId("card-header-actions").filter({
         has: page.getByTestId("status-timeline-view-switch"),
       });
@@ -1572,13 +1565,14 @@ test.describe("an incident's State Timeline", () => {
 
       expect(buttons).toHaveLength(2);
 
-      const heights: Array<number> = [Math.round(switchBox.height)];
-
-      for (const button of buttons) {
-        heights.push(Math.round((await boxOf(button)).height));
-      }
-
-      return heights;
+      return (
+        await boxesInOneFrame([
+          page.getByTestId("status-timeline-view-switch"),
+          ...buttons,
+        ])
+      ).map((box: FrameBox): number => {
+        return Math.round(box.height);
+      });
     };
 
     await page.setViewportSize({ width: 1280, height: 900 });

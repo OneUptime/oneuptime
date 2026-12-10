@@ -1211,29 +1211,33 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const card: Rect = await box(page.getByTestId("sso-projects"));
-      let first: Rect | null = null;
-
-      for (const provider of await page
+      const providers: Array<Locator> = await page
         .getByTestId("sso-project-provider")
-        .all()) {
-        const rect: Rect = await box(provider);
+        .all();
+      const [card, ...providerRects] = await boxes([
+        page.getByTestId("sso-projects"),
+        ...providers,
+      ]);
+      const first: Rect | undefined = providerRects[0];
+
+      for (let index: number = 0; index < providers.length; index++) {
+        const provider: Locator = providers[index]!;
+        const rect: Rect = providerRects[index]!;
 
         // One column of outlined buttons, as wide as each other, in the card.
-        if (first) {
+        if (index > 0 && first) {
           expect(Math.abs(rect.left - first.left)).toBeLessThanOrEqual(0.5);
           expect(Math.abs(widthOf(rect) - widthOf(first))).toBeLessThanOrEqual(
             0.5,
           );
         }
-        expect(rect.left).toBeGreaterThan(card.left);
-        expect(rect.right).toBeLessThan(card.right);
+        expect(rect.left).toBeGreaterThan(card!.left);
+        expect(rect.right).toBeLessThan(card!.right);
         expect(
           await provider.evaluate((element: Element): string => {
             return window.getComputedStyle(element).backgroundColor;
           }),
         ).not.toBe(FILLED_LOOK.background);
-        first = first || rect;
       }
     }
 

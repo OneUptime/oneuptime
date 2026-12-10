@@ -656,19 +656,6 @@ async function screenshot(
   });
 }
 
-// A bounding box in document coordinates (independent of scroll).
-async function documentBox(locator: Locator): Promise<Box> {
-  return locator.evaluate((element: Element): Box => {
-    const rect: DOMRect = element.getBoundingClientRect();
-    return {
-      x: rect.left + window.scrollX,
-      y: rect.top + window.scrollY,
-      width: rect.width,
-      height: rect.height,
-    };
-  });
-}
-
 // A bounding box in viewport coordinates, for clips and mouse positions.
 async function viewportBox(locator: Locator): Promise<Box> {
   return locator.evaluate((element: Element): Box => {
@@ -1524,7 +1511,6 @@ test.describe("connections empty state", () => {
 
     const badge: Locator = root.locator("div[aria-hidden='true']").first();
     await expect(badge).toHaveClass(/bg-indigo-50/);
-    const rootCentre: number = centreX(await documentBox(root));
     const centred: Array<[string, Locator]> = [
       ["badge", badge],
       ["heading", root.getByRole("heading", { level: 3 })],
@@ -1532,9 +1518,17 @@ test.describe("connections empty state", () => {
       ["Add connection", heroAddConnection(page)],
       ["table card", connectionsCard(page)],
     ];
-    for (const [label, locator] of centred) {
+    const [rootBox, ...centredBoxes] = await boxesInOneFrame([
+      root,
+      ...centred.map((entry: [string, Locator]): Locator => {
+        return entry[1];
+      }),
+    ]);
+    const rootCentre: number = centreX(rootBox!);
+    for (let index: number = 0; index < centred.length; index++) {
+      const label: string = centred[index]![0];
       expect(
-        Math.abs(centreX(await documentBox(locator)) - rootCentre),
+        Math.abs(centreX(centredBoxes[index]!) - rootCentre),
         `${label} centred on the empty state`,
       ).toBeLessThanOrEqual(2);
     }
@@ -4294,16 +4288,15 @@ test.describe("connections empty state layout", () => {
       "providers",
     );
     // The two requirements sit side by side.
-    const needs: Array<Box> = [];
-    for (const requirement of REQUIREMENTS) {
-      needs.push(
-        await documentBox(
-          page.getByTestId(`${CONNECTIONS_ID}-requirement-${requirement.id}`),
-        ),
-      );
-    }
+    const needs: Array<FrameBox> = await boxesInOneFrame(
+      REQUIREMENTS.map((requirement: { id: string }): Locator => {
+        return page.getByTestId(
+          `${CONNECTIONS_ID}-requirement-${requirement.id}`,
+        );
+      }),
+    );
     expect(
-      Math.abs((needs[0] as Box).y - (needs[1] as Box).y),
+      Math.abs((needs[0] as FrameBox).y - (needs[1] as FrameBox).y),
     ).toBeLessThanOrEqual(1);
 
     await screenshot(page, "connections-desktop");
@@ -4379,13 +4372,12 @@ test.describe("connections empty state layout", () => {
       expect(tableScroll, "table scrolls sideways").toBeLessThanOrEqual(1);
 
       // The header stays centred on the card.
-      const rootCentre: number = centreX(
-        await documentBox(connectionsEmptyState(page)),
-      );
+      const [emptyStateBox, addConnectionBox] = (await boxesInOneFrame([
+        connectionsEmptyState(page),
+        heroAddConnection(page),
+      ])) as [FrameBox, FrameBox];
       expect(
-        Math.abs(
-          centreX(await documentBox(heroAddConnection(page))) - rootCentre,
-        ),
+        Math.abs(centreX(addConnectionBox) - centreX(emptyStateBox)),
       ).toBeLessThanOrEqual(2);
 
       if (layout.screenshot) {
@@ -4528,15 +4520,17 @@ test.describe("connections empty state layout", () => {
     }, each sentence with room to read`, async ({ page }: { page: Page }) => {
       await openConnections(page, { width: layout.width, height: 1000 });
 
-      const boxes: Array<Box> = [];
-      for (const requirement of REQUIREMENTS) {
-        boxes.push(
-          await documentBox(
-            page.getByTestId(`${CONNECTIONS_ID}-requirement-${requirement.id}`),
-          ),
-        );
-      }
-      const [first, second] = boxes as [Box, Box];
+      const [listBox, ...boxes] = await boxesInOneFrame([
+        requirementsSection(page).getByRole("list", {
+          name: "What you'll need",
+        }),
+        ...REQUIREMENTS.map((requirement: { id: string }): Locator => {
+          return page.getByTestId(
+            `${CONNECTIONS_ID}-requirement-${requirement.id}`,
+          );
+        }),
+      ]);
+      const [first, second] = boxes as [FrameBox, FrameBox];
 
       if (layout.sideBySide) {
         expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(1);
@@ -4547,13 +4541,7 @@ test.describe("connections empty state layout", () => {
       }
 
       // Never squeezed: each requirement is at least 18rem, or the card's width.
-      const listWidth: number = (
-        await documentBox(
-          requirementsSection(page).getByRole("list", {
-            name: "What you'll need",
-          }),
-        )
-      ).width;
+      const listWidth: number = listBox!.width;
       for (const box of boxes) {
         expect(box.width).toBeGreaterThanOrEqual(Math.min(288, listWidth) - 1);
       }
@@ -4931,14 +4919,22 @@ test.describe("security events empty state", () => {
     );
     const badge: Locator = root.locator(":scope > div[aria-hidden='true']");
     await expect(badge).toHaveCount(1);
-    const listCentre: number = centreX(await documentBox(listCard));
-    for (const [label, locator] of [
+    const centredOnList: Array<[string, Locator]> = [
       ["badge", badge],
       ["heading", root.getByRole("heading", { level: 3 })],
       ["description", page.getByTestId(`${EVENTS_ID}-description`)],
-    ] as Array<[string, Locator]>) {
+    ];
+    const [listCardBox, ...centredBoxes] = await boxesInOneFrame([
+      listCard,
+      ...centredOnList.map((entry: [string, Locator]): Locator => {
+        return entry[1];
+      }),
+    ]);
+    const listCentre: number = centreX(listCardBox!);
+    for (let index: number = 0; index < centredOnList.length; index++) {
+      const label: string = centredOnList[index]![0];
       expect(
-        Math.abs(centreX(await documentBox(locator)) - listCentre),
+        Math.abs(centreX(centredBoxes[index]!) - listCentre),
         `${label} centred on the list card`,
       ).toBeLessThanOrEqual(2);
     }
@@ -5435,11 +5431,14 @@ test.describe("security events empty state", () => {
     await expect(filtersToggle(page)).toBeHidden();
     const sidebar: Locator = await filtersSidebar(page);
     await expect(sidebar).toBeVisible();
-    const sidebarBox: Box = await documentBox(sidebar);
+    const [sidebarBox, listCardBox] = (await boxesInOneFrame([
+      sidebar,
+      listCard,
+    ])) as [FrameBox, FrameBox];
     expect(
       sidebarBox.x + sidebarBox.width,
       "filters to the left of the list",
-    ).toBeLessThanOrEqual((await documentBox(listCard)).x);
+    ).toBeLessThanOrEqual(listCardBox.x);
 
     for (const way of WAYS_IN) {
       await expectInside(wayInCard(page, way.id), listCard, way.title);
@@ -5595,13 +5594,16 @@ test.describe("security events empty state", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(sidebar).toBeVisible();
     await expectAbove(sidebar, listCard, "filters above the list");
-    const sidebarBox: Box = await documentBox(sidebar);
+    const [sidebarBox, unfoldedListBox] = (await boxesInOneFrame([
+      sidebar,
+      listCard,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(sidebarBox.width - main.width),
       "filters as wide as the list",
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs((await documentBox(listCard)).width - list.width),
+      Math.abs(unfoldedListBox.width - list.width),
       "list keeps its width",
     ).toBeLessThanOrEqual(1);
     await expect(root).toBeVisible();

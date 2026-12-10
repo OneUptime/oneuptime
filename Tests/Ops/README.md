@@ -2518,20 +2518,23 @@ Each `locator.boundingBox()` is a round trip of its own, so boxes read one
 after the other come from two moments, and while the page moves (a panel
 sliding in, a dialog growing in, a table fitting its columns a frame after it
 paints) a gap or an alignment between them is off by however far things moved.
-`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` reads every box in one
-evaluate. The suite fails any spec under packages/E2E that reads two or more
-boxes apart: statements in a row that each await one box, one statement that
-awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
-A box is a locator's `boundingBox()`, or a call of a spec's own function that
-returns the box it reads (a `boxOf` that fails on a null box, #10880); a
-function that returns something else of a box, such as its top, is not one. An
-`evaluate` whose function returns an element's `getBoundingClientRect()`, or an
-object that holds where it is drawn (its `x`, `y`, `left`, `top`, `right` or
-`bottom`, alone or in a sum, as a `documentBox` that adds the scroll does) or
-nothing but its coordinates (its `width` and `height` alone), is a box read
-too (#13566); one that returns a number, a string or a style that holds a
-height beside its colours is not. Every spec is read. A box read alone, or
-after an action, is left alone.
+`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` and
+`wordBoxesInOneFrame` read every element or word box in one evaluate. The suite
+fails any spec under packages/E2E that compares boxes or edges read across
+frames: consecutive declarations/assignments (or a declaration followed by
+another box read in a following statement or `if` branch), one statement that
+awaits two or more reads, a `Promise.all` over two or more reads, two box,
+edge or compound-layout reads without an action in between whose values are
+compared, or a loop without actions that compares each iteration's read with a
+pre-loop read or carries geometry out of the loop (#10880, #13566, #13636). A
+box read is `boundingBox()`, an `evaluate`/`evaluateAll` returning a rect, a
+box object, a compound object/array holding boxes (accessing a non-geometry
+property on it is ignored), or an absolute position edge number/array, or a
+spec's own non-action helper returning one. Every spec is read. A box or edge
+read alone or compared only with a constant, two reads separated by an action,
+independent compound/edge reads never compared with each other, a boolean, a
+string, a translation-invariant gap (`pos - pos`), or a style holding a height
+beside colours is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 

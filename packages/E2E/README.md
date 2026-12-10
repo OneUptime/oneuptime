@@ -331,23 +331,27 @@ See `SecurityPage/README.md`. Screenshots of each are written to
 `SuiteHelpers/` holds what more than one focused suite needs:
 
 - `Frames.ts`: `boxesInOneFrame(locators)` reads several elements' boxes in
-  one frame. Each `boundingBox()` is a frame of its own, so two read one after
+  one frame, and `wordBoxesInOneFrame(targets)` reads elements beside words
+  inside them (`wordsOf(locator)` for all visible text, `wordsOf(locator, text)`
+  for a substring, `firstLineOf(locator)` for the first visible character).
+  Each `boundingBox()` is a frame of its own, so two read one after
   the other while something moves - a side panel sliding in, a dialog growing
   in, More fields scrolling its fields into view, a menu opening - come from
   two moments, and a gap or an alignment between them can be off by a hundred
   pixels. Compare boxes read with it. An element that is not displayed fails
-  the read, naming it, where `boundingBox()` would answer null. Two boxes read
-  one after the other with `boundingBox()`, with an `evaluate` that returns an
-  element's `getBoundingClientRect()` or an object of where it is drawn (a
-  `documentBox` that adds the scroll) or of its size alone, or with a spec's
-  own `boxOf` that returns one, fail `Tests/Ops/E2EBoxesInOneFrame`, in
-  statements in a row, in one statement or in a `Promise.all`: read them
-  with this instead. A `boxOf` that waits first (for the page to be at rest,
-  say) gets a `boxesOf` beside it that waits once and then calls this. Its
-  boxes are where the window shows them, as `boundingBox()` reads them: the
-  scroll a `documentBox` adds cancels out between two boxes of one frame, so
-  add it yourself only to compare a box with a place in the document (read
-  `<html>` in the same frame: its box sits at minus the scroll).
+  the read, naming it, where `boundingBox()` would answer null. Two boxes or
+  edges compared across separate reads - with `boundingBox()`, with an
+  `evaluate`/`evaluateAll` returning a rect, a box, a compound layout holding
+  boxes or an edge number/array, or with a spec's own helper returning one -
+  fail `Tests/Ops/E2EBoxesInOneFrame`, whether in consecutive statements,
+  across synchronous statements or `if` branches, in one statement, in a
+  `Promise.all`, or across loop iterations: read them with this instead. A
+  `boxOf` that waits first (for the page to be at rest, say) gets a `boxesOf`
+  beside it that waits once and then calls this. Its boxes are where the window
+  shows them, as `boundingBox()` reads them: the scroll a `documentBox` adds
+  cancels out between two boxes of one frame, so add it yourself only to
+  compare a box with a place in the document (read `<html>` in the same frame:
+  its box sits at minus the scroll).
 - `PageFit.ts`: `expectNoSidewaysScroll(page)` holds a page to its window's
   width, reading it until it fits for as long as an expect waits: a table
   fits its columns to its card a frame after it paints (and on a phone turns
