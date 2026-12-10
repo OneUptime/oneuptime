@@ -224,6 +224,12 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
@@ -1216,6 +1222,20 @@ describe("the new key, shown once (#8902)", () => {
     ).toHaveAttribute("dir", "ltr");
     // The key's page waits for Done: leaving now would lose the key.
     expect(navigateCalls).toEqual([]);
+
+    // API key quick-copy snippets are opt-in and show ApiKey header + ONEUPTIME_API_KEY (#12123).
+    fireEvent.click(
+      within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+    );
+    const snippets: HTMLElement = within(shown).getByTestId(
+      SHOWN_ONCE_SNIPPETS_TEST_ID,
+    );
+    expect(
+      within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+    ).toHaveTextContent(`ApiKey: ${KEY}`);
+    expect(
+      within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+    ).toHaveTextContent(`export ONEUPTIME_API_KEY="${KEY}"`);
   });
 
   test("Done is the only way out, and then the key's page opens - the key gone", async () => {

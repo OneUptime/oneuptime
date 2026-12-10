@@ -172,6 +172,10 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import {
   SHOWN_ONCE_SECRET_COPY,
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
   SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
 } from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -728,6 +732,22 @@ const expectTokenShownOnceThenUrls: (data: {
   for (const url of data.urls) {
     expect(shownOnce).not.toHaveTextContent(url);
   }
+
+  // SCIM bearer token quick-copy snippets show Authorization: Bearer, never ApiKey (#12123).
+  fireEvent.click(
+    within(shownOnce).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+  );
+  const snippets: HTMLElement = within(shownOnce).getByTestId(
+    SHOWN_ONCE_SNIPPETS_TEST_ID,
+  );
+  expect(
+    within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+  ).toHaveTextContent(`Authorization: Bearer ${BEARER_TOKEN}`);
+  expect(
+    within(snippets).queryByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+  ).not.toBeInTheDocument();
+  expect(snippets.textContent).not.toContain("ApiKey");
+  expect(snippets.textContent).not.toContain("ONEUPTIME_API_KEY");
 
   // Clicking Done before copying warns and keeps the token visible until confirmed.
   await act(async () => {
