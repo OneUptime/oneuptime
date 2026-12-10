@@ -78,6 +78,12 @@ interface Engine {
   addMethod: string;
   recordIdKey: "incidentId" | "alertId";
   addedByRule: string;
+  /*
+   * What its add answers for a record that stays where it is: nothing from
+   * the incident engine; false from the alert engine - its rule did not put
+   * the alert there, so it skips none of the alert's pages (#13554).
+   */
+  addRefused: boolean | undefined;
   newRecord: () => Incident | Alert;
   newRule: () => IncidentGroupingRule | AlertGroupingRule;
   group: (
@@ -102,6 +108,7 @@ const ENGINES: Array<Engine> = [
     addMethod: "addIncidentToEpisode",
     recordIdKey: "incidentId",
     addedByRule: IncidentEpisodeMemberAddedBy.Rule,
+    addRefused: undefined,
     newRecord: (): Incident => {
       const incident: Incident = new Incident();
       incident._id = RECORD_ID.toString();
@@ -137,6 +144,7 @@ const ENGINES: Array<Engine> = [
     addMethod: "addAlertToEpisode",
     recordIdKey: "alertId",
     addedByRule: AlertEpisodeMemberAddedBy.Rule,
+    addRefused: false,
     newRecord: (): Alert => {
       const alert: Alert = new Alert();
       alert._id = RECORD_ID.toString();
@@ -366,7 +374,7 @@ describe.each(ENGINES)(
           new RecordInAnotherEpisodeException("in another episode") as never,
         );
 
-      await expect(addToEpisode()).resolves.toBeUndefined();
+      await expect(addToEpisode()).resolves.toBe(engine.addRefused);
     });
 
     test("one in the episode already stays as it is: no error, as before", async () => {
@@ -376,7 +384,7 @@ describe.each(ENGINES)(
           new Error("Incident is already a member of this episode") as never,
         );
 
-      await expect(addToEpisode()).resolves.toBeUndefined();
+      await expect(addToEpisode()).resolves.toBe(engine.addRefused);
     });
 
     test("any other failure is still a failure", async () => {

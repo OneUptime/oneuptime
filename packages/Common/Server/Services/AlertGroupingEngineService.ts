@@ -99,12 +99,35 @@ export interface GroupingResult {
   /*
    * True when the matching rule suppresses individual alert notifications
    * (on-call paging, owner creation emails, workspace chat broadcasts, video
-   * calls, and reminders) so only the episode notifies responders.
+   * calls, and reminders) so only the episode notifies responders, and the
+   * rule put the alert in the episode itself. Not when the alert's add was
+   * refused (addAlertToEpisode): a person, an API key or a workflow had put
+   * it in that episode, or another episode took it. The rule grouped it into
+   * none then, and a later run of the alert's follow-up job, which reads the
+   * membership grouping made, pages it (#13540, #13554).
    */
   suppressAlertNotifications?: boolean;
   matchedRuleName?: string;
   isFlapping?: boolean;
   enteredFlapping?: boolean;
+}
+
+/*
+ * An episode a rule found for an alert, joined: whether the rule put the
+ * alert in it, or the alert's add was refused (addAlertToEpisode).
+ */
+interface JoinedEpisode {
+  isPlacedByRule: boolean;
+}
+
+/*
+ * A recently resolved episode a rule found for an alert: the state it was
+ * read in under its membership lock - still resolved, and reopened for the
+ * alert; reopened another way since; or gone, and not joined - and whether
+ * the rule put the alert in it.
+ */
+interface ReopenedEpisode extends JoinedEpisode {
+  state: EpisodeOpenState;
 }
 
 /*
@@ -734,39 +757,40 @@ class AlertGroupingEngineServiceClass {
        * resolved since it was found is not joined, to sit open in a
        * resolved episode. The alert then goes on as if there were no open
        * episode: it reopens it, if the rule reopens episodes, or opens a
-       * new one.
+       * new one. Null when it was not joined.
        */
-      const joinedExistingEpisode: boolean =
-        Boolean(existingEpisode && existingEpisode.id) &&
-        (await EpisodeMembershipLock.run({
-          kind: EpisodeMembershipLockKind.Alert,
-          episodeId: existingEpisode!.id!,
-          work: async (): Promise<boolean> => {
-            const episodeState: EpisodeOpenState =
-              await this.readEpisodeOpenState(
-                alert.projectId!,
-                existingEpisode!.id!,
-              );
+      const joinedExistingEpisode: JoinedEpisode | null =
+        existingEpisode && existingEpisode.id
+          ? await EpisodeMembershipLock.run({
+              kind: EpisodeMembershipLockKind.Alert,
+              episodeId: existingEpisode.id,
+              work: async (): Promise<JoinedEpisode | null> => {
+                const episodeState: EpisodeOpenState =
+                  await this.readEpisodeOpenState(
+                    alert.projectId!,
+                    existingEpisode.id!,
+                  );
 
-            if (episodeState !== EpisodeOpenState.Open) {
-              logger.debug(
-                `Episode ${existingEpisode!.id} is ${episodeState} since alert ${alert.id} found it open: not joined`,
-                { projectId: alert.projectId?.toString() } as LogAttributes,
-              );
-              return false;
-            }
+                if (episodeState !== EpisodeOpenState.Open) {
+                  logger.debug(
+                    `Episode ${existingEpisode.id} is ${episodeState} since alert ${alert.id} found it open: not joined`,
+                    { projectId: alert.projectId?.toString() } as LogAttributes,
+                  );
+                  return null;
+                }
 
-            await this.addAlertToEpisode(
-              alert,
-              existingEpisode!.id!,
-              AlertEpisodeMemberAddedBy.Rule,
-              rule.id!,
-              postAfterRelease,
-            );
-
-            return true;
-          },
-        }));
+                return {
+                  isPlacedByRule: await this.addAlertToEpisode(
+                    alert,
+                    existingEpisode.id!,
+                    AlertEpisodeMemberAddedBy.Rule,
+                    rule.id!,
+                    postAfterRelease,
+                  ),
+                };
+              },
+            })
+          : null;
 
       if (existingEpisode && existingEpisode.id && joinedExistingEpisode) {
         // Update episode severity if alert has higher severity
@@ -792,12 +816,10 @@ class AlertGroupingEngineServiceClass {
           grouped: true,
           episodeId: existingEpisode.id,
           isNewEpisode: false,
-          ...(rule.suppressAlertNotifications === true
-            ? {
-                suppressAlertNotifications: true,
-                ...(rule.name ? { matchedRuleName: rule.name } : {}),
-              }
-            : {}),
+          ...this.getNotificationsSkipped({
+            rule: rule,
+            isPlacedByRule: joinedExistingEpisode.isPlacedByRule,
+          }),
           ...(flappingOutcome.isFlapping
             ? {
                 isFlapping: true,
@@ -864,12 +886,12 @@ class AlertGroupingEngineServiceClass {
            * it, seconds after the alert was created (EpisodeMembershipLock,
            * #13294).
            */
-          const reopenedEpisodeState: EpisodeOpenState | null =
+          const reopenedEpisode: ReopenedEpisode | null =
             recentlyResolvedEpisode && recentlyResolvedEpisode.id
               ? await EpisodeMembershipLock.run({
                   kind: EpisodeMembershipLockKind.Alert,
                   episodeId: recentlyResolvedEpisode.id,
-                  work: async (): Promise<EpisodeOpenState> => {
+                  work: async (): Promise<ReopenedEpisode> => {
                     const episodeState: EpisodeOpenState =
                       await this.readEpisodeOpenState(
                         alert.projectId!,
@@ -877,7 +899,7 @@ class AlertGroupingEngineServiceClass {
                       );
 
                     if (episodeState === EpisodeOpenState.Missing) {
-                      return episodeState;
+                      return { state: episodeState, isPlacedByRule: false };
                     }
 
                     /*
@@ -911,15 +933,16 @@ class AlertGroupingEngineServiceClass {
                       }
                     }
 
-                    await this.addAlertToEpisode(
-                      alert,
-                      recentlyResolvedEpisode.id!,
-                      AlertEpisodeMemberAddedBy.Rule,
-                      rule.id!,
-                      postAfterRelease,
-                    );
-
-                    return episodeState;
+                    return {
+                      state: episodeState,
+                      isPlacedByRule: await this.addAlertToEpisode(
+                        alert,
+                        recentlyResolvedEpisode.id!,
+                        AlertEpisodeMemberAddedBy.Rule,
+                        rule.id!,
+                        postAfterRelease,
+                      ),
+                    };
                   },
                 })
               : null;
@@ -927,8 +950,8 @@ class AlertGroupingEngineServiceClass {
           if (
             recentlyResolvedEpisode &&
             recentlyResolvedEpisode.id &&
-            reopenedEpisodeState &&
-            reopenedEpisodeState !== EpisodeOpenState.Missing
+            reopenedEpisode &&
+            reopenedEpisode.state !== EpisodeOpenState.Missing
           ) {
             // Update episode severity if alert has higher severity
             if (alert.alertSeverityId) {
@@ -953,13 +976,11 @@ class AlertGroupingEngineServiceClass {
               grouped: true,
               episodeId: recentlyResolvedEpisode.id,
               isNewEpisode: false,
-              wasReopened: reopenedEpisodeState === EpisodeOpenState.Resolved,
-              ...(rule.suppressAlertNotifications === true
-                ? {
-                    suppressAlertNotifications: true,
-                    ...(rule.name ? { matchedRuleName: rule.name } : {}),
-                  }
-                : {}),
+              wasReopened: reopenedEpisode.state === EpisodeOpenState.Resolved,
+              ...this.getNotificationsSkipped({
+                rule: rule,
+                isPlacedByRule: reopenedEpisode.isPlacedByRule,
+              }),
               ...(flappingOutcome.isFlapping
                 ? {
                     isFlapping: true,
@@ -1011,6 +1032,9 @@ class AlertGroupingEngineServiceClass {
       );
 
       if (newEpisode && newEpisode.id) {
+        // Whether the rule put this alert in the episode it opened.
+        let isPlacedByRule: boolean;
+
         if (alertsWaiting.length > 0) {
           /*
            * Hold the episode's membership lock while every waiting alert AND
@@ -1018,12 +1042,12 @@ class AlertGroupingEngineServiceClass {
            * auto-resolve never inspect a half-populated episode whose first
            * inserted waiting alert happened to be acknowledged.
            */
-          await EpisodeMembershipLock.run({
+          isPlacedByRule = await EpisodeMembershipLock.run({
             kind: EpisodeMembershipLockKind.Alert,
             episodeId: newEpisode.id,
-            work: async (): Promise<void> => {
+            work: async (): Promise<boolean> => {
               // Every alert that waited, then this one.
-              await this.addWaitingAlertsToNewEpisode({
+              return await this.addWaitingAlertsToNewEpisode({
                 alert: alert,
                 alertsWaiting: alertsWaiting,
                 episodeId: newEpisode.id!,
@@ -1034,7 +1058,7 @@ class AlertGroupingEngineServiceClass {
           });
         } else {
           // Add alert to new episode
-          await this.addAlertToEpisode(
+          isPlacedByRule = await this.addAlertToEpisode(
             alert,
             newEpisode.id,
             AlertEpisodeMemberAddedBy.Rule,
@@ -1060,12 +1084,10 @@ class AlertGroupingEngineServiceClass {
           grouped: true,
           episodeId: newEpisode.id,
           isNewEpisode: true,
-          ...(rule.suppressAlertNotifications === true
-            ? {
-                suppressAlertNotifications: true,
-                ...(rule.name ? { matchedRuleName: rule.name } : {}),
-              }
-            : {}),
+          ...this.getNotificationsSkipped({
+            rule: rule,
+            isPlacedByRule: isPlacedByRule,
+          }),
           ...(flappingOutcome.isFlapping
             ? {
                 isFlapping: true,
@@ -1631,7 +1653,10 @@ class AlertGroupingEngineServiceClass {
    * added together, so the episode is counted, raised to its most severe
    * alert and told what joined it once
    * (AlertEpisodeMemberService.addAlertsGroupedByRule). The ones added wait
-   * no more.
+   * no more. True when the alert that arrived last was added: false when it
+   * could not be - in the episode already, or in another one in a project
+   * that allows an alert in only one - and the rule did not group it
+   * (#13554).
    */
   @CaptureSpan()
   private async addWaitingAlertsToNewEpisode(data: {
@@ -1641,7 +1666,7 @@ class AlertGroupingEngineServiceClass {
     rule: AlertGroupingRule;
     // The feed entry's post, sent once the group's lock is given back.
     postWorkspaceNotificationLater?: FeedPostLater | undefined;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const alertsWaitingOldestFirst: Array<Alert> = [
       ...data.alertsWaiting,
     ].reverse();
@@ -1680,6 +1705,8 @@ class AlertGroupingEngineServiceClass {
         );
       }
     }
+
+    return added.has(data.alert.id!.toString());
   }
 
   /*
@@ -2258,6 +2285,16 @@ class AlertGroupingEngineServiceClass {
     return clearPlaceholdersExcept(result, "{{alertCount}}");
   }
 
+  /*
+   * Puts the alert in the episode, as its rule groups it. True when this add
+   * put it there: false when the add was refused - the alert is in the
+   * episode already, put there by a person, an API key or a workflow, or,
+   * in a project that allows an alert in only one episode, it is in another
+   * (RecordInAnotherEpisodeException). It stays where it is then, and the
+   * rule grouped it into no episode: a rule that notifies on the episode
+   * instead of each alert skips none of its pages (getNotificationsSkipped,
+   * #13554).
+   */
   @CaptureSpan()
   private async addAlertToEpisode(
     alert: Alert,
@@ -2265,7 +2302,7 @@ class AlertGroupingEngineServiceClass {
     addedBy: AlertEpisodeMemberAddedBy,
     ruleId?: ObjectID,
     postWorkspaceNotificationLater?: FeedPostLater | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const member: AlertEpisodeMember = new AlertEpisodeMember();
     member.projectId = alert.projectId!;
     member.alertEpisodeId = episodeId;
@@ -2298,7 +2335,7 @@ class AlertGroupingEngineServiceClass {
         logger.debug(`Alert ${alert.id} is already in episode ${episodeId}`, {
           projectId: alert.projectId?.toString(),
         } as LogAttributes);
-        return;
+        return false;
       }
 
       /*
@@ -2310,7 +2347,7 @@ class AlertGroupingEngineServiceClass {
           `Alert ${alert.id} is in another episode, and its project allows an alert in only one episode: not added to episode ${episodeId}`,
           { projectId: alert.projectId?.toString() } as LogAttributes,
         );
-        return;
+        return false;
       }
 
       throw error;
@@ -2345,6 +2382,33 @@ class AlertGroupingEngineServiceClass {
       writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: postWorkspaceNotificationLater,
     });
+
+    return true;
+  }
+
+  /*
+   * What a grouping result says of its rule's "Notify on episode instead of
+   * each alert" (suppressAlertNotifications, #13248): that the alert's own
+   * pages and notifications are skipped, with the rule's name for the
+   * alert's feed - only when the rule put the alert in the episode itself.
+   * An add that was refused (addAlertToEpisode) skips nothing: the rule
+   * grouped the alert into no episode, and a later run of its follow-up
+   * job, which reads the membership grouping made
+   * (AlertEpisodeMemberService.findSuppressingGroupingRule), pages it - so
+   * the server that made the alert pages it too (#13554).
+   */
+  private getNotificationsSkipped(data: {
+    rule: AlertGroupingRule;
+    isPlacedByRule: boolean;
+  }): Pick<GroupingResult, "suppressAlertNotifications" | "matchedRuleName"> {
+    if (!data.isPlacedByRule || data.rule.suppressAlertNotifications !== true) {
+      return {};
+    }
+
+    return {
+      suppressAlertNotifications: true,
+      ...(data.rule.name ? { matchedRuleName: data.rule.name } : {}),
+    };
   }
 
   /*
