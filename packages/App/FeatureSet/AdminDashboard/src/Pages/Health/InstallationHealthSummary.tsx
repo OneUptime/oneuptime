@@ -39,11 +39,13 @@ import IconProp from "Common/Types/Icon/IconProp";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ALL_RIGHT,
   InstallationHealthAnswer,
+  InstallationHealthCheck,
   InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthLink,
   InstallationHealthPlural,
+  InstallationHealthUnchecked,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import {
   countInstallationHealthEarlierPeriods,
@@ -995,14 +997,26 @@ const InstallationHealthSummary: FunctionComponent<
     }
 
     /*
-     * What the card lists, this browser's findings too. A Re-check keeps
-     * the answer it replaces until the new one comes.
+     * What the card lists, this browser's findings too, and the checks that
+     * could not run, for the tiles' Not checked (#13561). A Re-check keeps
+     * the answer it replaces until the new one comes, and says which check
+     * answered, for what reads again with each.
      */
     if (state.kind === "answer") {
-      onFindings({ kind: "answer", findings: findings });
+      onFindings({
+        kind: "answer",
+        findings: findings,
+        unchecked: (state.answer.unchecked || []).map(
+          (unchecked: InstallationHealthUnchecked): InstallationHealthCheck => {
+            return unchecked.check;
+          },
+        ),
+        check: attempt,
+      });
     } else if (state.kind === "failed") {
-      onFindings({ kind: "failed" });
+      onFindings({ kind: "failed", check: attempt });
     }
+    // Not on `attempt`: a Re-check is told when its own answer comes.
   }, [state, findings, onFindings]);
 
   const handleRecheck: () => void = (): void => {
