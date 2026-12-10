@@ -260,9 +260,10 @@ npm run test-pencil-button-ui
 ```
 
 The fixture renders the production components with the shared theme and bundled
-Tailwind. Desktop and mobile checks cover the pencil's proportions, label
-alignment, button sizes, and keyboard activation. Screenshots and failure traces
-are written to `output/playwright/pencil-button/test-results/` at the repository root.
+Tailwind on `127.0.0.1:4208` (`PENCIL_BUTTON_FIXTURE_PORT` moves it). Desktop
+and mobile checks cover the pencil's proportions, label alignment, button sizes,
+and keyboard activation. Screenshots and failure traces are written to
+`output/playwright/pencil-button/test-results/` at the repository root.
 
 ## Color picker UI regression tests
 

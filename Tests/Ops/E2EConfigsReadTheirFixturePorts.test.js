@@ -38,10 +38,11 @@
  * as data and open nothing on it are listed below with why.
  *
  * A fixture server that reads no port variable listens on a port written
- * into it, and its config names the same number. Those configs are listed
- * below, so that a server which reads its port in a way this cannot see is
- * not passed unread. The list only holds configs that still exist and whose
- * fixture server still reads no port variable.
+ * into it, and its config names the same number. Any such config must be
+ * listed below (empty today: Alerts and Pencil Button moved to port
+ * variables in #13645), so that a server which reads its port in a way this
+ * cannot see is not passed unread. The list only holds configs that still
+ * exist and whose fixture server still reads no port variable.
  *
  * And no two fixture servers listen on one port by default: the port each
  * webServer waits on, and each port its server takes from a variable (as the
@@ -63,12 +64,12 @@ const ts = require("typescript");
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const E2E_DIR = path.join(REPO_ROOT, "packages", "E2E");
 
-const FIXTURE_ON_A_FIXED_PORT = {
-  "playwright.alerts.config.ts":
-    "Alerts/server.js listens on 4211, written into it, and the config names 4211",
-  "playwright.pencil-button.config.ts":
-    "PencilButton/Fixture/server.js listens on 4208, written into it, and the config names 4208",
-};
+/*
+ * Configs whose fixture server listens on a fixed port on purpose, keyed by
+ * config name with why. Empty: every fixture server today reads its port
+ * from a variable (#13645 moved Alerts and Pencil Button off fixed ports).
+ */
+const FIXTURE_ON_A_FIXED_PORT = {};
 
 const SPECS_THAT_ONLY_QUOTE_A_PORT = {
   "Lighthouse/Results.spec.ts":
@@ -1155,6 +1156,49 @@ describe("every Playwright config in packages/E2E waits on the port its fixture 
     expect(
       readings.get("playwright.journeys-ui.config.ts").fromAVariable,
     ).toEqual(["Journeys/Fixture/server.js", "AskAi/Fixture/server.js"]);
+    // Alerts and Pencil Button read their own port variables (#13645).
+    const alertsConfigVariables = portVariablesReadIn(
+      parse(
+        "playwright.alerts.config.ts",
+        fs.readFileSync(
+          path.join(E2E_DIR, "playwright.alerts.config.ts"),
+          "utf8",
+        ),
+      ),
+    );
+    const pencilButtonConfigVariables = portVariablesReadIn(
+      parse(
+        "playwright.pencil-button.config.ts",
+        fs.readFileSync(
+          path.join(E2E_DIR, "playwright.pencil-button.config.ts"),
+          "utf8",
+        ),
+      ),
+    );
+    expect([...alertsConfigVariables]).toEqual([
+      ["ALERTS_FIXTURE_PORT", "4211"],
+    ]);
+    expect(readings.get("playwright.alerts.config.ts").fromAVariable).toEqual([
+      "Alerts/server.js",
+    ]);
+    expect(readings.get("playwright.alerts.config.ts").defaultPorts).toEqual([
+      { port: "4211", server: "Alerts/server.js", fromAVariable: true },
+    ]);
+    expect([...pencilButtonConfigVariables]).toEqual([
+      ["PENCIL_BUTTON_FIXTURE_PORT", "4208"],
+    ]);
+    expect(
+      readings.get("playwright.pencil-button.config.ts").fromAVariable,
+    ).toEqual(["PencilButton/Fixture/server.js"]);
+    expect(
+      readings.get("playwright.pencil-button.config.ts").defaultPorts,
+    ).toEqual([
+      {
+        port: "4208",
+        server: "PencilButton/Fixture/server.js",
+        fromAVariable: true,
+      },
+    ]);
     // The page's port and the recorded site's, each with its default.
     expect(readings.get(SESSION_REPLAY_CONFIG).defaultPorts).toEqual([
       { port: "4212", server: SESSION_REPLAY_SERVER, fromAVariable: true },

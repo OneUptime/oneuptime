@@ -2563,9 +2563,10 @@ failed with the variable set. A spec reads the port as its config does, or from
 `baseURL`; a default beside a read of the environment or of `baseURL`, or the
 base a relative URL is read against, is left alone, and a spec that only quotes
 a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
-configs, servers and specs with TypeScript's parser. The configs whose fixture
-server listens on a port written into it, and reads no variable, are listed with
-why (Alerts, Pencil Button). And no two fixture servers listen on one port by
+configs, servers and specs with TypeScript's parser. Any config whose fixture
+server listens on a port written into it, and reads no variable, must be listed
+with why (none today, after Alerts and Pencil Button moved to port variables in
+#13645). And no two fixture servers listen on one port by
 default, counting each port a server takes from a variable as well as the one
 its webServer waits on: a suite run beside another on one machine fails to start
 or, outside CI, quietly tests the other's fixture, and `Scripts/RunUiSuites.js`
