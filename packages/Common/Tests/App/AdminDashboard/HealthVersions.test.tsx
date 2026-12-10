@@ -85,6 +85,7 @@ import {
 } from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { linksIn } from "../Dashboard/SideMenuHarness";
 
 const LOCALES_DIR: string = path.join(
   __dirname,
@@ -474,23 +475,17 @@ describe("the page", () => {
 
   /*
    * Every edition gets it from the Health menu, OneUptime Health's only menu
-   * since the landing page's grid of tools, where it came after Processes,
-   * went (#12795).
+   * since the landing page's grid of tools went (#12795). It is under
+   * Diagnostics (#13562), which folds until opened and opens by itself here
+   * (AdminMenusFolded); the version findings link the page itself.
    */
-  test("is in the Health menu of every edition, after Processes", async () => {
+  test("is in the Health menu of every edition, under Diagnostics", async () => {
     await renderIn("en", <HealthSideMenu />);
 
-    const processes: HTMLElement = screen
-      .getByText("Processes")
-      .closest("a") as HTMLElement;
-    const versions: HTMLElement = screen
-      .getByText("Versions")
-      .closest("a") as HTMLElement;
-
-    expect(
-      processes.compareDocumentPosition(versions) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(linksIn("Diagnostics")).toContainEqual({
+      title: "Versions",
+      href: "/admin/health/versions",
+    });
   });
 });
 

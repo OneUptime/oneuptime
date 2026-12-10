@@ -3698,7 +3698,6 @@
   "Failed Job": "Неудачное задание",
   "Failed Jobs": "Неудачные задания",
   "Last error: {{error}}": "Последняя ошибка: {{error}}",
-  "Instance Overview": "Обзор экземпляра",
   "Datastores": "Хранилища данных",
   "Diagnostics": "Диагностика",
   "Maintenance": "Обслуживание",
