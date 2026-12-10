@@ -104,6 +104,12 @@ set -o pipefail
 # Config / flags
 # ---------------------------------------------------------------------------
 
+# The OneUptime release this copy of diagnose.sh came from (#13126): stamped
+# when /install/diagnose serves it and when release.yml publishes it to
+# helm-chart.oneuptime.com. Empty in a copy taken straight from the
+# repository, which reports "unreleased".
+SCRIPT_RELEASE=""
+
 NAMESPACE=""
 RELEASE=""
 KUBE_CONTEXT=""
@@ -686,6 +692,7 @@ discover() {
   step "kube context : $ctx"
   step "started at   : $TS"
   step "bash         : ${BASH_VERSION}"
+  step "diagnose.sh  : ${SCRIPT_RELEASE:-unreleased}"
   require_cluster "$ctx"
 
   if [ -z "$NAMESPACE" ]; then
@@ -4270,6 +4277,110 @@ SERVER_FINDINGS_ANSWERED=false
 SERVER_VERSION=""
 SERVER_UNCHECKED=()
 
+# Compares two OneUptime release strings ($1 = script, $2 = server) by semver
+# precedence, ignoring a leading v and build metadata (+...). Prints:
+#   same          they name the same release
+#   newer         $1 is newer than $2
+#   older         $1 is older than $2
+#   uncomparable  either is empty or not a major.minor.patch release
+compare_releases() {
+  LC_ALL=C awk -v a="$1" -v b="$2" '
+    function parse(v, out,    plus, dash, core, n, p) {
+      sub(/^[vV]/, "", v)
+      plus = index(v, "+")
+      if (plus > 0) v = substr(v, 1, plus - 1)
+      dash = index(v, "-")
+      if (dash > 0) {
+        out["pre"] = substr(v, dash + 1)
+        core = substr(v, 1, dash - 1)
+      } else {
+        out["pre"] = ""
+        core = v
+      }
+      if (core !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) return 0
+      if (out["pre"] != "" && out["pre"] !~ /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/) return 0
+      n = split(core, p, ".")
+      if (n != 3) return 0
+      out["major"] = p[1] + 0
+      out["minor"] = p[2] + 0
+      out["patch"] = p[3] + 0
+      return 1
+    }
+    function cmp_pre(pa, pb,    na, nb, a_parts, b_parts, i, limit, x, y, xn, yn) {
+      if (pa == pb) return 0
+      if (pa == "") return 1
+      if (pb == "") return -1
+      na = split(pa, a_parts, ".")
+      nb = split(pb, b_parts, ".")
+      limit = na < nb ? na : nb
+      for (i = 1; i <= limit; i++) {
+        x = a_parts[i]
+        y = b_parts[i]
+        if (x == y) continue
+        xn = (x ~ /^[0-9]+$/)
+        yn = (y ~ /^[0-9]+$/)
+        if (xn && yn) return (x + 0) < (y + 0) ? -1 : 1
+        if (xn && !yn) return -1
+        if (!xn && yn) return 1
+        return x < y ? -1 : 1
+      }
+      if (na == nb) return 0
+      return na < nb ? -1 : 1
+    }
+    BEGIN {
+      split("", pa)
+      split("", pb)
+      if (!parse(a, pa) || !parse(b, pb)) {
+        print "uncomparable"
+        exit
+      }
+      if (pa["major"] != pb["major"]) {
+        if (pa["major"] > pb["major"]) print "newer"
+        else print "older"
+        exit
+      }
+      if (pa["minor"] != pb["minor"]) {
+        if (pa["minor"] > pb["minor"]) print "newer"
+        else print "older"
+        exit
+      }
+      if (pa["patch"] != pb["patch"]) {
+        if (pa["patch"] > pb["patch"]) print "newer"
+        else print "older"
+        exit
+      }
+      c = cmp_pre(pa["pre"], pb["pre"])
+      if (c > 0) print "newer"
+      else if (c < 0) print "older"
+      else print "same"
+    }'
+}
+
+# Notes when a stamped copy of diagnose.sh comes from another OneUptime
+# release than the server it checked (#13126). Unstamped copies from the
+# repository (SCRIPT_RELEASE empty) and uncomparable versions say nothing.
+check_script_release_mismatch() {
+  [ -n "$SCRIPT_RELEASE" ] || return 0
+  [ -n "$SERVER_VERSION" ] || return 0
+  local relation msg
+  relation=$(compare_releases "$SCRIPT_RELEASE" "$SERVER_VERSION")
+  case "$relation" in
+    newer)
+      msg="This copy of diagnose.sh is from OneUptime ${SCRIPT_RELEASE}, which is newer than the OneUptime it checked (${SERVER_VERSION}), so it may look for checks, settings and finding ids that release does not have."
+      ;;
+    older)
+      msg="This copy of diagnose.sh is from OneUptime ${SCRIPT_RELEASE}, which is older than the OneUptime it checked (${SERVER_VERSION}), so it may miss checks and fixes that release added."
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+  info "$msg"
+  add_finding "INFO" "diagnose-script-release-mismatch" "diagnose.sh" \
+    "$msg" \
+    "Download this OneUptime's own copy from its /install/diagnose (or note both releases when sharing this report)."
+}
+
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
 # check that could not run SKIP, listed under COULD NOT CHECK, so the run
 # exits 2 unless something is critical (#12759, #13101). Info (#12885) is
@@ -4334,7 +4445,7 @@ report_server_findings() {
       VERSION\|*)
         SERVER_FINDINGS_ANSWERED=true
         SERVER_VERSION="${line#VERSION|}"
-        [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|}"
+        [ -n "${line#VERSION|}" ] && info "OneUptime ${line#VERSION|} (diagnose.sh: ${SCRIPT_RELEASE:-unreleased})"
         ;;
       UNCHECKED_CHECK\|*)
         SERVER_UNCHECKED+=("${line#UNCHECKED_CHECK|}")
@@ -4443,6 +4554,8 @@ EOF
       DETAIL\|*) note "        - ${entry#DETAIL|}" ;;
     esac
   done
+
+  check_script_release_mismatch
 }
 
 # Seconds the app pod's own checks may take in all (#12760): the script
@@ -6246,7 +6359,7 @@ bundle_from_app() {
 bundle_versions() {
   local file="$1"
   {
-    echo "diagnose.sh, run with bash ${BASH_VERSION}, started at $TS"
+    echo "diagnose.sh (${SCRIPT_RELEASE:-unreleased}), run with bash ${BASH_VERSION}, started at $TS"
     echo
     echo '$ kubectl version'
     kube version 2>&1
@@ -6590,6 +6703,7 @@ END {
   print "{"
   print "  \"schemaVersion\": 1,"
   print "  \"tool\": \"diagnose-sh\","
+  print "  \"toolVersion\": " orNull(top["toolVersion"]) ","
   print "  \"version\": " orNull(top["version"]) ","
   print "  \"checkedAt\": " quoted(top["checkedAt"]) ","
   print "  \"target\": {"
@@ -6612,6 +6726,7 @@ END {
 print_json_report() {
   local code="$1" f rest comp msg action level id source entry index=0
   {
+    json_clean "${SCRIPT_RELEASE:-unreleased}"; printf 'top\ttoolVersion\t%s\n' "$JSON_TEXT"
     json_clean "$SERVER_VERSION"; printf 'top\tversion\t%s\n' "$JSON_TEXT"
     printf 'top\tcheckedAt\t%s\n' "$TS"
     json_clean "$KUBE_CONTEXT_NAME"; printf 'top\tcontext\t%s\n' "$JSON_TEXT"

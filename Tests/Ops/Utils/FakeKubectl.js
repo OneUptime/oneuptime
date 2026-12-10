@@ -112,8 +112,8 @@ const status = (name, data) => {
   const image = given.image || "oneuptime/app:18.4.0";
   const ran = Boolean(
     state.running ||
-      state.terminated ||
-      (given.lastState && given.lastState.terminated),
+    state.terminated ||
+    (given.lastState && given.lastState.terminated),
   );
 
   return {
@@ -990,7 +990,18 @@ const runDiagnose = (cluster, args, options) => {
 
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(folder, "cluster.json"), JSON.stringify(cluster));
-  fs.copyFileSync(DIAGNOSE, path.join(folder, "diagnose.sh"));
+  if (given.scriptRelease) {
+    const stamped = fs
+      .readFileSync(DIAGNOSE, "utf8")
+      .replace(
+        /^SCRIPT_RELEASE=""$/m,
+        () => `SCRIPT_RELEASE="${given.scriptRelease}"`,
+      );
+
+    fs.writeFileSync(path.join(folder, "diagnose.sh"), stamped);
+  } else {
+    fs.copyFileSync(DIAGNOSE, path.join(folder, "diagnose.sh"));
+  }
 
   try {
     const busybox = given.userland === "busybox" ? which("busybox") : "";

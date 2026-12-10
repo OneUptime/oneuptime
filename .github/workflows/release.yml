@@ -382,6 +382,11 @@ jobs:
           done
           cp -r ./Public/* ../../helm-chart
           echo "Package copied successfully"
+          # Stamp the release into the published diagnose.sh (#13126) so a copy
+          # downloaded from https://helm-chart.oneuptime.com/diagnose.sh says
+          # which release it came from. Fail if the line is not where expected.
+          sed -i "s/^SCRIPT_RELEASE=\"\"$/SCRIPT_RELEASE=\"${VERSION}\"/" ../../helm-chart/diagnose.sh
+          grep -Fqx "SCRIPT_RELEASE=\"${VERSION}\"" ../../helm-chart/diagnose.sh
           # cp only adds files, so a file HelmChart/Public no longer has stays
           # served until it is removed here by name. install.sh was a VM
           # installer that deleted the server's apt sources and could not
