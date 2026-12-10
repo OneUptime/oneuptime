@@ -1387,6 +1387,13 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
       if (match[1] === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
         continue;
       }
+      /*
+       * Pinned automatically by install.sh from /api/version and emitted in the
+       * guide's .env snippet when serverVersion is a release (#13276).
+       */
+      if (match[1] === "ONEUPTIME_AI_AGENT_IMAGE_TAG") {
+        continue;
+      }
       names.add(match[1] as string);
     }
 
