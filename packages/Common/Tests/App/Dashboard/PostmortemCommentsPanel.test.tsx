@@ -682,6 +682,76 @@ describe("a new comment", () => {
     expect(created.mentionedUserIds).toEqual([ALICE]);
   });
 
+  test("the list of people is the box's: it goes as the focus leaves - a dialog opening takes it - and comes back with it (#13598)", async () => {
+    renderPanel();
+
+    fireEvent.click(screen.getByTestId("postmortem-comment-on-postmortem"));
+
+    const text: HTMLElement = await screen.findByTestId(
+      "postmortem-comment-page-text",
+      {},
+      WAIT,
+    );
+
+    act(() => {
+      text.focus();
+    });
+    fireEvent.change(text, { target: { value: "Thanks @Ali" } });
+
+    expect(await screen.findAllByRole("option", {}, WAIT)).toHaveLength(1);
+
+    // Version History opens over the page, its first button taking the focus.
+    const dialog: HTMLElement = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    const close: HTMLButtonElement = document.createElement("button");
+    dialog.appendChild(close);
+    document.body.appendChild(dialog);
+
+    act(() => {
+      close.focus();
+    });
+
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+
+    // Back in the box, the "@" still being typed: the list with it.
+    dialog.remove();
+    act(() => {
+      text.focus();
+    });
+
+    expect(await screen.findAllByRole("option", {}, WAIT)).toHaveLength(1);
+  });
+
+  test("a press on a person keeps the focus in the box, and the list until the pick", async () => {
+    renderPanel();
+
+    fireEvent.click(screen.getByTestId("postmortem-comment-on-postmortem"));
+
+    const text: HTMLElement = await screen.findByTestId(
+      "postmortem-comment-page-text",
+      {},
+      WAIT,
+    );
+
+    act(() => {
+      text.focus();
+    });
+    fireEvent.change(text, { target: { value: "@Ali" } });
+
+    const option: HTMLElement = (
+      await screen.findAllByRole("option", {}, WAIT)
+    )[0]!;
+
+    // The press itself does not take the focus from the box.
+    expect(fireEvent.mouseDown(option)).toBe(false);
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+
+    fireEvent.click(option);
+
+    expect(text).toHaveValue("@Alice Smith ");
+  });
+
   test("someone picked and then deleted from the text is not told", async () => {
     renderPanel();
 
