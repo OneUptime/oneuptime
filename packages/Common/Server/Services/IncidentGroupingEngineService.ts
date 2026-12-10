@@ -1921,7 +1921,9 @@ class IncidentGroupingEngineServiceClass {
    * the episode starts at, not announced as a change. Only what differs is
    * written, so an episode
    * the first that joined names the same (a rule that groups by title, say)
-   * keeps its name. Once a severity is written, the episode is raised again
+   * keeps its name. Once templated texts are written, they are rendered again
+   * at the count the episode holds then (refreshEpisodeTextsForCount,
+   * #13665). Once a severity is written, the episode is raised again
    * to the incidents it holds (raiseEpisodeToIncidentsItHolds, #13647).
    * Called holding its membership lock, which its create's paging reads it
    * under (IncidentEpisodeService), so it never pages as the incident it
@@ -1952,6 +1954,8 @@ class IncidentGroupingEngineServiceClass {
       incidentEpisodeId: data.episodeId.toString(),
     };
 
+    // Whether templated texts were written (refreshEpisodeTextsForCount).
+    let isTemplatedTextWritten: boolean = false;
     // Whether its severity was written (raiseEpisodeToIncidentsItHolds).
     let isSeverityWritten: boolean = false;
 
@@ -2046,6 +2050,14 @@ class IncidentGroupingEngineServiceClass {
         },
       });
 
+      isTemplatedTextWritten = Boolean(
+        (texts.titleTemplate !== undefined &&
+          (changes.title !== undefined ||
+            changes.titleTemplate !== undefined)) ||
+          (texts.descriptionTemplate !== undefined &&
+            (changes.description !== undefined ||
+              changes.descriptionTemplate !== undefined)),
+      );
       isSeverityWritten = Boolean(changes.incidentSeverityId);
 
       logger.debug(
@@ -2059,11 +2071,51 @@ class IncidentGroupingEngineServiceClass {
       );
     }
 
+    if (isTemplatedTextWritten) {
+      await this.refreshEpisodeTextsForCount({
+        projectId: firstIncidentAdded.projectId!,
+        episodeId: data.episodeId,
+      });
+    }
+
     if (isSeverityWritten) {
       await this.raiseEpisodeToIncidentsItHolds({
         projectId: firstIncidentAdded.projectId!,
         episodeId: data.episodeId,
       });
+    }
+  }
+
+  /*
+   * A NEW EPISODE WHOSE TEMPLATED TITLE OR DESCRIPTION ITS RENAME WROTE IS
+   * RENDERED AGAIN AT THE COUNT IT HOLDS THEN (#13665). The rename reads the
+   * episode's count, renders the title and description from the first joined
+   * incident's templates at that count, and writes them through
+   * updateOneById. An incident put in the episode on its own in between -
+   * through the API or a workflow - incremented the count and wrote the title
+   * from the opening incident's template, which the rename then overwrote
+   * with the stale count it had read. Once the rename's write is in,
+   * syncTextsToIncidentCount re-renders any stale title or description from
+   * the new templates at whatever count the episode holds then,
+   * compare-and-set on the count and templates so concurrent joins settle
+   * accurately. Still holding the membership lock, so before the episode's
+   * paging reads it. Never throws: one that fails is logged.
+   */
+  @CaptureSpan()
+  private async refreshEpisodeTextsForCount(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<void> {
+    try {
+      await IncidentEpisodeService.syncTextsToIncidentCount(data.episodeId);
+    } catch (error) {
+      logger.error(
+        `Error refreshing title and description of episode ${data.episodeId.toString()} for its incident count, once it was named after the incidents that joined it: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
     }
   }
 
