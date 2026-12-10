@@ -3207,16 +3207,18 @@ test.describe("monitoring logs", () => {
         1,
       );
 
-      const tableBox: Box = await documentBox(table);
       const rows: number = await logRows(page).count();
-      for (let row: number = 0; row < rows; row++) {
-        const button: Box = await documentBox(
-          logRows(page).nth(row).getByText("View Summary"),
-        );
+      const [tableBox, ...buttonBoxes] = await boxesInOneFrame([
+        table,
+        ...Array.from({ length: rows }, (_unused: unknown, row: number) => {
+          return logRows(page).nth(row).getByText("View Summary");
+        }),
+      ]);
+      for (const button of buttonBoxes) {
         expect(
           button.x + button.width,
           "View Summary on the card",
-        ).toBeLessThanOrEqual(tableBox.x + tableBox.width);
+        ).toBeLessThanOrEqual(tableBox!.x + tableBox!.width);
       }
       await screenshot(page, `monitor-logs-email-${width}`, {
         fullPage: false,
@@ -3472,10 +3474,12 @@ test.describe("responsive", () => {
 
     // The stat bar is 2 x 2.
     const cells: Locator = statBar(page).locator(":scope > div");
-    const boxes: Array<Box> = [];
-    for (let index: number = 0; index < 4; index++) {
-      boxes.push(await documentBox(cells.nth(index)));
-    }
+    const boxes: Array<FrameBox> = await boxesInOneFrame([
+      cells.nth(0),
+      cells.nth(1),
+      cells.nth(2),
+      cells.nth(3),
+    ]);
     expect(Math.abs(boxes[0]!.y - boxes[1]!.y)).toBeLessThanOrEqual(1);
     expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
     expect(boxes[2]!.y).toBeGreaterThanOrEqual(boxes[0]!.y + boxes[0]!.height);
