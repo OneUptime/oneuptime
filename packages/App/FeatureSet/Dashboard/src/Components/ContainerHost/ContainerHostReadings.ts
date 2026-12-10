@@ -10,7 +10,10 @@ import InBetween from "Common/Types/BaseDatabase/InBetween";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import { CONTAINER_CLASSIFIER_LABEL_KEYS } from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
+import {
+  CONTAINER_CLASSIFIER_LABEL_KEYS,
+  CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX,
+} from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import AnalyticsModelAPI, {
@@ -173,15 +176,20 @@ function later(a: Date | null, b: Date | null): Date | null {
 
 /*
  * The container labels the agent copies onto a reading, as resource
- * attributes of the same name (CONTAINER_CLASSIFIER_LABEL_KEYS): the Compose
- * project and service among them. Null when the reading carries none.
+ * attributes (CONTAINER_CLASSIFIER_LABEL_KEYS): `container.label.<key>` from
+ * `container_labels_to_resource_attributes`, and `<key>` from older agents'
+ * `container_labels_to_metric_labels`. Null when the reading carries none.
  */
 export function readContainerLabelsFromAttributes(
   attributes: Record<string, unknown>,
 ): JSONObject | null {
   const labels: JSONObject = {};
   for (const key of CONTAINER_CLASSIFIER_LABEL_KEYS) {
-    const value: string | null = readString(attributes, `resource.${key}`);
+    const value: string | null =
+      readString(
+        attributes,
+        `resource.${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}${key}`,
+      ) ?? readString(attributes, `resource.${key}`);
     if (value !== null) {
       labels[key] = value;
     }
