@@ -37,6 +37,17 @@
  * which a build gives the same every time, where a Lighthouse performance
  * score would move with the speed of the runner.
  *
+ * That job removes ee/ first, so it measures every page as the Community
+ * Edition. The Enterprise image builds the Dashboard and the Admin Dashboard
+ * with the Enterprise Edition's UI from ee/ (ONEUPTIME_EDITION=enterprise,
+ * Common/UI/esbuild-enterprise.js), and their pages are held to ceilings of
+ * their own (enterpriseCeiling, #13475): the compile-ee job runs this with
+ * ONEUPTIME_EDITION=enterprise, which builds those two frontends alone
+ * (ENTERPRISE_FRONTENDS). A frontend whose build bundled ee/'s code is
+ * held to its Enterprise ceilings whichever edition was asked for - in a
+ * checkout with ee/, say, where a build is the Enterprise Edition's unless
+ * ONEUPTIME_EDITION=community asks otherwise.
+ *
  * Raising a ceiling is a decision: say beside it when and why, as
  * packages/App/FeatureSet/BrowserRecorder/Tests/BundleHygiene.test.ts does
  * for the browser recorder.
@@ -45,6 +56,10 @@ const childProcess = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
+const {
+  EDITION_ENTERPRISE,
+  readRequestedEdition,
+} = require("../UI/esbuild-enterprise.js");
 const { ENCODINGS } = require("../UI/esbuild-precompress.js");
 const { packagesFromSeveralInstalls } = require("../UI/esbuild-single-copy.js");
 const { STYLESHEET_FILE_PATTERN } = require("../UI/esbuild-tailwind.js");
@@ -63,6 +78,24 @@ const FRONTENDS = [
   "StatusPage",
   "PublicDashboard",
 ];
+
+/*
+ * The frontends whose build bundles the Enterprise Edition's UI when the
+ * Enterprise image builds them (their esbuild.config.js resolves it with
+ * Common/UI/esbuild-enterprise.js): each of their pages has an
+ * enterpriseCeiling too, and a run that asks for the Enterprise Edition
+ * builds them alone (#13475).
+ */
+const ENTERPRISE_FRONTENDS = ["Dashboard", "AdminDashboard"];
+
+// ee/, the Enterprise Edition's code: a build that bundled a module of it is the Enterprise Edition's.
+const ENTERPRISE_EDITION_FOLDER = path.resolve(
+  __dirname,
+  "..",
+  "..",
+  "..",
+  "ee",
+);
 
 // Where the shared esbuild config writes a build, and its entry point.
 const DIST = path.join("public", "dist");
@@ -128,7 +161,10 @@ const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
  * measure in fresh installs before moving a ceiling. A page may also name
  * modules its first load leaves out (leavesOut, by their paths from
  * packages/), which the run fails on: one the ceiling's 2% would let back in
- * unnoticed (loadedLeftOut, #12645).
+ * unnoticed (loadedLeftOut, #12645). A page of a frontend that has an
+ * Enterprise Edition (ENTERPRISE_FRONTENDS) has an enterpriseCeiling as
+ * well, which holds it where its build bundled ee/'s code, set the same way
+ * from that build: the notes after its ceiling (#13475).
  */
 const PAGES = [
   {
@@ -234,6 +270,8 @@ const PAGES = [
     // 2026-12-10: 1,550,163 bytes (1513.8 KiB) in 510 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,696 bytes and 2 files less; plain http's gzip counts 1,801,218, 57,054 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,536,263 bytes (1500.3 KiB) in 509 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,900 bytes and 1 file less; plain http's gzip counts 1,784,530, 16,688 less. The ceiling lowered to about 2% above it.
     ceiling: 1531 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 1,547,246 bytes (1511.0 KiB) in 519 files as a browser is sent them over https, 10,931 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 1,797,001. The ceiling about 2% above it.
+    enterpriseCeiling: 1542 * KIB,
     /*
      * The server's setup checklist, which only the server setup card
      * reads, and which Home loads with the card for a master admin of a
@@ -262,6 +300,8 @@ const PAGES = [
     // 2026-12-10: 1,785,455 bytes (1743.6 KiB) in 607 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,697 bytes and 2 files less; plain http's gzip counts 2,064,613, 57,069 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,771,505 bytes (1730.0 KiB) in 606 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,950 bytes and 1 file less; plain http's gzip counts 2,047,919, 16,694 less. The ceiling lowered to about 2% above it.
     ceiling: 1765 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 1,781,780 bytes (1740.0 KiB) in 615 files as a browser is sent them over https, 10,299 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 2,059,719. The ceiling about 2% above it.
+    enterpriseCeiling: 1775 * KIB,
   },
   /*
    * A monitor's pages, which the monitors' routes load when one is first
@@ -282,6 +322,8 @@ const PAGES = [
     // 2026-12-10: 2,554,081 bytes (2494.2 KiB) in 814 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,541 bytes and 2 files less; plain http's gzip counts 2,946,037, 57,026 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,540,169 bytes (2480.6 KiB) in 813 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,912 bytes and 1 file less; plain http's gzip counts 2,929,379, 16,658 less. The ceiling lowered to about 2% above it.
     ceiling: 2531 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 2,550,819 bytes (2491.0 KiB) in 822 files as a browser is sent them over https, 10,806 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 2,941,219. The ceiling about 2% above it.
+    enterpriseCeiling: 2541 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -295,6 +337,8 @@ const PAGES = [
     // 2026-12-10: 2,633,740 bytes (2572.0 KiB) in 830 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,401 bytes and 2 files less; plain http's gzip counts 3,045,546, 57,032 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,619,781 bytes (2558.4 KiB) in 829 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,959 bytes and 1 file less; plain http's gzip counts 3,028,872, 16,674 less. The ceiling lowered to about 2% above it.
     ceiling: 2610 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 2,630,430 bytes (2568.8 KiB) in 838 files as a browser is sent them over https, 10,780 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 3,040,719. The ceiling about 2% above it.
+    enterpriseCeiling: 2621 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -319,6 +363,8 @@ const PAGES = [
     // 2026-12-08: 914,165 bytes (892.7 KiB) in 171 files, every page a file of its own, which loads when it is first opened (src/App.tsx), and this line the page /admin lands on, Init and then Users: 422,192 bytes less than every page together, as this line measured them that day, 1,336,357 bytes (1305.0 KiB) in 82 files, 113.0 KiB over the ceiling, which the pages OneUptime Health and Settings gained in 18.5.0 had taken them past; plain http's gzip counts 1,062,812, 573,418 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 866,595 bytes (846.3 KiB) in 169 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,722 bytes and 2 files less; plain http's gzip counts 1,005,706, 57,214 less. The ceiling lowered to about 2% above it.
     ceiling: 864 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 885,531 bytes (864.8 KiB) in 190 files as a browser is sent them over https, 19,028 more than the Community Edition's, the entry 54,153 of it and its <head>'s Tailwind stylesheet 18,167; plain http's gzip counts 1,025,892. The ceiling about 2% above it.
+    enterpriseCeiling: 883 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -332,6 +378,8 @@ const PAGES = [
     // 2026-12-08: first held to a ceiling of its own: 905,902 bytes (884.7 KiB) in 167 files as a browser is sent them over https, the entry 61,854 of it and its <head>'s Tailwind stylesheet 17,462; plain http's gzip counts 1,057,860. The ceiling about 2% above it.
     // 2026-12-10: 859,180 bytes (839.0 KiB) in 165 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,863 bytes and 2 files less; plain http's gzip counts 1,001,765, 57,236 less. The ceiling lowered to about 2% above it.
     ceiling: 856 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 878,344 bytes (857.8 KiB) in 186 files as a browser is sent them over https, 19,033 more than the Community Edition's, the entry 54,153 of it and its <head>'s Tailwind stylesheet 18,167; plain http's gzip counts 1,021,861. The ceiling about 2% above it.
+    enterpriseCeiling: 875 * KIB,
   },
 ];
 
@@ -358,6 +406,8 @@ const LANGUAGE_CORES = [
     // 2026-12-03: 520,239 (Simplified Chinese) to 603,291 bytes (Arabic), the 2,547 sentences no code spells any more taken out of every locale (#12562, npm run i18n:unspelled): about 64 KB (Korean) to 201 KB (Persian) less a language, German about 96 KB, whose core's JSON went from 3,426,983 to 2,917,724 bytes; plain http's gzip counts up to 905,396 (Persian), about 187 KB less. The ceiling lowered to about 2% above the heaviest.
     // 2026-12-04: 500,895 (Simplified Chinese) to 581,904 bytes (Arabic), the command palette's and Ask AI's words loading with them, each an area of its own, not before every page's first render (#12651): 19,555 (Korean) to 22,270 bytes (Russian) less a language; plain http's gzip counts up to 872,605 (Persian), 33,285 less. The ceiling lowered to about 2% above the heaviest.
     ceiling: 580 * KIB,
+    // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 510,526 (Simplified Chinese) to 591,929 bytes (Arabic), each core holding what ee/'s code spells as well; plain http's gzip counts up to 888,119 (Persian). The ceiling about 2% above the heaviest.
+    enterpriseCeiling: 590 * KIB,
   },
 ];
 
@@ -975,6 +1025,71 @@ function report(results, copies = [], cores = []) {
   };
 }
 
+/*
+ * Whether a frontend's build is the Enterprise Edition's: it bundled a
+ * module of ee/ (enterpriseFolder), where the Community Edition's build
+ * bundles a stub of the frontend's own in its place
+ * (Common/UI/esbuild-enterprise.js). The metafile's inputs are relative to
+ * the frontend's folder.
+ */
+function isEnterpriseBuild(
+  metafile,
+  folder,
+  enterpriseFolder = ENTERPRISE_EDITION_FOLDER,
+) {
+  return Object.keys(metafile.inputs).some((input) => {
+    return path
+      .resolve(folder, input)
+      .startsWith(`${enterpriseFolder}${path.sep}`);
+  });
+}
+
+/*
+ * A page, or a frontend's languages (LANGUAGE_CORES), as the Enterprise
+ * Edition's build of its frontend is held: to its enterpriseCeiling, its
+ * line saying it is the Enterprise Edition's. One without an Enterprise
+ * ceiling fails the run, naming it.
+ */
+function asEnterpriseEdition(budget) {
+  const isPage = budget.page !== undefined;
+  const name = isPage
+    ? `${budget.frontend} ${budget.page}`
+    : `${budget.frontend}'s languages`;
+
+  if (
+    !Number.isInteger(budget.enterpriseCeiling) ||
+    budget.enterpriseCeiling <= 0
+  ) {
+    throw new Error(
+      `${name} was built as the Enterprise Edition, and has no enterpriseCeiling: give it one in ${path.basename(__filename)}, about 2% above what it measures, saying when.`,
+    );
+  }
+
+  return {
+    ...budget,
+    ...(isPage
+      ? { page: `${budget.page}, Enterprise Edition` }
+      : { frontend: `${budget.frontend} (Enterprise Edition)` }),
+    ceiling: budget.enterpriseCeiling,
+  };
+}
+
+/*
+ * The frontends a run builds: every one, or, where the Enterprise Edition
+ * is asked for (ONEUPTIME_EDITION=enterprise, as the compile-ee job asks),
+ * those that have one alone. The others build the same in either edition,
+ * and that job does not install them.
+ */
+function frontendsToBuild(edition) {
+  if (edition !== EDITION_ENTERPRISE) {
+    return FRONTENDS;
+  }
+
+  return FRONTENDS.filter((frontend) => {
+    return ENTERPRISE_FRONTENDS.includes(frontend);
+  });
+}
+
 // Builds a frontend as its image does, with esbuild's metafile.
 function buildFrontend(frontend) {
   const folder = path.join(FEATURE_SETS, frontend);
@@ -1022,9 +1137,15 @@ function main() {
   const cores = [];
 
   // One frontend at a time: the Dashboard's metafile alone is some 28 MB.
-  for (const frontend of FRONTENDS) {
+  for (const frontend of frontendsToBuild(readRequestedEdition())) {
     const metafile = buildFrontend(frontend);
     const folder = path.join(FEATURE_SETS, frontend);
+    // Its pages and languages, held to their Enterprise ceilings where it bundled ee/.
+    const budgetOf = isEnterpriseBuild(metafile, folder)
+      ? asEnterpriseEdition
+      : (budget) => {
+          return budget;
+        };
     // A file the build wrote, by its metafile path, as a browser is sent it.
     const sentOf = (file) => {
       return readSent(path.join(folder, file));
@@ -1041,13 +1162,13 @@ function main() {
 
     for (const languages of LANGUAGE_CORES) {
       if (languages.frontend === frontend) {
-        cores.push(measureLanguageCores(metafile, languages, sentOf));
+        cores.push(measureLanguageCores(metafile, budgetOf(languages), sentOf));
       }
     }
 
     for (const page of PAGES) {
       if (page.frontend === frontend) {
-        results.push(measurePage(metafile, page, sentOf, head));
+        results.push(measurePage(metafile, budgetOf(page), sentOf, head));
       }
     }
 
@@ -1074,6 +1195,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ENTERPRISE_FRONTENDS,
   FRONTENDS,
   INGRESS_GZIP_LEVEL,
   INGRESS_GZIP_MIN_BYTES,
@@ -1082,13 +1204,16 @@ module.exports = {
   TAILWIND_RUNTIME_FOLDER,
   TAILWIND_RUNTIME_NAMES,
   WARNING_HEADROOM_SHARE,
+  asEnterpriseEdition,
   describe,
   describeLanguageCores,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,
+  frontendsToBuild,
   headAssets,
   heaviest,
+  isEnterpriseBuild,
   measureLanguageCores,
   measurePage,
   outputFor,

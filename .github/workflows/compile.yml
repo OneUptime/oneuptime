@@ -465,3 +465,17 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd ee && npm run compile && npm run dep-check
+      # The Enterprise Edition's first loads (#13475): the Dashboard and the
+      # Admin Dashboard built as the Enterprise image builds them, with ee/'s
+      # UI, each page held to its enterpriseCeiling, and one copy of each
+      # package their code imports
+      # (packages/Common/Scripts/first-load-budgets.js). compile-frontends
+      # removes ee/ and holds every page as the Community Edition; asked for
+      # the Enterprise Edition, the script builds these two alone, both
+      # installed above.
+      - name: Check the Enterprise frontends' first-load budgets
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          ONEUPTIME_EDITION: enterprise
+        run: node packages/Common/Scripts/first-load-budgets.js
