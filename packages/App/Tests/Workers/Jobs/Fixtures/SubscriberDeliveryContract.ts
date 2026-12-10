@@ -520,8 +520,31 @@ export function describeSubscriberDelivery(
       expect(String(settled()[harness.messageColumn] || "")).toContain(
         `Acme: ${SUBSCRIBER_NOTIFICATIONS_OFF_TEXT}`,
       );
-      expect(settled()[harness.statusColumn]).not.toBe(
-        StatusPageSubscriberNotificationStatus.Failed,
+      expect(settled()[harness.statusColumn]).toBe(
+        StatusPageSubscriberNotificationStatus.Skipped,
+      );
+    });
+
+    test("a status page with no matching subscribers settles as Skipped, never Success", async () => {
+      harness.pendRows(1);
+      mock(harness.subscribers).mockResolvedValue([] as never);
+
+      await harness.runJob();
+
+      for (const channel of CHANNELS) {
+        expect([channel, mock(harness.senders[channel]).mock.calls]).toEqual([
+          channel,
+          [],
+        ]);
+      }
+
+      expect(settled()).toEqual(
+        expect.objectContaining({
+          [harness.statusColumn]:
+            StatusPageSubscriberNotificationStatus.Skipped,
+          [harness.messageColumn]:
+            "Not sent to any subscriber. Acme: nothing sent, no subscriber matched.",
+        }),
       );
     });
 

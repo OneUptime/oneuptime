@@ -1048,15 +1048,21 @@ ${FeedMarkdown.asMarkdown(publicNote.note)}`.toString(),
       });
     }
 
-    // Set status to Success after successful notification
+    const settledStatus: StatusPageSubscriberNotificationStatus =
+      notificationState.sentToAtLeastOneSubscriber
+        ? StatusPageSubscriberNotificationStatus.Success
+        : StatusPageSubscriberNotificationStatus.Skipped;
+
     await setNotificationStatus({
       noteId: publicNote.id!,
       trigger: trigger,
-      status: StatusPageSubscriberNotificationStatus.Success,
-      message: copy.successMessage,
+      status: settledStatus,
+      message: notificationState.sentToAtLeastOneSubscriber
+        ? copy.successMessage
+        : "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
     });
     logger.debug(
-      `Scheduled maintenance public note ${publicNote.id} marked as Success for subscriber notifications.`,
+      `Scheduled maintenance public note ${publicNote.id} marked as ${settledStatus} for subscriber notifications.`,
     );
   } catch (err) {
     logger.error(

@@ -4,6 +4,7 @@ import Email from "../../../Types/Email";
 import ObjectID from "../../../Types/ObjectID";
 import Phone from "../../../Types/Phone";
 import StatusPageSubscriberNotificationMethod from "../../../Types/StatusPage/StatusPageSubscriberNotificationMethod";
+import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import StatusPageSubscriberUnsubscribe from "../../../Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import { SUBSCRIBER_NOTIFICATIONS_OFF_TEXT } from "../../../Types/StatusPage/SubscriberNotificationsSwitch";
 import logger, { EXTERNAL_FAULT, LogAttributes } from "../Logger";
@@ -420,6 +421,11 @@ export default class SubscriberNotificationDeliveryRecord {
     });
   }
 
+  // Whether at least one message went out, on any page.
+  public hasSentAny(): boolean {
+    return this.getTotals().sent > 0;
+  }
+
   /*
    * Whether the send fell short anywhere: a message failed, a page failed
    * part-way, or the send ran out of time before it reached everyone.
@@ -428,6 +434,35 @@ export default class SubscriberNotificationDeliveryRecord {
     return this.deliveries.some((delivery: StatusPageDelivery): boolean => {
       return isShortfall(delivery);
     });
+  }
+
+  /*
+   * The status this send settles on:
+   *
+   * - Failed when any message failed or the send stopped part-way;
+   * - Success when at least one message went out (or a previous run of this
+   *   same notification already notified status pages);
+   * - Skipped when nothing failed and nobody was notified — no status page
+   *   lists the monitor, every page was excluded or passed over, or no
+   *   subscriber matched. Settling those as Success painted a green
+   *   "Notifications Sent" tick and "Status Page Subscribers: Notified" when
+   *   zero subscribers were actually notified.
+   */
+  public getNotificationStatus(options?: {
+    hasPreviouslyNotifiedStatusPages?: boolean | undefined;
+  }): StatusPageSubscriberNotificationStatus {
+    if (this.hasFailures()) {
+      return StatusPageSubscriberNotificationStatus.Failed;
+    }
+
+    if (
+      this.hasSentAny() ||
+      options?.hasPreviouslyNotifiedStatusPages === true
+    ) {
+      return StatusPageSubscriberNotificationStatus.Success;
+    }
+
+    return StatusPageSubscriberNotificationStatus.Skipped;
   }
 
   /*
@@ -544,7 +579,7 @@ export default class SubscriberNotificationDeliveryRecord {
     const { sent, failed } = this.getTotals();
 
     if (!this.hasFailures()) {
-      parts.push(data.sentMessage);
+      parts.push(sent > 0 ? data.sentMessage : "Not sent to any subscriber.");
     } else {
       parts.push(
         failed > 0

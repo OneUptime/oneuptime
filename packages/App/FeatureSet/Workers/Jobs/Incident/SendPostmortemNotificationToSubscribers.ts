@@ -1274,13 +1274,14 @@ ${teamsCustomFields}${SubscriberMessageText.chatLinks(translator, { statusPageUr
 
           logger.debug("Incident Feed created", logAttributes);
 
-          // Settle: Success, or Failed with what was sent and failed per page.
+          // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+          const settledStatus: StatusPageSubscriberNotificationStatus =
+            deliveryRecord.getNotificationStatus();
+
           await IncidentService.updateOneById({
             id: incident.id!,
             data: {
-              subscriberNotificationStatusOnPostmortemPublished: sendFellShort
-                ? StatusPageSubscriberNotificationStatus.Failed
-                : StatusPageSubscriberNotificationStatus.Success,
+              subscriberNotificationStatusOnPostmortemPublished: settledStatus,
               subscriberNotificationStatusMessageOnPostmortemPublished:
                 deliveryRecord.toStatusMessage({
                   sentMessage:

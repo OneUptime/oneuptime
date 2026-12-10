@@ -2221,7 +2221,7 @@ describe("IncidentStateTimeline:SendNotificationToSubscribers, with a status pag
     expect(statusWrites().pop()).toEqual(
       expect.objectContaining({
         subscriberNotificationStatus:
-          StatusPageSubscriberNotificationStatus.Success,
+          StatusPageSubscriberNotificationStatus.Skipped,
       }),
     );
   });
