@@ -188,21 +188,33 @@ test.describe("a walk's results, at a laptop's width", () => {
     ).toHaveText("18446744073709551615");
 
     // The type and value columns start at the same x on every row.
-    const typeLefts: Array<number> = [];
-    const valueLefts: Array<number> = [];
-
-    for (const oid of [SYS_DESCR, SYS_UP_TIME, IF_PHYS_ADDRESS, CISCO_CPU]) {
-      typeLefts.push(
-        (await rowOf(page, oid)
-          .getByTestId("snmp-walk-row-type")
-          .boundingBox())!.x,
-      );
-      valueLefts.push(
-        (await rowOf(page, oid)
-          .getByTestId("snmp-walk-row-value")
-          .boundingBox())!.x,
-      );
-    }
+    const oids: Array<string> = [
+      SYS_DESCR,
+      SYS_UP_TIME,
+      IF_PHYS_ADDRESS,
+      CISCO_CPU,
+    ];
+    const titles: Locator = header.locator("span");
+    const gridBoxes: Array<FrameBox> = await boxesInOneFrame([
+      ...oids.map((oid: string): Locator => {
+        return rowOf(page, oid).getByTestId("snmp-walk-row-type");
+      }),
+      ...oids.map((oid: string): Locator => {
+        return rowOf(page, oid).getByTestId("snmp-walk-row-value");
+      }),
+      titles.nth(1),
+      titles.nth(2),
+    ]);
+    const typeLefts: Array<number> = gridBoxes
+      .slice(0, oids.length)
+      .map((box: FrameBox): number => {
+        return box.x;
+      });
+    const valueLefts: Array<number> = gridBoxes
+      .slice(oids.length, oids.length * 2)
+      .map((box: FrameBox): number => {
+        return box.x;
+      });
 
     for (const left of typeLefts) {
       expect(Math.abs(left - typeLefts[0]!)).toBeLessThanOrEqual(1);
@@ -212,24 +224,20 @@ test.describe("a walk's results, at a laptop's width", () => {
     }
 
     // The header's titles sit over their columns: one grid, rows as subgrids.
-    const titles: Locator = header.locator("span");
-    expect(
-      Math.abs((await titles.nth(1).boundingBox())!.x - typeLefts[0]!),
-    ).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs((await titles.nth(2).boundingBox())!.x - valueLefts[0]!),
-    ).toBeLessThanOrEqual(1);
+    const typeTitleBox: FrameBox = gridBoxes[oids.length * 2] as FrameBox;
+    const valueTitleBox: FrameBox = gridBoxes[oids.length * 2 + 1] as FrameBox;
+    expect(Math.abs(typeTitleBox.x - typeLefts[0]!)).toBeLessThanOrEqual(1);
+    expect(Math.abs(valueTitleBox.x - valueLefts[0]!)).toBeLessThanOrEqual(1);
 
     // Every row's one action ends at the same edge: Collect, or Alert on it.
-    const actionRights: Array<number> = [];
-
-    for (const action of [
-      rowOf(page, SYS_DESCR).getByTestId("snmp-walk-row-collect"),
-      rowOf(page, CISCO_CPU).getByTestId("snmp-walk-row-alert"),
-    ]) {
-      const box: { x: number; width: number } = (await action.boundingBox())!;
-      actionRights.push(box.x + box.width);
-    }
+    const actionRights: Array<number> = (
+      await boxesInOneFrame([
+        rowOf(page, SYS_DESCR).getByTestId("snmp-walk-row-collect"),
+        rowOf(page, CISCO_CPU).getByTestId("snmp-walk-row-alert"),
+      ])
+    ).map((box: FrameBox): number => {
+      return box.x + box.width;
+    });
     expect(Math.abs(actionRights[0]! - actionRights[1]!)).toBeLessThanOrEqual(
       1,
     );
@@ -793,16 +801,21 @@ test.describe("who may do what", () => {
     await page.keyboard.press("Escape");
 
     // With nothing to do on a row, there is no empty action column.
-    const valueRight: number = await rowOf(page, SYS_NAME)
-      .getByTestId("snmp-walk-row-value")
-      .evaluate((element: Element): number => {
-        return element.parentElement!.parentElement!.getBoundingClientRect()
-          .right;
-      });
-    const moreLeft: number = (await rowOf(page, SYS_NAME)
-      .getByTestId("snmp-walk-row-more")
-      .boundingBox())!.x;
-    expect(moreLeft - valueRight).toBeLessThanOrEqual(40);
+    const gap: number = await rowOf(page, SYS_NAME).evaluate(
+      (rowElement: Element): number => {
+        const valueCell: Element = rowElement.querySelector(
+          "[data-testid='snmp-walk-row-value']",
+        )!.parentElement!.parentElement!;
+        const more: Element = rowElement.querySelector(
+          "[data-testid='snmp-walk-row-more']",
+        )!;
+        return (
+          more.getBoundingClientRect().left -
+          valueCell.getBoundingClientRect().right
+        );
+      },
+    );
+    expect(gap).toBeLessThanOrEqual(40);
 
     // A device nobody walked offers no "last walk" to read.
     await open(page, "?role=viewer&scenario=empty");

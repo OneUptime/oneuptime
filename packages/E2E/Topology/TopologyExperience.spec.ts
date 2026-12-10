@@ -9,7 +9,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   pickDropdownOption,
   shownDropdownValueOf,
@@ -596,16 +596,9 @@ test("infrastructure draws the traffic between the pods on a node, with its metr
     '.react-flow__edge[aria-label*=" → "]',
   );
   await expect(clusterLines).toHaveCount(5);
-  const labels: Array<{ x: number; y: number; width: number; height: number }> =
-    [];
-  for (const label of await page
-    .locator(".react-flow__edge .react-flow__edge-textwrapper")
-    .all()) {
-    const box: { x: number; y: number; width: number; height: number } | null =
-      await label.boundingBox();
-    expect(box).not.toBeNull();
-    labels.push(box!);
-  }
+  const labels: Array<FrameBox> = await boxesInOneFrame(
+    await page.locator(".react-flow__edge .react-flow__edge-textwrapper").all(),
+  );
   expect(labels).toHaveLength(5);
   labels.forEach(
     (a: { x: number; y: number; width: number; height: number }, i: number) => {
@@ -2644,12 +2637,12 @@ test("tabbing through a zoomed-in map keeps it on the canvas", async ({
         `${pass.name} went through the map's connections and cards, zoomed in ${zoomPoint.where}`,
       ).toBeGreaterThanOrEqual(TAB_PRESSES - 1);
       // A scrolled box takes the map's controls with it; they are in place.
-      const zoomIn: ScreenBox | null = await canvas
-        .getByRole("button", { name: "zoom in", exact: true })
-        .boundingBox();
-      expect(zoomIn, "the zoom-in control is drawn").not.toBeNull();
+      const [zoomIn, canvasBox] = (await boxesInOneFrame([
+        canvas.getByRole("button", { name: "zoom in", exact: true }),
+        canvas,
+      ])) as [FrameBox, FrameBox];
       expect(
-        boxWithin(zoomIn!, (await serviceMapCanvas(page)).canvas),
+        boxWithin(zoomIn, canvasBox),
         `the map's controls are on the canvas after ${pass.name}, zoomed in ${zoomPoint.where}`,
       ).toBe(true);
 
@@ -2711,14 +2704,14 @@ test("focus moving up and down a zoomed-in column brings each card onto the canv
     flowView(zoomed.transform).zoom,
     "zoomed in at the bottom of the left-hand column",
   ).toBeGreaterThan(flowView(fitted.transform).zoom * 4);
-  const topCard: ScreenBox | null = await page
-    .locator(`.react-flow__node[data-id="${top}"]`)
-    .boundingBox();
-  expect(topCard, "the column's top card is drawn").not.toBeNull();
+  const [topCard, canvasBox] = (await boxesInOneFrame([
+    page.locator(`.react-flow__node[data-id="${top}"]`),
+    page.getByTestId("service-map-canvas"),
+  ])) as [FrameBox, FrameBox];
   expect(
-    topCard!.y + topCard!.height,
+    topCard.y + topCard.height,
     "the column's top card is far above the canvas, zoomed in at its bottom",
-  ).toBeLessThan(zoomed.canvas.y);
+  ).toBeLessThan(canvasBox.y);
 
   // Up the column, down it and up again: above the view, below it, above.
   const steps: Array<{ which: string; id: string }> = [
