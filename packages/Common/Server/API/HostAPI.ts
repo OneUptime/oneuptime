@@ -11,10 +11,14 @@ import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import ServerSetColumns from "../Utils/Database/ServerSetColumns";
-import { TRY_COLLECTOR_CONFIG_AGAIN_ROUTE } from "../../Types/HostCollector/HostCollectorRoutes";
+import {
+  RETRY_PROBE_COLLECTION_ROUTE,
+  TRY_COLLECTOR_CONFIG_AGAIN_ROUTE,
+} from "../../Types/HostCollector/HostCollectorRoutes";
 import {
   CloudHostMachineJSON,
   CloudVmHostJSON,
@@ -131,6 +135,19 @@ export default class HostAPI extends BaseAPI<Host, HostServiceType> {
         }
       },
     );
+
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:id/${RETRY_PROBE_COLLECTION_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Hosts),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.retryProbeCollection(req, res);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
   }
 
   private async tryCollectorConfigAgain(
@@ -163,6 +180,55 @@ export default class HostAPI extends BaseAPI<Host, HostServiceType> {
         type: DatabaseRequestType.Update,
       });
     }
+
+    return Response.sendEmptySuccessResponse(req, res);
+  }
+
+  private async retryProbeCollection(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    await this.assertProductIsOn();
+
+    const idParam: string = req.params["id"] as string;
+    ObjectID.validateUUID(idParam);
+    const id: ObjectID = new ObjectID(idParam);
+
+    const props: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    if (!props.tenantId) {
+      throw new BadDataException(
+        "This request names no project. Send the project's ID in the tenantid header.",
+      );
+    }
+
+    // Confirm the caller is permitted to update this host before scheduling a retry.
+    const data: Record<string, unknown> = {};
+    ServerSetColumns.set(data, {
+      collectionErrorCode: null,
+      collectionErrorMessage: null,
+      nextCollectionAt: OneUptimeDate.getCurrentDate(),
+    });
+
+    const updated: number = await this.service.updateOneById({
+      id,
+      data: data as QueryDeepPartialEntity<Host>,
+      props,
+    });
+
+    if (updated === 0) {
+      throw await this.service.getUnwrittenByIdError({
+        id,
+        props,
+        type: DatabaseRequestType.Update,
+      });
+    }
+
+    await this.service.retryProbeCollection({
+      hostId: id,
+      projectId: props.tenantId,
+    });
 
     return Response.sendEmptySuccessResponse(req, res);
   }

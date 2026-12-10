@@ -5,3 +5,11 @@
  */
 export const TRY_COLLECTOR_CONFIG_AGAIN_ROUTE: string =
   "try-collector-config-again";
+
+/*
+ * Try again on an agentless (probe-monitored) host: POST /host/:id/<this>
+ * clears halted collection errors (such as AuthFailed / UntrustedIdentity
+ * after the user fixed credentials or trusted a fingerprint) and schedules
+ * an immediate poll on the assigned probe (#13575).
+ */
+export const RETRY_PROBE_COLLECTION_ROUTE: string = "retry-probe-collection";
