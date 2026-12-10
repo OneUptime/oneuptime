@@ -33,6 +33,8 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  *
  * The writer's clock and backoff sleep are injected: each sleep moves the
  * clock on by what it was asked to wait, so an hour of holding takes no time.
+ * A case about what goes on while an insert is held ends each sleep itself
+ * (ManualBackoff).
  */
 
 jest.mock("../../../../Server/Utils/Logger", () => {
@@ -149,6 +151,80 @@ function makeWriter(overrides?: Partial<FanInWriterOptions>): {
   });
 
   return { writer, clock, sleeps };
+}
+
+// How long ManualBackoff.next() waits for the writer to begin a sleep.
+const NEXT_BACKOFF_WITHIN_MS: number = 5_000;
+
+/*
+ * The writer's backoff sleeps, each lasting until the case ends it, for the
+ * cases about what goes on while an insert is held: every try is made when
+ * the case says (#13527). Those cases slept 2 ms of real time between tries
+ * and looked a fixed 30 ms later for the insert to be held, which a busy CI
+ * runner did not always keep: nothing was held yet, and the failed case's
+ * insert, never let go, went on to be held during the next case and logged
+ * its hold there, failing that case too. An insert whose case fails now
+ * waits on a sleep that no one ends.
+ */
+class ManualBackoff {
+  // Sleeps the writer is in that the case has not taken yet, oldest first.
+  private untaken: Array<() => void> = [];
+  // The case, waiting for the writer to begin a sleep.
+  private takers: Array<(end: () => void) => void> = [];
+
+  public sleep: () => Promise<void> = (): Promise<void> => {
+    return new Promise<void>((end: () => void) => {
+      const taker: ((end: () => void) => void) | undefined =
+        this.takers.shift();
+      if (taker) {
+        taker(end);
+      } else {
+        this.untaken.push(end);
+      }
+    });
+  };
+
+  /*
+   * Resolves once the writer is in a backoff sleep, after a try that was
+   * refused, with what ends the sleep. A writer that works begins it before
+   * any timer fires, however busy the machine: its tries are refused at
+   * once, so only promise jobs lie between them. The deadline only makes a
+   * writer that never sleeps again fail the case promptly, rather than at
+   * the 60 s test timeout.
+   */
+  public async next(): Promise<() => void> {
+    const started: (() => void) | undefined = this.untaken.shift();
+    if (started) {
+      return started;
+    }
+
+    let fail: (err: Error) => void = () => {};
+    const taken: Promise<() => void> = new Promise<() => void>(
+      (resolve: (end: () => void) => void, reject: (err: Error) => void) => {
+        this.takers.push(resolve);
+        fail = reject;
+      },
+    );
+    const deadline: ReturnType<typeof setTimeout> = setTimeout(() => {
+      fail(
+        new Error(
+          `The writer began no backoff sleep within ${NEXT_BACKOFF_WITHIN_MS} ms.`,
+        ),
+      );
+    }, NEXT_BACKOFF_WITHIN_MS);
+
+    try {
+      return await taken;
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  // Waits for the writer's next backoff sleep, and ends it: it tries again.
+  public async endNext(): Promise<void> {
+    const end: () => void = await this.next();
+    end();
+  }
 }
 
 // Submits as a telemetry queue job does: where its rows may be held.
@@ -398,16 +474,11 @@ describe("holding an insert ClickHouse keeps refusing", () => {
     );
     let shuttingDown: boolean = false;
     const target: TestTarget = makeTarget("MetricItemV3", alwaysRefuse);
+    const backoff: ManualBackoff = new ManualBackoff();
 
     const { writer } = makeWriter({
-      // Quick retries sleep at once; a held insert's wait never ends.
-      sleep: async (ms: number): Promise<void> => {
-        if (ms > 10_000 || target.insertJsonRows.mock.calls.length > 3) {
-          await new Promise<void>(() => {
-            // a wait longer than the test
-          });
-        }
-      },
+      // The case ends the quick retries' sleeps, never the held insert's wait.
+      sleep: backoff.sleep,
       isShuttingDown: (): boolean => {
         return shuttingDown;
       },
@@ -422,7 +493,10 @@ describe("holding an insert ClickHouse keeps refusing", () => {
       makeRows(2),
     );
 
-    await tick(20);
+    // Its three quick tries, a sleep apart: then it is held, and waits.
+    await backoff.endNext();
+    await backoff.endNext();
+    await backoff.next();
     expect(writer.getHeldInsertCounts()).toEqual({ MetricItemV3: 1 });
 
     shuttingDown = true;
@@ -445,12 +519,11 @@ describe("holding an insert ClickHouse keeps refusing", () => {
       // ClickHouse takes this table
     });
 
+    const backoff: ManualBackoff = new ManualBackoff();
     const { writer } = makeWriter({
       maxConcurrentInserts: 1,
-      // Real (short) waits, so the other table's batch can take the slot.
-      sleep: (): Promise<void> => {
-        return tick(2);
-      },
+      // Sleeps the case ends, so the other table's batch can take the slot.
+      sleep: backoff.sleep,
     });
 
     const heldResult: FanInSubmitResult = await submitAsTelemetryJob(
@@ -459,7 +532,10 @@ describe("holding an insert ClickHouse keeps refusing", () => {
       makeRows(2),
     );
 
-    await tick(30);
+    // Its three quick tries, a sleep apart: then it is held, and waits.
+    await backoff.endNext();
+    await backoff.endNext();
+    const endHeldWait: () => void = await backoff.next();
     expect(writer.getHeldInsertCounts()).toEqual({ MetricItemV3: 1 });
 
     const otherResult: FanInSubmitResult = await submitAsTelemetryJob(
@@ -471,6 +547,7 @@ describe("holding an insert ClickHouse keeps refusing", () => {
     await expect(otherResult.flushed).resolves.toBeUndefined();
 
     releaseHold = true;
+    endHeldWait();
     await expect(heldResult.flushed).resolves.toBeUndefined();
     expect(writer.getStats().activeInserts).toBe(0);
   });
@@ -482,10 +559,9 @@ describe("holding an insert ClickHouse keeps refusing", () => {
         throw refused();
       }
     });
+    const backoff: ManualBackoff = new ManualBackoff();
     const { writer } = makeWriter({
-      sleep: (): Promise<void> => {
-        return tick(2);
-      },
+      sleep: backoff.sleep,
     });
 
     const first: FanInSubmitResult = await submitAsTelemetryJob(
@@ -493,7 +569,10 @@ describe("holding an insert ClickHouse keeps refusing", () => {
       target,
       makeRows(2),
     );
-    await tick(30);
+    // Its three quick tries, a sleep apart: then it is held, and waits.
+    await backoff.endNext();
+    await backoff.endNext();
+    const endFirstWait: () => void = await backoff.next();
     expect(writer.getHeldInsertCounts()).toEqual({ MetricItemV3: 1 });
 
     const second: FanInSubmitResult = await submitAsTelemetryJob(
@@ -501,7 +580,8 @@ describe("holding an insert ClickHouse keeps refusing", () => {
       target,
       makeRows(2, 100),
     );
-    await tick(30);
+    // Its first try refused, it waits too.
+    const endSecondWait: () => void = await backoff.next();
 
     const holdWarnings: Array<{ attempt: number }> = (
       logger.warn as jest.Mock
@@ -521,6 +601,8 @@ describe("holding an insert ClickHouse keeps refusing", () => {
     ).toEqual([3, 1]);
 
     refusing = false;
+    endFirstWait();
+    endSecondWait();
     await expect(first.flushed).resolves.toBeUndefined();
     await expect(second.flushed).resolves.toBeUndefined();
   });
