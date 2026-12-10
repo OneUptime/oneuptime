@@ -5,63 +5,147 @@ import path from "path";
 import ts from "typescript";
 
 /*
- * NO @types/jest MOCK TYPE ON A SPY FROM @jest/globals (#8598).
+ * A SPY'S OR A MOCK'S TYPE IS THE ONE @jest/globals GIVES IT (#8598, #9725, #13510).
  *
- * A test that imports `jest` from "@jest/globals" gets jest-mock's spies:
- * jest.spyOn returns jest-mock's SpyInstance, jest.fn its Mock. Its value
- * `jest` is not a namespace, so `jest.SpiedFunction<...>` or
- * `jest.Mock<...>` in a type position is still @types/jest's global
- * namespace, and the two disagree:
- *
- *   - jest.SpiedFunction<typeof X.method> is not what spyOn returns: its
- *     mock's lastCall is required where jest-mock's is optional, so
- *     `let spy: jest.SpiedFunction<...> = jest.spyOn(...)` is TS2322;
- *   - @types/jest's jest.Mock<T> takes the mock's RETURN type, so
- *     jest.Mock<(rows) => Promise<void>> is a mock that returns a
- *     function, and its mockResolvedValue takes never (TS2345);
- *   - jest.Mock with no function type, bare or given a return type, is not
- *     what jest.fn returns either, for the same lastCall, so
- *     `const onAdded: jest.Mock = jest.fn();` is TS2322. Cast
- *     (`jest.fn() as never`) it compiles, so only a jest.fn() handed over
- *     as it is is refused: DeviceMonitorsCardKinds (#9725) wrote it twice,
- *     and the rule as first written let it through.
- *
- * jest transpiles tests without a type check, so such a suite passes and
- * `npm run compile-tests` (Common) or `npm run compile` (App) turns red for
- * every branch merged with main: on 2026-11-15 seven suites at once
- * (IncomingRequestSecretGate, IncomingRequestSecretPolicy,
+ * jest transpiles tests without a type check, so a test that annotates a spy
+ * or a mock with a type that is not what jest.spyOn or jest.fn returns passes
+ * its suite, and `npm run compile-tests` (Common) or `npm run compile` (App)
+ * turns red for every branch merged with main: seven suites at once on
+ * 2026-11-15 (IncomingRequestSecretGate, IncomingRequestSecretPolicy,
  * IncomingRequestSecretService, OnCallPolicyRunFailedStepRecovery,
  * SloReleaseCheckMeasurement, SloRequestCounting, AdminProjectChangePlan;
- * #8597). In such a file, write jest-mock's own types,
- * `SpyInstance<typeof X.method>` and `Mock<(rows) => Promise<void>>`,
- * imported from "jest-mock", as the rest of the tests do. jest.Mock<R> with
- * a return type, jest.SpyInstance and jest.MockedFunction keep their
- * @types/jest meaning and are left alone, as is a file that uses the global
- * `jest`, where the types and the values agree.
+ * #8597), two more on 2026-11-19 (DeviceMonitorsCardKinds,
+ * DataverseEntitySets; #9725). In a test that imports `jest` from
+ * "@jest/globals", what a type written `jest.X` names depends on the jest its
+ * package runs:
  *
- * This reads every test file under packages/Common/Tests, packages/App/Tests
- * and ee/Tests (when the checkout has ee/; CI's Common jobs remove it) and
- * fails on each such annotation, with its file and line. The rule itself is
- * shown to be real below: the shapes it refuses fail tsc, and the ones it
- * accepts compile.
+ *   - jest 29 or later (Common and App, since #13510): @jest/globals exports
+ *     `jest` as a type namespace too, of jest-mock's types - the ones
+ *     jest.spyOn and jest.fn return. `jest.X` is that type, and @types/jest's
+ *     spellings, which compiled on jest 28, do not:
+ *       - jest.SpyInstance, and any other member @jest/globals' namespace
+ *         lacks (MockInstance, MockedFn, ...), is TS2694. A spy is
+ *         `jest.Spied<typeof X.method>`;
+ *       - jest.Mock<ReturnType, Arguments> is TS2707, and jest.Mock<R> of a
+ *         type that is not a function's is TS2344: jest.Mock takes the mocked
+ *         function's type, `jest.Mock<(...args: Arguments) => ReturnType>`, as
+ *         jest.MockedFunction, jest.Spied and jest.SpiedFunction do.
+ *     A bare jest.Mock compiles, as a mock of an unknown function: where a
+ *     test hands such a mock a value, jest.fn<FunctionType>() and
+ *     jest.mocked(f) say what it mocks.
+ *   - jest 28 (ee): @jest/globals exports only the value, so `jest.X` is
+ *     still @types/jest's global namespace, which disagrees with jest-mock's
+ *     spies and mocks: jest.SpiedFunction<...> is not what jest.spyOn
+ *     returns, @types/jest's jest.Mock<T> takes the mock's return type, so
+ *     jest.Mock<(rows) => void> is a mock that returns a function, and a bare
+ *     jest.Mock is not what jest.fn returns (a cast, `jest.fn() as never`,
+ *     compiles and is let through). There, jest-mock's own SpyInstance and
+ *     Mock, imported from "jest-mock", are written instead.
+ *
+ * A test that imports `jest` under another name has @types/jest's `jest.X`
+ * beside @jest/globals' values on any version: it writes its types under the
+ * name it imported.
+ *
+ * This reads every test file under packages/Common/Tests, packages/App/Tests,
+ * packages/App/FeatureSet/MCP/Tests and ee/Tests (when the checkout has ee/;
+ * CI's Common jobs remove it), each with the rule of the @jest/globals its
+ * package has locked, and fails on each annotation the rule refuses, with its
+ * file and line. @jest/globals' namespace is read from the one Common has
+ * installed, so the rule follows jest's own list of types. The rule is shown
+ * to be real below: compiled with each jest's own typings, the shapes it
+ * refuses fail tsc and the ones it accepts compile.
  */
 
 const REPOSITORY: string = path.resolve(__dirname, "..", "..", "..", "..");
 const COMMON: string = path.join(REPOSITORY, "packages", "Common");
+const EE: string = path.join(REPOSITORY, "ee");
 
-const TEST_DIRECTORIES: ReadonlyArray<string> = [
-  "packages/Common/Tests",
-  "packages/App/Tests",
-  "ee/Tests",
+interface ScannedPackage {
+  directory: string;
+  testDirectories: ReadonlyArray<string>;
+}
+
+const SCANNED_PACKAGES: ReadonlyArray<ScannedPackage> = [
+  { directory: "packages/Common", testDirectories: ["packages/Common/Tests"] },
+  {
+    directory: "packages/App",
+    testDirectories: [
+      "packages/App/Tests",
+      "packages/App/FeatureSet/MCP/Tests",
+    ],
+  },
+  { directory: "ee", testDirectories: ["ee/Tests"] },
 ];
 
 const SKIPPED_FOLDERS: ReadonlySet<string> = new Set(["node_modules", "build"]);
 
 const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
 
-// A file that might hold one: it names @jest/globals and one of the two types.
-const MIGHT_HOLD_ONE: RegExp =
-  /@jest\/globals[\s\S]*\bjest\s*\.\s*(SpiedFunction|Mock)\b|\bjest\s*\.\s*(SpiedFunction|Mock)\b[\s\S]*@jest\/globals/;
+const FUNCTION_OR_CLASS_CONSTRAINT: RegExp = /\b(FunctionLike|ClassLike)\b/;
+
+// A member of @jest/globals' `jest` type namespace, as its declaration file declares it.
+export interface NamespaceMember {
+  typeParameters: number;
+  requiredTypeParameters: number;
+  // Its type parameter is a function's or a class's type: jest.Mock<T extends FunctionLike>.
+  takesAFunctionOrClass: boolean;
+}
+
+export type JestNamespace = ReadonlyMap<string, NamespaceMember>;
+
+// The `jest` type namespace an @jest/globals declaration file declares, or null where it declares only the value.
+export function readJestNamespace(declarations: string): JestNamespace | null {
+  const sourceFile: ts.SourceFile = ts.createSourceFile(
+    "index.d.ts",
+    declarations,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  let namespace: Map<string, NamespaceMember> | null = null;
+
+  for (const statement of sourceFile.statements) {
+    if (
+      !ts.isModuleDeclaration(statement) ||
+      !ts.isIdentifier(statement.name) ||
+      statement.name.text !== "jest" ||
+      !statement.body ||
+      !ts.isModuleBlock(statement.body)
+    ) {
+      continue;
+    }
+
+    namespace = namespace || new Map();
+
+    for (const member of statement.body.statements) {
+      if (
+        !ts.isTypeAliasDeclaration(member) &&
+        !ts.isInterfaceDeclaration(member)
+      ) {
+        continue;
+      }
+
+      const parameters: ReadonlyArray<ts.TypeParameterDeclaration> =
+        member.typeParameters || [];
+
+      namespace.set(member.name.text, {
+        typeParameters: parameters.length,
+        requiredTypeParameters: parameters.filter(
+          (parameter: ts.TypeParameterDeclaration): boolean => {
+            return !parameter.default;
+          },
+        ).length,
+        takesAFunctionOrClass: Boolean(
+          parameters[0]?.constraint &&
+            FUNCTION_OR_CLASS_CONSTRAINT.test(
+              parameters[0].constraint.getText(sourceFile),
+            ),
+        ),
+      });
+    }
+  }
+
+  return namespace;
+}
 
 // The local name `jest` is imported under from "@jest/globals", if it is.
 function jestImportedAs(sourceFile: ts.SourceFile): string | null {
@@ -104,10 +188,72 @@ function isFunctionType(node: ts.TypeNode | undefined): boolean {
   return ts.isFunctionTypeNode(node) || ts.isTypeQueryNode(node);
 }
 
+const NOT_FUNCTION_GENERICS: ReadonlySet<string> = new Set([
+  "Promise",
+  "Array",
+  "ReadonlyArray",
+  "Record",
+  "Map",
+  "Set",
+  "Partial",
+  "Pick",
+  "Omit",
+]);
+
 /*
- * Whether a value is jest.fn() from @jest/globals, as it is: a call of
- * `<jest>.fn`, or of a method chained on one (`jest.fn().mockReturnValue(1)`,
- * which returns the same mock). A cast (`jest.fn() as never`) is not one.
+ * Whether a type argument is surely neither a function's nor a class's type,
+ * as @types/jest's jest.Mock<ReturnType> is written: a keyword, a literal, an
+ * array, a tuple, an object type without a call signature, a Promise. A name
+ * (a type alias, an interface) may be either, and is left to tsc.
+ */
+function isSurelyNotAFunction(node: ts.TypeNode): boolean {
+  if (ts.isParenthesizedTypeNode(node)) {
+    return isSurelyNotAFunction(node.type);
+  }
+
+  if (ts.isUnionTypeNode(node)) {
+    return node.types.every(isSurelyNotAFunction);
+  }
+
+  if (ts.isTypeReferenceNode(node)) {
+    return (
+      ts.isIdentifier(node.typeName) &&
+      NOT_FUNCTION_GENERICS.has(node.typeName.text)
+    );
+  }
+
+  if (ts.isTypeLiteralNode(node)) {
+    return !node.members.some((member: ts.TypeElement): boolean => {
+      return (
+        ts.isCallSignatureDeclaration(member) ||
+        ts.isConstructSignatureDeclaration(member)
+      );
+    });
+  }
+
+  return (
+    ts.isLiteralTypeNode(node) ||
+    ts.isArrayTypeNode(node) ||
+    ts.isTupleTypeNode(node) ||
+    [
+      ts.SyntaxKind.VoidKeyword,
+      ts.SyntaxKind.StringKeyword,
+      ts.SyntaxKind.NumberKeyword,
+      ts.SyntaxKind.BooleanKeyword,
+      ts.SyntaxKind.BigIntKeyword,
+      ts.SyntaxKind.SymbolKeyword,
+      ts.SyntaxKind.ObjectKeyword,
+      ts.SyntaxKind.UndefinedKeyword,
+      ts.SyntaxKind.NullKeyword,
+      ts.SyntaxKind.UnknownKeyword,
+    ].includes(node.kind)
+  );
+}
+
+/*
+ * Whether a value is jest.fn() as it is: a call of `<jest>.fn`, or of a
+ * method chained on one (`jest.fn().mockReturnValue(1)`, which returns the
+ * same mock). A cast (`jest.fn() as never`) is not one.
  */
 function isUncastJestFn(
   node: ts.Expression | undefined,
@@ -140,12 +286,25 @@ function isUncastJestFn(
   return false;
 }
 
-// Each annotation the rule refuses in `source`, as "<label>:<line> <what to write>".
+// What to write instead of an @types/jest type @jest/globals' namespace has no member for.
+const INSTEAD: Readonly<Record<string, string>> = {
+  SpyInstance: "jest.Spied<typeof X.method>, the type jest.spyOn returns",
+  MockInstance:
+    "jest.Mock<FunctionType> for a mock, jest.Spied<typeof X.method> for a spy",
+  MockedFn: "jest.MockedFunction<typeof f>",
+};
+
+/*
+ * Each annotation the rule refuses in `source`, as "<label>:<line> <what to
+ * write>". `namespace` is @jest/globals' `jest` type namespace on the jest
+ * the file's package runs, null on a jest whose @jest/globals has none.
+ */
 export function findJestTypeTraps(
   label: string,
   source: string,
+  namespace: JestNamespace | null,
 ): Array<string> {
-  if (!MIGHT_HOLD_ONE.test(source)) {
+  if (!source.includes("@jest/globals")) {
     return [];
   }
 
@@ -159,7 +318,7 @@ export function findJestTypeTraps(
 
   /*
    * Only a file that imports `jest` from @jest/globals: with the global
-   * `jest`, jest.spyOn and jest.SpiedFunction are both @types/jest's.
+   * `jest`, jest.spyOn and jest.SpyInstance are both @types/jest's.
    */
   const jestName: string | null = jestImportedAs(sourceFile);
 
@@ -169,35 +328,95 @@ export function findJestTypeTraps(
 
   const found: Array<string> = [];
 
+  const lineOf: (node: ts.Node) => number = (node: ts.Node): number => {
+    return (
+      sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line +
+      1
+    );
+  };
+
+  // jest 29 and later: `<jestName>.X` is @jest/globals' type.
+  const checkNamespaceType: (
+    node: ts.TypeReferenceNode,
+    member: string,
+    available: JestNamespace,
+  ) => void = (
+    node: ts.TypeReferenceNode,
+    member: string,
+    available: JestNamespace,
+  ): void => {
+    const written: string = `${jestName}.${member}`;
+    const declared: NamespaceMember | undefined = available.get(member);
+    const typeArguments: ReadonlyArray<ts.TypeNode> = node.typeArguments || [];
+
+    if (!declared) {
+      found.push(
+        `${label}:${lineOf(node)} ${written} - @jest/globals' jest namespace has no ${member}: write ${
+          INSTEAD[member] ||
+          `one of its types (${Array.from(available.keys()).join(", ")})`
+        }`,
+      );
+    } else if (typeArguments.length > declared.typeParameters) {
+      found.push(
+        `${label}:${lineOf(node)} ${written}<${typeArguments.length} type arguments> - @types/jest's <ReturnType, Arguments>: write ${written}<(...args: Arguments) => ReturnType>`,
+      );
+    } else if (typeArguments.length < declared.requiredTypeParameters) {
+      found.push(
+        `${label}:${lineOf(node)} ${written} - give it the type it stands for: ${written}<typeof X>`,
+      );
+    } else if (
+      declared.takesAFunctionOrClass &&
+      typeArguments[0] &&
+      isSurelyNotAFunction(typeArguments[0])
+    ) {
+      found.push(
+        `${label}:${lineOf(node)} ${written}<${typeArguments[0].getText(sourceFile)}> - ${written} takes the mocked function's type, not its return type: ${written}<(...args: Arguments) => ReturnType>`,
+      );
+    }
+  };
+
+  // jest 28: `jest.X` is @types/jest's, beside jest-mock's spies and mocks.
+  const checkGlobalType: (
+    node: ts.TypeReferenceNode,
+    member: string,
+  ) => void = (node: ts.TypeReferenceNode, member: string): void => {
+    if (member === "SpiedFunction") {
+      found.push(
+        `${label}:${lineOf(node)} jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it`,
+      );
+    } else if (member === "Mock" && isFunctionType(node.typeArguments?.[0])) {
+      found.push(
+        `${label}:${lineOf(node)} jest.Mock<function> - write Mock<function> from "jest-mock": @types/jest's jest.Mock takes the mock's return type`,
+      );
+    } else if (
+      member === "Mock" &&
+      ts.isVariableDeclaration(node.parent) &&
+      node.parent.type === node &&
+      isUncastJestFn(node.parent.initializer, jestName)
+    ) {
+      found.push(
+        `${label}:${lineOf(node)} jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it`,
+      );
+    }
+  };
+
   const visit: (node: ts.Node) => void = (node: ts.Node): void => {
     if (
       ts.isTypeReferenceNode(node) &&
       ts.isQualifiedName(node.typeName) &&
-      ts.isIdentifier(node.typeName.left) &&
-      node.typeName.left.text === "jest"
+      ts.isIdentifier(node.typeName.left)
     ) {
-      const kind: string = node.typeName.right.text;
-      const line: number =
-        sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
-          .line + 1;
+      const qualifier: string = node.typeName.left.text;
+      const member: string = node.typeName.right.text;
 
-      if (kind === "SpiedFunction") {
+      if (namespace && qualifier === jestName) {
+        checkNamespaceType(node, member, namespace);
+      } else if (namespace && qualifier === "jest") {
         found.push(
-          `${label}:${line} jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it`,
+          `${label}:${lineOf(node)} jest.${member} - jest is imported as ${jestName}: write ${jestName}.${member}, @jest/globals' type, not @types/jest's`,
         );
-      } else if (kind === "Mock" && isFunctionType(node.typeArguments?.[0])) {
-        found.push(
-          `${label}:${line} jest.Mock<function> - write Mock<function> from "jest-mock": @types/jest's jest.Mock takes the mock's return type`,
-        );
-      } else if (
-        kind === "Mock" &&
-        ts.isVariableDeclaration(node.parent) &&
-        node.parent.type === node &&
-        isUncastJestFn(node.parent.initializer, jestName)
-      ) {
-        found.push(
-          `${label}:${line} jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it`,
-        );
+      } else if (!namespace && qualifier === "jest") {
+        checkGlobalType(node, member);
       }
     }
 
@@ -231,146 +450,269 @@ function testFilesUnder(directory: string): Array<string> {
   return files;
 }
 
+// The version of @jest/globals a package has locked, from its package-lock.json.
+function lockedJestGlobals(packageDirectory: string): string | null {
+  const lockFile: string = path.join(
+    REPOSITORY,
+    packageDirectory,
+    "package-lock.json",
+  );
+
+  if (!fs.existsSync(lockFile)) {
+    return null;
+  }
+
+  const lock: {
+    packages?: Record<string, { version?: string } | undefined>;
+  } = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+
+  return lock.packages?.["node_modules/@jest/globals"]?.version || null;
+}
+
+const majorOf: (version: string) => number = (version: string): number => {
+  return Number(version.split(".")[0]);
+};
+
+// The @jest/globals a package has installed: its directory, if node_modules has it.
+function installedJestGlobals(packageDirectory: string): string | null {
+  const directory: string = path.join(
+    packageDirectory,
+    "node_modules",
+    "@jest",
+    "globals",
+  );
+
+  return fs.existsSync(path.join(directory, "package.json")) ? directory : null;
+}
+
+const COMMON_JEST_GLOBALS: string = installedJestGlobals(COMMON) as string;
+
+const COMMON_NAMESPACE: JestNamespace | null = readJestNamespace(
+  fs.readFileSync(
+    path.join(COMMON_JEST_GLOBALS, "build", "index.d.ts"),
+    "utf8",
+  ),
+);
+
+const COMMON_JEST_MAJOR: number = majorOf(
+  JSON.parse(
+    fs.readFileSync(path.join(COMMON_JEST_GLOBALS, "package.json"), "utf8"),
+  ).version,
+);
+
+// The namespace `jest.X` names in a package's tests: Common's, on a package locked to the same major of jest.
+function namespaceOfPackage(packageDirectory: string): JestNamespace | null {
+  const locked: string | null = lockedJestGlobals(packageDirectory);
+
+  if (!locked) {
+    throw new Error(
+      `${packageDirectory}/package-lock.json locks no @jest/globals: which jest its tests run on is unknown`,
+    );
+  }
+
+  if (majorOf(locked) === COMMON_JEST_MAJOR) {
+    return COMMON_NAMESPACE;
+  }
+
+  if (majorOf(locked) < 29) {
+    return null;
+  }
+
+  throw new Error(
+    `${packageDirectory} locks @jest/globals ${locked}, Common has jest ${COMMON_JEST_MAJOR}: read its own namespace for its tests`,
+  );
+}
+
+const NAMESPACE_29: JestNamespace = COMMON_NAMESPACE || new Map();
+
 const IMPORTS_JEST: string =
   'import { describe, expect, jest, test } from "@jest/globals";\n';
 
-describe("the rule, on the shapes that broke compile-tests on 2026-11-15", () => {
-  test("refuses a spy from @jest/globals annotated jest.SpiedFunction", () => {
+describe("@jest/globals' jest type namespace, as Common has it installed", () => {
+  test("is there, with the types jest.spyOn and jest.fn return", () => {
+    expect(COMMON_JEST_MAJOR).toBeGreaterThanOrEqual(29);
+    expect(COMMON_NAMESPACE).not.toBeNull();
+    expect(Array.from(NAMESPACE_29.keys())).toEqual(
+      expect.arrayContaining([
+        "Mock",
+        "Mocked",
+        "MockedFunction",
+        "Spied",
+        "SpiedFunction",
+      ]),
+    );
+    expect(NAMESPACE_29.has("SpyInstance")).toBe(false);
+    expect(NAMESPACE_29.get("Mock")).toEqual({
+      typeParameters: 1,
+      requiredTypeParameters: 0,
+      takesAFunctionOrClass: true,
+    });
+  });
+
+  test("is told from a declaration file with none, as jest 28's", () => {
+    expect(
+      readJestNamespace(
+        "import type { Jest } from '@jest/environment';\nexport declare const jest: Jest;\n",
+      ),
+    ).toBeNull();
+  });
+
+  test("is the one the packages scanned run on", () => {
+    expect(namespaceOfPackage("packages/Common")).toBe(COMMON_NAMESPACE);
+    expect(namespaceOfPackage("packages/App")).toBe(COMMON_NAMESPACE);
+  });
+});
+
+describe("on jest 29, the rule, on @types/jest's spellings", () => {
+  test("refuses jest.SpyInstance, bare or given types, and says what to write", () => {
     expect(
       findJestTypeTraps(
         "Gate.test.ts",
         IMPORTS_JEST +
-          "let getMonitor: jest.SpiedFunction<typeof Cache.getMonitor>;\n" +
-          'getMonitor = jest.spyOn(Cache, "getMonitor");\n',
+          "let getMonitor: jest.SpyInstance;\n" +
+          "let post: jest.SpyInstance<Promise<void>, [string]>;\n",
+        NAMESPACE_29,
       ),
     ).toEqual([
-      'Gate.test.ts:2 jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it',
+      "Gate.test.ts:2 jest.SpyInstance - @jest/globals' jest namespace has no SpyInstance: write jest.Spied<typeof X.method>, the type jest.spyOn returns",
+      "Gate.test.ts:3 jest.SpyInstance - @jest/globals' jest namespace has no SpyInstance: write jest.Spied<typeof X.method>, the type jest.spyOn returns",
     ]);
   });
 
-  test("refuses one written over several lines, and one inside another type", () => {
+  test("refuses one written over several lines, inside another type, or in a cast", () => {
     expect(
       findJestTypeTraps(
         "Counting.test.ts",
         IMPORTS_JEST +
-          "let isTracked: jest.SpiedFunction<\n" +
-          "  typeof Store.isTracked\n" +
+          "let isTracked: jest.SpyInstance<\n" +
+          "  boolean,\n" +
+          "  [string]\n" +
           ">;\n" +
-          "const spies: Array<jest.SpiedFunction<typeof Store.read>> = [];\n",
+          "const spies: Array<jest.SpyInstance> = [];\n" +
+          'const spy: unknown = jest.spyOn(Store, "read") as unknown as jest.SpyInstance;\n',
+        NAMESPACE_29,
       ).map((problem: string): string => {
         return problem.split(" ")[0] as string;
       }),
-    ).toEqual(["Counting.test.ts:2", "Counting.test.ts:5"]);
+    ).toEqual([
+      "Counting.test.ts:2",
+      "Counting.test.ts:6",
+      "Counting.test.ts:7",
+    ]);
   });
 
-  test("refuses jest.Mock given a function's type, written any of the ways it was", () => {
+  test("refuses @types/jest's jest.Mock<ReturnType, Arguments> and jest.Mock<ReturnType>", () => {
     expect(
       findJestTypeTraps(
         "Recovery.test.ts",
         IMPORTS_JEST +
-          "type RepositoryUpdate = jest.Mock<\n" +
-          "  (where: Record<string, unknown>) => Promise<{ affected: number }>\n" +
-          ">;\n" +
-          "const onChange: jest.Mock<(data: Row) => void> = jest.fn();\n" +
-          "const load: jest.Mock<typeof loadRuns> = jest.fn();\n" +
-          "const parenthesized: jest.Mock<((rows: Array<Row>) => void)> = jest.fn();\n",
-      ).map((problem: string): string => {
-        return problem.split(" ").slice(0, 2).join(" ");
-      }),
-    ).toEqual([
-      "Recovery.test.ts:2 jest.Mock<function>",
-      "Recovery.test.ts:5 jest.Mock<function>",
-      "Recovery.test.ts:6 jest.Mock<function>",
-      "Recovery.test.ts:7 jest.Mock<function>",
-    ]);
-  });
-
-  test("refuses jest.Mock, bare or given a return type, holding jest.fn() as it is (#9725)", () => {
-    expect(
-      findJestTypeTraps(
-        "DeviceMonitorsCardKinds.test.tsx",
-        IMPORTS_JEST +
-          "const onMonitorAdded: jest.Mock = jest.fn();\n" +
+          "type RepositoryUpdate = jest.Mock<Promise<{ affected: number }>, [Where]>;\n" +
           "const save: jest.Mock<Promise<void>> = jest.fn();\n" +
-          "const read: jest.Mock = jest.fn().mockReturnValue(1);\n" +
-          "const wrapped: jest.Mock = (jest.fn());\n",
+          "const count: jest.Mock<number> = jest.fn();\n" +
+          "const done: jest.Mock<void> = jest.fn();\n" +
+          "const rows: jest.Mock<Array<Row>> = jest.fn();\n" +
+          "const spied: jest.SpiedFunction<string> = spy;\n",
+        NAMESPACE_29,
       ),
     ).toEqual([
-      'DeviceMonitorsCardKinds.test.tsx:2 jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it',
-      'DeviceMonitorsCardKinds.test.tsx:3 jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it',
-      'DeviceMonitorsCardKinds.test.tsx:4 jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it',
-      'DeviceMonitorsCardKinds.test.tsx:5 jest.Mock = jest.fn() - write Mock<function> from "jest-mock": jest.fn from @jest/globals returns it',
+      "Recovery.test.ts:2 jest.Mock<2 type arguments> - @types/jest's <ReturnType, Arguments>: write jest.Mock<(...args: Arguments) => ReturnType>",
+      "Recovery.test.ts:3 jest.Mock<Promise<void>> - jest.Mock takes the mocked function's type, not its return type: jest.Mock<(...args: Arguments) => ReturnType>",
+      "Recovery.test.ts:4 jest.Mock<number> - jest.Mock takes the mocked function's type, not its return type: jest.Mock<(...args: Arguments) => ReturnType>",
+      "Recovery.test.ts:5 jest.Mock<void> - jest.Mock takes the mocked function's type, not its return type: jest.Mock<(...args: Arguments) => ReturnType>",
+      "Recovery.test.ts:6 jest.Mock<Array<Row>> - jest.Mock takes the mocked function's type, not its return type: jest.Mock<(...args: Arguments) => ReturnType>",
+      "Recovery.test.ts:7 jest.SpiedFunction<string> - jest.SpiedFunction takes the mocked function's type, not its return type: jest.SpiedFunction<(...args: Arguments) => ReturnType>",
     ]);
   });
 
-  test("refuses jest.fn() as it is under the name jest was imported as", () => {
-    expect(
-      findJestTypeTraps(
-        "Renamed.test.ts",
-        'import { jest as j, test } from "@jest/globals";\n' +
-          "const onAdded: jest.Mock = j.fn();\n",
-      ),
-    ).toHaveLength(1);
+  test("refuses another @types/jest type the namespace has not, naming those it has", () => {
+    const traps: Array<string> = findJestTypeTraps(
+      "Instance.test.ts",
+      IMPORTS_JEST +
+        "let state: jest.MockInstance<number, [string]>;\n" +
+        "let context: jest.MockContext<number, [string]>;\n",
+      NAMESPACE_29,
+    );
+
+    expect(traps).toHaveLength(2);
+    expect(traps[0]).toContain(
+      "Instance.test.ts:2 jest.MockInstance - @jest/globals' jest namespace has no MockInstance",
+    );
+    expect(traps[1]).toContain("one of its types (");
+    expect(traps[1]).toContain("Spied");
   });
 
-  test("finds jest imported under another name too, and among other imports", () => {
+  test("refuses a type that needs its argument written without it", () => {
+    expect(
+      findJestTypeTraps(
+        "Bare.test.ts",
+        IMPORTS_JEST + "let spy: jest.Spied;\n",
+        NAMESPACE_29,
+      ),
+    ).toEqual([
+      "Bare.test.ts:2 jest.Spied - give it the type it stands for: jest.Spied<typeof X>",
+    ]);
+  });
+
+  test("refuses @types/jest's jest.X where jest is imported under another name", () => {
     expect(
       findJestTypeTraps(
         "Renamed.test.ts",
         'import { afterEach, jest as j, test } from "@jest/globals";\n' +
-          "let spy: jest.SpiedFunction<typeof API.post>;\n",
+          "let spy: jest.SpiedFunction<typeof API.post>;\n" +
+          "let instance: j.SpyInstance;\n" +
+          "let right: j.Spied<typeof API.post>;\n",
+        NAMESPACE_29,
       ),
-    ).toHaveLength(1);
+    ).toEqual([
+      "Renamed.test.ts:2 jest.SpiedFunction - jest is imported as j: write j.SpiedFunction, @jest/globals' type, not @types/jest's",
+      "Renamed.test.ts:3 j.SpyInstance - @jest/globals' jest namespace has no SpyInstance: write jest.Spied<typeof X.method>, the type jest.spyOn returns",
+    ]);
   });
 });
 
-describe("the rule, on what it accepts", () => {
-  test("jest-mock's own types, as the rest of the tests write them", () => {
+describe("on jest 29, the rule, on what it accepts", () => {
+  test("@jest/globals' own types, as jest.spyOn, jest.fn and jest.mocked return them", () => {
     expect(
       findJestTypeTraps(
         "Right.test.ts",
         IMPORTS_JEST +
+          "let getMonitor: jest.Spied<typeof Cache.getMonitor>;\n" +
+          "let read: jest.SpiedFunction<typeof Store.read>;\n" +
+          "let now: jest.SpiedGetter<typeof Clock.now>;\n" +
+          "const onChange: jest.Mock<(data: Row) => void> = jest.fn<(data: Row) => void>();\n" +
+          "const load: jest.Mock<typeof loadRuns> = jest.fn<typeof loadRuns>();\n" +
+          "const update: jest.Mock<((rows: Array<Row>) => void)> = jest.fn();\n" +
+          "const handler: jest.Mock<Handler> = jest.fn<Handler>();\n" +
+          "const onAdded: jest.Mock = jest.fn();\n" +
+          "const service: jest.Mocked<typeof Service> = jest.mocked(Service);\n" +
+          "const post: jest.MockedFunction<typeof API.post> = jest.mocked(API.post);\n" +
+          "const Provider: jest.MockedClass<typeof MailProvider> = jest.mocked(MailProvider);\n",
+        NAMESPACE_29,
+      ),
+    ).toEqual([]);
+  });
+
+  test("jest-mock's types imported from it, which jest.spyOn and jest.fn return too", () => {
+    expect(
+      findJestTypeTraps(
+        "JestMock.test.ts",
+        IMPORTS_JEST +
           'import { Mock, SpyInstance } from "jest-mock";\n' +
           "let getMonitor: SpyInstance<typeof Cache.getMonitor>;\n" +
           "const onChange: Mock<(data: Row) => void> = jest.fn();\n",
+        NAMESPACE_29,
       ),
     ).toEqual([]);
   });
 
-  test("@types/jest's types where they mean what they say", () => {
-    expect(
-      findJestTypeTraps(
-        "ReturnTypes.test.ts",
-        IMPORTS_JEST +
-          "const save: jest.Mock<Promise<void>> = jest.fn() as never;\n" +
-          "const bare: jest.Mock = jest.fn() as never;\n" +
-          "let fetchSpy: jest.SpyInstance;\n" +
-          "let post: jest.MockedFunction<typeof API.post>;\n",
-      ),
-    ).toEqual([]);
-  });
-
-  test("jest.Mock holding a cast, another value, or nothing yet", () => {
-    expect(
-      findJestTypeTraps(
-        "Held.test.ts",
-        IMPORTS_JEST +
-          "const cast: jest.Mock = jest.fn() as never;\n" +
-          "const castAgain: jest.Mock = jest.fn() as unknown as jest.Mock;\n" +
-          "const other: jest.Mock = makeMock();\n" +
-          "const spy: jest.Mock = jest.spyOn(API, 'post') as never;\n" +
-          "let later: jest.Mock;\n" +
-          "function take(mock: jest.Mock): void {}\n",
-      ),
-    ).toEqual([]);
-  });
-
-  test("a file that uses the global jest, where the types and the values agree", () => {
+  test("a file that uses the global jest, where the types and the values are @types/jest's", () => {
     expect(
       findJestTypeTraps(
         "Global.test.ts",
-        'let spy: jest.SpiedFunction<typeof API.post> = jest.spyOn(API, "post");\n' +
-          "const onChange: jest.Mock<(data: Row) => void> = jest.fn();\n",
+        'import { describe, test } from "@jest/globals";\n' +
+          'let spy: jest.SpyInstance = jest.spyOn(API, "post");\n' +
+          "const onChange: jest.Mock<void, [Row]> = jest.fn();\n",
+        NAMESPACE_29,
       ),
     ).toEqual([]);
   });
@@ -380,22 +722,97 @@ describe("the rule, on what it accepts", () => {
       findJestTypeTraps(
         "Commented.test.ts",
         IMPORTS_JEST +
-          "// Not jest.SpiedFunction<typeof X.y>: jest-mock's SpyInstance.\n" +
-          'const why: string = "jest.Mock<(rows) => void> takes a return type";\n',
+          "// Not jest.SpyInstance: jest.Spied<typeof X.y>.\n" +
+          'const why: string = "jest.Mock<Promise<void>> takes a return type";\n',
+        NAMESPACE_29,
       ),
     ).toEqual([]);
   });
 });
 
+describe("on jest 28 (ee), the rule, where jest.X is @types/jest's", () => {
+  test("refuses a spy from @jest/globals annotated jest.SpiedFunction, written any of the ways it was", () => {
+    expect(
+      findJestTypeTraps(
+        "Gate.test.ts",
+        IMPORTS_JEST +
+          "let getMonitor: jest.SpiedFunction<typeof Cache.getMonitor>;\n" +
+          "let isTracked: jest.SpiedFunction<\n" +
+          "  typeof Store.isTracked\n" +
+          ">;\n" +
+          "const spies: Array<jest.SpiedFunction<typeof Store.read>> = [];\n",
+        null,
+      ),
+    ).toEqual([
+      'Gate.test.ts:2 jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it',
+      'Gate.test.ts:3 jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it',
+      'Gate.test.ts:6 jest.SpiedFunction<...> - write SpyInstance<...> from "jest-mock": jest.spyOn from @jest/globals returns it',
+    ]);
+  });
+
+  test("refuses jest.Mock given a function's type, and jest.Mock holding jest.fn() as it is (#9725)", () => {
+    expect(
+      findJestTypeTraps(
+        "Recovery.test.ts",
+        'import { afterEach, jest as j, test } from "@jest/globals";\n' +
+          "const onChange: jest.Mock<(data: Row) => void> = j.fn();\n" +
+          "const load: jest.Mock<typeof loadRuns> = j.fn();\n" +
+          "const parenthesized: jest.Mock<((rows: Array<Row>) => void)> = j.fn();\n" +
+          "const onMonitorAdded: jest.Mock = j.fn();\n" +
+          "const read: jest.Mock = j.fn().mockReturnValue(1);\n" +
+          "const wrapped: jest.Mock = (j.fn());\n",
+        null,
+      ).map((problem: string): string => {
+        return problem.split(" ").slice(0, 2).join(" ");
+      }),
+    ).toEqual([
+      "Recovery.test.ts:2 jest.Mock<function>",
+      "Recovery.test.ts:3 jest.Mock<function>",
+      "Recovery.test.ts:4 jest.Mock<function>",
+      "Recovery.test.ts:5 jest.Mock",
+      "Recovery.test.ts:6 jest.Mock",
+      "Recovery.test.ts:7 jest.Mock",
+    ]);
+  });
+
+  test("accepts jest-mock's own types, @types/jest's where they mean what they say, and a cast", () => {
+    expect(
+      findJestTypeTraps(
+        "Right.test.ts",
+        IMPORTS_JEST +
+          'import { Mock, SpyInstance } from "jest-mock";\n' +
+          "let getMonitor: SpyInstance<typeof Cache.getMonitor>;\n" +
+          "const onChange: Mock<(data: Row) => void> = jest.fn();\n" +
+          "const save: jest.Mock<Promise<void>> = jest.fn() as never;\n" +
+          "let fetchSpy: jest.SpyInstance;\n" +
+          "let post: jest.MockedFunction<typeof API.post>;\n" +
+          "let later: jest.Mock;\n",
+        null,
+      ),
+    ).toEqual([]);
+  });
+
+  test("is the rule of ee's tests while ee locks jest 28", () => {
+    if (!fs.existsSync(path.join(EE, "package-lock.json"))) {
+      return; // No ee/ in this checkout (CI's Common jobs remove it): nothing of it is scanned.
+    }
+
+    const locked: string | null = lockedJestGlobals("ee");
+
+    expect(locked).not.toBeNull();
+    expect(namespaceOfPackage("ee")).toBe(
+      majorOf(locked as string) < 29 ? null : COMMON_NAMESPACE,
+    );
+  });
+});
+
 /*
- * The rule is real: compiled as compile-tests compiles a test, with
- * Common's own compiler options and its installed @jest/globals, jest-mock
- * and @types/jest, the shapes it refuses fail and the ones it accepts pass.
+ * The rule is real: compiled as compile-tests compiles a test, with Common's
+ * own compiler options and a package's installed @jest/globals, jest-mock and
+ * @types/jest, the shapes it refuses fail and the ones it accepts pass.
  */
-describe("the rule is tsc's, not a style", () => {
-  const compile: (source: string) => Array<string> = (
-    source: string,
-  ): Array<string> => {
+function compileWith(nodeModules: string): (source: string) => Array<string> {
+  return (source: string): Array<string> => {
     const directory: string = fs.mkdtempSync(
       path.join(os.tmpdir(), "jest-globals-types-"),
     );
@@ -403,12 +820,8 @@ describe("the rule is tsc's, not a style", () => {
 
     try {
       fs.writeFileSync(file, source);
-      // Common's own @jest/globals, jest-mock and @types/jest, as a test of Common resolves them.
-      fs.symlinkSync(
-        path.join(COMMON, "node_modules"),
-        path.join(directory, "node_modules"),
-        "dir",
-      );
+      // The package's own @jest/globals, jest-mock and @types/jest, as a test of it resolves them.
+      fs.symlinkSync(nodeModules, path.join(directory, "node_modules"), "dir");
 
       const config: ts.ParsedCommandLine = ts.parseJsonConfigFileContent(
         ts.readConfigFile(path.join(COMMON, "tsconfig.json"), ts.sys.readFile)
@@ -418,6 +831,8 @@ describe("the rule is tsc's, not a style", () => {
       );
       const program: ts.Program = ts.createProgram([file], {
         ...config.options,
+        // Its own @types/jest, for the global jest.
+        typeRoots: [path.join(nodeModules, "@types")],
         noEmit: true,
         // The fixture's own errors are the ones that matter, and each is reported.
         skipLibCheck: true,
@@ -435,22 +850,133 @@ describe("the rule is tsc's, not a style", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   };
+}
 
-  const FIXTURE_HEAD: string =
-    'import { jest } from "@jest/globals";\n' +
-    "export const store: { read: (id: string) => Promise<number> } = {\n" +
-    "  read: async (): Promise<number> => {\n" +
-    "    return 1;\n" +
-    "  },\n" +
-    "};\n";
+const FIXTURE_HEAD: string =
+  'import { jest } from "@jest/globals";\n' +
+  "export const store: { read: (id: string) => Promise<number> } = {\n" +
+  "  read: async (): Promise<number> => {\n" +
+  "    return 1;\n" +
+  "  },\n" +
+  "};\n";
 
-  test("a spy annotated jest.SpiedFunction does not compile; SpyInstance does", () => {
+describe("on jest 29, the rule is tsc's, not a style", () => {
+  const compile: (source: string) => Array<string> = compileWith(
+    path.join(COMMON, "node_modules"),
+  );
+
+  test("a spy annotated jest.SpyInstance does not compile; jest.Spied and jest.SpiedFunction do", () => {
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          'export const spy: jest.SpyInstance = jest.spyOn(store, "read");\n',
+      ),
+    ).toContain("TS2694");
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          'export const spy: jest.Spied<typeof store.read> = jest.spyOn(store, "read");\n' +
+          'export const same: jest.SpiedFunction<typeof store.read> = jest.spyOn(store, "read");\n' +
+          "spy.mockResolvedValue(2);\n",
+      ),
+    ).toEqual([]);
+  }, 120000);
+
+  test("jest.Mock<ReturnType, Arguments> and jest.Mock<ReturnType> do not compile; jest.Mock<FunctionType> does", () => {
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          "export const read: jest.Mock<Promise<number>, [string]> = jest.fn();\n",
+      ),
+    ).toContain("TS2707");
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          "export const read: jest.Mock<Promise<number>> = jest.fn();\n",
+      ),
+    ).toContain("TS2344");
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          "export const read: jest.Mock<(...args: [string]) => Promise<number>> =\n" +
+          "  jest.fn<(...args: [string]) => Promise<number>>();\n" +
+          "read.mockResolvedValue(2);\n" +
+          "export const bare: jest.Mock = jest.fn();\n",
+      ),
+    ).toEqual([]);
+  }, 120000);
+
+  test("a bare jest.Mock is a mock of an unknown function: it takes no resolved value; jest.mocked(f) does", () => {
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          "export const read: jest.Mock = store.read as unknown as jest.Mock;\n" +
+          "read.mockResolvedValue(2);\n",
+      ),
+    ).toContain("TS2345");
+    expect(
+      compile(
+        FIXTURE_HEAD +
+          "export const read: jest.MockedFunction<typeof store.read> = jest.mocked(store.read);\n" +
+          "read.mockResolvedValue(2);\n",
+      ),
+    ).toEqual([]);
+  }, 120000);
+
+  test("@types/jest's jest.X beside jest imported under another name does not compile", () => {
+    expect(
+      compile(
+        'import { jest as j } from "@jest/globals";\n' +
+          "export const onChange: jest.Mock<(rows: Array<number>) => void> =\n" +
+          "  j.fn<(rows: Array<number>) => void>();\n",
+      ),
+    ).toContain("TS2322");
+    expect(
+      compile(
+        'import { jest as j } from "@jest/globals";\n' +
+          "export const onChange: j.Mock<(rows: Array<number>) => void> =\n" +
+          "  j.fn<(rows: Array<number>) => void>();\n",
+      ),
+    ).toEqual([]);
+  }, 120000);
+});
+
+/*
+ * On jest 28, with ee's own installed jest (a checkout with ee/ installed):
+ * CI's Common jobs remove ee/, and there nothing of it is scanned either.
+ * Which error a refused shape gets depends on the @types/jest beside jest 28:
+ * with its own 28 one, as Common had, TS2322 (lastCall); with 29's, as ee
+ * has, TS2741 (withImplementation, which jest-mock 28's spies lack).
+ */
+const ASSIGNABILITY_ERROR: RegExp = /^TS(2322|2741)$/;
+const EE_JEST_28: string | null = ((): string | null => {
+  const installed: string | null = installedJestGlobals(EE);
+
+  return installed &&
+    majorOf(
+      JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"))
+        .version,
+    ) < 29
+    ? path.join(EE, "node_modules")
+    : null;
+})();
+
+const describeOnEeJest28: typeof describe.skip = EE_JEST_28
+  ? describe
+  : describe.skip;
+
+describeOnEeJest28("on jest 28 (ee's), the rule is tsc's, not a style", () => {
+  const compile: (source: string) => Array<string> = compileWith(
+    EE_JEST_28 || "",
+  );
+
+  test("a spy annotated jest.SpiedFunction does not compile; jest-mock's SpyInstance does", () => {
     expect(
       compile(
         FIXTURE_HEAD +
           'export const spy: jest.SpiedFunction<typeof store.read> = jest.spyOn(store, "read");\n',
       ),
-    ).toContain("TS2322");
+    ).toContainEqual(expect.stringMatching(ASSIGNABILITY_ERROR));
     expect(
       compile(
         FIXTURE_HEAD +
@@ -461,18 +987,12 @@ describe("the rule is tsc's, not a style", () => {
     ).toEqual([]);
   }, 120000);
 
-  test("jest.Mock holding jest.fn() as it is does not compile; Mock does, and a cast does (#9725)", () => {
+  test("jest.Mock holding jest.fn() as it is does not compile; jest-mock's Mock does, and a cast does", () => {
     expect(
       compile(
         FIXTURE_HEAD + "export const onMonitorAdded: jest.Mock = jest.fn();\n",
       ),
-    ).toContain("TS2322");
-    expect(
-      compile(
-        FIXTURE_HEAD +
-          "export const save: jest.Mock<Promise<void>> = jest.fn();\n",
-      ),
-    ).toContain("TS2322");
+    ).toContainEqual(expect.stringMatching(ASSIGNABILITY_ERROR));
     expect(
       compile(
         FIXTURE_HEAD +
@@ -487,33 +1007,29 @@ describe("the rule is tsc's, not a style", () => {
       ),
     ).toEqual([]);
   }, 120000);
-
-  test("jest.Mock given a function's type cannot be resolved with a value; Mock can", () => {
-    expect(
-      compile(
-        FIXTURE_HEAD +
-          "type Update = jest.Mock<(id: string) => Promise<{ affected: number }>>;\n" +
-          "export const update: Update = jest.fn() as unknown as Update;\n" +
-          "update.mockResolvedValue({ affected: 1 });\n",
-      ),
-    ).toContain("TS2345");
-    expect(
-      compile(
-        FIXTURE_HEAD +
-          'import { Mock } from "jest-mock";\n' +
-          "type Update = Mock<(id: string) => Promise<{ affected: number }>>;\n" +
-          "export const update: Update = jest.fn<(id: string) => Promise<{ affected: number }>>();\n" +
-          "update.mockResolvedValue({ affected: 1 });\n",
-      ),
-    ).toEqual([]);
-  }, 120000);
 });
 
 describe("the repository's tests", () => {
   const scanned: Array<{ file: string; traps: Array<string> }> =
-    TEST_DIRECTORIES.flatMap(
-      (directory: string): Array<{ file: string; traps: Array<string> }> => {
-        return testFilesUnder(path.join(REPOSITORY, directory)).map(
+    SCANNED_PACKAGES.flatMap(
+      (
+        scannedPackage: ScannedPackage,
+      ): Array<{ file: string; traps: Array<string> }> => {
+        const files: Array<string> = scannedPackage.testDirectories.flatMap(
+          (directory: string): Array<string> => {
+            return testFilesUnder(path.join(REPOSITORY, directory));
+          },
+        );
+
+        if (files.length === 0) {
+          return [];
+        }
+
+        const namespace: JestNamespace | null = namespaceOfPackage(
+          scannedPackage.directory,
+        );
+
+        return files.map(
           (file: string): { file: string; traps: Array<string> } => {
             const label: string = path
               .relative(REPOSITORY, file)
@@ -522,7 +1038,11 @@ describe("the repository's tests", () => {
 
             return {
               file: label,
-              traps: findJestTypeTraps(label, fs.readFileSync(file, "utf8")),
+              traps: findJestTypeTraps(
+                label,
+                fs.readFileSync(file, "utf8"),
+                namespace,
+              ),
             };
           },
         );
@@ -536,9 +1056,14 @@ describe("the repository's tests", () => {
         return entry.file.startsWith("packages/App/Tests/");
       }),
     ).toBe(true);
+    expect(
+      scanned.some((entry: { file: string }): boolean => {
+        return entry.file.startsWith("packages/App/FeatureSet/MCP/Tests/");
+      }),
+    ).toBe(true);
   });
 
-  test("annotate no spy or mock from @jest/globals with @types/jest's type", () => {
+  test("annotate every spy and mock from @jest/globals with the type its jest gives it", () => {
     expect(
       scanned.flatMap((entry: { traps: Array<string> }): Array<string> => {
         return entry.traps;
