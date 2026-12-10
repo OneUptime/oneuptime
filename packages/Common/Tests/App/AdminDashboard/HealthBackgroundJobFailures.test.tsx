@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * THE BACKGROUND JOBS THAT FAILED IN THE LAST HOUR, on the Health landing
+ * THE BACKGROUND JOBS THAT FAILED IN THE LAST HOUR, on the Background Queues
  * page of every edition (#12932): each job by queue and name, how many
  * times it failed in the last 15 minutes and the hour, when it last and
  * first did, and why it last did under its row - read from

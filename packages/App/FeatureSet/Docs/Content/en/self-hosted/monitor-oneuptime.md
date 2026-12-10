@@ -35,7 +35,7 @@ OneUptime sends its traces, metrics and logs over OTLP to the endpoint you set, 
 
 ## Send it to this OneUptime
 
-On a self-hosted OneUptime, one switch sends its telemetry to a project of its own, with no change to `config.env` or the Helm values, and no restart. A master admin opens **Admin Dashboard → Settings → Server → Monitor This OneUptime**, which the **Monitor OneUptime** card of **OneUptime Health** opens too, and turns on **Send OneUptime's Own Telemetry**. It makes these, or finds again the ones it made before:
+On a self-hosted OneUptime, one switch sends its telemetry to a project of its own, with no change to `config.env` or the Helm values, and no restart. A master admin opens **Admin Dashboard → Settings → Server → Monitor This OneUptime**, which the **Monitor OneUptime** line at the foot of **OneUptime Health** opens too, and turns on **Send OneUptime's Own Telemetry**. It makes these, or finds again the ones it made before:
 
 - A project, **OneUptime (this instance)**, owned by the master admin who turned it on.
 - A Server [ingestion key](/docs/telemetry/ingestion-keys) in it, which OneUptime's services send with.

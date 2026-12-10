@@ -35,7 +35,7 @@ OneUptime envoie ses traces, ses métriques et ses journaux par OTLP au point de
 
 ## L'envoyer à ce OneUptime
 
-Sur une installation OneUptime auto-hébergée, un seul interrupteur envoie sa télémétrie à un projet qui lui est propre, sans modifier `config.env` ni les valeurs Helm, et sans redémarrage. Un administrateur principal ouvre **Admin Dashboard → Paramètres → Serveur → Surveiller ce OneUptime**, qu'ouvre aussi la carte **Surveiller OneUptime** de **Santé OneUptime**, et active **Envoyer la télémétrie de OneUptime lui-même**. L'interrupteur crée ces éléments, ou retrouve ceux qu'il a créés auparavant :
+Sur une installation OneUptime auto-hébergée, un seul interrupteur envoie sa télémétrie à un projet qui lui est propre, sans modifier `config.env` ni les valeurs Helm, et sans redémarrage. Un administrateur principal ouvre **Admin Dashboard → Paramètres → Serveur → Surveiller ce OneUptime**, qu'ouvre aussi la ligne **Surveiller OneUptime** au bas de **Santé OneUptime**, et active **Envoyer la télémétrie de OneUptime lui-même**. L'interrupteur crée ces éléments, ou retrouve ceux qu'il a créés auparavant :
 
 - Un projet, **OneUptime (this instance)**, dont le propriétaire est l'administrateur principal qui l'a activé.
 - Une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server dans ce projet, avec laquelle les services de OneUptime envoient leur télémétrie.

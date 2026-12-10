@@ -270,8 +270,6 @@ const HELD: Readonly<Record<string, Held>> = {
   "App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacity.tsx": {
     wholeBytesRule: "scaled >= 10 || exponent === 0 ? 0 : 1",
   },
-  "App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary.tsx":
-    { wholeBytesRule: "scaled >= 10 || exponent === 0 ? 0 : 1" },
   "App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceHealthLogs.tsx": {
     wholeBytesRule: "scaled >= 10 || exponent === 0 ? 0 : 1",
   },

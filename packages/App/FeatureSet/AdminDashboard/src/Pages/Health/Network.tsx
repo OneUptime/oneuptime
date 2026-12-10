@@ -6,7 +6,7 @@ import { FindingRow } from "./InstallationHealthSummary";
 import {
   NETWORK_CHECK_API_ROUTE,
   NETWORK_CHECK_COPY,
-} from "./NetworkCheckCard";
+} from "./NetworkCheckWords";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";

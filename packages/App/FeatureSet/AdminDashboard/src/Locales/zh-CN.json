@@ -2727,7 +2727,7 @@
   "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.": "为工作进程分配更多内存和 CPU，并在应用的日志中查找反复失败的任务。",
   "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}": "最近 15 分钟内，{{queue}} 队列中有 {{failures}}。最近一个失败的任务 {{job}} 出错：{{reason}}",
   "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}": "最近 15 分钟内，{{queue}} 队列中有 {{failures}}，{{queues}} 中的任务也在持续失败。最近一个失败的任务 {{job}} 出错：{{reason}}",
-  "Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "在 OneUptime 健康状况中查看任务失败的原因，或在处理这些队列的服务器的日志中查看，每次失败都会记录为 \"Queue job failed\"。修复错误所指出的问题，例如拒绝 OneUptime 的邮件服务器或 webhook。",
+  "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "在 OneUptime 健康状况的后台队列页面上的“失败的后台任务”下查看任务失败的原因，或在处理这些队列的服务器的日志中查看，每次失败都会记录为 \"Queue job failed\"。修复错误所指出的问题，例如拒绝 OneUptime 的邮件服务器或 webhook。",
   "{{count}} jobs failed": "{{count}} 个任务失败",
   "{{count}} jobs failed_one": "{{count}} 个任务失败",
   "Queue workers": "队列工作进程",

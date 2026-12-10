@@ -36,8 +36,8 @@ import { withNumbersKeptWithUnits } from "../../../Types/NoBreakSpaces";
  *
  * This draws the real pages, with i18next set up as the Admin's, in English,
  * German, Arabic and Persian: each reads its words from that language's
- * file, and none of the English is left. The page chrome, the feedback
- * reads and the ClickHouse summary (which fetches) are stand-ins.
+ * file, and none of the English is left. The page chrome and the feedback
+ * reads are stand-ins.
  */
 
 jest.setTimeout(60000);
@@ -88,74 +88,10 @@ jest.mock("../../../UI/Components/Page/Page", () => {
   };
 });
 
-// The cards above the tools fetch from the server: not what is read here.
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary",
-  () => {
-    const react: typeof React = jest.requireActual("react") as typeof React;
-
-    return {
-      __esModule: true,
-      default: () => {
-        return react.createElement("div", {
-          "data-testid": "clickhouse-capacity-summary",
-        });
-      },
-    };
-  },
-);
-
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary",
-  () => {
-    const react: typeof React = jest.requireActual("react") as typeof React;
-
-    return {
-      __esModule: true,
-      default: () => {
-        return react.createElement("div", {
-          "data-testid": "visitor-addresses-summary",
-        });
-      },
-    };
-  },
-);
-
-// The background jobs that failed (#12932) are read from the server too.
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/BackgroundJobFailuresSummary",
-  () => {
-    const react: typeof React = jest.requireActual("react") as typeof React;
-
-    return {
-      __esModule: true,
-      default: () => {
-        return react.createElement("div", {
-          "data-testid": "background-job-failures-summary",
-        });
-      },
-    };
-  },
-);
-
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
-  () => {
-    const react: typeof React = jest.requireActual("react") as typeof React;
-
-    return {
-      __esModule: true,
-      default: () => {
-        return react.createElement("div", {
-          "data-testid": "receiving-history-summary",
-        });
-      },
-    };
-  },
-);
-
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
-import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import MonitorOneUptimeLine, {
+  MONITOR_ONEUPTIME_COPY,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeLine";
 import EnterpriseHealthUpgrade, {
   ENTERPRISE_HEALTH_NOTE_DESCRIPTION,
   ENTERPRISE_HEALTH_NOTE_LINK,
@@ -407,16 +343,41 @@ const NOTE_WORDS: Array<string> = [
   ENTERPRISE_HEALTH_NOTE_LINK,
 ];
 
+// The landing page's line about watching OneUptime from outside it (#13558).
+const MONITOR_WORDS: Array<string> = [
+  MONITOR_ONEUPTIME_COPY.title,
+  MONITOR_ONEUPTIME_COPY.description,
+  MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
+  MONITOR_ONEUPTIME_COPY.readTheGuide,
+];
+
 describe.each(LANGUAGES)(
   "Admin Dashboard > Health, in %s",
   (language: string) => {
-    test("the every-edition part draws no grid of tools: the side menu is the way to them", async () => {
-      await drawIn(language, <CommunityHealthOverview />);
+    test("the line about watching OneUptime from outside it reads in the language, with its two links and no grid of tools", async () => {
+      await drawIn(language, <MonitorOneUptimeLine isBillingEnabled={false} />);
 
+      const line: HTMLElement = screen.getByTestId("monitor-oneuptime-line");
+
+      expect(line).toHaveTextContent(
+        wordIn(language, MONITOR_ONEUPTIME_COPY.title),
+      );
+      expect(line).toHaveTextContent(
+        wordIn(language, MONITOR_ONEUPTIME_COPY.description),
+      );
+      expect(
+        Array.from(line.querySelectorAll("a")).map(
+          (link: HTMLAnchorElement): string => {
+            return link.textContent || "";
+          },
+        ),
+      ).toEqual([
+        wordIn(language, MONITOR_ONEUPTIME_COPY.monitorThisOneUptime),
+        wordIn(language, MONITOR_ONEUPTIME_COPY.readTheGuide),
+      ]);
       expect(
         screen.queryByText(wordIn(language, "Available on every edition")),
       ).toBeNull();
-      expect(document.querySelectorAll("a")).toHaveLength(0);
     });
 
     test("the Enterprise note and the upgrade card's benefits read in the language", async () => {
@@ -478,6 +439,7 @@ describe("the words drawn are each language's own", () => {
     for (const key of [
       ...FEEDBACK_WORDS,
       ...NOTE_WORDS,
+      ...MONITOR_WORDS,
       "Available on every edition",
     ]) {
       for (const language of ["de", "ar", "fa"]) {

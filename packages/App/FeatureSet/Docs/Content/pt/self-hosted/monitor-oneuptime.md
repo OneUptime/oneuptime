@@ -35,7 +35,7 @@ O OneUptime envia os traces, as métricas e os logs dele por OTLP para o endpoin
 
 ## Enviar para este OneUptime
 
-Num OneUptime auto-hospedado, uma opção envia a telemetria dele para um projeto próprio, sem mudar o `config.env` nem os values do Helm, e sem reinício. Um administrador mestre abre **Admin Dashboard → Configurações → Servidor → Monitorar este OneUptime**, que o cartão **Monitorar o OneUptime** de **Integridade do OneUptime** também abre, e ativa **Enviar a telemetria do próprio OneUptime**. Isso cria estes itens, ou encontra de novo os que criou antes:
+Num OneUptime auto-hospedado, uma opção envia a telemetria dele para um projeto próprio, sem mudar o `config.env` nem os values do Helm, e sem reinício. Um administrador mestre abre **Admin Dashboard → Configurações → Servidor → Monitorar este OneUptime**, que a linha **Monitorar o OneUptime** no rodapé da **Integridade do OneUptime** também abre, e ativa **Enviar a telemetria do próprio OneUptime**. Isso cria estes itens, ou encontra de novo os que criou antes:
 
 - Um projeto, **OneUptime (this instance)**, de propriedade do administrador mestre que ativou a opção.
 - Uma [chave de ingestão](/docs/telemetry/ingestion-keys) de servidor nele, com a qual os serviços do OneUptime enviam.

@@ -96,17 +96,17 @@ const EnterpriseHealthUpgrade: FunctionComponent<ComponentProps> = (
 
 /*
  * The compact version, for the Health landing page on the Community Edition:
- * the page itself is useful there (what needs attention, ClickHouse
- * capacity), so the Enterprise part is one quiet line at its end (#12795),
- * with a link to read more. Not a card, and no button: the page's one
- * button is What needs attention's Re-check.
+ * the page itself is useful there (what needs attention), so the
+ * Enterprise part is one quiet line in its footer (#12795, #13558), with a
+ * link to read more. Not a card, and no button: the page's one button is
+ * What needs attention's Re-check.
  */
 export const EnterpriseHealthNote: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
 
   return (
     <p
-      className="mt-6 text-sm text-gray-500"
+      className="break-words text-sm text-gray-500"
       data-testid="enterprise-health-note"
     >
       {translator.translateTemplate(ENTERPRISE_HEALTH_NOTE_DESCRIPTION)}{" "}

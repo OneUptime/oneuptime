@@ -7,13 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -26,13 +20,14 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *
  * That docs page turns on the telemetry OneUptime sends about itself, says
  * where to send it, and lists every metric and the alerts to start from. The
- * Health landing page of every edition ends with a card that opens it:
+ * Health landing page of every edition ends with a quiet line that opens it
+ * (#13558), where a card with two buttons stood:
  *
- *   - titled as the docs page is, with a line that says what the page
- *     covers, and a button that opens it in a new tab;
+ *   - titled as the docs page is, with what that page covers, and a link
+ *     that opens it in a new tab;
  *   - the page it opens is one the docs serve;
- *   - on the landing page whatever the other cards answer, since it reads
- *     nothing itself;
+ *   - in the landing page's footer whatever the server answers, since it
+ *     reads nothing itself;
  *   - with its words in every language the Admin Dashboard speaks.
  *
  * The admin API is a stand-in; the locale files and the docs page are the
@@ -55,19 +50,35 @@ jest.mock("../../../UI/Utils/API/API", () => {
   };
 });
 
-import MonitorOneUptimeCard, {
+// The page's frame: what is in it is what is read here.
+jest.mock("../../../UI/Components/Page/Page", () => {
+  const react: typeof import("react") = jest.requireActual(
+    "react",
+  ) as typeof import("react");
+
+  return {
+    __esModule: true,
+    default: (props: { children?: React.ReactNode }): ReactElement => {
+      return react.createElement(
+        "main",
+        { "data-testid": "page" },
+        props.children,
+      );
+    },
+  };
+});
+
+import MonitorOneUptimeLine, {
   MONITOR_ONEUPTIME_COPY,
   MONITOR_ONEUPTIME_GUIDE,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeCard";
-import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeLine";
+import HealthLanding from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import { withNoBreakSpacesInLocale } from "../../../Types/NoBreakSpaces";
-import Navigation from "../../../UI/Utils/Navigation";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
-import type { SpyInstance } from "jest-mock";
 
 const APP_DIR: string = path.join(__dirname, "..", "..", "..", "..", "App");
 
@@ -88,7 +99,7 @@ const DOCS_CONTENT_DIR: string = path.join(
 
 const DOCS_PREFIX: string = "/docs/";
 
-// Every sentence the card looks up, by its English key.
+// Every sentence the line looks up, by its English key.
 const SENTENCES: Array<string> = [
   MONITOR_ONEUPTIME_COPY.title,
   MONITOR_ONEUPTIME_COPY.description,
@@ -145,18 +156,12 @@ function docsPageFile(docsPath: string): string {
   );
 }
 
-// Each window.open the test sees, with its arguments.
-function watchWindowOpen(): Array<Array<unknown>> {
-  const opened: Array<Array<unknown>> = [];
-
-  jest
-    .spyOn(window, "open")
-    .mockImplementation((...args: Array<unknown>): null => {
-      opened.push(args);
-      return null;
-    });
-
-  return opened;
+// The line's links, by their words.
+function linkNamed(name: string): HTMLElement {
+  return within(screen.getByTestId("monitor-oneuptime-line")).getByRole(
+    "link",
+    { name: name },
+  );
 }
 
 beforeEach(() => {
@@ -169,14 +174,14 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("the Monitor OneUptime card", () => {
+describe("the Monitor OneUptime line", () => {
   test("is titled as the docs page is, and says what that page covers", async () => {
-    await renderIn("en", <MonitorOneUptimeCard />);
+    await renderIn("en", <MonitorOneUptimeLine />);
 
-    expect(screen.getByText(MONITOR_ONEUPTIME_COPY.title)).toBeInTheDocument();
-    expect(
-      screen.getByText(MONITOR_ONEUPTIME_COPY.description),
-    ).toBeInTheDocument();
+    const line: HTMLElement = screen.getByTestId("monitor-oneuptime-line");
+
+    expect(line).toHaveTextContent(MONITOR_ONEUPTIME_COPY.title);
+    expect(line).toHaveTextContent(MONITOR_ONEUPTIME_COPY.description);
 
     const page: string = fs.readFileSync(
       docsPageFile(MONITOR_ONEUPTIME_GUIDE),
@@ -187,87 +192,76 @@ describe("the Monitor OneUptime card", () => {
   });
 
   test("opens the docs page in a new tab", async () => {
-    const opened: Array<Array<unknown>> = watchWindowOpen();
+    await renderIn("en", <MonitorOneUptimeLine />);
 
-    await renderIn("en", <MonitorOneUptimeCard />);
+    const guide: HTMLElement = linkNamed(MONITOR_ONEUPTIME_COPY.readTheGuide);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: MONITOR_ONEUPTIME_COPY.readTheGuide }),
-    );
-
-    expect(opened).toEqual([[MONITOR_ONEUPTIME_GUIDE, "_blank"]]);
+    expect(guide).toHaveAttribute("href", MONITOR_ONEUPTIME_GUIDE);
+    expect(guide).toHaveAttribute("target", "_blank");
     expect(MONITOR_ONEUPTIME_GUIDE).toBe("/docs/self-hosted/monitor-oneuptime");
     expect(fs.existsSync(docsPageFile(MONITOR_ONEUPTIME_GUIDE))).toBe(true);
   });
 
   test("asks the server nothing", async () => {
-    await renderIn("en", <MonitorOneUptimeCard />);
+    await renderIn("en", <MonitorOneUptimeLine />);
 
     expect(mockGet).not.toHaveBeenCalled();
   });
 
   // #12833: a project on this server watches it, set up in one click.
-  test("on a self-hosted OneUptime, opens Settings > Monitor This OneUptime", async () => {
-    const navigate: SpyInstance<typeof Navigation.navigate> = jest
-      .spyOn(Navigation, "navigate")
-      .mockImplementation((): void => {
-        return;
-      });
+  test("on a self-hosted OneUptime, opens Settings > Monitor This OneUptime, in the same tab", async () => {
+    await renderIn("en", <MonitorOneUptimeLine isBillingEnabled={false} />);
 
-    await renderIn("en", <MonitorOneUptimeCard isBillingEnabled={false} />);
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
-      }),
+    const settings: HTMLElement = linkNamed(
+      MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
     );
 
-    expect(navigate).toHaveBeenCalledTimes(1);
-    expect(String(navigate.mock.calls[0]![0])).toBe(
+    expect(settings).toHaveAttribute(
+      "href",
       RouteMap[PageMap.SETTINGS_SELF_MONITORING]!.toString(),
     );
+    expect(settings).not.toHaveAttribute("target");
   });
 
   test("on OneUptime Cloud, which its own team watches, offers only the guide", async () => {
-    await renderIn("en", <MonitorOneUptimeCard isBillingEnabled={true} />);
+    await renderIn("en", <MonitorOneUptimeLine isBillingEnabled={true} />);
 
     expect(
-      screen.queryByRole("button", {
-        name: MONITOR_ONEUPTIME_COPY.monitorThisOneUptime,
-      }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: MONITOR_ONEUPTIME_COPY.readTheGuide }),
-    ).toBeInTheDocument();
+      within(screen.getByTestId("monitor-oneuptime-line")).getAllByRole("link"),
+    ).toEqual([linkNamed(MONITOR_ONEUPTIME_COPY.readTheGuide)]);
   });
 });
 
 describe("the Health landing page of every edition", () => {
-  test("shows the card, which opens the docs page", async () => {
-    const opened: Array<Array<unknown>> = watchWindowOpen();
+  test("ends with the line, in its footer, which opens the docs page", async () => {
+    await renderIn("en", <HealthLanding />);
 
-    await renderIn("en", <CommunityHealthOverview />);
+    const footer: HTMLElement = screen.getByTestId("health-landing-footer");
 
-    expect(screen.getByText(MONITOR_ONEUPTIME_COPY.title)).toBeInTheDocument();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: MONITOR_ONEUPTIME_COPY.readTheGuide }),
+    expect(
+      within(footer).getByTestId("monitor-oneuptime-line"),
+    ).toBeInTheDocument();
+    expect(linkNamed(MONITOR_ONEUPTIME_COPY.readTheGuide)).toHaveAttribute(
+      "href",
+      MONITOR_ONEUPTIME_GUIDE,
     );
-
-    expect(opened).toEqual([[MONITOR_ONEUPTIME_GUIDE, "_blank"]]);
+    // Nothing of the page comes after its footer.
+    expect(screen.getByTestId("page").lastElementChild).toBe(footer);
   });
 
   test("shows it when the server answers nothing at all", async () => {
     mockGet.mockReset();
     mockGet.mockRejectedValue(new Error("The server could not be reached."));
 
-    await renderIn("en", <CommunityHealthOverview />);
+    await renderIn("en", <HealthLanding />);
 
-    expect(screen.getByText(MONITOR_ONEUPTIME_COPY.title)).toBeInTheDocument();
+    expect(screen.getByTestId("monitor-oneuptime-line")).toHaveTextContent(
+      MONITOR_ONEUPTIME_COPY.title,
+    );
   });
 });
 
-describe("the card in every language", () => {
+describe("the line in every language", () => {
   test("English has every key, as written", () => {
     const english: Locale = readLocale("en");
 
@@ -296,27 +290,26 @@ describe("the card in every language", () => {
   test.each([...ADMIN_DASHBOARD_LANGUAGES])(
     "renders in %s",
     async (locale: string) => {
-      // As the card draws them: French's marks kept with their words.
+      // As the line draws them: French's marks kept with their words.
       const entries: Locale = withNoBreakSpacesInLocale({
         locale: readLocale(locale),
         language: locale,
         english: readLocale("en"),
       }) as Locale;
+      const wordOf: (key: string) => string = (key: string): string => {
+        return String(entries[key]).replace(/\s+/g, " ");
+      };
 
-      await renderIn(locale, <MonitorOneUptimeCard />);
+      await renderIn(locale, <MonitorOneUptimeLine isBillingEnabled={false} />);
 
+      expect(screen.getByTestId("monitor-oneuptime-line")).toHaveTextContent(
+        wordOf(MONITOR_ONEUPTIME_COPY.title),
+      );
       expect(
-        screen.getByText(
-          String(entries[MONITOR_ONEUPTIME_COPY.title]).replace(/\s+/g, " "),
-        ),
+        linkNamed(wordOf(MONITOR_ONEUPTIME_COPY.readTheGuide)),
       ).toBeInTheDocument();
       expect(
-        screen.getByRole("button", {
-          name: String(entries[MONITOR_ONEUPTIME_COPY.readTheGuide]).replace(
-            /\s+/g,
-            " ",
-          ),
-        }),
+        linkNamed(wordOf(MONITOR_ONEUPTIME_COPY.monitorThisOneUptime)),
       ).toBeInTheDocument();
     },
   );

@@ -821,7 +821,6 @@ describe("a number code joins to its unit keeps it on its line", () => {
     for (const file of [
       "packages/App/FeatureSet/Dashboard/src/Pages/IoT/View/Devices.tsx",
       "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacity.tsx",
-      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary.tsx",
       "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceHealthLogs.tsx",
       "packages/App/FeatureSet/StatusPage/src/Utils/LiveRefresh.ts",
       "packages/Common/Server/Utils/HostCollector/HostCollectorConfigPolicy.ts",

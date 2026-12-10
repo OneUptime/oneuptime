@@ -12,6 +12,7 @@ import HealthPage from "./HealthPage";
 import HistoryPeriodRow from "./HistoryPeriodRow";
 import { getReaderValues } from "./InstallationHealthSummary";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
+import ReceivingHistorySummary from "./ReceivingHistorySummary";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -55,6 +56,10 @@ import React, {
  * started, with its version, each version change, each save of server
  * settings and each migration run. A period that began within 2 hours
  * after a version change, a settings change or a migration run says so.
+ *
+ * Under them, when OneUptime was not receiving data and the telemetry it
+ * lost in the last 7 days (ReceivingHistorySummary, #12761): a record of
+ * the past, like the rest of the page (#13558).
  */
 
 export const HISTORY_PAGE_COPY: {
@@ -255,6 +260,7 @@ const HealthHistory: FunctionComponent = (): ReactElement => {
           )}
         </div>
       </Card>
+      <ReceivingHistorySummary />
     </HealthPage>
   );
 };
