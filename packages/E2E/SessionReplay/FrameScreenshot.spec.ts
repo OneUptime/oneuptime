@@ -2942,16 +2942,14 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
         element.scrollIntoView({ block: "start" });
       });
 
-    const [stage, urlBar] = (await boxesInOneFrame([
+    const play: Locator = page.getByTestId("replay-overlay-paused");
+    const [stage, urlBar, playBox, dockBox, pillBox] = (await boxesInOneFrame([
       page.getByTestId("replay-stage-container"),
       page.getByTestId("replay-url-bar"),
-    ])) as [FrameBox, FrameBox];
-    const play: Locator = page.getByTestId("replay-overlay-paused");
-    const [playBox, dockBox, pillBox] = (await boxesInOneFrame([
       play,
       dock(page),
       pill,
-    ])) as [FrameBox, FrameBox, FrameBox];
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
     /* On the stage, on every side, with the dock. */
     expectWithin(pillBox, stage, "the pill on the stage");
@@ -3026,14 +3024,17 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
       `Copied to clipboard: ${sizeDetail(await devicePixelRatio(page))}`,
     );
 
-    const [copyPillBox, dockBox] = (await boxesInOneFrame([
-      pill,
-      dock(page),
-    ])) as [FrameBox, FrameBox];
+    const [copyPillBox, copyStage, copyPlayBox, copyDockBox] =
+      (await boxesInOneFrame([
+        pill,
+        page.getByTestId("replay-stage-container"),
+        play,
+        dock(page),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
-    expectWithin(copyPillBox, stage, "the copy pill on the stage");
-    expect(overlaps(copyPillBox, playBox)).toBe(false);
-    expect(overlaps(copyPillBox, dockBox)).toBe(false);
+    expectWithin(copyPillBox, copyStage, "the copy pill on the stage");
+    expect(overlaps(copyPillBox, copyPlayBox)).toBe(false);
+    expect(overlaps(copyPillBox, copyDockBox)).toBe(false);
 
     /* Its Dismiss closes it and hands the focus back to Copy. */
     await page.getByTestId("replay-screenshot-preview-dismiss").click();
