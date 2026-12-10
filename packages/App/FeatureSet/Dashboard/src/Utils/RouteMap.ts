@@ -742,6 +742,7 @@ export const HostRoutePath: Dictionary<string> = {
   [PageMap.HOST_ARCHIVED]: `archived`,
   [PageMap.HOST_COLLECTOR_CONFIGS]: `collector-configs`,
   [PageMap.HOST_COLLECTOR_CONFIG_VIEW]: `collector-configs/${RouteParams.ModelID}`,
+  [PageMap.HOST_CREDENTIAL_PROFILES]: `credential-profiles`,
 };
 
 export const ServerlessRoutePath: Dictionary<string> = {
@@ -7231,6 +7232,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HOST_COLLECTOR_CONFIG_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/host/${
       HostRoutePath[PageMap.HOST_COLLECTOR_CONFIG_VIEW]
+    }`,
+  ),
+
+  [PageMap.HOST_CREDENTIAL_PROFILES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/host/${
+      HostRoutePath[PageMap.HOST_CREDENTIAL_PROFILES]
     }`,
   ),
 
