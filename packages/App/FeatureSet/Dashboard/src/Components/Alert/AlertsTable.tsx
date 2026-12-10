@@ -45,7 +45,11 @@ import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertStateUtil from "../../Utils/AlertState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import buildAffectedResourcesFacet from "../AffectedResources/buildAffectedResourcesFacet";
-import { getAffectedResourcesExportValue } from "../AffectedResources/AffectedResourceNames";
+import {
+  getAffectedResourcesExportValue,
+  getPreferredAffectedResourceKeys,
+  hasConcreteAffectedResources,
+} from "../AffectedResources/AffectedResourceNames";
 import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners, {
   ResourceFacet,
@@ -160,14 +164,16 @@ type GetAlertAffectedResourcesFunction = (
 
 /*
  * What an alert's Affected Resources names, for its cell and its CSV alike:
- * the monitor the alert is about first, as on the overview's Affected
- * Resources card, then everything else linked to it.
+ * concrete affected resources (hosts, network devices, clusters, databases,
+ * cloud resources, services, SLOs) when any are linked — omitting the
+ * triggering monitor so single-CI alerts don't look duplicated beside their
+ * monitor — and falling back to the alert's monitor when no concrete resource
+ * is linked (standalone Website, API, Ping or Synthetic monitors).
  */
 export const getAlertAffectedResources: GetAlertAffectedResourcesFunction = (
   alert: Alert,
 ): AffectedResourcesCellProps => {
   return {
-    monitors: alert.monitor ? [alert.monitor] : [],
     hosts: alert.hosts || [],
     networkDevices: alert.networkDevices || [],
     kubernetesClusters: alert.kubernetesClusters || [],
@@ -185,6 +191,10 @@ export const getAlertAffectedResources: GetAlertAffectedResourcesFunction = (
     cloudResources: alert.cloudResources || [],
     services: alert.services || [],
     serviceLevelObjectives: alert.serviceLevelObjectives || [],
+    monitors:
+      !hasConcreteAffectedResources(alert) && alert.monitor
+        ? [alert.monitor]
+        : [],
   };
 };
 
@@ -621,6 +631,9 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...alertExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -1126,10 +1139,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 projectId: true,
               },
               /*
-               * The monitor the alert is about, listed first, as on the
-               * overview's Affected Resources card. The list has no Monitor
-               * column: this is where a row names its monitor. A secondary
-               * key, so hosts stays the column's primary field; the table's
+               * The monitor the alert is about, used as fallback in Affected
+               * Resources when no concrete infrastructure, service or SLO is
+               * linked. The list has no Monitor column. Declared as a secondary
+               * key so hosts stays the column's primary field; the table's
                * relation select asks for it on every read
                * (getRelationSelectFromColumns).
                */
@@ -1144,7 +1157,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
 
             getElement: (item: Alert): ReactElement => {
               return (
-                <AffectedResourcesCell {...getAlertAffectedResources(item)} />
+                <AffectedResourcesCell
+                  {...getAlertAffectedResources(item)}
+                  preferredResourceKeys={preferredAffectedResourceKeys}
+                />
               );
             },
             /*

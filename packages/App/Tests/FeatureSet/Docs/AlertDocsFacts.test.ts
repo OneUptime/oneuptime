@@ -473,7 +473,7 @@ describe("the overview's side menu table is the Alerts side menu", () => {
     );
     expect(columns).not.toContain("Monitor");
     expect(columnsPart).toContain(
-      "**Affected Resources** (the alert's monitor first)",
+      "**Affected Resources** (linked infrastructure or services, or the alert's monitor if none are linked)",
     );
 
     // In the order the list offers them (RowActionsAudit).
@@ -564,7 +564,7 @@ describe("the overview's side menu table is the Alerts side menu", () => {
     expect(rowSentence).toContain("**Assign to Me** until you own it");
   });
 
-  it("says Affected Resources names the alert's monitor first, as the list draws it", () => {
+  it("says Affected Resources shows linked infrastructure or services and falls back to the alert's monitor, as the list draws it", () => {
     const alertsTable: string = readDashboardSource(
       "Components/Alert/AlertsTable.tsx",
     );
@@ -574,28 +574,24 @@ describe("the overview's side menu table is the Alerts side menu", () => {
     const listSentence: string = paragraphAfter(table, "The list shows ");
 
     expect(listSentence).toContain(
-      "**Affected Resources** (the alert's monitor first)",
+      "**Affected Resources** (linked infrastructure or services, or the alert's monitor if none are linked)",
     );
 
-    // The list hands the cell the alert's monitor ahead of the rest...
-    const monitorAt: number = alertsTable.indexOf(
-      "monitors: alert.monitor ? [alert.monitor] : [],",
+    // The list treats the alert's monitor as fallback when concrete resources are absent...
+    expect(alertsTable).toContain(
+      "!hasConcreteAffectedResources(alert) && alert.monitor",
     );
 
-    expect(monitorAt).toBeGreaterThan(-1);
-    expect(monitorAt).toBeLessThan(
-      alertsTable.indexOf("hosts: alert.hosts || [],"),
+    // ...and the cell lists concrete resources ahead of monitors.
+    const hostsListedAt: number = cell.indexOf(
+      "for (const host of props.hosts || [])",
     );
-
-    // ...and the cell lists monitors before anything else.
     const monitorsListedAt: number = cell.indexOf(
       "for (const monitor of props.monitors || [])",
     );
 
-    expect(monitorsListedAt).toBeGreaterThan(-1);
-    expect(monitorsListedAt).toBeLessThan(
-      cell.indexOf("for (const host of props.hosts || [])"),
-    );
+    expect(hostsListedAt).toBeGreaterThan(-1);
+    expect(monitorsListedAt).toBeGreaterThan(hostsListedAt);
   });
 });
 
