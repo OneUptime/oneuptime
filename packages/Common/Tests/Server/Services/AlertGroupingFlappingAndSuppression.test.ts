@@ -54,7 +54,6 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { SpyInstance } from "jest-mock";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -216,9 +215,8 @@ describe("AlertGroupingEngineService: monitorType and groupBySeriesFingerprint (
   });
 
   test("loads monitorType via MonitorService when no cache is supplied", async () => {
-    const findMonitor: SpyInstance<typeof MonitorService.findOneById> = jest
-      .spyOn(MonitorService, "findOneById")
-      .mockResolvedValue({
+    const findMonitor: jest.SpiedFunction<typeof MonitorService.findOneById> =
+      jest.spyOn(MonitorService, "findOneById").mockResolvedValue({
         monitorType: MonitorType.Ping,
       } as unknown as Monitor);
 
@@ -311,11 +309,12 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
     jest
       .spyOn(AlertEpisodeMemberService, "countBy")
       .mockResolvedValue(new PositiveNumber(3));
-    const updateSpy: SpyInstance<typeof AlertEpisodeService.updateOneById> =
-      jest
-        .spyOn(AlertEpisodeService, "updateOneById")
-        .mockResolvedValue(undefined as never);
-    const feedSpy: SpyInstance<
+    const updateSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.updateOneById
+    > = jest
+      .spyOn(AlertEpisodeService, "updateOneById")
+      .mockResolvedValue(undefined as never);
+    const feedSpy: jest.SpiedFunction<
       typeof AlertEpisodeFeedService.createAlertEpisodeFeedItem
     > = jest
       .spyOn(AlertEpisodeFeedService, "createAlertEpisodeFeedItem")
@@ -388,10 +387,11 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
       .mockResolvedValueOnce(new PositiveNumber(2))
       .mockResolvedValueOnce(new PositiveNumber(3));
 
-    const reopenSpy: SpyInstance<typeof AlertEpisodeService.reopenEpisode> =
-      jest
-        .spyOn(AlertEpisodeService, "reopenEpisode")
-        .mockResolvedValue(undefined);
+    const reopenSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.reopenEpisode
+    > = jest
+      .spyOn(AlertEpisodeService, "reopenEpisode")
+      .mockResolvedValue(undefined);
     jest
       .spyOn(AlertEpisodeService, "updateOneById")
       .mockResolvedValue(undefined as never);
@@ -445,15 +445,16 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
     jest
       .spyOn(AlertStateService, "getCreatedAlertStateId")
       .mockResolvedValue(createdStateId);
-    const changeStateSpy: SpyInstance<
+    const changeStateSpy: jest.SpiedFunction<
       typeof AlertEpisodeService.changeEpisodeState
     > = jest
       .spyOn(AlertEpisodeService, "changeEpisodeState")
       .mockResolvedValue(undefined);
-    const updateSpy: SpyInstance<typeof AlertEpisodeService.updateOneById> =
-      jest
-        .spyOn(AlertEpisodeService, "updateOneById")
-        .mockResolvedValue(undefined as never);
+    const updateSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.updateOneById
+    > = jest
+      .spyOn(AlertEpisodeService, "updateOneById")
+      .mockResolvedValue(undefined as never);
 
     await AlertEpisodeService.reopenEpisode(EPISODE_ID, undefined, "Flapping", {
       notifyOwners: false,
@@ -590,17 +591,17 @@ describe("AlertService: suppressAlertNotifications when grouped (#13248)", () =>
       )
       .mockResolvedValue(true);
 
-    const casSpy: SpyInstance<
+    const casSpy: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     > = jest
       .spyOn(AlertService, "compareAndSetColumnsByIdWithoutHooks")
       .mockResolvedValue(true);
-    const executePolicySpy: SpyInstance<
+    const executePolicySpy: jest.SpiedFunction<
       typeof OnCallDutyPolicyService.executePolicy
     > = jest
       .spyOn(OnCallDutyPolicyService, "executePolicy")
       .mockResolvedValue(undefined);
-    const workspaceOpsSpy: SpyInstance<
+    const workspaceOpsSpy: jest.SpiedFunction<
       (...a: Array<unknown>) => Promise<unknown>
     > = jest
       .spyOn(
@@ -611,27 +612,29 @@ describe("AlertService: suppressAlertNotifications when grouped (#13248)", () =>
         "handleAlertWorkspaceOperationsAsync",
       )
       .mockResolvedValue([]);
-    const videoCallSpy: SpyInstance<
+    const videoCallSpy: jest.SpiedFunction<
       typeof VideoCallRuleExecutor.startCallsForAlert
     > = jest
       .spyOn(VideoCallRuleExecutor, "startCallsForAlert")
       .mockResolvedValue(undefined);
-    const reminderSpy: SpyInstance<(...a: Array<unknown>) => Promise<unknown>> =
-      jest
-        .spyOn(
-          AlertService as unknown as Record<
-            string,
-            (...a: Array<unknown>) => Promise<unknown>
-          >,
-          "refreshReminderSchedule",
-        )
-        .mockResolvedValue(undefined);
+    const reminderSpy: jest.SpiedFunction<
+      (...a: Array<unknown>) => Promise<unknown>
+    > = jest
+      .spyOn(
+        AlertService as unknown as Record<
+          string,
+          (...a: Array<unknown>) => Promise<unknown>
+        >,
+        "refreshReminderSchedule",
+      )
+      .mockResolvedValue(undefined);
 
     jest.spyOn(AlertService, "findOneById").mockResolvedValue(alert);
-    const feedSpy: SpyInstance<typeof AlertFeedService.createAlertFeedItem> =
-      jest
-        .spyOn(AlertFeedService, "createAlertFeedItem")
-        .mockResolvedValue(undefined as never);
+    const feedSpy: jest.SpiedFunction<
+      typeof AlertFeedService.createAlertFeedItem
+    > = jest
+      .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue(undefined as never);
 
     await (
       AlertService as unknown as {
