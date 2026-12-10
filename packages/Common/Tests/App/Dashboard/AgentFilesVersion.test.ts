@@ -114,6 +114,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * bounded exporter compression/retry/queue (#11752).
    * 0.165.3: the collector's container memory limit and GOMEMLIMIT (#12456).
    * 0.166.0: collector 0.166.0 (#10655), and its version starts again.
+   * 0.166.1: AI agent image tag pinned to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
    */
   {
     kind: AgentKind.DatabaseAgent,
@@ -122,8 +123,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DatabaseAgent/docker-compose.yml",
       "agents/DatabaseAgent/configs",
     ],
-    version: "0.166.0",
-    digest: "b332e3c89e97bbcb67bd1489f77bd13596883105af015dcfc19451a022b8a8c7",
+    version: "0.166.1",
+    digest: "f12e0a945892c65e80c1af9d1c12e0c354bfe321696b2f47e39a75ddcd3125a3",
   },
   /*
    * The Proxmox, OpenStack, Ceph and VMware agents' compose files (and
@@ -138,6 +139,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * and queue bounded, and the collector's container memory limit and
    * GOMEMLIMIT (#12456): Proxmox's and Ceph's 0.165.1, VMware's 0.165.2.
    * Then collector 0.166.0 (#10655), and each one's version starts again.
+   * Then 0.166.1: AI agent image tag pinned to ONEUPTIME_AI_AGENT_IMAGE_TAG
+   * (#13276).
    */
   {
     kind: AgentKind.ProxmoxAgent,
@@ -146,8 +149,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/ProxmoxAgent/docker-compose.yml",
       "agents/ProxmoxAgent/otel-collector-config.yaml",
     ],
-    version: "0.166.0",
-    digest: "a1a8e8052822ee382ac4b036ac2ad5fba8436dd79fe14b2af7ea03e6c9bcf9cb",
+    version: "0.166.1",
+    digest: "d6be159732cfdf81d76e7601b776b34139cee9a5bb54737a96eb85eb1e016b38",
   },
   /*
    * The logs and traces profiles' compose files and collector configs, on
@@ -161,6 +164,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * 0.165.4: the main collector the first thing the kernel stops should it
    * outgrow the machine (oom_score_adj, #12617).
    * 0.166.0: collector 0.166.0 (#10655), and its version starts again.
+   * 0.166.1: AI agent image tag pinned to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
    */
   {
     kind: AgentKind.OpenStackAgent,
@@ -174,8 +178,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/docker-compose.traces.yml",
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
-    version: "0.166.0",
-    digest: "2ed93010cd5b67030a4b9e467843e63b80b1ee7b16ae06df311445eccb78b9dd",
+    version: "0.166.1",
+    digest: "c11339821ab2e82c4d9271a8c1b4e6decce0fbff3171656071112362a775b790",
   },
   {
     kind: AgentKind.CephAgent,
@@ -184,8 +188,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/CephAgent/docker-compose.yml",
       "agents/CephAgent/otel-collector-config.yaml",
     ],
-    version: "0.166.0",
-    digest: "2b3c699aa22bd83065e4b11ca796394d5756da50d364f31dfcf9a48bb99a1019",
+    version: "0.166.1",
+    digest: "6306b852e3bb26d5706f1fd66b6baec97148bde3a61d7a184366d92c08209f7d",
   },
   {
     kind: AgentKind.VMwareAgent,
@@ -194,8 +198,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/VMwareAgent/docker-compose.yml",
       "agents/VMwareAgent/otel-collector-config.yaml",
     ],
-    version: "0.166.0",
-    digest: "8c17370558a38c55fdc12227b9543325c72935d467cb840d0c91fcfa8666d20a",
+    version: "0.166.1",
+    digest: "667de451b4bfc0a926744840cabdd0f2ca591b74505fbd823fb6f761b76bed00",
   },
   /*
    * 0.165.1: NetApp ONTAP, Dell PowerStore and Dell PowerScale beside Pure
@@ -247,6 +251,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * second, the exporter's retries and queue bounded, and the collector's
    * container memory limit and GOMEMLIMIT (#12456).
    * 0.166.0: collector 0.166.0 (#10655), and its version starts again.
+   * 0.166.1: AI agent image tag pinned to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
    */
   {
     kind: AgentKind.XcpNgAgent,
@@ -255,8 +260,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/XcpNgAgent/docker-compose.yml",
       "agents/XcpNgAgent/otel-collector-config.yaml",
     ],
-    version: "0.166.0",
-    digest: "d578acbe3b046774a257e93971a6a2c8058f6430b2a75e90559dfa35c96f554c",
+    version: "0.166.1",
+    digest: "ec7497a8737e1822df79bbef4e0b75458e22b930cc965def2c3ce8232fba96cc",
   },
 ];
 
@@ -593,13 +598,13 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     }
   });
 
-  test("Ceph's and VMware's files report collector 0.166.0's version, started again with it", () => {
-    expect(CEPH_AGENT_VERSION).toBe("0.166.0");
-    expect(VMWARE_AGENT_VERSION).toBe("0.166.0");
+  test("Ceph's and VMware's files report 0.166.1 on collector 0.166.0", () => {
+    expect(CEPH_AGENT_VERSION).toBe("0.166.1");
+    expect(VMWARE_AGENT_VERSION).toBe("0.166.1");
   });
 
-  test("a Ceph or VMware agent on any files of collector 0.161.0 or 0.165.0 is told to upgrade", () => {
-    for (const agentVersion of ["0.161.0", "0.165.0", "0.165.1"]) {
+  test("a Ceph or VMware agent on any files of collector 0.161.0, 0.165.0 or 0.166.0 is told to upgrade", () => {
+    for (const agentVersion of ["0.161.0", "0.165.0", "0.165.1", "0.166.0"]) {
       expect(
         getAgentVersionState({
           kind: AgentKind.CephAgent,
@@ -608,10 +613,16 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.166.0",
+        latestVersion: "0.166.1",
       });
     }
-    for (const agentVersion of ["0.161.0", "0.165.0", "0.165.1", "0.165.2"]) {
+    for (const agentVersion of [
+      "0.161.0",
+      "0.165.0",
+      "0.165.1",
+      "0.165.2",
+      "0.166.0",
+    ]) {
       expect(
         getAgentVersionState({
           kind: AgentKind.VMwareAgent,
@@ -620,7 +631,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.166.0",
+        latestVersion: "0.166.1",
       });
     }
   });
@@ -635,10 +646,11 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
  * files goes blind when PVE_HOST's node does, so it must show a sign. On
  * collector 0.165.0, the memory limiter's, the exporter's and the
  * container's limits (0.165.1, #12456). Then collector 0.166.0 (#10655),
- * and its version started again at the collector's.
+ * and its version started again at the collector's; then 0.166.1 (#13276)
+ * pinned the AI agent container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG.
  */
 describe("the Proxmox agent after #6844 reads the cluster from another node when PVE_HOST's goes down", () => {
-  test("its files report 0.166.0 and run collector 0.166.0", () => {
+  test("its files report 0.166.1 and run collector 0.166.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "ProxmoxAgent", "docker-compose.yml"),
       "utf8",
@@ -653,7 +665,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
       "utf8",
     );
 
-    expect(PROXMOX_AGENT_VERSION).toBe("0.166.0");
+    expect(PROXMOX_AGENT_VERSION).toBe("0.166.1");
     expect(PROXMOX_AGENT_COLLECTOR_VERSION).toBe("0.166.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${PROXMOX_AGENT_COLLECTOR_VERSION}`,
@@ -664,13 +676,14 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
     );
   });
 
-  test("a cluster on any files of the 0.161 line - 0.161.0 to 0.161.2 - or of the 0.165 line - 0.165.0 and 0.165.1 - is told to upgrade", () => {
+  test("a cluster on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 and 0.165.1 - or 0.166.0 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
       "0.161.2",
       "0.165.0",
       "0.165.1",
+      "0.166.0",
     ]) {
       expect(
         getAgentVersionState({
@@ -680,7 +693,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.166.0",
+        latestVersion: "0.166.1",
       });
     }
   });
@@ -690,7 +703,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
       expect(
         getAgentVersionState({
           kind: AgentKind.ProxmoxAgent,
-          agentVersion: "0.166.0",
+          agentVersion: "0.166.1",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);
@@ -709,11 +722,12 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
  * 0.165.0's files cannot turn it on, so it must show a sign. Then the
  * limits #11752 set (0.165.2), and the collector's container memory limit
  * and GOMEMLIMIT (0.165.3, #12456). Then collector 0.166.0 (#10655), and
- * its version started again at the collector's.
+ * its version started again at the collector's; then 0.166.1 (#13276)
+ * pinned the AI agent container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG.
  */
 describe("the Database agent after its readings of Galera and Data Observability's settings", () => {
-  test("its files report 0.166.0 and run collector 0.166.0", () => {
-    expect(DATABASE_AGENT_VERSION).toBe("0.166.0");
+  test("its files report 0.166.1 and run collector 0.166.0", () => {
+    expect(DATABASE_AGENT_VERSION).toBe("0.166.1");
     expect(AGENT_KINDS[AgentKind.DatabaseAgent].collectorVersion).toBe(
       "0.166.0",
     );
@@ -744,7 +758,7 @@ describe("the Database agent after its readings of Galera and Data Observability
     }
   });
 
-  test("an agent on any files of the 0.161 line - 0.161.0 to 0.161.2 - or of the 0.165 line - 0.165.0 to 0.165.3 - is told to upgrade", () => {
+  test("an agent on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 to 0.165.3 - or 0.166.0 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -753,6 +767,7 @@ describe("the Database agent after its readings of Galera and Data Observability
       "0.165.1",
       "0.165.2",
       "0.165.3",
+      "0.166.0",
     ]) {
       expect(
         getAgentVersionState({
@@ -762,7 +777,7 @@ describe("the Database agent after its readings of Galera and Data Observability
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.166.0",
+        latestVersion: "0.166.1",
       });
     }
   });
@@ -772,7 +787,7 @@ describe("the Database agent after its readings of Galera and Data Observability
       expect(
         getAgentVersionState({
           kind: AgentKind.DatabaseAgent,
-          agentVersion: "0.166.0",
+          agentVersion: "0.166.1",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

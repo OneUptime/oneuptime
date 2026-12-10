@@ -335,8 +335,9 @@ describe("the upgrade dialog", () => {
           return tab.textContent || "";
         }),
     ).toEqual(["Helm 3.14 or later", "Helm 3.13 or earlier"]);
+    // The chart release this OneUptime runs (#13276).
     expect(codeBlocksIn(dialog)).toEqual([
-      getKubernetesAgentChartUpgradeCommand(),
+      getKubernetesAgentChartUpgradeCommand("14.0.14"),
     ]);
     expect(
       within(dialog).getByRole("button", { name: "Copy to clipboard" }),
@@ -351,7 +352,7 @@ describe("the upgrade dialog", () => {
       within(dialog).getByRole("tab", { name: "Helm 3.13 or earlier" }),
     );
     expect(codeBlocksIn(dialog)).toEqual([
-      getKubernetesAgentChartUpgradeFallbackCommand(),
+      getKubernetesAgentChartUpgradeFallbackCommand("14.0.14"),
     ]);
     expect(codeBlocksIn(dialog).join("\n")).not.toMatch(
       /(^|\s)--reuse-values(\s|$)/,
@@ -782,7 +783,7 @@ describe("the agents that report the collector they pin", () => {
   test.each(PINS)(
     "%s: the pinned release, or a newer one, is drawn exactly as before",
     (kind: AgentKind, pin: string) => {
-      for (const version of [pin, "0.166.0"]) {
+      for (const version of [pin, "0.167.0"]) {
         const { container }: RenderResult = render(
           <AgentVersion kind={kind} version={version} />,
         );
