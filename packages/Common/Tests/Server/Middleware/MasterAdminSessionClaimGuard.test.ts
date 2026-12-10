@@ -19,11 +19,11 @@ import ts from "typescript";
  *
  *   - a session's token (JsonWebTokenPurpose.UserSession) is decoded only in
  *     readRequestSession, apart from reads that take nothing from it but
- *     whose session it is (`.userId`: ProjectAPI's records of who extended a
- *     trial or adjusted a balance, behind the master-admin gate), and the
- *     sign-out's, which ends the session the token names and takes whose
- *     session and which - `{ userId, sessionId }`, destructured where it is
- *     decoded, in POST /logout alone (SESSION_ENDERS);
+ *     whose session it is (`.userId`: MasterAdminUser.ts's shared
+ *     readMasterAdminUserId for audit records of master-admin actions, behind
+ *     the master-admin gate), and the sign-out's, which ends the session the
+ *     token names and takes whose session and which - `{ userId, sessionId }`,
+ *     destructured where it is decoded, in POST /logout alone (SESSION_ENDERS);
  *   - readRequestSession asks UserService.isUserMasterAdmin, and does so
  *     before it answers with a user's session;
  *   - the master-admin gates and the Admin Dashboard's page read the session
@@ -61,8 +61,11 @@ const SESSION_READER: FunctionAt = {
  * is: the audit records of master-admin actions.
  */
 const USER_ID_ONLY_READERS: Array<string> = [
-  "packages/Common/Server/API/ProjectAPI.ts",
-  // Who raised or ended a service's log level, for its audit line (#12835).
+  /*
+   * Shared readMasterAdminUserId helper for audit records of master-admin
+   * actions (ProjectAPI billing actions and Admin Health/log-level routes,
+   * #12835, #13073).
+   */
   "packages/Common/Server/Middleware/MasterAdminUser.ts",
 ];
 
@@ -796,16 +799,23 @@ describe("the guard allows ending a session by exactly the read listed, and noth
   test("the reads allowed before are allowed as before, and only they", () => {
     expect(
       isAllowed({
-        file: "packages/Common/Server/API/ProjectAPI.ts",
-        route: "post /extend-trial",
+        file: "packages/Common/Server/Middleware/MasterAdminUser.ts",
+        route: null,
         read: "const userId: ObjectID = JSONWebToken.decode(token, JsonWebTokenPurpose.UserSession).userId;",
       }),
     ).toBe(true);
     expect(
       isAllowed({
+        file: "packages/Common/Server/Middleware/MasterAdminUser.ts",
+        route: null,
+        read: "const admin: boolean = JSONWebToken.decode(token, JsonWebTokenPurpose.UserSession).isMasterAdmin;",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowed({
         file: "packages/Common/Server/API/ProjectAPI.ts",
         route: "post /extend-trial",
-        read: "const admin: boolean = JSONWebToken.decode(token, JsonWebTokenPurpose.UserSession).isMasterAdmin;",
+        read: "const userId: ObjectID = JSONWebToken.decode(token, JsonWebTokenPurpose.UserSession).userId;",
       }),
     ).toBe(false);
   });
