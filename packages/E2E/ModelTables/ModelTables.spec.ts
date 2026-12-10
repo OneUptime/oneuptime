@@ -2263,18 +2263,54 @@ test.describe("a row's labels, one under another, in natural order", () => {
     await open(page, `${MONITORS}?data=labels`);
 
     const rows: Locator = bodyRows(page, "Monitors-table");
-    const column: { left: number; right: number } = await page
-      .locator("thead th")
-      .filter({ hasText: "Labels" })
-      .evaluate((header: Element): { left: number; right: number } => {
-        const box: DOMRect = header.getBoundingClientRect();
-        return { left: box.left, right: box.right };
-      });
+    const { column, rowsPills } = await page.evaluate(
+      (): {
+        column: { left: number; right: number };
+        rowsPills: Array<Array<PillBox>>;
+      } => {
+        const header: Element = Array.from(
+          document.querySelectorAll("thead th"),
+        ).find((cell: Element): boolean => {
+          return (cell.textContent || "").includes("Labels");
+        })!;
+        const headerRect: DOMRect = header.getBoundingClientRect();
+        const bodyRowElements: Array<Element> = Array.from(
+          document.querySelectorAll("#Monitors-table-body > tr"),
+        ).slice(0, 5);
+
+        return {
+          column: { left: headerRect.left, right: headerRect.right },
+          rowsPills: bodyRowElements.map((row: Element): Array<PillBox> => {
+            const pills: Array<Element> = Array.from(
+              row.querySelectorAll(
+                "[data-testid='table-labels'] [data-testid='pill']",
+              ),
+            );
+            return pills.map((pill: Element): PillBox => {
+              const rect: DOMRect = pill.getBoundingClientRect();
+              const words: Element = pill.querySelector(
+                "[data-testid='pill-text']",
+              ) as Element;
+
+              return {
+                text: (pill.textContent || "").trim(),
+                top: rect.top,
+                bottom: rect.bottom,
+                left: rect.left,
+                right: rect.right,
+                isCut: words.scrollWidth > words.clientWidth,
+                textOverflow: getComputedStyle(words).textOverflow,
+              };
+            });
+          }),
+        };
+      },
+    );
     const longName: string =
       "5.Escalation=Loyalty Platform Engineering, Customer Mobile App Integrations";
 
     for (let index: number = 0; index < 5; index++) {
-      for (const box of await pillBoxes(rows.nth(index))) {
+      for (const box of rowsPills[index]!) {
         // Inside its column, never past its edge.
         expect(box.left).toBeGreaterThanOrEqual(column.left);
         expect(box.right).toBeLessThanOrEqual(column.right + 0.5);
@@ -2292,7 +2328,7 @@ test.describe("a row's labels, one under another, in natural order", () => {
     }
 
     // The longest of the issue's labels, whole, not at the cap.
-    const business: PillBox = (await pillBoxes(rows.nth(1)))[3]!;
+    const business: PillBox = rowsPills[1]![3]!;
     expect(business.text).toBe("4.Business System=Customer Mobile App");
     expect(business.right - business.left).toBeLessThan(320);
 
@@ -2735,12 +2771,15 @@ test.describe("a value too long for its column", () => {
       "false",
     );
 
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await page
+    const viewButtons: Array<Locator> = await page
       .getByRole("button", { name: "View Status Page" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
 
@@ -2915,12 +2954,15 @@ test.describe("a row's name uses the room its row has", () => {
     expect(Math.round(measure.height)).toBe(24);
 
     // Every row's View is on the card: nothing scrolls out of sight.
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await page
+    const viewButtons: Array<Locator> = await page
       .getByRole("button", { name: "View Status Page" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
 
@@ -3071,22 +3113,35 @@ test.describe("a row's name uses the room its row has", () => {
      * It used to be cut off mid-letter by the cell's clip, no sign there
      * was more: the name line ends in an ellipsis inside its cell now.
      */
-    const cut: { textOverflow: string; isCut: boolean; right: number } =
-      await nameLine.evaluate(
-        (
-          element: Element,
-        ): { textOverflow: string; isCut: boolean; right: number } => {
-          return {
-            textOverflow: getComputedStyle(element).textOverflow,
-            isCut: element.scrollWidth > element.clientWidth,
-            right: element.getBoundingClientRect().right,
-          };
-        },
-      );
+    const cut: {
+      textOverflow: string;
+      isCut: boolean;
+      right: number;
+      cellRight: number;
+    } = await person.evaluate(
+      (
+        container: Element,
+      ): {
+        textOverflow: string;
+        isCut: boolean;
+        right: number;
+        cellRight: number;
+      } => {
+        const element: Element = container.querySelector(
+          "[data-testid='user-name-line']",
+        )!;
+        const cellRect: DOMRect = container.getBoundingClientRect();
+        return {
+          textOverflow: getComputedStyle(element).textOverflow,
+          isCut: element.scrollWidth > element.clientWidth,
+          right: element.getBoundingClientRect().right,
+          cellRight: cellRect.left + cellRect.width,
+        };
+      },
+    );
     expect(cut.textOverflow).toBe("ellipsis");
     expect(cut.isCut).toBe(true);
-    const cell: Box = await box(person);
-    expect(cut.right).toBeLessThanOrEqual(cell.x + cell.width + 1);
+    expect(cut.right).toBeLessThanOrEqual(cut.cellRight + 1);
 
     // The whole name - and the email under it - under the pointer.
     await person.hover();
@@ -3174,12 +3229,15 @@ test.describe("a table gives way before its rows scroll", () => {
   }
 
   async function expectRowButtonsOnTheCard(page: Page): Promise<void> {
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await giveRows(page)
+    const viewButtons: Array<Locator> = await giveRows(page)
       .getByRole("button", { name: "View Monitor" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
   }
@@ -3485,12 +3543,15 @@ test.describe("a table gives way before its rows scroll", () => {
     ).toBeLessThanOrEqual(39);
 
     // Each row's buttons on the card, the cells scrolling under them.
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const actions of await bodyRows(page, "gallery-wide")
+    const actionCells: Array<Locator> = await bodyRows(page, "gallery-wide")
       .locator("td:last-child")
-      .all()) {
-      const cell: Box = await box(actions);
+      .all();
+    const [card, ...cells] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...actionCells,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const cell of cells) {
       expect(cell.x + cell.width).toBeLessThanOrEqual(card.x + card.width);
     }
   });
@@ -4276,16 +4337,30 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const [card, title] = (await boxesInOneFrame([
-      page.getByTestId("card").first(),
-      page.getByTestId("card-details-heading").first(),
-    ])) as [FrameBox, FrameBox];
     const cards: Locator = page.locator("#Monitors-table-body > div");
 
     await expect(cards).toHaveCount(4);
 
+    const [card, title, first, select, rowName, field, summary] =
+      (await boxesInOneFrame([
+        page.getByTestId("card").first(),
+        page.getByTestId("card-details-heading").first(),
+        cards.first(),
+        cards.first().locator("input[type=checkbox]"),
+        cards.first().locator("dd").first(),
+        cards.first().locator("dt:not(.sr-only)").first(),
+        page.getByTestId("pagination-summary"),
+      ])) as [
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+      ];
+
     // A card runs from the card's left border to its right one.
-    const first: Box = await box(cards.first());
     expect(Math.round(first.x)).toBe(Math.round(card.x) + 1);
     expect(Math.round(first.x + first.width)).toBe(
       Math.round(card.x + card.width) - 1,
@@ -4296,24 +4371,16 @@ test.describe("on a phone", () => {
      * box at the start of its first line, the row's name 12px after it
      * (the box's empty label takes no room), the fields under them.
      */
-    const select: Box = await box(
-      cards.first().locator("input[type=checkbox]"),
-    );
     expect(Math.abs(select.x - title.x)).toBeLessThanOrEqual(1);
 
-    const rowName: Box = await box(cards.first().locator("dd").first());
     expect(Math.round(rowName.x - (select.x + select.width))).toBe(12);
     expect(Math.round(rowName.y)).toBeLessThan(
       Math.round(select.y + select.height),
     );
 
-    const field: Box = await box(
-      cards.first().locator("dt:not(.sr-only)").first(),
-    );
     expect(Math.abs(field.x - title.x)).toBeLessThanOrEqual(1);
 
     // So does the footer's summary.
-    const summary: Box = await box(page.getByTestId("pagination-summary"));
     expect(Math.abs(summary.x - title.x)).toBeLessThanOrEqual(1);
 
     // A ticked card's wash reaches the card's edges too.
@@ -4334,26 +4401,24 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const [title, card] = (await boxesInOneFrame([
+    const slot: Locator = page.getByTestId("model-table-search-slot");
+    const [title, card, foldedSearch, create] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
       page.getByTestId("card").first(),
-    ])) as [FrameBox, FrameBox];
+      slot,
+      page.getByRole("button", { name: "Create Monitor" }),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     // The card's text runs from its title's start to as far from its right edge.
     const textRight: number = card.x + card.width - (title.x - card.x);
-    const slot: Locator = page.getByTestId("model-table-search-slot");
 
     // Folded: the "Search..." pill fills its line, not 176px at the right.
-    let search: Box = await box(slot);
-    expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
-      1,
-    );
+    expect(Math.abs(foldedSearch.x - title.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(foldedSearch.x + foldedSearch.width - textRight),
+    ).toBeLessThanOrEqual(1);
 
     // The buttons on the next line, at the right edge.
-    const create: Box = await box(
-      page.getByRole("button", { name: "Create Monitor" }),
-    );
-    expect(create.y).toBeGreaterThan(search.y + search.height - 1);
+    expect(create.y).toBeGreaterThan(foldedSearch.y + foldedSearch.height - 1);
     expect(Math.round(create.height)).toBeLessThanOrEqual(42);
 
     // Opened: the card's width, with the buttons remaining usable below it (#11678).
@@ -4362,11 +4427,11 @@ test.describe("on a phone", () => {
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
 
-    search = await box(slot);
-    expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
-      1,
-    );
+    const openedSearch: Box = await box(slot);
+    expect(Math.abs(openedSearch.x - title.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(openedSearch.x + openedSearch.width - textRight),
+    ).toBeLessThanOrEqual(1);
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
     ).toBeVisible();
@@ -4420,7 +4485,10 @@ test.describe("the header's search, opened on a wide screen", () => {
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
 
-    const search: Box = await box(page.getByTestId("model-table-search-slot"));
+    const [search, afterHeader] = (await boxesInOneFrame([
+      page.getByTestId("model-table-search-slot"),
+      header,
+    ])) as [FrameBox, FrameBox];
 
     /*
      * The opened search stays centred on the title and keeps the header on
@@ -4429,9 +4497,7 @@ test.describe("the header's search, opened on a wide screen", () => {
     expect(
       Math.abs(search.y + search.height / 2 - (title.y + title.height / 2)),
     ).toBeLessThanOrEqual(2);
-    expect(Math.round((await box(header)).height)).toBe(
-      Math.round(before.height),
-    );
+    expect(Math.round(afterHeader.height)).toBe(Math.round(before.height));
 
     // Tab from the opened search moves into the toolbar buttons kept beside it.
     await page.keyboard.press("Tab");
