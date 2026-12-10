@@ -47,7 +47,7 @@ OneUptime の既定は、どのシステムでも CPU、メモリ、ディスク
 :::steps
 ### ホストを追加を開く
 
-**製品 → インフラストラクチャ → ホスト** を開き、**ホストを追加** を選択します。ホストで動いているものとして Linux、Windows、macOS のいずれかを選びます。Kubernetes クラスターのノードは代わりに [Kubernetes Agent](/docs/telemetry/kubernetes-agent) で監視します。
+**製品 → インフラストラクチャ → ホスト** を開き、**ホストを追加** を選択します。ホストで動いているものとして Linux、Windows、macOS のいずれかを選びます。Kubernetes クラスターのノードは代わりに [Kubernetes Agent](/docs/telemetry/kubernetes-agent) で監視します。Android キオスク、POS 端末、ハンディ端末には [Android エージェント](/docs/telemetry/android-agent) を使用します。
 
 ### 取り込みキーを選ぶ
 
@@ -280,4 +280,5 @@ OneUptime は古い値を表示するより、値を表示しないことを選�
 - [ホストモニター](/docs/monitor/host-monitor): ホストが報告する内容でアラートを出します。
 - [取り込みキー](/docs/telemetry/ingestion-keys): ホストが送信に使うキーを作成、制限、ローテーションします。
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): クラスターのノードとワークロードを監視します。
+- [Android エージェント](/docs/telemetry/android-agent): デバイス管理ツールを通じて Android キオスク、POS 端末、ハンディ端末を監視します。
 :::

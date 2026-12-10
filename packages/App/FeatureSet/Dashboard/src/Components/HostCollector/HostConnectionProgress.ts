@@ -1,4 +1,5 @@
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 import {
   HostCollectorFields,
   HostCollectorState,
@@ -51,6 +52,8 @@ export const HOST_FIRST_DATA_HELP_AFTER_MS: number = 3 * 60 * 1000;
 
 // The columns of a host the step reads.
 export interface HostConnectionFields extends HostCollectorFields {
+  osType?: string | null | undefined;
+  createdAt?: Date | string | null | undefined;
   collectorRegisteredAt?: Date | string | null | undefined;
   lastSeenAt?: Date | string | null | undefined;
 }
@@ -69,11 +72,19 @@ function toTime(value: Date | string | null | undefined): number | null {
  * last arrived. A host OneUptime registers has no data yet; one installed
  * again, or handed over from a collector installed by hand, has data from
  * before - only newer data counts.
+ *
+ * An Android device has no OpAMP collector: it registers when its first OTLP
+ * metrics arrive, so having lastSeenAt means it is already reporting.
  */
 export function hasHostReportedSinceRegistering(
   host: HostConnectionFields,
 ): boolean {
   const lastSeenAt: number | null = toTime(host.lastSeenAt);
+
+  if (HostOperatingSystem.isAndroid(host.osType)) {
+    return lastSeenAt !== null;
+  }
+
   const registeredAt: number | null = toTime(host.collectorRegisteredAt);
 
   if (lastSeenAt === null || registeredAt === null) {
@@ -89,6 +100,12 @@ export function getHostConnectionStage(
 ): HostConnectionStage {
   if (!host) {
     return HostConnectionStage.Waiting;
+  }
+
+  if (HostOperatingSystem.isAndroid(host.osType)) {
+    return hasHostReportedSinceRegistering(host)
+      ? HostConnectionStage.Reporting
+      : HostConnectionStage.Connected;
   }
 
   /*
@@ -174,4 +191,8 @@ export const HOST_CONNECTION_HELP_TEXT: string = translationKey(
 
 export const HOST_FIRST_DATA_HELP_TEXT: string = translationKey(
   "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:",
+);
+
+export const HOST_ANDROID_CONNECTION_HELP_TEXT: string = translationKey(
+  "No device yet? Open the OneUptime Android Agent app on the device to check its status, make sure it was opened once (or Launch on Start is enabled), and check that the device can reach {{address}} over HTTPS.",
 );

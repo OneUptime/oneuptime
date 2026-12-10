@@ -47,7 +47,7 @@ OneUptime 默认配置在任何系统上都会读取 CPU、内存、磁盘、文
 :::steps
 ### 打开添加主机
 
-打开 **产品 → 基础设施 → 主机**，然后选择 **添加主机**。选择主机运行的系统：Linux、Windows 或 macOS。Kubernetes 集群的节点则由 [Kubernetes Agent](/docs/telemetry/kubernetes-agent) 监控。
+打开 **产品 → 基础设施 → 主机**，然后选择 **添加主机**。选择主机运行的系统：Linux、Windows 或 macOS。Kubernetes 集群的节点则由 [Kubernetes Agent](/docs/telemetry/kubernetes-agent) 监控。Android 自助终端、POS 机和手持设备使用 [Android 代理](/docs/telemetry/android-agent)。
 
 ### 选择摄取密钥
 
@@ -280,4 +280,5 @@ OneUptime 宁可不显示数字，也不显示旧数字：主机已 15 分钟没
 - [主机监视器](/docs/monitor/host-monitor): 根据主机上报的内容发出警报。
 - [摄取密钥](/docs/telemetry/ingestion-keys): 创建、限定和轮换主机发送时使用的密钥。
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): 监控集群的节点和工作负载。
+- [Android 代理](/docs/telemetry/android-agent): 通过设备管理器监控 Android 自助终端、POS 机和手持设备。
 :::

@@ -1,4 +1,5 @@
 import {
+  HOST_ANDROID_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_HELP_AFTER_MS,
   HOST_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_STAGE_SENTENCES,
@@ -367,5 +368,32 @@ describe("what the step says", () => {
         `endpoint: ${HOST_COLLECTOR_EXPORTER_ENDPOINT}`,
       );
     }
+  });
+
+  test("an Android device has no OpAMP collector: reporting once lastSeenAt arrives, and its help names the OTLP address", () => {
+    const reportingAndroid: HostConnectionFields = {
+      osType: "android",
+      collectorRegisteredAt: null,
+      lastSeenAt: NOW,
+    };
+    expect(hasHostReportedSinceRegistering(reportingAndroid)).toBe(true);
+    expect(getHostConnectionStage(reportingAndroid, NOW)).toBe(
+      HostConnectionStage.Reporting,
+    );
+
+    const pendingAndroid: HostConnectionFields = {
+      osType: "android",
+      collectorRegisteredAt: null,
+      lastSeenAt: null,
+    };
+    expect(hasHostReportedSinceRegistering(pendingAndroid)).toBe(false);
+    expect(getHostConnectionStage(pendingAndroid, NOW)).toBe(
+      HostConnectionStage.Connected,
+    );
+
+    expect(HOST_ANDROID_CONNECTION_HELP_TEXT).toContain("{{address}}");
+    expect(EN_JSON[HOST_ANDROID_CONNECTION_HELP_TEXT]).toBe(
+      HOST_ANDROID_CONNECTION_HELP_TEXT,
+    );
   });
 });

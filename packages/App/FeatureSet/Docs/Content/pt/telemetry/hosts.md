@@ -47,7 +47,7 @@ O padrão do OneUptime lê CPU, memória, discos, sistemas de arquivos, rede e p
 :::steps
 ### Abra Adicionar host
 
-Abra **Produtos → Infraestrutura → Hosts** e selecione **Adicionar host**. Escolha o que o host executa: Linux, Windows ou macOS. Os nós de um cluster Kubernetes são monitorados pelo [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Abra **Produtos → Infraestrutura → Hosts** e selecione **Adicionar host**. Escolha o que o host executa: Linux, Windows ou macOS. Os nós de um cluster Kubernetes são monitorados pelo [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Quiosques Android, terminais POS e coletores usam o [Agente Android](/docs/telemetry/android-agent).
 
 ### Escolha uma chave de ingestão
 
@@ -280,4 +280,5 @@ O OneUptime prefere não mostrar número algum a mostrar um antigo: o host não 
 - [Monitor de host](/docs/monitor/host-monitor): Receba alertas sobre o que seus hosts informam.
 - [Chaves de ingestão](/docs/telemetry/ingestion-keys): Crie, restrinja e troque as chaves com que os hosts enviam.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Monitore os nós e as cargas de trabalho de um cluster.
+- [Agente Android](/docs/telemetry/android-agent): Monitore quiosques Android, terminais POS e coletores pelo seu gerenciador de dispositivos.
 :::

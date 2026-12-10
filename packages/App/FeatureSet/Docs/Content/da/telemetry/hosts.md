@@ -47,7 +47,7 @@ OneUptimes standard læser CPU, hukommelse, diske, filsystemer, netværk og proc
 :::steps
 ### Åbn Tilføj vært
 
-Åbn **Produkter → Infrastruktur → Værter**, og vælg **Tilføj vært**. Vælg, hvad værten kører: Linux, Windows eller macOS. Noderne i en Kubernetes-klynge overvåges i stedet af [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Åbn **Produkter → Infrastruktur → Værter**, og vælg **Tilføj vært**. Vælg, hvad værten kører: Linux, Windows eller macOS. Noderne i en Kubernetes-klynge overvåges i stedet af [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosker, POS-terminaler og håndholdte enheder bruger [Android-agent](/docs/telemetry/android-agent).
 
 ### Vælg en indtagelsesnøgle
 
@@ -280,4 +280,5 @@ OneUptime viser hellere intet tal end et gammelt: værten har ikke rapporteret i
 - [Værtsmonitor](/docs/monitor/host-monitor): Få besked om det, dine værter rapporterer.
 - [Indtagelsesnøgler](/docs/telemetry/ingestion-keys): Opret, afgræns og rotér de nøgler, værter sender med.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Overvåg en klynges noder og arbejdsbelastninger.
+- [Android-agent](/docs/telemetry/android-agent): Overvåg Android-kiosker, POS-terminaler og håndholdte enheder via din enhedshåndtering.
 :::

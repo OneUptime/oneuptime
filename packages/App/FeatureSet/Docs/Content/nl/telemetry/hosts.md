@@ -47,7 +47,7 @@ De standaard van OneUptime leest op elk systeem CPU, geheugen, schijven, bestand
 :::steps
 ### Open Host toevoegen
 
-Open **Producten → Infrastructuur → Hosts** en kies **Host toevoegen**. Kies wat er op de host draait: Linux, Windows of macOS. De nodes van een Kubernetes-cluster worden in plaats daarvan bewaakt door de [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Open **Producten → Infrastructuur → Hosts** en kies **Host toevoegen**. Kies wat er op de host draait: Linux, Windows of macOS. De nodes van een Kubernetes-cluster worden in plaats daarvan bewaakt door de [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosken, POS-terminals en handhelds gebruiken de [Android-agent](/docs/telemetry/android-agent).
 
 ### Kies een ingestiesleutel
 
@@ -280,4 +280,5 @@ OneUptime toont liever geen getal dan een oud getal: de host heeft 15 minuten ni
 - [Hostmonitor](/docs/monitor/host-monitor): Krijg waarschuwingen over wat je hosts rapporteren.
 - [Ingestiesleutels](/docs/telemetry/ingestion-keys): Maak, beperk en roteer de sleutels waarmee hosts versturen.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Bewaak de nodes en workloads van een cluster.
+- [Android-agent](/docs/telemetry/android-agent): Bewaak Android-kiosken, POS-terminals en handhelds via je apparaatbeheerder.
 :::

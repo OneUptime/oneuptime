@@ -47,7 +47,7 @@ La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e proc
 :::steps
 ### Apri Aggiungi host
 
-Apri **Prodotti → Infrastruttura → Host** e seleziona **Aggiungi host**. Scegli cosa esegue l'host: Linux, Windows o macOS. I nodi di un cluster Kubernetes sono invece monitorati dal [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Apri **Prodotti → Infrastruttura → Host** e seleziona **Aggiungi host**. Scegli cosa esegue l'host: Linux, Windows o macOS. I nodi di un cluster Kubernetes sono invece monitorati dal [Kubernetes Agent](/docs/telemetry/kubernetes-agent). I chioschi Android, i terminali POS e i palmari usano l'[Agent Android](/docs/telemetry/android-agent).
 
 ### Scegli una chiave di acquisizione
 
@@ -280,4 +280,5 @@ OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host
 - [Monitor degli host](/docs/monitor/host-monitor): Ricevi avvisi su ciò che segnalano i tuoi host.
 - [Chiavi di acquisizione](/docs/telemetry/ingestion-keys): Crea, limita e ruota le chiavi con cui inviano gli host.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Monitora i nodi e i workload di un cluster.
+- [Agent Android](/docs/telemetry/android-agent): Monitora chioschi Android, terminali POS e palmari tramite il tuo gestore di dispositivi.
 :::
