@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 다음 단계
 
 :::cards
+- [에이전트 없는 호스트](/docs/telemetry/hosts-agentless): 에이전트를 설치하지 않고 프로브에서 Linux, Windows, SNMP 또는 베어메탈 BMC 호스트를 폴링합니다.
 - [호스트 모니터](/docs/monitor/host-monitor): CPU, 메모리, 디스크, 프로세스에 대해 경고를 보냅니다.
 - [로그 모니터](/docs/monitor/logs-monitor): 5분 기간 안의 로그온 실패 같은 로그 패턴에 대해 경고를 보냅니다.
 - [CMDB로 내보내기](/docs/inventory/cmdb-sync): 인벤토리 속성을 CMDB로 보냅니다.

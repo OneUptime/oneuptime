@@ -276,6 +276,7 @@ OneUptime पुरानी संख्या दिखाने के बज
 ## अगले चरण
 
 :::cards
+- [एजेंट के बिना होस्ट](/docs/telemetry/hosts-agentless): एजेंट इंस्टॉल किए बिना प्रोब से Linux, Windows, SNMP या बेयर-मेटल BMC होस्ट की निगरानी करें।
 - [होस्ट OpenTelemetry Collector](/docs/telemetry/host-otel-collector): इसके बजाय कलेक्टर ख़ुद इंस्टॉल करें और उसका कॉन्फ़िग ख़ुद लिखें।
 - [होस्ट मॉनिटर](/docs/monitor/host-monitor): आपके होस्ट जो रिपोर्ट करते हैं उस पर अलर्ट पाएँ।
 - [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys): वे कुंजियाँ बनाएँ, सीमित करें और बदलें जिनसे होस्ट भेजते हैं।

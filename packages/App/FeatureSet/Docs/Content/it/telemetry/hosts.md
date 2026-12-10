@@ -276,6 +276,7 @@ OneUptime preferisce non mostrare alcun numero piuttosto che uno vecchio: l'host
 ## Passi successivi
 
 :::cards
+- [Host senza agent](/docs/telemetry/hosts-agentless): Monitora host Linux, Windows, SNMP o BMC bare-metal da una sonda senza installare alcun agent.
 - [OpenTelemetry Collector per host](/docs/telemetry/host-otel-collector): Installa il collector e scrivi tu la sua configurazione.
 - [Monitor degli host](/docs/monitor/host-monitor): Ricevi avvisi su ciò che segnalano i tuoi host.
 - [Chiavi di acquisizione](/docs/telemetry/ingestion-keys): Crea, limita e ruota le chiavi con cui inviano gli host.

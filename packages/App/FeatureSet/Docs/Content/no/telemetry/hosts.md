@@ -276,6 +276,7 @@ OneUptime viser heller ingen tall enn et gammelt: verten har ikke rapportert på
 ## Neste steg
 
 :::cards
+- [Verter uten agent](/docs/telemetry/hosts-agentless): Overvåk Linux-, Windows-, SNMP- eller bare-metal BMC-verter fra en sonde uten å installere en agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installer innsamleren og skriv konfigurasjonen selv i stedet.
 - [Vertsmonitor](/docs/monitor/host-monitor): Bli varslet om det vertene dine rapporterer.
 - [Inntaksnøkler](/docs/telemetry/ingestion-keys): Opprett, avgrens og roter nøklene vertene sender med.

@@ -276,6 +276,7 @@ OneUptime shows no number rather than an old one: the host has not reported for 
 ## Next steps
 
 :::cards
+- [Hosts Without an Agent](/docs/telemetry/hosts-agentless): Monitor Linux, Windows, SNMP, or bare-metal BMC hosts from a probe without installing an agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Install the collector and write its config yourself instead.
 - [Host monitor](/docs/monitor/host-monitor): Alert on what your hosts report.
 - [Ingestion keys](/docs/telemetry/ingestion-keys): Create, scope and rotate the keys hosts send with.

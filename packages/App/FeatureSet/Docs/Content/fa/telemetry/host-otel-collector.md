@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## گام‌های بعدی
 
 :::cards
+- [میزبان‌ها بدون عامل](/docs/telemetry/hosts-agentless): میزبان‌های Linux، Windows، SNMP یا BMC سرور فیزیکی را بدون هیچ عامل نصب‌شده‌ای از طریق یک پراب سرکشی کنید.
 - [مانیتور میزبان](/docs/monitor/host-monitor): هشدار بر پایه CPU، حافظه، دیسک و فرایندها.
 - [مانیتور لاگ‌ها](/docs/monitor/logs-monitor): هشدار بر پایه الگوهای لاگ، مانند ورودهای ناموفق در یک پنجره ۵ دقیقه‌ای.
 - [خروجی گرفتن به CMDB](/docs/inventory/cmdb-sync): ویژگی‌های موجودی را به CMDB خود بفرستید.

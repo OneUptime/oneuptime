@@ -276,6 +276,7 @@ OneUptime viser hellere intet tal end et gammelt: værten har ikke rapporteret i
 ## Næste trin
 
 :::cards
+- [Værter uden agent](/docs/telemetry/hosts-agentless): Overvåg Linux-, Windows-, SNMP- eller bare-metal-BMC-værter fra en sonde uden at installere en agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installer i stedet collectoren selv, og skriv selv dens konfiguration.
 - [Værtsmonitor](/docs/monitor/host-monitor): Få besked om det, dine værter rapporterer.
 - [Indtagelsesnøgler](/docs/telemetry/ingestion-keys): Opret, afgræns og rotér de nøgler, værter sender med.
