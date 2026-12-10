@@ -26,6 +26,17 @@
  * and neither that webServer's url or port nor the config's baseURL writes
  * its port as a number.
  *
+ * Nor does a spec of the suite (the TypeScript under its testDir, but for
+ * its fixture's): the specs of four of those suites wrote the default port
+ * too, in the routes that let only the fixture's requests through and in
+ * the origin a clipboard permission is granted to, so with the variable set
+ * their tests still failed (#13637). A spec reads the port as the config
+ * does, or from baseURL. A default port given to a read of the environment
+ * or of baseURL (`baseURL || "http://127.0.0.1:4233"`), or the base a
+ * relative URL is read against (`new URL(href, "http://127.0.0.1:4233")`),
+ * is not where the page is, and is left alone. The specs that quote a port
+ * as data and open nothing on it are listed below with why.
+ *
  * A fixture server that reads no port variable listens on a port written
  * into it, and its config names the same number. Those configs are listed
  * below, so that a server which reads its port in a way this cannot see is
@@ -53,6 +64,20 @@ const FIXTURE_ON_A_FIXED_PORT = {
   "playwright.pencil-button.config.ts":
     "PencilButton/Fixture/server.js listens on 4208, written into it, and the config names 4208",
 };
+
+const SPECS_THAT_ONLY_QUOTE_A_PORT = {
+  "Lighthouse/Results.spec.ts":
+    "turns sample Lighthouse results into sentences; the URLs in them name the proxy's default port, and it opens none of them",
+};
+
+// Under a testDir: the fixture's own files, and what is built or installed.
+const NOT_SPECS = new Set([
+  "Fixture",
+  "node_modules",
+  "build",
+  "dist",
+  "test-results",
+]);
 
 // A variable with a PORT part: SESSION_REPLAY_ASSET_PORT, PORT; not REPORT_DIR.
 const PORT_VARIABLE = /(?:^|_)PORT(?:_|$)/;
@@ -264,24 +289,32 @@ function directoryOf(webServer) {
   );
 }
 
-// The variables a webServer hands its command in its env.
-function handedVariablesOf(webServer) {
+// What a webServer's env hands its command as a variable, or undefined.
+function handedValueOf(webServer, variable) {
   const env = propertyOf(webServer, "env");
-  const names = new Set();
 
-  if (env && ts.isObjectLiteralExpression(env)) {
-    for (const property of env.properties) {
-      if (
-        (ts.isPropertyAssignment(property) ||
-          ts.isShorthandPropertyAssignment(property)) &&
-        (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
-      ) {
-        names.add(property.name.text);
-      }
+  if (!env || !ts.isObjectLiteralExpression(env)) {
+    return undefined;
+  }
+
+  for (const property of env.properties) {
+    if (
+      ts.isPropertyAssignment(property) &&
+      (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) &&
+      property.name.text === variable
+    ) {
+      return property.initializer;
+    }
+
+    if (
+      ts.isShorthandPropertyAssignment(property) &&
+      property.name.text === variable
+    ) {
+      return property.name;
     }
   }
 
-  return names;
+  return undefined;
 }
 
 // The baseURL of the config's use and of each project's, with where it is.
@@ -332,17 +365,229 @@ function writesItsPort(value) {
   return ts.isTemplateExpression(value) && URL_WITH_PORT.test(value.head.text);
 }
 
+// The consts a file declares at its top, by name: what each is set to.
+function constantsOf(sourceFile) {
+  const constants = new Map();
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+          constants.set(declaration.name.text, declaration.initializer);
+        }
+      }
+    }
+  }
+
+  return constants;
+}
+
+/*
+ * What an expression of a config comes to when no variable is set: a
+ * literal's text; the default beside a read of the environment
+ * (`|| "4223"`); what the const an identifier names comes to; a template's
+ * text with each of its parts read so. Null for anything else.
+ */
+function defaultValueOf(expression, constants, depth = 0) {
+  if (!expression || depth > 20) {
+    return null;
+  }
+
+  if (ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression)) {
+    return expression.text;
+  }
+
+  if (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isNonNullExpression(expression)
+  ) {
+    return defaultValueOf(expression.expression, constants, depth + 1);
+  }
+
+  if (
+    ts.isBinaryExpression(expression) &&
+    (expression.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+      expression.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+  ) {
+    const left = defaultValueOf(expression.left, constants, depth + 1);
+
+    return left !== null
+      ? left
+      : defaultValueOf(expression.right, constants, depth + 1);
+  }
+
+  if (
+    ts.isCallExpression(expression) &&
+    ts.isIdentifier(expression.expression) &&
+    PORT_PARSERS.has(expression.expression.text) &&
+    expression.arguments.length > 0
+  ) {
+    return defaultValueOf(expression.arguments[0], constants, depth + 1);
+  }
+
+  if (ts.isIdentifier(expression)) {
+    return constants.has(expression.text)
+      ? defaultValueOf(constants.get(expression.text), constants, depth + 1)
+      : null;
+  }
+
+  if (ts.isTemplateExpression(expression)) {
+    let text = expression.head.text;
+
+    for (const span of expression.templateSpans) {
+      const part = defaultValueOf(span.expression, constants, depth + 1);
+
+      if (part === null) {
+        return null;
+      }
+
+      text += part + span.literal.text;
+    }
+
+    return text;
+  }
+
+  return null;
+}
+
+// The port a url or port of a config comes to, or null.
+function portIn(value) {
+  if (value === null) {
+    return null;
+  }
+
+  if (PORT_NUMBER.test(value)) {
+    return value;
+  }
+
+  try {
+    return new URL(value).port || null;
+  } catch {
+    return null;
+  }
+}
+
+// The testDir a config names, as a path, or null.
+function testDirectoryOf(config) {
+  const testDir = propertyOf(config, "testDir");
+
+  return testDir && ts.isStringLiteralLike(testDir)
+    ? path.resolve(E2E_DIR, testDir.text)
+    : null;
+}
+
+// The TypeScript a suite's specs are written in, under its testDir.
+function specFilesUnder(directory) {
+  const found = [];
+
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || NOT_SPECS.has(entry.name)) {
+      continue;
+    }
+
+    const full = path.join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      found.push(...specFilesUnder(full));
+    } else if (/\.tsx?$/.test(entry.name)) {
+      found.push(full);
+    }
+  }
+
+  return found.sort();
+}
+
+// Whether a string is the default of another value: `x || "4213"`.
+function isAFallback(node) {
+  const literal = ts.isTemplateHead(node) ? node.parent : node;
+  const parent = literal.parent;
+
+  return (
+    Boolean(parent) &&
+    ts.isBinaryExpression(parent) &&
+    parent.right === literal &&
+    (parent.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+      parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+  );
+}
+
+// Whether a string is the base a URL is read against: new URL(href, base).
+function isAParseBase(node) {
+  const parent = node.parent;
+
+  return (
+    Boolean(parent) &&
+    ts.isNewExpression(parent) &&
+    ts.isIdentifier(parent.expression) &&
+    parent.expression.text === "URL" &&
+    Boolean(parent.arguments) &&
+    parent.arguments[1] === node
+  );
+}
+
+/*
+ * Where a file writes one of the given ports as its own, by line: a string
+ * that is the port ("4213", what a route compares URL.port with) or a
+ * loopback URL on it ("http://127.0.0.1:4212"). A fallback or a parse base
+ * (above) is not one.
+ */
+function writtenPortsIn(file, source, ports) {
+  const sourceFile = parse(file, source);
+  const found = [];
+
+  function visit(node) {
+    if (
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      const port = [...ports].find((candidate) => {
+        return (
+          node.text === candidate ||
+          [...node.text.matchAll(LOOPBACK_URL_PORT)].some((match) => {
+            return match[1] === candidate;
+          })
+        );
+      });
+
+      if (port && !isAFallback(node) && !isAParseBase(node)) {
+        found.push({
+          line:
+            sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+              .line + 1,
+          port,
+        });
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+
+  return found;
+}
+
 /*
  * How a config finds the ports of the fixture servers it runs: what is
  * wrong with it, as sentences; the fixture servers whose port comes from a
- * variable; and those that read no port variable (paths relative to
- * packages/E2E). readFile(absolutePath) gives a server's source, or null
- * when there is none.
+ * variable, and those that read no port variable (paths relative to
+ * packages/E2E); the ports each listens on and is waited on at when no
+ * variable is set; and the config's testDir. readFile(absolutePath) gives a
+ * server's source, or null when there is none.
  */
 function portsOf(file, source, readFile = readIfThere) {
   const sourceFile = parse(file, source);
   const config = configObjectOf(sourceFile);
-  const reading = { problems: [], fromAVariable: [], fixedPort: [] };
+  const reading = {
+    problems: [],
+    fromAVariable: [],
+    fixedPort: [],
+    defaultPorts: [],
+    testDirectory: config ? testDirectoryOf(config) : null,
+  };
 
   if (!config) {
     reading.problems.push("no defineConfig({ ... }) to read");
@@ -350,6 +595,16 @@ function portsOf(file, source, readFile = readIfThere) {
   }
 
   const read = portVariablesReadIn(sourceFile);
+  const constants = constantsOf(sourceFile);
+  const listenedOn = (port, server, fromAVariable) => {
+    const known = reading.defaultPorts.some((entry) => {
+      return entry.port === port && entry.server === server;
+    });
+
+    if (port !== null && PORT_NUMBER.test(port) && !known) {
+      reading.defaultPorts.push({ port, server, fromAVariable });
+    }
+  };
 
   for (const webServer of webServersOf(config)) {
     const command = propertyOf(webServer, "command");
@@ -382,6 +637,14 @@ function portsOf(file, source, readFile = readIfThere) {
 
     const listensOn = portVariablesReadIn(parse(serverPath, serverSource));
 
+    for (const key of ["url", "port"]) {
+      listenedOn(
+        portIn(defaultValueOf(propertyOf(webServer, key), constants)),
+        server,
+        listensOn.size > 0,
+      );
+    }
+
     if (listensOn.size === 0) {
       reading.fixedPort.push(server);
       continue;
@@ -389,10 +652,20 @@ function portsOf(file, source, readFile = readIfThere) {
 
     reading.fromAVariable.push(server);
 
-    const handed = handedVariablesOf(webServer);
-
     for (const [variable, serverDefault] of listensOn) {
-      if (!read.has(variable) && !handed.has(variable)) {
+      const handed = handedValueOf(webServer, variable);
+
+      listenedOn(
+        handed !== undefined
+          ? portIn(defaultValueOf(handed, constants))
+          : read.has(variable)
+            ? read.get(variable)
+            : serverDefault,
+        server,
+        true,
+      );
+
+      if (!read.has(variable) && handed === undefined) {
         reading.problems.push(
           `${server} listens on the port ${variable} names (${serverDefault || "no default"}), which the config neither reads nor hands it in its webServer's env`,
         );
@@ -463,6 +736,59 @@ const readings = new Map(
   }),
 );
 
+/*
+ * Where the specs of each suite whose fixture server takes its port from a
+ * variable write one of that server's default ports: once per line, though
+ * several configs may share a testDir.
+ */
+function portsWrittenInSpecs() {
+  const found = new Map();
+
+  for (const [name, reading] of readings) {
+    const servers = new Map(
+      reading.defaultPorts
+        .filter((entry) => {
+          return entry.fromAVariable;
+        })
+        .map((entry) => {
+          return [entry.port, entry.server];
+        }),
+    );
+
+    if (
+      servers.size === 0 ||
+      !reading.testDirectory ||
+      !fs.existsSync(reading.testDirectory)
+    ) {
+      continue;
+    }
+
+    for (const file of specFilesUnder(reading.testDirectory)) {
+      const spec = relativeToE2E(file);
+
+      for (const { line, port } of writtenPortsIn(
+        file,
+        fs.readFileSync(file, "utf8"),
+        new Set(servers.keys()),
+      )) {
+        if (!found.has(`${spec}:${line}`)) {
+          found.set(`${spec}:${line}`, {
+            spec,
+            line,
+            port,
+            server: servers.get(port),
+            config: name,
+          });
+        }
+      }
+    }
+  }
+
+  return [...found.values()];
+}
+
+const writtenInSpecs = portsWrittenInSpecs();
+
 describe("the reader of a config's fixture ports", () => {
   const configOf = ({ before = "", use, webServer, more = "" }) => {
     return `import { defineConfig, devices } from "@playwright/test";
@@ -505,6 +831,14 @@ export default defineConfig({
       problems: [],
       fromAVariable: ["Suite/Fixture/server.js"],
       fixedPort: [],
+      defaultPorts: [
+        {
+          port: "4223",
+          server: "Suite/Fixture/server.js",
+          fromAVariable: true,
+        },
+      ],
+      testDirectory: path.join(E2E_DIR, "Suite"),
     });
   });
 
@@ -639,6 +973,15 @@ export default defineConfig({
       ],
       fromAVariable: ["Suite/Fixture/server.js", "Other/server.js"],
       fixedPort: [],
+      defaultPorts: [
+        {
+          port: "4223",
+          server: "Suite/Fixture/server.js",
+          fromAVariable: true,
+        },
+        { port: "4225", server: "Other/server.js", fromAVariable: true },
+      ],
+      testDirectory: path.join(E2E_DIR, "Suite"),
     });
   });
 
@@ -662,6 +1005,10 @@ export default defineConfig({
       ],
       fromAVariable: [],
       fixedPort: ["Fixed/server.js"],
+      defaultPorts: [
+        { port: "4211", server: "Fixed/server.js", fromAVariable: false },
+      ],
+      testDirectory: path.join(E2E_DIR, "Suite"),
     });
   });
 
@@ -669,6 +1016,116 @@ export default defineConfig({
     expect(portsOf("a.ts", "export default {};").problems).toEqual([
       "no defineConfig({ ... }) to read",
     ]);
+  });
+
+  test("reads what a config's port comes to with no variable set: a literal, a read's default, a const, a template, a call of Number", () => {
+    const sourceFile = parse(
+      "a.ts",
+      [
+        'const port: string = process.env["SUITE_FIXTURE_PORT"] || "4223";',
+        "const other: number = Number(process.env.OTHER_PORT ?? 4224);",
+        "const same: string = port;",
+        "const url: string = `http://127.0.0.1:${same}/dashboard`;",
+        'const unset: string | undefined = process.env["NONE_PORT"];',
+        "const unknown: string = `http://127.0.0.1:${somewhere()}`;",
+      ].join("\n"),
+    );
+    const constants = constantsOf(sourceFile);
+    const valueOf = (name) => {
+      return defaultValueOf(constants.get(name), constants);
+    };
+
+    expect(valueOf("port")).toBe("4223");
+    expect(valueOf("other")).toBe("4224");
+    expect(valueOf("same")).toBe("4223");
+    expect(valueOf("url")).toBe("http://127.0.0.1:4223/dashboard");
+    expect(portIn(valueOf("url"))).toBe("4223");
+    expect(valueOf("unset")).toBeNull();
+    expect(valueOf("unknown")).toBeNull();
+  });
+
+  test("takes the ports a webServer hands its server in env, a second one among them (Session Replay's recorded site), over the server's own defaults", () => {
+    expect(
+      portsOf(
+        "a.ts",
+        configOf({
+          before: `${READS_ITS_PORT}\nconst assetPort: string = process.env["SUITE_ASSET_PORT"] || "4226";`,
+          use: `{ baseURL: ${ITS_PORT} }`,
+          webServer: `{ command: "node Suite/Fixture/server.js", url: ${ITS_PORT}, env: { SUITE_FIXTURE_PORT: port, SUITE_ASSET_PORT: assetPort } }`,
+        }),
+        serversAt({
+          "Suite/Fixture/server.js": `${SERVER}\nconst assetPort = Number(process.env.SUITE_ASSET_PORT || 4226);`,
+        }),
+      ).defaultPorts,
+    ).toEqual([
+      { port: "4223", server: "Suite/Fixture/server.js", fromAVariable: true },
+      { port: "4226", server: "Suite/Fixture/server.js", fromAVariable: true },
+    ]);
+    // The guided setups hand the journeys' fixture a port of their own.
+    expect(
+      portsOf(
+        "a.ts",
+        configOf({
+          before:
+            'const port: string = process.env["GUIDED_SETUP_FIXTURE_PORT"] || "4852";',
+          use: `{ baseURL: ${ITS_PORT} }`,
+          webServer: `{ command: "node Journeys/Fixture/server.js", url: ${ITS_PORT}, env: { JOURNEYS_FIXTURE_PORT: port } }`,
+        }),
+        serversAt({
+          "Journeys/Fixture/server.js":
+            "const port = Number(process.env.JOURNEYS_FIXTURE_PORT || 4831);",
+        }),
+      ).defaultPorts,
+    ).toEqual([
+      {
+        port: "4852",
+        server: "Journeys/Fixture/server.js",
+        fromAVariable: true,
+      },
+    ]);
+  });
+
+  test("finds a spec that writes its fixture's port, as the port or in a loopback URL, and nowhere else", () => {
+    const written = (line) => {
+      return writtenPortsIn("a.spec.ts", line, new Set(["4213", "4212"])).map(
+        (found) => {
+          return found.port;
+        },
+      );
+    };
+
+    // What a route compares URL.port with, and an origin.
+    expect(written('const PORT: string = "4213";')).toEqual(["4213"]);
+    expect(written('if (target.port === "4213") {}')).toEqual(["4213"]);
+    expect(written('const origin: string = "http://127.0.0.1:4212";')).toEqual([
+      "4212",
+    ]);
+    expect(
+      written("const page: string = `http://localhost:4212/${x}`;"),
+    ).toEqual(["4212"]);
+    // Read as the config does, or from baseURL.
+    expect(
+      written(
+        'const PORT: string = process.env["SLO_BURN_RATE_FIXTURE_PORT"] || "4213";',
+      ),
+    ).toEqual([]);
+    expect(
+      written(
+        'const origin: string = new URL(baseURL || "http://127.0.0.1:4212").origin;',
+      ),
+    ).toEqual([]);
+    expect(
+      written('const url: URL = new URL(href, "http://127.0.0.1:4212");'),
+    ).toEqual([]);
+    // Another number, another port, another host.
+    expect(written('const id: string = "42130";')).toEqual([]);
+    expect(written("const count: number = 4213;")).toEqual([]);
+    expect(written('const other: string = "http://127.0.0.1:42120";')).toEqual(
+      [],
+    );
+    expect(written('const site: string = "https://example.com:4212";')).toEqual(
+      [],
+    );
   });
 });
 
@@ -681,6 +1138,14 @@ describe("every Playwright config in packages/E2E waits on the port its fixture 
     expect(
       readings.get("playwright.journeys-ui.config.ts").fromAVariable,
     ).toEqual(["Journeys/Fixture/server.js", "AskAi/Fixture/server.js"]);
+    // The page's port and the recorded site's, each with its default.
+    expect(readings.get(SESSION_REPLAY_CONFIG).defaultPorts).toEqual([
+      { port: "4212", server: SESSION_REPLAY_SERVER, fromAVariable: true },
+      { port: "4215", server: SESSION_REPLAY_SERVER, fromAVariable: true },
+    ]);
+    expect(readings.get(SESSION_REPLAY_CONFIG).testDirectory).toBe(
+      path.join(E2E_DIR, "SessionReplay"),
+    );
     expect(
       [...readings.values()].filter((reading) => {
         return reading.fromAVariable.length > 0;
@@ -700,6 +1165,30 @@ describe("every Playwright config in packages/E2E waits on the port its fixture 
     }
 
     expect(found).toEqual([]);
+  });
+
+  test("no spec writes its fixture server's default port, but reads it as the config does or from baseURL", () => {
+    const found = writtenInSpecs
+      .filter((entry) => {
+        return !SPECS_THAT_ONLY_QUOTE_A_PORT[entry.spec];
+      })
+      .map((entry) => {
+        return `packages/E2E/${entry.spec}:${entry.line} writes ${entry.port}, the default port of ${entry.server}. Read the port as packages/E2E/${entry.config} does, with that default, or from baseURL.`;
+      });
+
+    expect(found).toEqual([]);
+  });
+
+  test("the specs that quote a port as data still exist, still quote one, and say why", () => {
+    for (const [spec, why] of Object.entries(SPECS_THAT_ONLY_QUOTE_A_PORT)) {
+      expect(why.length).toBeGreaterThan(20);
+      expect({
+        spec,
+        quotesAPort: writtenInSpecs.some((entry) => {
+          return entry.spec === spec;
+        }),
+      }).toEqual({ spec, quotesAPort: true });
+    }
   });
 
   test("the configs whose fixture server listens on a fixed port still exist, still read no port variable, and say why", () => {

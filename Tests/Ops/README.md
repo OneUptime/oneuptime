@@ -2556,12 +2556,19 @@ port until its webServer timed out (#13637). For each webServer of each
 (`node <file>.js`), every port variable the server reads is read by the config
 too, with the server's default, or handed to the server in the webServer's
 `env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
-writes its port as a number. It reads the configs and servers with TypeScript's
-parser. The configs whose fixture server listens on a port written into it, and
-reads no variable, are listed with why (Alerts, Pencil Button). Session Replay's
-fixture also serves the recorded site on a port its config does not wait on, so
-`Scripts/RunUiSuites.js` cannot keep another suite off it: no other suite's
-config or fixture server names that port. It was 4213, SLO burn rate's.
+writes its port as a number. Nor does a spec under the suite's `testDir`: the
+specs of four suites wrote it into the routes that let only the fixture's
+requests through, or into the origin a clipboard permission is granted to, and
+failed with the variable set. A spec reads the port as its config does, or from
+`baseURL`; a default beside a read of the environment or of `baseURL`, or the
+base a relative URL is read against, is left alone, and a spec that only quotes
+a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
+configs, servers and specs with TypeScript's parser. The configs whose fixture
+server listens on a port written into it, and reads no variable, are listed with
+why (Alerts, Pencil Button). Session Replay's fixture also serves the recorded
+site on a port its config does not wait on, so `Scripts/RunUiSuites.js` cannot
+keep another suite off it: no other suite's config or fixture server names that
+port. It was 4213, SLO burn rate's.
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 

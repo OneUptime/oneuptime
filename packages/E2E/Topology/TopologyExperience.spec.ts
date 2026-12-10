@@ -16,6 +16,8 @@ import {
 
 const pageErrors: Map<Page, Array<string>> = new Map();
 
+// The fixture server's port (playwright.topology.config.ts).
+const PORT: string = process.env["TOPOLOGY_FIXTURE_PORT"] || "4199";
 const ROUTE: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/topology/overview";
 const SCREENSHOTS: string = path.resolve(
@@ -146,7 +148,7 @@ test.beforeEach(async ({ page }: { page: Page }) => {
     if (
       target.protocol === "http:" &&
       target.hostname === "127.0.0.1" &&
-      target.port === "4199"
+      target.port === PORT
     ) {
       await route.continue();
     } else {

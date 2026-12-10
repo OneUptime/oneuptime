@@ -44,7 +44,10 @@ const artifacts: string = path.resolve(
 const applicationRoute: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/rum/20000000-0000-4000-8000-000000000001";
 const playerRoute: string = `${applicationRoute}/session-replay/${"a".repeat(32)}`;
-const fixtureOrigin: string = "http://127.0.0.1:4212";
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 const stageIframeSelector: string = '[data-testid="replay-stage"] iframe';
 /*
  * The recorded viewports, from the manifest header and the Meta event in
