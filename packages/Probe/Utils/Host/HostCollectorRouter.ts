@@ -1,3 +1,4 @@
+import RedfishHostCollector from "./RedfishHostCollector";
 import SnmpHostCollector from "./SnmpHostCollector";
 import SshHostCollector from "./SshHostCollector";
 import WinRmHostCollector from "./WinRmHostCollector";
@@ -26,6 +27,8 @@ export default class HostCollectorRouter {
         return await WinRmHostCollector.collect(job);
       case HostCollectionProtocol.SNMP:
         return await SnmpHostCollector.collect(job);
+      case HostCollectionProtocol.Redfish:
+        return await RedfishHostCollector.collect(job);
       default:
         return {
           hostId: job.hostId,
@@ -49,6 +52,8 @@ export default class HostCollectorRouter {
         return await WinRmHostCollector.test(job);
       case HostCollectionProtocol.SNMP:
         return await SnmpHostCollector.test(job);
+      case HostCollectionProtocol.Redfish:
+        return await RedfishHostCollector.test(job);
       default:
         return {
           hostConnectionTestId: job.hostConnectionTestId,
