@@ -116,8 +116,8 @@ const expectNotAuthorized: ExpectRefusalFunction = (
 describe("MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware", () => {
   let response: ExpressResponse;
   let next: NextFunction;
-  let decodeSpy: jest.SpyInstance<any, any>;
-  let isUserMasterAdminSpy: jest.SpyInstance<any, any>;
+  let decodeSpy: jest.Spied<typeof JSONWebToken.decode>;
+  let isUserMasterAdminSpy: jest.Spied<typeof UserService.isUserMasterAdmin>;
 
   type RequestWithHeadersFunction = (
     headers: Record<string, string | undefined>,
@@ -160,7 +160,7 @@ describe("MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware", () => {
      * default is the real failure: JSONWebToken.decode wraps every jwt.verify
      * error (expired, bad signature, malformed) in this BadDataException.
      */
-    decodeSpy = getJestSpyOn(JSONWebToken, "decode").mockImplementation(() => {
+    decodeSpy = jest.spyOn(JSONWebToken, "decode").mockImplementation(() => {
       throw new BadDataException("AccessToken is invalid or expired");
     });
 
@@ -174,10 +174,9 @@ describe("MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware", () => {
      * And a session that says master admin is one whose person still is one,
      * unless a test below says their access was removed.
      */
-    isUserMasterAdminSpy = getJestSpyOn(
-      UserService,
-      "isUserMasterAdmin",
-    ).mockResolvedValue(true);
+    isUserMasterAdminSpy = jest
+      .spyOn(UserService, "isUserMasterAdmin")
+      .mockResolvedValue(true);
   });
 
   describe("when there is no access token (the expired-cookie case)", () => {
@@ -460,10 +459,9 @@ describe("MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddlewa
 
   describe("when the master API key is presented", () => {
     test("authorizes the request and never looks at the session", async () => {
-      const accessTokenSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-        UserMiddleware,
-        "getAccessTokenFromExpressRequest",
-      );
+      const accessTokenSpy: jest.Spied<
+        typeof UserMiddleware.getAccessTokenFromExpressRequest
+      > = jest.spyOn(UserMiddleware, "getAccessTokenFromExpressRequest");
 
       request = requestWithHeaders({ apikey: MASTER_API_KEY });
 

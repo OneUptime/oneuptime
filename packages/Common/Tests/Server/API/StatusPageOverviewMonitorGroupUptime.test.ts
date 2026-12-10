@@ -216,10 +216,18 @@ function cappedRowsForEdge(): Array<MonitorStatusTimeline> {
 }
 
 type Spies = {
-  mergedSpy: jest.SpyInstance;
-  aggregateSpy: jest.SpyInstance;
-  groupAggregateSpy: jest.SpyInstance;
-  timelineSpy: jest.SpyInstance;
+  mergedSpy: jest.Spied<
+    typeof StatusPageService.getMergedDowntimeForStatusPage
+  >;
+  aggregateSpy: jest.Spied<
+    typeof StatusPageService.getUptimeDailyAggregateForStatusPage
+  >;
+  groupAggregateSpy: jest.Spied<
+    typeof StatusPageService.getMonitorGroupUptimeDailyAggregateForStatusPage
+  >;
+  timelineSpy: jest.Spied<
+    typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+  >;
 };
 
 type WindowArgs = {
@@ -253,60 +261,49 @@ function mockOverview(data: {
   statusPage.showUptimeHistoryInDays = HISTORY_DAYS;
   statusPage.downtimeMonitorStatuses = [OFFLINE];
 
-  (
-    jest.spyOn(StatusPageService, "findOneBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue(statusPage as never);
+  jest
+    .spyOn(StatusPageService, "findOneBy")
+    .mockResolvedValue(statusPage as never);
 
-  (
-    jest.spyOn(MonitorStatusService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([OPERATIONAL, OFFLINE] as never);
+  jest
+    .spyOn(MonitorStatusService, "findBy")
+    .mockResolvedValue([OPERATIONAL, OFFLINE] as never);
 
-  (
-    jest.spyOn(StatusPageGroupService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(StatusPageGroupService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageResourceService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue(data.resources as never);
+  jest
+    .spyOn(StatusPageResourceService, "findBy")
+    .mockResolvedValue(data.resources as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getMonitorGroupResourcesByGroupIds",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((monitorGroupIds: unknown) => {
-    const resourcesByGroupId: Dictionary<Array<MonitorGroupResource>> = {};
+  jest
+    .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+    .mockImplementation((monitorGroupIds: unknown) => {
+      const resourcesByGroupId: Dictionary<Array<MonitorGroupResource>> = {};
 
-    for (const monitorGroupId of monitorGroupIds as Array<ObjectID>) {
-      resourcesByGroupId[monitorGroupId.toString()] = (
-        MONITORS_BY_GROUP[monitorGroupId.toString()] || []
-      ).map((monitorId: ObjectID): MonitorGroupResource => {
-        const groupResource: MonitorGroupResource = new MonitorGroupResource();
-        groupResource.monitorGroupId = monitorGroupId;
-        groupResource.monitorId = monitorId;
-        return groupResource;
-      });
-    }
+      for (const monitorGroupId of monitorGroupIds as Array<ObjectID>) {
+        resourcesByGroupId[monitorGroupId.toString()] = (
+          MONITORS_BY_GROUP[monitorGroupId.toString()] || []
+        ).map((monitorId: ObjectID): MonitorGroupResource => {
+          const groupResource: MonitorGroupResource =
+            new MonitorGroupResource();
+          groupResource.monitorGroupId = monitorGroupId;
+          groupResource.monitorId = monitorId;
+          return groupResource;
+        });
+      }
 
-    return Promise.resolve(resourcesByGroupId);
-  });
+      return Promise.resolve(resourcesByGroupId);
+    });
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getCurrentStatusesForMonitorGroups",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getCurrentStatusesForMonitorGroups")
+    .mockResolvedValue({} as never);
 
-  const timelineSpy: jest.SpyInstance = (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorStatusTimelineForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue((data.rows || []) as never);
+  const timelineSpy: jest.Spied<
+    typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+  > = jest
+    .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+    .mockResolvedValue((data.rows || []) as never);
 
   const emptyAggregate: UptimeDailyAggregate = {
     monitors: [],
@@ -316,72 +313,70 @@ function mockOverview(data: {
   };
 
   // empty, cut in the zone it was asked for, as the server's is.
-  const aggregateSpy: jest.SpyInstance = (
-    jest.spyOn(
-      StatusPageService,
-      "getUptimeDailyAggregateForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    return Promise.resolve({
-      ...emptyAggregate,
-      timezone: (args as { timezone?: string }).timezone || "UTC",
+  const aggregateSpy: jest.Spied<
+    typeof StatusPageService.getUptimeDailyAggregateForStatusPage
+  > = jest
+    .spyOn(StatusPageService, "getUptimeDailyAggregateForStatusPage")
+    .mockImplementation((args: unknown) => {
+      return Promise.resolve({
+        ...emptyAggregate,
+        timezone: (args as { timezone?: string }).timezone || "UTC",
+      });
     });
-  });
 
-  const groupAggregateSpy: jest.SpyInstance = (
-    jest.spyOn(
+  const groupAggregateSpy: jest.Spied<
+    typeof StatusPageService.getMonitorGroupUptimeDailyAggregateForStatusPage
+  > = jest
+    .spyOn(
       StatusPageService,
       "getMonitorGroupUptimeDailyAggregateForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const request: GroupAggregateArgs = args as GroupAggregateArgs;
+    )
+    .mockImplementation((args: unknown) => {
+      const request: GroupAggregateArgs = args as GroupAggregateArgs;
 
-    return Promise.resolve({
-      monitorGroups: request.monitorGroups.map(
-        (group: { monitorGroupId: ObjectID }) => {
-          return { monitorGroupId: group.monitorGroupId, buckets: [] };
-        },
-      ),
-      timezone: request.timezone || "UTC",
+      return Promise.resolve({
+        monitorGroups: request.monitorGroups.map(
+          (group: { monitorGroupId: ObjectID }) => {
+            return { monitorGroupId: group.monitorGroupId, buckets: [] };
+          },
+        ),
+        timezone: request.timezone || "UTC",
+      });
     });
-  });
 
-  const mergedSpy: jest.SpyInstance = (
-    jest.spyOn(
-      StatusPageService,
-      "getMergedDowntimeForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const monitorSetKey: string = StatusPageServiceType.getMonitorSetKey(
-      (args as MergedArgs).monitorIds,
-    );
+  const mergedSpy: jest.Spied<
+    typeof StatusPageService.getMergedDowntimeForStatusPage
+  > = jest
+    .spyOn(StatusPageService, "getMergedDowntimeForStatusPage")
+    .mockImplementation((args: unknown) => {
+      const monitorSetKey: string = StatusPageServiceType.getMonitorSetKey(
+        (args as MergedArgs).monitorIds,
+      );
 
-    return Promise.resolve(
-      MERGED_BY_MONITOR_SET[monitorSetKey] || {
-        coveredSeconds: 0,
-        downtimeSeconds: 0,
-      },
-    );
-  });
+      return Promise.resolve(
+        MERGED_BY_MONITOR_SET[monitorSetKey] || {
+          coveredSeconds: 0,
+          downtimeSeconds: 0,
+        },
+      );
+    });
 
-  (
-    jest.spyOn(
-      IncidentStateService,
-      "getUnresolvedIncidentStates",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(IncidentStateService, "getUnresolvedIncidentStates")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageHistoryChartBarColorRuleService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageHistoryChartBarColorRuleService, "findBy")
+    .mockResolvedValue([] as never);
 
   return { mergedSpy, aggregateSpy, groupAggregateSpy, timelineSpy };
 }
 
-function mergedRequests(mergedSpy: jest.SpyInstance): Array<MergedArgs> {
+function mergedRequests(
+  mergedSpy: jest.Spied<
+    typeof StatusPageService.getMergedDowntimeForStatusPage
+  >,
+): Array<MergedArgs> {
   return mergedSpy.mock.calls.map((call: Array<unknown>): MergedArgs => {
     return call[0] as MergedArgs;
   });
@@ -580,7 +575,11 @@ describe("StatusPageAPI overview: the uptime history, in the visitor's zone", ()
     jest.restoreAllMocks();
   });
 
-  function groupRequest(spy: jest.SpyInstance): GroupAggregateArgs {
+  function groupRequest(
+    spy: jest.Spied<
+      typeof StatusPageService.getMonitorGroupUptimeDailyAggregateForStatusPage
+    >,
+  ): GroupAggregateArgs {
     expect(spy).toHaveBeenCalledTimes(1);
     return spy.mock.calls[0]![0] as GroupAggregateArgs;
   }

@@ -12,6 +12,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  RenderResult,
   screen,
   waitFor,
   within,
@@ -167,9 +168,10 @@ const reloadMock: MockFunction = getJestMockFunction();
 const onSelectThreadMock: MockFunction = getJestMockFunction();
 const onPendingQuoteDoneMock: MockFunction = getJestMockFunction();
 
-const renderPanel: (overrides?: Partial<ComponentProps>) => void = (
+// The panel as the page draws it, given what a test changes; rerendered as the page would.
+const panelOf: (overrides?: Partial<ComponentProps>) => React.ReactElement = (
   overrides: Partial<ComponentProps> = {},
-): void => {
+): React.ReactElement => {
   const comments: PostmortemCommentsState = {
     comments: DISCUSSION,
     hasLoaded: true,
@@ -179,7 +181,7 @@ const renderPanel: (overrides?: Partial<ComponentProps>) => void = (
     },
   };
 
-  render(
+  return (
     <PostmortemCommentsPanel
       incidentId={new ObjectID(INCIDENT_ID)}
       projectId={new ObjectID(PROJECT_ID)}
@@ -206,8 +208,14 @@ const renderPanel: (overrides?: Partial<ComponentProps>) => void = (
         });
       }}
       {...overrides}
-    />,
+    />
   );
+};
+
+const renderPanel: (overrides?: Partial<ComponentProps>) => RenderResult = (
+  overrides: Partial<ComponentProps> = {},
+): RenderResult => {
+  return render(panelOf(overrides));
 };
 
 const threadOf: (threadId: string) => HTMLElement = (
@@ -277,25 +285,255 @@ describe("the threads", () => {
     ).toBeInTheDocument();
   });
 
-  test("pressing a thread's quote shows its words in the postmortem, and pressing it again lets them go", () => {
-    renderPanel();
+  test("pressing a thread's quote shows its words in the postmortem - again, while it is the open one (#13590)", () => {
+    const panel: RenderResult = renderPanel();
 
     fireEvent.click(
       within(threadOf(THREAD_ON_WORDS)).getByTestId("postmortem-comment-quote"),
     );
 
+    expect(onSelectThreadMock).toHaveBeenCalledTimes(1);
     expect(onSelectThreadMock).toHaveBeenLastCalledWith(THREAD_ON_WORDS);
 
-    cleanup();
-    renderPanel({ activeThreadId: THREAD_ON_WORDS });
+    panel.rerender(panelOf({ activeThreadId: THREAD_ON_WORDS }));
 
     expect(threadOf(THREAD_ON_WORDS)).toHaveAttribute("data-active", "true");
 
+    /*
+     * Scrolled away from the words, the reader presses it again: they are
+     * shown again, not let go - a second press used to let them go, and
+     * right after posting a comment, its thread already open, the first did.
+     */
     fireEvent.click(
       within(threadOf(THREAD_ON_WORDS)).getByTestId("postmortem-comment-quote"),
     );
 
-    expect(onSelectThreadMock).toHaveBeenLastCalledWith(null);
+    expect(onSelectThreadMock).toHaveBeenCalledTimes(2);
+    expect(onSelectThreadMock).toHaveBeenLastCalledWith(THREAD_ON_WORDS);
+    expect(onSelectThreadMock).not.toHaveBeenCalledWith(null);
+  });
+
+  test("pressing anywhere on a thread on words shows them: what its comments say, who wrote them, the room around them (#13590)", async () => {
+    renderPanel();
+
+    const thread: HTMLElement = threadOf(THREAD_ON_WORDS);
+
+    // It says it can be pressed, and its quote lights up with it under the pointer.
+    expect(thread).toHaveClass("group", "cursor-pointer");
+    expect(within(thread).getByTestId("postmortem-comment-quote")).toHaveClass(
+      "group-hover:border-amber-400",
+      "group-hover:text-gray-900",
+    );
+
+    fireEvent.click(
+      await within(thread).findByText(
+        /Was this the only node affected\?/,
+        {},
+        WAIT,
+      ),
+    );
+    fireEvent.click(
+      await within(thread).findByText(/Yes, only the primary\./, {}, WAIT),
+    );
+    fireEvent.click(within(thread).getByText("Morgan Lee"));
+    fireEvent.click(thread);
+
+    expect(onSelectThreadMock).toHaveBeenCalledTimes(4);
+    expect(
+      onSelectThreadMock.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[0];
+      }),
+    ).toEqual([
+      THREAD_ON_WORDS,
+      THREAD_ON_WORDS,
+      THREAD_ON_WORDS,
+      THREAD_ON_WORDS,
+    ]);
+  });
+
+  test("its buttons do what they say and nothing more: Resolve, Reply, the ⋯ and what is in it (#13590)", async () => {
+    renderPanel();
+
+    const thread: HTMLElement = threadOf(THREAD_ON_WORDS);
+
+    await act(async () => {
+      fireEvent.click(within(thread).getByTestId("postmortem-comment-resolve"));
+    });
+
+    await waitFor(() => {
+      expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    }, WAIT);
+
+    const mine: HTMLElement = within(thread)
+      .getAllByTestId("postmortem-comment")
+      .find((element: HTMLElement): boolean => {
+        return element.textContent?.includes("Yes, only the primary.") || false;
+      })!;
+
+    fireEvent.click(within(mine).getByRole("button", { name: "More actions" }));
+    // The ⋯'s menu is drawn over the page: its press reaches the thread only through React.
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Edit" }, WAIT),
+    );
+
+    const text: HTMLElement = await screen.findByTestId(
+      "postmortem-comment-edit-text",
+      {},
+      WAIT,
+    );
+
+    // Writing in it, a press in the box or beside it is the writing's.
+    fireEvent.click(text);
+    fireEvent.click(threadOf(THREAD_ON_WORDS));
+    expect(threadOf(THREAD_ON_WORDS)).not.toHaveClass("cursor-pointer");
+
+    fireEvent.click(
+      within(threadOf(THREAD_ON_WORDS)).getByTestId(
+        "postmortem-comment-reply-button",
+      ),
+    );
+
+    expect(onSelectThreadMock).not.toHaveBeenCalled();
+
+    // The quote still shows the words, for the one writing about them.
+    fireEvent.click(
+      within(threadOf(THREAD_ON_WORDS)).getByTestId("postmortem-comment-quote"),
+    );
+
+    expect(onSelectThreadMock).toHaveBeenCalledTimes(1);
+    expect(onSelectThreadMock).toHaveBeenLastCalledWith(THREAD_ON_WORDS);
+  });
+
+  test("selecting a comment's words to copy them is not a press to go to the postmortem's (#13590)", async () => {
+    renderPanel();
+
+    const words: HTMLElement = await within(
+      threadOf(THREAD_ON_WORDS),
+    ).findByText(/Was this the only node affected\?/, {}, WAIT);
+    const range: Range = document.createRange();
+    range.selectNodeContents(words);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+
+    fireEvent.click(words);
+
+    expect(onSelectThreadMock).not.toHaveBeenCalled();
+
+    // Let go of, a press is a press again.
+    window.getSelection()!.removeAllRanges();
+    fireEvent.click(words);
+
+    expect(onSelectThreadMock).toHaveBeenLastCalledWith(THREAD_ON_WORDS);
+  });
+
+  test("a thread with no words to go to offers none: one on the whole postmortem, and one whose words were deleted (#13590)", async () => {
+    renderPanel({
+      // The thread on words had its words deleted from the postmortem since.
+      positions: new Map<string, number>(),
+    });
+
+    const onAll: HTMLElement = threadOf(THREAD_ON_ALL);
+    const deleted: HTMLElement = threadOf(THREAD_ON_WORDS);
+
+    expect(onAll).not.toHaveClass("cursor-pointer");
+    expect(deleted).not.toHaveClass("cursor-pointer");
+
+    fireEvent.click(
+      await within(onAll).findByText(
+        /Should we share this with the customer\?/,
+        {},
+        WAIT,
+      ),
+    );
+    fireEvent.click(deleted);
+
+    // Its quote is still read - as a quote, not a button that goes nowhere.
+    const quote: HTMLElement = within(deleted).getByTestId(
+      "postmortem-comment-quote",
+    );
+
+    expect(quote).toHaveTextContent("The primary disk filled up");
+    expect(quote.tagName).toBe("P");
+    expect(within(deleted).queryByRole("button", { name: /disk/ })).toBeNull();
+
+    fireEvent.click(quote);
+
+    expect(onSelectThreadMock).not.toHaveBeenCalled();
+  });
+
+  test("a thread pressed here is not scrolled to as well - that stopped the postmortem going to its words; one opened from its words is (#13590)", () => {
+    const scrolled: Array<{ element: Element; options: unknown }> = [];
+    const prototype: { scrollIntoView?: unknown } = Element.prototype as {
+      scrollIntoView?: unknown;
+    };
+    const original: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+
+    prototype.scrollIntoView = function (
+      this: Element,
+      options?: unknown,
+    ): void {
+      scrolled.push({ element: this, options: options });
+    };
+
+    try {
+      const panel: RenderResult = renderPanel();
+
+      fireEvent.click(
+        within(threadOf(THREAD_ON_WORDS)).getByTestId(
+          "postmortem-comment-quote",
+        ),
+      );
+      // The page opens it, as asked.
+      panel.rerender(panelOf({ activeThreadId: THREAD_ON_WORDS }));
+
+      expect(scrolled).toEqual([]);
+
+      // Let go of, then opened by a press on its words in the postmortem.
+      panel.rerender(panelOf({ activeThreadId: null }));
+      panel.rerender(panelOf({ activeThreadId: THREAD_ON_WORDS }));
+
+      expect(scrolled).toHaveLength(1);
+      expect(scrolled[0]!.element).toBe(threadOf(THREAD_ON_WORDS));
+      expect(scrolled[0]!.options).toEqual({
+        block: "nearest",
+        behavior: "smooth",
+      });
+
+      // Pressed here again, while open: still not scrolled to.
+      fireEvent.click(threadOf(THREAD_ON_WORDS));
+      panel.rerender(panelOf({ activeThreadId: THREAD_ON_WORDS }));
+
+      expect(scrolled).toHaveLength(1);
+    } finally {
+      if (original) {
+        Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      } else {
+        delete prototype.scrollIntoView;
+      }
+    }
+  });
+
+  test("Resolve is drawn as the ⋯ beside it is: a bare icon, washed grey under the pointer, named for what it does (#13590)", () => {
+    renderPanel();
+
+    const mine: HTMLElement = within(threadOf(THREAD_ON_WORDS))
+      .getAllByTestId("postmortem-comment")
+      .find((element: HTMLElement): boolean => {
+        return element.textContent?.includes("Yes, only the primary.") || false;
+      })!;
+    const resolve: HTMLElement = within(threadOf(THREAD_ON_WORDS)).getByTestId(
+      "postmortem-comment-resolve",
+    );
+    const more: HTMLElement = within(mine).getByRole("button", {
+      name: "More actions",
+    });
+
+    expect(resolve.tagName).toBe("BUTTON");
+    expect(resolve).toHaveAttribute("type", "button");
+    expect(resolve).toHaveAccessibleName("Resolve");
+    expect(resolve.className).toBe(more.className);
+    expect(resolve).toHaveClass("hover:bg-gray-100", "rounded-md");
   });
 
   test("with none at all, it says how to start one, with the box for the first comment right there", () => {

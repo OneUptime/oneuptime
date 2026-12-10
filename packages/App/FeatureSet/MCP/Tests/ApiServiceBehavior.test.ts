@@ -44,9 +44,11 @@ type MakeApiRequestArgs = [
   JSONObject | undefined,
 ];
 
+// OneUptimeApiService's private makeApiRequest, as the tests see it.
+type MakeApiRequest = (...args: MakeApiRequestArgs) => Promise<unknown>;
+
 describe("OneUptimeApiService behavior", () => {
-  // Bare SpyInstance keeps the annotation compatible across @types/jest versions
-  let makeApiRequestSpy: jest.SpyInstance;
+  let makeApiRequestSpy: jest.Spied<MakeApiRequest>;
 
   beforeAll(() => {
     OneUptimeApiService.initialize({ url: "https://test.oneuptime.com" });
@@ -55,12 +57,10 @@ describe("OneUptimeApiService behavior", () => {
   beforeEach(() => {
     makeApiRequestSpy = jest
       .spyOn(
-        OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
-        },
+        OneUptimeApiService as unknown as { makeApiRequest: MakeApiRequest },
         "makeApiRequest",
       )
-      .mockResolvedValue({ data: [], count: 0 }) as unknown as jest.SpyInstance;
+      .mockResolvedValue({ data: [], count: 0 });
   });
 
   afterEach(() => {

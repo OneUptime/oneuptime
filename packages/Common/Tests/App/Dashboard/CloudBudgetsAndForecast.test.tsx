@@ -1027,10 +1027,10 @@ describe("Cloud > Forecast", () => {
   });
 
   test("the page: the next twelve months with their range, next month, this month so far, and the trend", async () => {
-    const read: jest.SpyInstance<any, any> = getJestSpyOn(
-      CloudBudgetReads,
-      "fetchCloudCostForecast",
-    ).mockResolvedValue(forecastResult(forecast()));
+    const read: jest.Spied<typeof CloudBudgetReads.fetchCloudCostForecast> =
+      jest
+        .spyOn(CloudBudgetReads, "fetchCloudCostForecast")
+        .mockResolvedValue(forecastResult(forecast()));
 
     await act(async () => {
       render(
@@ -1142,10 +1142,10 @@ describe("Cloud > Forecast", () => {
   });
 
   test("a cost group or a service is read only once one is picked", async () => {
-    const read: jest.SpyInstance<any, any> = getJestSpyOn(
-      CloudBudgetReads,
-      "fetchCloudCostForecast",
-    ).mockResolvedValue(forecastResult(forecast()));
+    const read: jest.Spied<typeof CloudBudgetReads.fetchCloudCostForecast> =
+      jest
+        .spyOn(CloudBudgetReads, "fetchCloudCostForecast")
+        .mockResolvedValue(forecastResult(forecast()));
 
     await act(async () => {
       render(

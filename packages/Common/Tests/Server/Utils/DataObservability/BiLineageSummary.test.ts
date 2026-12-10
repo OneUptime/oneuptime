@@ -792,15 +792,16 @@ describe("the read keeps the summary on the tool, and what each dashboard is bui
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const updateTool: jest.SpyInstance = jest
-      .spyOn(DataBiConnectionService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    const updateTool: jest.Spied<typeof DataBiConnectionService.updateOneById> =
+      jest
+        .spyOn(DataBiConnectionService, "updateOneById")
+        .mockResolvedValue(undefined as never);
     jest.spyOn(PowerBiConnector, "read").mockResolvedValue(read);
     jest.spyOn(OpenLineageIngest, "readCatalog").mockResolvedValue(catalog());
     jest.spyOn(DataDashboardService, "findBy").mockResolvedValue([]);
-    const create: jest.SpyInstance = jest
+    const create: jest.Spied<typeof DataDashboardService.create> = jest
       .spyOn(DataDashboardService, "create")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     const result: { matchedTableCount: number; error: string | null } =
       await DataBiSync.syncConnection(connection.id!);
@@ -851,9 +852,9 @@ describe("the read keeps the summary on the tool, and what each dashboard is bui
     known.externalId = "42";
 
     jest.spyOn(DataDashboardService, "findBy").mockResolvedValue([known]);
-    const update: jest.SpyInstance = jest
+    const update: jest.Spied<typeof DataDashboardService.updateOneById> = jest
       .spyOn(DataDashboardService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     const base: BiDashboardRead = {
       externalId: "42",

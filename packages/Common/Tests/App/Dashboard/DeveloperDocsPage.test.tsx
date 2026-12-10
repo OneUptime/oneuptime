@@ -75,8 +75,12 @@ const USER_ID: string = "0aa1b2c3-d4e5-4f60-8a7b-9c0d1e2f3a4b";
 
 let routeId: string = WORKFLOW_ID;
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   return {
@@ -313,7 +317,7 @@ function renderPage(data: {
   );
 }
 
-function lastSelect(mock: jest.Mock<any, any>): JSONObject {
+function lastSelect(mock: jest.Mock<(...args: any) => any>): JSONObject {
   const call: Array<unknown> | undefined = mock.mock.calls[
     mock.mock.calls.length - 1
   ] as Array<unknown> | undefined;

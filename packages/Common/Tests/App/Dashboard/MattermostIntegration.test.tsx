@@ -300,7 +300,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
                 data: [
                   {
                     id: {
-                      toString: () => {
+                      toString: (): string => {
                         return "project-auth-token-id";
                       },
                     },
@@ -332,7 +332,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
               data: [
                 {
                   id: {
-                    toString: () => {
+                    toString: (): string => {
                       return "user-auth-token-id";
                     },
                   },

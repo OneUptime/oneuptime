@@ -69981,5 +69981,9 @@
   "Is Flapping?": "Instable ?",
   "Notify On Episode Only": "Notifier uniquement sur l'épisode",
   "Reopen Count": "Nombre de réouvertures",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} changements d'état ou plus au cours des {{minutes}} dernières minutes"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} changements d'état ou plus au cours des {{minutes}} dernières minutes",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "Le certificat SSL téléversé pour {{domain}} expire le {{time}}. Téléversez un certificat renouvelé avant cette date, sinon le tableau de bord {{dashboard}} ne s'ouvrira plus en HTTPS sur ce domaine.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "Le certificat SSL téléversé pour {{domain}} expire le {{time}}. Téléversez un certificat renouvelé avant cette date, sinon le formulaire {{form}} ne s'ouvrira plus en HTTPS sur ce domaine.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} n'ouvre pas le tableau de bord {{dashboard}} en HTTPS : le certificat SSL téléversé pour ce domaine a expiré le {{time}}. Téléversez un certificat renouvelé.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} n'ouvre pas le formulaire {{form}} en HTTPS : le certificat SSL téléversé pour ce domaine a expiré le {{time}}. Téléversez un certificat renouvelé."
 }

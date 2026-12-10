@@ -337,13 +337,13 @@ beforeEach(() => {
   server = { graph: graphOf(BASE_DRAFT), revision: 7, isEnabled: false };
 
   read = jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockImplementation((async () => {
       return stored();
     }) as never) as unknown as RecordedSpy;
 
   update = jest
-    .spyOn(WorkflowService as never, "updateOneById")
+    .spyOn(WorkflowService, "updateOneById")
     .mockImplementation((async (request: JSONObject) => {
       const heldTo: unknown = (request["miscDataProps"] as JSONObject)?.[
         WORKFLOW_GRAPH_REVISION_KEY
@@ -360,7 +360,7 @@ beforeEach(() => {
     }) as never) as unknown as RecordedSpy;
 
   create = jest
-    .spyOn(WorkflowService as never, "create")
+    .spyOn(WorkflowService, "create")
     .mockImplementation((async (request: { data: Workflow }) => {
       const created: Workflow = request.data;
       created.id = WORKFLOW_ID;
@@ -372,9 +372,7 @@ beforeEach(() => {
       return created;
     }) as never) as unknown as RecordedSpy;
 
-  jest
-    .spyOn(WorkflowLogService as never, "findBy")
-    .mockResolvedValue([] as never);
+  jest.spyOn(WorkflowLogService, "findBy").mockResolvedValue([] as never);
 });
 
 afterEach(() => {

@@ -85,10 +85,10 @@ type OverviewSpies = {
    * the first query of every rebuild, so its call count is the "did a rebuild
    * happen" probe.
    */
-  buildFindOneBySpy: jest.SpyInstance;
+  buildFindOneBySpy: jest.Spied<typeof StatusPageService.findOneBy>;
 
   // The per-request auth gate query inside StatusPageService.hasReadAccess.
-  authFindOneByIdSpy: jest.SpyInstance;
+  authFindOneByIdSpy: jest.Spied<typeof StatusPageService.findOneById>;
 };
 
 /*
@@ -116,62 +116,42 @@ function mockOverviewServices(): OverviewSpies {
     .mockResolvedValue(OVERVIEW_PROJECT_ID as never);
 
   // Per-request auth gate: a PUBLIC page grants access to anonymous viewers.
-  const authFindOneByIdSpy: jest.SpyInstance = (
-    jest.spyOn(StatusPageService, "findOneById") as unknown as jest.SpyInstance
-  ).mockImplementation(() => {
-    const page: StatusPage = new StatusPage();
-    page.isPublicStatusPage = true;
-    return Promise.resolve(page);
-  });
+  const authFindOneByIdSpy: jest.Spied<typeof StatusPageService.findOneById> =
+    jest.spyOn(StatusPageService, "findOneById").mockImplementation(() => {
+      const page: StatusPage = new StatusPage();
+      page.isPublicStatusPage = true;
+      return Promise.resolve(page);
+    });
 
-  const buildFindOneBySpy: jest.SpyInstance = (
-    jest.spyOn(StatusPageService, "findOneBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    return Promise.resolve(buildPageFor(args));
-  });
+  const buildFindOneBySpy: jest.Spied<typeof StatusPageService.findOneBy> = jest
+    .spyOn(StatusPageService, "findOneBy")
+    .mockImplementation((args: unknown) => {
+      return Promise.resolve(buildPageFor(args));
+    });
 
-  (
-    jest.spyOn(MonitorStatusService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(MonitorStatusService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(StatusPageGroupService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(StatusPageGroupService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageResourceService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageResourceService, "findBy")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getMonitorGroupResourcesByGroupIds",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+    .mockResolvedValue({} as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getCurrentStatusesForMonitorGroups",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getCurrentStatusesForMonitorGroups")
+    .mockResolvedValue({} as never);
 
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorStatusTimelineForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageHistoryChartBarColorRuleService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageHistoryChartBarColorRuleService, "findBy")
+    .mockResolvedValue([] as never);
 
   return { buildFindOneBySpy, authFindOneByIdSpy };
 }
@@ -342,9 +322,9 @@ describe("StatusPageAPI overview response cache", () => {
     const statusPageId: string = ObjectID.generate().toString();
 
     const startedAt: number = Date.now();
-    const nowSpy: jest.SpyInstance = (
-      jest.spyOn(Date, "now") as unknown as jest.SpyInstance
-    ).mockReturnValue(startedAt);
+    const nowSpy: jest.Spied<typeof Date.now> = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(startedAt);
 
     await invokeOverview({ statusPageIdOrDomain: statusPageId });
     expect(spies.buildFindOneBySpy).toHaveBeenCalledTimes(1);

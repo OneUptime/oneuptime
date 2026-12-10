@@ -54,7 +54,7 @@ const EVERY_FIVE_MINUTES: string = "*/5 * * * *";
  * the RETURN type, so this is "a mock taking no arguments and answering with
  * a promise" - named once here rather than restated at every call site.
  */
-type RunMock = jest.Mock<Promise<void>, []>;
+type RunMock = jest.Mock<(...args: []) => Promise<void>>;
 
 function succeedingRun(): RunMock {
   const mock: RunMock = jest.fn() as unknown as RunMock;

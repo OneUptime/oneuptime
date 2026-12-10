@@ -162,20 +162,14 @@ function readBySdk(
 }
 
 describe("RequestGate", () => {
-  let enabledSpy: jest.SpyInstance;
-  let authenticateSpy: jest.SpyInstance;
+  let enabledSpy: jest.Spied<typeof McpOAuthConfig.isEnabled>;
+  let authenticateSpy: jest.Spied<typeof AccessTokenAuthenticator.authenticate>;
 
   beforeEach(() => {
-    enabledSpy = jest.spyOn(
-      McpOAuthConfig,
-      "isEnabled",
-    ) as unknown as jest.SpyInstance;
+    enabledSpy = jest.spyOn(McpOAuthConfig, "isEnabled");
     enabledSpy.mockReturnValue(true);
 
-    authenticateSpy = jest.spyOn(
-      AccessTokenAuthenticator,
-      "authenticate",
-    ) as unknown as jest.SpyInstance;
+    authenticateSpy = jest.spyOn(AccessTokenAuthenticator, "authenticate");
     authenticateSpy.mockResolvedValue({ isAuthenticated: false });
   });
 

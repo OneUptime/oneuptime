@@ -363,7 +363,7 @@ beforeEach(() => {
     WhatsAppLogService,
     TelegramLogService,
   ]) {
-    jest.spyOn(service as never, "create").mockImplementation(((data: {
+    jest.spyOn(service, "create").mockImplementation(((data: {
       data: { _id?: string };
     }) => {
       data.data._id = ObjectID.generate().toString();

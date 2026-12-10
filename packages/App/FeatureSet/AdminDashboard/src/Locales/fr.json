@@ -5790,6 +5790,7 @@
   "Cleared in the last 24 hours": "Résolus au cours des dernières 24 heures",
   "How to fix": "Comment corriger",
   "What to do": "Quoi faire",
+  "Components": "Composants",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "À corriger de {{start}} à {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "Un avertissement de {{start}} à {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "À corriger depuis {{start}} ({{duration}}).",

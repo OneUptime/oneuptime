@@ -17,6 +17,7 @@ import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy
 import OnCallDutyPolicySchedule from "../../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import Team from "../../../../Models/DatabaseModels/Team";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import DatabaseService from "../../../../Server/Services/DatabaseService";
 import IncidentSeverityService from "../../../../Server/Services/IncidentSeverityService";
 import LabelService from "../../../../Server/Services/LabelService";
 import StatusPageGroupService from "../../../../Server/Services/StatusPageGroupService";
@@ -990,19 +991,19 @@ describePostgres("a name as it reads, on Postgres", () => {
    */
   async function renameUnique<TBaseModel extends BaseModel>(data: {
     service: {
-      findRowsAndHoldUpdateToThem: unknown;
+      findRowsAndHoldUpdateToThem: DatabaseService<TBaseModel>["findRowsAndHoldUpdateToThem"];
     };
     model: { new (): TBaseModel };
     id: string;
     name: string;
   }): Promise<void> {
     jest
-      .spyOn(data.service as never, "findRowsAndHoldUpdateToThem")
-      .mockImplementation((async (): Promise<Array<TBaseModel>> => {
+      .spyOn(data.service, "findRowsAndHoldUpdateToThem")
+      .mockImplementation(async (): Promise<Array<TBaseModel>> => {
         return await database.getRepository(data.model).find({
           where: { _id: data.id } as never,
         });
-      }) as never);
+      });
 
     await (
       data.service as unknown as {

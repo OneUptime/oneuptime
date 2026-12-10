@@ -13,6 +13,8 @@ import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
@@ -222,39 +224,81 @@ const HOUR: number = 60 * 60 * SECOND;
 const monitorId: ObjectID = ObjectID.generate();
 const projectId: ObjectID = ObjectID.generate();
 
-const findOneById: jest.Mock =
-  MonitorService.findOneById as unknown as jest.Mock;
-const monitorResource: jest.Mock =
-  MonitorResourceUtil.monitorResource as unknown as jest.Mock;
-const logCountBy: jest.Mock = LogService.countBy as unknown as jest.Mock;
-const spanCountBy: jest.Mock = SpanService.countBy as unknown as jest.Mock;
-const exceptionCountByFingerprint: jest.Mock =
-  ExceptionInstanceService.countByFingerprint as unknown as jest.Mock;
-const resolvedFingerprints: jest.Mock =
-  TelemetryExceptionService.getResolvedOrArchivedFingerprints as unknown as jest.Mock;
-const securityEventCountBy: jest.Mock =
-  SecurityEventService.countBy as unknown as jest.Mock;
-const llmCountAnswers: jest.Mock =
-  LlmConversationService.countAnswers as unknown as jest.Mock;
-const profileCountBy: jest.Mock =
-  ProfileService.countBy as unknown as jest.Mock;
-const metricAggregateBy: jest.Mock =
-  MetricService.aggregateBy as unknown as jest.Mock;
-const metricFindBy: jest.Mock = MetricService.findBy as unknown as jest.Mock;
-const metricReadSeriesArrivals: jest.Mock =
-  MetricService.readSeriesArrivals as unknown as jest.Mock;
-const metricTypeFindBy: jest.Mock =
-  MetricTypeService.findBy as unknown as jest.Mock;
-const expectedHosts: jest.Mock =
-  HostService.getExpectedHostIdentifiers as unknown as jest.Mock;
-const iotFleetFindOneBy: jest.Mock =
-  IoTFleetService.findOneBy as unknown as jest.Mock;
-const expectedIoTDevices: jest.Mock =
-  IoTDeviceCredentialService.getExpectedDeviceExternalIds as unknown as jest.Mock;
-const readLedger: jest.Mock =
-  InstanceReceivingPeriodService.readLedger as unknown as jest.Mock;
-const readLossPeriods: jest.Mock =
-  InstanceIngestLossPeriodService.readLossPeriods as unknown as jest.Mock;
+// The monitor findOneById reads, with the steps given.
+function monitorRead(data: {
+  projectId: ObjectID | undefined;
+  monitorType: MonitorType | undefined;
+  steps: Array<MonitorStep>;
+  isArchived?: boolean;
+}): Monitor {
+  const monitor: Monitor = new Monitor();
+  monitor.id = monitorId;
+
+  if (data.projectId) {
+    monitor.projectId = data.projectId;
+  }
+
+  if (data.monitorType) {
+    monitor.monitorType = data.monitorType;
+  }
+
+  monitor.monitorSteps = new MonitorSteps();
+  monitor.monitorSteps.setMonitorStepsInstanceArray(data.steps);
+
+  if (data.isArchived !== undefined) {
+    monitor.isArchived = data.isArchived;
+  }
+
+  return monitor;
+}
+
+const findOneById: jest.MockedFunction<typeof MonitorService.findOneById> =
+  jest.mocked(MonitorService.findOneById);
+const monitorResource: jest.MockedFunction<
+  typeof MonitorResourceUtil.monitorResource
+> = jest.mocked(MonitorResourceUtil.monitorResource);
+const logCountBy: jest.MockedFunction<typeof LogService.countBy> = jest.mocked(
+  LogService.countBy,
+);
+const spanCountBy: jest.MockedFunction<typeof SpanService.countBy> =
+  jest.mocked(SpanService.countBy);
+const exceptionCountByFingerprint: jest.MockedFunction<
+  typeof ExceptionInstanceService.countByFingerprint
+> = jest.mocked(ExceptionInstanceService.countByFingerprint);
+const resolvedFingerprints: jest.MockedFunction<
+  typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
+> = jest.mocked(TelemetryExceptionService.getResolvedOrArchivedFingerprints);
+const securityEventCountBy: jest.MockedFunction<
+  typeof SecurityEventService.countBy
+> = jest.mocked(SecurityEventService.countBy);
+const llmCountAnswers: jest.MockedFunction<
+  typeof LlmConversationService.countAnswers
+> = jest.mocked(LlmConversationService.countAnswers);
+const profileCountBy: jest.MockedFunction<typeof ProfileService.countBy> =
+  jest.mocked(ProfileService.countBy);
+const metricAggregateBy: jest.MockedFunction<typeof MetricService.aggregateBy> =
+  jest.mocked(MetricService.aggregateBy);
+const metricFindBy: jest.MockedFunction<typeof MetricService.findBy> =
+  jest.mocked(MetricService.findBy);
+const metricReadSeriesArrivals: jest.MockedFunction<
+  typeof MetricService.readSeriesArrivals
+> = jest.mocked(MetricService.readSeriesArrivals);
+const metricTypeFindBy: jest.MockedFunction<typeof MetricTypeService.findBy> =
+  jest.mocked(MetricTypeService.findBy);
+const expectedHosts: jest.MockedFunction<
+  typeof HostService.getExpectedHostIdentifiers
+> = jest.mocked(HostService.getExpectedHostIdentifiers);
+const iotFleetFindOneBy: jest.MockedFunction<typeof IoTFleetService.findOneBy> =
+  jest.mocked(IoTFleetService.findOneBy);
+const expectedIoTDevices: jest.MockedFunction<
+  typeof IoTDeviceCredentialService.getExpectedDeviceExternalIds
+> = jest.mocked(IoTDeviceCredentialService.getExpectedDeviceExternalIds);
+const readLedger: jest.MockedFunction<
+  typeof InstanceReceivingPeriodService.readLedger
+> = jest.mocked(InstanceReceivingPeriodService.readLedger);
+const readLossPeriods: jest.MockedFunction<
+  typeof InstanceIngestLossPeriodService.readLossPeriods
+> = jest.mocked(InstanceIngestLossPeriodService.readLossPeriods);
 const mockedLogger: {
   debug: jest.Mock;
   warn: jest.Mock;
@@ -521,7 +565,10 @@ function givenHealthyReceiving(): void {
 beforeEach(() => {
   ReceivingCoverage.clearCache();
   findOneById.mockReset();
-  monitorResource.mockReset().mockResolvedValue({});
+  // A check that matched nothing: the job reads nothing back.
+  monitorResource
+    .mockReset()
+    .mockResolvedValue({ monitorId: monitorId, rootCause: null });
   logCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   spanCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   exceptionCountByFingerprint
@@ -535,7 +582,7 @@ beforeEach(() => {
   profileCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   metricAggregateBy.mockReset().mockResolvedValue({ data: [] });
   metricFindBy.mockReset().mockResolvedValue([]);
-  metricReadSeriesArrivals.mockReset().mockResolvedValue(new Map());
+  metricReadSeriesArrivals.mockReset().mockResolvedValue([]);
   metricTypeFindBy.mockReset().mockResolvedValue([]);
   expectedHosts.mockReset().mockResolvedValue([]);
   iotFleetFindOneBy.mockReset().mockResolvedValue(null);
@@ -658,15 +705,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
         "planTelemetryEvaluation",
       );
 
-      findOneById.mockResolvedValue({
-        id: monitorId,
-        _id: monitorId.toString(),
-        projectId,
-        monitorType: item.monitorType,
-        monitorSteps: {
-          data: { monitorStepsInstanceArray: [new MonitorStep()] },
-        },
-      });
+      findOneById.mockResolvedValue(
+        monitorRead({
+          projectId: projectId,
+          monitorType: item.monitorType,
+          steps: [new MonitorStep()],
+        }),
+      );
 
       await expect(
         processTelemetryMonitorEvaluationFromQueue({
@@ -704,13 +749,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
       promQLQuery: "sum(",
     });
 
-    findOneById.mockResolvedValue({
-      id: monitorId,
-      _id: monitorId.toString(),
-      projectId,
-      monitorType: MonitorType.Metrics,
-      monitorSteps: { data: { monitorStepsInstanceArray: [step] } },
-    });
+    findOneById.mockResolvedValue(
+      monitorRead({
+        projectId: projectId,
+        monitorType: MonitorType.Metrics,
+        steps: [step],
+      }),
+    );
 
     await expect(
       processTelemetryMonitorEvaluationFromQueue({
@@ -735,15 +780,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
       "planTelemetryEvaluation",
     );
 
-    findOneById.mockResolvedValue({
-      id: monitorId,
-      _id: monitorId.toString(),
-      projectId: undefined,
-      monitorType: MonitorType.Metrics,
-      monitorSteps: {
-        data: { monitorStepsInstanceArray: [new MonitorStep()] },
-      },
-    });
+    findOneById.mockResolvedValue(
+      monitorRead({
+        projectId: undefined,
+        monitorType: MonitorType.Metrics,
+        steps: [new MonitorStep()],
+      }),
+    );
 
     await expect(
       processTelemetryMonitorEvaluationFromQueue({
@@ -767,15 +810,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
         "planTelemetryEvaluation",
       );
 
-      findOneById.mockResolvedValue({
-        id: monitorId,
-        _id: monitorId.toString(),
-        projectId,
-        monitorType,
-        monitorSteps: {
-          data: { monitorStepsInstanceArray: [new MonitorStep()] },
-        },
-      });
+      findOneById.mockResolvedValue(
+        monitorRead({
+          projectId: projectId,
+          monitorType: monitorType,
+          steps: [new MonitorStep()],
+        }),
+      );
 
       await expect(
         processTelemetryMonitorEvaluationFromQueue({
@@ -796,13 +837,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
     const step: MonitorStep = new MonitorStep();
     step.data = undefined;
 
-    findOneById.mockResolvedValue({
-      id: monitorId,
-      _id: monitorId.toString(),
-      projectId,
-      monitorType: MonitorType.Metrics,
-      monitorSteps: { data: { monitorStepsInstanceArray: [step] } },
-    });
+    findOneById.mockResolvedValue(
+      monitorRead({
+        projectId: projectId,
+        monitorType: MonitorType.Metrics,
+        steps: [step],
+      }),
+    );
 
     await expect(
       processTelemetryMonitorEvaluationFromQueue({
@@ -817,16 +858,14 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   });
 
   test("paused Metrics monitor with missing config stops at pause check without warning", async () => {
-    findOneById.mockResolvedValue({
-      id: monitorId,
-      _id: monitorId.toString(),
-      projectId,
-      monitorType: MonitorType.Metrics,
-      isArchived: true,
-      monitorSteps: {
-        data: { monitorStepsInstanceArray: [new MonitorStep()] },
-      },
-    });
+    findOneById.mockResolvedValue(
+      monitorRead({
+        projectId: projectId,
+        monitorType: MonitorType.Metrics,
+        steps: [new MonitorStep()],
+        isArchived: true,
+      }),
+    );
 
     await expect(
       processTelemetryMonitorEvaluationFromQueue({
@@ -849,13 +888,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
       metricViewConfig: sampleMetricViewConfig,
     });
 
-    findOneById.mockResolvedValue({
-      id: monitorId,
-      _id: monitorId.toString(),
-      projectId,
-      monitorType: MonitorType.Metrics,
-      monitorSteps: { data: { monitorStepsInstanceArray: [step] } },
-    });
+    findOneById.mockResolvedValue(
+      monitorRead({
+        projectId: projectId,
+        monitorType: MonitorType.Metrics,
+        steps: [step],
+      }),
+    );
 
     await processTelemetryMonitorEvaluationFromQueue({
       monitorId: monitorId.toString(),
@@ -872,15 +911,13 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   test.each(SIGNAL_DEFAULT_TYPES)(
     "%s monitor with missing sub-config evaluates using its default config",
     async (monitorType: MonitorType) => {
-      findOneById.mockResolvedValue({
-        id: monitorId,
-        _id: monitorId.toString(),
-        projectId,
-        monitorType,
-        monitorSteps: {
-          data: { monitorStepsInstanceArray: [new MonitorStep()] },
-        },
-      });
+      findOneById.mockResolvedValue(
+        monitorRead({
+          projectId: projectId,
+          monitorType: monitorType,
+          steps: [new MonitorStep()],
+        }),
+      );
 
       await processTelemetryMonitorEvaluationFromQueue({
         monitorId: monitorId.toString(),

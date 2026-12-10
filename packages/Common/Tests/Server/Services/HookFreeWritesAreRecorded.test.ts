@@ -242,12 +242,10 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/App/FeatureSet/Workers/Jobs/IncomingEmailMonitor/CheckOnlineStatus.ts":
     {
       "checkOnlineStatusPage Monitor": Why.Bookkeeping,
-      "stampStatusCheckedAt Monitor": Why.Bookkeeping,
     },
   "packages/App/FeatureSet/Workers/Jobs/IncomingRequestMonitor/CheckHeartbeat.ts":
     {
       "checkHeartbeatPage Monitor": Why.Bookkeeping,
-      "stampStatusCheckedAt Monitor": Why.Bookkeeping,
     },
   /*
    * The owner notification jobs' take: a state change marked as told

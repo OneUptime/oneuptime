@@ -147,10 +147,15 @@ const BASE_SCOPES: Array<string> = [
   MICROSOFT_TEAMS_MEETINGS_SCOPE,
 ];
 
-const findOneBy: jest.Mock = VideoCallConnectionService.findOneBy as any;
-const connectWithSignIn: jest.Mock =
-  VideoCallConnectionService.connectWithSignIn as any;
-const getCurrentPlan: jest.Mock = ProjectService.getCurrentPlan as any;
+const findOneBy: jest.MockedFunction<
+  typeof VideoCallConnectionService.findOneBy
+> = jest.mocked(VideoCallConnectionService.findOneBy);
+const connectWithSignIn: jest.MockedFunction<
+  typeof VideoCallConnectionService.connectWithSignIn
+> = jest.mocked(VideoCallConnectionService.connectWithSignIn);
+const getCurrentPlan: jest.MockedFunction<
+  typeof ProjectService.getCurrentPlan
+> = jest.mocked(ProjectService.getCurrentPlan);
 
 describe("Connecting Microsoft Teams for a project that records its calls", () => {
   let app: RunningApp;

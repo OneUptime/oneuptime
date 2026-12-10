@@ -3,7 +3,6 @@ import MetricType from "../../../../Models/DatabaseModels/MetricType";
 import GlobalConfigService from "../../../../Server/Services/GlobalConfigService";
 import MetricService from "../../../../Server/Services/MetricService";
 import ServiceService from "../../../../Server/Services/ServiceService";
-import { getJestSpyOn } from "../../../Spy";
 import MonitorMetricUtil from "../../../../Server/Utils/Monitor/MonitorMetricUtil";
 import logger from "../../../../Server/Utils/Logger";
 import CapturedMetricAttributeUtil, {
@@ -228,7 +227,7 @@ describe("MonitorMetricUtil custom metric attributes (issue #3514)", () => {
        * only production caller of ServiceService.create), so a spy on that
        * one method is a complete assertion for this path.
        */
-      const create: jest.SpyInstance<any, any> = getJestSpyOn(
+      const create: jest.Spied<typeof ServiceService.create> = jest.spyOn(
         ServiceService,
         "create",
       );
@@ -329,12 +328,11 @@ describe("MonitorMetricUtil custom metric attributes (issue #3514)", () => {
        * attribute from a bug in their script. One line per check, not one per
        * datapoint, or a script emitting 100 metrics floods the log.
        */
-      const warn: jest.SpyInstance<any, any> = getJestSpyOn(
-        logger,
-        "warn",
-      ).mockImplementation((): void => {
-        return undefined;
-      });
+      const warn: jest.Spied<typeof logger.warn> = jest
+        .spyOn(logger, "warn")
+        .mockImplementation((): void => {
+          return undefined;
+        });
 
       await captureMetrics([
         {
@@ -360,12 +358,11 @@ describe("MonitorMetricUtil custom metric attributes (issue #3514)", () => {
     });
 
     test("says nothing when the script writes only attributes it owns", async () => {
-      const warn: jest.SpyInstance<any, any> = getJestSpyOn(
-        logger,
-        "warn",
-      ).mockImplementation((): void => {
-        return undefined;
-      });
+      const warn: jest.Spied<typeof logger.warn> = jest
+        .spyOn(logger, "warn")
+        .mockImplementation((): void => {
+          return undefined;
+        });
 
       await captureMetrics([
         {
@@ -609,12 +606,11 @@ describe("MonitorMetricUtil custom metric attributes (issue #3514)", () => {
     });
 
     test("only __proto__ and constructor are refused, and the one warning names them", async () => {
-      const warn: jest.SpyInstance<any, any> = getJestSpyOn(
-        logger,
-        "warn",
-      ).mockImplementation((): void => {
-        return undefined;
-      });
+      const warn: jest.Spied<typeof logger.warn> = jest
+        .spyOn(logger, "warn")
+        .mockImplementation((): void => {
+          return undefined;
+        });
 
       await captureMetrics([
         {

@@ -1089,6 +1089,139 @@ test.describe("an incident's Postmortem page", () => {
     await screenshot(page, "tab-full-screen-scrolled", false);
   });
 
+  /*
+   * #13590: pressing a thread beside the postmortem took the postmortem to
+   * its words only on the page - full screen, the thread brought itself into
+   * view as well, in the same view, and that second smooth scroll stopped
+   * the first: the postmortem did not move. And a second press on the quote
+   * let the words go instead of showing them again.
+   */
+  test("full screen, pressing a thread brings its words into view and lights them up, every time; a press elsewhere lets it go", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+
+    const scroller: Locator = page.getByTestId("postmortem-scroller");
+    const thread: Locator = page.locator(
+      '[data-testid="postmortem-comment-thread"][data-thread-id="e0000000-0000-4000-8000-000000000001"]',
+    );
+    const words: Locator = editor(page)
+      .locator('[data-comment-thread="e0000000-0000-4000-8000-000000000001"]')
+      .first();
+
+    // Whether the words are wholly in the view the postmortem scrolls in.
+    const areWordsInView: () => Promise<boolean> =
+      async (): Promise<boolean> => {
+        return await words.evaluate((element: Element): boolean => {
+          const view: DOMRect = document
+            .querySelector('[data-testid="postmortem-scroller"]')!
+            .getBoundingClientRect();
+          const box: DOMRect = element.getBoundingClientRect();
+
+          return box.top >= view.top && box.bottom <= view.bottom;
+        });
+      };
+
+    const readToTheEnd: () => Promise<void> = async (): Promise<void> => {
+      await scroller.evaluate((element: Element): void => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect.poll(areWordsInView).toBe(false);
+    };
+
+    // Read to the end: the words, near the top, are out of view; their thread is beside the end.
+    await readToTheEnd();
+    await expect(thread).toBeInViewport();
+
+    // Pressed on what it says - not its quote, nor a button.
+    await thread
+      .getByText("Do we know why the 95% disk alert did not page anyone?")
+      .click();
+
+    // Lit up as they come...
+    expect(
+      await words.evaluate((element: Element): number => {
+        return element.getAnimations().length;
+      }),
+    ).toBe(1);
+    await expect(thread).toHaveAttribute("data-active", "true");
+    // ...into view, the thread still beside them.
+    await expect.poll(areWordsInView).toBe(true);
+    await expect(thread).toBeInViewport();
+    await screenshot(page, "tab-full-screen-thread-words-shown", false);
+
+    // Away again, and its quote pressed while it is the open one: the words come back.
+    await readToTheEnd();
+    await thread.getByTestId("postmortem-comment-quote").click();
+
+    await expect.poll(areWordsInView).toBe(true);
+    await expect(thread).toHaveAttribute("data-active", "true");
+
+    // A press elsewhere in the postmortem lets the thread go.
+    await editor(page)
+      .getByText("Alert at 80% disk usage instead of 95%.")
+      .click();
+
+    await expect(thread).toHaveAttribute("data-active", "false");
+  });
+
+  test("Resolve and the ⋯ beside it look alike and answer the pointer alike: bare icons, washed grey under it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    const thread: Locator = page.locator(
+      '[data-testid="postmortem-comment-thread"][data-thread-id="e0000000-0000-4000-8000-000000000001"]',
+    );
+    const resolve: Locator = thread.getByTestId("postmortem-comment-resolve");
+    const more: Locator = thread
+      .getByRole("button", { name: "More actions" })
+      .first();
+
+    const fillOf: (locator: Locator) => Promise<string> = async (
+      locator: Locator,
+    ): Promise<string> => {
+      return await locator.evaluate((element: Element): string => {
+        return window.getComputedStyle(element).backgroundColor;
+      });
+    };
+
+    await expect(resolve).toHaveAccessibleName("Resolve");
+    // At rest, nothing behind either icon.
+    expect(await fillOf(resolve)).toBe("rgba(0, 0, 0, 0)");
+    expect(await fillOf(more)).toBe("rgba(0, 0, 0, 0)");
+
+    // Under the pointer, the same grey wash.
+    await resolve.hover();
+    await expect
+      .poll(async (): Promise<string> => {
+        return await fillOf(resolve);
+      })
+      .toBe("rgb(243, 244, 246)");
+
+    await more.hover();
+    await expect
+      .poll(async (): Promise<string> => {
+        return await fillOf(more);
+      })
+      .toBe("rgb(243, 244, 246)");
+
+    // The same box, so the two sit level.
+    const resolveBox: { width: number; height: number } | null =
+      await resolve.boundingBox();
+    const moreBox: { width: number; height: number } | null =
+      await more.boundingBox();
+
+    expect(resolveBox!.width).toBe(moreBox!.width);
+    expect(resolveBox!.height).toBe(moreBox!.height);
+  });
+
   test("the words being read stay where they were on the screen, going in and coming out", async ({
     page,
   }: {

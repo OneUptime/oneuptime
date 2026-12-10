@@ -142,7 +142,7 @@ La colonne **Statut** indique où en est chaque domaine sur la voie du HTTPS, da
 | Certificat émis, renouvelé automatiquement. | Terminé. Le domaine sert son certificat en HTTPS, et OneUptime le renouvelle. |
 | Certificat émis, mais son renouvellement a échoué. Nous continuons d'essayer. | Le domaine sert encore un certificat valide, mais son dernier renouvellement a échoué, pour la raison indiquée en dessous. OneUptime réessaie bien avant l'expiration du certificat. |
 | Utilise votre certificat téléversé. | L'enregistrement est vérifié, et le domaine est servi avec le certificat que vous avez téléversé. |
-| Le certificat téléversé expire bientôt. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé expire dans les 30 jours, à la date indiquée sur la ligne en dessous. Modifiez le domaine et collez son certificat renouvelé avant cette date. |
+| Le certificat téléversé expire bientôt. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé expire dans les 30 jours, à la date indiquée sur la ligne en dessous. Modifiez le domaine et collez son certificat renouvelé avant cette date. La Santé de la configuration du projet l'indique aussi. |
 | Le certificat téléversé a expiré. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé a expiré à la date indiquée sur la ligne en dessous : les navigateurs refusent donc le domaine. Modifiez le domaine et collez son certificat renouvelé. |
 | Vérifié. Utilise le HTTPS de votre propre proxy. | Sur une installation auto-hébergée sans clé de compte Let's Encrypt, l'enregistrement est vérifié et le domaine est en ligne. Son HTTPS revient à votre propre proxy, sauf si vous téléversez un certificat. |
 

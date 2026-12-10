@@ -86,8 +86,10 @@ beforeEach(() => {
 
   jest
     .spyOn(
-      OnCallDutyPolicyExecutionLogService as never,
-      "getPolicyLink" as never,
+      OnCallDutyPolicyExecutionLogService as unknown as {
+        getPolicyLink: (typeof OnCallDutyPolicyExecutionLogService)["getPolicyLink"];
+      },
+      "getPolicyLink",
     )
     .mockResolvedValue(null as never);
   jest

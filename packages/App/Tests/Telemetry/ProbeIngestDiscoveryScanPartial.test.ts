@@ -95,11 +95,14 @@ import "../../FeatureSet/Telemetry/API/ProbeIngest/DiscoveryScan";
  *     preceded them.
  */
 
+// The writes as the stand-ins below take them: the input read as JSON.
 type MockedService = {
   findBy: jest.Mock;
   findOneBy: jest.Mock;
-  updateOneById: jest.Mock;
-  updateColumnsByIdWithoutHooks: jest.Mock;
+  updateOneById: jest.Mock<(input: JSONObject) => Promise<void>>;
+  updateColumnsByIdWithoutHooks: jest.Mock<
+    (input: JSONObject) => Promise<void>
+  >;
 };
 
 const scanService: MockedService =

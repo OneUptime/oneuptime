@@ -38,7 +38,9 @@ const NON_DEFAULT_CARD: PaymentMethod = {
 describe("BillingPaymentMethodService automatic Stripe subscription autopay pin sync", () => {
   let service: BillingPaymentMethodService;
   let now: number;
-  let syncSubscriptionsSpy: jest.Mock;
+  let syncSubscriptionsSpy: jest.Spied<
+    typeof BillingService.syncSubscriptionPaymentMethodsWithCustomerDefault
+  >;
 
   beforeEach(() => {
     jest.restoreAllMocks();
@@ -60,10 +62,12 @@ describe("BillingPaymentMethodService automatic Stripe subscription autopay pin 
       () => {},
     );
 
-    syncSubscriptionsSpy = getJestSpyOn(
-      BillingService,
-      "syncSubscriptionPaymentMethodsWithCustomerDefault",
-    ).mockResolvedValue(undefined as never) as unknown as jest.Mock;
+    syncSubscriptionsSpy = jest
+      .spyOn(
+        BillingService,
+        "syncSubscriptionPaymentMethodsWithCustomerDefault",
+      )
+      .mockResolvedValue(undefined as never);
   });
 
   afterEach(() => {

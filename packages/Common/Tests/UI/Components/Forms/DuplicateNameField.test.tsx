@@ -327,8 +327,9 @@ describe("under the name field", () => {
       { timeout: 5000 },
     );
 
-    const check: jest.SpyInstance<any, any> =
-      UniqueNamesApi.check as unknown as jest.SpyInstance<any, any>;
+    const check: jest.MockedFunction<typeof UniqueNamesApi.check> = jest.mocked(
+      UniqueNamesApi.check,
+    );
     const asked: { tableName: string; name: string; exceptId: ObjectID } = check
       .mock.calls[0]![0] as {
       tableName: string;

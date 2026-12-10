@@ -116,9 +116,11 @@ const row: (data: {
 
 let heldRows: Array<Workflow> = [];
 let storedAfterWrite: Workflow | null = null;
-let recordEarlier: jest.SpyInstance;
-let recordSave: jest.SpyInstance;
-let workflowServiceTold: jest.SpyInstance;
+let recordEarlier: jest.Spied<
+  typeof WorkflowVersionService.recordEarlierVersionIfNone
+>;
+let recordSave: jest.Spied<typeof WorkflowVersionService.recordGraphSave>;
+let workflowServiceTold: jest.Spied<typeof API.post>;
 
 beforeEach(() => {
   heldRows = [];
@@ -126,10 +128,10 @@ beforeEach(() => {
 
   recordEarlier = jest
     .spyOn(WorkflowVersionService, "recordEarlierVersionIfNone")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   recordSave = jest
     .spyOn(WorkflowVersionService, "recordGraphSave")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   jest
     .spyOn(WorkflowService, "findRowsAndHoldUpdateToThem")
     .mockImplementation((async (): Promise<Array<Workflow>> => {
@@ -150,9 +152,7 @@ beforeEach(() => {
   jest
     .spyOn(WorkflowService, "updateOneById")
     .mockResolvedValue(undefined as never);
-  workflowServiceTold = jest
-    .spyOn(API, "post")
-    .mockResolvedValue({} as never) as unknown as jest.SpyInstance;
+  workflowServiceTold = jest.spyOn(API, "post").mockResolvedValue({} as never);
   jest.spyOn(logger, "error").mockImplementation((() => {}) as never);
 });
 

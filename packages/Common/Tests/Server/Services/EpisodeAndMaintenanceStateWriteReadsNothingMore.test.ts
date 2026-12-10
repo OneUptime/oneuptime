@@ -87,17 +87,21 @@ function runUpdateSuccess(data: {
   );
 }
 
+// A service's read, as spyOnReads sees it: called with anything, answering anything.
+type ServiceRead = (...args: Array<unknown>) => unknown;
+
 // Every read a service could make of its own records.
-function spyOnReads(service: unknown): Array<ReturnType<typeof jest.spyOn>> {
-  const target: Record<string, unknown> = service as Record<string, unknown>;
+function spyOnReads(service: unknown): Array<jest.Spied<ServiceRead>> {
+  const target: Record<string, ServiceRead> = service as Record<
+    string,
+    ServiceRead
+  >;
 
   return ["findOneById", "findOneBy", "findBy", "countBy"].map(
-    (method: string): ReturnType<typeof jest.spyOn> => {
-      return jest
-        .spyOn(target as never, method as never)
-        .mockImplementation((() => {
-          throw new Error(`${method} was not expected after a state write.`);
-        }) as never);
+    (method: string): jest.Spied<ServiceRead> => {
+      return jest.spyOn(target, method).mockImplementation((): never => {
+        throw new Error(`${method} was not expected after a state write.`);
+      });
     },
   );
 }
@@ -142,7 +146,7 @@ describe.each([
       ruleInput: JSONObject;
     },
   ) => {
-    let reads: Array<ReturnType<typeof jest.spyOn>> = [];
+    let reads: Array<jest.Spied<ServiceRead>> = [];
     let changeState: ReturnType<typeof jest.spyOn>;
     let startWaitingRuns: ReturnType<typeof jest.spyOn>;
 
@@ -209,7 +213,7 @@ describe.each([
 );
 
 describe("a scheduled maintenance event's update hook after a state change", () => {
-  let reads: Array<ReturnType<typeof jest.spyOn>> = [];
+  let reads: Array<jest.Spied<ServiceRead>> = [];
   let changeState: ReturnType<typeof jest.spyOn>;
   let createFeedItem: ReturnType<typeof jest.spyOn>;
   let refreshReminders: ReturnType<typeof jest.spyOn>;

@@ -1,6 +1,5 @@
 import "@testing-library/jest-dom";
 import { describe, expect, jest, test } from "@jest/globals";
-import type { Mock } from "jest-mock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import FlappingSettingField, {
@@ -9,7 +8,7 @@ import FlappingSettingField, {
 
 describe("FlappingSettingField (#13248)", () => {
   test("hides threshold, window, and cooldown inputs while toggled off", () => {
-    const onChange: Mock<(value: FlappingSettingValue) => void> =
+    const onChange: jest.Mock<(value: FlappingSettingValue) => void> =
       jest.fn<(value: FlappingSettingValue) => void>();
 
     render(
@@ -40,7 +39,7 @@ describe("FlappingSettingField (#13248)", () => {
   });
 
   test("renders inline count, window, and cooldown inputs while toggled on and reports edits", () => {
-    const onChange: Mock<(value: FlappingSettingValue) => void> =
+    const onChange: jest.Mock<(value: FlappingSettingValue) => void> =
       jest.fn<(value: FlappingSettingValue) => void>();
 
     render(

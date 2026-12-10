@@ -5790,6 +5790,7 @@
   "Cleared in the last 24 hours": "Upphörde under de senaste 24 timmarna",
   "How to fix": "Så åtgärdar du det",
   "What to do": "Vad du ska göra",
+  "Components": "Komponenter",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Behövde åtgärdas från {{start}} till {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "En varning från {{start}} till {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Behöver åtgärdas sedan {{start}} ({{duration}}).",

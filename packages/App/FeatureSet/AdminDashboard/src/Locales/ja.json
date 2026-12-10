@@ -5790,6 +5790,7 @@
   "Cleared in the last 24 hours": "過去 24 時間に解消",
   "How to fix": "修正方法",
   "What to do": "対処方法",
+  "Components": "コンポーネント",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "{{start}} から {{end}} まで修正が必要でした（{{duration}}）。",
   "A warning from {{start}} to {{end}} ({{duration}}).": "{{start}} から {{end}} まで警告でした（{{duration}}）。",
   "Needs fixing since {{start}} ({{duration}}).": "{{start}} から修正が必要です（{{duration}}）。",

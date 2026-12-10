@@ -110,6 +110,9 @@ type MakeApiRequestArgs = [
   JSONObject | undefined,
 ];
 
+// OneUptimeApiService's private makeApiRequest, as the tests see it.
+type MakeApiRequest = (...args: MakeApiRequestArgs) => Promise<unknown>;
+
 function propertiesOf(tool: McpToolInfo): Record<string, JSONSchemaProperty> {
   return tool.inputSchema.properties || {};
 }
@@ -191,7 +194,7 @@ describe("a delete tool's inputs", () => {
 });
 
 describe("a delete tool's call", () => {
-  let makeApiRequestSpy: jest.SpyInstance;
+  let makeApiRequestSpy: jest.Spied<MakeApiRequest>;
 
   beforeAll(() => {
     OneUptimeApiService.initialize({ url: "https://test.oneuptime.com" });
@@ -200,12 +203,10 @@ describe("a delete tool's call", () => {
   beforeEach(() => {
     makeApiRequestSpy = jest
       .spyOn(
-        OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
-        },
+        OneUptimeApiService as unknown as { makeApiRequest: MakeApiRequest },
         "makeApiRequest",
       )
-      .mockResolvedValue({}) as unknown as jest.SpyInstance;
+      .mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -330,7 +331,7 @@ describe("a delete tool's call", () => {
 describe("a delete tool's call, through the MCP server", () => {
   const tools: Array<McpToolInfo> = [...generateAllTools(), ROLE_DELETE_TOOL];
 
-  let makeApiRequestSpy: jest.SpyInstance;
+  let makeApiRequestSpy: jest.Spied<MakeApiRequest>;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -341,12 +342,10 @@ describe("a delete tool's call, through the MCP server", () => {
   beforeEach(() => {
     makeApiRequestSpy = jest
       .spyOn(
-        OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
-        },
+        OneUptimeApiService as unknown as { makeApiRequest: MakeApiRequest },
         "makeApiRequest",
       )
-      .mockResolvedValue({}) as unknown as jest.SpyInstance;
+      .mockResolvedValue({});
   });
 
   afterEach(async () => {

@@ -90,6 +90,7 @@ import {
   formatHistoryMoment,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsHistoryData";
 import HealthIndex from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Index";
+import { InstallationHealthFindingsState } from "../../../../App/FeatureSet/AdminDashboard/src/Utils/InstallationHealthFindings";
 import {
   CHANGES_SHOWN_WITH_A_FINDING,
   INSTANCE_CHANGE_COPY,
@@ -1552,6 +1553,70 @@ describe("the card", () => {
     expect(screen.queryByTestId("installation-health-verdict")).toBeNull();
     expect(screen.queryByTestId("installation-health-fix-count")).toBeNull();
     expect(screen.queryByTestId("installation-health-warn-count")).toBeNull();
+  });
+
+  /*
+   * The parts' tiles take what it found, and the Enterprise figures read
+   * again with each check (#13561): which one answered is told with it.
+   */
+  test("tells the page what it found and which check answered: the first, then a Re-check's when its answer comes", async () => {
+    const told: Array<InstallationHealthFindingsState> = [];
+    let answerRecheck: (response: unknown) => void = (): void => {};
+
+    mockGet.mockImplementation(async (call: unknown): Promise<unknown> => {
+      if (
+        routeOf([call]) === INSTALLATION_HEALTH_API_ROUTE &&
+        doctorCalls().length > 1
+      ) {
+        return new Promise((resolve: (response: unknown) => void): void => {
+          answerRecheck = resolve;
+        });
+      }
+
+      return new HTTPResponse<JSONObject>(200, answerOf(busyFacts()), {});
+    });
+
+    await renderIn(
+      "en",
+      <InstallationHealthSummary
+        onFindings={(state: InstallationHealthFindingsState): void => {
+          told.push(state);
+        }}
+      />,
+    );
+
+    expect(told[told.length - 1]).toMatchObject({ kind: "answer", check: 0 });
+
+    const toldBeforeRecheck: number = told.length;
+
+    await act(async () => {
+      screen
+        .getByRole("button", { name: INSTALLATION_HEALTH_COPY.recheck })
+        .click();
+    });
+    await flush();
+
+    // The answer it replaces stays until the Re-check's comes: nothing is told.
+    expect(doctorCalls()).toHaveLength(2);
+    expect(told).toHaveLength(toldBeforeRecheck);
+
+    await act(async () => {
+      answerRecheck(
+        new HTTPResponse<JSONObject>(
+          200,
+          { findings: [], checked: [], version: {}, checkedAt: EARLIER },
+          {},
+        ),
+      );
+    });
+    await flush();
+
+    expect(told[told.length - 1]).toEqual({
+      kind: "answer",
+      findings: [],
+      unchecked: [],
+      check: 1,
+    });
   });
 
   /*

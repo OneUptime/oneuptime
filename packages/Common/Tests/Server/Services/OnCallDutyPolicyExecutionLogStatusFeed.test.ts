@@ -71,9 +71,11 @@ describe("OnCallDutyPolicyExecutionLogService: the feed lines of a status update
   });
 
   test("reads every execution log the update wrote, by its id", async () => {
-    const findOneById: jest.SpyInstance = jest
+    const findOneById: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.findOneById
+    > = jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
-      .mockResolvedValue(null as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(null as never);
 
     await onUpdateSuccess({ status: OnCallDutyPolicyStatus.Completed }, [
       LOG_A,
@@ -88,9 +90,11 @@ describe("OnCallDutyPolicyExecutionLogService: the feed lines of a status update
   });
 
   test("reads no execution log when the update does not write the status", async () => {
-    const findOneById: jest.SpyInstance = jest
+    const findOneById: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.findOneById
+    > = jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
-      .mockResolvedValue(null as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(null as never);
 
     await onUpdateSuccess({ statusMessage: "Still running" }, [LOG_A, LOG_B]);
 

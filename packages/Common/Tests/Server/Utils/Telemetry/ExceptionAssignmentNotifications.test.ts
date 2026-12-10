@@ -628,20 +628,20 @@ describe("each person's settings decide", () => {
 
   test("one person's broken setting never costs the others theirs", async () => {
     exception = exceptionAssignedTo({ teamId: PLATFORM });
-    (
-      UserNotificationSettingService.sendUserNotification as unknown as jest.Mock
-    ).mockImplementation(async (data: { userId: ObjectID }) => {
-      if (data.userId.toString() === ALEX.toString()) {
-        throw new Error("no such setting");
-      }
-      sent.push({
-        userId: data.userId.toString(),
-        eventType:
-          NotificationSettingEventType.SEND_EXCEPTION_ASSIGNED_NOTIFICATION,
-        subject: "",
-        message: "",
+    jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .mockImplementation(async (data: { userId: ObjectID }) => {
+        if (data.userId.toString() === ALEX.toString()) {
+          throw new Error("no such setting");
+        }
+        sent.push({
+          userId: data.userId.toString(),
+          eventType:
+            NotificationSettingEventType.SEND_EXCEPTION_ASSIGNED_NOTIFICATION,
+          subject: "",
+          message: "",
+        });
       });
-    });
 
     const notified: Array<ObjectID> =
       await ExceptionAssignmentNotifications.notifyAssignment(
@@ -706,11 +706,11 @@ describe("the Workers' run", () => {
         return 1;
       }) as never);
 
-    (
-      UserNotificationSettingService.sendUserNotification as unknown as jest.Mock
-    ).mockImplementation(async (data: { userId: ObjectID }) => {
-      order.push(`send:${data.userId.toString()}`);
-    });
+    jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .mockImplementation(async (data: { userId: ObjectID }) => {
+        order.push(`send:${data.userId.toString()}`);
+      });
   });
 
   test("each entry is marked told before anything is sent for it", async () => {
@@ -756,23 +756,23 @@ describe("the Workers' run", () => {
     pending = [entry];
 
     let storedVersion: number = 1;
-    (
-      TelemetryExceptionActivityService.updateBy as unknown as jest.Mock
-    ).mockImplementation(
-      async (updateBy: UpdateBy<TelemetryExceptionActivity>) => {
-        const version: unknown = (updateBy.query as Record<string, unknown>)[
-          "version"
-        ];
+    jest
+      .mocked(TelemetryExceptionActivityService.updateBy)
+      .mockImplementation(
+        async (updateBy: UpdateBy<TelemetryExceptionActivity>) => {
+          const version: unknown = (updateBy.query as Record<string, unknown>)[
+            "version"
+          ];
 
-        if (version !== undefined && version !== storedVersion) {
-          return 0;
-        }
+          if (version !== undefined && version !== storedVersion) {
+            return 0;
+          }
 
-        storedVersion++;
-        order.push(`mark:${entry.id!.toString()}`);
-        return 1;
-      },
-    );
+          storedVersion++;
+          order.push(`mark:${entry.id!.toString()}`);
+          return 1;
+        },
+      );
 
     const taken: Array<number> = await Promise.all([
       ExceptionAssignmentNotifications.sendPendingNotifications(),
@@ -810,17 +810,17 @@ describe("the Workers' run", () => {
     pending = [first, second];
 
     let reads: number = 0;
-    (
-      TelemetryExceptionService.findOneBy as unknown as jest.Mock
-    ).mockImplementation(async (findOneBy: FindOneBy<TelemetryException>) => {
-      if (findOneBy.props.isRoot) {
-        reads++;
-        if (reads === 1) {
-          throw new Error("connection lost");
+    jest
+      .mocked(TelemetryExceptionService.findOneBy)
+      .mockImplementation(async (findOneBy: FindOneBy<TelemetryException>) => {
+        if (findOneBy.props.isRoot) {
+          reads++;
+          if (reads === 1) {
+            throw new Error("connection lost");
+          }
         }
-      }
-      return exception;
-    });
+        return exception;
+      });
 
     expect(
       await ExceptionAssignmentNotifications.sendPendingNotifications(),

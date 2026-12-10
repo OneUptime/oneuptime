@@ -235,7 +235,13 @@ async function readScopeOf(
 // What the member owns: OWNED_ID, of every kind.
 function ownsOnly(id: string): void {
   jest
-    .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+    .spyOn(
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      OwnedScopePermission as unknown as {
+        getAllowedResourceIds: (typeof OwnedScopePermission)["getAllowedResourceIds"];
+      },
+      "getAllowedResourceIds",
+    )
     .mockResolvedValue([new ObjectID(id)] as never);
   readOwnedRecordsAsLists();
 }

@@ -303,10 +303,10 @@ describe("existing InventoryItem display-name convergence", () => {
     existing.displayName = "payments";
 
     jest.spyOn(GlobalCache, "setStringIfNotExists").mockResolvedValue(true);
-    const findOneBy: jest.SpyInstance = jest.spyOn(
+    const findOneBy: jest.Spied<typeof service.findOneBy> = jest.spyOn(
       service,
       "findOneBy",
-    ) as unknown as jest.SpyInstance;
+    );
     findOneBy.mockResolvedValue(existing);
     let persistedUpdate: Record<string, unknown> | undefined;
     jest

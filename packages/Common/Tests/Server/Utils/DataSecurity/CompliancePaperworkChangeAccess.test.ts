@@ -233,9 +233,17 @@ describe("a store's impact assessment is drafted and edited only by who may chan
     jest
       .spyOn(AIService, "assertProjectAIEnabled")
       .mockResolvedValue(undefined as never);
-    // The store as the caller reads it: they may read it, not change it.
+    /*
+     * The store as the caller reads it: they may read it, not change it.
+     * readContext is private, and jest.spyOn names public methods only.
+     */
     jest
-      .spyOn(ImpactAssessmentDrafter as never, "readContext")
+      .spyOn(
+        ImpactAssessmentDrafter as unknown as {
+          readContext: (typeof ImpactAssessmentDrafter)["readContext"];
+        },
+        "readContext",
+      )
       .mockResolvedValue({
         store: new DataStore(STORE_ID),
         row: { dataStoreId: STORE_ID.toString() },
@@ -387,14 +395,24 @@ describe("the project's audit evidence is drafted and edited by who may change t
     jest
       .spyOn(AIService, "assertProjectAIEnabled")
       .mockResolvedValue(undefined as never);
-    // The evidence as the caller reads it: they may read it, not change it.
-    jest.spyOn(AuditEvidenceDrafter as never, "readContext").mockResolvedValue({
-      read: { framework: { requirements: [] }, requirements: [] },
-      built: { facts: [] },
-      stored: null,
-      project: { entries: {} },
-      settingId: SETTING_ID,
-    } as never);
+    /*
+     * The evidence as the caller reads it: they may read it, not change it.
+     * readContext is private, and jest.spyOn names public methods only.
+     */
+    jest
+      .spyOn(
+        AuditEvidenceDrafter as unknown as {
+          readContext: (typeof AuditEvidenceDrafter)["readContext"];
+        },
+        "readContext",
+      )
+      .mockResolvedValue({
+        read: { framework: { requirements: [] }, requirements: [] },
+        built: { facts: [] },
+        stored: null,
+        project: { entries: {} },
+        settingId: SETTING_ID,
+      } as never);
 
     const mayChange: SpyInstance<
       typeof AuditEvidenceDrafter.mayChangeEvidence

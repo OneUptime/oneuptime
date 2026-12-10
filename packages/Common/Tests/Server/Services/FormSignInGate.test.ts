@@ -128,7 +128,7 @@ const session: () => FormPrivateUserSession = (): FormPrivateUserSession => {
 let findSession: SpyInstance<
   typeof FormPrivateUserSessionService.findSignedInSessionOnRequest
 >;
-let buildPublicForm: SpyInstance<(...args: never) => never>;
+let buildPublicForm: jest.Spied<typeof FormService.buildPublicFormFor>;
 
 beforeEach(() => {
   stored = {
@@ -160,9 +160,7 @@ beforeEach(() => {
   }) as never);
 
   // Every project is on a plan with forms.
-  jest
-    .spyOn(FormService as never, "isProjectOnPlan" as never)
-    .mockResolvedValue(true as never);
+  jest.spyOn(FormService, "isProjectOnPlan").mockResolvedValue(true as never);
 
   findSession = jest
     .spyOn(FormPrivateUserSessionService, "findSignedInSessionOnRequest")
@@ -172,7 +170,7 @@ beforeEach(() => {
 
   // What a visit is shown, once it may be: none of this suite's business.
   buildPublicForm = jest
-    .spyOn(FormService as never, "buildPublicFormFor" as never)
+    .spyOn(FormService, "buildPublicFormFor")
     .mockResolvedValue({
       form: { name: "Access request", fields: [] },
     } as never);

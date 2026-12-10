@@ -1991,19 +1991,18 @@ describe("the organization's devices that are not network devices here", () => {
  * asked for again.
  */
 describe("connections that share a name", () => {
-  let readSharedNames: jest.SpyInstance;
+  let readSharedNames: jest.Spied<typeof UniqueNamesApi.readSharedNames>;
 
   beforeEach(() => {
-    readSharedNames = getJestSpyOn(
-      UniqueNamesApi,
-      "readSharedNames",
-    ).mockResolvedValue({
-      groups: [[FIRST_ID, SECOND_ID]],
-      createdAt: {
-        [FIRST_ID]: "2026-10-01T00:00:00.000Z",
-        [SECOND_ID]: "2026-10-20T00:00:00.000Z",
-      },
-    });
+    readSharedNames = jest
+      .spyOn(UniqueNamesApi, "readSharedNames")
+      .mockResolvedValue({
+        groups: [[FIRST_ID, SECOND_ID]],
+        createdAt: {
+          [FIRST_ID]: "2026-10-01T00:00:00.000Z",
+          [SECOND_ID]: "2026-10-20T00:00:00.000Z",
+        },
+      });
   });
 
   test("each is marked beside its name, with the day it was made; the note above counts them", async () => {

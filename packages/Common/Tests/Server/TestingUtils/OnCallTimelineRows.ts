@@ -544,8 +544,14 @@ export default class OnCallTimelineRows {
       }
 
       jest
-        .spyOn(service as unknown as Record<string, never>, name)
-        .mockImplementation(methods[name] as never);
+        .spyOn(
+          service as unknown as Record<
+            keyof TimelineService,
+            (input: never) => unknown
+          >,
+          name,
+        )
+        .mockImplementation(methods[name]!);
     }
   }
 }

@@ -95,14 +95,14 @@ const NEIGHBOURS: Array<CloudResource> = [
   }),
 ];
 
-let listSpy: jest.SpyInstance<any, any>;
+let listSpy: jest.Spied<typeof ModelAPI.getList>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/${INSTANCE_ID}`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  listSpy = getJestSpyOn(ModelAPI, "getList").mockResolvedValue({
+  listSpy = jest.spyOn(ModelAPI, "getList").mockResolvedValue({
     data: NEIGHBOURS,
     count: NEIGHBOURS.length,
     skip: 0,
@@ -419,12 +419,11 @@ describe("the way to its connections drawn", () => {
 
   test("Open in Topology opens its account's Connections with it in the middle", async () => {
     answerAccount([{ _id: ACCOUNT_ROW_ID }]);
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {
-      // Followed by the router in the app.
-    });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {
+        // Followed by the router in the app.
+      });
 
     await renderCards(instance());
 

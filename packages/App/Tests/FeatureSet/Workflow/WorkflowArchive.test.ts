@@ -87,16 +87,16 @@ describe("QueueWorkflow refuses to start a run of an archived workflow", () => {
 
   function prepare(row: Workflow | null): void {
     findOneById = jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(row as never) as unknown as RecordedSpy;
     createLog = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
     addJob = jest
-      .spyOn(Queue as never, "addJob")
+      .spyOn(Queue, "addJob")
       .mockResolvedValue({} as never) as unknown as RecordedSpy;
     currentPlan = jest
-      .spyOn(ProjectService as never, "getCurrentPlan")
+      .spyOn(ProjectService, "getCurrentPlan")
       .mockResolvedValue({
         plan: null,
         isSubscriptionUnpaid: false,
@@ -231,10 +231,10 @@ describe("the runner stops a run of an archived workflow that was already queued
     });
 
     updateLog = jest
-      .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+      .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
     createLog = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
     removeWorkflow = jest
       .spyOn(QueueWorkflow, "removeWorkflow")
@@ -249,7 +249,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("a queued run is closed as an error that says it never ran, keeping what its log already said", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: true }) as never,
       );
@@ -257,7 +257,7 @@ describe("the runner stops a run of an archived workflow that was already queued
     const existing: WorkflowLog = new WorkflowLog();
     existing.logs = "10:00:00: Workflow scheduled.";
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(existing as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -294,7 +294,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("a scheduled firing writes no run and takes the schedule down", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: true }) as never,
       );
@@ -318,7 +318,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("a schedule that cannot be taken down is logged, not thrown", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: true }) as never,
       );
@@ -341,7 +341,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("a run sleeping when the workflow was archived is cancelled when it wakes", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: true }) as never,
       );
@@ -354,7 +354,7 @@ describe("the runner stops a run of an archived workflow that was already queued
       componentReturnValues: {},
     };
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(sleeping as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -380,7 +380,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("the runner reads the archive flag", async () => {
     const findOneById: RecordedSpy = jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: true }) as never,
       ) as unknown as RecordedSpy;
@@ -400,7 +400,7 @@ describe("the runner stops a run of an archived workflow that was already queued
 
   test("a live workflow is not stopped: the runner goes on to build its steps", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(
         workflowRow({ isEnabled: true, isArchived: false }) as never,
       );

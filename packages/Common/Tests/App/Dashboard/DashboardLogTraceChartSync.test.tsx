@@ -24,7 +24,9 @@ import { JSONObject, ObjectType } from "../../../Types/JSON";
 import DashboardLogChartComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardLogChartComponent";
 import DashboardTraceChartComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTraceChartComponent";
 
-const mockApiPost: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const mockApiPost: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("../../../UI/Utils/API/API", () => {
   return {

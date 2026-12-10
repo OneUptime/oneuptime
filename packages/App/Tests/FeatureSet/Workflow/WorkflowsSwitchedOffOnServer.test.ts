@@ -63,23 +63,21 @@ let createLog: RecordedSpy;
 
 beforeEach(() => {
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow() as never);
   jest
     .spyOn(ProjectService, "isProjectBlocked")
     .mockResolvedValue(false as never);
-  jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+  jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
     plan: null,
     isSubscriptionUnpaid: false,
   } as never);
-  jest
-    .spyOn(UserService as never, "findOneById")
-    .mockResolvedValue(null as never);
+  jest.spyOn(UserService, "findOneById").mockResolvedValue(null as never);
   createLog = jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
   addJob = jest
-    .spyOn(Queue as never, "addJob")
+    .spyOn(Queue, "addJob")
     .mockResolvedValue({} as never) as unknown as RecordedSpy;
   jest.spyOn(logger, "error").mockImplementation((): void => {
     return undefined;

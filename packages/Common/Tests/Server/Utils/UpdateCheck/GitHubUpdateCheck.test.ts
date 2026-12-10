@@ -71,7 +71,7 @@ const PUBLISHED: JSONArray = JSON.parse(
 ) as JSONArray;
 
 // jest.Mock<what it returns, its arguments>, as BasicCron's RunMock.
-type GetMock = jest.Mock<Promise<unknown>, Array<unknown>>;
+type GetMock = jest.Mock<(...args: Array<unknown>) => Promise<unknown>>;
 
 let get: GetMock;
 

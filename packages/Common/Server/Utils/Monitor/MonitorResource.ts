@@ -3162,7 +3162,7 @@ export default class MonitorResourceUtil {
       /*
        * An incoming request or email evaluated: what it judged is recorded,
        * so a heartbeat sweep that would judge the same again can skip it
-       * (MonitorHeartbeatState.canSkipEvaluation).
+       * (MonitorHeartbeatState.canSkipEvaluationBatch).
        */
       await MonitorResourceUtil.markHeartbeatEvaluated({
         monitor: monitor,

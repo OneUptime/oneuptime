@@ -769,26 +769,23 @@ describe("Health > Overview (the landing page)", () => {
         });
       }
 
-      // The side menu is the way to every other page: no grid of them here.
+      /*
+       * The parts' tiles link their pages (#13561); the side menu is the
+       * way to every other page: no grid of them here.
+       */
       expect(
         screen.queryByText("Available on every edition"),
       ).not.toBeInTheDocument();
 
       for (const page of [
         PageMap.HEALTH_CAPACITY,
-        // The processes (#12763) and the versions (#12772): the side menu's too.
-        PageMap.HEALTH_PROCESSES,
+        // The versions (#12772): the side menu's too.
         PageMap.HEALTH_VERSIONS,
         // Each scheduled job's last run (#12929): the side menu's too.
         PageMap.HEALTH_SCHEDULED_JOBS,
-        // How every project's notifications went (#12948): the side menu's too.
-        PageMap.HEALTH_DELIVERY,
         PageMap.HEALTH_INSTANCE_LOGS,
-        PageMap.HEALTH_PROBES,
         // Every global probe and global Runner (#12966): the side menu's too.
         PageMap.HEALTH_FLEET,
-        // Network & domains (#12982): the side menu's too.
-        PageMap.HEALTH_NETWORK,
         PageMap.HEALTH_MIGRATIONS,
         PageMap.HEALTH_SUPPORT_BUNDLE,
       ]) {
@@ -825,6 +822,41 @@ describe("Health > Overview (the landing page)", () => {
 
     // The footer's last line, under what needs attention.
     const footer: HTMLElement = screen.getByTestId("health-landing-footer");
+
+    /*
+     * A tile for each part, between what needs attention and the footer
+     * (#13561): each links its page, but Valkey's, whose page draws only
+     * the Enterprise Edition's offer here.
+     */
+    const tiles: HTMLElement = screen.getByTestId("health-tiles");
+
+    expect(
+      within(tiles)
+        .getAllByRole("link")
+        .map((link: HTMLElement): string | null => {
+          return link.getAttribute("href");
+        }),
+    ).toEqual(
+      [
+        PageMap.HEALTH_PROCESSES,
+        PageMap.HEALTH_POSTGRES,
+        PageMap.HEALTH_CLICKHOUSE,
+        PageMap.HEALTH_QUEUES,
+        PageMap.HEALTH_PROBES,
+        PageMap.HEALTH_NETWORK,
+        PageMap.HEALTH_DELIVERY,
+      ].map((page: PageMap): string => {
+        return (RouteMap[page] as Route).toString();
+      }),
+    );
+    expect(within(tiles).getByTestId("health-tile-valkey").tagName).toBe("DIV");
+    expect(
+      screen.getByTestId("installation-health").compareDocumentPosition(tiles) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      tiles.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     expect(footer.lastElementChild).toBe(note);
     expect(
@@ -981,6 +1013,38 @@ describe("the landing page's findings", () => {
       await within(row).findByTestId("visitor-addresses-in-finding"),
     ).toHaveTextContent("10.0.0.5");
     expect(screen.getAllByTestId("visitor-addresses")).toHaveLength(1);
+  });
+
+  test("the parts' tiles take their colour from it: a shared visitor address is Network & domains' (#13561)", async () => {
+    const answer: JSONObject = sharedAddressAnswer();
+    const shared: JSONObject | undefined = (
+      answer["findings"] as Array<JSONObject>
+    ).find((finding: JSONObject): boolean => {
+      return (
+        finding["id"] === InstallationHealthFindingId.SharedVisitorAddresses
+      );
+    });
+
+    expect(shared).toBeDefined();
+    answerRoutes(answer);
+
+    render(<HealthLanding />);
+
+    const network: HTMLElement = await screen.findByTestId(
+      "health-tile-network",
+    );
+
+    await waitFor(() => {
+      expect(within(network).getByTestId("health-tile-status")).toHaveAttribute(
+        "data-status",
+        shared!["level"] === "fix" ? "needs-fixing" : "to-watch",
+      );
+    });
+    expect(
+      within(screen.getByTestId("health-tile-delivery")).getByTestId(
+        "health-tile-status",
+      ),
+    ).not.toHaveAttribute("data-status", "needs-fixing");
   });
 
   test("when What needs attention could not be read, no card stands in for it: Network & domains lists the shared addresses", async () => {
