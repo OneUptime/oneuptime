@@ -3,6 +3,7 @@ import {
   NOT_FOUND_HEADLINE,
   getNotFoundText,
   getServedVersion,
+  stampDiagnoseScript,
 } from "../../../FeatureSet/Install/API/InstallFiles";
 import { InstallFilesRoot } from "../../../FeatureSet/Install/Config";
 import {
@@ -12,11 +13,14 @@ import {
   shouldSkipStatusPageDomainFallbackRoute,
 } from "../../../FeatureSet/Frontend/RouteReservations";
 import {
+  DIAGNOSE_SCRIPT_FILE,
   INSTALL_SCRIPTS,
   INSTALL_SCRIPTS_ROUTE,
   InstallScriptEntry,
+  InstallScriptName,
 } from "Common/Types/InstallScripts/InstallScripts";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
+import { spawnSync, SpawnSyncReturns } from "child_process";
 import fs from "fs";
 import http from "http";
 import os from "os";
@@ -124,6 +128,23 @@ function repositoryFile(entry: InstallScriptEntry, file: string): Buffer {
   return fs.readFileSync(path.join(REPO_ROOT, entry.sourceDirectory, file));
 }
 
+function expectedServedFile(
+  entry: InstallScriptEntry,
+  file: string,
+  version: string = VERSION,
+): Buffer {
+  const raw: Buffer = repositoryFile(entry, file);
+
+  if (
+    entry.name === InstallScriptName.Diagnose &&
+    file === DIAGNOSE_SCRIPT_FILE
+  ) {
+    return stampDiagnoseScript(raw, version);
+  }
+
+  return raw;
+}
+
 function entryNamed(name: string): InstallScriptEntry {
   const found: InstallScriptEntry | undefined = INSTALL_SCRIPTS.find(
     (entry: InstallScriptEntry): boolean => {
@@ -173,9 +194,11 @@ describe("every agent's install script, from this OneUptime's own files", () => 
     const entry: InstallScriptEntry = entryNamed(name);
     const reply: Reply = await request(app, `/install/${name}`);
 
-    // install.sh, but for Helm install diagnostics' diagnose.sh (#12817).
+    // install.sh, but for Helm install diagnostics' diagnose.sh (#12817, stamped with release #13126).
     expect(reply.status).toBe(200);
-    expect(reply.body.equals(repositoryFile(entry, entry.script!))).toBe(true);
+    expect(reply.body.equals(expectedServedFile(entry, entry.script!))).toBe(
+      true,
+    );
     expectServedHeaders(reply, entry.script!);
     // A shell script, as the command pipes it to bash or sh.
     expect(reply.body.toString("utf8")).toMatch(SHEBANG);
@@ -188,7 +211,7 @@ describe("every agent's install script, from this OneUptime's own files", () => 
       const reply: Reply = await request(app, `/install/${name}/${file}`);
 
       expect(reply.status).toBe(200);
-      expect(reply.body.equals(repositoryFile(entry, file))).toBe(true);
+      expect(reply.body.equals(expectedServedFile(entry, file))).toBe(true);
       expectServedHeaders(reply, path.posix.basename(file));
     },
   );
@@ -211,21 +234,78 @@ describe("every agent's install script, from this OneUptime's own files", () => 
   /*
    * What checks a Helm install (#12817): the release's own diagnose.sh, so
    * helm install's notes and the docs never send anyone to GitHub's main
-   * branch for it.
+   * branch for it. Stamped with this server's release (#13126).
    */
-  test("/install/diagnose is HelmChart/Public/diagnose.sh, the script that checks a Helm install", async () => {
+  test("/install/diagnose is HelmChart/Public/diagnose.sh stamped with this OneUptime's release", async () => {
+    const repoText: string = fs.readFileSync(
+      path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+      "utf8",
+    );
     const reply: Reply = await request(app, "/install/diagnose");
+    const byFile: Reply = await request(app, "/install/diagnose/diagnose.sh");
+    const head: Reply = await request(app, "/install/diagnose", "HEAD");
+    const servedText: string = reply.body.toString("utf8");
 
     expect(reply.status).toBe(200);
+    expect(byFile.status).toBe(200);
+    expect(byFile.body.equals(reply.body)).toBe(true);
+    expect(head.status).toBe(200);
+    expect(Number(head.headers["content-length"])).toBe(reply.body.length);
+    expect(servedText).toContain(`\nSCRIPT_RELEASE="${VERSION}"\n`);
+    expect(servedText).not.toContain('\nSCRIPT_RELEASE=""\n');
     expect(
-      reply.body.equals(
-        fs.readFileSync(
-          path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
-        ),
-      ),
-    ).toBe(true);
+      servedText.replace(`SCRIPT_RELEASE="${VERSION}"`, 'SCRIPT_RELEASE=""'),
+    ).toBe(repoText);
     expectServedHeaders(reply, "diagnose.sh");
-    expect(reply.body.toString("utf8")).toMatch(SHEBANG);
+    expect(servedText).toMatch(SHEBANG);
+
+    const syntax: SpawnSyncReturns<string> = spawnSync("bash", ["-n"], {
+      input: servedText,
+      encoding: "utf8",
+    });
+
+    expect({ status: syntax.status, stderr: syntax.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+  });
+
+  test("/install/diagnose stays unstamped when the server has no release version or an unsafe value", async () => {
+    const repoBytes: Buffer = fs.readFileSync(
+      path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+    );
+
+    for (const version of ["", "unknown", "   ", '14.0.98"; echo pwned']) {
+      const reply: Reply = await request(
+        buildApp({ root: REPO_ROOT, version: version }),
+        "/install/diagnose",
+      );
+
+      expect(reply.status).toBe(200);
+      expect(reply.body.equals(repoBytes)).toBe(true);
+      expect(reply.body.toString("utf8")).toContain('\nSCRIPT_RELEASE=""\n');
+    }
+  });
+
+  test("/install/diagnose never takes its stamped release from request headers or query", async () => {
+    const expected: Buffer = expectedServedFile(
+      entryNamed("diagnose"),
+      "diagnose.sh",
+    );
+    const reply: Reply = await request(
+      app,
+      "/install/diagnose?APP_VERSION=99.0.0&version=99.0.0",
+      "GET",
+      {
+        "X-OneUptime-Version": "99.0.0",
+        Host: "evil.example",
+      },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(reply.body.equals(expected)).toBe(true);
+    expect(reply.body.toString("utf8")).not.toContain("99.0.0");
+    expect(reply.body.toString("utf8")).not.toContain("evil.example");
   });
 
   test("/install/probe and /install/runner serve the Custom Probe and Runner installers", async () => {
@@ -561,11 +641,7 @@ describe("the files are read once, when the router is made", () => {
         expect({ file: `${entry.name}/${file}`, status: reply.status }).toEqual(
           { file: `${entry.name}/${file}`, status: 200 },
         );
-        expect(
-          reply.body.equals(
-            fs.readFileSync(path.join(REPO_ROOT, entry.sourceDirectory, file)),
-          ),
-        ).toBe(true);
+        expect(reply.body.equals(expectedServedFile(entry, file))).toBe(true);
       }
     }
   });
