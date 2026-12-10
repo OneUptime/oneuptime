@@ -10,6 +10,7 @@ import DatabaseConfig from "../../DatabaseConfig";
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import PostgresErrorTranslator from "../Database/PostgresErrorTranslator";
+import EventLoop from "../EventLoop";
 import JobDeadline from "../JobDeadline";
 import logger from "../Logger";
 import PushNotificationUtil from "../PushNotificationUtil";
@@ -142,6 +143,16 @@ export const SHIFT_REMINDER_LOG_DELETE_BATCH_SIZE: number = 100;
 export const SHIFT_REMINDER_JOB_TIMEOUT_MS: number =
   OneUptimeDate.convertMinutesToMilliseconds(10);
 
+/*
+ * A sweep that takes this long or longer is logged, with how long it took
+ * and how much of that went into resolving the schedules' shifts (#13532):
+ * at info, and at warn when resolving them took this long on its own -
+ * reading the schedules and working out their shifts, the second done on
+ * the thread every request shares, which for a handful of schedules takes
+ * milliseconds. A faster sweep is logged at debug, as it always was.
+ */
+export const SHIFT_REMINDER_SLOW_SWEEP_MS: number = 1000;
+
 const MILLISECONDS_PER_MINUTE: number = 60 * 1000;
 
 const METRIC_NAME: string = "oncall_shift_reminders";
@@ -192,6 +203,11 @@ export interface ShiftReminderSweepStats {
    * watermark, so the next tick re-covers the window.
    */
   stoppedAtDeadline: boolean;
+  // The schedules whose shifts were resolved, counted once per project.
+  schedulesResolved: number;
+  // How long resolving them took, and the whole sweep, in milliseconds.
+  resolvingMs: number;
+  durationMs: number;
 }
 
 export interface ShiftReminderChangePassStats {
@@ -325,6 +341,7 @@ export default class OnCallShiftReminderRunner {
     now?: Date | undefined;
     deadline?: JobDeadline | undefined;
   }): Promise<ShiftReminderSweepStats> {
+    const startedAt: number = EventLoop.now();
     const now: Date = options?.now || OneUptimeDate.getCurrentDate();
     const watermark: Date | null =
       await OnCallShiftReminderRunner.readWatermark();
@@ -353,6 +370,9 @@ export default class OnCallShiftReminderRunner {
       truncatedSchedules: 0,
       errors: 0,
       stoppedAtDeadline: false,
+      schedulesResolved: 0,
+      resolvingMs: 0,
+      durationMs: 0,
     };
 
     /*
@@ -388,6 +408,7 @@ export default class OnCallShiftReminderRunner {
 
     if (plans.size === 0) {
       await OnCallShiftReminderRunner.writeWatermark(now);
+      stats.durationMs = EventLoop.now() - startedAt;
       return stats;
     }
 
@@ -442,11 +463,38 @@ export default class OnCallShiftReminderRunner {
 
     await OnCallShiftReminderRunner.writeWatermark(stats.watermarkWrittenAt);
 
-    logger.debug(
-      `${SHIFT_REMINDER_JOB_NAME}: sweep complete — ${stats.sent} sent, ${stats.skippedLate} skipped (late), ${stats.claimRetries} claim retries, ${stats.claimCollisions} claim collisions, ${stats.sendFailures} send failures, ${stats.errors} errors.`,
-    );
+    stats.durationMs = EventLoop.now() - startedAt;
+
+    OnCallShiftReminderRunner.logSweep(stats);
 
     return stats;
+  }
+
+  /*
+   * The sweep's summary: at debug, or - for a slow sweep - at info, and at
+   * warn when resolving the schedules' shifts was slow on its own
+   * (SHIFT_REMINDER_SLOW_SWEEP_MS).
+   */
+  private static logSweep(stats: ShiftReminderSweepStats): void {
+    const summary: string = `${stats.sent} sent, ${stats.skippedLate} skipped (late), ${stats.claimRetries} claim retries, ${stats.claimCollisions} claim collisions, ${stats.sendFailures} send failures, ${stats.errors} errors`;
+
+    const timing: string = `in ${Math.round(stats.durationMs)}ms, ${Math.round(stats.resolvingMs)}ms of it resolving the shifts of ${stats.schedulesResolved} schedule(s) in ${stats.projects} project(s)`;
+
+    if (stats.durationMs < SHIFT_REMINDER_SLOW_SWEEP_MS) {
+      logger.debug(
+        `${SHIFT_REMINDER_JOB_NAME}: sweep complete ${timing} — ${summary}.`,
+      );
+      return;
+    }
+
+    const message: string = `${SHIFT_REMINDER_JOB_NAME}: slow sweep, complete ${timing} — ${summary}.`;
+
+    if (stats.resolvingMs >= SHIFT_REMINDER_SLOW_SWEEP_MS) {
+      logger.warn(message);
+      return;
+    }
+
+    logger.info(message);
   }
 
   /**
@@ -1250,13 +1298,21 @@ export default class OnCallShiftReminderRunner {
       return;
     }
 
-    const result: MaterializeResult =
-      await OnCallShiftMaterializer.materializeForSchedules({
+    const resolvingStartedAt: number = EventLoop.now();
+
+    let result: MaterializeResult;
+
+    try {
+      result = await OnCallShiftMaterializer.materializeForSchedules({
         scheduleIds: distinctScheduleIds,
         windowStart: now,
         windowEnd,
         now,
       });
+    } finally {
+      stats.schedulesResolved += distinctScheduleIds.length;
+      stats.resolvingMs += EventLoop.now() - resolvingStartedAt;
+    }
 
     for (const schedule of result.schedules) {
       if (schedule.truncated) {

@@ -88,6 +88,7 @@ import OnCallHandoffPolicies, {
 import EscalationRuleReach, {
   HandoffReach,
 } from "../Utils/OnCall/EscalationRuleReach";
+import { EventLoopBudget } from "../Utils/EventLoop";
 import CreateBy from "../Types/Database/CreateBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import UniqueNameInProject, {
@@ -2922,7 +2923,19 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
 
     const results: Array<ResolvedShiftSegments> = [];
 
+    /*
+     * A schedule's expansion is synchronous work, on the one thread the API
+     * and the ingest share. Between two schedules the event loop is handed
+     * back once the work since it last was has taken the budget, so a batch
+     * holds it for no longer than the budget and one schedule (#13532).
+     */
+    const budget: EventLoopBudget = new EventLoopBudget();
+
     for (const item of prepared) {
+      if (budget.isSpent()) {
+        await budget.handBack();
+      }
+
       results.push(
         this.resolveScheduleInMemory({
           schedule: item.inputs.schedule,
