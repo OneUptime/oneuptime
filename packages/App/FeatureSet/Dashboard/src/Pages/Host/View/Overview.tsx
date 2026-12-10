@@ -277,7 +277,7 @@ const formatTemperature: (value: number | null) => string = (
   if (value === null || !isFinite(value)) {
     return EMPTY_VALUE_MARK;
   }
-  return `${formatReaderFigure(value, { decimals: 1 })} °C`;
+  return `${formatReaderFigure(value, { decimals: 1 })}\u00A0°C`;
 };
 
 // One mount point the host reports (HostFilesystemsTable).
@@ -2323,7 +2323,7 @@ const HostOverview: FunctionComponent<
         max: "auto",
         precision: YAxisPrecision.OneDecimal,
         formatter: (value: number): string => {
-          return `${formatReaderFigure(value, { decimals: 1 })} °C`;
+          return `${formatReaderFigure(value, { decimals: 1 })}\u00A0°C`;
         },
       },
     };

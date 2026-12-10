@@ -5,6 +5,9 @@ import Host from "Common/Models/DatabaseModels/Host";
 import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import Route from "Common/Types/API/Route";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import AppLink from "../../../Components/AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -31,6 +34,7 @@ import { keyForHost } from "Common/Utils/Telemetry/EntityKey";
 const HostProfiles: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
 
   const [host, setHost] = useState<Host | null>(null);
@@ -128,18 +132,24 @@ const HostProfiles: FunctionComponent<
             strongTitle="This host is monitored without an agent."
             title={
               <span>
-                Continuous eBPF profiling requires running the collector on the
-                host.{" "}
-                <AppLink
-                  to={RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
-                    { modelId },
-                  )}
-                  className="font-medium underline"
-                >
-                  Upgrade to the OpenTelemetry Collector
-                </AppLink>{" "}
-                while keeping this host&apos;s metric history.
+                <TranslatedSentence
+                  template="Continuous eBPF profiling requires running the collector on the host. {{upgradeLink}} while keeping this host's metric history."
+                  slots={{
+                    upgradeLink: (
+                      <AppLink
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
+                          { modelId },
+                        )}
+                        className="font-medium underline"
+                      >
+                        {translator.translateTemplate(
+                          "Upgrade to the OpenTelemetry Collector",
+                        )}
+                      </AppLink>
+                    ),
+                  }}
+                />
               </span>
             }
           />
