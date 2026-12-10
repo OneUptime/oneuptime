@@ -24,6 +24,7 @@ import {
   isNonActionableIngestError,
   logMonitorEvaluationError,
 } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import MonitorHeartbeatState, {
   HeartbeatKind,
@@ -100,6 +101,20 @@ const checkHeartbeatPage: (
   monitors: Array<Monitor>,
   context: MonitorSweepPageContext,
 ): Promise<void> => {
+  if (monitors.length > 0 && context.isAcquired()) {
+    /*
+     * Keep every enabled Incoming Request monitor's URL key registered as
+     * known at the ingest edge in one pipelined Redis round trip — including
+     * monitors with no Incoming Request time-window criteria (which are
+     * skipped below and never enter IncomingRequestReceivedAtStore).
+     */
+    await IncomingRequestKnownKeyStore.rememberBatch(
+      monitors.map((monitor: Monitor): ObjectID | undefined => {
+        return monitor.incomingRequestSecretKey;
+      }),
+    );
+  }
+
   const monitorsWithSteps: Array<Monitor> = monitors.filter(
     (monitor: Monitor): boolean => {
       if (!monitor.monitorSteps || !monitor.id) {

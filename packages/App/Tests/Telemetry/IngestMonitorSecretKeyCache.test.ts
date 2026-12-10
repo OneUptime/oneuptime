@@ -167,6 +167,15 @@ const findOneBy: jest.Mock = MonitorService.findOneBy as unknown as jest.Mock;
 
 let redis: Map<string, string>;
 
+// Entries kept by MonitorSecretKeyCache (excludes IncomingRequestKnownKeyStore markers).
+function keptKeyCount(): number {
+  const prefix: string = `${MonitorSecretKeyCache.NAMESPACE}-`;
+
+  return Array.from(redis.keys()).filter((key: string): boolean => {
+    return key.startsWith(prefix);
+  }).length;
+}
+
 function activeMonitor(values: Partial<Monitor> = {}): Monitor {
   const row: Monitor = new Monitor();
   row._id = MONITOR_ID;
@@ -430,7 +439,7 @@ describe("an incoming request monitor's requests", () => {
     await processIncomingRequestFromQueue(incomingRequest());
     await processIncomingRequestFromQueue(incomingRequest());
 
-    expect(redis.size).toBe(0);
+    expect(keptKeyCount()).toBe(0);
     expect(findOneBy).toHaveBeenCalledTimes(2);
     expect(monitorResource).not.toHaveBeenCalled();
 
@@ -457,7 +466,7 @@ describe("an incoming request monitor's requests", () => {
 
   test("a kept key that no longer finds its monitor is forgotten", async () => {
     await processIncomingRequestFromQueue(incomingRequest());
-    expect(redis.size).toBe(1);
+    expect(keptKeyCount()).toBe(1);
 
     monitorResource.mockImplementationOnce(() => {
       return Promise.reject(notFound());
@@ -476,7 +485,7 @@ describe("an incoming request monitor's requests", () => {
 
     // Same key string, different kinds: each looked up once.
     expect(findOneBy).toHaveBeenCalledTimes(2);
-    expect(redis.size).toBe(2);
+    expect(keptKeyCount()).toBe(2);
   });
 
   test("the key never appears in Redis", async () => {
