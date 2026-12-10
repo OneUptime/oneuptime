@@ -123,8 +123,12 @@ describe("an escalation rule moved", () => {
 describe("a schedule layer moved", () => {
   const orderCase: OrderCase = caseOf("OnCallDutyPolicyScheduleLayerService");
   // getJestSpyOn's spies are @types/jest's.
-  let propagate: jest.SpyInstance;
-  let refresh: jest.SpyInstance;
+  let propagate: jest.Spied<
+    typeof OnCallDutyPolicyScheduleService.propagateShiftConfigChange
+  >;
+  let refresh: jest.Spied<
+    typeof OnCallDutyPolicyScheduleService.refreshCurrentUserIdAndHandoffTimeInSchedule
+  >;
 
   beforeEach(() => {
     const table: InMemoryTable = useInMemoryTable(
@@ -136,14 +140,15 @@ describe("a schedule layer moved", () => {
       table: table,
     });
     orderCase.stubCollaborators();
-    refresh = getJestSpyOn(
-      OnCallDutyPolicyScheduleService,
-      "refreshCurrentUserIdAndHandoffTimeInSchedule",
-    ).mockResolvedValue(undefined as never);
-    propagate = getJestSpyOn(
-      OnCallDutyPolicyScheduleService,
-      "propagateShiftConfigChange",
-    ).mockResolvedValue(undefined as never);
+    refresh = jest
+      .spyOn(
+        OnCallDutyPolicyScheduleService,
+        "refreshCurrentUserIdAndHandoffTimeInSchedule",
+      )
+      .mockResolvedValue(undefined as never);
+    propagate = jest
+      .spyOn(OnCallDutyPolicyScheduleService, "propagateShiftConfigChange")
+      .mockResolvedValue(undefined as never);
   });
 
   test("has who is on call worked out again, and the schedule told, at once for a person", async () => {
@@ -176,7 +181,9 @@ describe("a person moved to another turn in a layer", () => {
   const PERSON_B: string = "1c000000-0000-4000-8000-0000000000e2";
   const PERSON_C: string = "1c000000-0000-4000-8000-0000000000e3";
   // getJestSpyOn's spies are @types/jest's.
-  let propagate: jest.SpyInstance;
+  let propagate: jest.Spied<
+    typeof OnCallDutyPolicyScheduleService.propagateShiftConfigChange
+  >;
 
   beforeEach(() => {
     const table: InMemoryTable = useInMemoryTable(
@@ -197,10 +204,9 @@ describe("a person moved to another turn in a layer", () => {
       OnCallDutyPolicyScheduleService,
       "refreshCurrentUserIdAndHandoffTimeInSchedule",
     ).mockResolvedValue(undefined as never);
-    propagate = getJestSpyOn(
-      OnCallDutyPolicyScheduleService,
-      "propagateShiftConfigChange",
-    ).mockResolvedValue(undefined as never);
+    propagate = jest
+      .spyOn(OnCallDutyPolicyScheduleService, "propagateShiftConfigChange")
+      .mockResolvedValue(undefined as never);
   });
 
   test("tells the schedule once, naming everyone whose turn changed", async () => {

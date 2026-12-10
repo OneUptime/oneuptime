@@ -91,7 +91,9 @@ interface AggregateRequest {
   aggregateBy: Record<string, unknown>;
 }
 
-type AggregateMock = jest.Mock<Promise<AggregatedResult>, [AggregateRequest]>;
+type AggregateMock = jest.Mock<
+  (...args: [AggregateRequest]) => Promise<AggregatedResult>
+>;
 
 const aggregateMock: AggregateMock =
   AnalyticsModelAPI.aggregate as unknown as AggregateMock;

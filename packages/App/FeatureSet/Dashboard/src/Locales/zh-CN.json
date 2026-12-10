@@ -69981,5 +69981,9 @@
   "Is Flapping?": "是否抖动？",
   "Notify On Episode Only": "仅按片段通知",
   "Reopen Count": "重新打开次数",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "过去 {{minutes}} 分钟内状态变更 {{count}} 次或更多"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "过去 {{minutes}} 分钟内状态变更 {{count}} 次或更多",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "为 {{domain}} 上传的 SSL 证书将于 {{time}} 过期。请在此之前上传续期后的证书，否则仪表板 {{dashboard}} 将无法再通过 HTTPS 在该域名上打开。",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "为 {{domain}} 上传的 SSL 证书将于 {{time}} 过期。请在此之前上传续期后的证书，否则表单 {{form}} 将无法再通过 HTTPS 在该域名上打开。",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 无法通过 HTTPS 打开仪表板 {{dashboard}}：为它上传的 SSL 证书已于 {{time}} 过期。请上传续期后的证书。",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 无法通过 HTTPS 打开表单 {{form}}：为它上传的 SSL 证书已于 {{time}} 过期。请上传续期后的证书。"
 }

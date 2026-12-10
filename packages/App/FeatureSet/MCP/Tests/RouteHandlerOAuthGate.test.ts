@@ -91,23 +91,20 @@ describe("the MCP endpoint's sign-in gate", () => {
   let tools: Array<McpToolInfo>;
   let member: TestMember;
   let project: TestProject;
-  let createServer: jest.SpyInstance;
-  let publicTool: jest.SpyInstance;
+  let createServer: jest.Spied<typeof MCPServer.createMCPServerInstance>;
+  let publicTool: jest.Spied<
+    typeof PublicStatusPageTools.handlePublicStatusPageTool
+  >;
 
   beforeAll(async () => {
     tools = generateAllTools();
     harness = await OAuthTestHarness.start({ tools });
 
-    createServer = jest.spyOn(
-      MCPServer,
-      "createMCPServerInstance",
-    ) as unknown as jest.SpyInstance;
+    createServer = jest.spyOn(MCPServer, "createMCPServerInstance");
 
     publicTool = jest
       .spyOn(PublicStatusPageTools, "handlePublicStatusPageTool")
-      .mockResolvedValue(
-        JSON.stringify({ success: true }),
-      ) as unknown as jest.SpyInstance;
+      .mockResolvedValue(JSON.stringify({ success: true }));
   });
 
   afterAll(async () => {

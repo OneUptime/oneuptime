@@ -1,6 +1,8 @@
 <%#
-   Top bar, desktop sidebar and mobile drawer. The link tree in both navs comes
-   from `navSections` (Utils/Navigation.ts) rather than being spelled out here.
+   Top bar, desktop sidebar and mobile drawer. The navigation link tree comes
+   from `navSections` (Utils/Navigation.ts) and is rendered once, inside
+   #reference-sidebar; the mobile drawer borrows that same <nav> while it is
+   open and hands it back when closed or when the viewport widens to lg (#12112).
 
    The top bar's Slack, Support and GitHub follow this server's Admin
    Dashboard > Settings > Help and Support (`helpLinks`, Common/Server/Utils/
@@ -134,17 +136,19 @@
       </a>
    </div>
 
-   <nav id="reference-sidebar" class="flex-1 overflow-y-auto px-4 py-5" aria-label="<%= t('ui.sidebarAria') %>">
-      <%- include('nav-sections', { navSections: navSections, lang: lang, currentPage: currentPage, idPrefix: 'sidebar' }) -%>
-   </nav>
+   <div id="reference-sidebar-host" data-sidebar-nav-host class="flex min-h-0 flex-1 flex-col">
+      <nav id="reference-sidebar" class="flex-1 overflow-y-auto px-4 py-5" aria-label="<%= t('ui.sidebarAria') %>">
+         <%- include('nav-sections', { navSections: navSections, lang: lang, currentPage: currentPage, idPrefix: 'sidebar' }) -%>
+      </nav>
+   </div>
 </div>
 
 <%# ------------------------------------------------------- mobile drawer -%>
-<div id="mobile-menu-overlay" class="fixed inset-0 z-40 hidden bg-ink/40 backdrop-blur-sm lg:hidden" aria-hidden="true">
+<div id="mobile-menu-overlay" class="fixed inset-0 z-40 hidden bg-ink/40 backdrop-blur-sm lg:hidden no-print" aria-hidden="true">
 </div>
 
-<div id="mobile-menu-panel" role="dialog" aria-modal="true" aria-label="<%= t('ui.sidebarAria') %>"
-   class="fixed inset-y-0 start-0 z-50 flex w-80 max-w-[calc(100%-3rem)] -translate-x-full flex-col border-e border-line bg-surface shadow-2xl transition-transform duration-200 ease-out lg:hidden">
+<div id="mobile-menu-panel" role="dialog" aria-modal="true" aria-label="<%= t('ui.sidebarAria') %>" tabindex="-1"
+   class="fixed inset-y-0 start-0 z-50 flex w-80 max-w-[calc(100%-3rem)] -translate-x-full flex-col border-e border-line bg-surface shadow-2xl transition-transform duration-200 ease-out lg:hidden no-print">
    <div class="flex h-14 shrink-0 items-center justify-between border-b border-line px-5">
       <a class="flex items-center text-ink" aria-label="<%= t('ui.homeAria') %>" href="/">
          <%- include('logo', { logoClass: 'h-5 w-auto' }) -%>
@@ -158,9 +162,12 @@
       </button>
    </div>
 
-   <div class="flex-1 overflow-y-auto px-4 py-6">
-      <%- include('nav-sections', { navSections: navSections, lang: lang, currentPage: currentPage, idPrefix: 'drawer' }) -%>
-   </div>
+   <%#
+      The page draws its navigation once, in the desktop rail above (#12112).
+      scripts.ejs moves #reference-sidebar here while the drawer is open and
+      returns it once it has closed or the viewport widens to lg.
+   -%>
+   <div id="mobile-menu-nav" data-mobile-menu-nav class="flex min-h-0 flex-1 flex-col"></div>
 
    <div class="shrink-0 space-y-3 border-t border-line px-5 py-4">
       <% if (typeof supportedLanguages !== 'undefined' && supportedLanguages && supportedLanguages.length > 1) { %>

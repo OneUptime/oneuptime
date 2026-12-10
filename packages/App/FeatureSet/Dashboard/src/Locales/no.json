@@ -69981,5 +69981,9 @@
   "Is Flapping?": "Flapper?",
   "Notify On Episode Only": "Varsle kun på episoden",
   "Reopen Count": "Antall gjenåpninger",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} eller flere statusendringer de siste {{minutes}} minuttene"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} eller flere statusendringer de siste {{minutes}} minuttene",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "SSL-sertifikatet som er lastet opp for {{domain}}, utløper {{time}}. Last opp et fornyet sertifikat før det, ellers slutter dashbordet {{dashboard}} å åpnes over HTTPS på domenet.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "SSL-sertifikatet som er lastet opp for {{domain}}, utløper {{time}}. Last opp et fornyet sertifikat før det, ellers slutter skjemaet {{form}} å åpnes over HTTPS på domenet.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} åpner ikke dashbordet {{dashboard}} over HTTPS: SSL-sertifikatet som ble lastet opp for domenet, utløp {{time}}. Last opp et fornyet sertifikat.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} åpner ikke skjemaet {{form}} over HTTPS: SSL-sertifikatet som ble lastet opp for domenet, utløp {{time}}. Last opp et fornyet sertifikat."
 }

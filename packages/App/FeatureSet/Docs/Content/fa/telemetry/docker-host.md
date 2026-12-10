@@ -67,7 +67,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Docker Compose
 این را با نام `docker-compose.yml` در پوشه‌ای روی میزبان ذخیره کنید. سرویس دوم [عامل هوش مصنوعی](#عامل-هوش-مصنوعی) است: برای اجرای کالکتور بدون بررسی‌های هوش مصنوعی آن را کنار بگذارید.
@@ -93,7 +93,7 @@ services:
         max-size: "10m"
         max-file: "3"
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-docker-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -240,7 +240,7 @@ docker run --rm \
 @tab Docker CLI
 ```bash
 docker pull oneuptime/docker-agent:release
-docker pull oneuptime/resource-ai-agent:release
+docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 docker stop oneuptime-docker-agent oneuptime-docker-ai-agent
 docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 ```
@@ -248,6 +248,7 @@ docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 سپس هر دو فرمان `docker run` را از [عامل را اجرا کنید](#عامل-را-اجرا-کنید) دوباره اجرا کنید.
 @tab Docker Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 docker compose pull
 docker compose up -d
 ```
@@ -273,12 +274,12 @@ docker compose down
 
 ## عامل هوش مصنوعی
 
-فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/docker-agent) عامل Docker و [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Docker** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-docker-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`) که فرمان‌های فقط‌خواندنی `docker` را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web`، `docker stats --no-stream` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `DOCKER_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
+فرمان‌ها و فایل Compose بالا، [`install.sh`](https://oneuptime.com/install/docker-agent) عامل Docker و [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) آن، همه **عامل هوش مصنوعی Docker** را اجرا می‌کنند: کانتینر دومی به نام `oneuptime-docker-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) که فرمان‌های فقط‌خواندنی `docker` را که OneUptime AI هنگام بررسی یک حادثه یا هشدار روی این میزبان می‌خواهد اجرا می‌کند — `docker ps -a`، `docker logs --tail 200 web`، `docker container inspect web`، `docker stats --no-stream` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک کانتینر نام‌برده را اعمال می‌کند. همان `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY` و `DOCKER_HOST_NAME` کالکتور را می‌خواند، پس دقیقاً به همین میزبان خدمت می‌کند و در صفحه **عامل هوش مصنوعی** میزبان در OneUptime دیده می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این میزبان را با آن بررسی می‌کند و **نمای کلی** میزبان وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - فقط‌خواندنی است مگر آنکه آن را با `ONEUPTIME_AI_ALLOW_WRITES=true` اجرا کنید؛ `ONEUPTIME_AI_WRITE_TARGETS` (برای نمونه `web-*,api-*`) محدود می‌کند که یک اصلاح به کدام کانتینرها دست بزند. آن را با `ONEUPTIME_AI_FIXES` هم اجرا کنید تا بگویید اصلاح‌ها چگونه اجرا شوند — `ask-for-approval` (یک نفر هر کدام را تأیید می‌کند)، `automatic` یا `bypass-approval` — و صفحه عامل هوش مصنوعی آن را فقط‌خواندنی نشان می‌دهد ([کارهای مجاز هوش مصنوعی، تنظیم‌شده به دست عامل](/docs/ai/infrastructure-ai-agents#کارهای-مجاز-هوش-مصنوعی-تعیینشده-بهدست-عامل)).
 - با سوکت Docker سوارشده و به‌عنوان root اجرا می‌شود، چون مالک سوکت root است — و هر کس بتواند از سوکت استفاده کند روی این میزبان root است، چه با `:ro` چه بدون آن. مرز را سیاست فرمان عامل تعیین می‌کند: هرگز `exec`، `run`، `rm` یا `prune` را اجرا نمی‌کند و هرگز خودش، کالکتور یا هر چیزی در `ONEUPTIME_AI_PROTECTED_TARGETS` (الگوهای glob نام کانتینر) را تغییر نمی‌دهد. مقدارهای محیطی در خروجی `docker inspect` پیش از آنکه چیزی از میزبان بیرون برود پوشانده می‌شوند.
-- `install.sh --no-ai-agent` آن را کنار می‌گذارد؛ `docker rm -f oneuptime-docker-ai-agent` آن را برمی‌دارد. آن را مانند کالکتور به‌روز کنید: `docker pull oneuptime/resource-ai-agent:release`، برش دارید و دوباره اجرایش کنید.
+- `install.sh --no-ai-agent` آن را کنار می‌گذارد؛ `docker rm -f oneuptime-docker-ai-agent` آن را برمی‌دارد. آن را مانند کالکتور به‌روز کنید: `docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`، برش دارید و دوباره اجرایش کنید.
 
 چه چیزی می‌تواند اجرا کند، اصلاح‌ها چگونه کار می‌کنند و چگونه اشکالش را رفع کنید: [عامل‌های AI زیرساخت](/docs/ai/infrastructure-ai-agents#میزبانهای-docker-و-podman).
 

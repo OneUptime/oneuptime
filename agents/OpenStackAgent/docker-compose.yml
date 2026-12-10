@@ -290,7 +290,7 @@ services:
   # AI -> AI agent page. COMPOSE_PROFILES in .env starts it, which is what install.sh writes
   # when it writes clouds.yaml. See README.md ("OneUptime AI agent").
   oneuptime-openstack-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     container_name: ${OPENSTACK_AI_AGENT_CONTAINER_NAME:-oneuptime-openstack-ai-agent}
     profiles: ["openstack-ai-agent"]
     # clouds.yaml is readable by its owner alone, so the agent runs as the file's owner, as

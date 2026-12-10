@@ -273,16 +273,18 @@ describe("writing entries", () => {
     });
 
     let calls: number = 0;
-    (
-      TelemetryExceptionActivityService.create as unknown as jest.Mock
-    ).mockImplementation(async (data: { data: TelemetryExceptionActivity }) => {
-      calls++;
-      if (calls === 1) {
-        throw new Error("connection lost");
-      }
-      created.push(data.data);
-      return data.data;
-    });
+    jest
+      .mocked(TelemetryExceptionActivityService.create)
+      .mockImplementation(
+        async (data: { data: TelemetryExceptionActivity }) => {
+          calls++;
+          if (calls === 1) {
+            throw new Error("connection lost");
+          }
+          created.push(data.data);
+          return data.data;
+        },
+      );
 
     const written: number = await TelemetryExceptionActivityService.record({
       entries: [

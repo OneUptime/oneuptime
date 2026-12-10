@@ -494,24 +494,28 @@ describe("IncidentCustomFieldService.onUpdateSuccess: moving a renamed field's v
       IncidentService,
       IncidentTemplateService,
       TableViewService,
-    ].map((target: { onTriggerWorkflow: unknown }) => {
-      const trigger: MockFunction = getJestMockFunction();
-      trigger.mockResolvedValue(undefined as never);
-      jest
-        .spyOn(target as never, "onTriggerWorkflow" as never)
-        .mockImplementation(trigger as never);
-      return trigger;
-    });
+    ].map(
+      (target: { onTriggerWorkflow: (...args: Array<never>) => unknown }) => {
+        const trigger: MockFunction = getJestMockFunction();
+        trigger.mockResolvedValue(undefined as never);
+        jest
+          .spyOn(target, "onTriggerWorkflow")
+          .mockImplementation(trigger as never);
+        return trigger;
+      },
+    );
 
     // And every hooked write that would reach that path.
     hookedWrites = [];
     for (const target of [IncidentService, IncidentTemplateService]) {
-      for (const method of ["updateBy", "updateOneBy", "updateOneById"]) {
+      for (const method of [
+        "updateBy",
+        "updateOneBy",
+        "updateOneById",
+      ] as const) {
         const write: MockFunction = getJestMockFunction();
         write.mockResolvedValue(undefined as never);
-        jest
-          .spyOn(target as never, method as never)
-          .mockImplementation(write as never);
+        jest.spyOn(target, method).mockImplementation(write as never);
         hookedWrites.push(write);
       }
     }

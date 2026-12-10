@@ -88,7 +88,7 @@ const hooks: { onBeforeCreate: BeforeCreate; onCreateSuccess: CreateSuccess } =
     onCreateSuccess: CreateSuccess;
   };
 
-let deleteBy: jest.SpyInstance;
+let deleteBy: jest.Spied<typeof StatusPageSubscriberService.deleteBy>;
 
 function subscriber(): StatusPageSubscriber {
   const row: StatusPageSubscriber = new StatusPageSubscriber();
@@ -128,10 +128,12 @@ function waitingSubscription(
 }
 
 // The contact's rows on the page, as the lookup returns them.
-function contactHas(rows: Array<StatusPageSubscriber>): jest.SpyInstance {
-  return getJestSpyOn(StatusPageSubscriberService, "findBy").mockResolvedValue(
-    rows,
-  );
+function contactHas(
+  rows: Array<StatusPageSubscriber>,
+): jest.Spied<typeof StatusPageSubscriberService.findBy> {
+  return jest
+    .spyOn(StatusPageSubscriberService, "findBy")
+    .mockResolvedValue(rows);
 }
 
 function replacedIds(result: OnCreate<StatusPageSubscriber>): Array<string> {
@@ -161,10 +163,9 @@ beforeEach(() => {
     "https://status.acme.test",
   );
   getJestSpyOn(MailService, "sendMail").mockResolvedValue(undefined);
-  deleteBy = getJestSpyOn(
-    StatusPageSubscriberService,
-    "deleteBy",
-  ).mockResolvedValue(1);
+  deleteBy = jest
+    .spyOn(StatusPageSubscriberService, "deleteBy")
+    .mockResolvedValue(1);
   stubProjectDirectory({});
 });
 
@@ -189,7 +190,8 @@ describe("onBeforeCreate", () => {
   });
 
   test("it reads every row the contact has on the page, not just one", async () => {
-    const findBy: jest.SpyInstance = contactHas([]);
+    const findBy: jest.Spied<typeof StatusPageSubscriberService.findBy> =
+      contactHas([]);
 
     await hooks.onBeforeCreate({ data: subscriber(), props: { isRoot: true } });
 

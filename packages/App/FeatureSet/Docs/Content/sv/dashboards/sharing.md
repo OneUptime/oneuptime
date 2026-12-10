@@ -142,7 +142,7 @@ Kolumnen **Status** säger var varje domän befinner sig på vägen mot HTTPS, i
 | Certifikat utfärdat, förnyas automatiskt. | Klart. Domänen levererar sitt certifikat över HTTPS, och OneUptime förnyar det. |
 | Certifikat utfärdat, men förnyelsen misslyckades. Vi fortsätter att försöka. | Domänen levererar fortfarande ett giltigt certifikat, men den senaste förnyelsen misslyckades, av orsaken på raden under. OneUptime försöker igen i god tid innan certifikatet går ut. |
 | Använder ditt uppladdade certifikat. | Posten är verifierad, och domänen levereras med certifikatet som du laddade upp. |
-| Det uppladdade certifikatet går snart ut. Ladda upp ett förnyat. | Certifikatet som du laddade upp går ut inom 30 dagar, på datumet på raden under. Redigera domänen och klistra in dess förnyade certifikat före dess. |
+| Det uppladdade certifikatet går snart ut. Ladda upp ett förnyat. | Certifikatet som du laddade upp går ut inom 30 dagar, på datumet på raden under. Redigera domänen och klistra in dess förnyade certifikat före dess. Projektets sida Inställningarnas hälsa säger det också. |
 | Det uppladdade certifikatet har gått ut. Ladda upp ett förnyat. | Certifikatet som du laddade upp gick ut på datumet på raden under, så webbläsare avvisar domänen. Redigera domänen och klistra in dess förnyade certifikat. |
 | Verifierad. Använder din egen proxys HTTPS. | På en egeninstallation utan Let's Encrypt-kontonyckel är posten verifierad och domänen i drift. Dess HTTPS sköter din egen proxy, om du inte laddar upp ett certifikat. |
 

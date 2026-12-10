@@ -397,7 +397,7 @@ docker compose down
 
 ## AI 代理
 
-代理的 `docker-compose.yml` 还会运行 **Proxmox AI 代理** `oneuptime-proxmox-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此集群上的事件或警报时，它会通过该代理运行只读的 `pvesh` 命令——`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`——并且只有在你允许时才会应用修复，例如启动或重启客户机。其中并没有 `pvesh` 二进制文件：每条命令都会变成对 `PVE_HOST` 上 Proxmox VE API 的恰好一次调用，使用同一个 `.env` 中的令牌。它像 Collector 一样以名为 `PROXMOX_CLUSTER_NAME` 的集群注册，并会出现在 OneUptime 中该集群的 **AI 代理** 页面上。
+代理的 `docker-compose.yml` 还会运行 **Proxmox AI 代理** `oneuptime-proxmox-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此集群上的事件或警报时，它会通过该代理运行只读的 `pvesh` 命令——`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`——并且只有在你允许时才会应用修复，例如启动或重启客户机。其中并没有 `pvesh` 二进制文件：每条命令都会变成对 `PVE_HOST` 上 Proxmox VE API 的恰好一次调用，使用同一个 `.env` 中的令牌。它像 Collector 一样以名为 `PROXMOX_CLUSTER_NAME` 的集群注册，并会出现在 OneUptime 中该集群的 **AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该集群上的事件和警报，集群的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - API 令牌是硬性限制。调查使用 Collector 的 PVEAuditor 令牌（`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`），它只能读取，不能做其他任何事；如果你运行自己的导出器而 `.env` 中没有令牌，请添加一个。修复需要一个属于 AI 代理自己、可以控制客户机电源的令牌（`VM.PowerMgmt`，例如在 `/vms` 或某一个资源池上的 `PVEVMUser` 角色），设置为 `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`。

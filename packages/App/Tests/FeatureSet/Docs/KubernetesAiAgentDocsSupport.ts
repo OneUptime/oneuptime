@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER } from "../../../FeatureSet/Docs/Utils/Placeholders";
 
 /*
  * What the KubernetesAiAccessDocs*.test.ts suites share: where every copy an
@@ -119,6 +120,19 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \\
   --set aiAgent.investigation=true \\
   --set aiAgent.fixes=ask-for-approval \\
   --set-json 'aiAgent.remediation.namespaces=[]'`;
+
+/*
+ * Docs pages carry `{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}` right after
+ * `oneuptime/kubernetes-agent` so a released OneUptime pins `--version
+ * <release>` while a dev build renders the exact unversioned command above.
+ */
+export function withChartVersionFlagPlaceholder(command: string): string {
+  return command
+    .split("oneuptime/kubernetes-agent \\")
+    .join(
+      `oneuptime/kubernetes-agent${KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER} \\`,
+    );
+}
 
 /*
  * The reset of aiAgent.remediation.namespaces that works whichever way the

@@ -8,11 +8,11 @@ import crypto from "crypto";
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * Svix-signed webhooks - how Huntress delivers its events - verified the
- * way Svix documents (docs.svix.com/receiving/verifying-payloads/how-manual):
+ * Svix / Standard Webhooks signed requests - verified the way Svix
+ * documents (docs.svix.com/receiving/verifying-payloads/how-manual):
  * an HMAC-SHA256 of "<id>.<timestamp>.<raw body>" with the base64 key after
- * "whsec_", sent as "v1,<base64>" in svix-signature, accepted only within
- * five minutes of the timestamp.
+ * "whsec_", sent as "v1,<base64>" in svix-signature (or webhook-signature),
+ * accepted only within five minutes of the timestamp.
  */
 
 // Svix's own published test vector.
@@ -37,13 +37,19 @@ function headers(
 
 function verify(
   overrides: Partial<StandardWebhookHeaders> = {},
-  data: { secret?: string; body?: string; now?: Date } = {},
+  data: {
+    secret?: string;
+    body?: string;
+    now?: Date;
+    senderName?: string;
+  } = {},
 ): StandardWebhookVerification {
   return StandardWebhookSignature.verify({
     secret: data.secret ?? SVIX_SECRET,
     headers: headers(overrides),
     body: data.body ?? SVIX_BODY,
     now: data.now ?? SVIX_SIGNED_AT,
+    senderName: data.senderName,
   });
 }
 
@@ -229,7 +235,7 @@ describe("StandardWebhookSignature.verify", () => {
     );
   });
 
-  test("a request Huntress retries later is signed afresh and verifies", () => {
+  test("a request retried later is signed afresh and verifies", () => {
     const secret: string = `whsec_${crypto.randomBytes(32).toString("base64")}`;
     const body: string = '{"event_type":"incident_report.created","id":1}';
     const retriedAt: Date = new Date("2026-10-09T09:00:00Z");
@@ -255,6 +261,181 @@ describe("StandardWebhookSignature.verify", () => {
       verified: true,
       messageId: "msg_first",
       signedAt: new Date(Number(timestamp) * 1000),
+    });
+  });
+
+  test("verifies requests carrying Standard Webhooks webhook-* headers as well as svix-* headers", () => {
+    const secret: string = `whsec_${crypto.randomBytes(24).toString("base64")}`;
+    const body: string = '{"type":"event.created"}';
+    const signedAt: Date = new Date("2026-12-10T10:00:00Z");
+    const timestamp: string = String(Math.floor(signedAt.getTime() / 1000));
+    const signature: string = StandardWebhookSignature.sign({
+      secret,
+      messageId: "msg_webhook_headers",
+      timestamp,
+      body,
+    });
+
+    const fromWebhookHeaders: StandardWebhookVerification =
+      StandardWebhookSignature.verify({
+        secret,
+        headers: StandardWebhookSignature.readHeaders({
+          "webhook-id": "msg_webhook_headers",
+          "webhook-timestamp": timestamp,
+          "webhook-signature": signature,
+        }),
+        body,
+        now: signedAt,
+      });
+
+    expect(fromWebhookHeaders).toEqual({
+      verified: true,
+      messageId: "msg_webhook_headers",
+      signedAt,
+    });
+
+    const fromSvixHeaders: StandardWebhookVerification =
+      StandardWebhookSignature.verify({
+        secret,
+        headers: StandardWebhookSignature.readHeaders({
+          "svix-id": "msg_webhook_headers",
+          "svix-timestamp": timestamp,
+          "svix-signature": signature,
+        }),
+        body,
+        now: signedAt,
+      });
+
+    expect(fromSvixHeaders).toEqual({
+      verified: true,
+      messageId: "msg_webhook_headers",
+      signedAt,
+    });
+  });
+
+  test("default failure messages name no sender (never mention Huntress or any product)", () => {
+    const otherSecret: string = `whsec_${crypto.randomBytes(24).toString("base64")}`;
+    const cases: Array<{
+      name: string;
+      result: StandardWebhookVerification;
+      failure: StandardWebhookFailure;
+      expectedMessage: string;
+    }> = [
+      {
+        name: "missing headers",
+        result: verify({ signature: null }),
+        failure: StandardWebhookFailure.MissingHeaders,
+        expectedMessage:
+          "The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.",
+      },
+      {
+        name: "invalid timestamp",
+        result: verify({ timestamp: "not-a-timestamp" }),
+        failure: StandardWebhookFailure.InvalidTimestamp,
+        expectedMessage:
+          "The request's signature timestamp is not a number of seconds.",
+      },
+      {
+        name: "timestamp outside tolerance",
+        result: verify(
+          {},
+          {
+            now: new Date(
+              SVIX_SIGNED_AT.getTime() +
+                (STANDARD_WEBHOOK_TOLERANCE_IN_SECONDS + 60) * 1000,
+            ),
+          },
+        ),
+        failure: StandardWebhookFailure.TimestampOutsideTolerance,
+        expectedMessage:
+          "The request was signed more than five minutes from now. Check that this server's clock is right; a replayed request is refused this way too.",
+      },
+      {
+        name: "invalid secret",
+        result: verify({}, { secret: "not-a-secret" }),
+        failure: StandardWebhookFailure.InvalidSecret,
+        expectedMessage:
+          "The saved signing secret is not a valid webhook secret.",
+      },
+      {
+        name: "signature mismatch",
+        result: verify({}, { secret: otherSecret }),
+        failure: StandardWebhookFailure.SignatureMismatch,
+        expectedMessage:
+          "The request's signature does not match the signing secret. Copy the endpoint's signing secret again.",
+      },
+    ];
+
+    for (const testCase of cases) {
+      expect(testCase.result).toEqual({
+        verified: false,
+        failure: testCase.failure,
+        message: testCase.expectedMessage,
+      });
+
+      if (!testCase.result.verified) {
+        expect(testCase.result.message).not.toMatch(/huntress/i);
+        expect(testCase.result.message).not.toMatch(/resend/i);
+      }
+    }
+  });
+
+  test("signature mismatch names the sender only when senderName is provided", () => {
+    const otherSecret: string = `whsec_${crypto.randomBytes(24).toString("base64")}`;
+
+    expect(verify({}, { secret: otherSecret, senderName: "Huntress" })).toEqual(
+      {
+        verified: false,
+        failure: StandardWebhookFailure.SignatureMismatch,
+        message:
+          "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
+      },
+    );
+
+    expect(verify({}, { secret: otherSecret, senderName: "Resend" })).toEqual({
+      verified: false,
+      failure: StandardWebhookFailure.SignatureMismatch,
+      message:
+        "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Resend again.",
+    });
+
+    expect(
+      verify({}, { secret: otherSecret, senderName: "  Acme Webhooks  " }),
+    ).toEqual({
+      verified: false,
+      failure: StandardWebhookFailure.SignatureMismatch,
+      message:
+        "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Acme Webhooks again.",
+    });
+
+    for (const blank of ["", "   ", "\t\n"]) {
+      expect(verify({}, { secret: otherSecret, senderName: blank })).toEqual({
+        verified: false,
+        failure: StandardWebhookFailure.SignatureMismatch,
+        message:
+          "The request's signature does not match the signing secret. Copy the endpoint's signing secret again.",
+      });
+    }
+  });
+
+  test("senderName does not affect valid verifications or non-mismatch failures", () => {
+    expect(verify({}, { senderName: "Huntress" })).toEqual({
+      verified: true,
+      messageId: SVIX_MESSAGE_ID,
+      signedAt: SVIX_SIGNED_AT,
+    });
+
+    expect(verify({ id: null }, { senderName: "Huntress" })).toEqual({
+      verified: false,
+      failure: StandardWebhookFailure.MissingHeaders,
+      message:
+        "The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.",
+    });
+
+    expect(verify({}, { secret: "whsec_", senderName: "Huntress" })).toEqual({
+      verified: false,
+      failure: StandardWebhookFailure.InvalidSecret,
+      message: "The saved signing secret is not a valid webhook secret.",
     });
   });
 });

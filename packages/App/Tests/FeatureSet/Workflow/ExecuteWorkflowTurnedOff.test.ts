@@ -111,7 +111,7 @@ const prepare: PrepareFunction = (calledWorkflow: {
   }
 
   const findWorkflow: RecordedSpy = jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(row as never) as unknown as RecordedSpy;
 
   const enqueue: RecordedSpy = jest

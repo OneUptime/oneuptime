@@ -1,3 +1,4 @@
+import { KeepCaretInPlace } from "./KeepCaretInPlace";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
 } from "./SuggestionMenuStore";
@@ -22,6 +23,7 @@ import { Placeholder } from "@tiptap/extensions";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Suggestion, {
+  exitSuggestion,
   SuggestionKeyDownProps,
   SuggestionOptions,
   SuggestionProps,
@@ -54,7 +56,9 @@ export type {
  *   - a mention of a person ("@"), and the "/" menu of blocks;
  *   - a comment's highlight (CommentMark), which marks the words a thread
  *     was left on, moves with them, and is never published;
- *   - everyone else's cursor and selection, in their colour, with their name.
+ *   - everyone else's cursor and selection, in their colour, with their name;
+ *   - the writer's own line kept where it is on the screen while others
+ *     write above it (KeepCaretInPlace).
  */
 
 export interface MentionCandidate {
@@ -159,25 +163,48 @@ const caretOf: (props: SuggestionProps) => SuggestionCaretRect | null = (
   return { left: rect.left, top: rect.top, height: rect.height };
 };
 
+// The keys of the "/" and "@" menus, by which the page puts either away.
+export const SLASH_COMMANDS_PLUGIN_KEY: PluginKey = new PluginKey(
+  "slashCommands",
+);
+export const MENTION_PLUGIN_KEY: PluginKey = new PluginKey("mention");
+
 /*
  * What TipTap's Suggestion tells as a menu opens, changes and closes, kept
- * in a store the React menu draws (SuggestionMenu).
+ * in a store the React menu draws (SuggestionMenu): the items - and that
+ * new ones are on their way, so the menu keeps those it shows (#13584) -
+ * where the caret is now, read again as the page scrolls, the editor the
+ * menu belongs to, and how to put the menu away as Escape does (#13598).
  */
 export const createSuggestionRenderer: <T>(
   store: SuggestionMenuStore<T>,
+  pluginKey: PluginKey,
 ) => NonNullable<SuggestionOptions<T>["render"]> = <T>(
   store: SuggestionMenuStore<T>,
+  pluginKey: PluginKey,
 ): NonNullable<SuggestionOptions<T>["render"]> => {
   return () => {
     const show: (props: SuggestionProps<T>) => void = (
       props: SuggestionProps<T>,
     ): void => {
+      const editor: Editor = props.editor;
+
       store.show({
         items: props.items,
         query: props.query,
+        isLoading: Boolean(props.loading),
         caret: caretOf(props as unknown as SuggestionProps),
+        getCaret: (): SuggestionCaretRect | null => {
+          return caretOf(props as unknown as SuggestionProps);
+        },
+        owner: editor.isDestroyed ? null : editor.view.dom,
         pick: (item: T): void => {
           props.command(item);
+        },
+        dismiss: (): void => {
+          if (!editor.isDestroyed) {
+            exitSuggestion(editor.view, pluginKey);
+          }
         },
       });
     };
@@ -251,7 +278,7 @@ export const SlashCommands: Extension<SlashCommandsOptions> =
         Suggestion<SlashCommandItem, SlashCommandItem>({
           editor: this.editor,
           char: "/",
-          pluginKey: new PluginKey("slashCommands"),
+          pluginKey: SLASH_COMMANDS_PLUGIN_KEY,
           allowSpaces: false,
           items: ({ query }: { query: string }): Array<SlashCommandItem> => {
             return filterSlashCommands(options.getItems(), query);
@@ -268,7 +295,10 @@ export const SlashCommands: Extension<SlashCommandsOptions> =
             editor.chain().focus().deleteRange(range).run();
             props.run(editor);
           },
-          render: createSuggestionRenderer<SlashCommandItem>(options.store),
+          render: createSuggestionRenderer<SlashCommandItem>(
+            options.store,
+            SLASH_COMMANDS_PLUGIN_KEY,
+          ),
         }),
       ];
     },
@@ -380,7 +410,7 @@ export const buildCollaborativeEditorExtensions: (
       },
       suggestion: {
         char: "@",
-        pluginKey: new PluginKey("mention"),
+        pluginKey: MENTION_PLUGIN_KEY,
         items: async ({
           query,
         }: {
@@ -420,6 +450,7 @@ export const buildCollaborativeEditorExtensions: (
           ? {
               render: createSuggestionRenderer<MentionCandidate>(
                 options.mentionStore,
+                MENTION_PLUGIN_KEY,
               ),
             }
           : {}),
@@ -456,6 +487,8 @@ export const buildCollaborativeEditorExtensions: (
   if (options.onEscape) {
     extensions.push(PageEscape.configure({ onEscape: options.onEscape }));
   }
+
+  extensions.push(KeepCaretInPlace);
 
   return extensions;
 };

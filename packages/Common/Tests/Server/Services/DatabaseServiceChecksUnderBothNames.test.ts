@@ -86,7 +86,9 @@ describe.each([
   "a status page's %s links are limited on the page named either way",
   (
     _which: string,
-    service: unknown,
+    service:
+      | typeof StatusPageHeaderLinkService
+      | typeof StatusPageFooterLinkService,
     makeLink: () => StatusPageHeaderLink | StatusPageFooterLink,
     limitMessage: string,
   ) => {
@@ -116,7 +118,7 @@ describe.each([
 
     test("a page named by its ID column counts the same", async () => {
       jest
-        .spyOn(service as never, "countBy")
+        .spyOn(service, "countBy")
         .mockResolvedValue(new PositiveNumber(3) as never);
 
       await expect(
@@ -129,7 +131,7 @@ describe.each([
 
     test("a page under its limit takes another link, whichever name it comes by", async () => {
       jest
-        .spyOn(service as never, "countBy")
+        .spyOn(service, "countBy")
         .mockResolvedValue(new PositiveNumber(2) as never);
 
       await expect(

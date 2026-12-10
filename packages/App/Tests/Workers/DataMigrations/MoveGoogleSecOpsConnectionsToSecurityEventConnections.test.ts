@@ -3,6 +3,7 @@ import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventC
 import SecurityEventConnectionService, {
   Service as SecurityEventConnectionServiceClass,
 } from "Common/Server/Services/SecurityEventConnectionService";
+import CreateBy from "Common/Server/Types/Database/CreateBy";
 import Encryption from "Common/Server/Utils/Encryption";
 import logger from "Common/Server/Utils/Logger";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -85,22 +86,21 @@ const DATA_MIGRATIONS_DIR: string = path.join(
 );
 
 interface ServiceMock {
-  findOneById: jest.Mock;
-  create: jest.Mock;
-  getRepository: jest.Mock;
+  findOneById: jest.MockedFunction<
+    typeof SecurityEventConnectionService.findOneById
+  >;
+  create: jest.MockedFunction<typeof SecurityEventConnectionService.create>;
+  // The repository the migration asks for: its manager runs the statements against the fake database.
+  getRepository: jest.Mock<() => { manager: { query: jest.Mock } }>;
 }
 
 const service: ServiceMock =
   SecurityEventConnectionService as unknown as ServiceMock;
 
-const serviceClass: { validateSettings: jest.Mock } =
-  SecurityEventConnectionServiceClass as unknown as {
-    validateSettings: jest.Mock;
-  };
+const serviceClass: jest.Mocked<typeof SecurityEventConnectionServiceClass> =
+  jest.mocked(SecurityEventConnectionServiceClass);
 
-const encryption: { decrypt: jest.Mock } = Encryption as unknown as {
-  decrypt: jest.Mock;
-};
+const encryption: jest.Mocked<typeof Encryption> = jest.mocked(Encryption);
 
 const mockedLogger: {
   debug: jest.Mock;
@@ -468,11 +468,18 @@ beforeEach(() => {
 
   service.findOneById.mockResolvedValue(null);
   service.create.mockImplementation(
-    async (createBy: unknown): Promise<unknown> => {
-      return (createBy as { data: SecurityEventConnection }).data;
+    async (
+      createBy: CreateBy<SecurityEventConnection>,
+    ): Promise<SecurityEventConnection> => {
+      return createBy.data;
     },
   );
-  serviceClass.validateSettings.mockResolvedValue({});
+  serviceClass.validateSettings.mockResolvedValue({
+    provider: SecurityEventConnectorProvider.GoogleSecOps,
+    config: {},
+    secrets: {},
+    alertingOnly: true,
+  });
   encryption.decrypt.mockImplementation(
     async (value: unknown): Promise<string> => {
       if (value === CIPHERTEXT) {

@@ -595,10 +595,9 @@ describe("an escalation rule is added to the policy it names, under either name"
   });
 
   test("a policy named twice, differently, is refused before anything is counted", async () => {
-    const count: jest.SpyInstance = getJestSpyOn(
-      OnCallDutyPolicyEscalationRuleService,
-      "countBy",
-    );
+    const count: jest.Spied<
+      typeof OnCallDutyPolicyEscalationRuleService.countBy
+    > = jest.spyOn(OnCallDutyPolicyEscalationRuleService, "countBy");
 
     const outcome: unknown = await outcomeOf(
       hookOf(

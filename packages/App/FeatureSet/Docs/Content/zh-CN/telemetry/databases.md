@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 代理
 
-Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，即 `oneuptime-database-ai-agent` 服务（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此数据库上的事件或警报时，它会向代理请求诊断信息（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），并且仅在你允许时应用修复：取消一个正在运行的查询或结束一个会话。`db` 不是 SQL：每条命令都是固定目录中的一个操作，由代理通过引擎自己的驱动程序在只读会话中运行，每条语句都有时间限制。OneUptime AI 从不编写 SQL、Redis 命令或 MongoDB shell 代码，返回的查询文本中每个字面量都会被替换为 `?`。
+Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，即 `oneuptime-database-ai-agent` 服务（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此数据库上的事件或警报时，它会向代理请求诊断信息（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），并且仅在你允许时应用修复：取消一个正在运行的查询或结束一个会话。`db` 不是 SQL：每条命令都是固定目录中的一个操作，由代理通过引擎自己的驱动程序在只读会话中运行，每条语句都有时间限制。OneUptime AI 从不编写 SQL、Redis 命令或 MongoDB shell 代码，返回的查询文本中每个字面量都会被替换为 `?`。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查此数据库上的事件和警报，数据库的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 它支持 PostgreSQL、MySQL（以及 MariaDB 和 Percona Server）、Redis（以及 Valkey、KeyDB 和 Dragonfly）和 MongoDB。对于 SQL Server、Oracle、Elasticsearch / OpenSearch 和 Memcached，它不运行任何东西，并在数据库的 **人工智能 → AI 代理** 页面上说明这一点。

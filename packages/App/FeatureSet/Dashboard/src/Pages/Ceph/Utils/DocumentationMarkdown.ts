@@ -22,6 +22,7 @@ import {
   getAgentContainerNameRows,
   getSeveralAgentsTopic,
 } from "../../../Components/SetupGuide/AgentContainerNames";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app install guide for the OneUptime Ceph agent (agents/CephAgent):
@@ -237,6 +238,8 @@ export interface CephSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -246,6 +249,7 @@ interface GuideContext {
   method: CephInstallMethod;
   clusterName: string;
   isClusterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 /*
@@ -416,6 +420,19 @@ function getDockerComposeStep(context: GuideContext): SetupGuideStep {
     "List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.",
   ];
 
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    `CEPH_CLUSTER_NAME=${shellQuote(context.clusterName)}`,
+    `CEPH_MGR_ENDPOINTS=${CEPH_EXAMPLE_MGR_ENDPOINTS}`,
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
+
   return {
     title: "Install the agent",
     description:
@@ -430,13 +447,7 @@ ${getCephAgentDownloadCommand(context.oneuptimeUrl)}`,
 
 Create a \`.env\` file next to them:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-CEPH_CLUSTER_NAME=${shellQuote(context.clusterName)}
-CEPH_MGR_ENDPOINTS=${CEPH_EXAMPLE_MGR_ENDPOINTS}`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 ${notes
   .map((note: string): string => {
@@ -752,6 +763,7 @@ export function getCephSetupGuide(
     method: options.method,
     clusterName: knownClusterName || CEPH_EXAMPLE_CLUSTER_NAME,
     isClusterNameKnown: Boolean(knownClusterName),
+    serverVersion: options.serverVersion,
   };
 
   return {

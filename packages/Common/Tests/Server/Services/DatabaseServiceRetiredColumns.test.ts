@@ -43,7 +43,14 @@ afterEach(() => {
 describe("a read that names who deleted a record", () => {
   test("with a value no record held reads nothing, and asks nothing of a hook or the database", async () => {
     const monitors: DatabaseService<Monitor> = service();
-    const narrow: jest.SpyInstance = getJestSpyOn(monitors, "narrowRead");
+    // narrowRead is private: spied through a view of it, typed as it is.
+    const narrow: jest.Spied<DatabaseService<Monitor>["narrowRead"]> =
+      jest.spyOn(
+        monitors as unknown as {
+          narrowRead: DatabaseService<Monitor>["narrowRead"];
+        },
+        "narrowRead",
+      );
 
     for (const condition of [SOMEBODY, { name: "Alex" }]) {
       await expect(
@@ -170,10 +177,8 @@ describe("a read that names who deleted a record", () => {
   });
 
   test("a count by a value no record held is 0, and asks nothing of the database", async () => {
-    const check: jest.SpyInstance = getJestSpyOn(
-      ModelPermission,
-      "checkReadQueryPermission",
-    );
+    const check: jest.Spied<typeof ModelPermission.checkReadQueryPermission> =
+      jest.spyOn(ModelPermission, "checkReadQueryPermission");
 
     const count: number = (
       await service().countBy({
@@ -265,7 +270,7 @@ describe("an update that names who deleted a record", () => {
 
   test("by a query no record could match writes nothing, and asks nothing", async () => {
     const monitors: DatabaseService<Monitor> = service();
-    const sanitize: jest.SpyInstance = getJestSpyOn(
+    const sanitize: jest.Spied<typeof monitors.sanitizeUpdateData> = jest.spyOn(
       monitors,
       "sanitizeUpdateData",
     );
@@ -311,8 +316,13 @@ describe("an update that names who deleted a record", () => {
 describe("a delete by a query that names who deleted a record", () => {
   test("that no record could match deletes nothing, and asks nothing", async () => {
     const monitors: DatabaseService<Monitor> = service();
-    const caller: jest.SpyInstance = getJestSpyOn(
-      monitors,
+    // checkCallerBeforeHooks is private: spied through a view of it, typed as it is.
+    const caller: jest.Spied<
+      DatabaseService<Monitor>["checkCallerBeforeHooks"]
+    > = jest.spyOn(
+      monitors as unknown as {
+        checkCallerBeforeHooks: DatabaseService<Monitor>["checkCallerBeforeHooks"];
+      },
       "checkCallerBeforeHooks",
     );
 

@@ -154,10 +154,9 @@ describe("PublicNoteApprovalEngine.getWaitingForNote", () => {
   });
 
   test("the steps are read as they are now, for the note's project and kind", async () => {
-    const getSteps: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getSteps",
-    ).mockResolvedValue([LEGAL]);
+    const getSteps: jest.Spied<typeof PublicNoteApprovalPolicy.getSteps> = jest
+      .spyOn(PublicNoteApprovalPolicy, "getSteps")
+      .mockResolvedValue([LEGAL]);
 
     const found: PublicNoteApprovalWaitingFor | null =
       await waitingFor(waitingNote());
@@ -195,10 +194,8 @@ describe("PublicNoteApprovalEngine.getWaitingForNote", () => {
   });
 
   test("a note nobody is asked about waits for nobody, and nothing is read", async () => {
-    const getSteps: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "getSteps",
-    );
+    const getSteps: jest.Spied<typeof PublicNoteApprovalPolicy.getSteps> =
+      jest.spyOn(PublicNoteApprovalPolicy, "getSteps");
 
     for (const note of [
       // Published as every note was before approval existed.

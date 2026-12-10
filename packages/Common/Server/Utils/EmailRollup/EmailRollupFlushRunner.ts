@@ -9,6 +9,7 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import PostgresErrorTranslator from "../Database/PostgresErrorTranslator";
 import JobDeadline from "../JobDeadline";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import ProjectMembership, {
   ProjectUserPair,
 } from "../TeamMember/ProjectMembership";
@@ -834,21 +835,32 @@ export default class EmailRollupFlushRunner {
        * spans many resources, so there is no single incident, alert or monitor
        * it could honestly be correlated with.
        */
-      await EmailRollupFlushRunner.withSendTimeout(
-        MailService.sendMail(
-          {
-            toEmail: bucket.toEmail,
-            subject: built.subject,
-            isSubjectLiteral: true,
-            templateType: EmailTemplateType.NotificationRollup,
-            vars: built.vars,
-          },
-          {
-            projectId: bucket.projectId,
-            userId: bucket.userId,
-          },
-        ),
-      );
+      /*
+       * Bounded by ROLLUP_SEND_TIMEOUT_MS: a hung send is worse here than
+       * anywhere else, because the sweep holds a mutex. The underlying send is
+       * not cancelled, so the mail may still go out afterwards, while the
+       * batch is recorded Failed and any late rejection is absorbed by
+       * withTimeout.
+       */
+      await withTimeout({
+        what: `${ROLLUP_JOB_NAME}: the rollup send`,
+        timeoutInMs: ROLLUP_SEND_TIMEOUT_MS,
+        run: (): Promise<unknown> => {
+          return MailService.sendMail(
+            {
+              toEmail: bucket.toEmail,
+              subject: built.subject,
+              isSubjectLiteral: true,
+              templateType: EmailTemplateType.NotificationRollup,
+              vars: built.vars,
+            },
+            {
+              projectId: bucket.projectId,
+              userId: bucket.userId,
+            },
+          );
+        },
+      });
     } catch (err) {
       logger.error(err, {
         projectId: bucket.projectId.toString(),
@@ -930,55 +942,5 @@ export default class EmailRollupFlushRunner {
     }
 
     return "unknown error";
-  }
-
-  /*
-   * Rejects if the send has not settled within ROLLUP_SEND_TIMEOUT_MS. See
-   * that constant for why a hung send is worse here than anywhere else.
-   *
-   * The underlying request is NOT cancelled - nothing in the stack can cancel
-   * it - so the mail may still go out afterwards. That is the right trade: the
-   * cost of being wrong is one duplicate rollup for one recipient, and the
-   * cost of not doing it is every rollup on the install stopping forever. The
-   * batch is recorded Failed either way, so the duplicate is explicable.
-   *
-   * The timer is always cleared, including on the happy path, so a pending
-   * setTimeout can never hold the worker process open at shutdown.
-   */
-  private static async withSendTimeout(send: Promise<unknown>): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (
-        _resolve: (value: never) => void,
-        reject: (err: Error) => void,
-      ): void => {
-        timer = setTimeout((): void => {
-          reject(
-            new Error(
-              `${ROLLUP_JOB_NAME}: the rollup send did not complete within ${ROLLUP_SEND_TIMEOUT_MS}ms.`,
-            ),
-          );
-        }, ROLLUP_SEND_TIMEOUT_MS);
-      },
-    );
-
-    try {
-      await Promise.race([send, timeout]);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-
-      /*
-       * Promise.race leaves the loser unhandled. When the timeout wins, the
-       * send is still in flight and will eventually settle; without this its
-       * rejection would surface as an unhandled rejection and, depending on
-       * the runtime's setting, take the worker down.
-       */
-      send.catch((err: unknown): void => {
-        logger.error(err);
-      });
-    }
   }
 }

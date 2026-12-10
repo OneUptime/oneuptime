@@ -905,6 +905,8 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 某个全局探测器曾经能访问互联网，后来失去了访问。它在启动时以及每十分钟会通过自己的代理设置，以 HTTPS 访问一些知名站点，而自该发现指出的时间起，它一个站点都没有访问到。在它再次访问到这些站点之前，它会保留对公网地址的失败检查结果，这样这些监视器会保持原有状态，而不会各自打开一个事件；它对私有地址的检查仍会照常报告。**测试监视器** 的运行从不会被保留。请恢复探测器通往互联网的出口：它的防火墙规则、它的代理（`HTTP_PROXY`、`HTTPS_PROXY`）、它的 DNS 解析器和它的 NAT 网关。自启动以来从未访问到这些站点的探测器会被视为位于隔离网络中，并像以往一样报告失败的检查。你自己运行的探测器在设置 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 后会报告所有检查。
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 探测器的日志会说明它何时失去访问、原因是什么，以及它何时再次访问到互联网：
 
 :::tabs

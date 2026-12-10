@@ -49,8 +49,9 @@ interface ExportOutcome {
   queued: number;
 }
 
-const getPolicyFromSecretKey: jest.Mock =
-  TelemetryIngestionKeyService.getPolicyFromSecretKey as unknown as jest.Mock;
+const getPolicyFromSecretKey: jest.MockedFunction<
+  typeof TelemetryIngestionKeyService.getPolicyFromSecretKey
+> = jest.mocked(TelemetryIngestionKeyService.getPolicyFromSecretKey);
 
 const exportOnce: () => Promise<ExportOutcome> =
   async (): Promise<ExportOutcome> => {

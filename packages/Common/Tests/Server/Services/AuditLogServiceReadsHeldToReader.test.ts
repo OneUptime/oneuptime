@@ -564,10 +564,9 @@ describe("AuditLogService: every read held to its reader", () => {
 
     test("a list that reads neither names nor changes looks no record up", async () => {
       const asked: Array<DatabaseFindBy<BaseModel>> = casesFound([CASE_ID]);
-      const readsEvery: jest.SpyInstance = getJestSpyOn(
-        SecurityCaseService,
-        "readsEveryRecordInProject",
-      );
+      const readsEvery: jest.Spied<
+        typeof SecurityCaseService.readsEveryRecordInProject
+      > = jest.spyOn(SecurityCaseService, "readsEveryRecordInProject");
 
       await callRoute(
         "POST",
@@ -786,11 +785,12 @@ describe("AuditLogService: every read held to its reader", () => {
   describe("an aggregate (POST /audit-log/aggregate)", () => {
     test("grouped by the resource name, it groups only names the reader reads - and is never served from the shared cache", async () => {
       casesFound([CASE_ID]);
-      const cacheRead: jest.SpyInstance = getJestSpyOn(
+      const cacheRead: jest.Spied<typeof GlobalCache.getJSONObject> =
+        jest.spyOn(GlobalCache, "getJSONObject");
+      const cacheWrite: jest.Spied<typeof GlobalCache.setJSON> = jest.spyOn(
         GlobalCache,
-        "getJSONObject",
+        "setJSON",
       );
-      const cacheWrite: jest.SpyInstance = getJestSpyOn(GlobalCache, "setJSON");
 
       const result: { thrownToNext: unknown } = await callRoute(
         "POST",

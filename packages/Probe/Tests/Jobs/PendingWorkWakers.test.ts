@@ -54,6 +54,7 @@ import FetchOpenStackWork from "../../Jobs/OpenStack/FetchOpenStackWork";
 import FetchPacketCaptures from "../../Jobs/PacketCapture/FetchPacketCaptures";
 import FetchStorageArrayWork from "../../Jobs/StorageArray/FetchStorageArrayWork";
 import FetchVMwareWork from "../../Jobs/VMware/FetchVMwareWork";
+import FetchHostWork from "../../Jobs/Host/FetchHostWork";
 import FetchXcpNgWork from "../../Jobs/XcpNg/FetchXcpNgWork";
 import ProbePendingWorkGate, {
   DUE_WAKE_MARGIN_MS,
@@ -98,6 +99,7 @@ const WOKEN_JOBS: Array<WokenJob> = [
   },
   { feature: ProbePendingWorkFeature.VMware, init: FetchVMwareWork },
   { feature: ProbePendingWorkFeature.XcpNg, init: FetchXcpNgWork },
+  { feature: ProbePendingWorkFeature.HostCollection, init: FetchHostWork },
   {
     feature: ProbePendingWorkFeature.StorageArray,
     init: FetchStorageArrayWork,

@@ -108,22 +108,22 @@ const prepare: PrepareFunction = (options: PrepareOptions): Spies => {
   workflowRow.projectId = PROJECT_ID;
 
   const findWorkflow: RecordedSpy = jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never) as unknown as RecordedSpy;
 
   const runLog: WorkflowLog = new WorkflowLog();
   runLog._id = "88888888-8888-4888-8888-888888888888";
 
   const createLog: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(runLog as never) as unknown as RecordedSpy;
 
   const addJob: RecordedSpy = jest
-    .spyOn(Queue as never, "addJob")
+    .spyOn(Queue, "addJob")
     .mockResolvedValue({} as never) as unknown as RecordedSpy;
 
   const getPlan: RecordedSpy = jest
-    .spyOn(ProjectService as never, "getCurrentPlan")
+    .spyOn(ProjectService, "getCurrentPlan")
     .mockResolvedValue(
       (options.plan || {
         plan: null,
@@ -132,13 +132,13 @@ const prepare: PrepareFunction = (options: PrepareOptions): Spies => {
     ) as unknown as RecordedSpy;
 
   const countRuns: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "countBy")
+    .spyOn(WorkflowLogService, "countBy")
     .mockResolvedValue(
       new PositiveNumber(options.runsThisMonth || 0) as never,
     ) as unknown as RecordedSpy;
 
   const findVariables: RecordedSpy = jest
-    .spyOn(WorkflowVariableService as never, "findBy")
+    .spyOn(WorkflowVariableService, "findBy")
     .mockResolvedValue([] as never) as unknown as RecordedSpy;
 
   const person: PrepareOptions["person"] =
@@ -161,10 +161,10 @@ const prepare: PrepareFunction = (options: PrepareOptions): Spies => {
 
   const findUser: RecordedSpy = (person === "throws"
     ? jest
-        .spyOn(UserService as never, "findOneById")
+        .spyOn(UserService, "findOneById")
         .mockRejectedValue(new Error("database down") as never)
     : jest
-        .spyOn(UserService as never, "findOneById")
+        .spyOn(UserService, "findOneById")
         .mockResolvedValue(user as never)) as unknown as RecordedSpy;
 
   return {
@@ -731,7 +731,7 @@ describe("a webhook call to a workflow that is off", () => {
     keyedWorkflow._id = WORKFLOW_ID.toString();
 
     jest
-      .spyOn(WorkflowService as never, "findOneByPresentedKey")
+      .spyOn(WorkflowService, "findOneByPresentedKey")
       .mockImplementation((async (findBy: {
         column: string;
         presentedKey: string;

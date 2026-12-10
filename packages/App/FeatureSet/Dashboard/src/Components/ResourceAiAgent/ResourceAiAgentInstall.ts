@@ -20,6 +20,7 @@ import {
 import {
   getResourceAiAgentImageMoveCommand,
   getResourceAiAgentImage,
+  getResourceAiAgentImageTagEnvAssignment,
   joinCommandLines,
 } from "Common/Types/AI/ResourceAiAgentImage";
 import {
@@ -1140,12 +1141,23 @@ export function getResourceAiAgentStatusCommand(
 
 /*
  * The Host AI agent's installer: its install.sh from the reader's own
- * OneUptime, which serves it for its own release, run as root. The Host
- * guide's "Add the OneUptime AI agent" topic shows the same command.
+ * OneUptime, which serves it for its own release, run as root. When
+ * serverVersion is a release, ONEUPTIME_AI_AGENT_IMAGE_TAG pins the agent
+ * image to that release (#13276); install.sh also resolves /api/version when
+ * run without it. The Host guide's "Add the OneUptime AI agent" topic shows
+ * the same command.
  */
-export function getHostAiAgentInstallCommand(oneuptimeUrl: string): string {
-  return `${getInstallScriptDownloadCommand(oneuptimeUrl, InstallScriptName.HostAiAgent)}
-sudo bash install.sh`;
+export function getHostAiAgentInstallCommand(
+  oneuptimeUrl: string,
+  serverVersion?: unknown,
+): string {
+  const imageTagEnv: string | null =
+    getResourceAiAgentImageTagEnvAssignment(serverVersion);
+  const runLine: string = imageTagEnv
+    ? `sudo ${imageTagEnv} bash install.sh`
+    : "sudo bash install.sh";
+
+  return `${getInstallScriptDownloadCommand(oneuptimeUrl, InstallScriptName.HostAiAgent)}\n${runLine}`;
 }
 
 /*
@@ -1343,7 +1355,7 @@ export function getResourceAiAgentInstall(data: {
     startCommand: composeCommand(data.resourceType, `up -d ${service}`),
     installerCommand:
       spec.installScript === InstallScriptName.HostAiAgent
-        ? getHostAiAgentInstallCommand(oneuptimeUrl)
+        ? getHostAiAgentInstallCommand(oneuptimeUrl, data.serverVersion)
         : null,
     installerAsks:
       spec.installScript === InstallScriptName.HostAiAgent

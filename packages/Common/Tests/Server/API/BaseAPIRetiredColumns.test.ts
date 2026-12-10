@@ -148,10 +148,9 @@ describe("BaseAPI and the columns every record had", () => {
   });
 
   it("tells a create that sent one it was left out, and creates the record without it", async () => {
-    const create: jest.SpyInstance = getJestSpyOn(
-      service,
-      "create",
-    ).mockResolvedValue(new Monitor());
+    const create: jest.Spied<typeof service.create> = jest
+      .spyOn(service, "create")
+      .mockResolvedValue(new Monitor());
 
     await api.createItem(
       request({

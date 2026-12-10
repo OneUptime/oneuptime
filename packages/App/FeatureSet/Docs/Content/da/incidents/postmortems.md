@@ -62,7 +62,7 @@ For at skrive uden andet på skærmen skal du klikke på **Fuld skærm**, den fi
 
 Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem. Panelet vises, mens der er åbne tråde, og knappen med deres antal i kortets hoved, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
 
-- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på trådens citat af dem for at finde dem.
+- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på tråden for at finde dem: de kommer til syne og lyser op et øjeblik.
 - For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**, plusknappen øverst i **Kommentarer**. På en postmortem, som ingen har kommenteret endnu, åbner **Vis kommentarer** panelet **Kommentarer** med feltet til den første kommentar.
 - **Svar** under en tråd besvarer den, og **Løs**, fluebenet på dens første kommentar, lukker den. **Vis løste tråde** viser de lukkede, hver med, hvem der løste den, og **Genåbn**, som står i stedet for **Løs**, åbner en igen.
 - I en kommentars menu **⋯** kan dens forfatter redigere den med **Rediger**, og dens forfatter, en Projektejer eller en Projektadministrator kan slette den med **Slet**. Slettes den kommentar, der starter en tråd, slettes dens svar også.

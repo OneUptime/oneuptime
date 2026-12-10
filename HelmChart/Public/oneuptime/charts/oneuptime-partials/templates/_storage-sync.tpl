@@ -1,19 +1,26 @@
 {{/*
 What the database-layout guard says when an upgrade would move an install
 between the built-in database StatefulSets and the operator-managed databases
-without its data, as YAML: cnpgOn, cnpgOff, altinityOn and altinityOff. Said
-at render time by templates/database-layout-guard.yaml, where `lookup` reads
-the cluster (helm install, helm upgrade), and in the cluster by the
-storage-sync hook (templates/storage-sync-job.yaml) under gitops: argocd,
-where it cannot (#12861). One wording for both.
+without its data, or finish or back out of a database move onto an incomplete
+or stale database, as YAML: cnpgOn, cnpgOff, cnpgMoveBack, cnpgMoveCopying,
+cnpgMoveAbandoned, altinityOn, altinityOff and altinityMoveBack. Said at render
+time by templates/database-layout-guard.yaml, where `lookup` reads the cluster
+(helm install, helm upgrade), and in the cluster by the storage-sync hook
+(templates/storage-sync-job.yaml) under gitops: argocd, where it cannot
+(#12861, #13035). One wording for both.
 */}}
 {{- define "oneuptime.databaseLayout.messages" -}}
 {{- $release := .Release.Name -}}
+{{- $namespace := .Release.Namespace -}}
 {{- $override := "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade." -}}
 cnpgOn: {{ printf "postgresOperator.cnpg.enabled is true, but this install's Postgres data is in the built-in StatefulSet %s-postgresql, and no CloudNativePG cluster holds it yet. This upgrade would start an empty database and point OneUptime at it. To move the data, set postgresOperator.cnpg.migrateFrom: standalone as well: HelmChart/Docs/MigratePostgresStandaloneToOperator.md. %s" $release $override | toJson }}
 cnpgOff: {{ printf "%s, but this install's Postgres data is in the CloudNativePG cluster %s-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "postgresOperator.cnpg.enabled" "Enabled" .Values.postgresOperator.cnpg.enabled)) $release $override | toJson }}
+cnpgMoveBack: {{ printf "postgresOperator.cnpg.migrateStep is empty, but the cutover already copied this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg, and OneUptime may have written there since. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release | toJson }}
+cnpgMoveCopying: {{ printf "postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. %s" $release $override | toJson }}
+cnpgMoveAbandoned: {{ printf "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster %s-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster %s-postgresql-cnpg -n %s), then set postgresOperator.cnpg.migrateFrom: standalone. %s" $release $release $namespace $override | toJson }}
 altinityOn: {{ printf "clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet %s-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. %s" $release $override | toJson }}
 altinityOff: {{ printf "%s, but this install's telemetry is in the ClickHouseInstallation %s-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. %s" (include "oneuptime.databaseLayoutGuard.off" (dict "Values" .Values "Key" "clickhouseOperator.altinity.enabled" "Enabled" .Values.clickhouseOperator.altinity.enabled)) $release $override | toJson }}
+altinityMoveBack: {{ printf "clickhouseOperator.altinity.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation %s-clickhouse-altinity, and it has written telemetry there since. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release | toJson }}
 {{- end -}}
 
 {{/*

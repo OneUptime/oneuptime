@@ -93,7 +93,7 @@ AI 代理程式頁面上代理程式狀態旁 **⋯** 選單中的 **測試連�
 
 ## 安裝 AI 代理程式
 
-所有資源 AI 代理程式都是同一個映像檔 `oneuptime/resource-ai-agent:release`。在收集器旁邊或主機上執行時，它不需要在儀表板中做任何設定：一旦執行，它就會向 OneUptime 註冊，並在一分鐘內出現在資源的 AI 代理程式頁面上。雲端帳戶的代理程式在該帳戶中執行，由帳戶頁面為它寫出的一個指令啟動（請參閱 [在雲端帳戶中](#在雲端帳戶中)）。
+所有資源 AI 代理程式都是同一個映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`。在收集器旁邊或主機上執行時，它不需要在儀表板中做任何設定：一旦執行，它就會向 OneUptime 註冊，並在一分鐘內出現在資源的 AI 代理程式頁面上。雲端帳戶的代理程式在該帳戶中執行，由帳戶頁面為它寫出的一個指令啟動（請參閱 [在雲端帳戶中](#在雲端帳戶中)）。
 
 ### 在收集器旁邊
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 必須是 Docker 代理程式回報的名稱。Docker 和 Podman 安裝程式接受 `--no-ai-agent`（或 `ONEUPTIME_INSTALL_AI_AGENT=false`）來略過 AI 代理程式，Docker Swarm 安裝程式也一樣。之後若要在不執行它的情況下執行收集器，請從 `docker-compose.yml` 中刪除其 AI 代理程式服務，或用 `docker rm -f` 移除其容器。

@@ -18,6 +18,8 @@ import {
 import { DEFAULT_DOCS_LANGUAGE } from "./I18n";
 import { AppVersion, IpWhitelist } from "Common/Server/EnvironmentConfig";
 import ProbeImage from "Common/Types/Probe/ProbeImage";
+import { getResourceAiAgentImageTag as getReleaseResourceAiAgentImageTag } from "Common/Types/AI/ResourceAiAgentImage";
+import { getKubernetesAgentChartVersionFlagSuffix } from "Common/Types/Kubernetes/KubernetesAgentChartVersion";
 import { getRunnerImageTag as getReleaseRunnerImageTag } from "Common/Types/Runner/RunnerContainer";
 import fs from "fs";
 import path from "path";
@@ -92,6 +94,27 @@ export const PROBE_IMAGE_TAG_PLACEHOLDER: string = "{{PROBE_IMAGE_TAG}}";
  * names the newest release, "release" (Types/Runner/RunnerContainer).
  */
 export const RUNNER_IMAGE_TAG_PLACEHOLDER: string = "{{RUNNER_IMAGE_TAG}}";
+
+/*
+ * The tag of the resource AI agent's image of the release this OneUptime runs
+ * (#13276): the docs' commands start and upgrade the resource AI agent from
+ * the release of the OneUptime that serves them, as the Dashboard guides and
+ * the agents' install scripts do. By the probe's rules: a development build
+ * names the newest release, "release" (Types/AI/ResourceAiAgentImage).
+ */
+export const RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER: string =
+  "{{RESOURCE_AI_AGENT_IMAGE_TAG}}";
+
+/*
+ * The `--version <release>` flag (with leading space) for `helm install` and
+ * `helm upgrade` commands of the `oneuptime/kubernetes-agent` chart (#13276):
+ * pins the chart release that matches the OneUptime serving the docs, so the
+ * chart's default Kubernetes AI agent image matches the server. On a
+ * development or pre-release build this renders empty so Helm takes the
+ * repository's latest release.
+ */
+export const KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER: string =
+  "{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}";
 
 /*
  * Where the docs' links to the Helm chart's own guides point (#13234):
@@ -245,6 +268,23 @@ export function getRunnerImageTag(version: unknown = AppVersion): string {
   return getReleaseRunnerImageTag(version);
 }
 
+// "18.3.0" for OneUptime 18.3.0: the tag its resource AI agent's image carries.
+export function getResourceAiAgentImageTag(
+  version: unknown = AppVersion,
+): string {
+  return getReleaseResourceAiAgentImageTag(version);
+}
+
+/*
+ * " --version 18.3.0" for OneUptime 18.3.0: the Helm version flag suffix for
+ * `oneuptime/kubernetes-agent`; empty on development or pre-release builds.
+ */
+export function getKubernetesAgentChartVersionFlag(
+  version: unknown = AppVersion,
+): string {
+  return getKubernetesAgentChartVersionFlagSuffix(version);
+}
+
 // "18.3.0" for OneUptime 18.3.0: its release's tag on GitHub; main when it runs none.
 export function getReleaseGitRef(version: unknown = AppVersion): string {
   return ProbeImage.isRelease(version)
@@ -346,6 +386,22 @@ export default class DocsPlaceholders {
         content,
         RUNNER_IMAGE_TAG_PLACEHOLDER,
         getRunnerImageTag(),
+      );
+    }
+
+    if (content.includes(RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER)) {
+      content = replaceAll(
+        content,
+        RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER,
+        getResourceAiAgentImageTag(),
+      );
+    }
+
+    if (content.includes(KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER)) {
+      content = replaceAll(
+        content,
+        KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER,
+        getKubernetesAgentChartVersionFlag(),
       );
     }
 

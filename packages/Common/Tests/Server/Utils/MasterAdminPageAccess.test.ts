@@ -16,7 +16,6 @@ import { JSONObject } from "../../../Types/JSON";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import JsonWebTokenPurpose from "../../../Types/JsonWebTokenPurpose";
 import ObjectID from "../../../Types/ObjectID";
-import { getJestSpyOn } from "../../Spy";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 
 // The decode-failure branch logs at debug; keep the run quiet and observable.
@@ -46,11 +45,13 @@ const SERVICE: string = "admin-dashboard-test";
 describe("ensureMasterAdminPageAccess", () => {
   let request: ExpressRequest;
   let response: ExpressResponse;
-  let getAccessTokenSpy: jest.SpyInstance<any, any>;
-  let decodeSpy: jest.SpyInstance<any, any>;
-  let sendErrorSpy: jest.SpyInstance<any, any>;
-  let isUserBlockedSpy: jest.SpyInstance<any, any>;
-  let isUserMasterAdminSpy: jest.SpyInstance<any, any>;
+  let getAccessTokenSpy: jest.Spied<
+    typeof UserMiddleware.getAccessTokenFromExpressRequest
+  >;
+  let decodeSpy: jest.Spied<typeof JSONWebToken.decode>;
+  let sendErrorSpy: jest.Spied<typeof Response.sendErrorResponse>;
+  let isUserBlockedSpy: jest.Spied<typeof UserService.isUserBlocked>;
+  let isUserMasterAdminSpy: jest.Spied<typeof UserService.isUserMasterAdmin>;
 
   type RunFunction = () => Promise<JSONObject>;
 
@@ -86,40 +87,36 @@ describe("ensureMasterAdminPageAccess", () => {
       send: jest.fn().mockReturnThis(),
     } as unknown as ExpressResponse;
 
-    getAccessTokenSpy = getJestSpyOn(
-      UserMiddleware,
-      "getAccessTokenFromExpressRequest",
-    ).mockReturnValue(undefined);
+    getAccessTokenSpy = jest
+      .spyOn(UserMiddleware, "getAccessTokenFromExpressRequest")
+      .mockReturnValue(undefined);
 
     /*
      * Each test that needs a decodable token says what it decodes to. The
      * default is the real failure: JSONWebToken.decode wraps every jwt.verify
      * error (expired, bad signature, malformed) in this BadDataException.
      */
-    decodeSpy = getJestSpyOn(JSONWebToken, "decode").mockImplementation(() => {
+    decodeSpy = jest.spyOn(JSONWebToken, "decode").mockImplementation(() => {
       throw new BadDataException("AccessToken is invalid or expired");
     });
 
-    sendErrorSpy = getJestSpyOn(
-      Response,
-      "sendErrorResponse",
-    ).mockImplementation(() => {
-      return undefined as never;
-    });
+    sendErrorSpy = jest
+      .spyOn(Response, "sendErrorResponse")
+      .mockImplementation(() => {
+        return undefined as never;
+      });
 
     /*
      * The session is read as every route reads it, which asks the person's
      * account: here nobody is blocked, and a session that says master admin
      * is one whose person still is one, unless a test says otherwise.
      */
-    isUserBlockedSpy = getJestSpyOn(
-      UserService,
-      "isUserBlocked",
-    ).mockResolvedValue(false);
-    isUserMasterAdminSpy = getJestSpyOn(
-      UserService,
-      "isUserMasterAdmin",
-    ).mockResolvedValue(true);
+    isUserBlockedSpy = jest
+      .spyOn(UserService, "isUserBlocked")
+      .mockResolvedValue(false);
+    isUserMasterAdminSpy = jest
+      .spyOn(UserService, "isUserMasterAdmin")
+      .mockResolvedValue(true);
   });
 
   describe("with no access token (the expired-cookie reload)", () => {

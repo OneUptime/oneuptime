@@ -129,7 +129,13 @@ beforeEach(() => {
   withLabelJoinTables();
 
   jest
-    .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+    .spyOn(
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      OwnedScopePermission as unknown as {
+        getAllowedResourceIds: (typeof OwnedScopePermission)["getAllowedResourceIds"];
+      },
+      "getAllowedResourceIds",
+    )
     .mockImplementation((async (
       _modelType: { new (): BaseModel },
       _props: DatabaseCommonInteractionProps,

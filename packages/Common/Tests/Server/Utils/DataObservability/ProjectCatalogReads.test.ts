@@ -45,6 +45,17 @@ import {
 } from "@jest/globals";
 
 /*
+ * TableHealthIngest's steps these cases stand in for, as it declares them:
+ * private, and jest.spyOn names public methods only.
+ */
+interface TableHealthIngestSteps {
+  writeMetricRows: (typeof TableHealthIngest)["writeMetricRows"];
+  writeNewPersonalDataColumns: (typeof TableHealthIngest)["writeNewPersonalDataColumns"];
+  updateAsset: (typeof TableHealthIngest)["updateAsset"];
+  createAsset: (typeof TableHealthIngest)["createAsset"];
+}
+
+/*
  * HOW OFTEN A PROJECT'S CATALOG IS READ (#12282).
  *
  * OpenLineage's HTTP transport posts each run event on its own, and each
@@ -245,8 +256,14 @@ beforeEach(() => {
   pipeline._id = PIPELINE_ID.toString();
 
   jest.spyOn(OpenLineageIngest, "upsertPipeline").mockResolvedValue(pipeline);
+  // recordRun is private, and jest.spyOn names public methods only.
   jest
-    .spyOn(OpenLineageIngest as never, "recordRun")
+    .spyOn(
+      OpenLineageIngest as unknown as {
+        recordRun: (typeof OpenLineageIngest)["recordRun"];
+      },
+      "recordRun",
+    )
     .mockImplementation((async (input: {
       outputAssets: Array<UsageAsset>;
     }): Promise<void> => {
@@ -355,13 +372,22 @@ describe("a change to the project's tables, seen by the very next event", () => 
       .spyOn(DataAssetFeedService, "createDataAssetFeedItem")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeMetricRows",
+      )
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeNewPersonalDataColumns",
+      )
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "updateAsset")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "updateAsset",
+      )
       .mockResolvedValue(undefined as never);
 
     // What a collection writes, Postgres holds.
@@ -369,7 +395,10 @@ describe("a change to the project's tables, seen by the very next event", () => 
       return [...tables];
     }) as never);
     jest
-      .spyOn(TableHealthIngest as never, "createAsset")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "createAsset",
+      )
       .mockImplementation((async (input: {
         table: CollectedTable;
       }): Promise<ObjectID> => {
@@ -624,11 +653,22 @@ describe("a sync webhook's and a dbt upload's catalog", () => {
   });
 
   test("a dbt upload reads the catalog once, for its tables and its run alike", async () => {
+    // DbtIngest's steps are private, and jest.spyOn names public methods only.
     jest
-      .spyOn(DbtIngest as never, "recordTables")
+      .spyOn(
+        DbtIngest as unknown as {
+          recordTables: (typeof DbtIngest)["recordTables"];
+        },
+        "recordTables",
+      )
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(DbtIngest as never, "recordTests")
+      .spyOn(
+        DbtIngest as unknown as {
+          recordTests: (typeof DbtIngest)["recordTests"];
+        },
+        "recordTests",
+      )
       .mockResolvedValue({ matched: 0, results: 0 } as never);
 
     const summary: DbtIngestSummary = await DbtIngest.ingest({

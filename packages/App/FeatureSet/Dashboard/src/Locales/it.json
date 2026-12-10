@@ -69981,5 +69981,9 @@
   "Is Flapping?": "Oscillante?",
   "Notify On Episode Only": "Notifica solo sull'episodio",
   "Reopen Count": "Numero di riaperture",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} o più cambi di stato negli ultimi {{minutes}} minuti"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} o più cambi di stato negli ultimi {{minutes}} minuti",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "Il certificato SSL caricato per {{domain}} scade il {{time}}. Carica un certificato rinnovato prima di allora, altrimenti la dashboard {{dashboard}} smetterà di aprirsi in HTTPS su quel dominio.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "Il certificato SSL caricato per {{domain}} scade il {{time}}. Carica un certificato rinnovato prima di allora, altrimenti il modulo {{form}} smetterà di aprirsi in HTTPS su quel dominio.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} non apre la dashboard {{dashboard}} in HTTPS: il certificato SSL caricato per il dominio è scaduto il {{time}}. Carica un certificato rinnovato.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} non apre il modulo {{form}} in HTTPS: il certificato SSL caricato per il dominio è scaduto il {{time}}. Carica un certificato rinnovato."
 }

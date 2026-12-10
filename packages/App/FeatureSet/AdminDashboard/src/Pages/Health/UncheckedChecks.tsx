@@ -88,7 +88,8 @@ export const groupUnchecked: (
 
 /*
  * In place of "Everything looks right.": how many checks ran and found
- * nothing, of how many, and how many could not run.
+ * nothing, of how many, and how many could not run. The verdict's headline,
+ * in an amber band whose disc is its icon (#13559).
  */
 export const UncheckedSummary: FunctionComponent<{
   answer: InstallationHealthAnswer;
@@ -98,20 +99,12 @@ export const UncheckedSummary: FunctionComponent<{
   const checkedCount: number = props.answer.checked.length;
 
   return (
-    <div
-      className="flex items-center gap-2 text-sm text-gray-700"
-      data-testid="installation-health-unchecked-summary"
-    >
-      <Icon
-        icon={IconProp.Info}
-        size={SizeProp.Regular}
-        className="h-5 w-5 flex-shrink-0 text-gray-400"
-      />
+    <span data-testid="installation-health-unchecked-summary">
       {translator.translatePlural(UNCHECKED_COPY.summary, uncheckedCount, {
         checked: translator.formatNumber(checkedCount),
         total: translator.formatNumber(checkedCount + uncheckedCount),
       })}
-    </div>
+    </span>
   );
 };
 

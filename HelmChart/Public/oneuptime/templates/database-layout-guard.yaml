@@ -15,8 +15,9 @@
   Only against a real cluster: under `helm template` lookup returns nothing,
   and an operator's API that the cluster does not serve yet holds nothing.
   Under gitops: argocd, which renders with `helm template`, the storage-sync
-  hook (templates/storage-sync-job.yaml) runs the on and off checks in the
-  cluster, with the same words (oneuptime.databaseLayout.messages, #12861).
+  hook (templates/storage-sync-job.yaml) runs the layout and move-state checks
+  in the cluster, with the same words (oneuptime.databaseLayout.messages,
+  #12861, #13035).
   allowDatabaseLayoutChange: true lets one upgrade through on purpose. The
   move's values themselves are checked always (oneuptime.databaseMove.validate).
   Tested in tests/database-layout-guard_test.yaml and
@@ -39,23 +40,22 @@
 {{- end }}
 
 {{- if not .Values.allowDatabaseLayoutChange }}
-{{- $override := "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade." }}
 {{- $messages := include "oneuptime.databaseLayout.messages" . | fromYaml }}
 
 {{- $standalonePostgres := lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release) }}
 {{- if include "oneuptime.cnpg.moving" . }}
 {{- if and (not (include "oneuptime.cnpg.cutover" .)) (eq $cnpgState "done") }}
-{{- fail (printf "postgresOperator.cnpg.migrateStep is empty, but the cutover already copied this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg, and OneUptime may have written there since. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release) }}
+{{- fail (get $messages "cnpgMoveBack") }}
 {{- end }}
 {{- else }}
 {{- if and (include "oneuptime.cnpg.on" .) $standalonePostgres (not $cnpgCluster) }}
 {{- fail (get $messages "cnpgOn") }}
 {{- end }}
 {{- if and (include "oneuptime.cnpg.on" .) (eq $cnpgState "copying") }}
-{{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster %s-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. %s" $release $override) }}
+{{- fail (get $messages "cnpgMoveCopying") }}
 {{- end }}
 {{- if and (include "oneuptime.cnpg.on" .) (eq $cnpgState "abandoned") }}
-{{- fail (printf "postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster %s-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster %s-postgresql-cnpg -n %s), then set postgresOperator.cnpg.migrateFrom: standalone. %s" $release $release $namespace $override) }}
+{{- fail (get $messages "cnpgMoveAbandoned") }}
 {{- end }}
 {{- if and (not (include "oneuptime.cnpg.on" .)) .Values.postgresql.enabled $cnpgCluster }}
 {{- fail (get $messages "cnpgOff") }}
@@ -67,7 +67,7 @@
 {{- if include "oneuptime.altinity.moving" . }}
 {{- $altinityState := index ((($altinityInstallation).metadata).annotations | default dict) "oneuptime.com/move-state" | default "" }}
 {{- if and (not (include "oneuptime.altinity.cutover" .)) (eq $altinityState "done") }}
-{{- fail (printf "clickhouseOperator.altinity.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation %s-clickhouse-altinity, and it has written telemetry there since. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade." $release) }}
+{{- fail (get $messages "altinityMoveBack") }}
 {{- end }}
 {{- else }}
 {{- if and (include "oneuptime.altinity.on" .) $standaloneClickhouse (not $altinityInstallation) }}

@@ -5,6 +5,9 @@ import NetworkDeviceAutoImportRuleService from "Common/Server/Services/NetworkDe
 import NetworkDeviceLabelRuleEngineService from "Common/Server/Services/NetworkDeviceLabelRuleEngineService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import MonitorTemplateService from "Common/Server/Services/MonitorTemplateService";
+import NetworkDeviceAutoImportRule from "Common/Models/DatabaseModels/NetworkDeviceAutoImportRule";
+import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
+import FindOneBy from "Common/Server/Types/Database/FindOneBy";
 import Response from "Common/Server/Utils/Response";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -122,21 +125,42 @@ const labelRuleEngine: { applyRuleToExistingNetworkDevices: jest.Mock } =
     applyRuleToExistingNetworkDevices: jest.Mock;
   };
 
-const autoImportRuleService: { findOneBy: jest.Mock } =
-  NetworkDeviceAutoImportRuleService as unknown as { findOneBy: jest.Mock };
+const autoImportRuleService: jest.Mocked<
+  typeof NetworkDeviceAutoImportRuleService
+> = jest.mocked(NetworkDeviceAutoImportRuleService);
 
-const monitorTemplateService: { findOneById: jest.Mock } =
-  MonitorTemplateService as unknown as { findOneById: jest.Mock };
+const monitorTemplateService: jest.Mocked<typeof MonitorTemplateService> =
+  jest.mocked(MonitorTemplateService);
 
-const autoImportRuleEngine: { applyRuleToCompletedScans: jest.Mock } =
-  NetworkDeviceAutoImportRuleEngineService as unknown as {
-    applyRuleToCompletedScans: jest.Mock;
-  };
+const autoImportRuleEngine: jest.Mocked<
+  typeof NetworkDeviceAutoImportRuleEngineService
+> = jest.mocked(NetworkDeviceAutoImportRuleEngineService);
 
 const responseUtil: { sendJsonObjectResponse: jest.Mock } =
   Response as unknown as { sendJsonObjectResponse: jest.Mock };
 
 const mockResponse: ExpressResponse = {} as ExpressResponse;
+
+// The auto import rule a run reads: its id, and the template its monitors are made from, if it has one.
+function autoImportRule(
+  monitorTemplateId?: ObjectID,
+): NetworkDeviceAutoImportRule {
+  const rule: NetworkDeviceAutoImportRule = new NetworkDeviceAutoImportRule();
+  rule.id = RULE_ID;
+
+  if (monitorTemplateId) {
+    rule.monitorTemplateId = monitorTemplateId;
+  }
+
+  return rule;
+}
+
+// A monitor template, as a run reads it: by its id.
+function monitorTemplate(id: ObjectID): MonitorTemplate {
+  const template: MonitorTemplate = new MonitorTemplate();
+  template.id = id;
+  return template;
+}
 
 // A caller holding exactly the listed permissions inside the project.
 function propsWith(data: {
@@ -280,13 +304,10 @@ describe("Network automation rule run endpoints", () => {
       labelsFailed: 0,
       isTruncated: false,
     } as never);
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: undefined,
-    });
-    monitorTemplateService.findOneById.mockResolvedValue({
-      id: ObjectID.generate(),
-    });
+    autoImportRuleService.findOneBy.mockResolvedValue(autoImportRule());
+    monitorTemplateService.findOneById.mockResolvedValue(
+      monitorTemplate(ObjectID.generate()),
+    );
     autoImportRuleEngine.applyRuleToCompletedScans.mockResolvedValue({
       hostsEvaluated: 3,
       hostsMatched: 2,
@@ -299,6 +320,9 @@ describe("Network automation rule run endpoints", () => {
       monitorsSkippedAlreadyExisting: 0,
       monitorsSkippedUnsupportedHost: 0,
       monitorsFailed: 0,
+      deviceFailureReasons: [],
+      monitorFailureReasons: [],
+      monitorProvisioningHalted: false,
       isTruncated: false,
       hostsPendingImport: 0,
       monitorsPendingCreation: 0,
@@ -496,16 +520,15 @@ describe("Network automation rule run endpoints", () => {
       expect(next).not.toHaveBeenCalled();
       expect(autoImportRuleService.findOneBy).toHaveBeenCalledTimes(1);
 
-      const lookup: JSONObject = autoImportRuleService.findOneBy.mock
-        .calls[0]![0] as JSONObject;
-      const lookupQuery: JSONObject = lookup["query"] as JSONObject;
-      expect((lookupQuery["_id"] as ObjectID).toString()).toBe(
+      const lookup: FindOneBy<NetworkDeviceAutoImportRule> =
+        autoImportRuleService.findOneBy.mock.calls[0]![0];
+      expect((lookup.query._id as ObjectID).toString()).toBe(
         RULE_ID.toString(),
       );
-      expect((lookupQuery["projectId"] as ObjectID).toString()).toBe(
+      expect((lookup.query.projectId as ObjectID).toString()).toBe(
         PROJECT_ID.toString(),
       );
-      expect(lookup["select"]).toEqual({
+      expect(lookup.select).toEqual({
         _id: true,
         monitorTemplateId: true,
       });
@@ -677,10 +700,9 @@ describe("Network automation rule run endpoints", () => {
     });
 
     test("requires Monitor create permission when the rule selects a template", async () => {
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId: ObjectID.generate(),
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(
+        autoImportRule(ObjectID.generate()),
+      );
       mockProps(
         propsWith({
           permissions: [
@@ -704,10 +726,9 @@ describe("Network automation rule run endpoints", () => {
 
     test("passes the authorized Monitor Template snapshot to the engine", async () => {
       const monitorTemplateId: ObjectID = ObjectID.generate();
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId: monitorTemplateId,
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(
+        autoImportRule(monitorTemplateId),
+      );
       mockProps(
         propsWith({
           permissions: [
@@ -742,10 +763,9 @@ describe("Network automation rule run endpoints", () => {
 
     test("refuses Run Now when the selected Monitor Template is outside the caller's read scope", async () => {
       const monitorTemplateId: ObjectID = ObjectID.generate();
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId,
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(
+        autoImportRule(monitorTemplateId),
+      );
       monitorTemplateService.findOneById.mockResolvedValue(null);
       mockProps(
         propsWith({
@@ -776,10 +796,9 @@ describe("Network automation rule run endpoints", () => {
     });
 
     test("honours an explicit block on Monitor creation", async () => {
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId: ObjectID.generate(),
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(
+        autoImportRule(ObjectID.generate()),
+      );
       mockProps(
         propsWith({
           permissions: [
@@ -802,10 +821,9 @@ describe("Network automation rule run endpoints", () => {
     });
 
     test("keeps Monitor create permission checks on a dry run", async () => {
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId: ObjectID.generate(),
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(
+        autoImportRule(ObjectID.generate()),
+      );
       mockProps(
         propsWith({
           permissions: [
@@ -1260,10 +1278,7 @@ describe("Network automation rule runs reach every device of the project", () =>
 
   beforeEach(() => {
     jest.clearAllMocks();
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: null,
-    });
+    autoImportRuleService.findOneBy.mockResolvedValue(autoImportRule());
   });
 
   test.each(RUN_ROUTES)(
@@ -1345,11 +1360,12 @@ describe("Network automation rule runs reach every device of the project", () =>
      * A monitor is an operational resource, so its create accepts
      * CreateAllOperationalResources, as the CRUD path does.
      */
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: ObjectID.generate(),
-    });
-    monitorTemplateService.findOneById.mockResolvedValue({ id: RULE_ID });
+    autoImportRuleService.findOneBy.mockResolvedValue(
+      autoImportRule(ObjectID.generate()),
+    );
+    monitorTemplateService.findOneById.mockResolvedValue(
+      monitorTemplate(RULE_ID),
+    );
     mockProps(
       propsWith({
         permissions: [
@@ -1369,10 +1385,9 @@ describe("Network automation rule runs reach every device of the project", () =>
   });
 
   test("an auto import run with a monitor template refuses the monitors' wildcard limited to some labels", async () => {
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: ObjectID.generate(),
-    });
+    autoImportRuleService.findOneBy.mockResolvedValue(
+      autoImportRule(ObjectID.generate()),
+    );
     mockProps(
       propsWith({
         permissions: [
@@ -1448,10 +1463,9 @@ describe("Network automation rule runs reach every device of the project", () =>
   });
 
   test("an auto import run with a monitor template refuses monitor create limited to some labels", async () => {
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: ObjectID.generate(),
-    });
+    autoImportRuleService.findOneBy.mockResolvedValue(
+      autoImportRule(ObjectID.generate()),
+    );
     mockProps(
       propsWith({
         permissions: [
@@ -1472,10 +1486,9 @@ describe("Network automation rule runs reach every device of the project", () =>
   });
 
   test("an auto import run with a monitor template refuses a Project Admin whose team blocks monitor create for some labels", async () => {
-    autoImportRuleService.findOneBy.mockResolvedValue({
-      id: RULE_ID,
-      monitorTemplateId: ObjectID.generate(),
-    });
+    autoImportRuleService.findOneBy.mockResolvedValue(
+      autoImportRule(ObjectID.generate()),
+    );
     mockProps(
       propsWith({
         permissions: [Permission.ProjectAdmin],
@@ -1550,10 +1563,7 @@ describe("Network automation rule runs reach every device of the project", () =>
   test("a master admin runs every kind whatever their rows say", async () => {
     for (const uri of [SITE_RULE_URI, LABEL_RULE_URI, AUTO_IMPORT_RULE_URI]) {
       jest.clearAllMocks();
-      autoImportRuleService.findOneBy.mockResolvedValue({
-        id: RULE_ID,
-        monitorTemplateId: null,
-      });
+      autoImportRuleService.findOneBy.mockResolvedValue(autoImportRule());
       mockProps(
         propsWith({
           permissions: [],

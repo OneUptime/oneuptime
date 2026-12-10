@@ -1539,7 +1539,7 @@ exporters:
 
 ## ИИ-агент
 
-Коллектор отправляет то, что сообщает хост; **ИИ-агент хоста** позволяет OneUptime AI спрашивать сам хост, пока он расследует там инцидент или оповещение. Он выполняет команды только для чтения — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного юнита systemd. Это Linux-контейнер (образ `oneuptime/resource-ai-agent:release`) со своим установщиком, которому нужны Docker (системный движок, а не rootless Docker) и плагин Docker Compose:
+Коллектор отправляет то, что сообщает хост; **ИИ-агент хоста** позволяет OneUptime AI спрашивать сам хост, пока он расследует там инцидент или оповещение. Он выполняет команды только для чтения — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного юнита systemd. Это Linux-контейнер (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) со своим установщиком, которому нужны Docker (системный движок, а не rootless Docker) и плагин Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

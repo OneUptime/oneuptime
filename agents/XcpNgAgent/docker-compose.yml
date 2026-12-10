@@ -87,7 +87,7 @@ services:
   # it, which is what install.sh writes when it is given a read token. See
   # README.md ("OneUptime AI agent").
   oneuptime-xcp-ng-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # A second Xen Orchestra's agent on the same machine runs its AI agent
     # under a name of its own too: XCP_NG_AI_AGENT_CONTAINER_NAME in .env,
     # which install.sh writes beside the collector's (see README.md,

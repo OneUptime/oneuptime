@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
-import { formatInvoiceAmount } from "../../../Utils/Billing/InvoiceAmount";
+import {
+  formatInvoiceAmount,
+  formatInvoiceAmountsTotal,
+} from "../../../Utils/Billing/InvoiceAmount";
 
 /*
  * An invoice's amount as Project Settings > Billing and Invoices > Invoices lists it. The payment
@@ -74,4 +77,43 @@ describe("formatInvoiceAmount", () => {
       );
     },
   );
+});
+
+describe("formatInvoiceAmountsTotal", () => {
+  test("totals invoices that share one currency", () => {
+    expect(
+      formatInvoiceAmountsTotal([
+        { amount: 2200, currencyCode: "usd" },
+        { amount: 1550, currencyCode: "USD" },
+      ]),
+    ).toBe("37.50 USD");
+  });
+
+  test("groups mixed currencies in order of appearance", () => {
+    expect(
+      formatInvoiceAmountsTotal([
+        { amount: 2200, currencyCode: "usd" },
+        { amount: 1000, currencyCode: "eur" },
+        { amount: 300, currencyCode: "usd" },
+      ]),
+    ).toBe("25.00 USD + 10.00 EUR");
+  });
+
+  test("defaults a missing currency to USD and skips invalid amounts", () => {
+    expect(
+      formatInvoiceAmountsTotal([
+        { amount: 1000, currencyCode: undefined },
+        { amount: "invalid", currencyCode: "usd" },
+        { amount: null, currencyCode: "usd" },
+        { amount: "", currencyCode: "usd" },
+      ]),
+    ).toBe("10.00 USD");
+  });
+
+  test("returns an empty string when there are no valid amounts", () => {
+    expect(formatInvoiceAmountsTotal([])).toBe("");
+    expect(
+      formatInvoiceAmountsTotal([{ amount: NaN, currencyCode: "usd" }]),
+    ).toBe("");
+  });
 });

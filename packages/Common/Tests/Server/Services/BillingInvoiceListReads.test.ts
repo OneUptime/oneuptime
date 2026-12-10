@@ -2,7 +2,9 @@ import Model, {
   InvoiceStatus,
 } from "../../../Models/DatabaseModels/BillingInvoice";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
-import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreMutex,
+} from "../../../Server/Infrastructure/Semaphore";
 import {
   INVOICE_LIST_FRESH_FOR_SECONDS,
   INVOICE_LIST_LOCK_NAMESPACE,
@@ -18,6 +20,9 @@ import URL from "../../../Types/API/URL";
 import DatabaseNotConnectedException from "../../../Types/Exception/DatabaseNotConnectedException";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
+import { Redis as RedisClient } from "ioredis";
+import { Mutex } from "redis-semaphore";
+import { FindOperator } from "typeorm";
 import {
   afterEach,
   beforeEach,
@@ -78,6 +83,16 @@ function storedOf(invoice: Invoice): Model {
   return row;
 }
 
+/*
+ * The lock a read holds: only tested for and handed back to Semaphore.release,
+ * which is stood in for too. A mutex never taken, on a client that never
+ * connects.
+ */
+const HELD_LOCK: SemaphoreMutex = new Mutex(
+  new RedisClient({ lazyConnect: true }),
+  "invoice-read",
+);
+
 describe("reading a project's invoices (#12385)", () => {
   let service: BillingInvoiceService;
   let cache: Map<string, string>;
@@ -85,15 +100,15 @@ describe("reading a project's invoices (#12385)", () => {
   let stored: Array<Model>;
   let listed: Array<Invoice>;
 
-  let getInvoices: jest.SpyInstance;
-  let refresh: jest.SpyInstance;
-  let findProject: jest.SpyInstance;
-  let create: jest.SpyInstance;
-  let update: jest.SpyInstance;
-  let remove: jest.SpyInstance;
-  let setString: jest.SpyInstance;
-  let lock: jest.SpyInstance;
-  let release: jest.SpyInstance;
+  let getInvoices: jest.Spied<typeof BillingService.getInvoices>;
+  let refresh: jest.Spied<typeof service.refreshSubscriptionStatus>;
+  let findProject: jest.Spied<typeof ProjectService.findOneById>;
+  let create: jest.Spied<typeof service.create>;
+  let update: jest.Spied<typeof service.updateOneById>;
+  let remove: jest.Spied<typeof service.deleteBy>;
+  let setString: jest.Spied<typeof GlobalCache.setString>;
+  let lock: jest.Spied<typeof Semaphore.lock>;
+  let release: jest.Spied<typeof Semaphore.release>;
 
   const read: () => Promise<unknown> = (): Promise<unknown> => {
     return (
@@ -133,14 +148,20 @@ describe("reading a project's invoices (#12385)", () => {
         return cache.get(`${namespace}-${key}`) || null;
       },
     );
-    setString = getJestSpyOn(GlobalCache, "setString").mockImplementation(
-      async (namespace: string, key: string, value: string): Promise<void> => {
-        if (valkeyDown) {
-          unreachable();
-        }
-        cache.set(`${namespace}-${key}`, value);
-      },
-    );
+    setString = jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          if (valkeyDown) {
+            unreachable();
+          }
+          cache.set(`${namespace}-${key}`, value);
+        },
+      );
     getJestSpyOn(GlobalCache, "deleteKey").mockImplementation(
       async (namespace: string, key: string): Promise<void> => {
         if (valkeyDown) {
@@ -149,49 +170,45 @@ describe("reading a project's invoices (#12385)", () => {
         cache.delete(`${namespace}-${key}`);
       },
     );
-    lock = getJestSpyOn(Semaphore, "lock").mockImplementation(
-      async (): Promise<unknown> => {
+    lock = jest
+      .spyOn(Semaphore, "lock")
+      .mockImplementation(async (): Promise<SemaphoreMutex> => {
         if (valkeyDown) {
           throw new Error("Redis client is not connected");
         }
-        return { id: "mutex" };
-      },
-    );
-    release = getJestSpyOn(Semaphore, "release").mockResolvedValue(
-      undefined as never,
-    );
+        return HELD_LOCK;
+      });
+    release = jest
+      .spyOn(Semaphore, "release")
+      .mockResolvedValue(undefined as never);
 
-    findProject = getJestSpyOn(ProjectService, "findOneById").mockResolvedValue(
-      {
-        id: PROJECT_ID,
-        paymentProviderCustomerId: CUSTOMER_ID,
-      } as never,
-    );
-    refresh = getJestSpyOn(
-      service,
-      "refreshSubscriptionStatus",
-    ).mockResolvedValue(undefined as never);
-    getInvoices = getJestSpyOn(
-      BillingService,
-      "getInvoices",
-    ).mockImplementation(async (): Promise<Array<Invoice>> => {
-      return listed;
-    });
+    findProject = jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+      id: PROJECT_ID,
+      paymentProviderCustomerId: CUSTOMER_ID,
+    } as never);
+    refresh = jest
+      .spyOn(service, "refreshSubscriptionStatus")
+      .mockResolvedValue(undefined as never);
+    getInvoices = jest
+      .spyOn(BillingService, "getInvoices")
+      .mockImplementation(async (): Promise<Array<Invoice>> => {
+        return listed;
+      });
 
     getJestSpyOn(service, "findBy").mockImplementation(
       async (): Promise<Array<Model>> => {
         return stored;
       },
     );
-    create = getJestSpyOn(service, "create").mockImplementation(
-      async (data: { data: Model }): Promise<Model> => {
+    create = jest
+      .spyOn(service, "create")
+      .mockImplementation(async (data: { data: Model }): Promise<Model> => {
         return data.data;
-      },
-    );
-    update = getJestSpyOn(service, "updateOneById").mockResolvedValue(
-      undefined as never,
-    );
-    remove = getJestSpyOn(service, "deleteBy").mockResolvedValue(0 as never);
+      });
+    update = jest
+      .spyOn(service, "updateOneById")
+      .mockResolvedValue(undefined as never);
+    remove = jest.spyOn(service, "deleteBy").mockResolvedValue(0 as never);
 
     getJestSpyOn(logger, "warn").mockImplementation((): void => {
       return undefined;
@@ -236,22 +253,17 @@ describe("reading a project's invoices (#12385)", () => {
     });
 
     expect(remove).toHaveBeenCalledTimes(1);
-    // QueryHelper.any: the ids are the statement's one parameter.
-    const removed: {
-      query: {
-        projectId: ObjectID;
-        _id: { objectLiteralParameters: Record<string, Array<string>> };
-      };
-    } = remove.mock.calls[0]![0] as {
-      query: {
-        projectId: ObjectID;
-        _id: { objectLiteralParameters: Record<string, Array<string>> };
-      };
-    };
-    expect(removed.query.projectId.toString()).toBe(PROJECT_ID.toString());
-    expect(Object.values(removed.query._id.objectLiteralParameters)).toEqual([
-      [secondCopy.id!.toString(), goneRow.id!.toString()],
-    ]);
+    // What this reads of the delete: its project, and the ids it names.
+    const removed: { query: { projectId?: unknown; _id?: unknown } } =
+      remove.mock.calls[0]![0];
+    expect(String(removed.query.projectId)).toBe(PROJECT_ID.toString());
+    // QueryHelper.any, typeorm's operator: the ids are the statement's one parameter.
+    expect(
+      Object.values(
+        (removed.query._id as FindOperator<string>).objectLiteralParameters ||
+          {},
+      ),
+    ).toEqual([[secondCopy.id!.toString(), goneRow.id!.toString()]]);
   });
 
   test("a read a minute after it asks the provider nothing and writes nothing", async () => {
@@ -362,10 +374,10 @@ describe("reading a project's invoices (#12385)", () => {
   });
 
   test("a read that waited for another read's lock finds the list it read, and asks nothing", async () => {
-    lock.mockImplementation(async (): Promise<unknown> => {
+    lock.mockImplementation(async (): Promise<SemaphoreMutex> => {
       // The other read finished while this one waited.
       cache.set(`${INVOICE_LIST_READ_NAMESPACE}-${PROJECT_ID.toString()}`, "x");
-      return { id: "mutex" };
+      return HELD_LOCK;
     });
 
     await read();

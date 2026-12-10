@@ -605,10 +605,9 @@ describe("a change of a webhook subscriber's URL", () => {
     existing([{ id: SUBSCRIBER_ID, isAddedByTeam: true }]);
     setInstance({ allowPrivateNetwork: true });
 
-    const holdSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      StatusPageSubscriberService,
-      "findRowsAndHoldUpdateToThem",
-    );
+    const holdSpy: jest.Spied<
+      typeof StatusPageSubscriberService.findRowsAndHoldUpdateToThem
+    > = jest.spyOn(StatusPageSubscriberService, "findRowsAndHoldUpdateToThem");
 
     await hooks.onBeforeUpdate(
       change({ subscriberWebhook: "http://10.0.0.5/hook" }),

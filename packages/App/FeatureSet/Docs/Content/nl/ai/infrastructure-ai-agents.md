@@ -93,7 +93,7 @@ Op een cloudaccount toont `cloud whoami` het account waarin de Cloud-AI-agent ha
 
 ## Een AI-agent installeren
 
-Elke resource-AI-agent is hetzelfde image, `oneuptime/resource-ai-agent:release`. Naast een collector of op een host heeft hij niets in het dashboard nodig: zodra hij draait, registreert hij zich bij OneUptime en verschijnt hij binnen een minuut op de pagina van de AI-agent van de resource. Die van een cloudaccount draait in het account, vanuit één opdracht die de pagina van het account voor hem schrijft (zie [In een cloudaccount](#in-een-cloudaccount)).
+Elke resource-AI-agent is hetzelfde image, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Naast een collector of op een host heeft hij niets in het dashboard nodig: zodra hij draait, registreert hij zich bij OneUptime en verschijnt hij binnen een minuut op de pagina van de AI-agent van de resource. Die van een cloudaccount draait in het account, vanuit één opdracht die de pagina van het account voor hem schrijft (zie [In een cloudaccount](#in-een-cloudaccount)).
 
 ### Naast een collector
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` moet de naam zijn die de Docker-agent rapporteert. De installatieprogramma's voor Docker en Podman accepteren `--no-ai-agent` (of `ONEUPTIME_INSTALL_AI_AGENT=false`) om de AI-agent weg te laten, en het Docker Swarm-installatieprogramma ook. Wil je later een collector zonder hem draaien, verwijder dan zijn AI-agentservice uit `docker-compose.yml`, of verwijder zijn container met `docker rm -f`.

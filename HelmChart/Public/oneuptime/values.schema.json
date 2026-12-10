@@ -5358,6 +5358,20 @@
                             "type": "boolean",
                             "description": "Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes are global probes, so this applies to monitors from every project on the instance. Loopback, link-local and cloud metadata addresses stay blocked. Ignored, with a startup warning, when billing.enabled is true."
                         },
+                        "holdResultsWhenOffline": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. Unset uses the probe's own default (true). Set to false to report every failed check as it is."
+                        },
+                        "sendRecentLogs": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins. Unset uses the probe's own default (true). Set to false to keep them in the probe's own log."
+                        },
                         "syntheticMonitorScriptTimeoutInMs": {
                             "type": "integer",
                             "minimum": 1,

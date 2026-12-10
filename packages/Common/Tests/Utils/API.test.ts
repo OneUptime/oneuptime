@@ -39,10 +39,13 @@ jest.mock("axios", () => {
 });
 
 /*
- * Mock axios(config) top level function
+ * Mock axios(config) top level function: axios as the mock above makes it,
+ * its call a jest.fn and the rest the real axios.
  */
-const mockedAxios: jest.MockedFunction<AxiosStatic> =
-  axios as jest.MockedFunction<typeof axios>;
+type AxiosCall = (config: AxiosRequestConfig) => Promise<AxiosResponse>;
+
+const mockedAxios: jest.MockedFunction<AxiosCall> & AxiosStatic =
+  axios as jest.MockedFunction<AxiosCall> & AxiosStatic;
 
 // Spy on calls to HTTPErrorResponse
 jest.mock("../../Types/API/HTTPErrorResponse");
@@ -749,8 +752,15 @@ describe("API.fetch with options", () => {
       },
     });
 
-    expect(mockedAxios.mock.calls[0]![0]).toMatchObject({
-      signal: controller.signal,
+    const requestConfig: AxiosRequestConfig = mockedAxios.mock.calls[0]![0];
+
+    /*
+     * The signal itself, by identity: toMatchObject would compare it member
+     * by member, and on jest 29 that walks into the AbortSignal's own
+     * internals until the call stack runs out.
+     */
+    expect(requestConfig.signal).toBe(controller.signal);
+    expect(requestConfig).toMatchObject({
       responseType: "stream",
       maxContentLength: -1,
     });
