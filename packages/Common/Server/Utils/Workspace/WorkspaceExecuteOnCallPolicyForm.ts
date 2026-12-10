@@ -14,9 +14,11 @@ import { OnCallPageRecordType } from "../../../Types/OnCallDutyPolicy/OnCallPage
  *
  * Now each says it under the dropdown - Slack's hint, a note on the card,
  * the dialog's help text - in the Dashboard's words: the sentence its form
- * shows on a record nobody acknowledged yet. It holds whatever the record's
- * state, so a chat need not read it to open the form: on an acknowledged
- * record the people are still paged until one of them answers, and a
+ * shows on a record nobody acknowledged yet, said for the one policy a chat
+ * picks (the Dashboard's form picks one or several, #13651, and says it of
+ * each policy picked). It holds whatever the record's state, so a chat
+ * need not read it to open the form: on an acknowledged record the people
+ * are still paged until one of them answers, and a
  * resolved one is refused in its own words when the form is sent
  * (WorkspaceLatePress.ExecuteOnCallPolicy).
  *

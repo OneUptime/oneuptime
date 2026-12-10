@@ -1957,12 +1957,19 @@ describe("when several policies page", () => {
         feed,
         disabled: source.includes("isDisabled={executePolicyLock.isDisabled}"),
       }).toEqual({ feed, disabled: true });
-      // Archived policies page no one, so the form offers none.
+      // Each opens the one Execute On-Call Policy dialog (#13651).
       expect({
         feed,
-        liveOnly: source.includes("query: { isArchived: false },"),
-      }).toEqual({ feed, liveOnly: true });
+        dialog: source.includes("<ExecuteOnCallPoliciesModal"),
+      }).toEqual({ feed, dialog: true });
     }
+
+    // Archived policies page no one, so the dialog offers none.
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx",
+      ),
+    ).toContain("query: { isArchived: false },");
   });
 
   /*
@@ -1988,7 +1995,14 @@ describe("when several policies page", () => {
     expect(incidentFeed).toContain(
       "recordType: OnCallPageRecordType.Incident,",
     );
-    expect(incidentFeed).toContain("query: { isArchived: false },");
+    expect(incidentFeed).toContain(
+      "recordType={OnCallPageRecordType.Incident}",
+    );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx",
+      ),
+    ).toContain("query: { isArchived: false },");
   });
 
   /*

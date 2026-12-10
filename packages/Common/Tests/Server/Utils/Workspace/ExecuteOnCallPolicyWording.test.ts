@@ -104,9 +104,13 @@ const DASHBOARD_SRC: string = path.resolve(
   "../../../../../App/FeatureSet/Dashboard/src",
 );
 
-// A menu item's text, a modal's title.
+// A menu item's text, a dialog's title.
 const MENU_ITEM_TEXT: RegExp = /text="([^"]+)"/;
-const MODAL_TITLE: RegExp = /title=\{"([^"]+)"\}/;
+const DIALOG_TITLE: RegExp = /title="([^"]+)"/;
+
+// The one Execute On-Call Policy dialog every record's feed opens (#13651).
+const EXECUTE_POLICY_DIALOG_FILE: string =
+  "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx";
 // The emoji a chat button's title starts with, and the space after it.
 const LEADING_EMOJI: RegExp = /^\p{Extended_Pictographic}️?\s+/u;
 
@@ -149,18 +153,28 @@ function dashboardWords(feed: DashboardFeed): {
     path.join(DASHBOARD_SRC, feed.file),
     "utf8",
   );
+  const dialog: string = fs.readFileSync(
+    path.join(DASHBOARD_SRC, EXECUTE_POLICY_DIALOG_FILE),
+    "utf8",
+  );
   const item: number = source.indexOf(`key="${feed.key}"`);
-  const modal: number = source.indexOf('name={"execute-on-call-policy"}');
+  const modal: number = dialog.indexOf('name="execute-on-call-policy"');
 
-  expect({ feed: feed.file, item: item >= 0, modal: modal >= 0 }).toEqual({
+  expect({
+    feed: feed.file,
+    item: item >= 0,
+    opensDialog: source.includes("<ExecuteOnCallPoliciesModal"),
+    modal: modal >= 0,
+  }).toEqual({
     feed: feed.file,
     item: true,
+    opensDialog: true,
     modal: true,
   });
 
   return {
     action: MENU_ITEM_TEXT.exec(source.slice(item))?.[1] || "",
-    form: MODAL_TITLE.exec(source.slice(modal))?.[1] || "",
+    form: DIALOG_TITLE.exec(dialog.slice(modal))?.[1] || "",
   };
 }
 
@@ -663,13 +677,31 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
   });
 
   test.each(FORM_RECORDS)(
-    "$record: the chats say the Dashboard's own sentence for a record nobody acknowledged",
+    "$record: the chats say the Dashboard's own sentence for a record nobody acknowledged, for the one policy they pick",
     (form: FormRecord) => {
       const sentence: string = getExecuteOnCallPolicyFormDescription(
         form.recordType,
       );
+      const dashboard: string =
+        EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open;
+      const fromTheRecord: (words: string) => string = (
+        words: string,
+      ): string => {
+        return words.slice(words.indexOf(`about this ${form.record},`));
+      };
 
-      expect(sentence).toBe(EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open);
+      /*
+       * A chat's form picks one policy; the Dashboard's picks one or several
+       * (#13651) and says it of each. From the record on - which record,
+       * and when the paging ends - the two say the same.
+       */
+      expect(
+        sentence.startsWith("Pages the people of the policy you pick "),
+      ).toBe(true);
+      expect(
+        dashboard.startsWith("Each policy you pick pages its people "),
+      ).toBe(true);
+      expect(fromTheRecord(sentence)).toBe(fromTheRecord(dashboard));
       // It names the record, and when the paging ends.
       expect(sentence).toContain(`about this ${form.record},`);
       expect(sentence).toContain("until one of them answers or the ");
