@@ -8506,11 +8506,13 @@ ${incidentSeverity.name}
   ): Promise<boolean> {
     const incidentCount: PositiveNumber = await this.countBy({
       query: {
+        projectId: projectId,
         monitors: QueryHelper.inRelationArray([monitorId]),
         currentIncidentStateId: QueryHelper.any(
           await IncidentStateService.getUnresolvedIncidentStateIds(projectId),
         ),
       },
+      upTo: 1,
       props: {
         isRoot: true,
       },

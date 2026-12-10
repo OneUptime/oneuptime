@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { computeDashboardHeaderCounts } from "../../../Server/API/DashboardHeaderCountsAPI";
 import IncidentService from "../../../Server/Services/IncidentService";
+import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import AlertService from "../../../Server/Services/AlertService";
+import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
@@ -328,5 +331,142 @@ describe("DashboardHeaderCountsAPI (computeDashboardHeaderCounts)", () => {
     });
     expect(callArg.query["lastSeenAt"]).toBeUndefined();
     expect(callArg.query["errorClass"]).toBeUndefined();
+  });
+
+  test("resolves created state IDs from cached state lists across caller projects to avoid cross-tenant state joins (#11923)", async () => {
+    const incidentState1: ObjectID = ObjectID.generate();
+    const incidentState2: ObjectID = ObjectID.generate();
+    const alertState1: ObjectID = ObjectID.generate();
+    const alertState2: ObjectID = ObjectID.generate();
+
+    const getCreatedIncidentStatesSpy: SpyInstance<
+      typeof IncidentStateService.getCreatedIncidentStateIds
+    > = jest
+      .spyOn(IncidentStateService, "getCreatedIncidentStateIds")
+      .mockImplementation(async (pid: ObjectID) => {
+        return pid.toString() === PROJECT_ID.toString()
+          ? [incidentState1]
+          : [incidentState2];
+      });
+    const getCreatedAlertStatesSpy: SpyInstance<
+      typeof AlertStateService.getCreatedAlertStateIds
+    > = jest
+      .spyOn(AlertStateService, "getCreatedAlertStateIds")
+      .mockImplementation(async (pid: ObjectID) => {
+        return pid.toString() === PROJECT_ID.toString()
+          ? [alertState1]
+          : [alertState2];
+      });
+
+    const props: DatabaseCommonInteractionProps = {
+      ...makeUserProps({ tenantId: PROJECT_ID }),
+      userGlobalAccessPermission: {
+        projectIds: [PROJECT_ID, OTHER_PROJECT_ID, PROJECT_ID],
+        globalPermissions: [],
+        _type: "UserGlobalAccessPermission",
+      },
+    };
+
+    const result: DashboardHeaderCountsResponse =
+      await computeDashboardHeaderCounts({
+        props,
+        request: {},
+      });
+
+    expect(result.incidentsCount).toBe(3);
+    expect(result.alertsCount).toBe(5);
+    expect(result.alertEpisodesCount).toBe(2);
+    expect(result.incidentEpisodesCount).toBe(1);
+
+    // Deduplicated across the two unique projects and shared across records + episodes.
+    expect(getCreatedIncidentStatesSpy).toHaveBeenCalledTimes(2);
+    expect(getCreatedAlertStatesSpy).toHaveBeenCalledTimes(2);
+
+    for (const spy of [incidentCountSpy, incidentEpisodeCountSpy]) {
+      const callArg: { query: Record<string, unknown> } = spy.mock
+        .calls[0]![0] as { query: Record<string, unknown> };
+      expect(callArg.query["currentIncidentState"]).toBeUndefined();
+      expect(callArg.query["currentIncidentStateId"]).toBeDefined();
+    }
+
+    for (const spy of [alertCountSpy, alertEpisodeCountSpy]) {
+      const callArg: { query: Record<string, unknown> } = spy.mock
+        .calls[0]![0] as { query: Record<string, unknown> };
+      expect(callArg.query["currentAlertState"]).toBeUndefined();
+      expect(callArg.query["currentAlertStateId"]).toBeDefined();
+    }
+  });
+
+  test("short-circuits to 0 without querying Incident/Alert when caller projects have no created states", async () => {
+    jest
+      .spyOn(IncidentStateService, "getCreatedIncidentStateIds")
+      .mockResolvedValue([]);
+    jest
+      .spyOn(AlertStateService, "getCreatedAlertStateIds")
+      .mockResolvedValue([]);
+
+    const props: DatabaseCommonInteractionProps = {
+      ...makeUserProps({ tenantId: PROJECT_ID }),
+      userGlobalAccessPermission: {
+        projectIds: [PROJECT_ID],
+        globalPermissions: [],
+        _type: "UserGlobalAccessPermission",
+      },
+    };
+
+    const result: DashboardHeaderCountsResponse =
+      await computeDashboardHeaderCounts({
+        props,
+        request: {},
+      });
+
+    expect(result.incidentsCount).toBe(0);
+    expect(result.alertsCount).toBe(0);
+    expect(result.alertEpisodesCount).toBe(0);
+    expect(result.incidentEpisodesCount).toBe(0);
+
+    expect(incidentCountSpy).not.toHaveBeenCalled();
+    expect(alertCountSpy).not.toHaveBeenCalled();
+    expect(alertEpisodeCountSpy).not.toHaveBeenCalled();
+    expect(incidentEpisodeCountSpy).not.toHaveBeenCalled();
+  });
+
+  test("falls back to the relation filter if created state ID resolution fails", async () => {
+    jest
+      .spyOn(IncidentStateService, "getCreatedIncidentStateIds")
+      .mockRejectedValue(new Error("cache unavailable"));
+    jest
+      .spyOn(AlertStateService, "getCreatedAlertStateIds")
+      .mockRejectedValue(new Error("cache unavailable"));
+
+    const props: DatabaseCommonInteractionProps = {
+      ...makeUserProps({ tenantId: PROJECT_ID }),
+      userGlobalAccessPermission: {
+        projectIds: [PROJECT_ID],
+        globalPermissions: [],
+        _type: "UserGlobalAccessPermission",
+      },
+    };
+
+    const result: DashboardHeaderCountsResponse =
+      await computeDashboardHeaderCounts({
+        props,
+        request: {},
+      });
+
+    expect(result.incidentsCount).toBe(3);
+    expect(result.alertsCount).toBe(5);
+
+    const incidentCall: { query: Record<string, unknown> } = incidentCountSpy
+      .mock.calls[0]![0] as { query: Record<string, unknown> };
+    expect(incidentCall.query).toEqual({
+      currentIncidentState: { isCreatedState: true },
+    });
+
+    const alertCall: { query: Record<string, unknown> } = alertCountSpy.mock
+      .calls[0]![0] as { query: Record<string, unknown> };
+    expect(alertCall.query).toEqual({
+      currentAlertState: { isCreatedState: true },
+    });
   });
 });

@@ -8,9 +8,12 @@ import Response from "../Utils/Response";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import CommonAPI from "./CommonAPI";
 import IncidentService from "../Services/IncidentService";
+import IncidentStateService from "../Services/IncidentStateService";
 import AlertService from "../Services/AlertService";
+import AlertStateService from "../Services/AlertStateService";
 import AlertEpisodeService from "../Services/AlertEpisodeService";
 import IncidentEpisodeService from "../Services/IncidentEpisodeService";
+import QueryHelper from "../Types/Database/QueryHelper";
 import TeamMemberService from "../Services/TeamMemberService";
 import SecurityCaseStatusService from "../Services/SecurityCaseStatusService";
 import SecurityCaseService from "../Services/SecurityCaseService";
@@ -38,6 +41,7 @@ import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import { getUnresolvedExceptionsClauses } from "../../Types/Telemetry/UnresolvedExceptions";
 import SecurityPlaybookRunStatus from "../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
+import ArrayUtil from "../../Utils/Array";
 import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses";
 
 /*
@@ -55,6 +59,59 @@ import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses"
  * that active product. Any individual count the caller lacks read permission
  * for degrades cleanly to 0, matching the per-count fallback in Header.tsx.
  */
+
+const CREATED_STATE_LOOKUP_CONCURRENCY: number = 4;
+
+const getUniqueCallerProjectIds: (
+  props: DatabaseCommonInteractionProps,
+) => Array<ObjectID> = (
+  props: DatabaseCommonInteractionProps,
+): Array<ObjectID> => {
+  const seen: Set<string> = new Set<string>();
+  const projectIds: Array<ObjectID> = [];
+
+  for (const projectId of props.userGlobalAccessPermission?.projectIds || []) {
+    const key: string = projectId.toString().toLowerCase();
+
+    if (!key || seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    projectIds.push(new ObjectID(projectId.toString()));
+  }
+
+  return projectIds;
+};
+
+/*
+ * Resolves the caller's projects' created state IDs once from each state
+ * service's in-process ProjectStateListCache, so the multi-tenant Alert /
+ * Incident / Episode counts filter directly by `current*StateId = ANY($1)`
+ * without a cross-tenant `LEFT JOIN *State` or `COUNT(DISTINCT _id)` (#11923).
+ * Returns null when the caller carries no project list (so the count falls
+ * back to the relation filter as before).
+ */
+const resolveCreatedStateIds: (data: {
+  projectIds: Array<ObjectID>;
+  getForProject: (projectId: ObjectID) => Promise<Array<ObjectID>>;
+}) => Promise<Array<ObjectID> | null> = async (data: {
+  projectIds: Array<ObjectID>;
+  getForProject: (projectId: ObjectID) => Promise<Array<ObjectID>>;
+}): Promise<Array<ObjectID> | null> => {
+  if (data.projectIds.length === 0) {
+    return null;
+  }
+
+  const stateIdsByProject: Array<Array<ObjectID>> =
+    await ArrayUtil.mapWithConcurrency(
+      data.projectIds,
+      CREATED_STATE_LOOKUP_CONCURRENCY,
+      data.getForProject,
+    );
+
+  return stateIdsByProject.flat();
+};
 
 const safeCount: (loader: () => Promise<number>) => Promise<number> = async (
   loader: () => Promise<number>,
@@ -96,6 +153,31 @@ export const computeDashboardHeaderCounts: (data: {
     isRoot: false,
   };
 
+  const callerProjectIds: Array<ObjectID> =
+    getUniqueCallerProjectIds(multiTenantProps);
+
+  const createdIncidentStateIdsPromise: Promise<Array<ObjectID> | null> =
+    resolveCreatedStateIds({
+      projectIds: callerProjectIds,
+      getForProject: (callerProjectId: ObjectID): Promise<Array<ObjectID>> => {
+        return IncidentStateService.getCreatedIncidentStateIds(callerProjectId);
+      },
+    }).catch((): null => {
+      // Fall back to the relation filter if state cache lookup fails.
+      return null;
+    });
+
+  const createdAlertStateIdsPromise: Promise<Array<ObjectID> | null> =
+    resolveCreatedStateIds({
+      projectIds: callerProjectIds,
+      getForProject: (callerProjectId: ObjectID): Promise<Array<ObjectID>> => {
+        return AlertStateService.getCreatedAlertStateIds(callerProjectId);
+      },
+    }).catch((): null => {
+      // Fall back to the relation filter if state cache lookup fails.
+      return null;
+    });
+
   const [
     incidentsCount,
     alertsCount,
@@ -122,45 +204,89 @@ export const computeDashboardHeaderCounts: (data: {
     number,
   ] = await Promise.all([
     safeCount(async (): Promise<number> => {
+      const createdStateIds: Array<ObjectID> | null =
+        await createdIncidentStateIdsPromise;
+
+      if (createdStateIds && createdStateIds.length === 0) {
+        return 0;
+      }
+
       const count: PositiveNumber = await IncidentService.countBy({
-        query: {
-          currentIncidentState: {
-            isCreatedState: true,
-          },
-        },
+        query: createdStateIds
+          ? {
+              currentIncidentStateId: QueryHelper.anyOfIds(createdStateIds),
+            }
+          : {
+              currentIncidentState: {
+                isCreatedState: true,
+              },
+            },
         props: multiTenantProps,
       });
       return count.toNumber();
     }),
     safeCount(async (): Promise<number> => {
+      const createdStateIds: Array<ObjectID> | null =
+        await createdAlertStateIdsPromise;
+
+      if (createdStateIds && createdStateIds.length === 0) {
+        return 0;
+      }
+
       const count: PositiveNumber = await AlertService.countBy({
-        query: {
-          currentAlertState: {
-            isCreatedState: true,
-          },
-        },
+        query: createdStateIds
+          ? {
+              currentAlertStateId: QueryHelper.anyOfIds(createdStateIds),
+            }
+          : {
+              currentAlertState: {
+                isCreatedState: true,
+              },
+            },
         props: multiTenantProps,
       });
       return count.toNumber();
     }),
     safeCount(async (): Promise<number> => {
+      const createdStateIds: Array<ObjectID> | null =
+        await createdAlertStateIdsPromise;
+
+      if (createdStateIds && createdStateIds.length === 0) {
+        return 0;
+      }
+
       const count: PositiveNumber = await AlertEpisodeService.countBy({
-        query: {
-          currentAlertState: {
-            isCreatedState: true,
-          },
-        },
+        query: createdStateIds
+          ? {
+              currentAlertStateId: QueryHelper.anyOfIds(createdStateIds),
+            }
+          : {
+              currentAlertState: {
+                isCreatedState: true,
+              },
+            },
         props: multiTenantProps,
       });
       return count.toNumber();
     }),
     safeCount(async (): Promise<number> => {
+      const createdStateIds: Array<ObjectID> | null =
+        await createdIncidentStateIdsPromise;
+
+      if (createdStateIds && createdStateIds.length === 0) {
+        return 0;
+      }
+
       const count: PositiveNumber = await IncidentEpisodeService.countBy({
-        query: {
-          currentIncidentState: {
-            isCreatedState: true,
-          },
-        },
+        query: createdStateIds
+          ? {
+              currentIncidentStateId: QueryHelper.anyOfIds(createdStateIds),
+            }
+          : {
+              currentIncidentState: {
+                isCreatedState: true,
+              },
+            },
         props: multiTenantProps,
       });
       return count.toNumber();

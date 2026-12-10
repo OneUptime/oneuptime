@@ -103,8 +103,9 @@ interface StoredRecord {
 
 interface FindCall {
   query: JSONObject;
-  select: JSONObject;
-  limit: number;
+  select?: JSONObject | undefined;
+  limit?: number | undefined;
+  upTo?: number | undefined;
 }
 
 interface CachedValue {
@@ -424,18 +425,18 @@ beforeEach(() => {
     countBy: FindCall,
   ): Promise<PositiveNumber> => {
     incidentCounts.push(countBy);
-    return new PositiveNumber(
-      read(incidents, countBy.query, countBy.limit).length,
-    );
+    const cap: number | undefined =
+      countBy.upTo !== undefined ? countBy.upTo + 1 : countBy.limit;
+    return new PositiveNumber(read(incidents, countBy.query, cap).length);
   }) as never);
 
   jest.spyOn(AlertService, "countBy").mockImplementation((async (
     countBy: FindCall,
   ): Promise<PositiveNumber> => {
     alertCounts.push(countBy);
-    return new PositiveNumber(
-      read(alerts, countBy.query, countBy.limit).length,
-    );
+    const cap: number | undefined =
+      countBy.upTo !== undefined ? countBy.upTo + 1 : countBy.limit;
+    return new PositiveNumber(read(alerts, countBy.query, cap).length);
   }) as never);
 
   jest
@@ -1589,7 +1590,7 @@ describe(`A monitor opens at most ${MAX_OPENED_FROM_EMAILS_PER_HOUR} an hour fro
     expect(parametersOf(incidentCounts[0]!.query["createdAt"])[0]).toEqual(
       OneUptimeDate.addRemoveHours(NOW, -1),
     );
-    expect(incidentCounts[0]!.limit).toBe(MAX_OPENED_FROM_EMAILS_PER_HOUR);
+    expect(incidentCounts[0]!.upTo).toBe(MAX_OPENED_FROM_EMAILS_PER_HOUR);
 
     expect(alertCounts).toHaveLength(1);
     expect(alertCounts[0]!.query).toEqual(
@@ -1601,7 +1602,7 @@ describe(`A monitor opens at most ${MAX_OPENED_FROM_EMAILS_PER_HOUR} an hour fro
     expect(parametersOf(alertCounts[0]!.query["seriesFingerprint"])).toEqual([
       "email:%",
     ]);
-    expect(alertCounts[0]!.limit).toBe(MAX_OPENED_FROM_EMAILS_PER_HOUR);
+    expect(alertCounts[0]!.upTo).toBe(MAX_OPENED_FROM_EMAILS_PER_HOUR);
   });
 
   it("records keyed by anything but an email - a series, an SLO's burn rate - are not counted", async () => {
