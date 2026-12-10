@@ -154,6 +154,9 @@ const checkHeartbeatPage: (
     await forEachWithConcurrency<Monitor>({
       items: monitorsToStamp,
       concurrency: MONITOR_SWEEP_CONCURRENCY,
+      shouldStop: (): boolean => {
+        return !context.isAcquired();
+      },
       /*
        * A monitor whose stamp could not be written is not evaluated this
        * sweep, and fails the run (#13052).
@@ -162,9 +165,6 @@ const checkHeartbeatPage: (
       what: "status check time writes",
       isExpected: isNonActionableIngestError,
       work: async (monitor: Monitor): Promise<void> => {
-        if (!context.isAcquired()) {
-          return;
-        }
         await MonitorService.updateColumnsByIdWithoutHooks({
           id: monitor.id!,
           data: {
@@ -405,6 +405,9 @@ const checkHeartbeatPage: (
   }>({
     items: dueCandidates,
     concurrency: MONITOR_SWEEP_CONCURRENCY,
+    shouldStop: (): boolean => {
+      return !context.isAcquired();
+    },
     /*
      * A monitor whose evaluation failed fails the run, once the others were
      * evaluated (#13052); one refused because it stopped being monitored
@@ -417,9 +420,6 @@ const checkHeartbeatPage: (
       monitor: Monitor;
       request: IncomingMonitorRequest;
     }): Promise<void> => {
-      if (!context.isAcquired()) {
-        return;
-      }
       logger.debug(
         `Processing incoming request monitor: ${candidate.monitor.id?.toString()}`,
       );

@@ -10,9 +10,13 @@ import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import logger from "Common/Server/Utils/Logger";
 import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
-import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import {
+  isNonActionableIngestError,
+  logMonitorEvaluationError,
+} from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
+import { forEachWithConcurrency } from "./BatchedWork";
 import CronRunReport from "./CronRunReport";
 import RunLockUnavailableError from "./RunLockUnavailableError";
 
@@ -47,10 +51,10 @@ export interface MonitorSweepPageContext {
  * and page-level sweep handlers (e.g. inline fallback when Redis queue
  * dispatch is unavailable).
  *
- * The monitors whose evaluation failed are told to the run's report once
- * the page is done, and the run ends as failed (#13052): a sweep whose every
- * evaluation fails, run after run, is not a sweep that runs fine. A monitor
- * refused because it stopped being monitored mid-check is not a failure.
+ * Delegates the worker loop and failure counting to `forEachWithConcurrency`
+ * (#13243): stops taking monitors once the sweep lock is lost, logs a
+ * monitor refused mid-check at debug without counting it as a failure, and
+ * reports real evaluation failures to the run's report (#13052).
  */
 export async function runPageMonitorsWithConcurrency(data: {
   jobName: string;
@@ -60,58 +64,27 @@ export async function runPageMonitorsWithConcurrency(data: {
   processMonitor: (monitor: Monitor) => Promise<void>;
   report: CronRunReport;
 }): Promise<void> {
-  if (data.monitors.length === 0) {
-    return;
-  }
-
-  const concurrency: number = Math.max(
-    1,
-    data.concurrency ?? MONITOR_SWEEP_CONCURRENCY,
-  );
-  let nextIndex: number = 0;
-  let started: number = 0;
-  let failed: number = 0;
-  let firstError: unknown = undefined;
-
-  await Promise.all(
-    Array.from(
-      { length: Math.min(concurrency, data.monitors.length) },
-      async (): Promise<void> => {
-        while (nextIndex < data.monitors.length && data.isAcquired()) {
-          const monitor: Monitor = data.monitors[nextIndex++]!;
-          started++;
-          /*
-           * A monitor paused, archived or disabled since this page
-           * was read is refused by MonitorResource, as expected:
-           * logged at debug, and the sweep goes on
-           * (logMonitorEvaluationError, issue #8069).
-           */
-          try {
-            await data.processMonitor(monitor);
-          } catch (error) {
-            const isRefused: boolean = logMonitorEvaluationError({
-              error: error,
-              message: `${data.jobName}: error processing monitor ${monitor.id}`,
-            });
-
-            if (!isRefused) {
-              if (failed === 0) {
-                firstError = error;
-              }
-
-              failed++;
-            }
-          }
-        }
-      },
-    ),
-  );
-
-  data.report.partial({
-    failed: failed,
-    done: started - failed,
+  await forEachWithConcurrency<Monitor>({
+    items: data.monitors,
+    concurrency: data.concurrency ?? MONITOR_SWEEP_CONCURRENCY,
+    shouldStop: (): boolean => {
+      return !data.isAcquired();
+    },
+    work: data.processMonitor,
+    isExpected: isNonActionableIngestError,
+    onError: (monitor: Monitor, error: unknown): void => {
+      /*
+       * A monitor paused, archived or disabled since this page was read is
+       * refused by MonitorResource, as expected: logged at debug, and the
+       * sweep goes on (logMonitorEvaluationError, issue #8069).
+       */
+      logMonitorEvaluationError({
+        error: error,
+        message: `${data.jobName}: error processing monitor ${monitor.id}`,
+      });
+    },
+    report: data.report,
     what: "monitors",
-    error: firstError,
   });
 }
 
