@@ -627,6 +627,41 @@ describe("Monitor overview data flow", () => {
     );
   });
 
+  /*
+   * The flapping notice counts the status changes of the last 30 minutes in
+   * the newest MONITOR_OVERVIEW_STATUS_ROW_LIMIT rows, and n rows hold n - 1
+   * changes at most: a monitor that changed status 50 times was said to
+   * have changed 19 times (#13529). The card counts with the limit the rows
+   * were read with, so rows that run out inside the window read as "19 or
+   * more", with no request more than the one read.
+   */
+  test("the flapping notice counts the status rows with the limit the data hook read them with", () => {
+    const card: string = getModuleCode("Overview/MonitorStatusChangesCard");
+
+    expect(card).toContain(
+      'import { MONITOR_OVERVIEW_STATUS_ROW_LIMIT } from "./MonitorOverviewSelect";',
+    );
+    expect(getCallArguments(card, "detectMonitorFlapping(")).toEqual([
+      "{ rows, rowLimit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT, }",
+    ]);
+    expect(card).toContain(
+      'flapping.mayHaveMoreTransitions ? translator.translateTemplate( "{{count}} or more status changes in the last {{minutes}} minutes", flappingCount, ) : translator.translateTemplate( "{{count}} status changes in the last {{minutes}} minutes", flappingCount, )',
+    );
+
+    // The card reads nothing itself: its rows are the data hook's one read.
+    expect(card).not.toContain("ModelAPI");
+
+    const statusReads: Array<string> = getCallArguments(
+      getModuleCode("Overview/useMonitorOverviewData"),
+      "ModelAPI.getList<MonitorStatusTimeline>(",
+    );
+
+    expect(statusReads).toHaveLength(1);
+    expect(statusReads[0]).toContain(
+      "limit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,",
+    );
+  });
+
   test("the hero's actions: Refresh re-reads the page, and a manual monitor's status changes from its More actions menu", () => {
     const hero: string = getModuleCode("Overview/MonitorOverviewHero");
     const actions: string = getModuleCode("Overview/MonitorOverviewActions");
