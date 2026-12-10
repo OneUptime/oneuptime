@@ -112,7 +112,8 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
         />
         {/*
          * Five kinds of finding on What needs attention send the admin here,
-         * so it is not folded away under Diagnostics (#12795).
+         * so it is not folded away under Diagnostics (#12795). Every global
+         * probe and global Runner is on it, the fleet first (#13563).
          */}
         <SideMenuItem
           link={{
@@ -122,16 +123,6 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
             ),
           }}
           icon={IconProp.Signal}
-        />
-        {/* Every global probe and global Runner on one page (#12966). */}
-        <SideMenuItem
-          link={{
-            title: "Fleet",
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.HEALTH_FLEET] as Route,
-            ),
-          }}
-          icon={IconProp.ServerStack}
         />
         {/*
          * Whether the network around OneUptime is right: your address, the

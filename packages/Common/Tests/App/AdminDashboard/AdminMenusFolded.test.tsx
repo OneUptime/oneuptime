@@ -340,8 +340,8 @@ describe("Admin Health: is this instance healthy, first", () => {
    * logs, every edition's log lines (#12830).
    */
   test.each([
+    // With every global probe and global Runner on it, the fleet first (#13563).
     [PageMap.HEALTH_PROBES, "Overview", "Global Probes"],
-    [PageMap.HEALTH_FLEET, "Overview", "Fleet"],
     // Your address, visitor addresses, custom domains and outbound (#12982).
     [PageMap.HEALTH_NETWORK, "Overview", "Network & domains"],
     [PageMap.HEALTH_INSTANCE_LOGS, "Overview", "Health log"],
