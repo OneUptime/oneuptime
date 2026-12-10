@@ -486,6 +486,10 @@ test.describe("the Incidents list of the screenshot", () => {
  * again, then the cluster, on every row. The Monitor column is gone.
  */
 test.describe("the Alerts list of the screenshot", () => {
+  /*
+   * Episode, the episode an alert is grouped into, came with flapping
+   * detection (#13515), after Duration.
+   */
   const ALERT_COLUMNS: Array<string> = [
     "Alert Number",
     "Title",
@@ -494,15 +498,17 @@ test.describe("the Alerts list of the screenshot", () => {
     "Affected Resources",
     "Created",
     "Duration",
+    "Episode",
     "Labels",
     "Owners",
   ];
 
   /*
-   * At 1280px the nine columns are 24px too wide for the fixture's card
-   * even given way: the list folds (TableFit) - the severity under the
-   * state, how long it has lasted under when it was created, the labels
-   * and owners under the title - rather than its rows scrolling.
+   * At 1280px the ten columns are too wide for the fixture's card even
+   * given way (every one is its own from a window of 1405px): the list
+   * folds (TableFit) - the severity under the state, how long it has
+   * lasted under when it was created, the episode, labels and owners under
+   * the title - rather than its rows scrolling.
    */
   const ALERT_FOLDED_COLUMNS: Array<string> = [
     "Alert Number",
@@ -1603,11 +1609,12 @@ test.describe("the Alerts list of the screenshot", () => {
 
   /*
    * On a phone the chips fold away behind "Filter" (FacetFilterBar). An
-   * alerts list's chips - six here, eight with two custom fields - wrapped
+   * alerts list's chips - seven here, nine with two custom fields - wrapped
    * onto a line each or two under the search, Saved Views and Create, and
-   * pushed the first alert down the list someone paged at night opens.
+   * pushed the first alert down the list someone paged at night opens. The
+   * seventh is Episode, whether an alert is in one (#13515).
    */
-  const ALERT_CHIPS: number = 6;
+  const ALERT_CHIPS: number = 7;
 
   // The chips the row draws, by what they say.
   async function drawnChips(bar: Locator): Promise<Array<string>> {

@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "カナリア失敗、エラー率、レイテンシ、例外、SLO、モニター、データ不足、または検証エラー時、あるいはチェック対象を読み取れない場合に実行されます。",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "ご利用のプランにはステータスページのフォームが含まれていないため、訪問者にはこれらのフォームが表示されません。フォームを外すことはできますが、再びフォームを関連付けるには {{planName}} プランが必要です。",
   "Notify on episode instead of each alert": "個別アラートではなくエピソードで通知",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "このルールがアラートをエピソードにグループ化した場合、個別アラートのオンコール通知、担当者メール、チャットメッセージを抑制します。代わりにエピソード側で通知を設定してください。",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "このルールがアラートをエピソードにグループ化すると、そのアラートのオンコール通知、担当者メール、チャットメッセージをスキップします。エピソード側で通知を設定してください。",
   "Detect and dampen flapping": "フラッピングを検出して抑制",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "アラートが短時間に繰り返される場合にエピソードをフラッピング中としてマークし、クールダウン期間中は自動解決を保留して再オープン通知の連発を抑えます。",
   "Flapping Alert Threshold": "フラッピング検出アラート数",
@@ -69972,5 +69972,13 @@
   "In an episode": "エピソード内",
   "Not in an episode": "エピソード外",
   "{{count}} status changes in the last {{minutes}} minutes": "直近 {{minutes}} 分間に {{count}} 回のステータス変更",
-  "Configure flapping protection": "フラッピング対策を設定"
+  "Configure flapping protection": "フラッピング対策を設定",
+  "Enable Flapping Detection": "フラッピング検出を有効化",
+  "Flapping Cooldown (Minutes)": "フラッピングクールダウン（分）",
+  "Flapping Detected At": "フラッピング検出日時",
+  "Flapping Resolved At": "フラッピング解消日時",
+  "Flapping Window (Minutes)": "フラッピング判定期間（分）",
+  "Is Flapping?": "フラッピング中か",
+  "Notify On Episode Only": "エピソードのみで通知",
+  "Reopen Count": "再オープン回数"
 }

@@ -478,7 +478,7 @@ export const GROUPING_RULE_COPY: {
     "This rule still has a default assignee set by an older version of this form. Open this section to add them as owners or remove it.",
   suppressAlertNotificationsTitle: "Notify on episode instead of each alert",
   suppressAlertNotificationsDescription:
-    "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.",
+    "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.",
   flappingDetectionTitle: "Detect and dampen flapping",
   flappingDetectionDescription:
     "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.",

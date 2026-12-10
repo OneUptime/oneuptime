@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "يعمل عند فشل فحص الكناري أو معدل الأخطاء أو زمن الانتقال أو الاستثناءات أو SLO أو المراقِب أو نقص البيانات أو التحقق، أو عند تعذّر قراءة ما يفحصه.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "لا تشمل خطتك نماذج صفحات الحالة، لذا لا يرى الزوار هذه النماذج. يمكنك إزالتها، لكن إرفاق النماذج مجددًا يحتاج إلى خطة {{planName}}.",
   "Notify on episode instead of each alert": "الإشعار على الحلقة بدلاً من كل تنبيه",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "إيقاف استدعاءات المناوبة ورسائل البريد الإلكتروني للمالكين ورسائل المحادثة لكل تنبيه فردي عندما تجمّع هذه القاعدة التنبيه في حلقة. اضبط الإشعارات على الحلقة بدلاً من ذلك.",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "تخطّي استدعاءات المناوبة ورسائل البريد الإلكتروني للمالكين ورسائل المحادثة لكل تنبيه تجمّعه هذه القاعدة في حلقة. اضبط الإشعارات على الحلقة.",
   "Detect and dampen flapping": "اكتشاف التذبذب وتهدئته",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "تمييز الحلقة كمتذبذبة عند تكرار التنبيهات بسرعة، وتأخير الحل التلقائي لفترة تهدئة، وكتم إشعارات إعادة الفتح الإضافية.",
   "Flapping Alert Threshold": "حد تنبيهات التذبذب",
@@ -69972,5 +69972,13 @@
   "In an episode": "ضمن حلقة",
   "Not in an episode": "ليست ضمن حلقة",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} تغييرات في الحالة خلال آخر {{minutes}} دقيقة",
-  "Configure flapping protection": "إعداد الحماية من التذبذب"
+  "Configure flapping protection": "إعداد الحماية من التذبذب",
+  "Enable Flapping Detection": "تفعيل اكتشاف التذبذب",
+  "Flapping Cooldown (Minutes)": "فترة تهدئة التذبذب (بالدقائق)",
+  "Flapping Detected At": "وقت اكتشاف التذبذب",
+  "Flapping Resolved At": "وقت انتهاء التذبذب",
+  "Flapping Window (Minutes)": "نافذة التذبذب (بالدقائق)",
+  "Is Flapping?": "هل هي متذبذبة؟",
+  "Notify On Episode Only": "الإشعار على الحلقة فقط",
+  "Reopen Count": "عدد مرات إعادة الفتح"
 }

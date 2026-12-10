@@ -510,6 +510,7 @@ describePostgres(
             expect(indexes).toHaveLength(1);
             expect(text).toContain(indexes[0]!.indexname);
           } finally {
+            await queryRunner.query("RESET enable_seqscan");
             await queryRunner.release();
           }
         });

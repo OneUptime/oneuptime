@@ -41,6 +41,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the filters: picking monitors is still the Monitor chip's job, on the
  *     alert's monitorId.
  *
+ * The Episode column and chip (#13515) came after; the chip asks only
+ * whether an alert is in an episode, and is held here too.
+ *
  * The table is replaced by a recorder so the columns and facets the list
  * builds can be read and run; each cell is then rendered for real. AppLink is
  * a plain anchor so hrefs can be read.
@@ -185,6 +188,7 @@ import LinkedTo, { LinkedToMatch } from "../../../Types/BaseDatabase/LinkedTo";
 import {
   FilterChipDropdownOption,
   FilterOperator,
+  getFilterChipOptionLabel,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import {
   FacetColumnQuery,
@@ -215,12 +219,14 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
 import Search from "../../../Types/BaseDatabase/Search";
 import Color from "../../../Types/Color";
 import Dictionary from "../../../Types/Dictionary";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { createTranslator, Translator } from "../../../Types/Translator";
 import {
   ColumnPreference,
   applyColumnPreference,
@@ -262,7 +268,10 @@ const SCREENSHOT_MONITOR: string =
   "oneuptime-test - High Node Memory Utilization";
 const SCREENSHOT_CLUSTER: string = "oneuptime-test";
 
-// The columns the list draws, in order.
+/*
+ * The columns the list draws, in order: Episode, the episode an alert is in
+ * (#13515), came after the Monitor column went.
+ */
 const ALERT_COLUMN_TITLES: Array<string> = [
   "Alert Number",
   "Title",
@@ -271,6 +280,7 @@ const ALERT_COLUMN_TITLES: Array<string> = [
   "Affected Resources",
   "Created",
   "Duration",
+  "Episode",
   "Labels",
   "Owners",
 ];
@@ -530,7 +540,7 @@ afterEach(() => {
 });
 
 describe("the alerts list's columns", () => {
-  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Labels and Owners", async () => {
+  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Episode, Labels and Owners", async () => {
     await renderTable();
 
     expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES);
@@ -783,7 +793,8 @@ describe("a viewer's saved column layout", () => {
   /*
    * The ids above are what a viewer stored, so they have to be the ids the
    * old column set had: today's columns with the Monitor column back after
-   * Severity, and Affected Resources under its derived id.
+   * Severity, and Affected Resources under its derived id. The Episode
+   * column (#13515) came later, so no such layout holds it.
    */
   test("the ids a layout stored before the change are those of the list with its Monitor column", async () => {
     await renderTable();
@@ -791,6 +802,10 @@ describe("a viewer's saved column layout", () => {
     const columnsBefore: ModelTableColumns<Alert> = [];
 
     for (const current of modelTableColumns()) {
+      if (current.title === "Episode") {
+        continue;
+      }
+
       columnsBefore.push(
         current.title === "Affected Resources"
           ? withDerivedId(current)
@@ -893,6 +908,8 @@ describe("a viewer's saved column layout", () => {
       "Affected Resources",
       "Created",
       "Duration",
+      // In no stored order, as it came later (#13515): drawn after Duration.
+      "Episode",
       "Owners",
     ]);
   });
@@ -947,6 +964,7 @@ describe("the alerts list's CSV export", () => {
       "Severity",
       "Affected Resources",
       "Created",
+      "Episode",
       "Labels",
     ]);
     expect((row || "").split(",")[header.indexOf("Affected Resources")]).toBe(
@@ -1205,5 +1223,106 @@ describe("the alerts list's filters", () => {
     expect(request.modelType).toBe(Monitor);
     expect(request.query["_id"]).toBeInstanceOf(Includes);
     expect(options).toHaveLength(1);
+  });
+});
+
+/*
+ * The Episode chip (#13515): whether an alert is in an episode or in none,
+ * on its alertEpisodeId. It asks "is" alone, so the chip draws no operator
+ * to switch to, and a link or saved view holding another one falls back to
+ * "is" (sanitizeFacetSelectionState) instead of lighting a chip that filters
+ * nothing. Its two choices are OneUptime's words, drawn in the reader's.
+ */
+describe("the alerts list's Episode chip", () => {
+  const EPISODE_CHIP_KEY: string = "alertEpisodeMembership";
+
+  const GERMAN_WORDS: Dictionary<string> = {
+    "In an episode": "In einer Episode",
+    "Not in an episode": "Nicht in einer Episode",
+  };
+
+  const GERMAN: Translator = createTranslator(
+    (text: string): string | undefined => {
+      return GERMAN_WORDS[text];
+    },
+    "de",
+  );
+
+  function episodeChipQuery(values: Array<string>): FacetColumnQuery | null {
+    return buildFacetColumnQuery({
+      facet: facet(EPISODE_CHIP_KEY),
+      operator: "is",
+      values: values,
+      existingValue: undefined,
+    });
+  }
+
+  function labelsOf(
+    options: Array<FilterChipDropdownOption>,
+    translator: Translator,
+  ): Array<string> {
+    return options.map((option: FilterChipDropdownOption): string => {
+      return getFilterChipOptionLabel(option, translator);
+    });
+  }
+
+  test("asks only whether an alert is in an episode: 'is' is its one operator", async () => {
+    await renderTable();
+
+    const episodeFacet: ResourceFacet = facet(EPISODE_CHIP_KEY);
+
+    expect(episodeFacet.label).toBe("Episode");
+    expect(episodeFacet.isMultiSelect).toBe(false);
+    expect(episodeFacet.supportedOperators).toEqual(["is"]);
+  });
+
+  test("In an episode finds the alerts with an episode, and Not in an episode those with none", async () => {
+    await renderTable();
+
+    const inAnEpisode: FacetColumnQuery | null = episodeChipQuery(["grouped"]);
+
+    expect(inAnEpisode?.field).toBe("alertEpisodeId");
+    expect(inAnEpisode?.value).toBeInstanceOf(NotNull);
+
+    const inNoEpisode: FacetColumnQuery | null = episodeChipQuery([
+      "ungrouped",
+    ]);
+
+    expect(inNoEpisode?.field).toBe("alertEpisodeId");
+    expect(inNoEpisode?.value).toBeInstanceOf(IsNull);
+
+    // Nothing picked constrains nothing.
+    expect(episodeChipQuery([])).toBeNull();
+  });
+
+  test("its choices, and the one a saved filter holds, are drawn in the reader's words, with nothing read", async () => {
+    await renderTable();
+    getListMock.mockClear();
+
+    const episodeFacet: ResourceFacet = facet(EPISODE_CHIP_KEY);
+    const options: Array<FilterChipDropdownOption> =
+      await episodeFacet.loadOptions!(new ObjectID(PROJECT_ID), "");
+
+    expect(
+      options.map((option: FilterChipDropdownOption): string => {
+        return option.value;
+      }),
+    ).toEqual(["grouped", "ungrouped"]);
+    expect(labelsOf(options, createTranslator(undefined, "en"))).toEqual([
+      "In an episode",
+      "Not in an episode",
+    ]);
+    expect(labelsOf(options, GERMAN)).toEqual([
+      "In einer Episode",
+      "Nicht in einer Episode",
+    ]);
+
+    const saved: Array<FilterChipDropdownOption> =
+      await episodeFacet.resolveOptions!(new ObjectID(PROJECT_ID), [
+        "ungrouped",
+      ]);
+
+    expect(labelsOf(saved, GERMAN)).toEqual(["Nicht in einer Episode"]);
+    expect(getListMock).not.toHaveBeenCalled();
   });
 });

@@ -69947,7 +69947,7 @@
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Kører når en canary-kontrol, fejlrate, latens, undtagelse, SLO, monitor, utilstrækkelige data eller validering fejler, eller når det, den kontrollerer, ikke kan læses.",
   "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Dit abonnement omfatter ikke formularer på statussider, så besøgende ser ikke disse formularer. Du kan fjerne dem, men for at tilknytte formularer igen skal du have {{planName}}-abonnementet.",
   "Notify on episode instead of each alert": "Giv besked om episoden i stedet for hver advarsel",
-  "Suppress individual alert on-call pages, owner emails, and chat messages when this rule groups an alert into an episode. Configure notifications on the episode instead.": "Undertryk individuelle vagtkald, ejer-e-mails og chatbeskeder, når denne regel grupperer en advarsel i en episode. Konfigurer notifikationer på episoden i stedet.",
+  "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.": "Spring vagtkald, ejer-e-mails og chatbeskeder over for hver advarsel, som denne regel grupperer i en episode. Konfigurer notifikationer på episoden.",
   "Detect and dampen flapping": "Registrer og dæmp flapping",
   "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.": "Marker en episode som flapping, når advarsler gentages hurtigt, hold automatisk løsning åben i en afkølingsperiode, og dæmp ekstra genåbningsnotifikationer.",
   "Flapping Alert Threshold": "Grænse for flapping-advarsler",
@@ -69972,5 +69972,13 @@
   "In an episode": "I en episode",
   "Not in an episode": "Ikke i en episode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} statusændringer inden for de sidste {{minutes}} minutter",
-  "Configure flapping protection": "Konfigurer flapping-beskyttelse"
+  "Configure flapping protection": "Konfigurer flapping-beskyttelse",
+  "Enable Flapping Detection": "Aktivér registrering af flapping",
+  "Flapping Cooldown (Minutes)": "Flapping-afkøling (minutter)",
+  "Flapping Detected At": "Flapping registreret den",
+  "Flapping Resolved At": "Flapping løst den",
+  "Flapping Window (Minutes)": "Flapping-vindue (minutter)",
+  "Is Flapping?": "Flapper?",
+  "Notify On Episode Only": "Giv kun besked om episoden",
+  "Reopen Count": "Antal genåbninger"
 }
