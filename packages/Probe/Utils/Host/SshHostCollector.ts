@@ -25,6 +25,7 @@ import {
   HostPresentedIdentity,
 } from "Common/Types/HostCollection/HostProbeCollection";
 import HostIdentityFingerprint from "Common/Utils/HostCollection/HostIdentityFingerprint";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import crypto from "crypto";
 import { Client, ClientChannel, ConnectConfig } from "ssh2";
 
@@ -126,7 +127,9 @@ interface HostSampleCacheEntry {
   counterStartTimeMs: number;
 }
 
-const hostSampleCache: Map<string, HostSampleCacheEntry> = new Map();
+// Bounded: the oldest host's sample is let go first (OldestKeyMap).
+const hostSampleCache: OldestKeyMap<string, HostSampleCacheEntry> =
+  new OldestKeyMap();
 
 export function resetSshHostCollectorState(): void {
   hostSampleCache.clear();
@@ -137,7 +140,7 @@ function setSampleCache(hostId: string, entry: HostSampleCacheEntry): void {
     !hostSampleCache.has(hostId) &&
     hostSampleCache.size >= MAX_CACHED_HOSTS
   ) {
-    const oldestKey: string | undefined = hostSampleCache.keys().next().value;
+    const oldestKey: string | undefined = hostSampleCache.oldestKey();
 
     if (oldestKey !== undefined) {
       hostSampleCache.delete(oldestKey);
