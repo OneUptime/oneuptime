@@ -1,6 +1,5 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import HealthPage from "./HealthPage";
 import { formatHealthDateTime } from "./HealthTime";
 import {
   InstallationHealthState,
@@ -39,6 +38,10 @@ import { PluralTemplate, translationKey } from "Common/Types/Translator";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import {
+  formatFeedTimeAgo,
+  getFeedClock,
+} from "Common/UI/Components/Feed/FeedTime";
 import Link from "Common/UI/Components/Link/Link";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
@@ -47,9 +50,7 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
-import TableEmptyValue, {
-  getValueOrQuietDash,
-} from "Common/UI/Components/Table/TableEmptyValue";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -63,9 +64,10 @@ import React, {
 import { useTranslation } from "react-i18next";
 
 /*
- * ONEUPTIME HEALTH > FLEET (#12966): every global probe and global Runner
- * on one page, on every edition (Types/InstallationHealth/InstallationFleet
- * says what each row holds, and why).
+ * THE FLEET (#12966), first on OneUptime Health > Global Probes (#13563):
+ * every global probe and global Runner in one table, on every edition
+ * (Types/InstallationHealth/InstallationFleet says what each row holds, and
+ * why).
  *
  * Above the table, how many of each are connected, how many probes are
  * behind, and how many run another release than this server. On each row,
@@ -81,13 +83,11 @@ export const FLEET_COPY: {
   name: string;
   status: string;
   release: string;
-  lastSeen: string;
   replicas: string;
-  load: string;
   needsAttention: string;
   globalProbe: string;
   globalRunner: string;
-  never: string;
+  lastReported: string;
   autoscaler: string;
   autoscalerUpTo: string;
   monitorSlots: string;
@@ -108,13 +108,12 @@ export const FLEET_COPY: {
   name: translationKey("Name"),
   status: translationKey("Status"),
   release: translationKey("Release"),
-  lastSeen: translationKey("Last seen"),
   replicas: translationKey("Replicas"),
-  load: translationKey("Load"),
   needsAttention: translationKey("Needs attention"),
   globalProbe: translationKey("Global probe"),
   globalRunner: translationKey("Global Runner"),
-  never: translationKey("Never"),
+  // Under the status: "Last reported 2 minutes ago".
+  lastReported: translationKey("Last reported {{time}}"),
   autoscaler: translationKey("Scaled by {{autoscaler}}"),
   autoscalerUpTo: translationKey("Scaled by {{autoscaler}}, up to {{max}}"),
   monitorSlots: translationKey("Checks: {{used}} of {{total}}"),
@@ -394,21 +393,37 @@ export const FleetSummaryLine: FunctionComponent<{
   );
 };
 
-// When a probe or Runner was last heard from, in the reader's zone and clock.
-const LastSeen: FunctionComponent<{ lastAlive: string | null }> = (props: {
+/*
+ * When a probe or Runner last reported, under its status (#13563): how
+ * long ago, in the reader's language ("Last reported 2 minutes ago"), the
+ * moment itself, in the reader's zone and clock, on hover. Nothing for one
+ * that never did: its status says Disconnected.
+ */
+const LastReported: FunctionComponent<{ lastAlive: string | null }> = (props: {
   lastAlive: string | null;
 }): ReactElement => {
   const translator: Translator = useTranslator();
 
+  if (!props.lastAlive) {
+    return <></>;
+  }
+
+  const moment: string = formatHealthDateTime(props.lastAlive);
+  const ago: string | undefined = formatFeedTimeAgo(
+    new Date(props.lastAlive),
+    getFeedClock({ language: translator.language }),
+  );
+
   return (
-    <span
-      className="whitespace-nowrap text-gray-700"
+    <p
+      className="mt-1 whitespace-nowrap text-xs text-gray-500"
       data-testid="fleet-last-seen"
+      title={moment}
     >
-      {props.lastAlive
-        ? getValueOrQuietDash(formatHealthDateTime(props.lastAlive))
-        : translator.translateTemplate(FLEET_COPY.never)}
-    </span>
+      {translator.translateTemplate(FLEET_COPY.lastReported, {
+        time: ago || moment,
+      })}
+    </p>
   );
 };
 
@@ -453,19 +468,19 @@ const ProbeReplicas: FunctionComponent<{ probe: FleetGlobalProbe }> = (props: {
     : null;
 
   if (probe.replicaCount === 0 && !autoscaler) {
-    return <TableEmptyValue />;
+    return <></>;
   }
 
   return (
     <div className="space-y-0.5" data-testid="fleet-replicas">
-      <p className="text-gray-900">
+      <p className="whitespace-nowrap text-gray-900">
         {translator.translatePlural(
           FLEET_COUNTS.replicasReporting,
           probe.replicaCount,
         )}
       </p>
       {probe.unhealthyReplicaCount > 0 ? (
-        <p className="text-amber-700">
+        <p className="whitespace-nowrap text-amber-700">
           {translator.translatePlural(
             FLEET_COUNTS.replicasInTrouble,
             probe.unhealthyReplicaCount,
@@ -475,7 +490,7 @@ const ProbeReplicas: FunctionComponent<{ probe: FleetGlobalProbe }> = (props: {
         <></>
       )}
       {autoscaler ? (
-        <p className="text-xs text-gray-600">
+        <p className="whitespace-nowrap text-xs text-gray-600">
           {probe.maxReplicas
             ? translator.translateTemplate(FLEET_COPY.autoscalerUpTo, {
                 autoscaler: autoscaler,
@@ -498,18 +513,11 @@ interface SlotLine {
   total: number;
 }
 
-// How busy a probe's replicas are: each kind of slot they have, and the results they dropped.
-const ProbeLoad: FunctionComponent<{ load: FleetProbeLoad | null }> = (props: {
-  load: FleetProbeLoad | null;
-}): ReactElement => {
-  const translator: Translator = useTranslator();
-  const load: FleetProbeLoad | null = props.load;
-
-  if (!load) {
-    return <TableEmptyValue />;
-  }
-
-  const slots: Array<SlotLine> = [
+// Each kind of slot a probe's replicas have; none for a kind they have none of.
+const getSlotLines: (load: FleetProbeLoad) => Array<SlotLine> = (
+  load: FleetProbeLoad,
+): Array<SlotLine> => {
+  return [
     {
       words: FLEET_COPY.monitorSlots,
       used: load.monitorSlotsUsed,
@@ -528,10 +536,29 @@ const ProbeLoad: FunctionComponent<{ load: FleetProbeLoad | null }> = (props: {
   ].filter((slot: SlotLine): boolean => {
     return slot.total > 0;
   });
+};
 
-  if (slots.length === 0 && load.resultsDropped === 0) {
-    return <TableEmptyValue />;
+// Whether there is anything to say of how busy a probe's replicas are.
+const hasLoad: (load: FleetProbeLoad | null) => boolean = (
+  load: FleetProbeLoad | null,
+): boolean => {
+  return Boolean(
+    load && (getSlotLines(load).length > 0 || load.resultsDropped > 0),
+  );
+};
+
+// How busy a probe's replicas are: each kind of slot they have, and the results they dropped.
+const ProbeLoad: FunctionComponent<{ load: FleetProbeLoad | null }> = (props: {
+  load: FleetProbeLoad | null;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const load: FleetProbeLoad | null = props.load;
+
+  if (!load || !hasLoad(load)) {
+    return <></>;
   }
+
+  const slots: Array<SlotLine> = getSlotLines(load);
 
   return (
     <div className="space-y-0.5" data-testid="fleet-load">
@@ -539,9 +566,9 @@ const ProbeLoad: FunctionComponent<{ load: FleetProbeLoad | null }> = (props: {
         return (
           <p
             key={slot.words}
-            className={
+            className={`whitespace-nowrap ${
               slot.used >= slot.total ? "text-amber-700" : "text-gray-900"
-            }
+            }`}
           >
             {translator.translateTemplate(slot.words, {
               used: translator.formatNumber(slot.used),
@@ -551,7 +578,7 @@ const ProbeLoad: FunctionComponent<{ load: FleetProbeLoad | null }> = (props: {
         );
       })}
       {load.resultsDropped > 0 ? (
-        <p className="text-red-700">
+        <p className="whitespace-nowrap text-red-700">
           {translator.translatePlural(
             FLEET_COUNTS.resultsDropped,
             load.resultsDropped,
@@ -595,6 +622,30 @@ const RunnerStatus: FunctionComponent<{ lastAlive: string | null }> = (props: {
   );
 };
 
+/*
+ * A probe's replicas, then how busy they are, in one cell (#13563); the
+ * dash when it has neither.
+ */
+const ProbeReplicasAndLoad: FunctionComponent<{
+  probe: FleetGlobalProbe;
+}> = (props: { probe: FleetGlobalProbe }): ReactElement => {
+  const probe: FleetGlobalProbe = props.probe;
+  const hasReplicas: boolean =
+    probe.replicaCount > 0 ||
+    Boolean(probe.autoscaler && AUTOSCALER_NAMES[probe.autoscaler]);
+
+  if (!hasReplicas && !hasLoad(probe.load)) {
+    return <TableEmptyValue />;
+  }
+
+  return (
+    <div className="space-y-2">
+      <ProbeReplicas probe={probe} />
+      <ProbeLoad load={probe.load} />
+    </div>
+  );
+};
+
 // One global probe or global Runner, as a row of the table.
 interface FleetRow {
   id: string;
@@ -604,7 +655,6 @@ interface FleetRow {
   release: ReactElement;
   lastAlive: string | null;
   replicas: ReactElement;
-  load: ReactElement;
 }
 
 export const FleetTable: FunctionComponent<{
@@ -625,10 +675,8 @@ export const FleetTable: FunctionComponent<{
       { id: "name", cellNumber: 1 },
       { id: "status", cellNumber: 2 },
       { id: "release", cellNumber: 3 },
-      { id: "lastSeen", cellNumber: 4 },
-      { id: "replicas", cellNumber: 5 },
-      { id: "load", cellNumber: 6 },
-      { id: "needsAttention", cellNumber: 7 },
+      { id: "replicas", cellNumber: 4 },
+      { id: "needsAttention", cellNumber: 5 },
     ],
   });
   const fleet: InstallationFleet = props.fleet;
@@ -664,8 +712,7 @@ export const FleetTable: FunctionComponent<{
           />
         ),
         lastAlive: probe.lastAlive,
-        replicas: <ProbeReplicas probe={probe} />,
-        load: <ProbeLoad load={probe.load} />,
+        replicas: <ProbeReplicasAndLoad probe={probe} />,
       };
     }),
     ...(fleet.globalRunners || []).map(
@@ -685,7 +732,6 @@ export const FleetTable: FunctionComponent<{
           ),
           lastAlive: runner.lastAlive,
           replicas: <TableEmptyValue />,
-          load: <TableEmptyValue />,
         };
       },
     ),
@@ -727,16 +773,10 @@ export const FleetTable: FunctionComponent<{
     { id: "status", title: FLEET_COPY.status, kind: ColumnWidthKind.Whole },
     { id: "release", title: FLEET_COPY.release, kind: ColumnWidthKind.Prose },
     {
-      id: "lastSeen",
-      title: FLEET_COPY.lastSeen,
-      kind: ColumnWidthKind.Whole,
-    },
-    {
       id: "replicas",
       title: FLEET_COPY.replicas,
       kind: ColumnWidthKind.Text,
     },
-    { id: "load", title: FLEET_COPY.load, kind: ColumnWidthKind.Text },
     {
       id: "needsAttention",
       title: FLEET_COPY.needsAttention,
@@ -789,18 +829,19 @@ export const FleetTable: FunctionComponent<{
                   data-testid={`fleet-row-${row.id}`}
                 >
                   <td className="px-3 py-2">
-                    <p className="font-medium text-gray-900">{row.name}</p>
-                    <p className="text-xs text-gray-500">
+                    <p className="whitespace-nowrap font-medium text-gray-900">
+                      {row.name}
+                    </p>
+                    <p className="whitespace-nowrap text-xs text-gray-500">
                       {translator.translateTemplate(row.kind)}
                     </p>
                   </td>
-                  <td className="px-3 py-2">{row.status}</td>
-                  <td className="px-3 py-2">{row.release}</td>
                   <td className="px-3 py-2">
-                    <LastSeen lastAlive={row.lastAlive} />
+                    {row.status}
+                    <LastReported lastAlive={row.lastAlive} />
                   </td>
+                  <td className="px-3 py-2">{row.release}</td>
                   <td className="px-3 py-2">{row.replicas}</td>
-                  <td className="px-3 py-2">{row.load}</td>
                   <td className="px-3 py-2">
                     <NeedsAttention
                       findings={InstallationFleetUtil.getFindingsOf(
@@ -915,16 +956,3 @@ export const FleetCard: FunctionComponent = (): ReactElement => {
     </Card>
   );
 };
-
-const HealthFleet: FunctionComponent = (): ReactElement => {
-  return (
-    <HealthPage
-      title="Fleet"
-      currentRoute={RouteMap[PageMap.HEALTH_FLEET] as Route}
-    >
-      <FleetCard />
-    </HealthPage>
-  );
-};
-
-export default HealthFleet;

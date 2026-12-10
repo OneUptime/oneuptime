@@ -16,6 +16,7 @@ import {
 import { SECURITY_LOG_LINE_CHECK_PATH } from "Common/Types/SecurityEvent/SecurityLogLineCheck";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { drawnTextOf, heardTextOf } from "../SuiteHelpers/QuietDash";
@@ -690,8 +691,10 @@ async function expectAbove(
   lower: Locator,
   message: string,
 ): Promise<void> {
-  const upperBox: Box = await documentBox(upper);
-  const lowerBox: Box = await documentBox(lower);
+  const [upperBox, lowerBox] = (await boxesInOneFrame([upper, lower])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(upperBox.y + upperBox.height, message).toBeLessThanOrEqual(
     lowerBox.y + 1,
   );
@@ -702,8 +705,10 @@ async function expectInside(
   outer: Locator,
   message: string,
 ): Promise<void> {
-  const innerBox: Box = await documentBox(inner);
-  const outerBox: Box = await documentBox(outer);
+  const [innerBox, outerBox] = (await boxesInOneFrame([inner, outer])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(innerBox.x, `${message}: left edge`).toBeGreaterThanOrEqual(
     outerBox.x - 1,
   );
@@ -1374,8 +1379,10 @@ async function spotOnWayIn(
   id: string,
   target: Locator,
 ): Promise<Point> {
-  const cardBox: Box = await viewportBox(wayInCard(page, id));
-  const box: Box = await viewportBox(target);
+  const [cardBox, box] = (await boxesInOneFrame([
+    wayInCard(page, id),
+    target,
+  ])) as [FrameBox, FrameBox];
   return {
     x: box.x + box.width / 2 - cardBox.x,
     y: box.y + box.height / 2 - cardBox.y,
@@ -1927,12 +1934,10 @@ test.describe("connections: your logs and your SIEM", () => {
     );
 
     // Its label beside the dropdown, and what it is for on one line under them.
-    const label: Box = await documentBox(
+    const [label, dropdown] = (await boxesInOneFrame([
       caseSeverityRow(page).getByText("Open cases from", { exact: true }),
-    );
-    const dropdown: Box = await documentBox(
       page.getByTestId("security-logs-case-severity"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(dropdown.x).toBeGreaterThan(label.x + label.width);
     expect(
       Math.abs(label.y + label.height / 2 - (dropdown.y + dropdown.height / 2)),
@@ -2530,12 +2535,10 @@ test.describe("connections: your logs and your SIEM", () => {
         `${width}: the table scrolls sideways`,
       ).toBeLessThanOrEqual(1);
       for (let index: number = 0; index < 3; index++) {
-        const status: Box = await documentBox(
+        const [status, actions] = (await boxesInOneFrame([
           rows.nth(index).locator("td").nth(2).locator(":scope > *").first(),
-        );
-        const actions: Box = await documentBox(
           rows.nth(index).getByTestId("row-actions"),
-        );
+        ])) as [FrameBox, FrameBox];
         expect(
           status.x + status.width,
           `${width}: row ${index + 1}'s status runs under its actions`,
@@ -2602,12 +2605,10 @@ test.describe("connections: your logs and your SIEM", () => {
         "Google SecOps · Alerts only",
       ]);
       const okta: Locator = rows.filter({ hasText: "Okta production" });
-      const name: Box = await documentBox(
+      const [name, provider] = (await boxesInOneFrame([
         okta.getByTestId("security-list-name"),
-      );
-      const provider: Box = await documentBox(
         okta.getByTestId("security-event-connection-provider"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(provider.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
       expect(Math.abs(provider.x - name.x)).toBeLessThanOrEqual(1);
 
@@ -3556,11 +3557,11 @@ test.describe("connections: your logs and your SIEM", () => {
     await expect(examplesTrigger(page)).toHaveAccessibleName("Try an example");
 
     // The menu's trigger ends the label's row, level with the label.
-    const label: Box = await documentBox(
+    const [label, trigger, box] = (await boxesInOneFrame([
       lineCheck(page).getByText("Log line", { exact: true }),
-    );
-    const trigger: Box = await documentBox(examplesTrigger(page));
-    const box: Box = await documentBox(input);
+      examplesTrigger(page),
+      input,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(trigger.x + trigger.width - (box.x + box.width)),
     ).toBeLessThanOrEqual(6);
@@ -3577,8 +3578,10 @@ test.describe("connections: your logs and your SIEM", () => {
     expect(await menuItemHeights(menu)).toHaveLength(1);
 
     // It hangs from the trigger's right edge, under it, on screen.
-    const menuBox: Box = await viewportBox(menu);
-    const triggerOnScreen: Box = await viewportBox(examplesTrigger(page));
+    const [menuBox, triggerOnScreen] = (await boxesInOneFrame([
+      menu,
+      examplesTrigger(page),
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         menuBox.x + menuBox.width - (triggerOnScreen.x + triggerOnScreen.width),
@@ -4077,10 +4080,10 @@ test.describe("connections empty state actions", () => {
     );
 
     // The chosen card is on screen when the dialog opens, no scrolling.
-    const content: Box = await viewportBox(
+    const [content, chosen] = (await boxesInOneFrame([
       addConnectionDialog(page).getByTestId("modal-content"),
-    );
-    const chosen: Box = await viewportBox(providerOption(page, CROWDSTRIKE));
+      providerOption(page, CROWDSTRIKE),
+    ])) as [FrameBox, FrameBox];
     expect(chosen.y).toBeGreaterThanOrEqual(content.y);
     expect(chosen.y + chosen.height).toBeLessThanOrEqual(
       content.y + content.height,
@@ -4132,8 +4135,10 @@ test.describe("connections empty state actions", () => {
       // The link is raised above the tile's overlay.
       const link: Locator = guideLink(page, item);
       await tile(page, item).scrollIntoViewIfNeeded();
-      const linkBox: Box = await viewportBox(link);
-      const tileBox: Box = await viewportBox(tile(page, item));
+      const [linkBox, tileBox] = (await boxesInOneFrame([
+        link,
+        tile(page, item),
+      ])) as [FrameBox, FrameBox];
       expect(
         await hitAt(page, item, {
           x: linkBox.x + linkBox.width / 2 - tileBox.x,
@@ -4595,11 +4600,12 @@ test.describe("connections empty state for a viewer", () => {
     await expectAbove(heroAddConnection(page), reason, "button above reason");
     await expectAbove(reason, providersSection(page), "reason above tiles");
     // Centred under the button, like the rest of the header.
+    const [reasonBox, emptyStateBox] = (await boxesInOneFrame([
+      reason,
+      connectionsEmptyState(page),
+    ])) as [FrameBox, FrameBox];
     expect(
-      Math.abs(
-        centreX(await documentBox(reason)) -
-          centreX(await documentBox(connectionsEmptyState(page))),
-      ),
+      Math.abs(centreX(reasonBox) - centreX(emptyStateBox)),
     ).toBeLessThanOrEqual(2);
 
     await expect(
@@ -4909,9 +4915,11 @@ test.describe("security events empty state", () => {
     await expect(
       listCard.getByRole("heading", { name: "Filters", exact: true }),
     ).toHaveCount(0);
-    expect(centreX(await documentBox(filters))).toBeLessThan(
-      (await documentBox(listCard)).x,
-    );
+    const [filtersBox, listBox] = (await boxesInOneFrame([
+      filters,
+      listCard,
+    ])) as [FrameBox, FrameBox];
+    expect(centreX(filtersBox)).toBeLessThan(listBox.x);
     // From md up the sidebar always shows, so there is nothing to unfold.
     await expect(filtersToggle(page)).toBeHidden();
 
@@ -4998,18 +5006,20 @@ test.describe("security events empty state", () => {
       (await setupGuideButton(page).getAttribute("class")) || "",
     ];
     expect(new Set(actionClasses).size).toBe(1);
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [logs, send, connect, setupGuide, connectAction] =
+      (await boxesInOneFrame([
+        wayInCard(page, "logs"),
+        wayInCard(page, "send"),
+        wayInCard(page, "connect"),
+        setupGuideButton(page),
+        connectButton(page),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
     expect(Math.abs(send.y - connect.y), "side by side").toBeLessThanOrEqual(1);
     expect(connect.x + connect.width).toBeLessThanOrEqual(send.x);
     expect(Math.abs(send.height - connect.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(send.width - connect.width)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(
-        (await documentBox(setupGuideButton(page))).y -
-          (await documentBox(connectButton(page))).y,
-      ),
+      Math.abs(setupGuide.y - connectAction.y),
       "actions level",
     ).toBeLessThanOrEqual(1);
     // Your logs leads: the whole first row, above the two and as wide as both.
@@ -5248,10 +5258,10 @@ test.describe("security events empty state", () => {
     await expect(yourLogsButton(page)).toHaveText(LOGS_OPEN_ACTION);
     await expect(logs.getByRole("button")).toHaveCount(1);
     // The On pill sits beside the title, on its line.
-    const title: Box = await documentBox(logs.getByRole("heading"));
-    const pill: Box = await documentBox(
+    const [title, pill] = (await boxesInOneFrame([
+      logs.getByRole("heading"),
       page.getByTestId(`${EVENTS_ID}-logs-on`),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(title.y + title.height / 2 - (pill.y + pill.height / 2)),
       "pill on the title's line",
@@ -5298,12 +5308,12 @@ test.describe("security events empty state", () => {
     await expect(yourLogsButton(page)).toHaveText(LOGS_OPEN_ACTION);
 
     // Under the status, inside the card, above its one action.
-    const status: Box = await documentBox(
+    const [status, said, action, card] = (await boxesInOneFrame([
       page.getByTestId(`${EVENTS_ID}-logs-status`),
-    );
-    const said: Box = await documentBox(failure);
-    const action: Box = await documentBox(yourLogsButton(page));
-    const card: Box = await documentBox(logs);
+      failure,
+      yourLogsButton(page),
+      logs,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(said.y).toBeGreaterThanOrEqual(status.y + status.height);
     expect(action.y).toBeGreaterThanOrEqual(said.y + said.height);
@@ -5448,8 +5458,11 @@ test.describe("security events empty state", () => {
     expect(listScroll, "list card scrolls sideways").toBeLessThanOrEqual(1);
 
     // Side by side or stacked, but never overlapping, and the same width.
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [send, connect, logs] = (await boxesInOneFrame([
+      wayInCard(page, "send"),
+      wayInCard(page, "connect"),
+      wayInCard(page, "logs"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     const sideBySide: boolean = Math.abs(send.y - connect.y) <= 1;
     if (sideBySide) {
       expect(connect.x + connect.width).toBeLessThanOrEqual(send.x);
@@ -5458,7 +5471,6 @@ test.describe("security events empty state", () => {
     }
     expect(Math.abs(send.width - connect.width)).toBeLessThanOrEqual(1);
     // Your logs leads above them, never beside one with a hole by the other.
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
     expect(logs.y + logs.height).toBeLessThanOrEqual(
       Math.min(connect.y, send.y),
     );
@@ -5490,9 +5502,18 @@ test.describe("security events empty state", () => {
     const sidebar: Locator = await filtersSidebar(page);
     await expect(sidebar).toBeHidden();
 
-    // The list card is the main area's whole width, most of the phone's.
-    const list: Box = await documentBox(listCard);
-    const main: Box = await documentBox(eventsMainArea(page));
+    /*
+     * The list card is the main area's whole width, most of the phone's.
+     * The page's own box is read in the frame too: it sits at minus the
+     * scroll, so the list less it is where the list is in the document.
+     */
+    const heading: Locator = root.getByRole("heading", { level: 3 });
+    const [list, main, headingBox, pageBox] = (await boxesInOneFrame([
+      listCard,
+      eventsMainArea(page),
+      heading,
+      page.locator("html"),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(list.x - main.x),
       "list starts where the row does",
@@ -5504,7 +5525,7 @@ test.describe("security events empty state", () => {
     expect(list.width, "list not squeezed by the sidebar").toBeGreaterThan(
       width - 80,
     );
-    expect(list.x + list.width).toBeLessThanOrEqual(width);
+    expect(list.x - pageBox.x + list.width).toBeLessThanOrEqual(width);
     const listScroll: number = await listCard.evaluate(
       (element: Element): number => {
         return element.scrollWidth - element.clientWidth;
@@ -5513,7 +5534,6 @@ test.describe("security events empty state", () => {
     expect(listScroll, "list card scrolls sideways").toBeLessThanOrEqual(1);
 
     // The header reads normally: a one-line heading, centred on the card.
-    const heading: Locator = root.getByRole("heading", { level: 3 });
     const headingLines: number = await heading.evaluate(
       (element: Element): number => {
         return Math.round(
@@ -5524,14 +5544,16 @@ test.describe("security events empty state", () => {
     );
     expect(headingLines, "heading lines").toBe(1);
     expect(
-      Math.abs(centreX(await documentBox(heading)) - centreX(list)),
+      Math.abs(centreX(headingBox) - centreX(list)),
       "heading centred on the list card",
     ).toBeLessThanOrEqual(2);
 
     // The three cards stack, in order, each the list's width less its gutters.
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [logs, send, connect] = (await boxesInOneFrame([
+      wayInCard(page, "logs"),
+      wayInCard(page, "send"),
+      wayInCard(page, "connect"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(logs.y + logs.height, "Your logs first").toBeLessThanOrEqual(
       connect.y,
     );
@@ -5550,10 +5572,10 @@ test.describe("security events empty state", () => {
       await expectInside(card, listCard, way.title);
       await expectInside(card.getByRole("button"), card, `${way.title} action`);
       // The title stays beside its badge instead of wrapping under it.
-      const badge: Box = await documentBox(
+      const [badge, title] = (await boxesInOneFrame([
         card.locator("div[aria-hidden='true']").first(),
-      );
-      const title: Box = await documentBox(card.getByRole("heading"));
+        card.getByRole("heading"),
+      ])) as [FrameBox, FrameBox];
       expect(
         Math.abs(title.y + title.height / 2 - (badge.y + badge.height / 2)),
         `${way.title} title beside its badge`,

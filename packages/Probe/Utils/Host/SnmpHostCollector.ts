@@ -37,6 +37,7 @@ import SnmpAuthProtocol, {
 import SnmpPrivProtocol, {
   SnmpPrivProtocolUtil,
 } from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 import SnmpSecurityLevel, {
   SnmpSecurityLevelUtil,
 } from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
@@ -128,7 +129,9 @@ interface SnmpHostCacheEntry {
   counterStartTimeMs: number;
 }
 
-const snmpHostCache: Map<string, SnmpHostCacheEntry> = new Map();
+// Bounded: the oldest host's sample is let go first (OldestKeyMap).
+const snmpHostCache: OldestKeyMap<string, SnmpHostCacheEntry> =
+  new OldestKeyMap();
 
 export function resetSnmpHostCollectorState(): void {
   snmpHostCache.clear();
@@ -139,7 +142,7 @@ function setSnmpCache(hostId: string, entry: SnmpHostCacheEntry): void {
     !snmpHostCache.has(hostId) &&
     snmpHostCache.size >= MAX_CACHED_SNMP_HOSTS
   ) {
-    const oldestKey: string | undefined = snmpHostCache.keys().next().value;
+    const oldestKey: string | undefined = snmpHostCache.oldestKey();
 
     if (oldestKey !== undefined) {
       snmpHostCache.delete(oldestKey);

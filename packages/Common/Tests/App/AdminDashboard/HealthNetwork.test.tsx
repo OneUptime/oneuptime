@@ -535,7 +535,7 @@ describe("the buttons", () => {
 });
 
 describe("the page", () => {
-  test("is OneUptime Health > Network & domains, and the Health menu opens it, after Fleet", async () => {
+  test("is OneUptime Health > Network & domains, and the Health menu opens it, after Global Probes", async () => {
     mockGet.mockResolvedValue(answerWith(CHECKED));
 
     await open(<HealthNetwork />);
@@ -551,13 +551,14 @@ describe("the page", () => {
     const network: HTMLElement = screen
       .getByText(NETWORK_PAGE_COPY.title)
       .closest("a") as HTMLElement;
-    const fleet: HTMLElement = screen
-      .getByText("Fleet")
+    const probes: HTMLElement = screen
+      .getByText("Global Probes")
       .closest("a") as HTMLElement;
 
     expect(network).toHaveAttribute("href", "/admin/health/network");
     expect(
-      fleet.compareDocumentPosition(network) & Node.DOCUMENT_POSITION_FOLLOWING,
+      probes.compareDocumentPosition(network) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 

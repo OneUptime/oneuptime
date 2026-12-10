@@ -346,8 +346,10 @@ async function expectAbove(
   lower: Locator,
   message: string,
 ): Promise<void> {
-  const upperBox: Box = await documentBox(upper);
-  const lowerBox: Box = await documentBox(lower);
+  const [upperBox, lowerBox] = (await boxesInOneFrame([upper, lower])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(upperBox.y + upperBox.height, message).toBeLessThanOrEqual(
     lowerBox.y + 1,
   );
@@ -368,13 +370,16 @@ async function expectHeaderActionsOnTheRight(
   options?: { onTitleLine?: boolean | undefined } | undefined,
 ): Promise<void> {
   const header: Locator = cardLocator.getByTestId("card-header").first();
-  const title: Box = await documentBox(
+  const description: Locator = header.getByTestId("card-description");
+  const hasDescription: boolean =
+    (await description.count()) > 0 && (await description.isVisible());
+  // The description too, when there is one: it is held to the title below.
+  const [title, actions, headerBox, descriptionBox] = (await boxesInOneFrame([
     header.getByTestId("card-details-heading"),
-  );
-  const actions: Box = await documentBox(
     header.getByTestId("card-header-actions"),
-  );
-  const headerBox: Box = await documentBox(header);
+    header,
+    ...(hasDescription ? [description] : []),
+  ])) as [FrameBox, FrameBox, FrameBox, FrameBox | undefined];
   const isOnTitleLine: boolean =
     actions.y < title.y + title.height && actions.y + actions.height > title.y;
 
@@ -405,10 +410,7 @@ async function expectHeaderActionsOnTheRight(
    * actions come before it (it runs under both, or beside them in the
    * default header); on a line of their own they follow it.
    */
-  const description: Locator = header.getByTestId("card-description");
-  if ((await description.count()) > 0 && (await description.isVisible())) {
-    const descriptionBox: Box = await documentBox(description);
-
+  if (descriptionBox) {
     if (isOnTitleLine) {
       expect(actions.y, `${label} is not under the description`).toBeLessThan(
         descriptionBox.y + 1,
@@ -921,9 +923,11 @@ test.describe("probe checks", () => {
     );
 
     // After the ID on its line, or under it, whole, when the column is narrow.
-    const lineBox: Box = await documentBox(recordLine);
-    const idBox: Box = await documentBox(idLine);
-    const createdBox: Box = await documentBox(created);
+    const [lineBox, idBox, createdBox] = (await boxesInOneFrame([
+      recordLine,
+      idLine,
+      created,
+    ])) as [FrameBox, FrameBox, FrameBox];
     if (idBox.width + createdBox.width + 16 <= lineBox.width) {
       expect(
         Math.abs(
@@ -2643,15 +2647,13 @@ test.describe("the hero's actions", () => {
        * A layout that is wrong at a width still fails, after the timeout.
        */
       await expect(async () => {
-        const heroBox: Box = await documentBox(hero(page));
-        const badge: Box = await documentBox(
+        const [heroBox, badge, refresh, more, title] = (await boxesInOneFrame([
+          hero(page),
           page.getByTestId("monitor-overview-badge"),
-        );
-        const refresh: Box = await documentBox(
           heroActions(page).getByRole("button", { name: "Refresh" }),
-        );
-        const more: Box = await documentBox(moreActionsButton(page));
-        const title: Box = await documentBox(headline(page));
+          moreActionsButton(page),
+          headline(page),
+        ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
         // At the right edge of the hero, the ⋯ last, Refresh before it.
         expect(
@@ -2701,12 +2703,10 @@ test.describe("the hero's actions", () => {
        * lines beside an empty column.
        */
       if (width === 1024) {
-        const layout: Box = await documentBox(
+        const [layout, state] = (await boxesInOneFrame([
           page.getByTestId("monitor-overview-layout"),
-        );
-        const state: Box = await documentBox(
           page.getByTestId("monitor-overview-state-cell"),
-        );
+        ])) as [FrameBox, FrameBox];
         expect(
           state.width / layout.width,
           "1024px: the text's share of the hero",
@@ -2734,10 +2734,10 @@ test.describe("the hero's actions", () => {
     const pulse: Locator = page.getByTestId("monitor-overview-pulse");
 
     await resizeAtRest(page, { width: 1440, height: 900 });
-    const wideRefresh: Box = await documentBox(
+    const [wideRefresh, widePulse] = (await boxesInOneFrame([
       heroActions(page).getByRole("button", { name: "Refresh" }),
-    );
-    const widePulse: Box = await documentBox(pulse);
+      pulse,
+    ])) as [FrameBox, FrameBox];
     expect(widePulse.y).toBeGreaterThanOrEqual(
       wideRefresh.y + wideRefresh.height,
     );
@@ -2748,10 +2748,10 @@ test.describe("the hero's actions", () => {
     ).toBeLessThanOrEqual(80);
 
     await resizeAtRest(page, { width: 768, height: 900 });
-    const target: Box = await documentBox(
+    const [target, narrowPulse] = (await boxesInOneFrame([
       page.getByTestId("monitor-overview-target"),
-    );
-    const narrowPulse: Box = await documentBox(pulse);
+      pulse,
+    ])) as [FrameBox, FrameBox];
     expect(narrowPulse.y).toBeGreaterThanOrEqual(target.y + target.height);
     expect(Math.abs(narrowPulse.x - target.x)).toBeLessThanOrEqual(2);
   });
@@ -2787,12 +2787,12 @@ test.describe("the hero's actions", () => {
       for (const width of [1440, 1024, 768, 390]) {
         await resizeAtRest(page, { width, height: 900 });
 
-        const action: Box = await documentBox(
+        const [action, title] = (await boxesInOneFrame([
           page
             .getByTestId("monitor-overview-call-to-action")
             .getByRole(scenario.role, { name: scenario.name }),
-        );
-        const title: Box = await documentBox(headline(page));
+          headline(page),
+        ])) as [FrameBox, FrameBox];
 
         expect(
           Math.abs(action.x - title.x),
@@ -3310,10 +3310,12 @@ test.describe("responsive", () => {
     const todayLabel: Locator = strip.getByText("Today", { exact: true });
     await expect(startLabel, "first-day label inside the strip").toHaveCount(1);
     await expect(todayLabel, "today label inside the strip").toHaveCount(1);
-    const firstBar: Box = await documentBox(uptimeBars(page).first());
-    const lastBar: Box = await documentBox(uptimeBars(page).last());
-    const startBox: Box = await documentBox(startLabel);
-    const todayBox: Box = await documentBox(todayLabel);
+    const [firstBar, lastBar, startBox, todayBox] = (await boxesInOneFrame([
+      uptimeBars(page).first(),
+      uptimeBars(page).last(),
+      startLabel,
+      todayLabel,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     expect(Math.abs(startBox.x - firstBar.x)).toBeLessThanOrEqual(2);
     expect(
       Math.abs(todayBox.x + todayBox.width - (lastBar.x + lastBar.width)),
@@ -3327,15 +3329,19 @@ test.describe("responsive", () => {
     const facts: Locator = page
       .getByTestId("monitor-overview-facts")
       .locator(":scope > div");
-    const firstFact: Box = await documentBox(facts.nth(0));
-    const secondFact: Box = await documentBox(facts.nth(1));
+    const [firstFact, secondFact] = (await boxesInOneFrame([
+      facts.nth(0),
+      facts.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(secondFact.y).toBeGreaterThanOrEqual(firstFact.y + firstFact.height);
     expect(Math.abs(secondFact.x - firstFact.x)).toBeLessThanOrEqual(1);
 
     // So does the stat bar.
     const cells: Locator = statBar(page).locator(":scope > div");
-    const firstCell: Box = await documentBox(cells.nth(0));
-    const secondCell: Box = await documentBox(cells.nth(1));
+    const [firstCell, secondCell] = (await boxesInOneFrame([
+      cells.nth(0),
+      cells.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(secondCell.y).toBeGreaterThanOrEqual(firstCell.y + firstCell.height);
     await expectResponseTimePlotHeight(page);
 
@@ -3489,10 +3495,10 @@ test.describe("responsive", () => {
      */
     for (const heading of ["Response time", "Monitor Summary"]) {
       const withControls: Locator = card(page, heading);
-      const title: Box = await documentBox(
+      const [title, cardBox] = (await boxesInOneFrame([
         withControls.getByTestId("card-details-heading").first(),
-      );
-      const cardBox: Box = await documentBox(withControls);
+        withControls,
+      ])) as [FrameBox, FrameBox];
       expect(title.width, `${heading} title width`).toBeGreaterThan(
         cardBox.width * 0.8,
       );
@@ -3507,18 +3513,20 @@ test.describe("responsive", () => {
     await expectSettled(page);
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
-    const main: Box = await documentBox(mainColumn(page));
-    const side: Box = await documentBox(sideColumn(page));
+    const [main, side] = (await boxesInOneFrame([
+      mainColumn(page),
+      sideColumn(page),
+    ])) as [FrameBox, FrameBox];
     // Two thirds and one third, side by side.
     expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
     expect(Math.abs(side.y - main.y)).toBeLessThanOrEqual(1);
     expect(main.width / side.width).toBeGreaterThan(1.7);
     expect(main.width / side.width).toBeLessThan(2.3);
 
-    const history: Box = await documentBox(card(page, "Uptime history"));
-    const openWork: Box = await documentBox(
+    const [history, openWork] = (await boxesInOneFrame([
+      card(page, "Uptime history"),
       card(page, "Open incidents & alerts"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(openWork.x).toBeGreaterThanOrEqual(history.x + history.width);
     // Side-card titles are not squeezed.
     const title: Box = await documentBox(
@@ -3536,10 +3544,10 @@ test.describe("responsive", () => {
     await expectSettled(page);
 
     const summary: Locator = card(page, "Monitor Summary");
-    const title: Box = await documentBox(
+    const [title, cardBox] = (await boxesInOneFrame([
       summary.getByTestId("card-details-heading"),
-    );
-    const cardBox: Box = await documentBox(summary);
+      summary,
+    ])) as [FrameBox, FrameBox];
     /*
      * The picker and Test Monitor are too wide to share the title's line,
      * so they sit on their own line - at the card's right edge, after the

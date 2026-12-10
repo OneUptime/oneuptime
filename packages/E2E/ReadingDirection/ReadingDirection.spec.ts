@@ -1,4 +1,4 @@
-import { expect, Locator, Page, test } from "@playwright/test";
+import { ElementHandle, expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
@@ -55,45 +55,126 @@ const styleOf: (locator: Locator, property: string) => Promise<string> = async (
 };
 
 /*
- * The box of the first run of `text` in the element's words: where a
- * character or a word was drawn, whichever way its line reads.
+ * What boxesOf reads: an element's box (its locator), or the box of words
+ * in it - [locator, text] the first run of `text` in its words, where a
+ * character or a word was drawn whichever way its line reads, and [locator]
+ * all of its words, wherever they sit inside it.
  */
-const boxOfText: (locator: Locator, text: string) => Promise<Box> = async (
-  locator: Locator,
-  text: string,
-): Promise<Box> => {
-  return locator.evaluate((element: Element, needle: string): Box => {
-    const walker: TreeWalker = document.createTreeWalker(
-      element,
-      NodeFilter.SHOW_TEXT,
-    );
-    let node: Node | null = walker.nextNode();
+type Drawn = Locator | [Locator] | [Locator, string];
 
-    while (node) {
-      const index: number = (node.textContent || "").indexOf(needle);
+/*
+ * The boxes of elements, and of words in them, read in one frame: two read
+ * apart come from two moments, and a gap or an alignment between them is
+ * off by however far the page moved in between (Tests/Ops/
+ * E2EBoxesInOneFrame). boxesInOneFrame reads elements; this reads words
+ * too, in the same evaluate. An element that is not displayed fails the
+ * read, naming it, as boxesInOneFrame's does: a box of zeros would let a
+ * comparison pass that never saw it.
+ */
+const boxesOf: (targets: Array<Drawn>) => Promise<Array<Box>> = async (
+  targets: Array<Drawn>,
+): Promise<Array<Box>> => {
+  const locators: Array<Locator> = targets.map((target: Drawn): Locator => {
+    return Array.isArray(target) ? target[0] : target;
+  });
+  // null: the element itself; "": all of its words; else the first run of it.
+  const words: Array<string | null> = targets.map(
+    (target: Drawn): string | null => {
+      return Array.isArray(target) ? target[1] ?? "" : null;
+    },
+  );
+  const elements: Array<ElementHandle<Element>> = [];
+  let drawn: Array<Box | null>;
 
-      if (index >= 0) {
-        const range: Range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + needle.length);
-
-        const rect: DOMRect = range.getBoundingClientRect();
-
-        return {
-          left: rect.left,
-          right: rect.right,
-          top: rect.top,
-          bottom: rect.bottom,
-          width: rect.width,
-          height: rect.height,
-        };
-      }
-
-      node = walker.nextNode();
+  try {
+    for (const locator of locators) {
+      elements.push((await locator.elementHandle()) as ElementHandle<Element>);
     }
 
-    throw new Error(`"${needle}" is not in the element's words`);
-  }, text);
+    drawn = await locators[0]!.page().evaluate(
+      ([nodes, wanted]: [
+        Array<Element>,
+        Array<string | null>,
+      ]): Array<Box | null> => {
+        const boxOfRect: (rect: DOMRect) => Box = (rect: DOMRect): Box => {
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          };
+        };
+
+        return nodes.map((element: Element, index: number): Box | null => {
+          const needle: string | null = wanted[index]!;
+
+          // Not displayed: no box at all.
+          if (element.getClientRects().length === 0) {
+            return null;
+          }
+          if (needle === null) {
+            return boxOfRect(element.getBoundingClientRect());
+          }
+
+          const range: Range = document.createRange();
+
+          if (needle === "") {
+            range.selectNodeContents(element);
+            return boxOfRect(range.getBoundingClientRect());
+          }
+
+          const walker: TreeWalker = document.createTreeWalker(
+            element,
+            NodeFilter.SHOW_TEXT,
+          );
+
+          for (
+            let node: Node | null = walker.nextNode();
+            node;
+            node = walker.nextNode()
+          ) {
+            const at: number = (node.textContent || "").indexOf(needle);
+
+            if (at >= 0) {
+              range.setStart(node, at);
+              range.setEnd(node, at + needle.length);
+              return boxOfRect(range.getBoundingClientRect());
+            }
+          }
+
+          throw new Error(`"${needle}" is not in the element's words`);
+        });
+      },
+      [elements, words] as [
+        Array<ElementHandle<Element>>,
+        Array<string | null>,
+      ],
+    );
+  } finally {
+    await Promise.all(
+      elements.map((element: ElementHandle<Element>): Promise<void> => {
+        return element.dispose();
+      }),
+    );
+  }
+
+  const notDisplayed: Array<string> = locators
+    .filter((_locator: Locator, index: number): boolean => {
+      return drawn[index] === null;
+    })
+    .map((locator: Locator): string => {
+      return String(locator);
+    });
+
+  if (notDisplayed.length > 0) {
+    throw new Error(
+      `boxesOf: not displayed, so there is no box to compare: ${notDisplayed.join(", ")}`,
+    );
+  }
+
+  return drawn as Array<Box>;
 };
 
 const open: (
@@ -213,9 +294,11 @@ test.describe("left and right utilities follow the reading direction", () => {
         });
       }
 
-      const frame: Box = await boxOf(box.locator(".."));
-      const mark: Box = await boxOf(page.getByTestId("spacing-end-mark"));
-      const text: Box = await boxOf(page.getByTestId("spacing-text"));
+      const [frame, mark, text] = (await boxesOf([
+        box.locator(".."),
+        page.getByTestId("spacing-end-mark"),
+        page.getByTestId("spacing-text"),
+      ])) as [Box, Box, Box];
 
       if (language === "en") {
         expect(Math.round(frame.right - mark.right)).toBeLessThanOrEqual(1);
@@ -245,8 +328,10 @@ test.describe("the switch", () => {
         // Let the 200ms slide finish.
         await page.waitForTimeout(300);
 
-        const trackBox: Box = await boxOf(track);
-        const knobBox: Box = await boxOf(knob);
+        const [trackBox, knobBox] = (await boxesOf([track, knob])) as [
+          Box,
+          Box,
+        ];
 
         // Inside the track, past its 2px clear border on both sides.
         expect(knobBox.left).toBeGreaterThanOrEqual(trackBox.left + 1.5);
@@ -323,8 +408,10 @@ test.describe("the product bar", () => {
 
         await expect(link).toBeVisible();
 
-        const icon: Box = await boxOf(link.locator("svg").first());
-        const words: Box = await boxOf(link.locator("span").first());
+        const [icon, words] = (await boxesOf([
+          link.locator("svg").first(),
+          link.locator("span").first(),
+        ])) as [Box, Box];
 
         const gap: number =
           language.dir === "rtl"
@@ -343,8 +430,10 @@ test.describe("the product bar", () => {
       }
 
       // Home opens the bar, at the start of the line.
-      const home: Box = await boxOf(page.locator(PARTS[0]!.selector));
-      const products: Box = await boxOf(page.locator(PARTS[1]!.selector));
+      const [home, products] = (await boxesOf([
+        page.locator(PARTS[0]!.selector),
+        page.locator(PARTS[1]!.selector),
+      ])) as [Box, Box];
 
       if (language.dir === "rtl") {
         expect(home.left).toBeGreaterThan(products.right);
@@ -365,9 +454,11 @@ test.describe("the status dot", () => {
       await open(page, `lang=${language}`);
 
       const row: Locator = page.getByRole("status").first();
-      const dot: Box = await boxOf(page.getByTestId("status-bubble-dot"));
-      const words: Box = await boxOf(row.locator("div").last());
-      const frame: Box = await boxOf(row);
+      const [dot, words, frame] = (await boxesOf([
+        page.getByTestId("status-bubble-dot"),
+        row.locator("div").last(),
+        row,
+      ])) as [Box, Box, Box];
 
       expect(dot.width).toBe(14);
       expect(dot.height).toBe(14);
@@ -410,8 +501,7 @@ test.describe("a table whose rows scroll sideways", () => {
 
         await expect(actions.getByRole("button").first()).toBeVisible();
 
-        const box: Box = await boxOf(scroller);
-        const cell: Box = await boxOf(actions);
+        const [box, cell] = (await boxesOf([scroller, actions])) as [Box, Box];
 
         if (language === "en") {
           expect(Math.abs(box.right - cell.right)).toBeLessThanOrEqual(1);
@@ -465,14 +555,14 @@ test.describe("a table whose rows scroll sideways", () => {
       element.scrollLeft = -element.scrollWidth;
     });
 
-    const box: Box = await boxOf(scroller);
-    const cell: Box = await boxOf(
+    const [box, cell] = (await boxesOf([
+      scroller,
       page
         .locator("[data-testid=section-table] tbody tr")
         .first()
         .locator("td")
         .last(),
-    );
+    ])) as [Box, Box];
 
     expect(Math.abs(cell.left - box.left)).toBeLessThanOrEqual(1);
   });
@@ -492,9 +582,11 @@ test.describe("a dialog", () => {
 
       expect(await styleOf(panel, "text-align")).toBe("start");
 
-      const panelBox: Box = await boxOf(panel);
-      const textBox: Box = await boxOf(text);
-      const close: Box = await boxOf(panel.getByRole("button").first());
+      const [panelBox, textBox, close] = (await boxesOf([
+        panel,
+        text,
+        panel.getByRole("button").first(),
+      ])) as [Box, Box, Box];
 
       if (language === "en") {
         expect(Math.round(textBox.left - panelBox.left)).toBeLessThan(30);
@@ -531,10 +623,12 @@ test.describe("a side panel", () => {
         })
         .toBe("none");
 
-      const layerBox: Box = await boxOf(layer);
-      const panelBox: Box = await boxOf(layer.locator(":scope > div").first());
-      const textBox: Box = await boxOf(text);
-      const closeBox: Box = await boxOf(close);
+      const [layerBox, panelBox, textBox, closeBox] = (await boxesOf([
+        layer,
+        layer.locator(":scope > div").first(),
+        text,
+        close,
+      ])) as [Box, Box, Box, Box];
 
       if (language === "en") {
         // At the right edge, its words from its left, the close at its right.
@@ -578,25 +672,11 @@ test.describe("notes read the way they are written", () => {
 
     // In the Persian note, its English paragraph starts at the left.
     const paragraphs: Locator = persian.locator("p");
-    const persianLine: Box = await boxOf(
+    // The Persian line's box, and where the English paragraph's words sit.
+    const [persianLine, englishText] = (await boxesOf([
       paragraphs.first().locator("xpath=.."),
-    );
-    const englishText: Box = await paragraphs
-      .last()
-      .evaluate((element: Element): Box => {
-        const range: Range = document.createRange();
-        range.selectNodeContents(element);
-        const rect: DOMRect = range.getBoundingClientRect();
-
-        return {
-          left: rect.left,
-          right: rect.right,
-          top: rect.top,
-          bottom: rect.bottom,
-          width: rect.width,
-          height: rect.height,
-        };
-      });
+      [paragraphs.last()],
+    ])) as [Box, Box];
 
     expect(englishText.left - persianLine.left).toBeLessThan(
       persianLine.right - englishText.right,
@@ -710,8 +790,10 @@ test.describe("notes read the way they are written", () => {
     expect(await paragraph.getAttribute("dir")).toBe("rtl");
 
     // Its first word, the code, stands at the right, where the sentence starts.
-    const paragraphBox: Box = await boxOf(paragraph);
-    const code: Box = await boxOf(paragraph.locator("code"));
+    const [paragraphBox, code] = (await boxesOf([
+      paragraph,
+      paragraph.locator("code"),
+    ])) as [Box, Box];
 
     expect(paragraphBox.right - code.right).toBeLessThan(2);
   });
@@ -795,10 +877,10 @@ test.describe("values someone wrote, shown and typed", () => {
     expect(await persian.getAttribute("dir")).toBe("rtl");
 
     // The value starts where its name does: at the right of a Persian card.
-    const label: Box = await boxOf(
+    const [label, englishBox] = (await boxesOf([
       section.getByTestId("detail-label").first().locator("span").first(),
-    );
-    const englishBox: Box = await boxOf(english);
+      english,
+    ])) as [Box, Box];
 
     expect(Math.abs(label.right - englishBox.right)).toBeLessThan(2);
     expect(await english.textContent()).toBe(
@@ -898,14 +980,18 @@ test.describe("what a page says back", () => {
     expect(await words.textContent()).toBe("Promo code is invalid.");
 
     // Under the field, starting at its right as the page's lines do.
-    const input: Box = await boxOf(field.locator("input"));
-    const line: Box = await boxOf(words);
+    const [input, line] = (await boxesOf([field.locator("input"), words])) as [
+      Box,
+      Box,
+    ];
 
     expect(Math.abs(input.right - line.right)).toBeLessThan(2);
 
     // The full stop is drawn after the words, at their right.
-    const first: Box = await boxOfText(words, "P");
-    const stop: Box = await boxOfText(words, ".");
+    const [first, stop] = (await boxesOf([
+      [words, "P"],
+      [words, "."],
+    ])) as [Box, Box];
 
     expect(stop.left).toBeGreaterThan(first.right);
     expect(Math.abs(stop.right - line.right)).toBeLessThan(2);
@@ -927,8 +1013,10 @@ test.describe("what a page says back", () => {
     expect(await styleOf(line, "direction")).toBe("rtl");
 
     // Under the field, starting at its right as the page's lines do.
-    const input: Box = await boxOf(field.locator("input"));
-    const first: Box = await boxOfText(line, "توضیحات");
+    const [input, first] = (await boxesOf([
+      field.locator("input"),
+      [line, "توضیحات"],
+    ])) as [Box, Box];
 
     expect(Math.abs(input.right - first.right)).toBeLessThan(2);
   });
@@ -944,8 +1032,10 @@ test.describe("what a page says back", () => {
 
     expect(await words.getAttribute("dir")).toBe("ltr");
 
-    const first: Box = await boxOfText(words, "P");
-    const stop: Box = await boxOfText(words, ".");
+    const [first, stop] = (await boxesOf([
+      [words, "P"],
+      [words, "."],
+    ])) as [Box, Box];
 
     expect(stop.left).toBeGreaterThan(first.right);
   });
@@ -963,14 +1053,16 @@ test.describe("what a page says back", () => {
     expect(await words.getAttribute("dir")).toBe("ltr");
     expect(await words.textContent()).toBe("Notes cannot be empty.");
 
-    const first: Box = await boxOfText(words, "N");
-    const stop: Box = await boxOfText(words, ".");
+    const [first, stop, fieldBox, wordsBox] = (await boxesOf([
+      [words, "N"],
+      [words, "."],
+      field,
+      words,
+    ])) as [Box, Box, Box, Box];
 
     expect(stop.left).toBeGreaterThan(first.right);
     // Under the editor, starting at its right as the page's lines do.
-    expect(
-      Math.abs((await boxOf(field)).right - (await boxOf(words)).right),
-    ).toBeLessThan(2);
+    expect(Math.abs(fieldBox.right - wordsBox.right)).toBeLessThan(2);
   });
 
   test("a value typed into a field in error starts clear of the error's icon", async ({
@@ -983,8 +1075,10 @@ test.describe("what a page says back", () => {
 
       const field: Locator = page.getByTestId("error-server-field");
       const input: Locator = field.locator("input");
-      const box: Box = await boxOf(input);
-      const icon: Box = await boxOf(field.locator("svg").first());
+      const [box, icon] = (await boxesOf([
+        input,
+        field.locator("svg").first(),
+      ])) as [Box, Box];
       const paddings: { left: number; right: number } = await input.evaluate(
         (element: Element): { left: number; right: number } => {
           const style: CSSStyleDeclaration = window.getComputedStyle(element);
@@ -1022,9 +1116,11 @@ test.describe("what a page says back", () => {
     await expect(line.locator("bdi")).toHaveCount(0);
     expect(await styleOf(line, "direction")).toBe("ltr");
 
-    const input: Box = await boxOf(field.locator("input"));
-    const first: Box = await boxOfText(line, "Promo");
-    const stop: Box = await boxOfText(line, ".");
+    const [input, first, stop] = (await boxesOf([
+      field.locator("input"),
+      [line, "Promo"],
+      [line, "."],
+    ])) as [Box, Box, Box];
 
     expect(Math.abs(input.left - first.left)).toBeLessThan(2);
     expect(stop.left).toBeGreaterThan(first.right);
@@ -1062,8 +1158,10 @@ test.describe("values cut short to their column", () => {
      */
     expect(await styleOf(summary, "text-align-last")).toBe("end");
 
-    const summaryBox: Box = await boxOf(summary);
-    const summaryStart: Box = await boxOfText(summary, "Polled");
+    const [summaryBox, summaryStart] = (await boxesOf([
+      summary,
+      [summary, "Polled"],
+    ])) as [Box, Box];
 
     expect(summaryStart.left).toBeGreaterThanOrEqual(summaryBox.left - 0.5);
     // Cut short: the whole sentence is wider than its box.
@@ -1078,8 +1176,10 @@ test.describe("values cut short to their column", () => {
       const line: Locator = table
         .getByTestId(testId)
         .filter({ hasText: first });
-      const lineBox: Box = await boxOf(line);
-      const start: Box = await boxOfText(line, first);
+      const [lineBox, start] = (await boxesOf([line, [line, first]])) as [
+        Box,
+        Box,
+      ];
 
       expect({ testId, direction: await styleOf(line, "direction") }).toEqual({
         testId,
@@ -1104,11 +1204,11 @@ test.describe("values cut short to their column", () => {
       .locator("td")
       .filter({ hasText: "Up to date." })
       .locator(":scope > div");
-    const header: Box = await boxOf(
+    const [header, words, stop] = (await boxesOf([
       table.locator("th").filter({ hasText: "خلاصه آخرین فراخوانی" }),
-    );
-    const words: Box = await boxOfText(short, "Up to date.");
-    const stop: Box = await boxOfText(short, ".");
+      [short, "Up to date."],
+      [short, "."],
+    ])) as [Box, Box, Box];
 
     expect(Math.abs((await boxOf(short)).right - words.right)).toBeLessThan(1);
     // Under its column's name, which starts at the column's right.
@@ -1140,8 +1240,10 @@ test.describe("values cut short to their column", () => {
     expect(await summary.getAttribute("dir")).toBeNull();
     expect(await styleOf(summary, "direction")).toBe("ltr");
 
-    const summaryBox: Box = await boxOf(summary);
-    const summaryStart: Box = await boxOfText(summary, "Polled");
+    const [summaryBox, summaryStart] = (await boxesOf([
+      summary,
+      [summary, "Polled"],
+    ])) as [Box, Box];
 
     expect(Math.abs(summaryStart.left - summaryBox.left)).toBeLessThan(1);
   });
@@ -1186,8 +1288,10 @@ test.describe("a narrow month's events", () => {
     expect(await styleOf(english, "direction")).toBe("ltr");
     expect(await isCutShort(english)).toBe(true);
 
-    const box: Box = await boxOf(english);
-    const start: Box = await boxOfText(english, "Database");
+    const [box, start] = (await boxesOf([english, [english, "Database"]])) as [
+      Box,
+      Box,
+    ];
 
     expect(start.left).toBeGreaterThanOrEqual(box.left - 0.5);
   });
@@ -1208,8 +1312,10 @@ test.describe("a narrow month's events", () => {
       await expect(persian).toBeVisible();
       expect(await styleOf(persian, "direction")).toBe("rtl");
 
-      const box: Box = await boxOf(persian);
-      const first: Box = await boxOfText(persian, firstWord!);
+      const [box, first] = (await boxesOf([
+        persian,
+        [persian, firstWord!],
+      ])) as [Box, Box];
 
       expect({
         title,
@@ -1232,8 +1338,10 @@ test.describe("a narrow month's events", () => {
     await expect(english).toBeVisible();
     expect(await styleOf(english, "direction")).toBe("ltr");
 
-    const englishBox: Box = await boxOf(english);
-    const englishStart: Box = await boxOfText(english, "Database");
+    const [englishBox, englishStart] = (await boxesOf([
+      english,
+      [english, "Database"],
+    ])) as [Box, Box];
 
     expect(Math.abs(englishStart.left - englishBox.left)).toBeLessThan(1.5);
 
@@ -1242,8 +1350,10 @@ test.describe("a narrow month's events", () => {
     expect(await styleOf(persian, "direction")).toBe("rtl");
     expect(await isCutShort(persian)).toBe(true);
 
-    const persianBox: Box = await boxOf(persian);
-    const persianStart: Box = await boxOfText(persian, "به‌روزرسانی");
+    const [persianBox, persianStart] = (await boxesOf([
+      persian,
+      [persian, "به‌روزرسانی"],
+    ])) as [Box, Box];
 
     expect(persianBox.right - persianStart.right).toBeLessThan(1.5);
   });
@@ -1799,9 +1909,11 @@ test.describe("lists and sentences in the reader's way", () => {
     await open(page, "lang=fa");
 
     const sentence: Locator = page.getByTestId("sentence-meraki");
-    const name: Box = await boxOfText(sentence, "Acme Retail");
-    const digit: Box = await boxOfText(sentence, "۴");
-    const words: Box = await boxOfText(sentence, "دقیقه");
+    const [name, digit, words] = (await boxesOf([
+      [sentence, "Acme Retail"],
+      [sentence, "۴"],
+      [sentence, "دقیقه"],
+    ])) as [Box, Box, Box];
 
     // Read from the right: the name, then the digit, then its words.
     expect(digit.right).toBeLessThanOrEqual(name.left);
@@ -1821,8 +1933,10 @@ test.describe("lists and sentences in the reader's way", () => {
       "Read from the Meraki dashboard (Acme Retail), 4 minutes ago.",
     );
 
-    const name: Box = await boxOfText(sentence, "Acme Retail");
-    const time: Box = await boxOfText(sentence, "minutes");
+    const [name, time] = (await boxesOf([
+      [sentence, "Acme Retail"],
+      [sentence, "minutes"],
+    ])) as [Box, Box];
 
     expect(time.left).toBeGreaterThan(name.right);
   });
@@ -1852,8 +1966,7 @@ test.describe("a field's popup", () => {
 
       await expect(popup).toBeVisible();
 
-      const anchor: Box = await boxOf(trigger);
-      const opened: Box = await boxOf(popup);
+      const [anchor, opened] = (await boxesOf([trigger, popup])) as [Box, Box];
 
       if (language.dir === "rtl") {
         expect(Math.abs(opened.right - anchor.right)).toBeLessThan(1.5);
@@ -1892,8 +2005,10 @@ test.describe("a diagram in a note", () => {
       expect(await persian.getAttribute("direction")).toBe("rtl");
       expect(await english.getAttribute("direction")).toBe("ltr");
 
-      const stop: Box = await boxOfText(persian, ".");
-      const word: Box = await boxOfText(persian, "پرداخت");
+      const [stop, word] = (await boxesOf([
+        [persian, "."],
+        [persian, "پرداخت"],
+      ])) as [Box, Box];
 
       expect(stop.right).toBeLessThanOrEqual(word.left + 0.5);
 
@@ -1904,10 +2019,10 @@ test.describe("a diagram in a note", () => {
 
       expect(await styleOf(box, "direction")).toBe("rtl");
 
-      const first: Box = await boxOf(
+      const [first, second] = (await boxesOf([
         note.locator("foreignObject").filter({ hasText: "Checkout API" }),
-      );
-      const second: Box = await boxOf(box);
+        box,
+      ])) as [Box, Box];
 
       expect(first.right).toBeLessThan(second.left);
     });
@@ -1953,25 +2068,28 @@ test.describe("a canvas", () => {
       );
 
       // An English sentence keeps its full stop at its end, in every language.
-      const stepWord: Box = await boxOfText(step, "Charges");
-      const stepStop: Box = await boxOfText(step, ".");
+      const [stepWord, stepStop] = (await boxesOf([
+        [step, "Charges"],
+        [step, "."],
+      ])) as [Box, Box];
 
       expect(stepStop.left).toBeGreaterThan(stepWord.right);
 
       if (language.dir === "rtl") {
         // A Persian or Arabic one reads from the right: its full stop is at its left.
-        const word: Box = await boxOfText(
-          node,
-          language.lang === "ar" ? "بوابة" : "درگاه",
-        );
-        const stop: Box = await boxOfText(node, ".");
+        const [word, stop] = (await boxesOf([
+          [node, language.lang === "ar" ? "بوابة" : "درگاه"],
+          [node, "."],
+        ])) as [Box, Box];
 
         expect(stop.right).toBeLessThanOrEqual(word.left + 0.5);
       }
 
       // 40px in from the canvas's left, whatever the language.
-      const canvasBox: Box = await boxOf(canvas);
-      const nodeBox: Box = await boxOf(node);
+      const [canvasBox, nodeBox] = (await boxesOf([canvas, node])) as [
+        Box,
+        Box,
+      ];
 
       expect(Math.abs(nodeBox.left - (canvasBox.left + 40))).toBeLessThan(1);
     });
@@ -2010,8 +2128,10 @@ test.describe("a canvas", () => {
 
       await expect(controls).toBeVisible();
 
-      const canvasBox: Box = await boxOf(canvas);
-      const controlsBox: Box = await boxOf(controls);
+      const [canvasBox, controlsBox] = (await boxesOf([canvas, controls])) as [
+        Box,
+        Box,
+      ];
 
       // At the bottom, its margin below it.
       expect(canvasBox.bottom - controlsBox.bottom).toBeLessThan(20);
@@ -2087,8 +2207,10 @@ test.describe("chevrons and arrows point the way the line reads", () => {
         await styleOf(page.getByTestId("pill-clock").locator("svg"), "scale"),
       ).toBe("none");
 
-      const iconBox: Box = await boxOf(icon);
-      const wordsBox: Box = await boxOf(forward.getByTestId("pill-text"));
+      const [iconBox, wordsBox] = (await boxesOf([
+        icon,
+        forward.getByTestId("pill-text"),
+      ])) as [Box, Box];
 
       if (language === "en") {
         expect(iconBox.right).toBeLessThanOrEqual(wordsBox.left);
@@ -2165,8 +2287,7 @@ test.describe("what reads left to right in every language", () => {
 
     await expect(keys).toHaveCount(2);
 
-    const ctrl: Box = await boxOf(keys.nth(0));
-    const k: Box = await boxOf(keys.nth(1));
+    const [ctrl, k] = (await boxesOf([keys.nth(0), keys.nth(1)])) as [Box, Box];
 
     expect(await keys.nth(0).textContent()).toBe("Ctrl");
     expect(ctrl.right).toBeLessThanOrEqual(k.left);
@@ -2374,10 +2495,10 @@ test.describe("a phone", () => {
       await expectNoSidewaysScroll(page);
 
       // The switch's knob stays in its track at this width too.
-      const track: Box = await boxOf(page.getByTestId("toggle-on"));
-      const knob: Box = await boxOf(
+      const [track, knob] = (await boxesOf([
+        page.getByTestId("toggle-on"),
         page.getByTestId("toggle-on").locator("[data-ou-toggle-knob]"),
-      );
+      ])) as [Box, Box];
 
       expect(knob.left).toBeGreaterThanOrEqual(track.left);
       expect(knob.right).toBeLessThanOrEqual(track.right);

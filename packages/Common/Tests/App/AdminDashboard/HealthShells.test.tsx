@@ -784,8 +784,6 @@ describe("Health > Overview (the landing page)", () => {
         // Each scheduled job's last run (#12929): the side menu's too.
         PageMap.HEALTH_SCHEDULED_JOBS,
         PageMap.HEALTH_INSTANCE_LOGS,
-        // Every global probe and global Runner (#12966): the side menu's too.
-        PageMap.HEALTH_FLEET,
         PageMap.HEALTH_MIGRATIONS,
         PageMap.HEALTH_SUPPORT_BUNDLE,
       ]) {

@@ -2524,8 +2524,14 @@ boxes apart: statements in a row that each await one box, one statement that
 awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
 A box is a locator's `boundingBox()`, or a call of a spec's own function that
 returns the box it reads (a `boxOf` that fails on a null box, #10880); a
-function that returns something else of a box, such as its top, is not one. A
-box read alone, or after an action, is left alone.
+function that returns something else of a box, such as its top, is not one. An
+`evaluate` whose function returns an element's `getBoundingClientRect()`, or an
+object that holds where it is drawn (its `x`, `y`, `left`, `top`, `right` or
+`bottom`, alone or in a sum, as a `documentBox` that adds the scroll does) or
+nothing but its coordinates (its `width` and `height` alone), is a box read
+too (#13566); one that returns a number, a string or a style that holds a
+height beside its colours is not. Every spec is read. A box read alone, or
+after an action, is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 
