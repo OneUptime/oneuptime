@@ -146,14 +146,17 @@ people (`POST /team-member/search-members`) are answered in the page,
 nothing is sent, and a new tab's and Ask AI's openings are counted on
 `window.__headerFixture`, as are the searches Search reports found nothing
 (`SearchFoundNothing`). `?as=admin` (a Project Admin, the default) or
-`?as=reader` (who reads services alone) is who is searching. On a phone the
-menu has Search at the top and Help folded at the bottom, which opens How
-OneUptime works; on a laptop the header's Help does, and the keys open
-Search. Search finds a Glossary term by its name in the reader's language
-and opens it on the Glossary page in a new tab, offers Ask AI a question
-nothing answers (taken once Search has searched for it and reported that it
-found nothing: the offer is withdrawn while the records and the docs are
-searched), offers a Project Admin Create Status Page (its list with
+`?as=reader` (who reads services alone) is who is searching, and
+`?docs=held` holds every docs search's answer until the spec gives it
+(`window.__answerHeldDocsSearches()`). On a phone the menu has Search at
+the top and Help folded at the bottom, which opens How OneUptime works; on
+a laptop the header's Help does, and the keys open Search. Search finds a
+Glossary term by its name in the reader's language and opens it on the
+Glossary page in a new tab, offers Ask AI a question nothing answers (taken
+once Search has searched for it and reported that it found nothing, and,
+with the docs held, while they are still searched: the offer stays listed
+while the records and the docs are searched, and taking it reports the
+search, #13528), offers a Project Admin Create Status Page (its list with
 `?create=1`, #7035) and finds a teammate under Users with their email
 (#7036), and offers someone who reads services alone neither, never asking
 for the people. Every panel stays inside the window with nothing scrolling
