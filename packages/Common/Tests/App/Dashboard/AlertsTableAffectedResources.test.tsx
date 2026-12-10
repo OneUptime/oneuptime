@@ -288,6 +288,25 @@ const ALERT_COLUMN_TITLES: Array<string> = [
 ];
 
 /*
+ * Every column the list offers, in order: the ones it draws, and Resolved,
+ * when an alert was resolved (#13650), which it draws once a viewer switches
+ * it on under Columns. It came after the Monitor column went, too.
+ */
+const ALERT_COLUMN_TITLES_OFFERED: Array<string> = [
+  "Alert Number",
+  "Title",
+  "State",
+  "Severity",
+  "Affected Resources",
+  "Created",
+  "Resolved",
+  "Duration",
+  "Episode",
+  "Labels",
+  "Owners",
+];
+
+/*
  * The ids a viewer's layout was stored under before the Monitor column went:
  * each column's first field ("monitor" for the Monitor column, "hosts" for
  * Affected Resources), the two columns on createdAt told apart by title
@@ -543,10 +562,24 @@ afterEach(() => {
 });
 
 describe("the alerts list's columns", () => {
-  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Episode, Labels and Owners", async () => {
+  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Resolved, Duration, Episode, Labels and Owners", async () => {
     await renderTable();
 
-    expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES);
+    expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES_OFFERED);
+  });
+
+  test("draws every column but Resolved until a viewer switches it on", async () => {
+    await renderTable();
+
+    // A viewer who never arranged the columns.
+    expect(
+      titlesOf(
+        applyColumnPreference<Alert>({
+          columns: modelTableColumns(),
+          preference: null,
+        }),
+      ),
+    ).toEqual(ALERT_COLUMN_TITLES);
   });
 
   test("names the monitor in one column only, Affected Resources, and never as a column's own field", async () => {
@@ -827,7 +860,8 @@ describe("a viewer's saved column layout", () => {
    * The ids above are what a viewer stored, so they have to be the ids the
    * old column set had: today's columns with the Monitor column back after
    * Severity, and Affected Resources under its derived id. The Episode
-   * column (#13515) came later, so no such layout holds it.
+   * (#13515) and Resolved (#13650) columns came later, so no such layout
+   * holds them.
    */
   test("the ids a layout stored before the change are those of the list with its Monitor column", async () => {
     await renderTable();
@@ -835,7 +869,7 @@ describe("a viewer's saved column layout", () => {
     const columnsBefore: ModelTableColumns<Alert> = [];
 
     for (const current of modelTableColumns()) {
-      if (current.title === "Episode") {
+      if (current.title === "Episode" || current.title === "Resolved") {
         continue;
       }
 
