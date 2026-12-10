@@ -17,7 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * DOWNTIME AND LOST TELEMETRY, ON THE HEALTH PAGE OF EVERY EDITION (#12761).
+ * DOWNTIME AND LOST TELEMETRY, ON THE HISTORY PAGE OF EVERY EDITION (#12761).
  *
  * The card shows the last week of the two records OneUptime keeps of
  * itself: a strip with a lane for the times it was not receiving and one for

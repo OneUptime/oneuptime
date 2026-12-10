@@ -339,6 +339,15 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "StatusPageMonitorGroupRule",
     migration: "1809345000000-AddStatusPageMonitorGroupRule.ts",
   },
+  // Agentless host credential profiles and connection tests (#13569).
+  {
+    table: "HostCredentialProfile",
+    migration: "1809350000000-AddAgentlessHostCollection.ts",
+  },
+  {
+    table: "HostConnectionTest",
+    migration: "1809350000000-AddAgentlessHostCollection.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

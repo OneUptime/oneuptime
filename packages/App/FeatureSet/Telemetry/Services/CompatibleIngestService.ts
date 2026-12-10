@@ -1,3 +1,4 @@
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { getTelemetryIngestionBudgetSignalForSurface } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
 import TelemetryIngestRefusalRecorder from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
@@ -8,6 +9,7 @@ import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import {
@@ -426,7 +428,14 @@ export default class CompatibleIngestService {
           getLogAttributesFromRequest(req as RequestLike),
         );
         logger.error(error, getLogAttributesFromRequest(req as RequestLike));
-        throw new CompatibleQueueUnavailableError();
+        const retryAfterSeconds: number =
+          error instanceof ServiceUnavailableException &&
+          typeof error.retryAfterSeconds === "number" &&
+          Number.isFinite(error.retryAfterSeconds) &&
+          error.retryAfterSeconds > 0
+            ? error.retryAfterSeconds
+            : QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS;
+        throw new CompatibleQueueUnavailableError(retryAfterSeconds);
       }
 
       if (productType === ProductType.Logs) {

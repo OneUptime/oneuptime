@@ -11,6 +11,7 @@ import path from "path";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 
 /*
  * Renders the real monitor overview page (Pages/Monitor/View/Layout and
@@ -2553,6 +2554,24 @@ async function openManual(page: Page, query?: string): Promise<void> {
   await expectSettled(page);
 }
 
+/*
+ * Sets the window's size, then waits until the page has come to rest at it,
+ * as a person sees it once nothing moves. The side menu is w-64 from lg and
+ * w-56 below it, and since it learned to collapse (#13520) it eases from one
+ * width to the other over 200 ms, carrying the overview beside it along.
+ * Read the moment the window went from 1440px to 768px, two boxes read one
+ * after the other came from two moments of that: the hero's pulse 2 to 31
+ * pixels from its target in 49 runs of 100, a call to action 1 to 27 pixels
+ * from its headline in 29 of 30 (#13546).
+ */
+async function resizeAtRest(
+  page: Page,
+  size: { width: number; height: number },
+): Promise<void> {
+  await page.setViewportSize(size);
+  await sideMenuAtRest(page);
+}
+
 test.describe("the hero's actions", () => {
   test("Refresh is an icon button that says what it does, beside when the data was read", async ({
     page,
@@ -2714,7 +2733,7 @@ test.describe("the hero's actions", () => {
 
     const pulse: Locator = page.getByTestId("monitor-overview-pulse");
 
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await resizeAtRest(page, { width: 1440, height: 900 });
     const wideRefresh: Box = await documentBox(
       heroActions(page).getByRole("button", { name: "Refresh" }),
     );
@@ -2728,7 +2747,7 @@ test.describe("the hero's actions", () => {
       ),
     ).toBeLessThanOrEqual(80);
 
-    await page.setViewportSize({ width: 768, height: 900 });
+    await resizeAtRest(page, { width: 768, height: 900 });
     const target: Box = await documentBox(
       page.getByTestId("monitor-overview-target"),
     );
@@ -2766,7 +2785,7 @@ test.describe("the hero's actions", () => {
       await openReady(page, { query: scenario.query });
 
       for (const width of [1440, 1024, 768, 390]) {
-        await page.setViewportSize({ width, height: 900 });
+        await resizeAtRest(page, { width, height: 900 });
 
         const action: Box = await documentBox(
           page

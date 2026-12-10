@@ -456,10 +456,12 @@ disableSignup: false
 
 # Rotating encryptionSecret on an install that holds data (#12875). A new
 # encryptionSecret alone cannot read what the old one encrypted. Instead, set
-# encryptionSecret (or externalSecrets.encryptionSecret) to the new key and
-# previousSecret to a Secret you made holding the key it replaces: every pod
-# then reads what either key encrypted, and writes with the new one. Once
-# every pod runs with both, set runJob: true and upgrade again: a Job
+# encryptionSecret (or externalSecrets.encryptionSecret, or the file
+# ENCRYPTION_SECRET_FILE names) to the new key and previousSecret to a Secret
+# you made holding the key it replaces (existingSecret) or the path to a
+# mounted file holding it (file, #13039): every pod then reads what either key
+# encrypted, and writes with the new one. Once every pod runs with both, set
+# runJob: true and upgrade again: a Job
 # (<release>-rotate-encryption-secret-<revision>) encrypts every stored value
 # again with the new key, and its log lists the API keys and SCIM tokens not
 # hashed again yet. Take previousSecret out once it lists none.
@@ -470,6 +472,11 @@ encryptionSecretRotation:
       name:
       # Defaults to encryption-secret.
       passwordKey:
+    # Path inside the pods to a file holding the previous key (for example,
+    # mounted from a Secrets Store CSI volume via extraVolumes and
+    # extraVolumeMounts). Sets ENCRYPTION_SECRET_PREVIOUS_FILE instead of
+    # reading from a Kubernetes Secret. Leave empty when using existingSecret.
+    file:
   runJob: false
 
 # Comma-separated list of egress IP addresses that probes use for monitoring checks.

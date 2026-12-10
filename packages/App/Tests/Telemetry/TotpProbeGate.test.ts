@@ -73,15 +73,15 @@ function require_(modulePath: string): AnyModule {
 
 /*
  * A step that needs a one-time code goes only to a probe that makes one
- * (issue #9759). A custom probe older than 17.1.0 does not declare
- * totpCodes, would send {{monitorSecrets.NAME}} as written, and cannot be
- * changed: the server keeps such a step from it, and writes the step's
- * result itself, as the probe's, with a sentence saying to update the
- * probe. The probe's other steps are handed out as before, and a global
- * probe - OneUptime's own, always current - is never flagged.
+ * (issues #9759, #13123). A probe (custom or global) older than 17.1.0
+ * does not declare totpCodes, would send {{monitorSecrets.NAME}} as
+ * written, and cannot be changed: the server keeps such a step from it,
+ * and writes the step's result itself, as the probe's, with a sentence
+ * saying to update the probe. The probe's other steps are handed out as
+ * before.
  *
- * The probe lookup and the queue are mocked: what is pinned here is which
- * steps go out, and what the result written for the others says.
+ * The queue is mocked: what is pinned here is which steps go out, and what
+ * the result written for the others says.
  */
 
 type AnyMock = Mock<(...args: Array<any>) => any>;
@@ -411,11 +411,8 @@ describe("a custom probe too old to make one-time codes", () => {
       });
 
     expect(handedOut).toEqual([]);
-    expect(probeService.findOneById).toHaveBeenCalledWith({
-      id: PROBE_ID,
-      select: { isGlobalProbe: true },
-      props: { isRoot: true },
-    });
+    // The gate judges from probeCapabilities alone and needs no DB lookup (#13123).
+    expect(probeService.findOneById).not.toHaveBeenCalled();
 
     const jobs: Array<QueuedJob> = queuedJobs();
 
@@ -488,8 +485,8 @@ describe("a custom probe too old to make one-time codes", () => {
         kind: ItemForProbeKind.Monitor,
       }),
     ).toEqual([plain, alsoPlain]);
-    // One look at the probe for the whole batch.
-    expect(probeService.findOneById).toHaveBeenCalledTimes(1);
+    // No probe DB lookup needed: capability declaration decides for every probe.
+    expect(probeService.findOneById).not.toHaveBeenCalled();
   });
 
   test("writes a Synthetic step's result as its script's error, on each browser and screen size it is checked on", async () => {
@@ -668,8 +665,38 @@ describe("a custom probe too old to make one-time codes", () => {
   });
 });
 
-describe("a global probe", () => {
-  test("is never flagged: it is handed every step, whatever its request declares", async () => {
+describe("a global probe (#13123)", () => {
+  test("too old to make one-time codes: its TOTP step is kept and fails saying to update the probe, while other steps go out", async () => {
+    probeService.findOneById.mockResolvedValue(globalProbe() as never);
+
+    const codeStep: MonitorStep = step({ needsCode: true });
+    const plainStep: MonitorStep = step({ needsCode: false });
+    const item: Monitor = monitor(MonitorType.API, [codeStep, plainStep]);
+
+    expect(
+      await TotpProbeGate.keepStepsFromProbesTooOld({
+        items: [item],
+        probeId: PROBE_ID,
+        requestBody: OLD_PROBE_BODY,
+        kind: ItemForProbeKind.Monitor,
+      }),
+    ).toEqual([item]);
+    expect(stepIds(item)).toEqual([plainStep.id.toString()]);
+    expect(probeService.findOneById).not.toHaveBeenCalled();
+
+    const jobs: Array<QueuedJob> = queuedJobs();
+
+    expect(jobs).toHaveLength(1);
+    expect(readBack(jobs[0]!).monitorStepId.toString()).toBe(
+      codeStep.id.toString(),
+    );
+    expect(readBack(jobs[0]!).isOnline).toBe(false);
+    expect(readBack(jobs[0]!).failureCause).toBe(
+      ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE,
+    );
+  });
+
+  test("that declares totpCodes is handed every step untouched", async () => {
     probeService.findOneById.mockResolvedValue(globalProbe() as never);
 
     const item: Monitor = monitor(MonitorType.API, [
@@ -682,11 +709,12 @@ describe("a global probe", () => {
       await TotpProbeGate.keepStepsFromProbesTooOld({
         items: [item],
         probeId: PROBE_ID,
-        requestBody: OLD_PROBE_BODY,
+        requestBody: CURRENT_PROBE_BODY,
         kind: ItemForProbeKind.Monitor,
       }),
     ).toEqual([item]);
     expect(stepIds(item)).toEqual(before);
     expect(queue.addProbeIngestJob).not.toHaveBeenCalled();
+    expect(probeService.findOneById).not.toHaveBeenCalled();
   });
 });

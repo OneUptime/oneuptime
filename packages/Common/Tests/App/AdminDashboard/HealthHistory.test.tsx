@@ -25,6 +25,9 @@ import { MemoryRouter } from "react-router-dom";
  * Above the lanes, what changed on the server (#12800), and under a period
  * that began within 2 hours after an upgrade, a settings save or a
  * migration run, that change.
+ *
+ * Under the periods, downtime and lost telemetry in the last 7 days
+ * (#13558), which ReceivingHistorySummary's own tests read: a stand-in here.
  */
 
 jest.mock("../../../UI/Config", () => {
@@ -62,6 +65,24 @@ jest.mock("../../../UI/Components/Page/Page", () => {
     },
   };
 });
+
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ReceivingHistorySummary",
+  () => {
+    const react: typeof import("react") = jest.requireActual(
+      "react",
+    ) as typeof import("react");
+
+    return {
+      __esModule: true,
+      default: (): ReactElement => {
+        return react.createElement("section", {
+          "data-testid": "receiving-history-card",
+        });
+      },
+    };
+  },
+);
 
 jest.mock("../../../UI/Utils/API/API", () => {
   // The server's answers, worded as every page words them.
@@ -554,6 +575,23 @@ describe("where the History page marks what changed on the server (#12800)", () 
 });
 
 describe("the History page", () => {
+  test("ends with downtime and lost telemetry, under what needed attention (#13558)", async () => {
+    apiGet.mockImplementation((): Promise<unknown> => {
+      return new Promise<unknown>((): void => {});
+    });
+
+    await renderPage();
+
+    const downtime: HTMLElement = screen.getByTestId("receiving-history-card");
+
+    expect(
+      screen
+        .getByTestId("findings-history-periods")
+        .compareDocumentPosition(downtime) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByTestId("page").lastElementChild).toBe(downtime);
+  });
+
   test("asks the record for 30 days, in the reader's zone, and draws a skeleton meanwhile", async () => {
     apiGet.mockImplementation((): Promise<unknown> => {
       return new Promise<unknown>((): void => {});

@@ -2727,7 +2727,7 @@
   "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.": "ワーカーのメモリーと CPU を増やし、失敗し続けるジョブがないかアプリのログを確認してください。",
   "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}": "過去 15 分間に {{queue}} キューで {{failures}}。最新の {{job}} は次のエラーで失敗しました: {{reason}}",
   "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}": "過去 15 分間に {{queue}} キューで {{failures}}。{{queues}} でもジョブが失敗し続けています。最新の {{job}} は次のエラーで失敗しました: {{reason}}",
-  "Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "ジョブが失敗する理由を、OneUptime のヘルス、またはキューを処理するサーバーのログで確認してください。ログでは、失敗がそれぞれ「Queue job failed」として記録されます。OneUptime を拒否するメールサーバーや Webhook など、エラーが示す問題を直してください。",
+  "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "ジョブが失敗する理由を、OneUptime のヘルスのバックグラウンドキューページにある「失敗したバックグラウンドジョブ」、またはキューを処理するサーバーのログで確認してください。ログでは、失敗がそれぞれ「Queue job failed」として記録されます。OneUptime を拒否するメールサーバーや Webhook など、エラーが示す問題を直してください。",
   "{{count}} jobs failed": "{{count}} 件のジョブが失敗しました",
   "{{count}} jobs failed_one": "{{count}} 件のジョブが失敗しました",
   "Queue workers": "キューワーカー",

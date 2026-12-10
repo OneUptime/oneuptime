@@ -44,7 +44,8 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * for /v0.3. A body it cannot read is a 400 with {"errors": ["<why>"]},
  * and one over the limits (DatadogIntake, DatadogTraces) a 413 - the Agent
  * and the tracers drop either payload and log why - and a queue that cannot
- * take it a 503 (they retry). While OneUptime catches up, a payload is a
+ * take it a 503 with a Retry-After (they retry, #13079). While OneUptime
+ * catches up, a payload is a
  * 429 with a Retry-After, which they retry after it: before its body is
  * read, as each route carries one signal (TelemetryIngestRouteOptions,
  * #12291).
@@ -375,11 +376,13 @@ export default class DatadogIngestService {
       return;
     }
 
-    if (res.headersSent) {
-      return;
-    }
-
-    const body: JSONObject = { errors: [failure.message] };
-    res.status(failure.statusCode).json(body);
+    CompatibleIngestFailureMapper.answerFailure(
+      res,
+      failure,
+      (response: ExpressResponse, mapped: CompatibleIngestFailure): void => {
+        const body: JSONObject = { errors: [mapped.message] };
+        response.status(mapped.statusCode).json(body);
+      },
+    );
   }
 }

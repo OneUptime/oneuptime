@@ -85,7 +85,7 @@ app:
 
 이 설정들은 각각 파일에서 가져올 수도 있습니다. `NAME_FILE`을 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`처럼 파일 경로로 설정하면, OneUptime은 앞뒤의 공백과 줄바꿈을 뺀 파일 내용으로 `NAME`을 읽습니다:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` 및 `REGISTER_PROBE_KEY`
+- `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` 및 `REGISTER_PROBE_KEY`
 - `CLICKHOUSE_PASSWORD`와 Valkey의 비밀번호: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD`, `VALKEY_QUEUE_SENTINEL_PASSWORD`
 - 서버의 이메일 시크릿: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN`, `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` 및 `LETS_ENCRYPT_ACCOUNT_KEY`
@@ -168,6 +168,8 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 키의 사본을 백업과 함께 보관하세요. `npm run backup`은 데이터베이스를 저장하며, 복원한 데이터베이스에는 같은 `ENCRYPTION_SECRET`이 필요합니다.
 
+To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN`, `GLOBAL_EMAIL_` 시크릿도 인그레스 없이 같은 방식으로 옮깁니다. 앱만 이 값을 읽기 때문입니다. `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD`, `VALKEY_PASSWORD`는 `config.env`에 두세요. 인그레스, 프로브, 그리고 Docker Compose가 실행하는 ClickHouse와 Valkey도 그곳에서 이 값을 읽습니다.
 
 ### Kubernetes
@@ -194,6 +196,8 @@ extraEnv:
 ```
 
 최상위 `extraVolumes`, `extraVolumeMounts`, `extraEnv`는 이 시크릿을 읽는 모든 서비스에 적용되므로, 모든 서비스가 같은 키를 읽습니다. 차트는 여전히 Secret에서 `ENCRYPTION_SECRET`을 설정하지만 파일이 우선하며, 각 파드는 시작할 때 로그에 그 파일을 기록합니다.
+
+To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
 
 `ONEUPTIME_SECRET_FILE`을 쓰면 `helm test`, doctor CronJob, CloudNativePG 백업 보고서도 같은 파일에서 클러스터 키를 읽으므로, 차트는 그 파일이 든 볼륨을 이들의 파드에도 마운트합니다. 두 CronJob은 각자의 서비스 계정 `<release>-doctor`와 `<release>-postgresql-cnpg-backup-report`로 실행됩니다. 서비스 계정을 이름으로 허용하는 저장소라면 이들도 허용해야 합니다.
 

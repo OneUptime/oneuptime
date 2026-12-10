@@ -334,7 +334,7 @@ describe("Splunk HTTP Event Collector", () => {
     expect(jobs).toHaveLength(0);
   });
 
-  test("a queue that cannot take it is HEC's Server is busy, a 503 clients retry", async () => {
+  test("a queue that cannot take it is HEC's Server is busy, a 503 with Retry-After clients retry", async () => {
     queue["addLogIngestJob"]!.mockRejectedValue(new Error("down") as never);
 
     const response: RouteResponse = await send(
@@ -346,6 +346,7 @@ describe("Splunk HTTP Event Collector", () => {
     );
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
     expect(response.json()).toEqual({ text: "Server is busy", code: 9 });
   });
 });
@@ -596,7 +597,7 @@ describe("Datadog intake", () => {
     expect(jobs).toHaveLength(0);
   });
 
-  test("a queue that cannot take it is a 503 the Agent retries", async () => {
+  test("a queue that cannot take it is a 503 with Retry-After the Agent retries", async () => {
     queue["addLogIngestJob"]!.mockRejectedValue(new Error("down") as never);
 
     const response: RouteResponse = await send(datadog("/api/v2/logs"), {
@@ -608,6 +609,7 @@ describe("Datadog intake", () => {
     });
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
   });
 
   test("no key is a 401", async () => {

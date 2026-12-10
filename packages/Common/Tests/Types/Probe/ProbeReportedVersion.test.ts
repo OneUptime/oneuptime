@@ -276,8 +276,14 @@ describe("ProbeReportedVersionUtil.getOneTimeCodes", () => {
     ).toBe(false);
   });
 
-  test("a global probe is never flagged, whatever it says or does not say", () => {
-    for (const reportedVersion of [null, "", "16.0.0", "9.0.0", "unknown"]) {
+  test("a global probe is judged by the release it reports, and is Unknown (never TooOld) when it reports none (#13123)", () => {
+    // Current and newer releases make one-time codes.
+    for (const reportedVersion of [
+      "17.1.0",
+      "17.2.0",
+      "18.0.0",
+      "17.1.0-rc.1",
+    ]) {
       expect(
         ProbeReportedVersionUtil.getOneTimeCodes({
           isGlobalProbe: true,
@@ -293,6 +299,58 @@ describe("ProbeReportedVersionUtil.getOneTimeCodes", () => {
         }),
       ).toBe(false);
     }
+
+    // Older stable releases are flagged as too old.
+    for (const reportedVersion of ["17.0.0", "16.0.0", "9.0.0"]) {
+      expect(
+        ProbeReportedVersionUtil.getOneTimeCodes({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+        }),
+      ).toBe(ProbeOneTimeCodes.TooOld);
+      expect(
+        ProbeReportedVersionUtil.isTooOldForOneTimeCodes({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+        }),
+      ).toBe(true);
+    }
+
+    // No reported release, non-release builds, or pre-release of an older release: Unknown, never TooOld.
+    for (const reportedVersion of [
+      null,
+      undefined,
+      "",
+      "   ",
+      "unknown",
+      "17.0.0-test",
+    ]) {
+      expect(
+        ProbeReportedVersionUtil.getOneTimeCodes({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+        }),
+      ).toBe(ProbeOneTimeCodes.Unknown);
+      expect(
+        ProbeReportedVersionUtil.isTooOldForOneTimeCodes({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+        }),
+      ).toBe(false);
+    }
+
+    // A global probe that never connected and reports no release is Unknown too.
+    expect(
+      ProbeReportedVersionUtil.getOneTimeCodes({
+        isGlobalProbe: true,
+        reportedVersion: null,
+        lastAlive: null,
+      }),
+    ).toBe(ProbeOneTimeCodes.Unknown);
   });
 });
 
@@ -393,7 +451,7 @@ describe("the features a probe has from some release on", () => {
     },
   );
 
-  test("a probe that connected and says no release lacks them, one that never connected cannot be told, a global probe has them", () => {
+  test("a custom probe that connected and says no release lacks them; one that never connected or a global probe that says none is Unknown (#13123)", () => {
     expect(
       ProbeReportedVersionUtil.getFeatureSupport(
         { reportedVersion: null, lastAlive: CONNECTED_AT },
@@ -406,10 +464,58 @@ describe("the features a probe has from some release on", () => {
         ProbeFeature.OneTimeCodes,
       ),
     ).toBe(ProbeFeatureSupport.Unknown);
+    // Global probe reporting no release: Unknown, not TooOld.
+    for (const feature of Object.values(ProbeFeature)) {
+      expect(
+        ProbeReportedVersionUtil.getFeatureSupport(
+          {
+            isGlobalProbe: true,
+            reportedVersion: null,
+            lastAlive: CONNECTED_AT,
+          },
+          feature,
+        ),
+      ).toBe(ProbeFeatureSupport.Unknown);
+    }
+    // Global probe reporting an older release: TooOld for the features it predates.
     expect(
       ProbeReportedVersionUtil.getFeatureSupport(
-        { isGlobalProbe: true, reportedVersion: null, lastAlive: CONNECTED_AT },
+        {
+          isGlobalProbe: true,
+          reportedVersion: "16.0.0",
+          lastAlive: CONNECTED_AT,
+        },
         ProbeFeature.OneTimeCodes,
+      ),
+    ).toBe(ProbeFeatureSupport.TooOld);
+    expect(
+      ProbeReportedVersionUtil.getFeatureSupport(
+        {
+          isGlobalProbe: true,
+          reportedVersion: "17.2.0",
+          lastAlive: CONNECTED_AT,
+        },
+        ProbeFeature.OneTimeCodes,
+      ),
+    ).toBe(ProbeFeatureSupport.Supported);
+    expect(
+      ProbeReportedVersionUtil.getFeatureSupport(
+        {
+          isGlobalProbe: true,
+          reportedVersion: "17.2.0",
+          lastAlive: CONNECTED_AT,
+        },
+        ProbeFeature.AnyRequestBody,
+      ),
+    ).toBe(ProbeFeatureSupport.TooOld);
+    expect(
+      ProbeReportedVersionUtil.getFeatureSupport(
+        {
+          isGlobalProbe: true,
+          reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+          lastAlive: CONNECTED_AT,
+        },
+        ProbeFeature.AnyRequestBody,
       ),
     ).toBe(ProbeFeatureSupport.Supported);
   });
@@ -427,6 +533,21 @@ describe("the features a probe has from some release on", () => {
         lastAlive: CONNECTED_AT,
       }),
     ).toEqual([ProbeFeature.OneTimeCodes, ProbeFeature.AnyRequestBody]);
+    // Global probes reporting older releases miss the same features (#13123).
+    expect(
+      ProbeReportedVersionUtil.getMissedFeatures({
+        isGlobalProbe: true,
+        reportedVersion: "16.0.0",
+        lastAlive: CONNECTED_AT,
+      }),
+    ).toEqual([ProbeFeature.OneTimeCodes, ProbeFeature.AnyRequestBody]);
+    expect(
+      ProbeReportedVersionUtil.getMissedFeatures({
+        isGlobalProbe: true,
+        reportedVersion: "17.2.0",
+        lastAlive: CONNECTED_AT,
+      }),
+    ).toEqual([ProbeFeature.AnyRequestBody]);
 
     // It makes one-time codes, and sends only an object as a body (#10737).
     for (const reportedVersion of ["17.1.0", "17.1.4", "17.2.0"]) {
@@ -444,6 +565,11 @@ describe("the features a probe has from some release on", () => {
         reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
         lastAlive: CONNECTED_AT,
       },
+      {
+        isGlobalProbe: true,
+        reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+        lastAlive: CONNECTED_AT,
+      },
       { reportedVersion: "17.2.0-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "18.0.0", lastAlive: CONNECTED_AT },
       // A test build of an older release cannot be told.
@@ -451,7 +577,13 @@ describe("the features a probe has from some release on", () => {
       { reportedVersion: "17.0.0-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "unknown", lastAlive: CONNECTED_AT },
       { reportedVersion: null, lastAlive: null },
+      // A global probe reporting no release is Unknown, so it misses nothing.
       { isGlobalProbe: true, reportedVersion: null, lastAlive: CONNECTED_AT },
+      {
+        isGlobalProbe: true,
+        reportedVersion: "unknown",
+        lastAlive: CONNECTED_AT,
+      },
     ]) {
       expect([
         probe,
@@ -589,8 +721,45 @@ describe("ProbeReportedVersionUtil.getReleaseStatus", () => {
     expect(statusOf("17.0").status).toBe(ProbeReleaseStatus.Unknown);
   });
 
-  test("a global probe is never flagged: OneUptime updates its own probes", () => {
-    for (const reportedVersion of [null, "9.0.0", "16.0.0", "unknown"]) {
+  test("a global probe is judged by the release it reports, and is Unknown when it reports none (#13123)", () => {
+    for (const reportedVersion of ["9.0.0", "16.0.0", "17.1.9"]) {
+      expect(
+        ProbeReportedVersionUtil.getReleaseStatus({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+          serverVersion: SERVER,
+        }),
+      ).toEqual({ status: ProbeReleaseStatus.Outdated, serverRelease: SERVER });
+      expect(
+        ProbeReportedVersionUtil.isOutdated({
+          isGlobalProbe: true,
+          reportedVersion,
+          lastAlive: CONNECTED_AT,
+          serverVersion: SERVER,
+        }),
+      ).toBe(true);
+    }
+
+    expect(
+      ProbeReportedVersionUtil.getReleaseStatus({
+        isGlobalProbe: true,
+        reportedVersion: SERVER,
+        lastAlive: CONNECTED_AT,
+        serverVersion: SERVER,
+      }),
+    ).toEqual({ status: ProbeReleaseStatus.UpToDate, serverRelease: null });
+
+    expect(
+      ProbeReportedVersionUtil.getReleaseStatus({
+        isGlobalProbe: true,
+        reportedVersion: "18.0.0",
+        lastAlive: CONNECTED_AT,
+        serverVersion: SERVER,
+      }),
+    ).toEqual({ status: ProbeReleaseStatus.Ahead, serverRelease: SERVER });
+
+    for (const reportedVersion of [null, undefined, "", "   ", "unknown"]) {
       expect(
         ProbeReportedVersionUtil.getReleaseStatus({
           isGlobalProbe: true,

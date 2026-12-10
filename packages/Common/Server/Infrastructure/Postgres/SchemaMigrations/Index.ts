@@ -1383,6 +1383,8 @@ import { AddFormSubmissionStatusPageIndexAndKey1809347010000 } from "./180934701
 import { AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000 } from "./1809348000000-AddShowRelatedIncidentsOnEpisodesToStatusPage";
 import { AddAlertFlappingAndGroupingControls1809349000000 } from "./1809349000000-AddAlertFlappingAndGroupingControls";
 import { AddAlertEpisodeFlappingIndex1809349010000 } from "./1809349010000-AddAlertEpisodeFlappingIndex";
+import { AddAgentlessHostCollection1809350000000 } from "./1809350000000-AddAgentlessHostCollection";
+import { AddAgentlessHostCollectionIndexesAndKeys1809350010000 } from "./1809350010000-AddAgentlessHostCollectionIndexesAndKeys";
 
 export default [
   InitialMigration,
@@ -2770,4 +2772,6 @@ export default [
   AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000,
   AddAlertFlappingAndGroupingControls1809349000000,
   AddAlertEpisodeFlappingIndex1809349010000,
+  AddAgentlessHostCollection1809350000000,
+  AddAgentlessHostCollectionIndexesAndKeys1809350010000,
 ];

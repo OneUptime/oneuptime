@@ -65,7 +65,7 @@ import HealthNetwork, {
   isNothingChecked,
   readNetworkPage,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Network";
-import { NETWORK_CHECK_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/NetworkCheckCard";
+import { NETWORK_CHECK_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/NetworkCheckWords";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";

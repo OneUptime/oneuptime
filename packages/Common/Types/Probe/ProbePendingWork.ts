@@ -42,6 +42,7 @@ export enum ProbePendingWorkFeature {
   VMware = "vmware",
   XcpNg = "xcpNg",
   StorageArray = "storageArray",
+  HostCollection = "hostCollection",
   OpenStackWork = "openStackWork",
   OpenStackChecks = "openStackChecks",
   NetworkDeviceDiagnostics = "networkDeviceDiagnostics",

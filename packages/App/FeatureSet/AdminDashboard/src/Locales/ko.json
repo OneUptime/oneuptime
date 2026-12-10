@@ -2727,7 +2727,7 @@
   "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.": "워커에 메모리와 CPU를 더 할당하고, 앱 로그에서 계속 실패하는 작업을 확인하세요.",
   "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}": "지난 15분 동안 {{queue}} 큐에서 {{failures}}가 나왔습니다. 가장 최근의 {{job}}은(는) 다음 오류로 실패했습니다: {{reason}}",
   "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}": "지난 15분 동안 {{queue}} 큐에서 {{failures}}가 나왔고, {{queues}}에서도 작업이 계속 실패하고 있습니다. 가장 최근의 {{job}}은(는) 다음 오류로 실패했습니다: {{reason}}",
-  "Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "작업이 실패하는 이유는 OneUptime 상태에서, 또는 큐를 처리하는 서버의 로그에서 확인하세요. 로그에는 실패마다 \"Queue job failed\"가 기록됩니다. OneUptime을 거부하는 메일 서버나 웹훅처럼 오류가 가리키는 문제를 고치세요.",
+  "Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as \"Queue job failed\". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.": "작업이 실패하는 이유는 OneUptime 상태의 백그라운드 큐 페이지에 있는 실패한 백그라운드 작업에서, 또는 큐를 처리하는 서버의 로그에서 확인하세요. 로그에는 실패마다 \"Queue job failed\"가 기록됩니다. OneUptime을 거부하는 메일 서버나 웹훅처럼 오류가 가리키는 문제를 고치세요.",
   "{{count}} jobs failed": "실패한 작업 {{count}}개",
   "{{count}} jobs failed_one": "실패한 작업 {{count}}개",
   "Queue workers": "큐 워커",

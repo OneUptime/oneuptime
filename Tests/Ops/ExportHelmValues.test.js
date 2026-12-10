@@ -387,6 +387,18 @@ describe("what the export carries", () => {
     expect(reasonFor(result, "ENCRYPTION_SECRET_PREVIOUS")).toMatch(
       /npm run rotate-encryption-secret -- --apply/,
     );
+    expect(
+      reasonFor(
+        exportHelmValues(
+          installedConfig({
+            ENCRYPTION_SECRET_PREVIOUS_FILE:
+              "/run/secrets/encryption_secret_previous",
+          }),
+          TEMPLATE,
+        ),
+        "ENCRYPTION_SECRET_PREVIOUS_FILE",
+      ),
+    ).toMatch(/npm run rotate-encryption-secret -- --apply/);
   });
 
   /*

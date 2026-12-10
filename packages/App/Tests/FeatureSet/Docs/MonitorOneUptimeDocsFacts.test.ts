@@ -644,11 +644,11 @@ describe("the page's place", () => {
       2,
       "Production checklist",
     );
-    const healthCard: string = readRepoFile(
-      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeCard.tsx",
+    const healthLine: string = readRepoFile(
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeLine.tsx",
     );
     const healthLanding: string = readRepoFile(
-      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview.tsx",
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/Index.tsx",
     );
 
     expect(configuration).toContain(`(${PUBLIC_PAGE_URL})`);
@@ -658,8 +658,9 @@ describe("the page's place", () => {
     );
     expect(checklist).toContain(`(${PUBLIC_PAGE_URL})`);
     expect(composeChecklist).toContain(`(${PAGE_URL})`);
-    expect(healthCard).toContain(`"${PAGE_URL}"`);
-    expect(healthLanding).toContain("<MonitorOneUptimeCard />");
+    expect(healthLine).toContain(`"${PAGE_URL}"`);
+    // A quiet line at the foot of the landing page (#13558).
+    expect(healthLanding).toContain("<MonitorOneUptimeLine />");
   });
 
   it("links the Notification Delivery Metrics page from the notification metrics", () => {

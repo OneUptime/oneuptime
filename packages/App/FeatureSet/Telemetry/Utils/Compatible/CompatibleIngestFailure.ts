@@ -1,3 +1,7 @@
+import {
+  QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+  QueueUnavailableException,
+} from "Common/Server/Infrastructure/QueueUnavailable";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { sendTelemetryIngestionBudgetRefusal } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
 import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
@@ -13,7 +17,9 @@ import { CompatibleBodyError } from "./CompatibleBodyDecoding";
  *   - 400, 413, 415: the request itself is wrong, and sending it again
  *     will not help. Every one of these clients drops the batch and logs
  *     the reason, rather than retrying it forever.
- *   - 503: the queue could not take it. Every one of them retries a 503.
+ *   - 503 with a Retry-After: the queue could not take it. Every one of
+ *     them retries a 503, and clients that honour Retry-After wait the
+ *     asked delay (QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS, #13079).
  *   - 429 with a Retry-After: OneUptime is catching up
  *     (TelemetryIngestShedding), as the ingest guard answers before a body
  *     is read (answerShed, #12291). Splunk HEC says "Server is busy" (a
@@ -26,13 +32,19 @@ import { CompatibleBodyError } from "./CompatibleBodyDecoding";
 export interface CompatibleIngestFailure {
   statusCode: number;
   message: string;
+  retryAfterSeconds?: number | undefined;
 }
 
 // The queue could not take a translated batch (CompatibleIngestService).
 export class CompatibleQueueUnavailableError extends Error {
-  public constructor() {
+  public readonly retryAfterSeconds: number;
+
+  public constructor(
+    retryAfterSeconds: number = QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+  ) {
     super("Telemetry queue unavailable. Please retry.");
     this.name = "CompatibleQueueUnavailableError";
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -70,12 +82,53 @@ export default class CompatibleIngestFailureMapper {
     return true;
   }
 
+  /*
+   * Answers a mapped failure once, setting Retry-After when the failure
+   * carries a delay (such as a queue that cannot take the batch, #13079)
+   * before handing off to `send` for the endpoint's protocol-native body.
+   */
+  public static answerFailure(
+    res: ExpressResponse,
+    failure: CompatibleIngestFailure,
+    send: (res: ExpressResponse, failure: CompatibleIngestFailure) => void,
+  ): void {
+    if (res.headersSent) {
+      return;
+    }
+
+    if (
+      typeof failure.retryAfterSeconds === "number" &&
+      Number.isFinite(failure.retryAfterSeconds) &&
+      failure.retryAfterSeconds > 0
+    ) {
+      res.setHeader(
+        "Retry-After",
+        String(Math.ceil(failure.retryAfterSeconds)),
+      );
+    }
+
+    send(res, failure);
+  }
+
   public static fromError(
     error: unknown,
     translatorErrors: ReadonlyArray<new (...args: Array<never>) => Error>,
   ): CompatibleIngestFailure | null {
     if (error instanceof CompatibleQueueUnavailableError) {
-      return { statusCode: 503, message: error.message };
+      return {
+        statusCode: 503,
+        message: error.message,
+        retryAfterSeconds: error.retryAfterSeconds,
+      };
+    }
+
+    if (error instanceof QueueUnavailableException) {
+      return {
+        statusCode: 503,
+        message: error.message,
+        retryAfterSeconds:
+          error.retryAfterSeconds ?? QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+      };
     }
 
     if (error instanceof CompatibleBodyError) {

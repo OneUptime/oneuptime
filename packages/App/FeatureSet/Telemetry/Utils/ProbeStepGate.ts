@@ -1,7 +1,5 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
-import Probe from "Common/Models/DatabaseModels/Probe";
-import ProbeService from "Common/Server/Services/ProbeService";
 import logger from "Common/Server/Utils/Logger";
 import BrowserType from "Common/Types/BrowserType";
 import OneUptimeDate from "Common/Types/Date";
@@ -43,8 +41,11 @@ import TelemetryQueueService from "../Services/Queue/TelemetryQueueService";
  * read as offline. The probe is handed the monitor's other steps, and a
  * monitor with none left is not handed out.
  *
- * Global probes are OneUptime's own and always current: they are handed
- * every step, as before, and never flagged.
+ * Global probes are judged by what their request declares too (#13123):
+ * OneUptime updates only the probes it bundles and only when their rollout
+ * succeeds, so a global probe added on another host or left behind by a
+ * failed rollout can run an older release and must not be handed steps it
+ * cannot run.
  */
 
 // What the server hands a probe: a monitor to check, or a monitor test.
@@ -110,13 +111,14 @@ export default class ProbeStepGate {
 
   /*
    * The items to hand the probe that sent `requestBody`: all of them, when
-   * it declares every need, is a global probe, or no step needs what it
-   * lacks; otherwise each without its steps that do - whose results are
-   * written for the probe - and none that has no step left. A step that
-   * needs more than one thing the probe lacks says the first of `needs`:
-   * list the need of the newest release first, so the release one update
-   * goes to runs the step. Called after the items' secrets are filled in,
-   * so the steps are read as they are handed over.
+   * it declares every need or no step needs what it lacks; otherwise each
+   * without its steps that do - whose results are written for the probe -
+   * and none that has no step left. Applies to global probes as well as
+   * custom probes (#13123). A step that needs more than one thing the probe
+   * lacks says the first of `needs`: list the need of the newest release
+   * first, so the release one update goes to runs the step. Called after
+   * the items' secrets are filled in, so the steps are read as they are
+   * handed over.
    */
   public static async keepStepsFromProbesTooOld<T extends ItemForProbe>(data: {
     items: Array<T>;
@@ -170,10 +172,6 @@ export default class ProbeStepGate {
     }
 
     if (keptByItem.size === 0) {
-      return data.items;
-    }
-
-    if (await this.isGlobalProbe(data.probeId)) {
       return data.items;
     }
 
@@ -385,24 +383,5 @@ export default class ProbeStepGate {
     }
 
     return combinations;
-  }
-
-  /*
-   * Read only when a probe that lacks what a step needs is handed one - a
-   * custom probe older than the release that brought it, or a global probe
-   * mid-update - so it costs nothing on any other request.
-   */
-  private static async isGlobalProbe(probeId: ObjectID): Promise<boolean> {
-    const probe: Probe | null = await ProbeService.findOneById({
-      id: probeId,
-      select: {
-        isGlobalProbe: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    return Boolean(probe?.isGlobalProbe);
   }
 }

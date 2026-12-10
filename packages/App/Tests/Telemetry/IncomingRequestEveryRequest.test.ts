@@ -791,6 +791,7 @@ describe("a request the endpoint cannot keep", () => {
     );
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
     expect(await response.text()).toContain(
       INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
     );

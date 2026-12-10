@@ -1667,10 +1667,10 @@ router.get(
  * The background jobs that failed in the last hour, by queue and name, with
  * when each first and last failed and why it last did (#12932,
  * AdminHealthJobFailures) - the jobs that remove themselves when done too.
- * Every edition: the Community Edition has no Background Queues page, and
- * "which job keeps failing, and why?" is every operator's question. Never
- * a job's data. A master admin's session only, as /scheduled-jobs: the
- * Health overview is its reader.
+ * Every edition: the Community Edition has no queue dashboard, and "which
+ * job keeps failing, and why?" is every operator's question. Never a job's
+ * data. A master admin's session only, as /scheduled-jobs: Health >
+ * Background Queues is its reader (#13558).
  */
 router.get(
   "/job-failures",
