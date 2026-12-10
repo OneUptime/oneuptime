@@ -20,6 +20,7 @@ import MonitorResourceUtil, {
   SkippedIncomingRequestsNote,
 } from "Common/Server/Utils/Monitor/MonitorResource";
 import IncomingRequestIncidentGrouping from "Common/Server/Utils/Monitor/IncomingRequestIncidentGrouping";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import MonitorSecretKeyCache, {
   MonitorOfSecretKey,
@@ -608,6 +609,7 @@ export async function processIncomingRequestFromQueue(
     });
 
     if (!monitor || !monitor._id) {
+      await IncomingRequestKnownKeyStore.forget(monitorSecretKeyAsString);
       throw new BadDataException(ExceptionMessages.MonitorNotFound);
     }
 
@@ -619,6 +621,14 @@ export async function processIncomingRequestFromQueue(
       monitorId: new ObjectID(monitor._id.toString()),
       projectId: monitor.projectId,
     };
+
+    /*
+     * Remember this real key for the ingest edge even if this request is
+     * refused below or the monitor is paused: a later request with a wrong
+     * secret can still be placed and refused 401 at the edge after
+     * MonitorSecretKeyCache's 60-second entry expires.
+     */
+    await IncomingRequestKnownKeyStore.remember(monitorSecretKeyAsString);
 
     /*
      * A monitor that is not being checked is not evaluated: its request is
@@ -790,6 +800,7 @@ export async function processIncomingRequestFromQueue(
         kind: MonitorSecretKeyKind.IncomingRequest,
         secretKey: monitorSecretKeyAsString,
       });
+      await IncomingRequestKnownKeyStore.forget(monitorSecretKeyAsString);
     }
 
     /*

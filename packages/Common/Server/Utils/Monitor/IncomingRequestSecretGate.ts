@@ -6,6 +6,7 @@ import WrongIncomingRequestSecretLimit, {
 } from "../RateLimit/WrongIncomingRequestSecretLimit";
 import { WrongKeyRefusal } from "../RateLimit/WrongKeyLimit";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import IncomingRequestKnownKeyStore from "./IncomingRequestKnownKeyStore";
 import IncomingRequestMonitorLabels from "./IncomingRequestMonitorLabels";
 import IncomingRequestReceivedAtStore from "./IncomingRequestReceivedAtStore";
 import IncomingRequestSecretActivity from "./IncomingRequestSecretActivity";
@@ -54,11 +55,15 @@ import MonitorPauseState, {
  *
  *   To decide, it needs the project of the URL's key. It has it when the key
  *   is in MonitorSecretKeyCache, and looks it up in Postgres only for a key a
- *   trusted caller has registered (IncomingRequestReceivedAtStore.isTracked):
- *   the endpoint is unauthenticated, and a flood of made-up keys must not
- *   become a flood of database reads. A key it cannot place - a new monitor's
- *   first request, one silent for a day, or a read that failed - goes on to
- *   the queue undecided, with its arrival unrecorded, and the worker decides.
+ *   trusted caller has registered (IncomingRequestKnownKeyStore.isKnown or
+ *   IncomingRequestReceivedAtStore.isTracked): the endpoint is
+ *   unauthenticated, and a flood of made-up keys must not become a flood of
+ *   database reads. New monitors, rotated keys, worker lookups and the
+ *   heartbeat sweep register every real monitor's key in
+ *   IncomingRequestKnownKeyStore, so a real monitor is placed at the edge on
+ *   its very first request. A key it still cannot place - a made-up key, or a
+ *   read that failed - goes on to the queue undecided, with its arrival
+ *   unrecorded, and the worker decides.
  *
  *   Two kinds of request are looked up whatever the key, and only in their
  *   exact shapes, a found key kept for the minute:
@@ -574,8 +579,13 @@ export default class IncomingRequestSecretGate {
       return kept;
     }
 
+    const isKnown: boolean = data.placeUntrackedKey
+      ? false
+      : await IncomingRequestKnownKeyStore.isKnown(secretKey);
+
     if (
       !data.placeUntrackedKey &&
+      !isKnown &&
       !(await IncomingRequestReceivedAtStore.isTracked(secretKey))
     ) {
       return null;
@@ -599,8 +609,13 @@ export default class IncomingRequestSecretGate {
     });
 
     if (!monitor?._id || !monitor.projectId) {
+      if (isKnown) {
+        await IncomingRequestKnownKeyStore.forget(secretKey);
+      }
       return null;
     }
+
+    await IncomingRequestKnownKeyStore.remember(secretKey);
 
     const monitorOfKey: MonitorOfSecretKey = {
       monitorId: new ObjectID(monitor._id.toString()),

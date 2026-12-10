@@ -118,7 +118,13 @@ import MonitorFeedService from "./MonitorFeedService";
 import { MonitorFeedEventType } from "../../Models/DatabaseModels/MonitorFeed";
 import { Gray500, Green500 } from "../../Types/BrandColors";
 import logger, { LogAttributes } from "../Utils/Logger";
-import { MONITOR_PAUSE_FLAGS_SELECT } from "../../Utils/Monitor/MonitorPauseState";
+import MonitorPauseState, {
+  MONITOR_PAUSE_FLAGS_SELECT,
+} from "../../Utils/Monitor/MonitorPauseState";
+import IncomingRequestKnownKeyStore from "../Utils/Monitor/IncomingRequestKnownKeyStore";
+import MonitorSecretKeyCache, {
+  MonitorSecretKeyKind,
+} from "../Utils/Monitor/MonitorSecretKeyCache";
 import ProductAnalytics from "../Utils/ProductAnalytics";
 import PushNotificationUtil from "../Utils/PushNotificationUtil";
 import ExceptionMessages from "../../Types/Exception/ExceptionMessages";
@@ -279,6 +285,14 @@ type MonitorUpdateCarryForward = {
    * #11453).
    */
   criteriaChange?: MonitorCriteriaChangeCarry | undefined;
+  incomingRequestSecretKeyChange?:
+    | MonitorIncomingRequestSecretKeyChangeCarry
+    | undefined;
+};
+
+type MonitorIncomingRequestSecretKeyChangeCarry = {
+  previousKeys: Array<string>;
+  nextKey: string | null;
 };
 
 // What a write of steps hands onUpdateSuccess, read before the write.
@@ -738,6 +752,7 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         projectId: true,
         postUpdatesToWorkspaceChannels: true,
+        incomingRequestSecretKey: true,
       });
 
     const monitorIdsPendingDeletion: Array<ObjectID> = monitorsPendingDeletion
@@ -899,6 +914,26 @@ export class Service extends ProjectReferencesService<Model> {
       await MonitorEvaluationConfigCache.invalidateMonitors(
         itemIdsBeforeDelete,
       );
+    }
+
+    const deletedMonitors: Array<Model> =
+      (onDelete.carryForward as { monitors?: Array<Model> } | undefined)
+        ?.monitors || [];
+
+    for (const deletedMonitor of deletedMonitors) {
+      const secretKey: string = (
+        deletedMonitor.incomingRequestSecretKey?.toString() || ""
+      ).trim();
+
+      if (!secretKey) {
+        continue;
+      }
+
+      await MonitorSecretKeyCache.forget({
+        kind: MonitorSecretKeyKind.IncomingRequest,
+        secretKey,
+      });
+      await IncomingRequestKnownKeyStore.forget(secretKey);
     }
     /*
      * The monitor has already been deleted from the database at this point.
@@ -1545,6 +1580,10 @@ export class Service extends ProjectReferencesService<Model> {
     const valuesBeforeUpdate: Dictionary<EventValuesBeforeUpdate> | null =
       await this.recordStoredValuesBeforeUpdate(updateBy);
 
+    // Rotated Incoming Request URL keys: forget the old, remember the new.
+    const incomingRequestSecretKeyChange: MonitorIncomingRequestSecretKeyChangeCarry | null =
+      await this.recordIncomingRequestSecretKeyBeforeUpdate(updateBy);
+
     /*
      * Whose switch onUpdateSuccess marks on their status timelines, and
      * whose open incidents and alerts it resolves (those turned off).
@@ -1557,6 +1596,7 @@ export class Service extends ProjectReferencesService<Model> {
     if (
       !valuesBeforeUpdate &&
       !criteriaChange &&
+      !incomingRequestSecretKeyChange &&
       switched.monitorIdsTurnedOff.length === 0 &&
       switched.monitorIdsTurnedOn.length === 0
     ) {
@@ -1571,6 +1611,11 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (criteriaChange) {
       carryForward.criteriaChange = criteriaChange;
+    }
+
+    if (incomingRequestSecretKeyChange) {
+      carryForward.incomingRequestSecretKeyChange =
+        incomingRequestSecretKeyChange;
     }
 
     if (switched.monitorIdsTurnedOff.length > 0) {
@@ -1880,6 +1925,55 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return valuesBeforeUpdate;
+  }
+
+  /*
+   * When an update rotates or clears incomingRequestSecretKey, read the
+   * previous keys before the write so onUpdateSuccess forgets them and
+   * registers the new key for immediate edge secret enforcement. Zero queries
+   * for any update that does not touch incomingRequestSecretKey.
+   */
+  private async recordIncomingRequestSecretKeyBeforeUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<MonitorIncomingRequestSecretKeyChangeCarry | null> {
+    if (
+      !Object.keys(updateBy.data || {}).includes("incomingRequestSecretKey")
+    ) {
+      return null;
+    }
+
+    const monitors: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        incomingRequestSecretKey: true,
+      },
+    );
+
+    const previousKeys: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const monitor of monitors) {
+      const key: string = (
+        monitor.incomingRequestSecretKey?.toString() || ""
+      ).trim();
+
+      if (key && !seen.has(key.toLowerCase())) {
+        seen.add(key.toLowerCase());
+        previousKeys.push(key);
+      }
+    }
+
+    const rawNextKey: unknown = updateBy.data.incomingRequestSecretKey;
+    const nextKey: string | null =
+      typeof rawNextKey === "string" || rawNextKey instanceof ObjectID
+        ? rawNextKey.toString().trim() || null
+        : null;
+
+    return {
+      previousKeys,
+      nextKey,
+    };
   }
 
   /*
@@ -2618,6 +2712,36 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnUpdate<Model>> {
     if (updatedItemIds.length > 0) {
       await MonitorEvaluationConfigCache.invalidateMonitors(updatedItemIds);
+    }
+
+    const incomingRequestSecretKeyChange:
+      | MonitorIncomingRequestSecretKeyChangeCarry
+      | undefined = (
+      onUpdate.carryForward as MonitorUpdateCarryForward | undefined
+    )?.incomingRequestSecretKeyChange;
+
+    if (incomingRequestSecretKeyChange && updatedItemIds.length > 0) {
+      const nextNormalized: string = (
+        incomingRequestSecretKeyChange.nextKey || ""
+      ).toLowerCase();
+
+      for (const previousKey of incomingRequestSecretKeyChange.previousKeys) {
+        if (previousKey.toLowerCase() === nextNormalized) {
+          continue;
+        }
+
+        await MonitorSecretKeyCache.forget({
+          kind: MonitorSecretKeyKind.IncomingRequest,
+          secretKey: previousKey,
+        });
+        await IncomingRequestKnownKeyStore.forget(previousKey);
+      }
+
+      if (incomingRequestSecretKeyChange.nextKey) {
+        await IncomingRequestKnownKeyStore.remember(
+          incomingRequestSecretKeyChange.nextKey,
+        );
+      }
     }
     /*
      * The status the update wrote, under either of its names: onBeforeUpdate
@@ -3858,6 +3982,33 @@ export class Service extends ProjectReferencesService<Model> {
           monitorId: createdItem.id?.toString(),
         } as LogAttributes);
         logger.error(error as Error);
+      }
+    }
+
+    /*
+     * Register a new Incoming Request monitor's URL key inline before the
+     * create returns so its very first request can be placed at the ingest
+     * edge and refused with 401 when the project requires an incoming request
+     * secret (instead of returning 200 and dropping in the worker). Best
+     * effort — Redis must never fail monitor creation.
+     */
+    if (
+      createdItem.monitorType === MonitorType.IncomingRequest &&
+      createdItem.incomingRequestSecretKey
+    ) {
+      const secretKey: string = createdItem.incomingRequestSecretKey.toString();
+
+      await IncomingRequestKnownKeyStore.remember(secretKey);
+
+      if (!MonitorPauseState.isPaused(createdItem)) {
+        await MonitorSecretKeyCache.setMonitor({
+          kind: MonitorSecretKeyKind.IncomingRequest,
+          secretKey,
+          monitor: {
+            monitorId: createdItem.id,
+            projectId: createdItem.projectId,
+          },
+        });
       }
     }
 
