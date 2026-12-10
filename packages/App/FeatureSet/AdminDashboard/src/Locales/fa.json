@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "{{count}} بار دیگر هم در ۷ روز گذشته دیده شد",
   "Also seen {{count}} times in the last 7 days_one": "یک بار دیگر هم در ۷ روز گذشته دیده شد",
   "Cleared in the last 24 hours": "برطرف‌شده در ۲۴ ساعت گذشته",
+  "How to fix": "نحوه رفع",
+  "What to do": "چه باید کرد",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "از {{start}} تا {{end}} نیاز به رفع داشت ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "یک هشدار از {{start}} تا {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "از {{start}} نیاز به رفع دارد ({{duration}}).",

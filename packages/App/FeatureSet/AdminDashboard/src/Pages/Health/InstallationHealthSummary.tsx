@@ -64,6 +64,7 @@ import { InstallationHealthHostChecksLine } from "Common/Types/InstallationHealt
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
+  formatList,
   TemplateValues,
   translationKey,
 } from "Common/Types/Translator";
@@ -84,6 +85,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -141,6 +143,7 @@ export const INSTALLATION_HEALTH_COPY: {
   checkedAt: string;
   needFixing: { one: string; other: string };
   toWatch: { one: string; other: string };
+  worthKnowing: string;
 } = {
   // The card's name, said by a screen reader: its band says the verdict (#13559).
   title: translationKey("What needs attention"),
@@ -168,6 +171,8 @@ export const INSTALLATION_HEALTH_COPY: {
     other: "{{count}} need fixing",
   },
   toWatch: { one: "{{count}} to watch", other: "{{count}} to watch" },
+  // What is worth knowing and needs no fixing, apart under the problems (#13560).
+  worthKnowing: translationKey("Worth knowing"),
 };
 
 /*
@@ -399,6 +404,20 @@ export const getFindingRowHistory: (data: {
   };
 };
 
+/*
+ * The words of a finding's fold (#13560). A finding reads as one sentence,
+ * what is wrong; its fix and all else the row knows wait behind one
+ * control. Worth knowing (Info) needs no fixing, so its fold says what to
+ * do instead.
+ */
+export const FINDING_ROW_COPY: {
+  howToFix: string;
+  whatToDo: string;
+} = {
+  howToFix: translationKey("How to fix"),
+  whatToDo: translationKey("What to do"),
+};
+
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
@@ -407,10 +426,16 @@ export const FindingRow: FunctionComponent<{
    * or discarded (#12933), its fix run (#12802) - so the card checks again.
    */
   onActed?: (() => void) | undefined;
+  /*
+   * Its fold open from the start: on the page of the finding's own check
+   * (Network & domains), where the fix is what the row is read for.
+   */
+  isFoldOpen?: boolean | undefined;
 }> = (props: {
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
   onActed?: (() => void) | undefined;
+  isFoldOpen?: boolean | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
@@ -422,6 +447,11 @@ export const FindingRow: FunctionComponent<{
   const fix: string | null = finding.fix
     ? translator.translateTemplate(finding.fix, values)
     : null;
+  const [isFoldOpen, setIsFoldOpen] = useState<boolean>(
+    props.isFoldOpen === true,
+  );
+  const titleId: string = useId();
+  const foldId: string = useId();
   /*
    * The page its title links, never one that draws only an upsell for
    * it here (FindingLink, #12785).
@@ -436,193 +466,284 @@ export const FindingRow: FunctionComponent<{
           });
         },
       });
+  // Since when it has been there: on the row's end on hover, and in the fold.
+  const since: string | null = props.history
+    ? translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+        time: formatHistoryMoment(props.history.openedAt),
+        duration: formatHistoryDuration(props.history.seconds),
+      })
+    : null;
+
+  const fixElement: ReactElement | null =
+    fix && isServerSetupFinding(finding) ? (
+      <Link
+        to={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.SERVER_SETUP] as Route,
+        )}
+        className="text-indigo-600 hover:underline"
+      >
+        {fix}
+      </Link>
+    ) : finding.id === InstallationHealthFindingId.SharedVisitorAddresses ? (
+      /*
+       * Its addresses and what to set, as the card that steps aside while
+       * it is listed said them (#12795); its own fix until they are read.
+       */
+      <VisitorAddressesInFinding>
+        {fix ? <p className="text-gray-600">{fix}</p> : <></>}
+      </VisitorAddressesInFinding>
+    ) : fix ? (
+      <p className="text-gray-600">{fix}</p>
+    ) : null;
+  const hasDetails: boolean = Boolean(
+    finding.details && finding.details.length > 0,
+  );
+  const hasGuide: boolean = Boolean(
+    finding.guidePath && !isServerSetupFinding(finding),
+  );
+  const hasLinks: boolean = Boolean(finding.links && finding.links.length > 0);
+  const hasFold: boolean =
+    hasDetails ||
+    fixElement !== null ||
+    hasGuide ||
+    hasLinks ||
+    Boolean(props.history);
 
   /*
-   * The title on a line of its own, then what is wrong, then the fix: run
-   * together, "Email Not set up yet: ..." read as one sentence, in every
-   * language. A word too long for the line - a migration's name, a disk's -
-   * breaks rather than run out of the card on a phone.
+   * What OneUptime does itself, where this server can: one step, so on
+   * the row, outside the fold (#13560). The audit log's entries retried or
+   * discarded on every edition (#12933): they are stored nowhere else. A
+   * finding's own fix asks first, and the card checks again once it ran
+   * (#12802).
+   */
+  const actions: Array<ReactElement> = [];
+
+  if (finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored) {
+    actions.push(
+      <AuditLogEntriesActions
+        key="audit-log-entries"
+        count={finding.plurals?.["entries"]?.count || 0}
+        onDone={props.onActed}
+      />,
+    );
+  }
+
+  if (finding.action) {
+    actions.push(
+      <div key="action" data-testid="installation-health-finding-action">
+        <InstallationHealthActionButton
+          action={finding.action}
+          onActed={props.onActed}
+        />
+      </div>,
+    );
+  }
+
+  /*
+   * The title, how long it has lasted at the line's end, then what is
+   * wrong: run together, "Email Not set up yet: ..." read as one sentence,
+   * in every language. A word too long for the line - a migration's name,
+   * a disk's - breaks rather than run out of the card on a phone.
    */
   return (
     <li
-      className="flex items-start gap-3 px-4 py-3"
+      className="px-4 py-3"
       data-testid={`installation-health-${finding.id}`}
       data-level={finding.level}
     >
-      <Icon
-        icon={
-          isFix
-            ? IconProp.CircleClose
-            : isInfo
-              ? IconProp.InformationCircle
-              : IconProp.ExclaimationCircle
-        }
-        size={SizeProp.Regular}
-        className={`mt-0.5 h-5 w-5 flex-shrink-0 ${
-          isFix ? "text-red-500" : isInfo ? "text-blue-500" : "text-amber-500"
-        }`}
-      />
-      <div className="min-w-0 flex-1 space-y-1 break-words text-sm">
-        <p
-          className="font-semibold text-gray-900"
-          data-testid="installation-health-finding-title"
-        >
-          {linkPath ? (
-            <Link
-              to={new Route(linkPath)}
-              className="text-indigo-600 hover:underline"
+      <div className="flex items-start gap-3">
+        <Icon
+          icon={
+            isFix
+              ? IconProp.CircleClose
+              : isInfo
+                ? IconProp.InformationCircle
+                : IconProp.ExclaimationCircle
+          }
+          size={SizeProp.Regular}
+          className={`mt-0.5 h-5 w-5 flex-shrink-0 ${
+            isFix ? "text-red-500" : isInfo ? "text-blue-500" : "text-amber-500"
+          }`}
+        />
+        <div className="min-w-0 flex-1 break-words text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <p
+              id={titleId}
+              className="min-w-0 font-semibold text-gray-900"
+              data-testid="installation-health-finding-title"
             >
-              {title}
-            </Link>
-          ) : (
-            title
-          )}
-        </p>
-        {props.history ? (
-          <p
-            className="text-xs text-gray-500"
-            data-testid="installation-health-finding-since"
-          >
-            {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
-              time: formatHistoryMoment(props.history.openedAt),
-              duration: formatHistoryDuration(props.history.seconds),
-            })}
-            {props.history.alsoSeenCount > 0 ? (
-              <span data-testid="installation-health-finding-also-seen">
-                <InlineSeparator />
-                {translator.translatePlural(
-                  FINDINGS_HISTORY_COPY.alsoSeen,
-                  props.history.alsoSeenCount,
-                )}
+              {linkPath ? (
+                <Link
+                  to={new Route(linkPath)}
+                  className="text-indigo-600 hover:underline"
+                >
+                  {title}
+                </Link>
+              ) : (
+                title
+              )}
+            </p>
+            {props.history ? (
+              <span
+                className="flex-none text-xs text-gray-500"
+                title={since || undefined}
+                data-testid="installation-health-finding-lasted"
+              >
+                {formatHistoryDuration(props.history.seconds)}
               </span>
             ) : (
               <></>
             )}
-          </p>
-        ) : (
-          <></>
-        )}
-        <p
-          className="text-gray-700"
-          data-testid="installation-health-finding-words"
-        >
-          {translator.translateTemplate(finding.words, values)}
-        </p>
-        {finding.details && finding.details.length > 0 ? (
-          /*
-           * Release notes' own lines (#12885), as written: data, never
-           * translated, each its own item.
-           */
-          <ul
-            className="list-disc space-y-0.5 pl-5 text-gray-700"
-            data-testid="installation-health-finding-details"
-          >
-            {finding.details.map(
-              (detail: string, index: number): ReactElement => {
-                return <li key={`${index}-${detail}`}>{detail}</li>;
-              },
-            )}
-          </ul>
-        ) : (
-          <></>
-        )}
-        {fix && isServerSetupFinding(finding) ? (
-          <Link
-            to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SERVER_SETUP] as Route,
-            )}
-            className="text-indigo-600 hover:underline"
-          >
-            {fix}
-          </Link>
-        ) : finding.id ===
-          InstallationHealthFindingId.SharedVisitorAddresses ? (
-          /*
-           * Its addresses and what to set, as the card that steps aside
-           * while it is listed said them (#12795); its own fix until they
-           * are read.
-           */
-          <VisitorAddressesInFinding>
-            {fix ? <p className="text-gray-600">{fix}</p> : <></>}
-          </VisitorAddressesInFinding>
-        ) : fix ? (
-          <p className="text-gray-600">{fix}</p>
-        ) : (
-          <></>
-        )}
-        {finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored ? (
-          /*
-           * The entries' failed jobs retried or discarded here, on every
-           * edition (#12933): they are stored nowhere else.
-           */
-          <AuditLogEntriesActions
-            count={finding.plurals?.["entries"]?.count || 0}
-            onDone={props.onActed}
-          />
-        ) : (
-          <></>
-        )}
-        {finding.action ? (
-          /*
-           * The fix OneUptime applies itself, where this server can (#12802):
-           * it asks first, and the card checks again once it ran.
-           */
-          <div
-            className="pt-1"
-            data-testid="installation-health-finding-action"
-          >
-            <InstallationHealthActionButton
-              action={finding.action}
-              onActed={props.onActed}
-            />
           </div>
-        ) : (
-          <></>
-        )}
-        {finding.guidePath && !isServerSetupFinding(finding) ? (
-          <Link
-            to={new Route(finding.guidePath)}
-            openInNewTab={true}
-            className="block text-indigo-600 hover:underline"
-          >
-            {translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.readTheGuide,
-            )}
-          </Link>
-        ) : (
-          <></>
-        )}
-        {/*
-         * Pages of its own, named as written: each setting's row in
-         * Settings > Configuration a finding names (#12880).
-         */}
-        {finding.links && finding.links.length > 0 ? (
           <p
-            className="flex flex-wrap gap-x-3 gap-y-1"
-            data-testid="installation-health-finding-links"
+            className="mt-0.5 text-gray-700"
+            data-testid="installation-health-finding-words"
           >
-            {finding.links.map(
-              (link: InstallationHealthLink, index: number): ReactElement => {
-                return (
-                  <Link
-                    key={`${index}-${link.adminPath}`}
-                    to={new Route(link.adminPath)}
-                    className="text-indigo-600 hover:underline"
-                  >
-                    {link.text}
-                  </Link>
-                );
-              },
-            )}
+            {translator.translateTemplate(finding.words, values)}
           </p>
-        ) : (
-          <></>
-        )}
-        {props.history ? (
-          <ChangedShortlyBefore changes={props.history.changesBefore} />
-        ) : (
-          <></>
-        )}
+          {actions.length > 0 || hasFold ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+              {actions}
+              {hasFold ? (
+                /*
+                 * One control, the same words both ways: its arrow and
+                 * aria-expanded say which way it is. Described by the
+                 * finding's title, for a reader that lists the buttons.
+                 */
+                <button
+                  type="button"
+                  aria-expanded={isFoldOpen}
+                  aria-controls={foldId}
+                  aria-describedby={titleId}
+                  onClick={(): void => {
+                    setIsFoldOpen(!isFoldOpen);
+                  }}
+                  className="inline-flex items-center gap-1 rounded text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  data-testid="installation-health-finding-fold-toggle"
+                >
+                  <Icon
+                    icon={
+                      isFoldOpen ? IconProp.ChevronUp : IconProp.ChevronDown
+                    }
+                    className="h-4 w-4 flex-none"
+                  />
+                  {translator.translateTemplate(
+                    isInfo
+                      ? FINDING_ROW_COPY.whatToDo
+                      : FINDING_ROW_COPY.howToFix,
+                  )}
+                </button>
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+          {hasFold ? (
+            /*
+             * Everything else the finding says, nothing left out (#13560):
+             * still drawn while folded, so its words are the reader's too.
+             * No display class here: it would show what `hidden` folds.
+             */
+            <div
+              id={foldId}
+              hidden={!isFoldOpen}
+              className="mt-2 space-y-1 border-s-2 border-gray-100 ps-3"
+              data-testid="installation-health-finding-fold"
+            >
+              {hasDetails ? (
+                /*
+                 * Release notes' own lines (#12885), as written: data, never
+                 * translated, each its own item.
+                 */
+                <ul
+                  className="list-disc space-y-0.5 pl-5 text-gray-700"
+                  data-testid="installation-health-finding-details"
+                >
+                  {(finding.details || []).map(
+                    (detail: string, index: number): ReactElement => {
+                      return <li key={`${index}-${detail}`}>{detail}</li>;
+                    },
+                  )}
+                </ul>
+              ) : (
+                <></>
+              )}
+              {fixElement || <></>}
+              {hasGuide ? (
+                <Link
+                  to={new Route(finding.guidePath || "")}
+                  openInNewTab={true}
+                  className="block text-indigo-600 hover:underline"
+                >
+                  {translator.translateTemplate(
+                    INSTALLATION_HEALTH_COPY.readTheGuide,
+                  )}
+                </Link>
+              ) : (
+                <></>
+              )}
+              {/*
+               * Pages of its own, named as written: each setting's row in
+               * Settings > Configuration a finding names (#12880).
+               */}
+              {hasLinks ? (
+                <p
+                  className="flex flex-wrap gap-x-3 gap-y-1"
+                  data-testid="installation-health-finding-links"
+                >
+                  {(finding.links || []).map(
+                    (
+                      link: InstallationHealthLink,
+                      index: number,
+                    ): ReactElement => {
+                      return (
+                        <Link
+                          key={`${index}-${link.adminPath}`}
+                          to={new Route(link.adminPath)}
+                          className="text-indigo-600 hover:underline"
+                        >
+                          {link.text}
+                        </Link>
+                      );
+                    },
+                  )}
+                </p>
+              ) : (
+                <></>
+              )}
+              {props.history ? (
+                <p
+                  className="text-xs text-gray-500"
+                  data-testid="installation-health-finding-since"
+                >
+                  {since}
+                  {props.history.alsoSeenCount > 0 ? (
+                    <span data-testid="installation-health-finding-also-seen">
+                      <InlineSeparator />
+                      {translator.translatePlural(
+                        FINDINGS_HISTORY_COPY.alsoSeen,
+                        props.history.alsoSeenCount,
+                      )}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                </p>
+              ) : (
+                <></>
+              )}
+              {props.history ? (
+                <ChangedShortlyBefore changes={props.history.changesBefore} />
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
       </div>
     </li>
   );
@@ -673,17 +794,27 @@ export const FindingList: FunctionComponent<{
   after?: ReactElement | undefined;
   // Once what a finding offers is done (FindingRow's onActed).
   onActed?: (() => void) | undefined;
+  /*
+   * Drawn calmer: what is only worth knowing, under what needs attention
+   * (#13560).
+   */
+  isCalm?: boolean | undefined;
 }> = (props: {
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
   onActed?: (() => void) | undefined;
+  isCalm?: boolean | undefined;
 }): ReactElement => {
   const now: Date = props.now || OneUptimeDate.getCurrentDate();
 
   return (
-    <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+    <ul
+      className={`divide-y divide-gray-100 rounded-md border ${
+        props.isCalm ? "border-gray-100 bg-gray-50" : "border-gray-200"
+      }`}
+    >
       {props.findings.map(
         (finding: InstallationHealthFinding): ReactElement => {
           return (
@@ -702,6 +833,39 @@ export const FindingList: FunctionComponent<{
       )}
       {props.after}
     </ul>
+  );
+};
+
+/*
+ * What is only worth knowing (Info, #12885), apart from what needs
+ * attention and calmer, under its own heading (#13560).
+ */
+const WorthKnowingList: FunctionComponent<{
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}> = (props: {
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <div
+      className="mt-4 first:mt-0"
+      data-testid="installation-health-worth-knowing"
+    >
+      <h3 className="mb-2 text-sm font-medium text-gray-500">
+        {translator.translateTemplate(INSTALLATION_HEALTH_COPY.worthKnowing)}
+      </h3>
+      <FindingList
+        findings={props.findings}
+        history={props.history}
+        now={props.now}
+        isCalm={true}
+      />
+    </div>
   );
 };
 
@@ -728,6 +892,9 @@ const InstallationHealthSummary: FunctionComponent<
   const [isRechecking, setIsRechecking] = useState<boolean>(false);
   // Bumped by Re-check or Try again: the card checks again, live, in place.
   const [attempt, setAttempt] = useState<number>(0);
+  // What cleared in the last 24 hours: one line, which opens its list (#13560).
+  const [isClearedOpen, setIsClearedOpen] = useState<boolean>(false);
+  const clearedListId: string = useId();
   /*
    * The Workers' record of the last 7 days (#12786): read once, as Re-check
    * records nothing. A record that cannot be read leaves the card as it was.
@@ -803,6 +970,20 @@ const InstallationHealthSummary: FunctionComponent<
     findings: findings,
     lines: hostChecksLines,
   });
+  /*
+   * The card's own findings apart (#13560): what needs attention, worst
+   * first, then what is only worth knowing, calmer, under its own heading.
+   */
+  const ownProblems: Array<InstallationHealthFinding> = listed.own.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return InstallationHealthUtil.needsAttention(finding);
+    },
+  );
+  const ownWorthKnowing: Array<InstallationHealthFinding> = listed.own.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return !InstallationHealthUtil.needsAttention(finding);
+    },
+  );
 
   const onFindings:
     | ((state: InstallationHealthFindingsState) => void)
@@ -1126,21 +1307,35 @@ const InstallationHealthSummary: FunctionComponent<
             <FindingList findings={findings} onActed={handleRecheck} />
           ) : isAllRight ? (
             infoFindings.length > 0 ? (
-              <FindingList findings={infoFindings} />
+              <WorthKnowingList findings={infoFindings} />
             ) : (
               <></>
             )
-          ) : /* What only the scheduled doctor found is listed under its views, below. */
-          listed.own.length > 0 || (state.answer.unchecked || []).length > 0 ? (
-            <FindingList
-              findings={listed.own}
-              history={record}
-              now={now}
-              after={<UncheckedRows answer={state.answer} />}
-              onActed={handleRecheck}
-            />
           ) : (
-            <></>
+            /* What only the scheduled doctor found is listed under its views, below. */
+            <>
+              {ownProblems.length > 0 ||
+              (state.answer.unchecked || []).length > 0 ? (
+                <FindingList
+                  findings={ownProblems}
+                  history={record}
+                  now={now}
+                  after={<UncheckedRows answer={state.answer} />}
+                  onActed={handleRecheck}
+                />
+              ) : (
+                <></>
+              )}
+              {ownWorthKnowing.length > 0 ? (
+                <WorthKnowingList
+                  findings={ownWorthKnowing}
+                  history={record}
+                  now={now}
+                />
+              ) : (
+                <></>
+              )}
+            </>
           )}
           {state.kind === "answer" && state.answer.selfHeartbeat ? (
             <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
@@ -1165,15 +1360,59 @@ const InstallationHealthSummary: FunctionComponent<
           />
           {clearedRecently.length > 0 ? (
             <div
-              className="mt-4 space-y-2 border-t border-gray-100 pt-4"
+              className="mt-4 border-t border-gray-100 pt-4"
               data-testid="installation-health-cleared"
             >
+              {/*
+               * One line, which names what cleared and opens their list: its
+               * arrow and aria-expanded say which way it is (#13560).
+               */}
               <h3 className="text-sm font-semibold text-gray-900">
-                {translator.translateTemplate(
-                  FINDINGS_HISTORY_COPY.clearedRecently,
-                )}
+                <button
+                  type="button"
+                  aria-expanded={isClearedOpen}
+                  aria-controls={clearedListId}
+                  onClick={(): void => {
+                    setIsClearedOpen(!isClearedOpen);
+                  }}
+                  className="inline-flex items-start gap-1 rounded text-start hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  data-testid="installation-health-cleared-toggle"
+                >
+                  <Icon
+                    icon={
+                      isClearedOpen ? IconProp.ChevronUp : IconProp.ChevronDown
+                    }
+                    className="mt-0.5 h-4 w-4 flex-none text-gray-500"
+                  />
+                  <span>
+                    {translator.translateTemplate(
+                      FINDINGS_HISTORY_COPY.clearedRecently,
+                    )}
+                    <span
+                      className="font-normal text-gray-500"
+                      data-testid="installation-health-cleared-names"
+                    >
+                      <InlineSeparator />
+                      {formatList(
+                        clearedRecently.map(
+                          (period: InstallationHealthHistoryPeriod): string => {
+                            return translator.translateTemplate(
+                              period.worstFinding.title,
+                            );
+                          },
+                        ),
+                        translator,
+                      )}
+                    </span>
+                  </span>
+                </button>
               </h3>
-              <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+              {/* No display class here: it would show what `hidden` folds. */}
+              <ul
+                id={clearedListId}
+                hidden={!isClearedOpen}
+                className="mt-2 divide-y divide-gray-100 rounded-md border border-gray-200"
+              >
                 {clearedRecently.map(
                   (period: InstallationHealthHistoryPeriod): ReactElement => {
                     return (

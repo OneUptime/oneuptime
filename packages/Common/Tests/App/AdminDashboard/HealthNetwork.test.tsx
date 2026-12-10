@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
@@ -356,6 +357,13 @@ describe("what failed, with its fix", () => {
     expect(textOf(row)).toContain(
       PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[AddressCheckProxy.Nginx]!,
     );
+    // Under the check it is about, its finding's fix is open from the start (#13560).
+    expect(
+      within(row).getByTestId("installation-health-finding-fold"),
+    ).toBeVisible();
+    expect(
+      within(row).getByTestId("installation-health-finding-fold-toggle"),
+    ).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("network-proxy")).toHaveTextContent(
       "In front of OneUptime: Nginx",
     );

@@ -175,6 +175,18 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
 });
+// Opens a finding's fold, where its fix and its guide are (#13560).
+const openFold: (row: HTMLElement) => void = (row: HTMLElement): void => {
+  const toggle: HTMLElement = within(row).getByTestId(
+    "installation-health-finding-fold-toggle",
+  );
+
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  act(() => {
+    toggle.click();
+  });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+};
 
 describe("the browser's own address check", () => {
   test("this page's address is its origin", () => {
@@ -254,6 +266,8 @@ describe("What needs attention", () => {
     expect(within(card).getByTestId(ADDRESS_ROW)).toHaveTextContent(
       "You opened OneUptime at http://localhost (HOST localhost, HTTP_PROTOCOL http), but HOST is localhost and HTTP_PROTOCOL is https",
     );
+    // The guide is in the fold, with the fix (#13560).
+    openFold(within(card).getByTestId(ADDRESS_ROW));
     expect(
       within(within(card).getByTestId(ADDRESS_ROW)).getByRole("link", {
         name: "Read the guide",

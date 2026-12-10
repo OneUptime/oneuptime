@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "Also seen {{count}} times in the last 7 days",
   "Also seen {{count}} times in the last 7 days_one": "Also seen once in the last 7 days",
   "Cleared in the last 24 hours": "Cleared in the last 24 hours",
+  "How to fix": "How to fix",
+  "What to do": "What to do",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Needed fixing from {{start}} to {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "A warning from {{start}} to {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Needs fixing since {{start}} ({{duration}}).",

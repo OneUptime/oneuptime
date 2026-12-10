@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "Ook {{count}} keer gezien in de afgelopen 7 dagen",
   "Also seen {{count}} times in the last 7 days_one": "Ook één keer gezien in de afgelopen 7 dagen",
   "Cleared in the last 24 hours": "Verdwenen in de afgelopen 24 uur",
+  "How to fix": "Zo lost u het op",
+  "What to do": "Wat u moet doen",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Was te verhelpen van {{start}} tot {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "Een waarschuwing van {{start}} tot {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Te verhelpen sinds {{start}} ({{duration}}).",

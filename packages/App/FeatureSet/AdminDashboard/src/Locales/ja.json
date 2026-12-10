@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "過去 7 日間にほかにも {{count}} 回発生",
   "Also seen {{count}} times in the last 7 days_one": "過去 7 日間にほかにも 1 回発生",
   "Cleared in the last 24 hours": "過去 24 時間に解消",
+  "How to fix": "修正方法",
+  "What to do": "対処方法",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "{{start}} から {{end}} まで修正が必要でした（{{duration}}）。",
   "A warning from {{start}} to {{end}} ({{duration}}).": "{{start}} から {{end}} まで警告でした（{{duration}}）。",
   "Needs fixing since {{start}} ({{duration}}).": "{{start}} から修正が必要です（{{duration}}）。",

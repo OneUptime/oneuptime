@@ -239,6 +239,18 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
+// Opens a finding's fold, where its fix and its guide are (#13560).
+const openFold: (row: HTMLElement) => void = (row: HTMLElement): void => {
+  const toggle: HTMLElement = within(row).getByTestId(
+    "installation-health-finding-fold-toggle",
+  );
+
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  act(() => {
+    toggle.click();
+  });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+};
 
 describe("live updates, tested from the Health page", () => {
   test("a moment after the card opens, it tests where every page opens its live updates", async () => {
@@ -284,6 +296,8 @@ describe("live updates, tested from the Health page", () => {
       expect(row).toHaveTextContent(
         "Have the proxy forward the Upgrade and Connection headers for /realtime/, as the proxy guide shows.",
       );
+      // The guide is in the fold, with the fix (#13560).
+      openFold(row);
       expect(
         within(row).getByRole("link", { name: "Read the guide" }),
       ).toHaveAttribute(
@@ -322,6 +336,7 @@ describe("live updates, tested from the Health page", () => {
         await startTheTest();
         await testFinds(LiveUpdatesCheckOutcome.WebSocketBlocked);
 
+        openFold(screen.getByTestId(BLOCKED_ROW));
         expect(
           within(screen.getByTestId(BLOCKED_ROW)).getByRole("link", {
             name: "Read the guide",

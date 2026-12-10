@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "지난 7일 동안 {{count}}회 더 발생",
   "Also seen {{count}} times in the last 7 days_one": "지난 7일 동안 1회 더 발생",
   "Cleared in the last 24 hours": "지난 24시간 동안 해결됨",
+  "How to fix": "수정 방법",
+  "What to do": "조치 방법",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "{{start}}부터 {{end}}까지 수정이 필요했습니다({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "{{start}}부터 {{end}}까지 경고였습니다({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "{{start}}부터 수정이 필요합니다({{duration}}).",

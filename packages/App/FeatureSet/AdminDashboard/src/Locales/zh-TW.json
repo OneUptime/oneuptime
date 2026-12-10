@@ -5788,6 +5788,8 @@
   "Also seen {{count}} times in the last 7 days": "過去 7 天內另出現過 {{count}} 次",
   "Also seen {{count}} times in the last 7 days_one": "過去 7 天內另出現過一次",
   "Cleared in the last 24 hours": "過去 24 小時內已解除",
+  "How to fix": "修正方式",
+  "What to do": "該怎麼做",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "從 {{start}} 到 {{end}} 需要修正（{{duration}}）。",
   "A warning from {{start}} to {{end}} ({{duration}}).": "從 {{start}} 到 {{end}} 為警告（{{duration}}）。",
   "Needs fixing since {{start}} ({{duration}}).": "自 {{start}} 起需要修正（{{duration}}）。",
