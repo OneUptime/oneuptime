@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "플래핑 기간(분)",
   "Is Flapping?": "플래핑 여부",
   "Notify On Episode Only": "에피소드로만 알림",
-  "Reopen Count": "다시 열린 횟수"
+  "Reopen Count": "다시 열린 횟수",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "최근 {{minutes}}분 동안 상태 변경 {{count}}회 이상"
 }

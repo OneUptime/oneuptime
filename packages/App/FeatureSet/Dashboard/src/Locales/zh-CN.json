@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "抖动检测窗口（分钟）",
   "Is Flapping?": "是否抖动？",
   "Notify On Episode Only": "仅按片段通知",
-  "Reopen Count": "重新打开次数"
+  "Reopen Count": "重新打开次数",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "过去 {{minutes}} 分钟内状态变更 {{count}} 次或更多"
 }

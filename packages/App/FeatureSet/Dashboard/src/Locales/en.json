@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "Flapping Window (Minutes)",
   "Is Flapping?": "Is Flapping?",
   "Notify On Episode Only": "Notify On Episode Only",
-  "Reopen Count": "Reopen Count"
+  "Reopen Count": "Reopen Count",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} or more status changes in the last {{minutes}} minutes"
 }

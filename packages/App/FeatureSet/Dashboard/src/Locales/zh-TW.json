@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "震盪偵測視窗（分鐘）",
   "Is Flapping?": "是否震盪？",
   "Notify On Episode Only": "僅依片段通知",
-  "Reopen Count": "重新開啟次數"
+  "Reopen Count": "重新開啟次數",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "過去 {{minutes}} 分鐘內狀態變更 {{count}} 次或更多"
 }

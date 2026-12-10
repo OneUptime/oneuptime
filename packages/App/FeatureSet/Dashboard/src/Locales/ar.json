@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "نافذة التذبذب (بالدقائق)",
   "Is Flapping?": "هل هي متذبذبة؟",
   "Notify On Episode Only": "الإشعار على الحلقة فقط",
-  "Reopen Count": "عدد مرات إعادة الفتح"
+  "Reopen Count": "عدد مرات إعادة الفتح",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} من تغييرات الحالة أو أكثر خلال آخر {{minutes}} دقيقة"
 }

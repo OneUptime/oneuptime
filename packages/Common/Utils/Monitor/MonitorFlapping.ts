@@ -8,6 +8,15 @@
  * Rows marked `isMonitoringOff` (monitoring toggled off or paused) are ignored
  * so pausing/resuming a monitor never registers as flapping. Adjacent rows
  * with the same status are collapsed so only real state transitions count.
+ *
+ * The rows are often the newest few of a monitor's timeline, read with a
+ * limit (the monitor overview reads 20). Counting n changes takes n + 1 rows,
+ * so a read that fills its limit with rows from inside the window has not
+ * seen the window's start: it cannot tell how many changes came before its
+ * oldest row. Given the read's limit (`rowLimit`), the result says so
+ * (`mayHaveMoreTransitions`), and the count is the least there were (#13529):
+ * a monitor that changed status 50 times in 30 minutes reads as "19 or more",
+ * never as 19.
  */
 
 import ObjectID from "../../Types/ObjectID";
@@ -33,6 +42,12 @@ export interface MonitorFlappingTimelineInput {
 export interface MonitorFlappingResult {
   isFlapping: boolean;
   transitionCount: number;
+  /*
+   * True when the rows filled the read's limit without reaching back past
+   * the window's start: older changes in the window were not read, so the
+   * window held at least transitionCount changes, maybe more.
+   */
+  mayHaveMoreTransitions: boolean;
   windowMinutes: number;
   thresholdTransitions: number;
   lastTransitionAt: Date | undefined;
@@ -71,11 +86,18 @@ export const detectMonitorFlapping: (data: {
   now?: Date | undefined;
   thresholdTransitions?: number | undefined;
   windowMinutes?: number | undefined;
+  /*
+   * The most rows the read that returned `rows` could return: rows that
+   * fill it may not be all there are. Left out, the rows are taken to be the
+   * monitor's whole history.
+   */
+  rowLimit?: number | undefined;
 }) => MonitorFlappingResult = (data: {
   rows: Array<MonitorFlappingTimelineInput>;
   now?: Date | undefined;
   thresholdTransitions?: number | undefined;
   windowMinutes?: number | undefined;
+  rowLimit?: number | undefined;
 }): MonitorFlappingResult => {
   const now: Date = data.now ?? new Date();
   const thresholdTransitions: number =
@@ -156,9 +178,26 @@ export const detectMonitorFlapping: (data: {
     }
   }
 
+  /*
+   * Rows that fill the read's limit may have older ones behind them. Every
+   * change in the window was still counted when the oldest row counted from
+   * started before the window: the status the window started in was read.
+   * Otherwise that row's own start may have been a change, and more may have
+   * come before it, so the count is the least there were.
+   */
+  const mayHaveOlderRows: boolean =
+    typeof data.rowLimit === "number" &&
+    Number.isInteger(data.rowLimit) &&
+    data.rowLimit >= 1 &&
+    data.rows.length >= data.rowLimit;
+  const oldestRowStartsAtMs: number | undefined = normalizedRows[0]?.startsAtMs;
+  const readsBackPastWindowStart: boolean =
+    oldestRowStartsAtMs !== undefined && oldestRowStartsAtMs < windowStartMs;
+
   return {
     isFlapping: transitionCount >= thresholdTransitions,
     transitionCount,
+    mayHaveMoreTransitions: mayHaveOlderRows && !readsBackPastWindowStart,
     windowMinutes,
     thresholdTransitions,
     lastTransitionAt,

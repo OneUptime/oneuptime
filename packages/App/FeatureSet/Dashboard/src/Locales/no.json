@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "Flapping-vindu (minutter)",
   "Is Flapping?": "Flapper?",
   "Notify On Episode Only": "Varsle kun på episoden",
-  "Reopen Count": "Antall gjenåpninger"
+  "Reopen Count": "Antall gjenåpninger",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} eller flere statusendringer de siste {{minutes}} minuttene"
 }

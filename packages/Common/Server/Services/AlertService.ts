@@ -2322,10 +2322,17 @@ export class Service extends ProjectReferencesService<Model> {
         createdStateLog: true,
         createdNotificationHeldAt: true,
         isCreatedAutomatically: true,
+        /*
+         * What grouping kept: its episode, and whether the episode's rule
+         * notifies on the episode instead of each alert - with the rule's
+         * name, which a take-over run after grouping gives in its feed
+         * (takeOverCreated, #13529).
+         */
         alertEpisodeId: true,
         alertEpisode: {
           _id: true,
           alertGroupingRule: {
+            name: true,
             suppressAlertNotifications: true,
           },
         },
@@ -2416,7 +2423,9 @@ export class Service extends ProjectReferencesService<Model> {
    *     failed paging step is not done: it throws, and the job runs again
    *     from it;
    *   - its incident rules leave an alert linked to an incident alone, and
-   *     grouping one that has an episode.
+   *     grouping one that has an episode. Whether that episode's rule skips
+   *     the alert's own pages, and the rule's name its feed gives then, are
+   *     read with the alert (#13529).
    *
    * Then the rest of its steps, as the job always runs them.
    */
@@ -2562,10 +2571,21 @@ export class Service extends ProjectReferencesService<Model> {
       }
     });
 
+    /*
+     * Grouped before this run - by the server that made it, which stopped
+     * before its pages, or by an earlier run of this job - the alert gets no
+     * answer from grouping now: the step below is done, or finds it in its
+     * episode. What grouping kept says what it decided: the alert's episode,
+     * and whether the episode's rule notifies on the episode instead of each
+     * alert, with the rule's name for the feed entry that says why the
+     * alert's pages were skipped (#13529).
+     */
     let suppressAlertNotifications: boolean = Boolean(
       createdItem.alertEpisode?.alertGroupingRule?.suppressAlertNotifications,
     );
-    let suppressedByRuleName: string | undefined = undefined;
+    let suppressedByRuleName: string | undefined = suppressAlertNotifications
+      ? createdItem.alertEpisode?.alertGroupingRule?.name || undefined
+      : undefined;
 
     await steps.run("grouping", async () => {
       if (isOngoing) {
