@@ -8,6 +8,7 @@ import EmailEventReader, {
   EmailDeliveryEvent,
 } from "../../FeatureSet/Notification/Services/EmailEvents/EmailEventReader";
 import EmailEventSignatures, {
+  EmailEventVerification,
   SENDGRID_SIGNATURE_HEADER,
   SENDGRID_TIMESTAMP_HEADER,
 } from "../../FeatureSet/Notification/Services/EmailEvents/EmailEventSignatures";
@@ -652,5 +653,126 @@ describe("what each mail service's events say", () => {
         },
       }).verified,
     ).toBe(false);
+  });
+
+  test("Resend verification accepts valid svix-* and webhook-* headers and refuses every failure with Resend or sender-neutral wording", () => {
+    const rawBody: string = '{"type":"email.delivered"}';
+    const now: Date = new Date("2026-12-10T10:00:00Z");
+    const timestamp: string = String(Math.floor(now.getTime() / 1000));
+    const validSignature: string = StandardWebhookSignature.sign({
+      secret: RESEND_SECRET,
+      messageId: "msg_resend_1",
+      timestamp,
+      body: rawBody,
+    });
+
+    expect(
+      EmailEventSignatures.verifyResend({
+        signingSecret: RESEND_SECRET,
+        headers: {
+          "svix-id": "msg_resend_1",
+          "svix-timestamp": timestamp,
+          "svix-signature": validSignature,
+        },
+        rawBody,
+        now,
+      }),
+    ).toEqual({ verified: true });
+
+    expect(
+      EmailEventSignatures.verifyResend({
+        signingSecret: RESEND_SECRET,
+        headers: {
+          "webhook-id": "msg_resend_1",
+          "webhook-timestamp": timestamp,
+          "webhook-signature": validSignature,
+        },
+        rawBody,
+        now,
+      }),
+    ).toEqual({ verified: true });
+
+    const failures: Array<{
+      result: EmailEventVerification;
+      expectedMessage: string;
+    }> = [
+      {
+        result: EmailEventSignatures.verifyResend({
+          signingSecret: RESEND_SECRET,
+          headers: {
+            "svix-id": "msg_resend_1",
+            "svix-timestamp": timestamp,
+            "svix-signature": "v1,bm90IGl0",
+          },
+          rawBody,
+          now,
+        }),
+        expectedMessage:
+          "The event's signature does not match the Resend signing secret saved under Settings > Emails.",
+      },
+      {
+        result: EmailEventSignatures.verifyResend({
+          signingSecret: "not-a-whsec-secret",
+          headers: {
+            "svix-id": "msg_resend_1",
+            "svix-timestamp": timestamp,
+            "svix-signature": validSignature,
+          },
+          rawBody,
+          now,
+        }),
+        expectedMessage:
+          'The Resend signing secret saved under Settings > Emails is not one: it starts with "whsec_". Copy it again from the webhook in Resend.',
+      },
+      {
+        result: EmailEventSignatures.verifyResend({
+          signingSecret: RESEND_SECRET,
+          headers: {},
+          rawBody,
+          now,
+        }),
+        expectedMessage:
+          "The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.",
+      },
+      {
+        result: EmailEventSignatures.verifyResend({
+          signingSecret: RESEND_SECRET,
+          headers: {
+            "svix-id": "msg_resend_1",
+            "svix-timestamp": "not-seconds",
+            "svix-signature": validSignature,
+          },
+          rawBody,
+          now,
+        }),
+        expectedMessage:
+          "The request's signature timestamp is not a number of seconds.",
+      },
+      {
+        result: EmailEventSignatures.verifyResend({
+          signingSecret: RESEND_SECRET,
+          headers: {
+            "svix-id": "msg_resend_1",
+            "svix-timestamp": timestamp,
+            "svix-signature": validSignature,
+          },
+          rawBody,
+          now: new Date(now.getTime() + 10 * 60 * 1000),
+        }),
+        expectedMessage:
+          "The request was signed more than five minutes from now. Check that this server's clock is right; a replayed request is refused this way too.",
+      },
+    ];
+
+    for (const failure of failures) {
+      expect(failure.result).toEqual({
+        verified: false,
+        message: failure.expectedMessage,
+      });
+
+      if (!failure.result.verified) {
+        expect(failure.result.message).not.toMatch(/huntress/i);
+      }
+    }
   });
 });
