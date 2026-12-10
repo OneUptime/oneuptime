@@ -19,6 +19,7 @@ import Redis from "../../Infrastructure/Redis";
 import EventLoopStalls, { EventLoopStall } from "../EventLoopStalls";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import { redactLogString } from "../LogRedaction";
 import MemoryUtil from "../Memory";
 import { getServerInstallKind } from "../ServerSetup/ServerInstallKind";
@@ -137,25 +138,12 @@ const within: <T>(promise: Promise<T>, ms: number) => Promise<T> = <T>(
   promise: Promise<T>,
   ms: number,
 ): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const timeout: Promise<T> = new Promise<T>(
-    (_resolve: (value: T) => void, reject: (reason: Error) => void) => {
-      timer = setTimeout(() => {
-        reject(new Error(`Valkey did not answer within ${ms} ms`));
-      }, ms);
-
-      // Never what keeps the process from exiting.
-      if (typeof (timer as NodeJS.Timeout).unref === "function") {
-        (timer as NodeJS.Timeout).unref();
-      }
+  return withTimeout({
+    what: "Valkey",
+    timeoutInMs: ms,
+    run: (): Promise<T> => {
+      return promise;
     },
-  );
-
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) {
-      clearTimeout(timer);
-    }
   });
 };
 

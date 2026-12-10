@@ -2,6 +2,7 @@ import Queue, { QueueName } from "./Queue";
 import { getQueueStateKey } from "./QueueHandover";
 import Redis from "./Redis";
 import logger from "../Utils/Logger";
+import { withTimeout as runWithTimeout } from "../Utils/Timeout";
 
 /*
  * WHETHER ANYTHING WORKS A QUEUE (#12927).
@@ -245,21 +246,12 @@ const withTimeout: <T>(promise: Promise<T>, ms: number) => Promise<T> = <T>(
   promise: Promise<T>,
   ms: number,
 ): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const timeout: Promise<never> = new Promise<never>(
-    (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
-      timer = setTimeout(() => {
-        reject(new Error(`Valkey did not answer within ${ms}\u00A0ms.`));
-      }, ms);
-      timer.unref?.();
+  return runWithTimeout({
+    what: "Valkey",
+    timeoutInMs: ms,
+    run: (): Promise<T> => {
+      return promise;
     },
-  );
-
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) {
-      clearTimeout(timer);
-    }
   });
 };
 

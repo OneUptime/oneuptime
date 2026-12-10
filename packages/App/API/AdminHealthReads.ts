@@ -1,5 +1,9 @@
 import logger from "Common/Server/Utils/Logger";
 import {
+  OperationTimeoutError,
+  withTimeout,
+} from "Common/Server/Utils/Timeout";
+import {
   InstallationHealthCheck,
   InstallationHealthSlowPing,
   InstallationHealthUncheckedFact,
@@ -42,13 +46,17 @@ export const INSTALLATION_HEALTH_PING_DEADLINE_IN_MS: number = 3 * 1000;
 export const INSTALLATION_HEALTH_READ_DEADLINE_IN_MS: number = 6 * 1000;
 
 // A read that did not answer within its deadline: which one, and the seconds it had.
-export class InstallationHealthDeadlineError extends Error {
+export class InstallationHealthDeadlineError extends OperationTimeoutError {
   public readonly seconds: number;
 
   public constructor(what: string, deadlineInMs: number) {
     const seconds: number = Math.max(1, Math.round(deadlineInMs / 1000));
 
-    super(`${what} did not answer within ${seconds} seconds.`);
+    super(
+      what,
+      deadlineInMs,
+      `${what} did not answer within ${seconds} seconds.`,
+    );
     this.name = "InstallationHealthDeadlineError";
     this.seconds = seconds;
   }
@@ -66,28 +74,14 @@ export async function withDeadline<T>(data: {
   deadlineInMs: number;
   read: (signal: AbortSignal) => Promise<T>;
 }): Promise<T> {
-  const controller: AbortController = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-  try {
-    return await Promise.race([
-      data.read(controller.signal),
-      new Promise<T>(
-        (_resolve: (value: T) => void, reject: (error: Error) => void) => {
-          timer = setTimeout(() => {
-            const error: InstallationHealthDeadlineError =
-              new InstallationHealthDeadlineError(data.what, data.deadlineInMs);
-
-            // The race is lost first, so it answers this, not the abort's own error.
-            reject(error);
-            controller.abort(error);
-          }, data.deadlineInMs);
-        },
-      ),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return await withTimeout({
+    what: data.what,
+    timeoutInMs: data.deadlineInMs,
+    run: data.read,
+    createTimeoutError: (what: string, timeoutInMs: number): Error => {
+      return new InstallationHealthDeadlineError(what, timeoutInMs);
+    },
+  });
 }
 
 // A datastore whose ping failed, and the error it met: why, said by its finding (#12767).

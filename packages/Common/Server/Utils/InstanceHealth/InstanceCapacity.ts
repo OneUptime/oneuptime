@@ -14,6 +14,7 @@ import {
   getClickhouseDiskSnapshots,
 } from "../AnalyticsDatabase/ClickhouseCapacity";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import { readTelemetryIngestSheddingSettingsFromEnv } from "../Telemetry/TelemetryIngestShedding";
 import { getRecentShedCount } from "../Telemetry/TelemetryWriterShedMetrics";
 import {
@@ -140,27 +141,13 @@ export async function withReadTimeout<T>(
   read: () => Promise<T>,
   timeoutMs: number = READ_TIMEOUT_MS,
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  try {
-    return await Promise.race([
-      read(),
-      new Promise<T>(
-        (_resolve: (value: T) => void, reject: (error: Error) => void) => {
-          timer = setTimeout(() => {
-            reject(
-              new Error(`${what} did not answer within ${timeoutMs}\u00A0ms.`),
-            );
-          }, timeoutMs);
-          timer.unref?.();
-        },
-      ),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
+  return await withTimeout({
+    what,
+    timeoutInMs: timeoutMs,
+    run: (): Promise<T> => {
+      return read();
+    },
+  });
 }
 
 /*

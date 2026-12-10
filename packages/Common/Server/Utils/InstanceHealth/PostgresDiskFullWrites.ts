@@ -4,6 +4,7 @@ import DatastoreFailures, {
 } from "../../Infrastructure/DatastoreFailure";
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import { getDatastoreErrorLine } from "./DatastoreErrorReadings";
 import PostgresDiskUtil, {
   InstallationHealthPostgresDiskFullWrite,
@@ -128,20 +129,15 @@ export default class PostgresDiskFullWrites {
     }
 
     let value: string | null;
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
 
     try {
-      value = await Promise.race([
-        client.get(POSTGRES_DISK_FULL_WRITE_KEY),
-        new Promise<never>(
-          (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-            timer = setTimeout(() => {
-              reject(new Error("Valkey did not answer in time"));
-            }, READ_TIMEOUT_MS);
-            timer.unref?.();
-          },
-        ),
-      ]);
+      value = await withTimeout({
+        what: "Valkey",
+        timeoutInMs: READ_TIMEOUT_MS,
+        run: (): Promise<string | null> => {
+          return client.get(POSTGRES_DISK_FULL_WRITE_KEY);
+        },
+      });
     } catch (err) {
       logger.debug(
         `PostgresDiskFullWrites: could not read the writes PostgreSQL refused for its disk: ${
@@ -149,10 +145,6 @@ export default class PostgresDiskFullWrites {
         }`,
       );
       return null;
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
     }
 
     const write: InstallationHealthPostgresDiskFullWrite | null =

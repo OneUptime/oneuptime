@@ -297,7 +297,7 @@ describe("a process of the App image says it runs", () => {
     await expect(recording).resolves.toBeUndefined();
     expect(logger.debug).toHaveBeenCalledWith(
       expect.stringContaining(
-        `did not answer in ${FLEET_PROCESS_WRITE_TIMEOUT_MS / 1000} seconds`,
+        `Valkey did not answer within ${FLEET_PROCESS_WRITE_TIMEOUT_MS}\u00A0ms.`,
       ),
     );
 
