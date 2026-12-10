@@ -78,19 +78,14 @@ const JEST_PACKAGES = [
 ];
 
 const PACKAGES = [
-  { directory: "packages/App", config: "jest.config.json", environments: [] },
+  { directory: "packages/App", environments: [] },
   // Common's suites run in jsdom (Tests/Utils/TimezoneEnvironment.js).
-  {
-    directory: "packages/Common",
-    config: "jest.config.json",
-    environments: ["jest-environment-jsdom"],
-  },
+  { directory: "packages/Common", environments: ["jest-environment-jsdom"] },
   /*
    * ee's two projects: "server" in node, "ui" in Common's environment, which
-   * loads Common's jsdom (checked above). Its config is a module: it derives
-   * the ui project from Common's config when it loads.
+   * loads Common's jsdom (checked above).
    */
-  { directory: "ee", config: "jest.config.js", environments: [] },
+  { directory: "ee", environments: [] },
 ];
 
 function readJson(file) {
@@ -98,15 +93,17 @@ function readJson(file) {
 }
 
 /*
- * A package's jest config, as jest reads it: a JSON file, or a CommonJS
- * module's exports. With `projects`, as ee's has, workerIdleMemoryLimit is
- * read at the top level only, as every global option is.
+ * A package's jest config, as jest finds it: jest.config.js before
+ * jest.config.json. ee's is a CommonJS module, which derives its ui project
+ * from Common's config as it loads. With `projects`, as ee's has, jest reads
+ * workerIdleMemoryLimit at the top level only, as every global option.
  */
-function readJestConfig(directory, file) {
-  if (file.endsWith(".json")) {
-    return readJson(`${directory}/${file}`);
+function readJestConfig(directory) {
+  const moduleFile = path.join(REPO_ROOT, directory, "jest.config.js");
+  if (fs.existsSync(moduleFile)) {
+    return require(moduleFile);
   }
-  return require(path.join(REPO_ROOT, directory, file));
+  return readJson(`${directory}/jest.config.json`);
 }
 
 // The major a version ("29.7.0") or a range of one ("^29.7.0") names.
@@ -186,50 +183,47 @@ describe("workerIdleMemoryLimit's reading", () => {
   });
 });
 
-describe.each(PACKAGES)(
-  "$directory's jest",
-  ({ directory, config: configFile, environments }) => {
-    const manifest = readJson(`${directory}/package.json`);
-    const lock = readJson(`${directory}/package-lock.json`).packages;
-    const config = readJestConfig(directory, configFile);
-    const script = (manifest.scripts || {}).test;
-    const devDependencies = manifest.devDependencies || {};
+describe.each(PACKAGES)("$directory's jest", ({ directory, environments }) => {
+  const manifest = readJson(`${directory}/package.json`);
+  const lock = readJson(`${directory}/package-lock.json`).packages;
+  const config = readJestConfig(directory);
+  const script = (manifest.scripts || {}).test;
+  const devDependencies = manifest.devDependencies || {};
 
-    test("is jest 29 or later, as package.json asks, with ts-jest of the same major", () => {
-      const jest = majorOf(devDependencies.jest);
-      expect(jest).toBeGreaterThanOrEqual(FIRST_JEST_WITH_THE_LIMIT);
-      expect({ "ts-jest": majorOf(devDependencies["ts-jest"]) }).toEqual({
-        "ts-jest": jest,
-      });
+  test("is jest 29 or later, as package.json asks, with ts-jest of the same major", () => {
+    const jest = majorOf(devDependencies.jest);
+    expect(jest).toBeGreaterThanOrEqual(FIRST_JEST_WITH_THE_LIMIT);
+    expect({ "ts-jest": majorOf(devDependencies["ts-jest"]) }).toEqual({
+      "ts-jest": jest,
     });
+  });
 
-    test("installs jest 29 or later, and every jest package a test runs on of the same major", () => {
-      const jest = majorOf((lock["node_modules/jest"] || {}).version);
-      expect(jest).toBeGreaterThanOrEqual(FIRST_JEST_WITH_THE_LIMIT);
+  test("installs jest 29 or later, and every jest package a test runs on of the same major", () => {
+    const jest = majorOf((lock["node_modules/jest"] || {}).version);
+    expect(jest).toBeGreaterThanOrEqual(FIRST_JEST_WITH_THE_LIMIT);
 
-      const installed = {};
-      const expected = {};
-      for (const name of [...JEST_PACKAGES, ...environments, "ts-jest"]) {
-        installed[name] = majorOf((lock[`node_modules/${name}`] || {}).version);
-        expected[name] = jest;
-      }
-      expect(installed).toEqual(expected);
+    const installed = {};
+    const expected = {};
+    for (const name of [...JEST_PACKAGES, ...environments, "ts-jest"]) {
+      installed[name] = majorOf((lock[`node_modules/${name}`] || {}).version);
+      expected[name] = jest;
+    }
+    expect(installed).toEqual(expected);
+  });
+
+  test("restarts a worker whose heap is past a set size, leaving 2 GiB of its ceiling for the next file", () => {
+    const ceiling = heapCeilingOf(script);
+    const limit = limitInBytes(config.workerIdleMemoryLimit);
+
+    expect({ ceiling: ceiling !== null, limit: limit !== null }).toEqual({
+      ceiling: true,
+      limit: true,
     });
+    expect(limit).toBeLessThanOrEqual(ceiling - ROOM_FOR_ONE_FILE);
+  });
 
-    test("restarts a worker whose heap is past a set size, leaving 2 GiB of its ceiling for the next file", () => {
-      const ceiling = heapCeilingOf(script);
-      const limit = limitInBytes(config.workerIdleMemoryLimit);
-
-      expect({ ceiling: ceiling !== null, limit: limit !== null }).toEqual({
-        ceiling: true,
-        limit: true,
-      });
-      expect(limit).toBeLessThanOrEqual(ceiling - ROOM_FOR_ONE_FILE);
-    });
-
-    test("runs its tests on jest's worker pool, where the limit applies", () => {
-      expect(script).toMatch(/(^|\s)--maxWorkers=\d+(\s|$)/);
-      expect(script).not.toMatch(/(^|\s)(--runInBand|-i)(\s|$)/);
-    });
-  },
-);
+  test("runs its tests on jest's worker pool, where the limit applies", () => {
+    expect(script).toMatch(/(^|\s)--maxWorkers=\d+(\s|$)/);
+    expect(script).not.toMatch(/(^|\s)(--runInBand|-i)(\s|$)/);
+  });
+});
