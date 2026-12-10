@@ -19,7 +19,8 @@
  * default of 5 seconds (#6382). Tests/Server/JestConfig.test.ts keeps every
  * option where Jest reads it.
  *
- * Run it with ee's own jest 28.1.3 (node_modules/.bin/jest), never the repo
+ * Run it with ee's own jest 29 (node_modules/.bin/jest), on the major
+ * packages/Common runs (Tests/Server/ModuleShape.test.ts), never the repo
  * root's jest 30.
  *
  * This file is CommonJS: ee/package.json deliberately has no "type" field (the
@@ -40,14 +41,21 @@ const ADMIN_DASHBOARD_SRC_DIR = path.join(
   "src",
 );
 
-const TS_JEST_GLOBALS = {
-  "ts-jest": {
-    tsconfig: path.join(EE_DIR, "tsconfig.json"),
+/*
+ * ts-jest and its options, given with the transform as ts-jest 29 asks (its
+ * options under `globals` are deprecated), as App's and Common's are. A
+ * tsconfig of compiler options is laid over the tsconfig.json ts-jest finds
+ * from the project's rootDir: ee/tsconfig.json, for both projects. With
+ * isolatedModules jest only transpiles: ee's own `tsc -p tsconfig.json` is the
+ * type check.
+ */
+const TS_JEST_TRANSFORM = [
+  "ts-jest",
+  {
+    tsconfig: { isolatedModules: true },
     babelConfig: false,
-    // ee's own `tsc -p tsconfig.json` is the type check; jest only transpiles.
-    isolatedModules: true,
   },
-};
+];
 
 const MODULE_PATHS = [
   path.join(EE_DIR, "node_modules"),
@@ -159,8 +167,7 @@ module.exports = {
       testPathIgnorePatterns: ["/node_modules/", "/build/"],
       modulePathIgnorePatterns: ["<rootDir>/build/"],
       moduleFileExtensions: ["ts", "tsx", "js", "json"],
-      transform: { "^.+\\.(ts|tsx)$": "ts-jest" },
-      globals: TS_JEST_GLOBALS,
+      transform: { "^.+\\.(ts|tsx)$": TS_JEST_TRANSFORM },
       moduleNameMapper: { ...ANCHORED_CORE_MAPPERS },
       modulePaths: MODULE_PATHS,
     },
@@ -176,9 +183,8 @@ module.exports = {
       testPathIgnorePatterns: ["/node_modules/", "/build/"],
       modulePathIgnorePatterns: ["<rootDir>/build/"],
       moduleFileExtensions: ["ts", "tsx", "js", "json"],
-      transform: { "^.+\\.(ts|tsx)$": "ts-jest" },
+      transform: { "^.+\\.(ts|tsx)$": TS_JEST_TRANSFORM },
       transformIgnorePatterns: commonJestConfig.transformIgnorePatterns || [],
-      globals: TS_JEST_GLOBALS,
       moduleNameMapper: deriveUiModuleNameMapper(commonJestConfig),
       modulePaths: MODULE_PATHS,
     },

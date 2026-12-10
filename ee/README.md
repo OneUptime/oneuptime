@@ -271,7 +271,7 @@ feature list must keep `sso` while those releases are supported.
 ## Working on `ee/`
 
 `ee/` has its own `package.json`, on the same jest major as `packages/Common`
-(28 today; `Tests/Server/ModuleShape.test.ts` checks they match). It links
+(29 today; `Tests/Server/ModuleShape.test.ts` checks they match). It links
 `packages/Common` and `packages/App` with `file:` dependencies, so install those
 two packages first:
 
