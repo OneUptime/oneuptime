@@ -26,7 +26,11 @@
  *   - fail=owner-add   every owner the postmortem's Add owners list adds is
  *                      refused, as the server refuses a second row for an
  *                      owner
- *   - lang=de          the Dashboard's German words
+ *   - lang=de          the Dashboard's German words; lang=fa its Persian
+ *                      ones, the page right to left
+ *   - note=rich        the postmortem written with every kind of block it
+ *                      holds - a table, tasks, code, a quote, a link, a
+ *                      picture - so its printout shows them all (#13585)
  *   - theme=dark       dark mode (set before the bundle by server.js)
  *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
  *                      shows, and he types a sentence into it (#12070)
@@ -57,6 +61,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import PostmortemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Postmortems";
 import IncidentPostmortemPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
@@ -120,7 +125,9 @@ const templateCount = Math.min(
   2,
   Math.max(0, Number(params.get("templates") ?? 2)),
 );
-const language = params.get("lang") === "de" ? "de" : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 let failNextMove = params.get("fail") === "move";
 const failOwnerAdds = params.get("fail") === "owner-add";
 const isOwnedByNobody = params.get("owners") === "none";
@@ -365,7 +372,7 @@ const TEAMS = [
   }),
 ];
 
-const NOTE = `## Summary
+const PLAIN_NOTE = `## Summary
 
 The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about 4% of customers.
 
@@ -373,6 +380,39 @@ The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 
 
 1. Alert at 80% disk usage instead of 95%.
 2. Automate WAL archiving to object storage.`;
+
+const RICH_NOTE = `## Summary
+
+The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about **4% of customers**. The [runbook](https://runbooks.acme.test/postgres-disk) has the steps that brought it back.
+
+## Timeline
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 09:12 | The primary's disk filled up, and writes failed. |
+| 09:16 | Alice Smith acknowledged the page. |
+| 09:35 | Old WAL files were removed, and writes recovered. |
+
+## Root cause
+
+WAL archiving had failed since the bucket's credentials were rotated, so WAL files piled up on the primary:
+
+![Disk usage on the primary, 08:00 to 10:00 UTC](/pictures/disk-usage.svg)
+
+\`\`\`
+LOG:  archive command failed with exit code 1
+DETAIL:  The failed archive command was: wal-g wal-push /var/lib/postgresql/16/main/pg_wal/000000010000000A000000F3 --config /etc/wal-g/config.json
+\`\`\`
+
+> The 95% disk alert went to a channel nobody watches at night.
+
+## Action items
+
+- [x] Alert at 80% disk usage instead of 95%.
+- [ ] Automate WAL archiving to object storage.
+- [ ] Page the on-call engineer, not a channel, for disk alerts.`;
+
+const NOTE = params.get("note") === "rich" ? RICH_NOTE : PLAIN_NOTE;
 
 function incident(number, fields) {
   const postmortemStatus = statusNumbered(fields.statusNumber);
@@ -1034,15 +1074,18 @@ API.get = async () => {
  * turned off, as the Dashboard's own setup does.
  */
 /*
- * English, the fallback, is in the bundle; German is a chunk of its own,
- * loaded only by a page drawn in that language, as the Dashboard loads a
- * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
- * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
- * they were parsed on every page load of every test (#8366).
+ * English, the fallback, is in the bundle; German and Persian are chunks
+ * of their own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
  */
 const LOCALE_LOADERS = {
   de: () => {
     return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
   },
 };
 
@@ -1060,7 +1103,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
+// <html lang>, and Persian right to left, as production's followLanguageForPage sets them.
+setPageLanguage(language);
 
 // ---- the pages ---------------------------------------------------------------
 

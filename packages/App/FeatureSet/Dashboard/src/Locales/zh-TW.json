@@ -69985,5 +69985,6 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "為 {{domain}} 上傳的 SSL 憑證將於 {{time}} 到期。請在那之前上傳續約後的憑證，否則儀表板 {{dashboard}} 將無法透過 HTTPS 在此網域上開啟。",
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "為 {{domain}} 上傳的 SSL 憑證將於 {{time}} 到期。請在那之前上傳續約後的憑證，否則表單 {{form}} 將無法透過 HTTPS 在此網域上開啟。",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 無法透過 HTTPS 開啟儀表板 {{dashboard}}：為它上傳的 SSL 憑證已於 {{time}} 到期。請上傳續約後的憑證。",
-  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 無法透過 HTTPS 開啟表單 {{form}}：為它上傳的 SSL 憑證已於 {{time}} 到期。請上傳續約後的憑證。"
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 無法透過 HTTPS 開啟表單 {{form}}：為它上傳的 SSL 憑證已於 {{time}} 到期。請上傳續約後的憑證。",
+  "Print or Save as PDF": "列印或另存為 PDF"
 }

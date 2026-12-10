@@ -9,7 +9,11 @@ import {
   PostmortemTimelineEvent,
 } from "./PostmortemDocumentContent";
 import PostmortemHistoryModal from "./PostmortemHistoryModal";
-import PostmortemKeyFactsStrip from "./PostmortemKeyFactsStrip";
+import PostmortemKeyFactsStrip, {
+  getShownPostmortemKeyFacts,
+  ShownPostmortemKeyFact,
+} from "./PostmortemKeyFactsStrip";
+import { PostmortemPrintout } from "./PostmortemPrintout";
 import {
   getPostmortemSlashCommands,
   STANDARD_SECTIONS,
@@ -25,6 +29,9 @@ import usePostmortemFullScreen, {
   getReadingAnchor,
   PostmortemFullScreen,
 } from "./usePostmortemFullScreen";
+import usePostmortemPrinting, {
+  PostmortemPrinting,
+} from "./usePostmortemPrinting";
 import {
   PostmortemIncidentFacts,
   PostmortemIncidentNote,
@@ -36,7 +43,10 @@ import PostmortemMoreMenu, {
   FULL_SCREEN,
   INSERT_INCIDENT_TIMELINE,
 } from "../PostmortemMoreMenu";
-import { GENERATE_WITH_AI } from "../PostmortemEmptyState";
+import {
+  GENERATE_WITH_AI,
+  POSTMORTEM_EMPTY_TITLE,
+} from "../PostmortemEmptyState";
 import {
   PostmortemTemplateOption,
   toAITemplates,
@@ -126,7 +136,11 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import { PostmortemDocumentRefusal } from "Common/Types/Realtime/PostmortemDocumentMessages";
 import { markdownToDocument } from "Common/Utils/CollaborativeDocument/MarkdownToDocument";
-import { yDocToMarkdown } from "Common/Utils/CollaborativeDocument/DocumentYjs";
+import { DocumentNode } from "Common/Utils/CollaborativeDocument/DocumentJson";
+import {
+  yDocToDocument,
+  yDocToMarkdown,
+} from "Common/Utils/CollaborativeDocument/DocumentYjs";
 import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
@@ -591,6 +605,61 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
     return props.facts.incident?.postmortemNote || "";
   };
 
+  // What the postmortem says, as data: from where getMarkdown reads it.
+  const getDocument: () => DocumentNode = (): DocumentNode => {
+    if (session && syncState?.hasLoaded) {
+      return yDocToDocument(session.document);
+    }
+
+    return markdownToDocument(props.facts.incident?.postmortemNote || "");
+  };
+
+  // The incident's number as it is named: "INC-42", or "#42".
+  const incidentNumber: string =
+    props.facts.incident?.incidentNumberWithPrefix ||
+    (props.facts.incident?.incidentNumber
+      ? `#${props.facts.incident.incidentNumber}`
+      : "");
+
+  /*
+   * The postmortem printed, or saved as a PDF (#13585): what it says when it
+   * prints, under the incident's name and the facts above it on its card.
+   */
+  const printing: PostmortemPrinting = usePostmortemPrinting(
+    (): PostmortemPrintout => {
+      const postmortem: string = translate(POSTMORTEM_TITLE);
+      const incidentTitle: string = props.facts.incident?.title?.trim() || "";
+      const isWritten: (part: string) => boolean = (part: string): boolean => {
+        return part.trim() !== "";
+      };
+
+      return {
+        eyebrow: formatInline(
+          [postmortem, incidentNumber].filter(isWritten),
+          translator,
+        ),
+        title: incidentTitle || incidentNumber || postmortem,
+        facts: getShownPostmortemKeyFacts({
+          facts: props.facts,
+          translator: translator,
+        }).map((fact: ShownPostmortemKeyFact) => {
+          return {
+            id: fact.id,
+            label: translate(fact.label),
+            value: fact.text,
+            color: fact.color?.toString(),
+          };
+        }),
+        document: getDocument(),
+        emptyText: translate(POSTMORTEM_EMPTY_TITLE),
+        documentTitle: formatInline(
+          [postmortem, incidentNumber, incidentTitle].filter(isWritten),
+          translator,
+        ),
+      };
+    },
+  );
+
   const showError: (whatFailed: string, err: unknown) => void = (
     whatFailed: string,
     err: unknown,
@@ -959,6 +1028,7 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
       }}
       onCopyMarkdown={copyMarkdown}
       onDownloadMarkdown={downloadMarkdown}
+      onPrint={printing.print}
       isFullScreen={isFullScreen}
       onToggleFullScreen={isFullScreen ? fullScreen.exit : fullScreen.enter}
     />
@@ -995,15 +1065,11 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
 
   // The incident it is the postmortem of, named in the bar while the page's own header is out of sight.
   const incidentName: string = formatInline(
-    [
-      props.facts.incident?.incidentNumberWithPrefix ||
-        (props.facts.incident?.incidentNumber
-          ? `#${props.facts.incident.incidentNumber}`
-          : ""),
-      props.facts.incident?.title || "",
-    ].filter((part: string): boolean => {
-      return part.trim() !== "";
-    }),
+    [incidentNumber, props.facts.incident?.title || ""].filter(
+      (part: string): boolean => {
+        return part.trim() !== "";
+      },
+    ),
     translator,
   );
 

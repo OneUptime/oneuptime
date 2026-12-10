@@ -725,6 +725,16 @@ const POSTMORTEM_WORKSPACE: string = readDashboardSource(
 const POSTMORTEM_KEY_FACTS: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemKeyFactsStrip.tsx",
 );
+// The postmortem printed, or saved as a PDF (#13585).
+const POSTMORTEM_PRINTING: string = readDashboardSource(
+  "Components/Postmortem/Document/usePostmortemPrinting.ts",
+);
+const POSTMORTEM_PRINTOUT: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemPrintout.ts",
+);
+const POSTMORTEM_PRINTOUT_CSS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemPrintout.css",
+);
 const POSTMORTEM_SLASH_COMMANDS: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemSlashCommands.ts",
 );
@@ -5175,7 +5185,7 @@ describe("a postmortem's version history", () => {
     );
   });
 
-  it("copies or downloads the postmortem as Markdown from the same ⋯ as Version History, for anyone who reads it", () => {
+  it("copies or downloads the postmortem as Markdown, or prints it, from the same ⋯ as Version History, for anyone who reads it", () => {
     const header: string = compact(
       between(
         POSTMORTEM_WORKSPACE,
@@ -5216,8 +5226,58 @@ describe("a postmortem's version history", () => {
     expect(POSTMORTEM_WORKSPACE).toContain(
       "? `incident-${number}-postmortem.md`",
     );
+
+    // Print or Save as PDF: the browser's print dialog, from the same ⋯ (#13585).
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "PRINT_OR_SAVE_AS_PDF",
+      "Print or Save as PDF",
+    );
+    expect(header).toContain("onPrint={printing.print}");
+    expect(POSTMORTEM_MORE_MENU).toContain("if (props.onPrint) {");
+    expect(compact(POSTMORTEM_MORE_MENU)).toContain(
+      compact("text={PRINT_OR_SAVE_AS_PDF}\n        icon={IconProp.Printer}"),
+    );
+    // It opens the browser's own print dialog, once the postmortem's pictures are in.
+    expect(compact(POSTMORTEM_PRINTING)).toContain(
+      compact(
+        "afterPicturesCome({\n      addresses: getPrintedPictures(getPrintoutRef.current().document),",
+      ),
+    );
+    expect(compact(POSTMORTEM_PRINTING)).toContain(
+      compact("if (isOpenRef.current) {\n          window.print();\n        }"),
+    );
+    /*
+     * The browser's own Print (Ctrl+P, ⌘P on a Mac) prints the same: the
+     * browser says before it prints and after, whichever opened its dialog.
+     */
+    expect(POSTMORTEM_PRINTING).toContain(
+      'window.addEventListener("beforeprint", putIn);',
+    );
+    expect(POSTMORTEM_PRINTING).toContain(
+      'window.addEventListener("afterprint", takeAway);',
+    );
+    // The postmortem alone: the incident's name, the facts on its card, then what it says.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "facts: getShownPostmortemKeyFacts({\n          facts: props.facts,\n          translator: translator,\n        })",
+      ),
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain("document: getDocument(),");
+    expect(POSTMORTEM_PRINTOUT).toContain(
+      'create(page, "h1", "postmortem-printout-title", printout.title)',
+    );
+    // Without its comments: their highlight is a mark the printout draws no element for.
+    expect(POSTMORTEM_PRINTOUT).not.toContain("DocumentMarkType.Comment");
+    expect(between(POSTMORTEM_PRINTOUT, "const MARK_TAGS", "];")).not.toContain(
+      "Comment",
+    );
+    // Everything else in the page is off the paper while it prints.
+    expect(POSTMORTEM_PRINTOUT_CSS).toContain(
+      "html.postmortem-printing body > :not(.postmortem-printout) {\n    display: none !important;",
+    );
     expect(history).toContain(
-      "To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.",
+      "To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`, and **Print or Save as PDF** opens your browser's print dialog, where you can print it or save it as a PDF. Only the postmortem is printed: the incident's name and the facts it is written from, then what it says, without its comments. Printing the page from your browser, with Ctrl+P (⌘P on a Mac), prints the same. Anyone who can read the postmortem can do all three.",
     );
   });
 
