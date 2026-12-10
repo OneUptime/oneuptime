@@ -1,8 +1,10 @@
 import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import Redis from "../../../../Server/Infrastructure/Redis";
 import MonitorHeartbeatState, {
   HeartbeatKind,
   HeartbeatWrite,
 } from "../../../../Server/Utils/Monitor/MonitorHeartbeatState";
+import { SpyInstance } from "jest-mock";
 import {
   CheckOn,
   CriteriaFilter,
@@ -472,14 +474,24 @@ describe("skipping an evaluation that would judge what the last one did", () => 
     kind?: HeartbeatKind;
     monitor?: ObjectID;
   }): Promise<boolean> {
-    return await MonitorHeartbeatState.canSkipEvaluation({
-      kind: values.kind || HeartbeatKind.IncomingRequest,
-      monitorId: values.monitor || monitorId,
-      receivedAt: values.receivedAt || ARRIVED_AT,
-      monitorSteps: values.monitorSteps || HEARTBEAT_STEPS,
-      monitorStatusId: values.monitorStatusId || ONLINE,
-      now: values.now,
-    });
+    const targetMonitorId: ObjectID = values.monitor || monitorId;
+    const kind: HeartbeatKind = values.kind || HeartbeatKind.IncomingRequest;
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
+        kind: kind,
+        evaluations: [
+          {
+            kind: kind,
+            monitorId: targetMonitorId,
+            receivedAt: values.receivedAt || ARRIVED_AT,
+            monitorSteps: values.monitorSteps || HEARTBEAT_STEPS,
+            monitorStatusId: values.monitorStatusId || ONLINE,
+            now: values.now,
+          },
+        ],
+      });
+
+    return skippable.has(targetMonitorId.toString().toLowerCase());
   }
 
   test("the same arrival, criteria and status, inside the window: skipped", async () => {
@@ -587,6 +599,133 @@ describe("skipping an evaluation that would judge what the last one did", () => 
 
     await expect(canSkip({ now: minutesAfterArrival(1) })).resolves.toBe(false);
     await expect(evaluated()).resolves.toBeUndefined();
+  });
+
+  test("an empty batch returns empty without reading Redis", async () => {
+    const getStringSpy: SpyInstance<typeof GlobalCache.getString> = jest.spyOn(
+      GlobalCache,
+      "getString",
+    );
+    const getStringsSpy: SpyInstance<typeof GlobalCache.getStrings> =
+      jest.spyOn(GlobalCache, "getStrings");
+
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
+        kind: HeartbeatKind.IncomingRequest,
+        evaluations: [],
+      });
+
+    expect(skippable.size).toBe(0);
+    expect(getStringSpy).not.toHaveBeenCalled();
+    expect(getStringsSpy).not.toHaveBeenCalled();
+  });
+
+  test("batches a mixed page with one pipelined MGET when Redis is connected and skips only unchanged in-window monitors", async () => {
+    const skippableId: ObjectID = ObjectID.generate();
+    const expiredWindowId: ObjectID = ObjectID.generate();
+    const changedStatusId: ObjectID = ObjectID.generate();
+    const unevaluatedId: ObjectID = ObjectID.generate();
+
+    for (const id of [skippableId, expiredWindowId, changedStatusId]) {
+      await MonitorHeartbeatState.markEvaluated({
+        kind: HeartbeatKind.IncomingRequest,
+        monitorId: id,
+        receivedAt: ARRIVED_AT,
+        monitorSteps: HEARTBEAT_STEPS,
+        monitorStatusId: ONLINE,
+      });
+    }
+
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    const getStringsSpy: SpyInstance<typeof GlobalCache.getStrings> = jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockImplementation(
+        async (
+          namespace: string,
+          keys: Array<string>,
+        ): Promise<Array<string | null>> => {
+          return keys.map((key: string): string | null => {
+            return redis.get(`${namespace}-${key}`) ?? null;
+          });
+        },
+      );
+    const getStringSpy: SpyInstance<typeof GlobalCache.getString> = jest.spyOn(
+      GlobalCache,
+      "getString",
+    );
+    getStringSpy.mockClear();
+
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
+        kind: HeartbeatKind.IncomingRequest,
+        evaluations: [
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: skippableId,
+            receivedAt: ARRIVED_AT,
+            monitorSteps: HEARTBEAT_STEPS,
+            monitorStatusId: ONLINE,
+            now: minutesAfterArrival(2),
+          },
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: expiredWindowId,
+            receivedAt: ARRIVED_AT,
+            monitorSteps: HEARTBEAT_STEPS,
+            monitorStatusId: ONLINE,
+            now: minutesAfterArrival(5),
+          },
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: changedStatusId,
+            receivedAt: ARRIVED_AT,
+            monitorSteps: HEARTBEAT_STEPS,
+            monitorStatusId: OFFLINE,
+            now: minutesAfterArrival(2),
+          },
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: unevaluatedId,
+            receivedAt: ARRIVED_AT,
+            monitorSteps: HEARTBEAT_STEPS,
+            monitorStatusId: ONLINE,
+            now: minutesAfterArrival(2),
+          },
+        ],
+      });
+
+    expect(Array.from(skippable)).toEqual([
+      skippableId.toString().toLowerCase(),
+    ]);
+    // One MGET for the 3 in-window candidates (expiredWindowId filtered before Redis).
+    expect(getStringsSpy).toHaveBeenCalledTimes(1);
+    expect(getStringsSpy.mock.calls[0]![1]).toHaveLength(3);
+    expect(getStringSpy).not.toHaveBeenCalled();
+  });
+
+  test("a failing pipelined MGET skips nothing and never throws", async () => {
+    await evaluated();
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockRejectedValue(new Error("Redis MGET failed"));
+
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
+        kind: HeartbeatKind.IncomingRequest,
+        evaluations: [
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId,
+            receivedAt: ARRIVED_AT,
+            monitorSteps: HEARTBEAT_STEPS,
+            monitorStatusId: ONLINE,
+            now: minutesAfterArrival(1),
+          },
+        ],
+      });
+
+    expect(skippable.size).toBe(0);
   });
 });
 
