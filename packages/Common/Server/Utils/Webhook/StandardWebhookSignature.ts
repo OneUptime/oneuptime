@@ -3,7 +3,7 @@ import crypto from "crypto";
 /*
  * SIGNED WEBHOOKS IN THE SVIX / STANDARD WEBHOOKS FORMAT.
  *
- * Huntress delivers its webhooks through Svix, which signs every request
+ * Svix (used by senders such as Huntress and Resend) signs every request
  * the way the Standard Webhooks specification (standardwebhooks.com)
  * describes:
  *
@@ -22,9 +22,8 @@ import crypto from "crypto";
  * "whsec_" prefix taken off, base64-decoded.
  *
  * A signature is only accepted for a timestamp within five minutes of now,
- * either way, so a captured request cannot be replayed later. Svix signs
- * each retry afresh, so a delivery Huntress retries hours later still
- * verifies.
+ * either way, so a captured request cannot be replayed later. Senders sign
+ * each retry afresh, so a delivery retried hours later still verifies.
  */
 
 export const STANDARD_WEBHOOK_TOLERANCE_IN_SECONDS: number = 5 * 60;
@@ -159,13 +158,17 @@ export default class StandardWebhookSignature {
 
   /*
    * Whether a request was signed with `secret`. The body is the request's
-   * raw text. `now` is only for tests.
+   * raw text. `now` is only for tests. Pass `senderName` (for example
+   * "Huntress") when a signature mismatch should tell the reader which
+   * sender to copy the signing secret from again; without it, every failure
+   * message names no sender.
    */
   public static verify(data: {
     secret: string;
     headers: StandardWebhookHeaders;
     body: string;
     now?: Date | undefined;
+    senderName?: string | undefined;
   }): StandardWebhookVerification {
     const headers: StandardWebhookHeaders = data.headers;
 
@@ -244,11 +247,14 @@ export default class StandardWebhookSignature {
       }
     }
 
+    const senderName: string = (data.senderName || "").trim();
+
     return {
       verified: false,
       failure: StandardWebhookFailure.SignatureMismatch,
-      message:
-        "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
+      message: senderName
+        ? `The request's signature does not match the signing secret. Copy the endpoint's signing secret from ${senderName} again.`
+        : "The request's signature does not match the signing secret. Copy the endpoint's signing secret again.",
     };
   }
 
