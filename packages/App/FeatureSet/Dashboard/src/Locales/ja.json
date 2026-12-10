@@ -69981,5 +69981,9 @@
   "Is Flapping?": "フラッピング中か",
   "Notify On Episode Only": "エピソードのみで通知",
   "Reopen Count": "再オープン回数",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "直近 {{minutes}} 分間に {{count}} 回以上のステータス変更"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "直近 {{minutes}} 分間に {{count}} 回以上のステータス変更",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "{{domain}} 用にアップロードされた SSL 証明書は {{time}} に有効期限が切れます。それまでに更新した証明書をアップロードしないと、ダッシュボード {{dashboard}} はこのドメインで HTTPS で開けなくなります。",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "{{domain}} 用にアップロードされた SSL 証明書は {{time}} に有効期限が切れます。それまでに更新した証明書をアップロードしないと、フォーム {{form}} はこのドメインで HTTPS で開けなくなります。",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} ではダッシュボード {{dashboard}} を HTTPS で開けません: このドメイン用にアップロードされた SSL 証明書は {{time}} に有効期限が切れました。更新した証明書をアップロードしてください。",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} ではフォーム {{form}} を HTTPS で開けません: このドメイン用にアップロードされた SSL 証明書は {{time}} に有効期限が切れました。更新した証明書をアップロードしてください。"
 }

@@ -69981,5 +69981,9 @@
   "Is Flapping?": "در حال نوسان است؟",
   "Notify On Episode Only": "اعلان فقط روی اپیزود",
   "Reopen Count": "تعداد بازگشایی‌ها",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} تغییر وضعیت یا بیشتر در {{minutes}} دقیقه گذشته"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} تغییر وضعیت یا بیشتر در {{minutes}} دقیقه گذشته",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "گواهی SSL بارگذاری‌شده برای {{domain}} در {{time}} منقضی می‌شود. پیش از آن یک گواهی تمدیدشده بارگذاری کنید، وگرنه داشبورد {{dashboard}} دیگر از راه HTTPS روی آن باز نمی‌شود.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "گواهی SSL بارگذاری‌شده برای {{domain}} در {{time}} منقضی می‌شود. پیش از آن یک گواهی تمدیدشده بارگذاری کنید، وگرنه فرم {{form}} دیگر از راه HTTPS روی آن باز نمی‌شود.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} داشبورد {{dashboard}} را از راه HTTPS باز نمی‌کند: گواهی SSL بارگذاری‌شده برای آن در {{time}} منقضی شد. یک گواهی تمدیدشده بارگذاری کنید.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} فرم {{form}} را از راه HTTPS باز نمی‌کند: گواهی SSL بارگذاری‌شده برای آن در {{time}} منقضی شد. یک گواهی تمدیدشده بارگذاری کنید."
 }
