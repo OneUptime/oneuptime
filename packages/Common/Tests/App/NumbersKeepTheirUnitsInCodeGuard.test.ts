@@ -117,8 +117,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   "packages/Common/Server/Infrastructure/ClickhouseReconnect.ts": SERVER_LOG,
   // That a datastore did not tell its time in time, so OneUptime Health does not compare its clock (#12781).
   "packages/Common/Server/Utils/InstanceHealth/ClockReadings.ts": SERVER_LOG,
-  // Why a process could not read or write the other processes' views in Valkey, at debug level (#12763).
-  "packages/Common/Server/Utils/InstanceHealth/ProcessRegistry.ts": SERVER_LOG,
   // The queue jobs a shutdown waits for, or leaves to run again (#12921).
   "packages/Common/Server/Infrastructure/QueueJobsRunning.ts": SERVER_LOG,
   // How long each step of a shutdown took, and what it cut short (#12921).
@@ -129,7 +127,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
   "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
     SERVER_LOG,
-  "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts": SERVER_LOG,
   "packages/Common/Server/Utils/Alert/AlertOnCallRulesOnOwnerChange.ts":
     SERVER_LOG,
   // That a new record's owners were not all in before its notification rules were matched (#11176).
