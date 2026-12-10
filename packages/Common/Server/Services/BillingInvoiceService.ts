@@ -7,6 +7,7 @@ import {
   InvoiceBilledFor,
   isInvoiceVoidable,
 } from "../../Types/Billing/AdminProjectInvoice";
+import { ExtendTrialFailedInvoice } from "../../Types/Billing/ExtendTrialResult";
 import DatabaseService from "./DatabaseService";
 import ProjectService from "./ProjectService";
 import URL from "../../Types/API/URL";
@@ -58,6 +59,11 @@ export const INVOICE_LIST_READ_NAMESPACE: string = "billing-invoice-list-read";
 // The lock one read of a project's invoice list at a time holds.
 export const INVOICE_LIST_LOCK_NAMESPACE: string =
   "BillingInvoiceService.readInvoiceList";
+
+export interface VoidOpenInvoicesResult {
+  voidedInvoiceIds: Array<string>;
+  failedToVoidInvoices: Array<ExtendTrialFailedInvoice>;
+}
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -266,6 +272,106 @@ export class Service extends DatabaseService<Model> {
     }
 
     await this.forgetInvoiceListRead(data.projectId);
+  }
+
+  /*
+   * Voids every open invoice belonging to a project's payment provider
+   * customer - called when OneUptime staff opt in to voiding open invoices
+   * while extending a trial (#11861).
+   *
+   * Strictly filters to invoices in `open` status whose customer matches this
+   * project (leaving paid, void, draft, uncollectible, or another customer's
+   * invoices untouched). Each invoice is voided individually so a provider
+   * refusal on one does not stop the rest, and failures are reported back so
+   * staff can handle them on the Invoices page.
+   */
+  @CaptureSpan()
+  public async voidOpenInvoicesForProject(data: {
+    projectId: ObjectID;
+    paymentProviderCustomerId: string;
+    voidedByUserId?: ObjectID | undefined;
+  }): Promise<VoidOpenInvoicesResult> {
+    if (!IsBillingEnabled) {
+      throw new BadDataException(BILLING_DISABLED_NO_INVOICES_MESSAGE);
+    }
+
+    const invoices: Array<Invoice> = await BillingService.getInvoices(
+      data.paymentProviderCustomerId,
+    );
+
+    const openInvoices: Array<Invoice> = invoices.filter(
+      (invoice: Invoice): boolean => {
+        if (invoice.status !== InvoiceStatus.Open) {
+          return false;
+        }
+
+        if (invoice.customerId !== data.paymentProviderCustomerId) {
+          return false;
+        }
+
+        return Boolean(invoice.id);
+      },
+    );
+
+    const voidedInvoiceIds: Array<string> = [];
+    const failedToVoidInvoices: Array<ExtendTrialFailedInvoice> = [];
+
+    for (const invoice of openInvoices) {
+      try {
+        await BillingService.voidInvoice(invoice.id);
+
+        voidedInvoiceIds.push(invoice.id);
+
+        // Voiding waives what the customer owed, so it is logged with who did it.
+        logger.info(
+          `Invoice ${invoice.id} of project ${data.projectId.toString()} voided by master admin ${
+            data.voidedByUserId?.toString() || "unknown"
+          }`,
+        );
+
+        try {
+          await this.updateOneBy({
+            query: {
+              projectId: data.projectId,
+              paymentProviderInvoiceId: invoice.id,
+            },
+            data: {
+              status: InvoiceStatus.Void,
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+        } catch (err) {
+          logger.error(err, {
+            projectId: data.projectId.toString(),
+          } as LogAttributes);
+        }
+      } catch (err) {
+        logger.error(err, {
+          projectId: data.projectId.toString(),
+        } as LogAttributes);
+
+        failedToVoidInvoices.push({
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.invoiceNumber || undefined,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : "Could not void this invoice.",
+        });
+      }
+    }
+
+    if (voidedInvoiceIds.length > 0) {
+      await this.forgetInvoiceListRead(data.projectId);
+    }
+
+    return {
+      voidedInvoiceIds,
+      failedToVoidInvoices,
+    };
   }
 
   @CaptureSpan()

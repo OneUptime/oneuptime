@@ -400,4 +400,180 @@ describe("BillingInvoiceService for the Admin Dashboard", () => {
       expect(voidInvoiceMock).not.toHaveBeenCalled();
     });
   });
+
+  describe("voidOpenInvoicesForProject", () => {
+    let forgetReadSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      forgetReadSpy = getJestSpyOn(
+        service,
+        "forgetInvoiceListRead",
+      ).mockResolvedValue(undefined as never);
+    });
+
+    it("voids strictly open invoices belonging to the project's customer, leaving all others untouched", async () => {
+      getInvoicesMock.mockResolvedValue([
+        invoiceOf({ id: "in_open_plan", status: InvoiceStatus.Open }),
+        invoiceOf({
+          id: "in_open_usage",
+          status: InvoiceStatus.Open,
+          subscriptionId: METERED_SUBSCRIPTION_ID,
+        }),
+        invoiceOf({ id: "in_paid", status: InvoiceStatus.Paid }),
+        invoiceOf({ id: "in_void", status: InvoiceStatus.Void }),
+        invoiceOf({ id: "in_draft", status: InvoiceStatus.Draft }),
+        invoiceOf({
+          id: "in_uncollectible",
+          status: InvoiceStatus.Uncollectible,
+        }),
+        invoiceOf({
+          id: "in_other_customer",
+          status: InvoiceStatus.Open,
+          customerId: "cus_someone_else",
+        }),
+        invoiceOf({
+          id: "in_missing_customer",
+          status: InvoiceStatus.Open,
+          customerId: "",
+        }),
+      ]);
+
+      const result: {
+        voidedInvoiceIds: Array<string>;
+        failedToVoidInvoices: Array<{
+          invoiceId: string;
+          invoiceNumber?: string | undefined;
+          error: string;
+        }>;
+      } = await service.voidOpenInvoicesForProject({
+        projectId: PROJECT_ID,
+        paymentProviderCustomerId: CUSTOMER_ID,
+        voidedByUserId: ADMIN_USER_ID,
+      });
+
+      expect(getInvoicesMock).toHaveBeenCalledWith(CUSTOMER_ID);
+      expect(voidInvoiceMock).toHaveBeenCalledTimes(2);
+      expect(voidInvoiceMock).toHaveBeenNthCalledWith(1, "in_open_plan");
+      expect(voidInvoiceMock).toHaveBeenNthCalledWith(2, "in_open_usage");
+      expect(result).toEqual({
+        voidedInvoiceIds: ["in_open_plan", "in_open_usage"],
+        failedToVoidInvoices: [],
+      });
+      expect(updateOneBySpy).toHaveBeenCalledTimes(2);
+      expect(forgetReadSpy).toHaveBeenCalledWith(PROJECT_ID);
+      expect(infoSpy).toHaveBeenCalledWith(
+        `Invoice in_open_plan of project ${PROJECT_ID.toString()} voided by master admin ${ADMIN_USER_ID.toString()}`,
+      );
+      expect(infoSpy).toHaveBeenCalledWith(
+        `Invoice in_open_usage of project ${PROJECT_ID.toString()} voided by master admin ${ADMIN_USER_ID.toString()}`,
+      );
+    });
+
+    it("does not clear the invoice list cache when there are no open invoices to void", async () => {
+      getInvoicesMock.mockResolvedValue([
+        invoiceOf({ id: "in_paid", status: InvoiceStatus.Paid }),
+      ]);
+
+      const result: {
+        voidedInvoiceIds: Array<string>;
+        failedToVoidInvoices: Array<unknown>;
+      } = await service.voidOpenInvoicesForProject({
+        projectId: PROJECT_ID,
+        paymentProviderCustomerId: CUSTOMER_ID,
+        voidedByUserId: ADMIN_USER_ID,
+      });
+
+      expect(result).toEqual({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+      });
+      expect(voidInvoiceMock).not.toHaveBeenCalled();
+      expect(forgetReadSpy).not.toHaveBeenCalled();
+    });
+
+    it("collects per-invoice void failures without stopping the remaining open invoices", async () => {
+      getInvoicesMock.mockResolvedValue([
+        invoiceOf({
+          id: "in_open_1",
+          invoiceNumber: "ACME-0008",
+          status: InvoiceStatus.Open,
+        }),
+        invoiceOf({
+          id: "in_open_2",
+          invoiceNumber: "ACME-0009",
+          status: InvoiceStatus.Open,
+        }),
+        invoiceOf({
+          id: "in_open_3",
+          invoiceNumber: "ACME-0010",
+          status: InvoiceStatus.Open,
+        }),
+      ]);
+
+      voidInvoiceMock
+        .mockResolvedValueOnce({ id: "in_open_1", status: "void" })
+        .mockRejectedValueOnce(new Error("Invoice is already paid"))
+        .mockResolvedValueOnce({ id: "in_open_3", status: "void" });
+
+      const result: {
+        voidedInvoiceIds: Array<string>;
+        failedToVoidInvoices: Array<{
+          invoiceId: string;
+          invoiceNumber?: string | undefined;
+          error: string;
+        }>;
+      } = await service.voidOpenInvoicesForProject({
+        projectId: PROJECT_ID,
+        paymentProviderCustomerId: CUSTOMER_ID,
+        voidedByUserId: ADMIN_USER_ID,
+      });
+
+      expect(result).toEqual({
+        voidedInvoiceIds: ["in_open_1", "in_open_3"],
+        failedToVoidInvoices: [
+          {
+            invoiceId: "in_open_2",
+            invoiceNumber: "ACME-0009",
+            error: "Invoice is already paid",
+          },
+        ],
+      });
+      expect(forgetReadSpy).toHaveBeenCalledWith(PROJECT_ID);
+      expect(errorSpy).toHaveBeenCalled();
+    });
+
+    it("still counts a voided invoice when updating the local copy fails", async () => {
+      getInvoicesMock.mockResolvedValue([
+        invoiceOf({ id: "in_open_1", status: InvoiceStatus.Open }),
+      ]);
+      updateOneBySpy.mockRejectedValue(new Error("db offline") as never);
+
+      const result: {
+        voidedInvoiceIds: Array<string>;
+        failedToVoidInvoices: Array<unknown>;
+      } = await service.voidOpenInvoicesForProject({
+        projectId: PROJECT_ID,
+        paymentProviderCustomerId: CUSTOMER_ID,
+      });
+
+      expect(result).toEqual({
+        voidedInvoiceIds: ["in_open_1"],
+        failedToVoidInvoices: [],
+      });
+      expect(errorSpy).toHaveBeenCalled();
+      expect(forgetReadSpy).toHaveBeenCalledWith(PROJECT_ID);
+    });
+
+    it("refuses on a server without billing", async () => {
+      mockIsBillingEnabled = false;
+
+      await expect(
+        service.voidOpenInvoicesForProject({
+          projectId: PROJECT_ID,
+          paymentProviderCustomerId: CUSTOMER_ID,
+        }),
+      ).rejects.toThrow(BILLING_DISABLED_NO_INVOICES_MESSAGE);
+      expect(getInvoicesMock).not.toHaveBeenCalled();
+    });
+  });
 });

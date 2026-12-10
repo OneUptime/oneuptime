@@ -1,7 +1,9 @@
 import ProjectService from "../../../Server/Services/ProjectService";
 import BillingService from "../../../Server/Services/BillingService";
+import BillingInvoiceService from "../../../Server/Services/BillingInvoiceService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import Project from "../../../Models/DatabaseModels/Project";
+import { ExtendTrialResult } from "../../../Types/Billing/ExtendTrialResult";
 import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import OneUptimeDate from "../../../Types/Date";
@@ -36,12 +38,14 @@ const PROJECT_ID: ObjectID = new ObjectID(
 );
 const SUBSCRIPTION_ID: string = "sub_main_123";
 const METERED_SUBSCRIPTION_ID: string = "sub_metered_456";
+const EXTEND_CUSTOMER_ID: string = "cus_extend_123";
 
 function fakeProject(overrides?: Record<string, unknown>): Project {
   return {
     id: PROJECT_ID,
     _id: PROJECT_ID.toString(),
     trialEndsAt: OneUptimeDate.getSomeDaysAfter(2),
+    paymentProviderCustomerId: EXTEND_CUSTOMER_ID,
     paymentProviderSubscriptionId: SUBSCRIPTION_ID,
     paymentProviderMeteredSubscriptionId: METERED_SUBSCRIPTION_ID,
     ...overrides,
@@ -155,7 +159,7 @@ describe("ProjectService.extendTrial", () => {
   });
 
   describe("reading the project", () => {
-    it("should select the trial date and both subscription ids as root", async () => {
+    it("should select the trial date, customer id and both subscription ids as root", async () => {
       const spies: ExtendTrialSpies = setup();
 
       await ProjectService.extendTrial({
@@ -168,6 +172,7 @@ describe("ProjectService.extendTrial", () => {
         select: {
           _id: true,
           trialEndsAt: true,
+          paymentProviderCustomerId: true,
           paymentProviderSubscriptionId: true,
           paymentProviderMeteredSubscriptionId: true,
         },
@@ -335,6 +340,196 @@ describe("ProjectService.extendTrial", () => {
           },
         }),
       );
+    });
+  });
+
+  describe("voiding open invoices alongside the extension", () => {
+    it("should leave open invoices untouched when voidOpenInvoices is omitted or false", async () => {
+      setup();
+      const voidOpenSpy: jest.SpyInstance = jest.spyOn(
+        BillingInvoiceService,
+        "voidOpenInvoicesForProject",
+      );
+
+      const omittedResult: ExtendTrialResult = await ProjectService.extendTrial(
+        {
+          projectId: PROJECT_ID,
+          trialEndsAt: newTrialEndDate,
+        },
+      );
+      const falseResult: ExtendTrialResult = await ProjectService.extendTrial({
+        projectId: PROJECT_ID,
+        trialEndsAt: newTrialEndDate,
+        voidOpenInvoices: false,
+      });
+
+      expect(voidOpenSpy).not.toHaveBeenCalled();
+      expect(omittedResult).toEqual({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+      });
+      expect(falseResult).toEqual({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+      });
+    });
+
+    it("should extend the trial first, then void open invoices, then read statuses and persist", async () => {
+      const order: Array<string> = [];
+      const adminUserId: ObjectID = ObjectID.generate();
+
+      jest
+        .spyOn(ProjectService, "findOneById")
+        .mockResolvedValue(fakeProject());
+      jest.spyOn(BillingService, "extendTrial").mockImplementation((():
+        | Promise<void>
+        | undefined => {
+        order.push("extendTrial");
+        return Promise.resolve();
+      }) as never);
+
+      const voidOpenSpy: jest.SpyInstance = jest
+        .spyOn(BillingInvoiceService, "voidOpenInvoicesForProject")
+        .mockImplementation((async () => {
+          order.push("voidOpenInvoices");
+          return {
+            voidedInvoiceIds: ["in_open_1"],
+            failedToVoidInvoices: [],
+          };
+        }) as never);
+
+      jest
+        .spyOn(BillingService, "getSubscriptionStatus")
+        .mockImplementation((async () => {
+          order.push("getSubscriptionStatus");
+          return SubscriptionStatus.Trialing;
+        }) as never);
+
+      jest
+        .spyOn(ProjectService, "updateOneById")
+        .mockImplementation((async () => {
+          order.push("updateOneById");
+          return 1;
+        }) as never);
+
+      const result: ExtendTrialResult = await ProjectService.extendTrial({
+        projectId: PROJECT_ID,
+        trialEndsAt: newTrialEndDate,
+        extendedByUserId: adminUserId,
+        voidOpenInvoices: true,
+      });
+
+      expect(order).toEqual([
+        "extendTrial",
+        "voidOpenInvoices",
+        "getSubscriptionStatus",
+        "getSubscriptionStatus",
+        "updateOneById",
+      ]);
+      expect(voidOpenSpy).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        paymentProviderCustomerId: EXTEND_CUSTOMER_ID,
+        voidedByUserId: adminUserId,
+      });
+      expect(result).toEqual({
+        voidedInvoiceIds: ["in_open_1"],
+        failedToVoidInvoices: [],
+      });
+    });
+
+    it("should NOT void any invoice when BillingService.extendTrial fails", async () => {
+      setup({ extendTrialError: new Error("Stripe refused trial_end") });
+      const voidOpenSpy: jest.SpyInstance = jest.spyOn(
+        BillingInvoiceService,
+        "voidOpenInvoicesForProject",
+      );
+
+      await expect(
+        ProjectService.extendTrial({
+          projectId: PROJECT_ID,
+          trialEndsAt: newTrialEndDate,
+          voidOpenInvoices: true,
+        }),
+      ).rejects.toThrow("Stripe refused trial_end");
+
+      expect(voidOpenSpy).not.toHaveBeenCalled();
+    });
+
+    it("should skip voiding cleanly when the project has no paymentProviderCustomerId", async () => {
+      const spies: ExtendTrialSpies = setup({
+        project: fakeProject({ paymentProviderCustomerId: undefined }),
+      });
+      const voidOpenSpy: jest.SpyInstance = jest.spyOn(
+        BillingInvoiceService,
+        "voidOpenInvoicesForProject",
+      );
+
+      const result: ExtendTrialResult = await ProjectService.extendTrial({
+        projectId: PROJECT_ID,
+        trialEndsAt: newTrialEndDate,
+        voidOpenInvoices: true,
+      });
+
+      expect(voidOpenSpy).not.toHaveBeenCalled();
+      expect(spies.updateOneById).toHaveBeenCalled();
+      expect(result).toEqual({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+      });
+    });
+
+    it("should persist the extended trial and return partial void failures without aborting", async () => {
+      const spies: ExtendTrialSpies = setup();
+      jest
+        .spyOn(BillingInvoiceService, "voidOpenInvoicesForProject")
+        .mockResolvedValue({
+          voidedInvoiceIds: ["in_open_1"],
+          failedToVoidInvoices: [
+            {
+              invoiceId: "in_open_2",
+              invoiceNumber: "ACME-0009",
+              error: "Rate limited",
+            },
+          ],
+        });
+
+      const result: ExtendTrialResult = await ProjectService.extendTrial({
+        projectId: PROJECT_ID,
+        trialEndsAt: newTrialEndDate,
+        voidOpenInvoices: true,
+      });
+
+      expect(spies.updateOneById).toHaveBeenCalled();
+      expect(result).toEqual({
+        voidedInvoiceIds: ["in_open_1"],
+        failedToVoidInvoices: [
+          {
+            invoiceId: "in_open_2",
+            invoiceNumber: "ACME-0009",
+            error: "Rate limited",
+          },
+        ],
+      });
+    });
+
+    it("should persist the extended trial and report voidOpenInvoicesError when reading invoices fails", async () => {
+      const spies: ExtendTrialSpies = setup();
+      jest
+        .spyOn(BillingInvoiceService, "voidOpenInvoicesForProject")
+        .mockRejectedValue(new Error("Stripe invoices endpoint unavailable"));
+
+      const result: ExtendTrialResult = await ProjectService.extendTrial({
+        projectId: PROJECT_ID,
+        trialEndsAt: newTrialEndDate,
+        voidOpenInvoices: true,
+      });
+
+      expect(spies.updateOneById).toHaveBeenCalled();
+      expect(result).toEqual({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+        voidOpenInvoicesError: "Stripe invoices endpoint unavailable",
+      });
     });
   });
 });
