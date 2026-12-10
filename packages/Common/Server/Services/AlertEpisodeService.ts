@@ -28,12 +28,7 @@ import { IsBillingEnabled } from "../EnvironmentConfig";
 import OneUptimeDate from "../../Types/Date";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
-import {
-  Red500,
-  Green500,
-  Yellow500,
-  Purple500,
-} from "../../Types/BrandColors";
+import { Red500, Green500, Yellow500 } from "../../Types/BrandColors";
 import URL from "../../Types/API/URL";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
@@ -117,6 +112,9 @@ import ProjectService from "./ProjectService";
 import OnCallNotRunOnCreate, {
   OnCallNotRunRecord,
 } from "../Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallPoliciesExecutedEntry, {
+  OnCallPoliciesExecutedRecord,
+} from "../Utils/OnCall/OnCallPoliciesExecutedEntry";
 import StartingStageUtil, {
   StartingStage,
   StartingStageCarryForward,
@@ -1190,7 +1188,9 @@ export class Service extends ProjectReferencesService<Model> {
    *     failed paging step is not done: it throws, and the job runs again
    *     from it. The entry that says nobody was paged, for an episode
    *     created already acknowledged or resolved, is written unless its
-   *     feed has it, as one that failed throws too (#13554).
+   *     feed has it, as one that failed throws too (#13554) - and so is its
+   *     "On-Call Policy Executed" entry, naming every policy that paged
+   *     (#13595).
    *
    * What a grouping rule gives it - its Episode Owners, told they were
    * added, and its "Episode Created by grouping rule" entry - came with its
@@ -1651,8 +1651,13 @@ export class Service extends ProjectReferencesService<Model> {
    * Its create's steps can run twice - its follow-up job takes them over
    * from a server that stopped part-way (RecordCreatedFollowUp, #12531) - so
    * the start is claimed before any policy runs (OnCallPoliciesStart): a
-   * later run pages only the policies that have not run for it, and its
-   * feed entry names only those.
+   * later run pages only the policies that have not run for it. Its feed's
+   * "On-Call Policy Executed" entry is written once
+   * (OnCallPoliciesExecutedEntry, #13595): a later run writes it, for every
+   * policy that paged, unless the feed has it - the run before it may have
+   * stopped, or failed to write it, after its pages - and names only those
+   * it pages itself when the feed has it. A write that fails throws, as
+   * every other failure here does, and the step is run again.
    */
   @CaptureSpan()
   private async executeEpisodeOnCallDutyPoliciesAsync(
@@ -1741,8 +1746,7 @@ export class Service extends ProjectReferencesService<Model> {
 
       /*
        * Not the ones an earlier start of this episode already ran
-       * (OnCallPoliciesStart): the pages, their results and the feed entry
-       * below are of these.
+       * (OnCallPoliciesStart): the pages and their results are of these.
        */
       const policiesToRun: Array<OnCallDutyPolicy> = responderPolicies.filter(
         (policy: OnCallDutyPolicy): boolean => {
@@ -1789,51 +1793,6 @@ export class Service extends ProjectReferencesService<Model> {
           policyIds: policyIds,
           results: await Promise.allSettled(policyPromises),
         });
-
-        // Update the flag to indicate on-call policy has been executed
-        await this.updateOneById({
-          id: createdItem.id,
-          data: {
-            isOnCallPolicyExecuted: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-
-        /*
-         * Create feed entry for on-call policy execution. A policy held
-         * until working hours says so after its name: it is not paging yet.
-         */
-        const policyLines: Array<{ name: string; waitingMessage?: string }> =
-          policiesToRun.map((policy: OnCallDutyPolicy) => {
-            const hold: OnCallRulePagingHold | undefined = pagingHolds.get(
-              new ObjectID(policy._id as string).toString(),
-            );
-
-            return {
-              name: policy.name || "Unnamed Policy",
-              ...(hold ? { waitingMessage: hold.waitingStatusMessage } : {}),
-            };
-          });
-
-        let feedInfoInMarkdown: string = `#### On-Call Policy Executed\n\n`;
-        feedInfoInMarkdown += mdText`The following on-call ${policyLines.length === 1 ? "policy has" : "policies have"} been executed for this episode:\n\n`;
-
-        // Each policy name is plain text.
-        for (const policyLine of policyLines) {
-          feedInfoInMarkdown += policyLine.waitingMessage
-            ? mdText`- ${policyLine.name}: not paging yet. ${policyLine.waitingMessage}\n`
-            : mdText`- ${policyLine.name}\n`;
-        }
-
-        await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
-          alertEpisodeId: createdItem.id,
-          projectId: createdItem.projectId,
-          alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
-          displayColor: Purple500,
-          feedInfoInMarkdown: feedInfoInMarkdown,
-        });
       }
 
       // Then those paged as observers, kept informed. Never throws.
@@ -1851,6 +1810,56 @@ export class Service extends ProjectReferencesService<Model> {
             UserNotificationEventType.AlertEpisodeCreated,
         },
       });
+
+      const executedRecord: OnCallPoliciesExecutedRecord = {
+        alertEpisodeId: createdItem.id,
+      };
+
+      /*
+       * Last, once every page is out - a write that fails holds none back -
+       * its "On-Call Policy Executed" entry names the policies that paged
+       * for it, once (#13595). The start is claimed before they are paged
+       * and the entry written after, so a run that finds the start claimed
+       * comes after one that may have stopped - or failed to write the
+       * entry - in between. Unless its feed has the entry, it names every
+       * one of the episode's policies: each ran before, as its execution
+       * logs say (OnCallPoliciesStart), or pages now. When the feed has it,
+       * it names those that page now, if any, as a later run always did. A
+       * first run asks nothing: it pages them all.
+       */
+      const policiesExecuted: Array<OnCallDutyPolicy> =
+        started.startedBefore &&
+        !(await OnCallPoliciesExecutedEntry.hasFeedItem({
+          record: executedRecord,
+          projectId: createdItem.projectId,
+        }))
+          ? responderPolicies
+          : policiesToRun;
+
+      if (policiesExecuted.length > 0) {
+        // Update the flag to indicate on-call policy has been executed
+        await this.updateOneById({
+          id: createdItem.id,
+          data: {
+            isOnCallPolicyExecuted: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        /*
+         * A policy held until working hours says so after its name: it is
+         * not paging yet. A write that fails throws, and the follow-up job
+         * runs this step again.
+         */
+        await OnCallPoliciesExecutedEntry.createFeedItem({
+          record: executedRecord,
+          projectId: createdItem.projectId,
+          policies: policiesExecuted,
+          holds: pagingHolds,
+        });
+      }
     } catch (error) {
       logger.error(`Error in executeEpisodeOnCallDutyPoliciesAsync: ${error}`, {
         projectId: createdItem.projectId?.toString(),
