@@ -56,6 +56,11 @@ const BEGIN =
   "/* BEGIN doctorRenderer: Scripts/Install/ServerFindings.js and the modules it needs, written by Scripts/Install/DiagnoseServerScript.js. Edit those, then run it with --write. */";
 const END = "/* END doctorRenderer */";
 
+const OTLP_GRPC_MODULE = "OtlpGrpcCheck";
+const OTLP_GRPC_BEGIN =
+  "/* BEGIN otlpGrpcCheck: Scripts/Install/OtlpGrpcCheck.js, written by Scripts/Install/DiagnoseServerScript.js. Edit it, then run it with --write. */";
+const OTLP_GRPC_END = "/* END otlpGrpcCheck */";
+
 /*
  * Names the pod script's own code holds to ClusterKeyGuard's rules: the
  * key's header, the key's name and how it is encoded are said once, where
@@ -134,29 +139,57 @@ const rendererScript = () => {
   return lines.join("\n");
 };
 
-// diagnose.sh's text, with the copy between BEGIN and END written anew.
-const diagnoseWith = (text, script) => {
-  const begin = text.indexOf(BEGIN);
-  const end = text.indexOf(END);
+// The copy of OtlpGrpcCheck.js, from OTLP_GRPC_BEGIN to OTLP_GRPC_END (#13104).
+const otlpGrpcScript = () => {
+  return [
+    OTLP_GRPC_BEGIN,
+    "const otlpGrpcModule = (() => {",
+    "const module = { exports: {} };",
+    "((require, module, exports) => {",
+    codeOf(OTLP_GRPC_MODULE),
+    "})(require, module, module.exports);",
+    "return module.exports;",
+    "})();",
+    OTLP_GRPC_END,
+  ].join("\n");
+};
+
+// diagnose.sh's text, with the copy between `beginMarker` and `endMarker` written anew.
+const replaceSection = (text, beginMarker, endMarker, script) => {
+  const begin = text.indexOf(beginMarker);
+  const end = text.indexOf(endMarker);
 
   if (begin === -1 || end === -1 || end < begin) {
     throw new Error(
-      `${path.relative(REPO_ROOT, DIAGNOSE_FILE)} has no ${BEGIN} ... ${END} lines to write the renderer between.`,
+      `${path.relative(REPO_ROOT, DIAGNOSE_FILE)} has no ${beginMarker} ... ${endMarker} lines to write the renderer between.`,
     );
   }
 
-  return `${text.slice(0, begin)}${script}${text.slice(end + END.length)}`;
+  return `${text.slice(0, begin)}${script}${text.slice(end + endMarker.length)}`;
+};
+
+// diagnose.sh's text, with the renderer copy between BEGIN and END written anew.
+const diagnoseWith = (text, script) => {
+  return replaceSection(text, BEGIN, END, script);
+};
+
+// diagnose.sh's text, with the OTLP gRPC check copy between OTLP_GRPC_BEGIN and OTLP_GRPC_END written anew.
+const diagnoseWithOtlpGrpc = (text, script) => {
+  return replaceSection(text, OTLP_GRPC_BEGIN, OTLP_GRPC_END, script);
 };
 
 const main = (argv) => {
   const text = fs.readFileSync(DIAGNOSE_FILE, "utf8");
-  const written = diagnoseWith(text, rendererScript());
+  const written = diagnoseWithOtlpGrpc(
+    diagnoseWith(text, rendererScript()),
+    otlpGrpcScript(),
+  );
 
   if (argv.indexOf("--write") !== -1) {
     if (written !== text) {
       fs.writeFileSync(DIAGNOSE_FILE, written);
       console.log(
-        `Wrote the renderer into ${path.relative(REPO_ROOT, DIAGNOSE_FILE)}.`,
+        `Wrote the renderer and OTLP gRPC check into ${path.relative(REPO_ROOT, DIAGNOSE_FILE)}.`,
       );
     } else {
       console.log(
@@ -169,7 +202,7 @@ const main = (argv) => {
 
   if (written !== text) {
     console.log(
-      `${path.relative(REPO_ROOT, DIAGNOSE_FILE)} holds another copy of the renderer than ServerFindings.js and the modules it needs make: run node Scripts/Install/DiagnoseServerScript.js --write.`,
+      `${path.relative(REPO_ROOT, DIAGNOSE_FILE)} holds another copy than ServerFindings.js, OtlpGrpcCheck.js and the modules they need make: run node Scripts/Install/DiagnoseServerScript.js --write.`,
     );
     return 1;
   }
@@ -185,8 +218,13 @@ module.exports = {
   MODULES,
   BEGIN,
   END,
+  OTLP_GRPC_MODULE,
+  OTLP_GRPC_BEGIN,
+  OTLP_GRPC_END,
   rendererScript,
+  otlpGrpcScript,
   diagnoseWith,
+  diagnoseWithOtlpGrpc,
 };
 
 if (require.main === module) {
