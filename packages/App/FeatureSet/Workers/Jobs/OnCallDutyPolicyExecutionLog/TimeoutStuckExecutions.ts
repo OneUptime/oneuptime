@@ -20,6 +20,9 @@ import OnCallAcknowledgementTimeout from "Common/Server/Utils/OnCall/OnCallAckno
 import OnCallPageAgainClaimsInFlight, {
   OnCallPageAgainClaim,
 } from "Common/Server/Utils/OnCall/OnCallPageAgainClaimsInFlight";
+import OnCallRunStartedFeedPending, {
+  OnCallRunStartedFeedKind,
+} from "Common/Server/Utils/OnCall/OnCallRunStartedFeedPending";
 import {
   ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE,
   ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE,
@@ -305,6 +308,23 @@ async function settleStuckRun(data: {
       logger.warn(
         `On-call execution log ${run.id?.toString()} was still ${data.status} five minutes after it started; handed to its escalation, which pages what its start did not.`,
       );
+
+      /*
+       * A run whose start never finished (the server stopped right after its
+       * row was written or after claiming it from Waiting) may have missed
+       * its "started" entry in its record's feed (#13627). Marking it
+       * pending lets ExecutePendingExecutions write the entry once if
+       * missing (even if the record is acknowledged before escalation starts
+       * Level 1); OnCallEscalationAdvance also checks before Level 1 even
+       * without Redis.
+       */
+      if (!pageAgain) {
+        await OnCallRunStartedFeedPending.remember(run.id, {
+          kind: OnCallRunStartedFeedKind.Started,
+          failedTries: 0,
+          since: getPagingDueAt(run),
+        });
+      }
     }
 
     return;
