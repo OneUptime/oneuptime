@@ -142,7 +142,7 @@ De kolom **Status** zegt waar elk domein is op weg naar HTTPS, in een van tien t
 | Certificaat uitgegeven, wordt automatisch verlengd. | Klaar. Het domein biedt zijn certificaat aan via HTTPS, en OneUptime verlengt het. |
 | Certificaat uitgegeven, maar verlengen is mislukt. We blijven het proberen. | Het domein biedt nog een geldig certificaat aan, maar de laatste verlenging is mislukt, om de reden op de regel eronder. OneUptime probeert het opnieuw ruim voordat het certificaat verloopt. |
 | Gebruikt uw geüploade certificaat. | Het record is geverifieerd, en het domein wordt aangeboden met het certificaat dat je hebt geüpload. |
-| Het geüploade certificaat verloopt binnenkort. Upload een vernieuwd certificaat. | Het certificaat dat je hebt geüpload, verloopt binnen 30 dagen, op de datum op de regel eronder. Bewerk het domein en plak het vernieuwde certificaat vóór die datum. |
+| Het geüploade certificaat verloopt binnenkort. Upload een vernieuwd certificaat. | Het certificaat dat je hebt geüpload, verloopt binnen 30 dagen, op de datum op de regel eronder. Bewerk het domein en plak het vernieuwde certificaat vóór die datum. De Inrichtingsstatus van het project zegt het ook. |
 | Het geüploade certificaat is verlopen. Upload een vernieuwd certificaat. | Het certificaat dat je hebt geüpload, is verlopen op de datum op de regel eronder, dus browsers weigeren het domein. Bewerk het domein en plak het vernieuwde certificaat. |
 | Geverifieerd. Gebruikt de HTTPS van uw eigen proxy. | Op een zelfgehoste installatie zonder Let's Encrypt-accountsleutel is het record geverifieerd en is het domein bereikbaar. Het HTTPS ervan is aan uw eigen proxy, tenzij u een certificaat uploadt. |
 

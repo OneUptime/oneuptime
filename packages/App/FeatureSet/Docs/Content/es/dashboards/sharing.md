@@ -142,7 +142,7 @@ La columna **Estado** indica en qué punto está cada dominio en su camino hacia
 | Certificado emitido, se renueva automáticamente. | Listo. El dominio sirve su certificado por HTTPS, y OneUptime lo renueva. |
 | Certificado emitido, pero su renovación ha fallado. Lo seguimos intentando. | El dominio sigue sirviendo un certificado válido, pero su última renovación falló, por el motivo de la línea de debajo. OneUptime vuelve a intentarlo mucho antes de que caduque el certificado. |
 | Usa tu certificado subido. | El registro está verificado, y el dominio se sirve con el certificado que subiste. |
-| El certificado subido caduca pronto. Sube uno renovado. | El certificado que subiste caduca en los próximos 30 días, en la fecha de la línea de debajo. Edita el dominio y pega su certificado renovado antes de esa fecha. |
+| El certificado subido caduca pronto. Sube uno renovado. | El certificado que subiste caduca en los próximos 30 días, en la fecha de la línea de debajo. Edita el dominio y pega su certificado renovado antes de esa fecha. La Salud de la configuración del proyecto también lo indica. |
 | El certificado subido caducó. Sube uno renovado. | El certificado que subiste caducó en la fecha de la línea de debajo, así que los navegadores rechazan el dominio. Edita el dominio y pega su certificado renovado. |
 | Verificado. Usa el HTTPS de tu propio proxy. | En una instalación autoalojada sin clave de cuenta de Let's Encrypt, el registro está verificado y el dominio está activo. Su HTTPS corre a cargo de tu propio proxy, salvo que subas un certificado. |
 
