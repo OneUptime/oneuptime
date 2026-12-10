@@ -3076,10 +3076,24 @@ export class StripeBillingProvider implements BillingProvider {
       `[Invoice Email] generateInvoiceAndChargeCustomer called - customer: ${customerId}, amount: $${amountInUsd}, sendInvoiceByEmail: ${sendInvoiceByEmail}, recipients: ${recipientsForLog}, projectId: ${projectId?.toString()}`,
     );
 
+    /*
+     * Prepaid balance top-ups (SMS/call/WhatsApp balance, AI credits, manual
+     * and auto-recharge) must never inherit a customer-level Stripe coupon
+     * (#11862): staff commonly apply a 100%-off coupon to a Stripe Customer to
+     * make a project's subscription free, and without `discounts: ""` Stripe
+     * copies that coupon onto every standalone invoice, finalizing the top-up
+     * at $0 while OneUptime still credits the balance in full.
+     *
+     * Note on stripe-node v10 serialization: `discounts: ""` serializes to
+     * `discounts=` (Stripe's documented way to clear inherited customer
+     * discounts), whereas `discounts: []` is dropped by `qs.stringify` and
+     * would silently inherit the customer's coupon.
+     */
     const invoice: Stripe.Invoice = await this.stripe.invoices.create({
       customer: customerId,
       auto_advance: true, // do not automatically charge.
       collection_method: "charge_automatically",
+      discounts: "",
     });
 
     if (!invoice || !invoice.id) {
@@ -3094,19 +3108,63 @@ export class StripeBillingProvider implements BillingProvider {
       `[Invoice Email] Created invoice ${invoice.id} for customer ${customerId}`,
     );
 
+    const amountInCents: number = Math.round(amountInUsd * 100);
+
     await this.stripe.invoiceItems.create({
       invoice: invoice.id,
-      amount: amountInUsd * 100,
+      amount: amountInCents,
       description: itemText,
       customer: customerId,
+      /*
+       * Belt-and-suspenders alongside `discounts: ""` on the invoice: mark the
+       * top-up line item non-discountable so no coupon or discount can ever
+       * reduce a prepaid balance charge.
+       */
+      discountable: false,
     });
 
     logger.debug(
       `[Invoice Email] Added invoice item to invoice ${invoice.id}: ${itemText}, $${amountInUsd}`,
     );
 
-    await this.stripe.invoices.finalizeInvoice(invoice.id!);
+    const finalizedInvoice: Stripe.Invoice =
+      await this.stripe.invoices.finalizeInvoice(invoice.id!);
     logger.debug(`[Invoice Email] Finalized invoice ${invoice.id}`);
+
+    /*
+     * Defense-in-depth: refuse to pay or credit the balance if a discount was
+     * still applied to the finalized top-up invoice (for example, by an
+     * external Stripe webhook or an unexpected API behavior). Legitimate
+     * customer cash credit balances (`starting_balance` / `ending_balance`)
+     * do not appear in `total_discount_amounts` and are unaffected.
+     */
+    const totalDiscountInCents: number =
+      this.getInvoiceTotalDiscountInCents(finalizedInvoice);
+
+    if (totalDiscountInCents > 0) {
+      logger.error(
+        `[Invoice Email] Refusing top-up invoice ${invoice.id} for customer ${customerId}: unexpected discount of ${totalDiscountInCents} cents was applied to a prepaid balance charge.`,
+        { projectId: projectId?.toString() } as LogAttributes,
+      );
+
+      if (
+        finalizedInvoice.status !== "paid" &&
+        finalizedInvoice.status !== "void"
+      ) {
+        try {
+          await this.voidInvoice(invoice.id!);
+        } catch (voidErr) {
+          logger.error(
+            `[Invoice Email] Failed to void unexpectedly discounted invoice ${invoice.id}: ${voidErr}`,
+            { projectId: projectId?.toString() } as LogAttributes,
+          );
+        }
+      }
+
+      throw new APIException(
+        "A discount was unexpectedly applied to this prepaid balance invoice. The balance was not credited.",
+      );
+    }
 
     try {
       await this.payInvoice(customerId, invoice.id!);
@@ -3132,6 +3190,28 @@ export class StripeBillingProvider implements BillingProvider {
       await this.voidInvoice(invoice.id!);
       throw err;
     }
+  }
+
+  private getInvoiceTotalDiscountInCents(
+    invoice: Stripe.Invoice | null | undefined,
+  ): number {
+    const discountAmounts: Array<Stripe.Invoice.TotalDiscountAmount> =
+      invoice?.total_discount_amounts || [];
+
+    return discountAmounts.reduce(
+      (
+        sum: number,
+        discountAmount: Stripe.Invoice.TotalDiscountAmount,
+      ): number => {
+        return (
+          sum +
+          (typeof discountAmount?.amount === "number"
+            ? discountAmount.amount
+            : 0)
+        );
+      },
+      0,
+    );
   }
 
   @CaptureSpan()

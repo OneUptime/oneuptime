@@ -2006,10 +2006,17 @@ describe("StripeBillingProvider", () => {
         );
 
         expect(mockStripe.invoices.create).toHaveBeenCalledWith(
-          expect.objectContaining({ customer: customerId }),
+          expect.objectContaining({
+            customer: customerId,
+            discounts: "",
+          }),
         );
         expect(mockStripe.invoiceItems.create).toHaveBeenCalledWith(
-          expect.objectContaining({ invoice: mockInvoice.id }),
+          expect.objectContaining({
+            invoice: mockInvoice.id,
+            amount: amountInUsd * 100,
+            discountable: false,
+          }),
         );
         expect(mockStripe.invoices.finalizeInvoice).toHaveBeenCalledWith(
           mockInvoice.id,
