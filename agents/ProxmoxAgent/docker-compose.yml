@@ -270,7 +270,7 @@ services:
   # AI -> AI agent page. See README.md ("OneUptime AI agent"). Remove this
   # service if you do not use OneUptime AI.
   oneuptime-proxmox-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     container_name: ${PROXMOX_AI_AGENT_CONTAINER_NAME:-oneuptime-proxmox-ai-agent}
     # It only talks HTTPS to the Proxmox VE API and to OneUptime: no root,
     # no capabilities, a read-only root filesystem and a tmpfs for /tmp.
