@@ -91,7 +91,7 @@ tests:
           path: data["findings.txt"]
           pattern: '(^|\n)fix\|legacy-cache-extra-env\|extraEnv sets REDIS_HOST, which no longer reach the cache: '
 
-  - it: says a floating image tag and the GitOps keys, worth a look, as NOTES.txt does
+  - it: says a floating image tag in NOTES.txt and records the GitOps keys in chart findings without printing the GitOps note
     templates:
       - templates/chart-findings.yaml
       - templates/NOTES.txt
@@ -102,8 +102,8 @@ tests:
         matchRegexRaw:
           pattern: '\nNote: image\.tag is latest, which moves to every new OneUptime release\.'
       - template: templates/NOTES.txt
-        matchRegexRaw:
-          pattern: '\nNote for GitOps \(Argo CD / helm template\): the chart generates '
+        notMatchRegexRaw:
+          pattern: 'Note for GitOps'
       - template: templates/chart-findings.yaml
         matchRegex:
           path: data["findings.txt"]
