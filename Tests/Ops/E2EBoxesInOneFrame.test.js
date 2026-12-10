@@ -21,8 +21,8 @@
  *   - statements in a row that each declare one box read with `await`;
  *   - one statement that awaits two or more box reads, as
  *     `expect((await boxOf(a)).y).toBeLessThan((await boxOf(b)).y)` does;
- *   - Promise.all over two or more boundingBox() calls: round trips of their
- *     own too, answered when each one is.
+ *   - Promise.all over two or more box reads, boundingBox() calls or the
+ *     others below: round trips of their own too, answered when each one is.
  *
  * A box read is a locator's boundingBox(), or a call of a spec's own
  * function that returns the box it reads (#10880): the boxOf a spec writes to
