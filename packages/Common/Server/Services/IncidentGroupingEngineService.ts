@@ -2451,9 +2451,10 @@ class IncidentGroupingEngineServiceClass {
    * and a new one no incident joined taken out again
    * (groupIncidentWithRule, #13596). One put in the very episode by a
    * person, an API key or a workflow counts toward it as their add counts
-   * it: Add Incidents raises the episode's severity
-   * (IncidentEpisodeMemberService.addIncidentsToEpisode), a member created
-   * on its own does not, and the rule adds nothing to either.
+   * it: their add raised the episode's severity to the incident's - Add
+   * Incidents and a member created on its own alike
+   * (IncidentEpisodeMemberService, #13623) - and the rule adds nothing to
+   * it.
    */
   @CaptureSpan()
   private async addIncidentToEpisode(
@@ -2548,6 +2549,13 @@ class IncidentGroupingEngineServiceClass {
     return true;
   }
 
+  /*
+   * Puts the incident in the episode by hand. Its member is one added on
+   * its own: the member's own create writes the episode's side - its count,
+   * its "incident added" entry, and its severity raised to the incident's
+   * when that is the more severe (IncidentEpisodeMemberService
+   * .onCreateSuccess, #13623) - so nothing here raises it a second time.
+   */
   @CaptureSpan()
   public async addIncidentToEpisodeManually(
     incident: Incident,
@@ -2570,17 +2578,6 @@ class IncidentGroupingEngineServiceClass {
         isRoot: true,
       },
     });
-
-    // Feed entries are created by IncidentEpisodeMemberService.onCreateSuccess
-
-    // Update episode severity if needed
-    if (incident.incidentSeverityId) {
-      await IncidentEpisodeService.updateEpisodeSeverity(
-        episodeId,
-        incident.incidentSeverityId,
-        true, // onlyIfHigher
-      );
-    }
   }
 }
 

@@ -1045,6 +1045,10 @@ describe.each(KINDS)(
         kind.episodeFeedService[kind.episodeFeedMethod],
       ).not.toHaveBeenCalled();
       expect(kind.episodeService[kind.countMethod]).not.toHaveBeenCalled();
+      // Its severity too: the batch raises it once, for all of them (#13623).
+      expect(
+        kind.episodeService["updateEpisodeSeverity"],
+      ).not.toHaveBeenCalled();
     });
 
     test("one added on its own still writes the episode's side, in the words it always did", async () => {
@@ -1062,6 +1066,14 @@ describe.each(KINDS)(
 
       expect(String(entry["feedInfoInMarkdown"])).toMatch(
         / added to episode: Title of 001$|added to episode: No title$/,
+      );
+
+      // And its severity, raised to the record's if that is higher (#13623).
+      expect(
+        kind.episodeService["updateEpisodeSeverity"],
+      ).toHaveBeenCalledTimes(1);
+      expect(kind.episodeService["updateEpisodeSeverity"]).toHaveBeenCalledWith(
+        ...kind.severityRaise(MINOR_ID),
       );
     });
 
