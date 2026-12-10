@@ -135,6 +135,25 @@ export interface ComponentProps {
  */
 export const ALERTS_AFFECTED_RESOURCES_COLUMN_ID: string = "affected-resources";
 
+/*
+ * The Episode chip's two choices (#13515): an alert in an episode, or in
+ * none. They are OneUptime's words, not a record's name, so the chip draws
+ * them in the reader's language wherever it shows them (translatesLabel) and
+ * they follow a change of language.
+ */
+const ALERT_EPISODE_FACET_OPTIONS: Array<FilterChipDropdownOption> = [
+  {
+    value: "grouped",
+    label: translationKey("In an episode"),
+    translatesLabel: true,
+  },
+  {
+    value: "ungrouped",
+    label: translationKey("Not in an episode"),
+    translatesLabel: true,
+  },
+];
+
 type GetAlertAffectedResourcesFunction = (
   alert: Alert,
 ) => AffectedResourcesCellProps;
@@ -535,32 +554,20 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
       label: "Episode",
       icon: IconProp.Layers,
       isMultiSelect: false,
-      operators: ["is"],
+      // In an episode or in none: there is no "is not" or "is empty" to ask.
+      supportedOperators: ["is"],
       loadOptions: async (): Promise<Array<FilterChipDropdownOption>> => {
-        return [
-          {
-            value: "grouped",
-            label: translator.translateText("In an episode"),
-          },
-          {
-            value: "ungrouped",
-            label: translator.translateText("Not in an episode"),
-          },
-        ];
+        return ALERT_EPISODE_FACET_OPTIONS;
       },
       resolveOptions: async (
         _projectId: ObjectID,
         values: Array<string>,
       ): Promise<Array<FilterChipDropdownOption>> => {
-        return values.map((val: string): FilterChipDropdownOption => {
-          return {
-            value: val,
-            label:
-              val === "grouped"
-                ? translator.translateText("In an episode")
-                : translator.translateText("Not in an episode"),
-          };
-        });
+        return ALERT_EPISODE_FACET_OPTIONS.filter(
+          (option: FilterChipDropdownOption): boolean => {
+            return values.includes(option.value);
+          },
+        );
       },
       toQueryValue: (
         values: Array<string>,

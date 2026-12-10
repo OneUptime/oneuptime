@@ -20,6 +20,7 @@ import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../../Types/Dictionary";
 import Permission from "../../../Types/Permission";
 import { PermissionHelper } from "../../../Types/PermissionHelper";
+import { DEFAULT_MONITOR_FLAPPING_TRANSITIONS } from "../../../Utils/Monitor/MonitorFlapping";
 
 /*
  * The monitor overview reads the Monitor row with one select, and one
@@ -363,7 +364,16 @@ describe("the probe and status-row selects", () => {
     expect(MONITOR_OVERVIEW_STATUS_ROW_SELECT).toHaveProperty("startsAt", true);
   });
 
+  /*
+   * The newest 20 (#13515): Recent status changes draws the latest 5, and
+   * the flapping notice counts the monitor's status changes of the last 30
+   * minutes in them (MonitorFlapping), which takes a row more than the
+   * changes it counts. The 90-day history is the uptime-summary aggregate's.
+   */
   test("status rows are only the newest few, never a 90-day history", () => {
-    expect(MONITOR_OVERVIEW_STATUS_ROW_LIMIT).toBe(5);
+    expect(MONITOR_OVERVIEW_STATUS_ROW_LIMIT).toBe(20);
+    expect(MONITOR_OVERVIEW_STATUS_ROW_LIMIT).toBeGreaterThan(
+      DEFAULT_MONITOR_FLAPPING_TRANSITIONS,
+    );
   });
 });

@@ -51,6 +51,68 @@ function readModelSource(modelName: string): string {
   );
 }
 
+/*
+ * The rule kinds of one entity that share a criteria contract: its Label,
+ * Owner, OnCall, Privacy and Grouping rules, by the entity they are named
+ * for ("Alert" for AlertLabelRule and AlertGroupingRule).
+ */
+const SIBLING_SUFFIXES: Array<string> = [
+  "LabelRule",
+  "OwnerRule",
+  "OnCallRule",
+  "PrivacyRule",
+  "GroupingRule",
+];
+
+function getSiblingGroups(): Map<string, Array<string>> {
+  const groups: Map<string, Array<string>> = new Map<string, Array<string>>();
+
+  for (const modelName of MODEL_NAMES) {
+    const suffix: string | undefined = SIBLING_SUFFIXES.find(
+      (candidate: string) => {
+        return modelName.endsWith(candidate);
+      },
+    );
+
+    if (!suffix) {
+      continue;
+    }
+
+    const entity: string = modelName.slice(0, -suffix.length);
+    const members: Array<string> = groups.get(entity) || [];
+    members.push(modelName);
+    groups.set(entity, members);
+  }
+
+  return groups;
+}
+
+/*
+ * What one rule kind matches on beyond the contract it shares with its
+ * siblings, on purpose. An alert grouping rule can be kept to one type of
+ * monitor (#13515), so the alerts of a flapping network device are grouped
+ * apart from a website's - "different correlation rules for different
+ * monitor types" (#13248) - while an alert's label, owner, on-call and
+ * privacy rules match on what they always did.
+ */
+const MATCHED_BEYOND_ITS_SIBLINGS: Readonly<
+  Record<string, ReadonlyArray<string>>
+> = {
+  AlertGroupingRule: ["monitorType"],
+};
+
+// A rule kind's fields, less those it matches on beyond its siblings.
+function getSharedCriteriaFields(modelName: string): Array<string> {
+  const own: ReadonlyArray<string> =
+    MATCHED_BEYOND_ITS_SIBLINGS[modelName] || [];
+
+  return RULE_CRITERIA_FIELDS_BY_MODEL[modelName]!.filter(
+    (field: string): boolean => {
+      return !own.includes(field);
+    },
+  );
+}
+
 describe("RULE_CRITERIA_FIELDS_BY_MODEL", () => {
   test("the default export and the named export are the same object", () => {
     expect(RULE_CRITERIA_FIELDS_BY_MODEL).toBe(
@@ -134,52 +196,71 @@ describe("RULE_CRITERIA_FIELDS_BY_MODEL", () => {
   );
 
   test("Label/Owner/OnCall/Privacy sibling rules for the same entity share one criteria contract", () => {
-    const siblingSuffixes: Array<string> = [
-      "LabelRule",
-      "OwnerRule",
-      "OnCallRule",
-      "PrivacyRule",
-      "GroupingRule",
-    ];
-    const groups: Map<string, Array<string>> = new Map<string, Array<string>>();
-
-    for (const modelName of MODEL_NAMES) {
-      const suffix: string | undefined = siblingSuffixes.find(
-        (candidate: string) => {
-          return modelName.endsWith(candidate);
-        },
-      );
-
-      if (!suffix) {
-        continue;
-      }
-
-      const entity: string = modelName.slice(0, -suffix.length);
-      const members: Array<string> = groups.get(entity) || [];
-      members.push(modelName);
-      groups.set(entity, members);
-    }
-
     let comparedGroups: number = 0;
 
-    for (const [, members] of groups) {
+    for (const [, members] of getSiblingGroups()) {
       if (members.length < 2) {
         continue;
       }
 
       comparedGroups++;
-      const expected: ReadonlyArray<string> =
-        RULE_CRITERIA_FIELDS_BY_MODEL[members[0]!]!;
+      const expected: ReadonlyArray<string> = getSharedCriteriaFields(
+        members[0]!,
+      );
 
       for (const member of members.slice(1)) {
         expect({
           member,
-          fields: RULE_CRITERIA_FIELDS_BY_MODEL[member],
+          fields: getSharedCriteriaFields(member),
         }).toEqual({ member, fields: expected });
       }
     }
 
     expect(comparedGroups).toBeGreaterThan(20);
+  });
+
+  /*
+   * A field written down as one rule kind's own is matched by that kind and
+   * by none of its siblings: once a sibling matched on it too, it would be
+   * the contract's, and the entry would hide a sibling that lacks it.
+   */
+  test("a field one rule kind matches on beyond its siblings is registered for it, and for none of them", () => {
+    const groups: Array<Array<string>> = Array.from(
+      getSiblingGroups().values(),
+    );
+
+    for (const [modelName, fields] of Object.entries(
+      MATCHED_BEYOND_ITS_SIBLINGS,
+    )) {
+      const siblings: Array<string> = (
+        groups.find((members: Array<string>): boolean => {
+          return members.includes(modelName);
+        }) || []
+      ).filter((member: string): boolean => {
+        return member !== modelName;
+      });
+
+      expect({ modelName, hasSiblings: siblings.length > 0 }).toEqual({
+        modelName,
+        hasSiblings: true,
+      });
+
+      for (const field of fields) {
+        expect({
+          modelName,
+          field,
+          registered: RULE_CRITERIA_FIELDS_BY_MODEL[modelName]!.includes(field),
+        }).toEqual({ modelName, field, registered: true });
+
+        for (const sibling of siblings) {
+          expect({
+            sibling,
+            field,
+            registered: RULE_CRITERIA_FIELDS_BY_MODEL[sibling]!.includes(field),
+          }).toEqual({ sibling, field, registered: false });
+        }
+      }
+    }
   });
 
   test("alert rules match on alert severities and incident rules on incident severities, never the other way round", () => {

@@ -124,6 +124,8 @@ interface Counted {
   opened: Array<string>;
   askAiRequests: Array<{ prompt?: string; open?: boolean }>;
   memberSearches: Array<string>;
+  // What Search reported of each search that found nothing (HeaderFixture.js).
+  searchesFoundNothing: Array<{ source?: string; query_length?: number }>;
 }
 
 const pageErrors: Map<Page, Array<string>> = new Map();
@@ -411,6 +413,27 @@ test.describe("Search and Help, on a phone and a laptop", () => {
       // A question nothing answers is offered to Ask AI, unsent.
       await openSearch(page, combination.width);
       await search(page, words.question);
+      /*
+       * Once Search has searched for it and found nothing. The offer is
+       * listed as soon as no page matches, withdrawn while the records and
+       * the docs are searched, from 200 ms after the last key
+       * (PROVIDER_SEARCH_DEBOUNCE_MS), and listed again when they find
+       * nothing (CommandPaletteFallback.test.tsx). An Enter while they were
+       * searched ran nothing, and Search stayed open: de dark 1280px on
+       * #13515's checks, 199 ms after the question was typed. Search
+       * reports the search that found nothing once its list has stayed
+       * empty after it, and only then.
+       */
+      await expect
+        .poll(async () => {
+          return (await counted(page)).searchesFoundNothing;
+        })
+        .toEqual([
+          expect.objectContaining({
+            source: "command_palette",
+            query_length: words.question.length,
+          }),
+        ]);
       const ask: Locator = option(page, "fallback-ask-ai-question");
       await expect(ask).toBeVisible();
       await expect(ask).toContainText(words.askAi(words.question));
