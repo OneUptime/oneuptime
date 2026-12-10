@@ -296,6 +296,11 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
   a project without a word (`Tests/Server/JestConfig.test.ts` fails on it).
   Give one slow test more time with `test(name, fn, timeoutInMs)`, or a whole
   run with `--testTimeout`.
+- `npm test` runs three jest workers with a 4 GB heap each, and jest restarts
+  a worker after a test file once its heap is past 2 GiB
+  (`workerIdleMemoryLimit`, a global option too, so it sits at the top level
+  of `jest.config.js`): a worker otherwise keeps what every file it ran left
+  behind, and on jest 28 one ran out of its 4 GB (#13510).
 - Core CI jobs run with `ee/` deleted, so core tests must never depend on it.
   Tests for code in `ee/` live in `ee/Tests`.
 - For the same reason a core guard that scans the repository's files never

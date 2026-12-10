@@ -157,6 +157,16 @@ module.exports = {
    * command line still wins.
    */
   testTimeout: commonJestConfig.testTimeout,
+  /*
+   * Restart a worker after a test file once its heap is past 2 GiB, as App's
+   * and Common's are (#13510). Here too, not in a project entry: jest reads
+   * it at the top level only. A worker keeps what the files it ran leave
+   * behind - jest's transform cache, finished files' contexts - and on jest
+   * 28, run as test.ee.yaml runs them, each of ee's three workers grew to
+   * 3600-3750 MB of its 4 GB heap, until one ran out of it and the run hung
+   * (Tests/Ops/JestWorkerHeapLimit.test.js says why 2 GiB).
+   */
+  workerIdleMemoryLimit: "2GiB",
   projects: [
     {
       displayName: "server",
