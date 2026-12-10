@@ -2544,6 +2544,22 @@ sets its own must name a zone that exists too. The configs whose suites open no
 browser through `use` are listed with why: Sharding opens none, and Lighthouse
 launches its own (#8724).
 
+### `E2EConfigsReadTheirFixturePorts.test.js`
+
+A focused UI suite's fixture server takes its port from a variable
+(`MONITOR_OVERVIEW_FIXTURE_PORT`, with a default), so a second checkout can run
+the suite beside the first, but only if the suite's config waits on and browses
+the same port. Eight configs wrote the default into `use.baseURL` and
+`webServer.url` instead: with the variable set, Playwright waited on the old
+port until its webServer timed out (#13637). For each webServer of each
+`packages/E2E/playwright*.config.ts` that runs a fixture server
+(`node <file>.js`), every port variable the server reads is read by the config
+too, with the server's default, or handed to the server in the webServer's
+`env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
+writes its port as a number. It reads the configs and servers with TypeScript's
+parser. The configs whose fixture server listens on a port written into it, and
+reads no variable, are listed with why (Alerts, Pencil Button).
+
 ### `E2ENoBreakSpacesFromHelper.test.js`
 
 The product holds a number to its unit with a no-break space (U+00A0): "182
