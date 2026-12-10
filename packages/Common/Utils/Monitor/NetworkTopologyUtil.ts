@@ -6,6 +6,7 @@ import NetworkTopology, {
   NetworkTopologyMonitorNotChecked,
   NetworkTopologyNode,
   NetworkTopologyNodeStatus,
+  getKnownSpeedInMbps,
 } from "../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import LldpNeighbor from "../../Types/Monitor/SnmpMonitor/LldpNeighbor";
 import CdpNeighbor from "../../Types/Monitor/SnmpMonitor/CdpNeighbor";
@@ -187,6 +188,12 @@ export interface TopologyInterfaceInput {
   name?: string | undefined;
   isOperationallyUp?: boolean | undefined;
   isAdministrativelyUp?: boolean | undefined;
+  /*
+   * The negotiated speed, in Mbps. NULL as the database hands back a row
+   * with none, and 0 from an agent that reports none: both reach the edge
+   * as no speed at all.
+   */
+  speedInMbps?: number | null | undefined;
   utilizationPercent?: number | undefined;
   inRateMbps?: number | undefined;
   outRateMbps?: number | undefined;
@@ -793,15 +800,13 @@ export default class NetworkTopologyUtil {
           interfaceByDeviceAndIndex.get(
             `${device.id}::${claim.localInterfaceIndex}`,
           );
+        /*
+         * The row's state, copied as every other end's is, under the index
+         * the claim names - which stands even when no row has it yet.
+         */
         localEndpoint = {
+          ...NetworkTopologyUtil.endpointOfInterface(localInterface),
           interfaceIndex: claim.localInterfaceIndex,
-          interfaceName: localInterface?.name,
-          isOperationallyUp: localInterface?.isOperationallyUp,
-          isAdministrativelyUp: localInterface?.isAdministrativelyUp,
-          utilizationPercent: localInterface?.utilizationPercent,
-          inRateMbps: localInterface?.inRateMbps,
-          outRateMbps: localInterface?.outRateMbps,
-          errorsPerSecond: localInterface?.errorsPerSecond,
         };
         localPortLabel =
           localInterface?.name || `if${claim.localInterfaceIndex}`;
@@ -1975,6 +1980,7 @@ export default class NetworkTopologyUtil {
       interfaceName: row.name,
       isOperationallyUp: row.isOperationallyUp,
       isAdministrativelyUp: row.isAdministrativelyUp,
+      speedInMbps: getKnownSpeedInMbps(row.speedInMbps),
       utilizationPercent: row.utilizationPercent,
       inRateMbps: row.inRateMbps,
       outRateMbps: row.outRateMbps,
@@ -2278,6 +2284,14 @@ export default class NetworkTopologyUtil {
         existing.isOperationallyUp ?? incoming.isOperationallyUp,
       isAdministrativelyUp:
         existing.isAdministrativelyUp ?? incoming.isAdministrativelyUp,
+      /*
+       * Read through the known-speed test on both sides, so a 0 that reached
+       * an endpoint some other way is still a gap the incoming report fills,
+       * never a value that keeps it out.
+       */
+      speedInMbps:
+        getKnownSpeedInMbps(existing.speedInMbps) ??
+        getKnownSpeedInMbps(incoming.speedInMbps),
       utilizationPercent:
         existing.utilizationPercent ?? incoming.utilizationPercent,
       inRateMbps: existing.inRateMbps ?? incoming.inRateMbps,
