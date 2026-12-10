@@ -142,4 +142,23 @@ describe("PagingLeftToJob", () => {
     expect(PAGING_STEP).toBe("paging");
     expect(EpisodeCreatedStep.Paging).toBe(PAGING_STEP);
   });
+
+  test("marks a paging step left before its on-call rules ran, and keeps normal left paging unmarked (#13653)", () => {
+    const beforeRules: JSONObject = asKeptByValkey(
+      PagingLeftToJob.withOnCallRulesToRun(),
+    ) as JSONObject;
+
+    expect(PagingLeftToJob.needsOnCallRules(beforeRules)).toBe(true);
+    expect(
+      PagingLeftToJob.needsOnCallRules(
+        asKeptByValkey(PagingLeftToJob.toJSON(paging())) as JSONObject,
+      ),
+    ).toBe(false);
+    expect(PagingLeftToJob.needsOnCallRules({})).toBe(false);
+    expect(PagingLeftToJob.fromJSON(beforeRules)).toEqual({
+      addedPolicyIds: [],
+      observerPolicyIds: [],
+      holds: new Map<string, OnCallRulePagingHold>(),
+    });
+  });
 });

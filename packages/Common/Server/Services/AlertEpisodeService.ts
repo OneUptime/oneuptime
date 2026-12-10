@@ -693,6 +693,23 @@ export class Service extends ProjectReferencesService<Model> {
     let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
+     * For an episode a grouping rule opened, its rule inputs (title,
+     * description, severity, labels, privacy and policies) are read back
+     * once under its membership lock before its rules match (#13653), so
+     * its rules see the severity its founding alerts raised it to and any
+     * rename from #13624 (and nothing runs when the rule took it out because
+     * no alert joined it, #13596). A manually created episode starts ready
+     * without taking the lock.
+     */
+    const ruleInputs: {
+      ensureReady: () => Promise<boolean>;
+      isGone: () => boolean;
+    } = this.createRuleInputsLoader({
+      episode: createdItem,
+      logAttributes: logAttributes,
+    });
+
+    /*
      * Apply privacy rules BEFORE workspace operations so the workspace
      * channel is created with the correct privacy setting. This may set
      * createdItem.isPrivate=true in memory. Kept as its own promise (it never
@@ -700,21 +717,39 @@ export class Service extends ProjectReferencesService<Model> {
      * rules have settled its privacy: each alert's own feed entry leaves out
      * a private episode's title. Started once the hold below is taken over,
      * as every step of the chain is.
+     *
+     * When reading a grouping-rule episode back under its membership lock
+     * fails, this step is not marked done and is left to its follow-up job
+     * (leaveToJob, #13595, #13653) rather than matching the stale in-memory
+     * record.
      */
     const privacyRulesApplied: Promise<void> = Promise.resolve().then(
-      (): Promise<void> => {
-        return firstSteps.run(EpisodeCreatedStep.Privacy, async () => {
-          try {
-            await AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply alert episode privacy rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+      async (): Promise<void> => {
+        try {
+          await firstSteps.run(EpisodeCreatedStep.Privacy, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert episode privacy rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading alert episode for privacy rules failed in AlertEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.Privacy);
+        }
       },
     );
 
@@ -748,6 +783,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     const createChain: Promise<void> = privacyRulesApplied
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Its first state, which its feed lists right under "Episode
          * Created", ahead of its owners. Not posted to Slack and Microsoft
@@ -774,6 +813,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Created with alerts: name them once, here, rather than once per
          * alert as each is added. Its message waits for "Episode Created"
@@ -793,6 +836,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * The owners handed over with the create - picked on the form, or
          * the grouping rule's Episode Owners, told they were added
@@ -826,6 +873,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * What the grouping rule that opened it adds - its "Episode Created
          * by grouping rule" entry - handed over with the create, so a server
@@ -852,36 +903,62 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         // Apply owner rules: add matched owner users/teams to the episode.
-        await firstSteps.run(EpisodeCreatedStep.OwnerRules, async () => {
-          try {
-            await AlertEpisodeOwnerRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply alert episode owner rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+        try {
+          await firstSteps.run(EpisodeCreatedStep.OwnerRules, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await AlertEpisodeOwnerRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert episode owner rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading alert episode for owner rules failed in AlertEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.OwnerRules);
+        }
       })
       .then(async () => {
         /*
          * Apply label rules: attach matched labels to the episode, before
          * its channels are opened so its rules match on them.
          */
-        await firstSteps.run(EpisodeCreatedStep.LabelRules, async () => {
-          try {
-            await AlertEpisodeLabelRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply alert episode label rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+        try {
+          await firstSteps.run(EpisodeCreatedStep.LabelRules, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await AlertEpisodeLabelRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert episode label rules failed in AlertEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading alert episode for label rules failed in AlertEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.LabelRules);
+        }
       })
       .then(async () => {
         /*
@@ -904,15 +981,23 @@ export class Service extends ProjectReferencesService<Model> {
          * works the rules' paging out again.
          *
          * A paging step that fails here - an entry its feed must have that
-         * could not be written, say - is not done, and not told done: it is
-         * left to the episode's follow-up job, with what its on-call rules
-         * paged (PagingLeftToJob, #13595). The job runs it again before the
-         * rest, paging only what has not run, and writing only the entries
-         * its feed lacks. Only logged before, it was lost on a server that
-         * kept running.
+         * could not be written, say, or reading a grouping-rule episode's
+         * rule inputs under its membership lock (#13653) - is not done, and
+         * not told done: it is left to the episode's follow-up job, with
+         * what its on-call rules paged (PagingLeftToJob, #13595) or marked
+         * for the job to run its on-call rules first when it failed before
+         * them. The job runs it again before the rest, paging only what has
+         * not run, and writing only the entries its feed lacks. Only logged
+         * before, it was lost on a server that kept running.
          */
+        let didOnCallRulesRun: boolean = false;
+
         try {
           await firstSteps.run(EpisodeCreatedStep.Paging, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
             try {
               onCallRulesPaging =
                 (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
@@ -924,6 +1009,8 @@ export class Service extends ProjectReferencesService<Model> {
                 logAttributes,
               );
             }
+
+            didOnCallRulesRun = true;
 
             /*
              * What they page, told to the episode's follow-up job before any
@@ -957,11 +1044,17 @@ export class Service extends ProjectReferencesService<Model> {
 
           followUp.leaveToJob(
             EpisodeCreatedStep.Paging,
-            PagingLeftToJob.toJSON(onCallRulesPaging),
+            didOnCallRulesRun
+              ? PagingLeftToJob.toJSON(onCallRulesPaging)
+              : PagingLeftToJob.withOnCallRulesToRun(),
           );
         }
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Its rules are matched from here on, on what it ends up with: the
          * owners and labels this chain adds are in - a grouping rule's
@@ -986,6 +1079,13 @@ export class Service extends ProjectReferencesService<Model> {
          * did (followUpCreated).
          */
         const handedOver: HandOverResult = await followUp.handOver();
+
+        if (ruleInputs.isGone()) {
+          await WorkspaceCreatedMessageFirst.postHeld({
+            alertEpisodeId: createdItem.id!,
+          });
+          return;
+        }
 
         if (handedOver !== HandOverResult.RunHere) {
           /*
@@ -1201,12 +1301,69 @@ export class Service extends ProjectReferencesService<Model> {
       EpisodeCreatedFollowUp.fromJSON(data.context);
     const startingStage: StartingStage = context.startingStage;
     const steps: CreatedFollowUpSteps = data.steps;
+    const logAttributes: LogAttributes = {
+      projectId: createdItem.projectId?.toString(),
+      alertEpisodeId: createdItem.id?.toString(),
+    };
+
+    /*
+     * Any rule step left to the job when reading a grouping-rule episode's
+     * rule inputs under its membership lock failed where it was made
+     * (#13653): run in order, before its paging and before its channels and
+     * "Episode Created" entry.
+     */
+    if (steps.getLeft(EpisodeCreatedStep.Privacy)) {
+      await steps.runLeft(EpisodeCreatedStep.Privacy, async () => {
+        try {
+          await AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply alert episode privacy rules failed in AlertEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
+
+    if (steps.getLeft(EpisodeCreatedStep.OwnerRules)) {
+      await steps.runLeft(EpisodeCreatedStep.OwnerRules, async () => {
+        try {
+          await AlertEpisodeOwnerRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply alert episode owner rules failed in AlertEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
+
+    if (steps.getLeft(EpisodeCreatedStep.LabelRules)) {
+      await steps.runLeft(EpisodeCreatedStep.LabelRules, async () => {
+        try {
+          await AlertEpisodeLabelRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply alert episode label rules failed in AlertEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
 
     /*
      * Its paging step, when the server that made it left it to the job: it
-     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
-     * it, with what its on-call rules paged there: only what has not run is
-     * paged, and only the entries its feed lacks are written. One that fails
+     * failed there (PagingLeftToJob, #13595, #13653). Run first, as a
+     * take-over runs it, with what its on-call rules paged there - or
+     * working them out once first (OnCallRulesPagingOfCreate.getForTakeOver)
+     * when it failed before they could run: only what has not run is paged,
+     * and only the entries its feed lacks are written. One that fails
      * throws, and the job runs again from it - but on its last attempt,
      * when the rest goes on without it (runLeft).
      */
@@ -1215,10 +1372,31 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     if (pagingLeft) {
-      const onCallRulesPaging: OnCallRulesPaging =
-        PagingLeftToJob.fromJSON(pagingLeft);
-
       await steps.runLeft(EpisodeCreatedStep.Paging, async () => {
+        const onCallRulesPaging: OnCallRulesPaging =
+          PagingLeftToJob.needsOnCallRules(pagingLeft)
+            ? await OnCallRulesPagingOfCreate.getForTakeOver({
+                steps: steps,
+                record: createdItem,
+                workOut: async (): Promise<OnCallRulesPaging> => {
+                  try {
+                    return (
+                      (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+                        createdItem,
+                      )) || getNoOnCallRulesPaging()
+                    );
+                  } catch (error) {
+                    logger.error(
+                      `Apply alert episode on-call rules failed in AlertEpisodeService.runCreatedFollowUpJob: ${error}`,
+                      logAttributes,
+                    );
+
+                    return getNoOnCallRulesPaging();
+                  }
+                },
+              })
+            : PagingLeftToJob.fromJSON(pagingLeft);
+
         await OnCallPageTiming.runAsRecordIsCreated(
           { recordCreatedAt: createdItem.createdAt },
           (): Promise<void> => {
@@ -1508,31 +1686,190 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * One loader for an episode's create chain (onCreateSuccess): reads a
+   * grouping-rule episode's rule inputs once under its membership lock and
+   * remembers whether it is ready, gone or failed (#13653).
+   */
+  private createRuleInputsLoader(data: {
+    episode: Model;
+    logAttributes: LogAttributes;
+  }): {
+    ensureReady: () => Promise<boolean>;
+    isGone: () => boolean;
+  } {
+    let state: "unread" | "ready" | "gone" | "failed" = data.episode
+      .alertGroupingRuleId
+      ? "unread"
+      : "ready";
+    let readError: unknown = null;
+
+    return {
+      ensureReady: async (): Promise<boolean> => {
+        if (state === "ready") {
+          return true;
+        }
+
+        if (state === "gone") {
+          return false;
+        }
+
+        if (state === "failed") {
+          throw readError;
+        }
+
+        try {
+          const refreshed: Model | null = await this.readEpisodeForRules(
+            data.episode,
+          );
+
+          if (!refreshed) {
+            state = "gone";
+            logger.debug(
+              `Alert episode ${data.episode.id?.toString()} is gone: its create chain skips its rules and paging.`,
+              data.logAttributes,
+            );
+            return false;
+          }
+
+          state = "ready";
+          return true;
+        } catch (error) {
+          state = "failed";
+          readError = error;
+          throw error;
+        }
+      },
+      isGone: (): boolean => {
+        return state === "gone";
+      },
+    };
+  }
+
+  /*
+   * The episode as its rules match on it: every column its privacy, owner,
+   * label and on-call rules inspect, read back under its membership lock
+   * (EpisodeMembershipLock) when a grouping rule opened it (#13653).
+   *
+   * A rule that waits for more alerts opens the episode with the oldest
+   * waiting alert, then adds its founding alerts under the membership lock,
+   * raising its severity to the most severe of them and, when that oldest
+   * alert went into another episode meanwhile, renaming it (#13624) - or
+   * taking it out again when none could join it (#13596). Reading it back
+   * under the lock lets every rule see it as its grouping rule left it, and
+   * returns null when the rule took it out. A manually created episode has
+   * no grouping rule filling it and is matched in memory without taking the
+   * lock.
+   */
+  private async readEpisodeForRules(episode: Model): Promise<Model | null> {
+    if (!episode.alertGroupingRuleId || !episode.id) {
+      return episode;
+    }
+
+    const episodeId: ObjectID = episode.id;
+
+    const stored: Model | null = await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Alert,
+      episodeId: episodeId,
+      work: (): Promise<Model | null> => {
+        return this.findOneById({
+          id: episodeId,
+          select: {
+            ...AlertEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
+            ...AlertEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
+            ...AlertEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
+            onCallDutyPolicies: { _id: true },
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+
+    if (!stored) {
+      return null;
+    }
+
+    if (stored.title !== undefined) {
+      episode.title = stored.title;
+    } else {
+      delete episode.title;
+    }
+
+    if (stored.description !== undefined) {
+      episode.description = stored.description;
+    } else {
+      delete episode.description;
+    }
+
+    if (stored.alertSeverityId !== undefined) {
+      episode.alertSeverityId = stored.alertSeverityId;
+    } else {
+      delete episode.alertSeverityId;
+    }
+
+    if (stored.labels !== undefined) {
+      episode.labels = stored.labels;
+    }
+
+    if (stored.isPrivate !== undefined) {
+      episode.isPrivate = stored.isPrivate;
+    }
+
+    if (stored.onCallDutyPolicies !== undefined) {
+      episode.onCallDutyPolicies = stored.onCallDutyPolicies;
+    }
+
+    return episode;
+  }
+
+  /*
    * The episode as its follow-up job's steps read it: every column its
    * rules match on, and what its steps write about it. Null when it is gone.
+   *
+   * An episode a grouping rule opened is read again under its membership
+   * lock (EpisodeMembershipLock, #13653) so a follow-up job that runs while
+   * the rule is still putting its founding alerts in it - raising its
+   * severity, renaming it (#13624), or taking it out (#13596) - sees it as
+   * the rule left it, matching the creating server.
    */
   private async readCreatedEpisodeForFollowUp(
     alertEpisodeId: ObjectID,
   ): Promise<Model | null> {
-    return await this.findOneById({
-      id: alertEpisodeId,
-      select: {
-        ...AlertEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
-        ...AlertEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
-        ...AlertEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
-        onCallDutyPolicies: { _id: true },
-        episodeNumber: true,
-        episodeNumberWithPrefix: true,
-        isManuallyCreated: true,
-        // Its paging waits for the grouping rule that opened it (#13596).
-        alertGroupingRuleId: true,
-        createdByUserId: true,
-        createdAt: true,
-        currentAlertStateId: true,
-      },
-      props: {
-        isRoot: true,
-      },
+    const readEpisode: () => Promise<Model | null> =
+      (): Promise<Model | null> => {
+        return this.findOneById({
+          id: alertEpisodeId,
+          select: {
+            ...AlertEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
+            ...AlertEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
+            ...AlertEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
+            onCallDutyPolicies: { _id: true },
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+            isManuallyCreated: true,
+            // Its rules and paging wait for the grouping rule that opened it (#13596, #13653).
+            alertGroupingRuleId: true,
+            createdByUserId: true,
+            createdAt: true,
+            currentAlertStateId: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      };
+
+    const episode: Model | null = await readEpisode();
+
+    if (!episode || !episode.alertGroupingRuleId) {
+      return episode;
+    }
+
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Alert,
+      episodeId: alertEpisodeId,
+      work: readEpisode,
     });
   }
 
