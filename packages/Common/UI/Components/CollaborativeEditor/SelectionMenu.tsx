@@ -41,6 +41,12 @@ import React, {
  * does; the menu itself goes with the selection, the caret left where the
  * selection ended. So the next Escape is the page's - a postmortem written
  * full screen leaves it - and never the same press.
+ *
+ * And it is the page's, under whatever stands in front of the page: a
+ * dialog or a menu open over the postmortem hides it until it closes
+ * (#13598). The words can stay selected while a dialog opens - its focus
+ * on a button or on itself leaves the selection where it was - and the
+ * menu, drawn on the layer every popup is, was left over the dialog.
  */
 
 export const COMMENT_ON_SELECTION: string = translationKey("Comment");
@@ -249,7 +255,11 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   const [linkAddress, setLinkAddress] = useState<string>("");
   const anchorRef: RefObject<HTMLSpanElement> = useRef<HTMLSpanElement>(null);
 
-  // What is on, and where the words are, follow the selection and the page.
+  /*
+   * What is on, and where the words are, follow the selection and the page;
+   * and the focus, which moves as a dialog or a menu opens over the page
+   * and as it closes.
+   */
   useEffect(() => {
     const onChange: () => void = (): void => {
       setRevision((revision: number): number => {
@@ -262,6 +272,7 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
     editor.on("focus", onChange);
     editor.on("blur", onChange);
     document.addEventListener("selectionchange", onChange);
+    document.addEventListener("focusin", onChange);
     window.addEventListener("scroll", onChange, true);
     window.addEventListener("resize", onChange);
 
@@ -271,6 +282,7 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
       editor.off("focus", onChange);
       editor.off("blur", onChange);
       document.removeEventListener("selectionchange", onChange);
+      document.removeEventListener("focusin", onChange);
       window.removeEventListener("scroll", onChange, true);
       window.removeEventListener("resize", onChange);
     };
@@ -349,9 +361,11 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   const isShown: boolean =
     (canFormat || canComment) &&
     ((props.isLinkOpen && canFormat) || isSelectingWords(editor));
-  const box: SelectionBox | null = isShown ? getSelectionBox(editor) : null;
+  // Drawn only with nothing - a dialog, a menu - in front of the postmortem.
+  const isDrawn: boolean = isShown && isInFrontmostEscapeLayer(editor.view.dom);
+  const box: SelectionBox | null = isDrawn ? getSelectionBox(editor) : null;
 
-  if (!isShown || !box) {
+  if (!isDrawn || !box) {
     return <></>;
   }
 
