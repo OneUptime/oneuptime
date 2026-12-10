@@ -767,9 +767,10 @@ describe("going full screen", () => {
     const items: Array<string> = menuItems();
 
     expect(items[0]).toBe("Version History");
-    expect(items.slice(-3)).toEqual([
+    expect(items.slice(-4)).toEqual([
       "Copy as Markdown",
       "Download Markdown",
+      "Print or Save as PDF",
       "Full Screen",
     ]);
 

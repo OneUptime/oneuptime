@@ -1,4 +1,4 @@
-import { expect, Locator, Page, test } from "@playwright/test";
+import { expect, Locator, Page, Route, test } from "@playwright/test";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
@@ -1375,6 +1375,612 @@ test.describe("an incident's Postmortem page", () => {
     await screenshot(page, "tab-full-screen-dark", false);
   });
 
+  /*
+   * Print or Save as PDF (#13585): the browser's print dialog, which prints
+   * the postmortem alone. No dialog opens in a test: the page's
+   * window.print says beforeprint, as the browser does as its dialog opens,
+   * and closeThePrintDialog says afterprint, as it does once the dialog is
+   * closed. In between the page is drawn for paper - an A4 sheet's width,
+   * print media - and savePdf saves it as the dialog's Save as PDF does.
+   */
+  function printout(page: Page): Locator {
+    return page.getByTestId("postmortem-printout");
+  }
+
+  interface PictureAtPrint {
+    alt: string;
+    isDrawn: boolean;
+    width: number;
+  }
+
+  async function catchThePrintDialog(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      const shown: Window & {
+        printDialogsOpened?: number;
+        picturesAtPrint?: Array<PictureAtPrint>;
+      } = window;
+
+      shown.printDialogsOpened = 0;
+      window.print = (): void => {
+        shown.printDialogsOpened = (shown.printDialogsOpened || 0) + 1;
+        window.dispatchEvent(new Event("beforeprint"));
+        // The printout's pictures as the dialog draws its sheets.
+        shown.picturesAtPrint = Array.from(
+          document.querySelectorAll<HTMLImageElement>(
+            '[data-testid="postmortem-printout"] img',
+          ),
+        ).map((picture: HTMLImageElement): PictureAtPrint => {
+          return {
+            alt: picture.alt,
+            isDrawn: picture.complete && picture.naturalWidth > 0,
+            width: picture.naturalWidth,
+          };
+        });
+      };
+    });
+  }
+
+  async function picturesAtPrint(page: Page): Promise<Array<PictureAtPrint>> {
+    return await page.evaluate((): Array<PictureAtPrint> => {
+      return (
+        (window as Window & { picturesAtPrint?: Array<PictureAtPrint> })
+          .picturesAtPrint || []
+      );
+    });
+  }
+
+  // The rich postmortem's picture, held on its way until the test lets it come.
+  async function holdThePicture(page: Page): Promise<() => void> {
+    let letItCome: () => void = (): void => {};
+    const held: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        letItCome = resolve;
+      },
+    );
+
+    await page.route(
+      "**/pictures/disk-usage.svg",
+      async (route: Route): Promise<void> => {
+        await held;
+        await route.continue();
+      },
+    );
+
+    return (): void => {
+      letItCome();
+    };
+  }
+
+  const DISK_USAGE: string = "Disk usage on the primary, 08:00 to 10:00 UTC";
+
+  async function printDialogsOpened(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return (
+        (window as Window & { printDialogsOpened?: number })
+          .printDialogsOpened || 0
+      );
+    });
+  }
+
+  // The browser's own Print (Ctrl+P, ⌘P on a Mac): its dialog says beforeprint as it opens.
+  async function pressTheBrowsersPrint(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      window.dispatchEvent(new Event("beforeprint"));
+    });
+  }
+
+  async function drawForPaper(page: Page): Promise<void> {
+    // An A4 sheet's width inside its margins (210mm less 16mm a side), at 96 dots an inch.
+    await page.setViewportSize({ width: 673, height: 952 });
+    await page.emulateMedia({ media: "print" });
+  }
+
+  async function closeThePrintDialog(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      window.dispatchEvent(new Event("afterprint"));
+    });
+    await page.emulateMedia({ media: "screen" });
+  }
+
+  // What a sheet shows of the page: the body's own children that are drawn.
+  async function onPaper(page: Page): Promise<Array<string>> {
+    return await page.evaluate((): Array<string> => {
+      return Array.from(document.body.children)
+        .filter((child: Element): boolean => {
+          return window.getComputedStyle(child).display !== "none";
+        })
+        .map((child: Element): string => {
+          return (
+            child.getAttribute("data-testid") || child.tagName.toLowerCase()
+          );
+        });
+    });
+  }
+
+  // Saved as the print dialog's Save as PDF saves it, beside the screenshots.
+  async function savePdf(page: Page, name: string): Promise<void> {
+    await fs.mkdir(SCREENSHOTS, { recursive: true });
+
+    const pdf: Buffer = await page.pdf({
+      path: path.join(SCREENSHOTS, `${name}.pdf`),
+      format: "A4",
+      preferCSSPageSize: true,
+      printBackground: true,
+    });
+
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  }
+
+  test("Print or Save as PDF: the postmortem alone on paper, named after its incident - its facts, then what it says, without its comments - and the page as it was after", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    const pageTitle: string = await page.title();
+
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const item: Locator = page.getByRole("menuitem", {
+      name: "Print or Save as PDF",
+    });
+
+    // Right after Download Markdown, and as tall as it: its words on one line.
+    const items: Array<string> = await page
+      .getByRole("menuitem")
+      .allTextContents();
+    expect(items.indexOf("Print or Save as PDF")).toBe(
+      items.indexOf("Download Markdown") + 1,
+    );
+    expect((await item.boundingBox())!.height).toBe(
+      (await page
+        .getByRole("menuitem", { name: "Download Markdown" })
+        .boundingBox())!.height,
+    );
+    await screenshot(page, "tab-print-menu", false);
+
+    // Nothing is printed until it prints.
+    await expect(printout(page)).toHaveCount(0);
+    await item.click();
+    expect(await printDialogsOpened(page)).toBe(1);
+
+    // Behind the dialog the screen is as it was: the printout is never drawn on it.
+    await expect(printout(page)).toHaveCount(1);
+    await expect(printout(page)).toBeHidden();
+    await expect(editor(page)).toBeVisible();
+
+    // On paper, the postmortem alone, the page named after it: the name a PDF it saves takes.
+    await drawForPaper(page);
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+    await expect(page).toHaveTitle(
+      "Postmortem · INC-101 · Checkout API errors after Postgres disk filled up",
+    );
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toHaveText("Postmortem · INC-101");
+    await expect(printout(page).getByRole("heading", { level: 1 })).toHaveText(
+      "Checkout API errors after Postgres disk filled up",
+    );
+
+    // The facts on the card, read off the incident.
+    const facts: Locator = printout(page).locator("[data-fact]");
+    await expect(facts.locator("dt")).toHaveText([
+      "Severity",
+      "Started",
+      "Time to acknowledge",
+      "Time to resolve",
+    ]);
+    await expect(facts.locator("dd").nth(0)).toHaveText("Critical");
+    await expect(facts.locator("dd").nth(2)).toHaveText("4 minutes");
+    await expect(facts.locator("dd").nth(3)).toHaveText("23 minutes");
+
+    // Then what it says, the words a thread is on as plain as the rest: no comments on paper.
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("h2")).toHaveText(["Summary", "Action items"]);
+    await expect(body.locator(":scope > p")).toHaveText(
+      "The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about 4% of customers.",
+    );
+    await expect(body.locator("ol > li")).toHaveText([
+      "Alert at 80% disk usage instead of 95%.",
+      "Automate WAL archiving to object storage.",
+    ]);
+    await expect(
+      printout(page).locator(
+        "[data-comment-thread], button, input, [contenteditable]",
+      ),
+    ).toHaveCount(0);
+    await expect(printout(page)).not.toContainText("Do we know why");
+
+    await screenshot(page, "tab-print");
+    await savePdf(page, "tab-print");
+
+    // The dialog closed, printed or not: the page as it was.
+    await closeThePrintDialog(page);
+    await expect(printout(page)).toHaveCount(0);
+    await expect(page).toHaveTitle(pageTitle);
+    await expect(page.locator("html")).not.toHaveClass(/postmortem-printing/);
+    await expect(editor(page)).toBeVisible();
+    await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+  });
+
+  test("the browser's own Print (Ctrl+P) prints it too, as it reads now - full screen and in dark mode, as dark words on white paper", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page, "&theme=dark");
+
+    // Words just written, a person mentioned in them: printed before they are saved.
+    await editor(page)
+      .getByText(/Automate WAL archiving/)
+      .click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Owner: @Bo");
+    await page
+      .getByRole("listbox", { name: "People to mention" })
+      .getByRole("option", { name: /Bob Jones/ })
+      .click();
+    await expect(
+      editor(page).locator(".collaborative-editor-mention"),
+    ).toContainText("Bob Jones");
+    await goFullScreen(page);
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("ol > li").last()).toHaveText(
+      "Automate WAL archiving to object storage. Owner: @Bob Jones",
+    );
+    await expect(body.locator(".postmortem-printout-mention")).toHaveText(
+      "@Bob Jones",
+    );
+
+    /*
+     * White paper whatever the page's theme, and the printout from the
+     * sheet's top edge: not the page held still behind full screen.
+     */
+    const looks: {
+      paper: string;
+      scheme: string;
+      title: string;
+      words: string;
+      top: number;
+      left: number;
+    } = await page.evaluate(
+      (): {
+        paper: string;
+        scheme: string;
+        title: string;
+        words: string;
+        top: number;
+        left: number;
+      } => {
+        const shown: Element = document.querySelector(
+          '[data-testid="postmortem-printout"]',
+        )!;
+        const box: DOMRect = shown.getBoundingClientRect();
+
+        return {
+          paper: window.getComputedStyle(document.body).backgroundColor,
+          scheme: window.getComputedStyle(document.documentElement).colorScheme,
+          title: window.getComputedStyle(shown.querySelector("h1")!).color,
+          words: window.getComputedStyle(
+            shown.querySelector(".postmortem-printout-body p")!,
+          ).color,
+          top: box.top + window.scrollY,
+          left: box.left + window.scrollX,
+        };
+      },
+    );
+    expect(looks).toEqual({
+      paper: "rgb(255, 255, 255)",
+      scheme: "light",
+      title: "rgb(17, 24, 39)",
+      words: "rgb(31, 41, 55)",
+      top: 0,
+      left: 0,
+    });
+
+    await screenshot(page, "tab-print-dark");
+    await savePdf(page, "tab-print-dark");
+
+    // The dialog closed: still full screen, the words just written still there.
+    await closeThePrintDialog(page);
+    await expect(printout(page)).toHaveCount(0);
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "true",
+    );
+    await expect(
+      editor(page).locator(".collaborative-editor-mention"),
+    ).toContainText("Bob Jones");
+  });
+
+  test("every kind of block prints as it reads: a table, tasks ticked or not, code, a quote, a picture, a link and bold words", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("h2")).toHaveText([
+      "Summary",
+      "Timeline",
+      "Root cause",
+      "Action items",
+    ]);
+    await expect(body.locator("strong")).toHaveText("4% of customers");
+    await expect(body.getByRole("link", { name: "runbook" })).toHaveAttribute(
+      "href",
+      "https://runbooks.acme.test/postgres-disk",
+    );
+
+    const table: Locator = body.locator("table");
+    await expect(table.locator("thead th")).toHaveText([
+      "Time (UTC)",
+      "What happened",
+    ]);
+    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table.locator("tbody tr").first().locator("td")).toHaveText([
+      "09:12",
+      "The primary's disk filled up, and writes failed.",
+    ]);
+    await expect(body.locator("pre code")).toContainText(
+      "LOG:  archive command failed with exit code 1",
+    );
+    await expect(body.locator("blockquote")).toHaveText(
+      "The 95% disk alert went to a channel nobody watches at night.",
+    );
+    await expect(body.getByRole("img", { name: DISK_USAGE })).toHaveAttribute(
+      "src",
+      "/pictures/disk-usage.svg",
+    );
+    await expect
+      .poll(async (): Promise<number> => {
+        return await body
+          .getByRole("img", { name: DISK_USAGE })
+          .evaluate((picture: HTMLImageElement): number => {
+            return picture.naturalWidth;
+          });
+      })
+      .toBe(640);
+
+    // The tasks, each ticked or not; the one done is struck through.
+    const tasks: Locator = body.locator(".postmortem-printout-task");
+    await expect(tasks).toHaveText([
+      "✓Alert at 80% disk usage instead of 95%.",
+      "Automate WAL archiving to object storage.",
+      "Page the on-call engineer, not a channel, for disk alerts.",
+    ]);
+    expect(
+      await tasks.evaluateAll(
+        (
+          shown: Array<Element>,
+        ): Array<{ checked: string | null; box: string; line: string }> => {
+          return shown.map(
+            (
+              task: Element,
+            ): { checked: string | null; box: string; line: string } => {
+              return {
+                checked: task.getAttribute("data-checked"),
+                box: window.getComputedStyle(
+                  task.querySelector(".postmortem-printout-box")!,
+                ).backgroundColor,
+                line: window.getComputedStyle(task.querySelector("div")!)
+                  .textDecorationLine,
+              };
+            },
+          );
+        },
+      ),
+    ).toEqual([
+      { checked: "true", box: "rgb(79, 70, 229)", line: "line-through" },
+      { checked: "false", box: "rgba(0, 0, 0, 0)", line: "none" },
+      { checked: "false", box: "rgba(0, 0, 0, 0)", line: "none" },
+    ]);
+
+    // Everything inside the sheet: the long line of code wraps, the table fits.
+    expect(
+      await printout(page).evaluate((shown: Element): Array<string> => {
+        const edge: number = shown.getBoundingClientRect().right;
+
+        return Array.from(shown.querySelectorAll("*"))
+          .filter((inside: Element): boolean => {
+            return inside.getBoundingClientRect().right > edge + 0.5;
+          })
+          .map((inside: Element): string => {
+            return inside.tagName.toLowerCase();
+          });
+      }),
+    ).toEqual([]);
+
+    await screenshot(page, "tab-print-every-block");
+    await savePdf(page, "tab-print-every-block");
+  });
+
+  test("Print or Save as PDF waits for the postmortem's pictures, so none prints blank", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const letThePictureCome: () => void = await holdThePicture(page);
+
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+    await page.getByRole("menuitem", { name: "Print or Save as PDF" }).click();
+
+    // Its picture is on its way: the dialog waits for it.
+    expect(await printDialogsOpened(page)).toBe(0);
+
+    letThePictureCome();
+
+    await expect
+      .poll(async (): Promise<number> => {
+        return await printDialogsOpened(page);
+      })
+      .toBe(1);
+    // Drawn the moment the printout went in.
+    expect(await picturesAtPrint(page)).toEqual([
+      { alt: DISK_USAGE, isDrawn: true, width: 640 },
+    ]);
+  });
+
+  test("a picture that never comes holds the dialog three seconds at most", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const letThePictureCome: () => void = await holdThePicture(page);
+
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const pressed: number = Date.now();
+    await page.getByRole("menuitem", { name: "Print or Save as PDF" }).click();
+
+    await expect
+      .poll(
+        async (): Promise<number> => {
+          return await printDialogsOpened(page);
+        },
+        { timeout: 6000 },
+      )
+      .toBe(1);
+
+    const waited: number = Date.now() - pressed;
+    expect(waited).toBeGreaterThanOrEqual(2900);
+    expect(waited).toBeLessThan(5500);
+    // The rest of the postmortem prints all the same.
+    await expect(printout(page)).toContainText("ran out of disk space");
+
+    letThePictureCome();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("printed in the reader's language: German, and Persian right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&lang=de");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toHaveText("Postmortem · INC-101");
+    await expect(printout(page).locator("[data-fact] dt")).toHaveText([
+      "Schweregrad",
+      "Begonnen",
+      "Zeit bis zur Bestätigung",
+      "Zeit bis zur Behebung",
+    ]);
+    await expect(printout(page).locator("[data-fact] dd").nth(2)).toHaveText(
+      "4 Minuten",
+    );
+    await screenshot(page, "tab-print-german");
+    await closeThePrintDialog(page);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openTab(page, "&incident=1&lang=fa");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toContainText("گزارش پس از حادثه");
+    await expect(printout(page).locator("[data-fact] dt").first()).toHaveText(
+      "شدت",
+    );
+
+    // Right to left: the title and the first fact from the sheet's right edge.
+    const layout: {
+      direction: string;
+      sheet: number;
+      title: number;
+      first: number;
+      second: number;
+    } = await printout(page).evaluate(
+      (
+        shown: Element,
+      ): {
+        direction: string;
+        sheet: number;
+        title: number;
+        first: number;
+        second: number;
+      } => {
+        const facts: Array<Element> = Array.from(
+          shown.querySelectorAll("[data-fact]"),
+        );
+        const title: Element = shown.querySelector("h1")!;
+        const range: Range = document.createRange();
+
+        range.selectNodeContents(title);
+
+        return {
+          direction: window.getComputedStyle(shown).direction,
+          sheet: shown.getBoundingClientRect().right,
+          title: range.getBoundingClientRect().right,
+          first: facts[0]!.getBoundingClientRect().right,
+          second: facts[1]!.getBoundingClientRect().right,
+        };
+      },
+    );
+    expect(layout.direction).toBe("rtl");
+    expect(Math.abs(layout.sheet - layout.title)).toBeLessThan(1);
+    expect(Math.abs(layout.sheet - layout.first)).toBeLessThan(1);
+    expect(layout.second).toBeLessThan(layout.first);
+
+    await screenshot(page, "tab-print-persian");
+    await savePdf(page, "tab-print-persian");
+  });
+
+  test("someone who may only read it prints it too, from a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTab(page, "&incident=1&role=viewer");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const item: Locator = page.getByRole("menuitem", {
+      name: "Print or Save as PDF",
+    });
+    await expect(item).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "tab-print-menu-phone", false);
+
+    await item.click();
+    expect(await printDialogsOpened(page)).toBe(1);
+    await page.emulateMedia({ media: "print" });
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+    await expect(printout(page).getByRole("heading", { level: 1 })).toHaveText(
+      "Checkout API errors after Postgres disk filled up",
+    );
+    await expect(printout(page)).toContainText("ran out of disk space");
+  });
+
   test("nothing written yet: the sections, a template, an AI draft or the timeline to start from", async ({
     page,
   }: {
@@ -1775,7 +2381,7 @@ test.describe("Incidents -> Settings -> Postmortem Statuses", () => {
  * ships it (SuiteHelpers/FixtureLocalesBuild.js).
  */
 describePageLanguages({
-  languages: ["de"],
+  languages: ["de", "fa"],
   address: (language: string): string => {
     return `${PROJECT}/incidents/postmortems?page=list${language === "en" ? "" : `&lang=${language}`}`;
   },

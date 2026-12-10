@@ -85,7 +85,7 @@ Commenting takes the Project Owner, Project Admin, Project Member, Incident Admi
 
 Click a version to read it: **Changes since then** shows the lines added and removed since, and **As it read** shows the version as it was. **Restore This Version** makes the postmortem read as it did, for everyone writing it. What it said just before is kept as a version first, so a restore can be undone too.
 
-To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.
+To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`, and **Print or Save as PDF** opens your browser's print dialog, where you can print it or save it as a PDF. Only the postmortem is printed: the incident's name and the facts it is written from, then what it says, without its comments. Printing the page from your browser, with Ctrl+P (⌘P on a Mac), prints the same. Anyone who can read the postmortem can do all three.
 
 Saving a version takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Create Postmortem Version permission, and restoring one takes writing the postmortem too. Reading versions takes what reading the incident takes. A version never changes, and only Project Owners and Project Admins can delete one, through the API.
 
