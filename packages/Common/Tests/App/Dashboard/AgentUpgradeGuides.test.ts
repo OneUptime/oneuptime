@@ -736,7 +736,7 @@ describe("Docker and Podman agents: the AI agent of the release this OneUptime r
 
   test("the compose upgrade names that release in the file, then pulls and recreates", () => {
     expect(getDockerAgentUpgradeCommand("docker-compose", "18.3.0")).toBe(
-      "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d",
+      "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d",
     );
     expect(getPodmanAgentUpgradeCommand("podman-cli", "18.3.0")).toContain(
       `podman pull oneuptime/resource-ai-agent:18.3.0\n`,
@@ -1208,7 +1208,7 @@ describe("Resource AI agent: its compose service pulled and recreated", () => {
     ).toBe(
       [
         'aws ecs describe-task-definition --task-definition oneuptime-ai-agent --query "taskDefinition.{family:family,taskRoleArn:taskRoleArn,executionRoleArn:executionRoleArn,networkMode:networkMode,containerDefinitions:containerDefinitions,requiresCompatibilities:requiresCompatibilities,cpu:cpu,memory:memory,runtimePlatform:runtimePlatform}" --output json > oneuptime-ai-agent-task-definition.json',
-        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' oneuptime-ai-agent-task-definition.json",
+        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*#oneuptime/resource-ai-agent:18.3.0#' oneuptime-ai-agent-task-definition.json",
         "aws ecs register-task-definition --cli-input-json file://oneuptime-ai-agent-task-definition.json > /dev/null",
         "aws ecs update-service --cluster oneuptime-ai-agent --service oneuptime-ai-agent --task-definition oneuptime-ai-agent > /dev/null",
       ].join("\n"),

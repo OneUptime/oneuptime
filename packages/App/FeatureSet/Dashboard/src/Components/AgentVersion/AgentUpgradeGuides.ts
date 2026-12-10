@@ -216,7 +216,9 @@ const KUBERNETES_NOT_REUSE_VALUES: string = translationKey(
   "Not --reuse-values: it also keeps the old chart's defaults, so the new chart's defaults (a newer eBPF image among them) never apply.",
 );
 
-function getKubernetesAgentGuide(): AgentUpgradeGuide {
+function getKubernetesAgentGuide(
+  context: AgentUpgradeGuideContext,
+): AgentUpgradeGuide {
   return {
     methods: [
       {
@@ -227,7 +229,7 @@ function getKubernetesAgentGuide(): AgentUpgradeGuide {
             description: translationKey(
               "Run this with kubectl pointed at the cluster. --reset-then-reuse-values keeps the values you set (the cluster name, the preset and any flags you added) and takes every other value from the new chart.",
             ),
-            code: getKubernetesAgentChartUpgradeCommand(),
+            code: getKubernetesAgentChartUpgradeCommand(context.serverVersion),
           },
         ],
         note: KUBERNETES_NOT_REUSE_VALUES,
@@ -240,7 +242,9 @@ function getKubernetesAgentGuide(): AgentUpgradeGuide {
             description: translationKey(
               "Run this with kubectl pointed at the cluster. It saves the values you set to values.yaml and upgrades with them, so every other value comes from the new chart.",
             ),
-            code: getKubernetesAgentChartUpgradeFallbackCommand(),
+            code: getKubernetesAgentChartUpgradeFallbackCommand(
+              context.serverVersion,
+            ),
           },
         ],
         note: KUBERNETES_NOT_REUSE_VALUES,
@@ -895,7 +899,7 @@ export function getAgentUpgradeGuide(
 
   switch (kind) {
     case AgentKind.KubernetesAgent:
-      return getKubernetesAgentGuide();
+      return getKubernetesAgentGuide(context);
     case AgentKind.DockerAgent:
       return getContainerAgentGuide({
         cliLabel: translationKey("Docker CLI"),

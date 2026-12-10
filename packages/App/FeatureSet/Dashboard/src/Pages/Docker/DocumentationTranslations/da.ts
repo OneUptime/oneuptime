@@ -68,8 +68,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/docker-agent:release` | Det samme image, spejlet på GHCR |",
   "Use one in place of `oneuptime/docker-agent:release` at the end of the `docker run` command.":
     "Brug et af dem i stedet for `oneuptime/docker-agent:release` i slutningen af `docker run`-kommandoen.",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**Opgrader**: hent det seneste image, og fjern den kørende agent:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**Opgrader**: hent collectorens seneste image og AI-agenten til den udgivelse, som denne OneUptime kører, og fjern derefter de kørende containere:",
   "Then run both `docker run` commands from step 2 again.":
     "Kør derefter begge `docker run`-kommandoer fra trin 2 igen.",
   "**Uninstall:**": "**Afinstallér:**",
@@ -131,8 +131,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Rettelser skal slås til.** Tilføj `- ONEUPTIME_AI_ALLOW_WRITES=true` til dens liste `environment:` for at lade den genstarte, starte, stoppe, sætte på pause, dræbe eller ændre grænserne for en navngiven container. `ONEUPTIME_AI_FIXES` ved siden af angiver, om hver rettelse kræver godkendelse (`ask-for-approval`, `automatic` eller `bypass-approval`), og værtens side **AI → AI-agent** viser det. `ONEUPTIME_AI_WRITE_TARGETS` (kommaseparerede globs som `web-*,api-*`) begrænser hvilke containere; `ONEUPTIME_AI_PROTECTED_TARGETS` tilføjer containere, den aldrig må ændre. Den ændrer aldrig sig selv eller collectoren.",
   "Use one in place of `oneuptime/docker-agent:release` on the agent's `image:` line.":
     "Brug et af dem i stedet for `oneuptime/docker-agent:release` på agentens linje `image:`.",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**Opgrader**: hent de seneste images i mappen med docker-compose.yml, og genopret containerne:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**Opgrader**: opdater AI-agenten i mappen med docker-compose.yml til den udgivelse, som denne OneUptime kører, hent images, og genopret containerne:",
   "**Uninstall** — stop and remove everything the file started:":
     "**Afinstallér**: stop og fjern alt, hvad filen har startet:",
   'The agent must run as root to read `/var/run/docker.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml.':
