@@ -614,6 +614,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "The episode an alert is in (#13515), by its number and whether it is flapping, beside its title (above): the alerts list's Episode column names and links it on every row, and marks a flapping one, for every reader of the alert - who reads the alert, not always the episode. The on-call, notification and workspace logs that name an episode read its title already, and these say no more of it. Nothing else of an episode is a relation's: its alerts, its owners and the policies it pages are read on the episode alone.",
+    columns: {
+      AlertEpisode: ["episodeNumber", "episodeNumberWithPrefix", "isFlapping"],
+    },
+  },
+  {
+    reason:
       "Which on-call policy, escalation rule, schedule and run paged a person, and through which custom channel: every member reads their own on-call logs, notification logs and notification rules, each kept to them, and what paged them is the point of each; the Incident and Alert tiers read which policies an incident or an alert pages.",
     columns: {
       CustomNotificationChannel: ["name"],
