@@ -478,7 +478,7 @@ export default class OnCallShiftReminderRunner {
   private static logSweep(stats: ShiftReminderSweepStats): void {
     const summary: string = `${stats.sent} sent, ${stats.skippedLate} skipped (late), ${stats.claimRetries} claim retries, ${stats.claimCollisions} claim collisions, ${stats.sendFailures} send failures, ${stats.errors} errors`;
 
-    const timing: string = `in ${Math.round(stats.durationMs)} ms, ${Math.round(stats.resolvingMs)} ms of it resolving the shifts of ${stats.schedulesResolved} schedule(s) in ${stats.projects} project(s)`;
+    const timing: string = `in ${Math.round(stats.durationMs)}ms, ${Math.round(stats.resolvingMs)}ms of it resolving the shifts of ${stats.schedulesResolved} schedule(s) in ${stats.projects} project(s)`;
 
     if (stats.durationMs < SHIFT_REMINDER_SLOW_SWEEP_MS) {
       logger.debug(

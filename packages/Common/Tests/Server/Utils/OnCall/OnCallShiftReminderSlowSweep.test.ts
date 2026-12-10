@@ -155,7 +155,7 @@ describe("a shift reminders' sweep says how long it took", () => {
     expect(stats.schedulesResolved).toBe(1);
 
     expect(messages("debug")).toEqual([
-      `${SHIFT_REMINDER_JOB_NAME}: sweep complete in 12 ms, 12 ms of it resolving the shifts of 1 schedule(s) in 1 project(s) — 1 sent, 0 skipped (late), 0 claim retries, 0 claim collisions, 0 send failures, 0 errors.`,
+      `${SHIFT_REMINDER_JOB_NAME}: sweep complete in 12ms, 12ms of it resolving the shifts of 1 schedule(s) in 1 project(s) — 1 sent, 0 skipped (late), 0 claim retries, 0 claim collisions, 0 send failures, 0 errors.`,
     ]);
     expect(messages("info")).toEqual([]);
     expect(messages("warn")).toEqual([]);
@@ -175,7 +175,7 @@ describe("a shift reminders' sweep says how long it took", () => {
     expect(stats.resolvingMs).toBe(SHIFT_REMINDER_SLOW_SWEEP_MS + 1200);
 
     expect(messages("warn")).toEqual([
-      `${SHIFT_REMINDER_JOB_NAME}: slow sweep, complete in ${SHIFT_REMINDER_SLOW_SWEEP_MS + 1200} ms, ${SHIFT_REMINDER_SLOW_SWEEP_MS + 1200} ms of it resolving the shifts of 1 schedule(s) in 1 project(s) — 1 sent, 0 skipped (late), 0 claim retries, 0 claim collisions, 0 send failures, 0 errors.`,
+      `${SHIFT_REMINDER_JOB_NAME}: slow sweep, complete in ${SHIFT_REMINDER_SLOW_SWEEP_MS + 1200}ms, ${SHIFT_REMINDER_SLOW_SWEEP_MS + 1200}ms of it resolving the shifts of 1 schedule(s) in 1 project(s) — 1 sent, 0 skipped (late), 0 claim retries, 0 claim collisions, 0 send failures, 0 errors.`,
     ]);
     expect(messages("info")).toEqual([]);
     expect(messages("debug")).toEqual([]);
@@ -201,7 +201,7 @@ describe("a shift reminders' sweep says how long it took", () => {
 
     expect(info).toHaveLength(1);
     expect(info[0]).toContain(
-      `slow sweep, complete in ${Math.round(stats.durationMs)} ms, 30 ms of it resolving the shifts of 1 schedule(s) in 1 project(s)`,
+      `slow sweep, complete in ${Math.round(stats.durationMs)}ms, 30ms of it resolving the shifts of 1 schedule(s) in 1 project(s)`,
     );
     expect(messages("warn")).toEqual([]);
   });
