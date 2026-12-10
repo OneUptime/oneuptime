@@ -16,10 +16,13 @@ import ProductionVerifyComponents, {
 } from "../../../../../Types/Workflow/Components/ProductionVerify";
 import { CanaryTelemetryReader } from "../../../../Utils/Release/CanaryEvaluationService";
 import ProductionHealthVerifier, {
+  ProductionHealthBreachKind,
   ProductionHealthMode,
   ProductionHealthReader,
+  ProductionHealthSettingsRequest,
   ProductionHealthVerdict,
   ProductionHealthVerifyResult,
+  getProductionHealthMode,
 } from "../../../../Utils/Release/ProductionHealthVerifier";
 import CaptureSpan from "../../../../Utils/Telemetry/CaptureSpan";
 import ComponentCode, { RunOptions, RunReturnType } from "../../ComponentCode";
@@ -174,6 +177,20 @@ export default class VerifyProductionHealth extends ComponentCode {
   ): Promise<RunReturnType> {
     const healthyPort: Port = this.getPort("healthy", options);
     const regressedPort: Port = this.getPort("regressed", options);
+    /*
+     * The mode the step was set up in, from its versions: said whatever
+     * stops it, a canary run's as canary (#13481).
+     */
+    const mode: ProductionHealthMode = getProductionHealthMode({
+      baselineVersion: args["baseline-version"],
+      canaryVersion: args["canary-version"],
+    });
+    /*
+     * Whether every setting was accepted and the step went on to read: what
+     * fails after that is a read (the project's plan, the service, its SLOs
+     * and monitors, its telemetry), never a bad input.
+     */
+    let isReading: boolean = false;
 
     try {
       const serviceIdRaw: string = this.readOptionalString(
@@ -280,6 +297,25 @@ export default class VerifyProductionHealth extends ComponentCode {
         allowInsufficientData = !failOnInsufficient;
       }
 
+      const settings: ProductionHealthSettingsRequest = {
+        windowMinutes,
+        ...(baselineVersion ? { baselineVersion } : {}),
+        ...(canaryVersion ? { canaryVersion } : {}),
+        maxErrorRatePercent,
+        ...(maxP99LatencyMs !== undefined ? { maxP99LatencyMs } : {}),
+        ...(maxExceptionRatePercent !== undefined
+          ? { maxExceptionRatePercent }
+          : {}),
+        checkSlos,
+        maxSloBurnRate,
+        checkMonitors,
+        allowInsufficientData,
+      };
+
+      // The settings as the verification takes them, refused before anything is read.
+      ProductionHealthVerifier.checkSettings(settings);
+      isReading = true;
+
       const stepProps: DatabaseCommonInteractionProps =
         await this.getStepProps(options);
 
@@ -289,18 +325,7 @@ export default class VerifyProductionHealth extends ComponentCode {
             projectId: options.projectId,
             serviceId: new ObjectID(serviceIdRaw),
             props: stepProps,
-            windowMinutes,
-            ...(baselineVersion ? { baselineVersion } : {}),
-            ...(canaryVersion ? { canaryVersion } : {}),
-            maxErrorRatePercent,
-            ...(maxP99LatencyMs !== undefined ? { maxP99LatencyMs } : {}),
-            ...(maxExceptionRatePercent !== undefined
-              ? { maxExceptionRatePercent }
-              : {}),
-            checkSlos,
-            maxSloBurnRate,
-            checkMonitors,
-            allowInsufficientData,
+            ...settings,
             now: this.nowProvider(),
           },
           {
@@ -327,6 +352,10 @@ export default class VerifyProductionHealth extends ComponentCode {
       const safeMessage: string = (
         error instanceof Error ? error.message : String(error)
       ).slice(0, 2_000);
+      // A setting refused before anything was read, or a read that failed after.
+      const kind: ProductionHealthBreachKind = isReading
+        ? "read_error"
+        : "validation_error";
 
       options.log(`Production health verification failed: ${safeMessage}`);
 
@@ -338,10 +367,10 @@ export default class VerifyProductionHealth extends ComponentCode {
           metrics: {
             projectId: options.projectId.toString(),
           },
-          mode: ProductionHealthMode.SingleService,
+          mode,
           breaches: [
             {
-              kind: "validation_error",
+              kind,
               message: safeMessage,
             },
           ] as unknown as JSONArray,

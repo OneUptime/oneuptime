@@ -70,7 +70,7 @@ flowchart TB
 
 **页面返回哪些事件。** 事件端点返回页面上监视器的事件，去掉限定到其他状态页的事件；如果页面只显示限定到它自己的事件，还会去掉所有没有限定到此页面的事件（参见[每个受众一个状态页](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些页面，永远不会出现在响应中。
 
-**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。
+**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
 
 ## 读取概览
 
@@ -145,8 +145,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorStatusTimelines` | 可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条。请求不含它的概览时不返回。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 页面显示的未解决事件、它们的公开备注和状态变化，以及项目的事件状态。 |
 | `timelineIncidents` | 可用率条时间窗口内的事件（包括已解决的），用于条形的提示信息。 |
-| `timelineEpisodes` | 在显示片段但不显示事件的页面上，可用率条的提示信息和每天的对话框改为列出的内容：可用率条时间窗口内每个事件背后的片段，对于页面本来就会单独显示的它的每个事件，只带有 `declaredAt` 和页面的 `monitors`。在其他所有页面上为空。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同内容。每个片段都带有 `monitors`，即它所显示的事件所在的页面监视器；当页面也显示事件时，还带有 `incidents`。 |
+| `timelineEpisodes` | 在显示片段但不显示事件的页面上，或在关闭 **在片段上显示相关事件** 并按片段分组显示事件的页面上，可用率条的提示信息和每天的对话框改为列出的内容：可用率条时间窗口内每个事件背后的片段，对于页面本来就会单独显示的它的每个事件，只带有 `declaredAt` 和页面的 `monitors`。在其他所有页面上为空。 |
+| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同内容。每个片段都带有 `monitors`，即它所显示的事件所在的页面监视器；当页面也显示事件时，还带有 `incidents`（在关闭 **在片段上显示相关事件** 的分组模式下为 `incidentIds`）。 |
 | `incidentListMode` | 页面如何排列其事件和片段：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly` 或 `None`。 |
 | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | 即将开始或正在进行的维护事件，以及它们的公开备注和状态变化。 |
 | `timelineScheduledMaintenanceEvents` | 可用率条时间窗口内已经开始的维护事件（进行中或已结束），用于条形的提示信息和每天的对话框：仅限页面显示、且包含页面某个监视器的事件，每个事件只列出页面的监视器。 |

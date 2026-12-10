@@ -922,14 +922,14 @@ describe("RemediationVerifier — telemetry and SLO verification", () => {
     jest
       .spyOn(CommandPlanExecutor, "recordRevertChecks")
       .mockResolvedValue(undefined);
-    const triggerPutBack: jest.SpyInstance = jest
-      .spyOn(GitOpsLastingFixTrigger, "triggerForPutBack")
+    const triggerLastingFix: jest.SpyInstance = jest
+      .spyOn(GitOpsLastingFixTrigger, "triggerAfterVerification")
       .mockResolvedValue(undefined as never);
     const cas: jest.SpyInstance = mockCas(1);
     jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")
       .mockResolvedValue(undefined as never);
-    jest
+    const rollback: jest.SpyInstance = jest
       .spyOn(CommandPlanExecutor, "executeRollback")
       .mockResolvedValue(undefined as never);
 
@@ -943,7 +943,11 @@ describe("RemediationVerifier — telemetry and SLO verification", () => {
         }),
       }),
     );
-    expect(triggerPutBack).toHaveBeenCalledTimes(1);
+    // Once the rollback settled, never before it (#13500).
+    expect(triggerLastingFix).toHaveBeenCalledTimes(1);
+    expect(rollback.mock.invocationCallOrder[0]!).toBeLessThan(
+      triggerLastingFix.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("falls back to Skipped quietly when neither monitors nor linked services or SLOs exist", async () => {

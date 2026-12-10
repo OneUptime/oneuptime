@@ -4034,6 +4034,62 @@ export default class StatusPage extends BaseModel {
   })
   public groupIncidentsByEpisode?: boolean = undefined;
 
+  /*
+   * Whether an episode on this status page lists its individual member
+   * incidents under "Related incidents" (on its card, its own page and the
+   * RSS feed) while the page shows both incidents and episodes. On by
+   * default, matching existing pages. Off, visitors see only the episode and
+   * the status-page display names of its affected resources - never the
+   * internal titles of its individual incidents - and when grouped by
+   * episode, the uptime history's day details show the episode in place of
+   * those incidents too.
+   *
+   * Not plan-gated, like groupIncidentsByEpisode and onlyShowScopedIncidents:
+   * it only hides or lays out what the page already shows.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Show Related Incidents on Episodes",
+    description:
+      "When on, an episode lists its individual incidents under Related incidents on its card, detail page, and RSS feed. Turn off to show only affected resources.",
+    defaultValue: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: true,
+    nullable: false,
+  })
+  public showRelatedIncidentsOnEpisodes?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

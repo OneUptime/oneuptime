@@ -186,7 +186,7 @@ Where they are wired:
 - [docker-compose.base.yml](../../../../../docker-compose.base.yml): the
   client ID in `x-common-variables`, the client secret and the Secret Token in
   `x-common-runtime-variables`.
-- [\_helpers.tpl](../../../../../HelmChart/Public/oneuptime/templates/_helpers.tpl):
+- [\_helpers.tpl](../../../../../HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl):
   the client ID in `oneuptime.env.common`, the other two in
   `oneuptime.env.runtime`, each read from `zoomApp.existingSecret` when one is
   named (keys `clientIdKey`, `clientSecretKey`, `webhookSecretTokenKey`).

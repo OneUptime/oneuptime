@@ -143,7 +143,7 @@ OneUptime geeft elke geëvalueerde SLO een status:
 | **Verkeerd geconfigureerd** | De SLO kan niet worden gemeten: hij heeft geen monitoren, zijn monitoren bestaan niet meer of hebben in zijn venster nog geen status geregistreerd, of zijn doel valt buiten het bereik. Een SLO voor aanvragen is verkeerd geconfigureerd zonder services, zonder latentiedrempel, of zolang zijn services in zijn venster nog geen aanvraag hebben afgehandeld. |
 | **Gepauzeerd** | Alle monitoren die hij meet, zijn gearchiveerd of hebben actieve bewaking uitgeschakeld, met de hand, door een handmatig incident of door gepland onderhoud. Hij gaat vanzelf verder zodra een van die monitoren weer wordt bewaakt. |
 
-Een uitgeschakelde of gearchiveerde SLO wordt niet geëvalueerd, dus zijn status blijft zoals hij was; de SLO-lijst toont in plaats daarvan een badge **Uitgeschakeld** of **Gearchiveerd**. De eigenaren van een SLO krijgen een melding als de status verandert in **Risico** of **Budget uitgeput**: zie [Foutbudgetten](/docs/slo/error-budget). Een regel kan statuswijzigingen ook in Slack, Microsoft Teams of Mattermost plaatsen: zie [Statuswijzigingen](/docs/slo/error-budget-policy#statuswijzigingen).
+Een uitgeschakelde of gearchiveerde SLO wordt niet geëvalueerd, dus zijn status blijft zoals hij was; de SLO-lijst toont in plaats daarvan een badge **Uitgeschakeld** of **Gearchiveerd**. De eigenaren van een SLO krijgen een melding als de status verandert in **Risico** of **Budget uitgeput**: zie [Foutbudgetten](/docs/slo/error-budget). Een regel kan statuswijzigingen ook in Slack, Microsoft Teams, Mattermost of Matrix plaatsen: zie [Statuswijzigingen](/docs/slo/error-budget-policy#statuswijzigingen).
 
 ## De SLO-lijst
 

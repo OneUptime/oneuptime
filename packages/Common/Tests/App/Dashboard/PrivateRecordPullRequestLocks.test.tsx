@@ -392,6 +392,63 @@ describe("Open a pull request to the code, under a private incident's fix", () =
     ).toBe(true);
   });
 
+  /*
+   * A fix that did not work and was rolled back offers no pull request to
+   * the code (#13481), so a reader it would be locked from is shown no lock
+   * in its place: there is nothing to open. A failed one stays in sight,
+   * with no Try again and no lock.
+   */
+  test("under a fix that was rolled back nothing is offered, so nothing is locked", async () => {
+    store(READER_ROWS);
+    await under(
+      privateIncident(),
+      <DeclaredCodeChangeLine
+        suggestionId={SUGGESTION_ID}
+        command={command()}
+        isFixRolledBack={true}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("declared-code-change"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("declared-code-change-locked"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+    changesAnswer = {
+      changes: [
+        {
+          sequence: 1,
+          taskId: TASK_ID,
+          repositoryName: "acme/platform",
+          state: DeclaredCodeChangeState.Failed,
+        },
+      ],
+    };
+    await under(
+      privateIncident(),
+      <DeclaredCodeChangeLine
+        suggestionId={SUGGESTION_ID}
+        command={command()}
+        isFixRolledBack={true}
+      />,
+    );
+
+    expect(screen.getByTestId("declared-code-change")).toHaveAttribute(
+      "data-state",
+      DeclaredCodeChangeState.Failed,
+    );
+    expect(screen.getByTestId("declared-code-change-task")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("declared-code-change-try-again"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("declared-code-change-locked"),
+    ).not.toBeInTheDocument();
+  });
+
   test("once the team that owns it may approve its fixes, both are offered", async () => {
     store([...READER_ROWS, row(Permission.RunbookMember, TEAM_2)]);
     await under(privateIncident(), declaredCodeLine());

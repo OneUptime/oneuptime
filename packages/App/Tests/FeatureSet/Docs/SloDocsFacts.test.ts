@@ -3556,22 +3556,23 @@ describe("Deployment gate, against the policy, the worker and the API", () => {
   });
 });
 
-describe("Error Budget Policy in Slack, Microsoft Teams and Mattermost, against the rules and the worker", () => {
+describe("Error Budget Policy in Slack, Microsoft Teams, Mattermost and Matrix, against the rules and the worker", () => {
   const page: string = englishPage(ERROR_BUDGET_POLICY);
   const posting: string = section(
     page,
-    "Post to Slack, Microsoft Teams and Mattermost",
+    "Post to Slack, Microsoft Teams, Mattermost and Matrix",
   );
   const SLO: NotificationRuleEventType =
     NotificationRuleEventType.ServiceLevelObjective;
 
-  it("opens the SLOs' own Workspace section, as the SLO list's menu holds it", () => {
+  it("opens the SLOs' own Workspace section, as the SLO list's menu holds it, Matrix's page among them", () => {
     const menu: string = readSource("sloListSideMenu");
 
     expect(menu).toContain("useWorkspaceSideMenuSection(");
     expect(menu).toContain("slack: PageMap.SLOS_WORKSPACE_CONNECTION_SLACK");
+    expect(menu).toContain("matrix: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX");
     expect(posting).toContain(
-      "Go to **SLOs** → **Workspace** → **Slack**, or **Microsoft Teams**, or **Mattermost**.",
+      "Go to **SLOs** → **Workspace** → **Slack**, or **Microsoft Teams**, or **Mattermost**, or **Matrix**.",
     );
   });
 
@@ -3659,7 +3660,7 @@ describe("Error Budget Policy in Slack, Microsoft Teams and Mattermost, against 
 
   it("names the channels as one of the places the tier shows, and no longer lists them as not available", () => {
     expect(section(page, "Where the tier shows")).toContain(
-      "The Slack, Microsoft Teams and Mattermost channels your rules name get the same post",
+      "The Slack, Microsoft Teams, Mattermost and Matrix channels your rules name get the same post",
     );
     expect(section(page, "Not available yet")).not.toContain("Slack");
     expect(section(page, "Not available yet")).not.toContain("Microsoft Teams");

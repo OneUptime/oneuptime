@@ -7,8 +7,16 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 
@@ -31,10 +39,22 @@ import { getJestSpyOn } from "../../Spy";
  * Who can open the page - for the notice on a form that asks visitors to
  * sign in - came from a second read of the same status page, through
  * useStatusPageAccess. The card asks for those columns in its one read now.
+ *
+ * Below Growth (#13480) the card locked its whole picker, so a project that
+ * left Growth could not take off the forms a trial attached: they stayed
+ * listed, doing nothing (the status page shows no forms below the plan),
+ * and only the API could remove them. The server takes one write there,
+ * the empty list (PlanGatedColumnDefault); anything that leaves a form
+ * attached still needs Growth. What is pinned: below Growth the picker
+ * stays locked, with the plan's pill, and while forms are attached the
+ * card says what they do (nothing) and offers Remove Forms, which writes
+ * the empty list; nothing can be attached there; and on Growth, or with
+ * billing off, the picker attaches forms itself, with no plan named.
  */
 
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
+const updateByIdMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -46,6 +66,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getList: (...args: Array<unknown>): unknown => {
         return getListMock(...args);
       },
+      updateById: (...args: Array<unknown>): unknown => {
+        return updateByIdMock(...args);
+      },
     },
   };
 });
@@ -54,15 +77,21 @@ import StatusPageFormsCard from "../../../../App/FeatureSet/Dashboard/src/Compon
 import StatusPageFormsCopy, {
   STATUS_PAGE_FORMS_CARD_TEST_ID,
   STATUS_PAGE_FORMS_PICKER_TEST_ID,
+  STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID,
+  STATUS_PAGE_FORMS_REMOVE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageFormsCopy";
 import { STATUS_PAGE_ACCESS_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/useStatusPageAccess";
 import Form from "../../../Models/DatabaseModels/Form";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
+import SubscriptionPlan, {
+  PlanType,
+} from "../../../Types/Billing/SubscriptionPlan";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
+import ProjectUtil from "../../../UI/Utils/Project";
 
 const STATUS_PAGE_ID: string = "5b5b5b5b-0000-4000-8000-0000000000dd";
 const TURNED_OFF_FORM_ID: string = "6c6c6c6c-0000-4000-8000-000000000001";
@@ -100,6 +129,24 @@ let projectForms: Array<FormFacts> = [];
 let isFormsListRefused: boolean = false;
 // Whether anyone may open the status page, without signing in.
 let isPublicStatusPage: boolean = true;
+/*
+ * The project's plan, as the dashboard reads it: none with billing off, as
+ * on every self-hosted install.
+ */
+let currentPlan: PlanType | null = null;
+
+// The plans in the order each includes the ones before it.
+const PLANS_IN_ORDER: Array<PlanType> = [
+  PlanType.Free,
+  PlanType.Growth,
+  PlanType.Scale,
+  PlanType.Enterprise,
+];
+
+const GROWTH_PLAN_PILL: string = "Growth Plan";
+
+const PLAN_LEFTOVER_NOTICE: string =
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the Growth plan.";
 
 /*
  * What a relation hands back of a form: the columns the read asked for,
@@ -172,6 +219,29 @@ beforeEach(() => {
       return { isAllowed: true };
     },
   );
+
+  currentPlan = null;
+
+  updateByIdMock.mockReset();
+  updateByIdMock.mockImplementation(async (): Promise<unknown> => {
+    return {};
+  });
+
+  getJestSpyOn(ProjectUtil, "getCurrentPlan").mockImplementation(
+    (): PlanType | null => {
+      return currentPlan;
+    },
+  );
+
+  getJestSpyOn(
+    SubscriptionPlan,
+    "isFeatureAccessibleOnCurrentPlan",
+  ).mockImplementation((needed: unknown, plan: unknown): boolean => {
+    return (
+      PLANS_IN_ORDER.indexOf(needed as PlanType) <=
+      PLANS_IN_ORDER.indexOf(plan as PlanType)
+    );
+  });
 });
 
 afterEach(() => {
@@ -213,6 +283,56 @@ function formsSelect(): JSONObject {
   expect(request!.modelType).toBe(StatusPage);
 
   return request!.select["forms"] as JSONObject;
+}
+
+function picker(): HTMLElement {
+  return screen.getByTestId(STATUS_PAGE_FORMS_PICKER_TEST_ID);
+}
+
+// The picker's row: its label, the plan's pill, "Saved", the picker and its notes.
+function pickerRow(): HTMLElement {
+  return screen.getByTestId(`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-row`);
+}
+
+// The picker's search box: react-select hides it while the picker is locked.
+function pickerInput(): HTMLElement {
+  return within(picker()).getByRole("combobox", { hidden: true });
+}
+
+// Opens the picker's list from the keyboard, as a person would.
+async function openPicker(): Promise<void> {
+  await act(async () => {
+    fireEvent.keyDown(pickerInput(), { key: "ArrowDown", code: "ArrowDown" });
+  });
+}
+
+async function pickForm(name: string): Promise<void> {
+  const option: HTMLElement | undefined = screen
+    .getAllByRole("option")
+    .find((candidate: HTMLElement): boolean => {
+      return withoutIsolateMarks(candidate.textContent || "").includes(name);
+    });
+
+  expect(option).toBeDefined();
+
+  await act(async () => {
+    fireEvent.mouseDown(option as HTMLElement);
+    fireEvent.click(option as HTMLElement);
+  });
+  await flush();
+}
+
+// Every write of the page's forms, in order: the list each one sent.
+function formsWritten(): Array<unknown> {
+  return updateByIdMock.mock.calls.map((call: Array<unknown>): unknown => {
+    const request: { modelType: unknown; id: ObjectID; data: JSONObject } =
+      call[0] as { modelType: unknown; id: ObjectID; data: JSONObject };
+
+    expect(request.modelType).toBe(StatusPage);
+    expect(request.id.toString()).toBe(STATUS_PAGE_ID);
+
+    return request.data;
+  });
 }
 
 describe("a status page's Forms card", () => {
@@ -315,5 +435,145 @@ describe("a status page's Forms card", () => {
     ).toHaveTextContent("Request Access");
     expect(screen.queryByTestId(DISABLED_NOTICE_TEST_ID)).toBeNull();
     expect(screen.queryByTestId(SIGN_IN_NOTICE_TEST_ID)).toBeNull();
+  });
+});
+
+describe("a status page's Forms card below Growth (#13480)", () => {
+  beforeEach(() => {
+    currentPlan = PlanType.Free;
+    // A form is Growth's to read: below it, the project's forms are refused.
+    isFormsListRefused = true;
+  });
+
+  test("a Free project takes the forms a trial left attached off from the card: Remove Forms writes the empty list", async () => {
+    await renderCard();
+
+    // The plan's pill, as on every setting a plan sells, over a locked picker.
+    expect(pickerRow()).toHaveTextContent(GROWTH_PLAN_PILL);
+    expect(pickerInput()).toBeDisabled();
+
+    // What the forms do now, and the one way they can go.
+    expect(
+      screen.getByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+    ).toHaveTextContent(PLAN_LEFTOVER_NOTICE);
+    expect(
+      screen.getByTestId(STATUS_PAGE_FORMS_REMOVE_TEST_ID),
+    ).toHaveTextContent(StatusPageFormsCopy.removeFormsButton);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(STATUS_PAGE_FORMS_REMOVE_TEST_ID));
+    });
+    await flush();
+
+    // The one write the server takes below Growth: none attached.
+    expect(formsWritten()).toEqual([{ forms: [] }]);
+
+    expect(
+      screen.getByTestId(`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-status`),
+    ).toHaveTextContent("Saved");
+    expect(picker()).not.toHaveTextContent("Report a Problem");
+    expect(picker()).not.toHaveTextContent("Request Access");
+    expect(
+      screen.queryByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+    ).toBeNull();
+    expect(screen.queryByTestId(STATUS_PAGE_FORMS_REMOVE_TEST_ID)).toBeNull();
+
+    // Still locked, still Growth's, and never "no forms yet": it cannot list them.
+    expect(pickerInput()).toBeDisabled();
+    expect(pickerRow()).toHaveTextContent(GROWTH_PLAN_PILL);
+    expect(pickerRow()).not.toHaveTextContent(StatusPageFormsCopy.noFormsYet);
+  });
+
+  test("a Free project cannot attach a form: the locked picker opens no list, and nothing is written", async () => {
+    // Even with the project's other forms at hand.
+    isFormsListRefused = false;
+    attachedForms = [TURNED_OFF_FORM];
+
+    await renderCard();
+
+    expect(pickerInput()).toBeDisabled();
+
+    await openPicker();
+
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(formsWritten()).toEqual([]);
+
+    // Taking off what is attached is all the card offers.
+    expect(
+      screen.getByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+    ).toHaveTextContent(PLAN_LEFTOVER_NOTICE);
+  });
+
+  test("with none attached, names the plan over the locked picker and asks nothing: no notice, no Remove Forms, no 'no forms yet'", async () => {
+    attachedForms = [];
+
+    await renderCard();
+
+    expect(pickerRow()).toHaveTextContent(GROWTH_PLAN_PILL);
+    expect(pickerInput()).toBeDisabled();
+    expect(
+      screen.queryByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+    ).toBeNull();
+    expect(screen.queryByTestId(STATUS_PAGE_FORMS_REMOVE_TEST_ID)).toBeNull();
+    expect(pickerRow()).not.toHaveTextContent(StatusPageFormsCopy.noFormsYet);
+  });
+
+  test("offers nothing to remove to a reader who may not change the page's forms", async () => {
+    getJestSpyOn(PermissionGate, "checkColumnUpdate").mockImplementation(
+      (): PermissionGateResult => {
+        return {
+          isAllowed: false,
+          disabledReason: "You need permission to edit this status page.",
+        };
+      },
+    );
+
+    await renderCard();
+
+    expect(pickerInput()).toBeDisabled();
+    expect(picker()).toHaveTextContent("Report a Problem");
+    expect(
+      screen.queryByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+    ).toBeNull();
+    expect(screen.queryByTestId(STATUS_PAGE_FORMS_REMOVE_TEST_ID)).toBeNull();
+  });
+});
+
+describe("a status page's Forms card on Growth, and with billing off", () => {
+  test.each([
+    ["on Growth", PlanType.Growth],
+    ["with billing off", null],
+  ])(
+    "%s, names no plan and attaches a form from the picker itself",
+    async (_label: string, plan: PlanType | null) => {
+      currentPlan = plan;
+      attachedForms = [TURNED_OFF_FORM];
+
+      await renderCard();
+
+      expect(pickerRow()).not.toHaveTextContent(GROWTH_PLAN_PILL);
+      expect(
+        screen.queryByTestId(STATUS_PAGE_FORMS_PLAN_LEFTOVER_TEST_ID),
+      ).toBeNull();
+      expect(pickerInput()).not.toBeDisabled();
+
+      await openPicker();
+      await pickForm("Request Access");
+
+      expect(formsWritten()).toEqual([
+        { forms: [TURNED_OFF_FORM_ID, SIGN_IN_FORM_ID] },
+      ]);
+    },
+  );
+
+  test("points a project with no forms yet to Forms, once it has read them", async () => {
+    currentPlan = PlanType.Growth;
+    attachedForms = [];
+    projectForms = [];
+
+    await renderCard();
+
+    expect(pickerRow()).toHaveTextContent(StatusPageFormsCopy.noFormsYet);
+    expect(pickerRow()).toHaveTextContent(StatusPageFormsCopy.openFormsLink);
   });
 });

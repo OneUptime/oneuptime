@@ -37,6 +37,8 @@ const yaml = require("js-yaml");
 const { REPO_ROOT } = require("./Utils/ComposePorts");
 
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+// The chart's partials, a library subchart of their own (#13471).
+const PARTIALS = path.join(CHART, "charts", "oneuptime-partials");
 const SCRIPT = path.join(REPO_ROOT, "HelmChart", "AirGap", "install.sh");
 const VERSION = "18.4.0";
 
@@ -70,15 +72,18 @@ function templateFiles(dir) {
 }
 
 /*
- * Every line of the chart's own templates that writes an image: its file, the
- * define it is in (null outside one), and what it writes. Template comments
- * are left out, with their lines kept: the helpers' usage notes show image
- * lines that write nothing.
+ * Every line of the chart's own templates and its partials that writes an
+ * image: its file, the define it is in (null outside one), and what it
+ * writes. Template comments are left out, with their lines kept: the
+ * helpers' usage notes show image lines that write nothing.
  */
 function imageSites() {
   const sites = [];
 
-  for (const full of templateFiles(path.join(CHART, "templates"))) {
+  for (const full of [
+    ...templateFiles(path.join(CHART, "templates")),
+    ...templateFiles(path.join(PARTIALS, "templates")),
+  ]) {
     const file = path.relative(CHART, full).split(path.sep).join("/");
     const text = fs
       .readFileSync(full, "utf8")
@@ -168,7 +173,10 @@ const ONLY_AGAINST_A_CLUSTER = [
   { file: "templates/storage-grow.yaml", define: null },
   // The one-pass Job that applies KEDA's and CloudNativePG's objects, once
   // lookup finds a cluster that does not serve their CRDs yet.
-  { file: "templates/_helpers.tpl", define: "oneuptime.applyWhenServedJob" },
+  {
+    file: "charts/oneuptime-partials/templates/_helpers.tpl",
+    define: "oneuptime.applyWhenServedJob",
+  },
 ];
 
 /*
@@ -661,7 +669,7 @@ describe("the kubectl Jobs' image, the release's Runner, runs their scripts", ()
     // The user oneuptime.securityContext.users gives the kubectl Jobs.
     const kubectlUser = /\nkubectl:\n((?: {2}.*\n)+)/.exec(
       fs.readFileSync(
-        path.join(CHART, "templates", "_security-context.tpl"),
+        path.join(PARTIALS, "templates", "_security-context.tpl"),
         "utf8",
       ),
     );

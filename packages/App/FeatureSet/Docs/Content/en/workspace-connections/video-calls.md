@@ -86,7 +86,7 @@ Connections signed in as the same account share one sign-in, in every project: Z
 
 Deleting a connection withdraws OneUptime's access at Zoom and Google once no other connection uses the sign-in. For Microsoft, remove OneUptime under **My Apps** (myapps.microsoft.com) of the account. Removing OneUptime from your Zoom account in the Zoom App Marketplace deletes its sign-in from every connection signed in as that account, and they show **Not working** until reconnected.
 
-Removing OneUptime from your Zoom account also deletes, within minutes, the call transcripts OneUptime read through its sign-in, and what OneUptime AI read in them: from their calls, from the incidents' feeds and from the messages OneUptime posted in the incidents' Slack, Microsoft Teams and Mattermost channels. Each incident's feed says so, and a transcript someone added stays. Deleting a connection keeps the calls it started, with their transcripts, and so does removing OneUptime from a Google or Microsoft account. **Remove transcript** on a call deletes its transcript and what OneUptime AI read in it from the same places. If OneUptime can no longer delete a message there, because its workspace was disconnected or the app was removed from the channel, it says where the message stays. A root cause or a postmortem someone wrote from the call stays. Deleting an incident deletes its calls and their transcripts.
+Removing OneUptime from your Zoom account also deletes, within minutes, the call transcripts OneUptime read through its sign-in, and what OneUptime AI read in them: from their calls, from the incidents' feeds and from the messages OneUptime posted in the incidents' Slack, Microsoft Teams, Mattermost and Matrix channels. Each incident's feed says so, and a transcript someone added stays. Deleting a connection keeps the calls it started, with their transcripts, and so does removing OneUptime from a Google or Microsoft account. **Remove transcript** on a call deletes its transcript and what OneUptime AI read in it from the same places. If OneUptime can no longer delete a message there, because its workspace was disconnected or the app was removed from the channel, it says where the message stays. A root cause or a postmortem someone wrote from the call stays. Deleting an incident deletes its calls and their transcripts.
 
 ### If Microsoft asks for an administrator
 
@@ -115,7 +115,7 @@ On the incident's **Video Call** card, **Get from Zoom**, **Get from Google Meet
 
 ### OneUptime AI reads it
 
-Within a minute or two, the incident's **OneUptime AI** card shows the **Suggested root cause**, marked **Not confirmed**, with the transcript lines it rests on, quoted with their time and speaker. Under it, folded, is the rest of what the call said: the findings, split into **Confirmed on the call** and **Hypotheses**, then what was tried, decisions, follow-ups and open questions. What it read is posted to the incident's feed too, and from there to the incident's Slack and Microsoft Teams channels.
+Within a minute or two, the incident's **OneUptime AI** card shows the **Suggested root cause**, marked **Not confirmed**, with the transcript lines it rests on, quoted with their time and speaker. Under it, folded, is the rest of what the call said: the findings, split into **Confirmed on the call** and **Hypotheses**, then what was tried, decisions, follow-ups and open questions. What it read is posted to the incident's feed too, and from there to the incident's Slack, Microsoft Teams, Mattermost and Matrix channels.
 
 ### Use it, or dismiss it
 
@@ -130,7 +130,7 @@ So that nobody has to remember to record a call or to get its transcript, turn o
 
 - OneUptime asks Zoom to record each incident meeting it starts to the cloud, Google Meet to transcribe it, and Microsoft Teams to record and transcribe it automatically. The message that posts the call says so before anyone joins.
 - Once the call is over, OneUptime gets the transcript by itself, as **Get from Zoom** would, and OneUptime AI reads it. Until then the **Video Call** card says that it is waiting.
-- What OneUptime AI read goes to the incident's feed and its Slack and Microsoft Teams channels: the suggested root cause, marked as not confirmed, then what was confirmed, tried and decided, the follow-ups and the open questions.
+- What OneUptime AI read goes to the incident's feed and its Slack, Microsoft Teams, Mattermost and Matrix channels: the suggested root cause, marked as not confirmed, then what was confirmed, tried and decided, the follow-ups and the open questions.
 - When the incident resolves before the transcript is in, the automatic postmortem draft waits for it, so that it reads what was said on the call: up to six hours while the provider prepares the transcript, and one hour when there is no sign of one yet.
 
 It is off by default, because it records people: everyone on those calls sees that they are recorded or transcribed, so check that your organization allows it. Zoom keeps a transcript only when the account records to the cloud with its audio transcript on, and Google Meet only on a Google Workspace edition that has transcripts. Slack huddles and meeting links are not recorded, and neither are alert calls: add their transcripts by hand.

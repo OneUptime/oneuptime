@@ -13,6 +13,7 @@ import {
   DECLARED_CODE_LASTING_NOTE,
   DECLARED_CODE_NOT_LASTING_NOTE,
   canAskForDeclaredCodeChange,
+  isFixRolledBack,
 } from "./DeclaredCodeChangeWords";
 import OpenStackReachNote from "./OpenStackReachNote";
 import {
@@ -837,6 +838,11 @@ export const RemediationCommandRunList: FunctionComponent<{
   suggestionId?: string | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * A fix that did not work and was rolled back offers no pull request to
+   * the code under any of its steps: its change is not one to keep.
+   */
+  const isRolledBack: boolean = isFixRolledBack(props.plan);
 
   return (
     <ol data-testid="remediation-run-commands" className="flex flex-col gap-4">
@@ -892,6 +898,7 @@ export const RemediationCommandRunList: FunctionComponent<{
                   command={command}
                   /* A fix with a run step was approved: its change is on its way or ran. */
                   suggestionStatus={AutoRemediationSuggestionStatus.Approved}
+                  isFixRolledBack={isRolledBack}
                 />
               ) : (
                 <></>

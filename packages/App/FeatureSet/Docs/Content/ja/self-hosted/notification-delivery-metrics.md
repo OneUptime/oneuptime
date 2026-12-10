@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | インストール自身のアカウントと設定には `global`。プロジェクト独自の SMS と通話のプロバイダー、SMTP サーバー、Webhook、ワークスペース接続には `project` で、その失敗はプロジェクトが直すものです |
 | `notification.on_call_page` | オンコール呼び出しの通知なら `true`、それ以外は `false` |
 | `outcome` | 次のとおり、`success`、`failure`、`not_sent` |
-| `notification.destination` | Slack、Microsoft Teams、Mattermost では、一人への `direct_message`、チャネルや Teams のグループチャットへの投稿には `channel`、ステータスページ購読者のものなど受信 Webhook には `incoming_webhook`。Webhook では、ステータスページ購読者自身の Webhook には `status_page_subscriber`。人の Webhook とほかのすべてのチャネルには付きません |
+| `notification.destination` | Slack、Microsoft Teams、Mattermost、Matrix では、一人への `direct_message`、チャネル、Matrix ルーム、Teams のグループチャットへの投稿には `channel`、ステータスページ購読者のものなど受信 Webhook には `incoming_webhook`。Webhook では、ステータスページ購読者自身の Webhook には `status_page_subscriber`。人の Webhook とほかのすべてのチャネルには付きません |
 | `notification.custom_channel.id`、`notification.custom_channel.name` | カスタムチャネルのみ。チャネルの ID と、100 文字に切り詰めた名前 |
 
 - `success`: プロバイダーがメッセージを受け付けました。
@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`、`not_answered`、`failed` | Telnyx がステータスを報告するまで |
 | `call` | `vonage` | `answered`、`not_answered`、`failed` | Vonage がステータスを報告するまで |
 | `call` | `plivo` | `answered`、`not_answered`、`failed` | Plivo がステータスを報告するまで |
-| `call` | `azure_communication_services` | `not_answered`、`failed` | Azure がステータスを報告するまで |
+| `call` | `azure_communication_services` | `answered`、`not_answered`、`failed` | Azure がステータスを報告するまで |
 | `call` | `sinch` | `answered`、`not_answered`、`failed` | Sinch がステータスを報告するまで |
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | SIP Voice Gateway がステータスを報告するまで |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 測定しません。受領通知は Apple や Google がプッシュを受け取ったかどうかを示しますが、いつかは示しません |

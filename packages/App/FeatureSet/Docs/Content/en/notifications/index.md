@@ -49,7 +49,7 @@ Open **User Settings**, on the right of the bar under the top bar. Its side menu
 | **Profile & Calendar** | **Calendar Feed**: your shifts in your calendar app, and reminders before they start; **Custom Fields**: details your project asks its members for |
 | **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**: your own account, in each workspace the project has connected |
 
-**Get Started** and **Alerts & Notifications** are open; the other sections start folded, and a section opens by itself when you are on one of its pages. **Workspace** shows only when the project has connected Slack, Microsoft Teams or Mattermost.
+**Get Started** and **Alerts & Notifications** are open; the other sections start folded, and a section opens by itself when you are on one of its pages. **Workspace** shows only when the project has connected Slack, Microsoft Teams, Mattermost or Matrix.
 
 Project Owners and Project Admins can look at your setup too: under **Users**, they open your row and its **On-Call** section, with **Readiness**, **Notification Methods** and **How to Reach Me**. They can add a method for you there, but the code goes to the method itself, so only you can verify it. On a self-hosted server whose admin allows it, no code is sent to an SMS or call number they add, and it can page you before you verify it, marked **Unverified** in How to Reach Me: see [Rules for a teammate](/docs/notifications/on-call-rules#rules-for-a-teammate).
 

@@ -431,7 +431,7 @@ Pour un moniteur auquel d'autres systèmes envoient leurs alertes, un incident s
 
 ## Publier dans Slack sans appeler personne
 
-Un environnement de préproduction, ou un produit dont les problèmes peuvent attendre, peut vouloir qu'une requête soit publiée dans un canal de discussion sans appeler personne. Une alerte qui ne nomme aucune politique d'astreinte le fait : elle est publiée dans Slack, Microsoft Teams ou Mattermost par les règles d'espace de travail du projet, et ne lance aucune escalade.
+Un environnement de préproduction, ou un produit dont les problèmes peuvent attendre, peut vouloir qu'une requête soit publiée dans un canal de discussion sans appeler personne. Une alerte qui ne nomme aucune politique d'astreinte le fait : elle est publiée dans Slack, Microsoft Teams, Mattermost ou Matrix par les règles d'espace de travail du projet, et ne lance aucune escalade.
 
 :::steps
 1. Ouvrez le critère et, sous **Actions**, activez **Lorsque les filtres correspondent, créer une alerte.** Laissez ses **Politiques d'astreinte** vides.

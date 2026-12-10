@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | `global` для собственной учётной записи и настроек установки; `project` для собственного провайдера SMS и звонков, SMTP-сервера, вебхука или подключения рабочего пространства проекта, чьи сбои проекту и исправлять |
 | `notification.on_call_page` | `true` для уведомления дежурного вызова, иначе `false` |
 | `outcome` | `success`, `failure` или `not_sent`, как ниже |
-| `notification.destination` | Slack, Microsoft Teams и Mattermost: `direct_message` одному человеку, `channel` для публикации в канал или групповой чат Teams, `incoming_webhook` для входящего вебхука, например подписчика страницы статуса. Вебхуки: `status_page_subscriber` для собственного вебхука подписчика страницы статуса. Отсутствует у вебхука человека и у всех остальных каналов |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost и Matrix: `direct_message` одному человеку, `channel` для публикации в канал, комнату Matrix или групповой чат Teams, `incoming_webhook` для входящего вебхука, например подписчика страницы статуса. Вебхуки: `status_page_subscriber` для собственного вебхука подписчика страницы статуса. Отсутствует у вебхука человека и у всех остальных каналов |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Только пользовательские каналы: ID канала и его имя, обрезанное до 100 символов |
 
 - `success`: провайдер принял сообщение.
@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Пока Telnyx не сообщит статус |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Пока Vonage не сообщит статус |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Пока Plivo не сообщит статус |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Пока Azure не сообщит статус |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Пока Azure не сообщит статус |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Пока Sinch не сообщит статус |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Пока SIP Voice Gateway не сообщит статус |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Не измеряется: квитанция говорит, принял ли push Apple или Google, но не когда |

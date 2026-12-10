@@ -16,6 +16,17 @@ or eSpeak-NG TTS. Off by default (sipVoiceGateway.enabled: false).
 {{- $gwSecretKey := trim (toString (default "" $existing.gatewaySecretKey)) | default "gatewaySecret" -}}
 {{- $sipPassKey := trim (toString (default "" $existing.sipPasswordKey)) | default "sipPassword" -}}
 {{- $port := int (default 3500 $gw.port) -}}
+{{- /*
+An empty sipVoiceGateway.image.tag runs the chart's version (its appVersion,
+which the release packages the chart with), not image.tag with image.type's
+enterprise- prefix as OneUptime's other images do (#13443). The release
+publishes the gateway at its version before it publishes the chart, and the
+gateway is the same in both editions, so that tag always exists. image.tag can
+name one that does not: stable and enterprise-stable, which the stable channel
+moves for the App, Nginx, Probe and Runner only
+(.github/workflows/stable-channel.yml), or a release from before the gateway
+had an image (18.4.0 and older).
+*/}}
 {{- $tag := default .Chart.AppVersion $gw.image.tag -}}
 apiVersion: apps/v1
 kind: Deployment

@@ -72,6 +72,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 HERE: Path = Path(__file__).resolve().parent
 REPOSITORY: Path = HERE.parent.parent
 PUBLIC_CHART: Path = REPOSITORY / "HelmChart" / "Public" / "oneuptime"
+# The public chart's partials (the _*.tpl its templates include) are a library subchart of their
+# own, unpacked in its charts/, which Helm leaves out of the Secret it keeps a release in
+# (#13471). An edition ships no subcharts, so copy_chart puts them in the edition's templates/,
+# where a chart released before the library kept them.
+PARTIALS_LIBRARY: str = "oneuptime-partials"
 AGENT_CHART: Path = REPOSITORY / "HelmChart" / "Public" / "kubernetes-agent"
 # The editions of the OneUptime chart.
 MARKETPLACES: Tuple[str, ...] = ("aws", "azure", "google-cloud")
@@ -517,6 +522,21 @@ def copy_chart(destination: Path, version: str) -> None:
         destination,
         ignore=shutil.ignore_patterns("charts", "Chart.lock", "tests"),
     )
+
+    # The partials, from the library subchart left out above (PARTIALS_LIBRARY): the files Helm
+    # reads of a library, whose names start with "_". A release from before has none there.
+    library: Path = PUBLIC_CHART / "charts" / PARTIALS_LIBRARY / "templates"
+    if library.is_dir():
+        for partial in sorted(library.iterdir()):
+            if not partial.is_file() or not partial.name.startswith("_"):
+                continue
+            target: Path = destination / "templates" / partial.name
+            if target.exists():
+                raise ValueError(
+                    f"{partial.relative_to(PUBLIC_CHART)}: the chart's own templates/ has a "
+                    f"{partial.name} too, and an edition holds both in its templates/."
+                )
+            shutil.copyfile(partial, target)
 
     chart_yaml: Path = destination / "Chart.yaml"
     text: str = chart_yaml.read_text(encoding="utf-8")

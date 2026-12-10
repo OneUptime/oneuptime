@@ -48,7 +48,9 @@ import type { SpyInstance } from "jest-mock";
  *     back within seconds or at their next reconciliation;
  *   - any other watched fix verifies as before, after one last read;
  *   - reads are spaced while the window is open, never before a
- *     conclusion, and a read that fails leaves the monitors to decide.
+ *     conclusion, and a read that fails leaves the monitors to decide;
+ *   - its lasting GitOps pull request is looked at once verification has
+ *     ended, and for a fix that failed it only after its rollback (#13500).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -159,8 +161,11 @@ let cas: SpyInstance<
 let check: SpyInstance<typeof GitOpsInspector.checkRevertWatchOnCluster>;
 let recordChecks: SpyInstance<typeof CommandPlanExecutor.recordRevertChecks>;
 let rollback: SpyInstance<typeof CommandPlanExecutor.executeRollback>;
-let triggerPutBack: SpyInstance<
-  typeof GitOpsLastingFixTrigger.triggerForPutBack
+let triggerLastingFix: SpyInstance<
+  typeof GitOpsLastingFixTrigger.triggerAfterVerification
+>;
+let followUp: SpyInstance<
+  typeof AutoRemediationRuleEngineService.startFollowUpClusterRemediation
 >;
 
 function mockMonitorsOperational(isOperational: boolean): void {
@@ -248,11 +253,11 @@ beforeEach(() => {
       summary:
         "Nothing was rolled back: 1 command(s) were not undone: the cluster had already put back what they changed.",
     });
-  jest
+  followUp = jest
     .spyOn(AutoRemediationRuleEngineService, "startFollowUpClusterRemediation")
     .mockResolvedValue(undefined as never);
-  triggerPutBack = jest
-    .spyOn(GitOpsLastingFixTrigger, "triggerForPutBack")
+  triggerLastingFix = jest
+    .spyOn(GitOpsLastingFixTrigger, "triggerAfterVerification")
     .mockResolvedValue({
       kind: GitOpsLastingFixOutcomeKind.Enqueued,
       taskId: "99999999-9999-4999-8999-999999999999",
@@ -300,21 +305,19 @@ describe("a fix put back on the cluster", () => {
 
     // The rollback arm still runs: it skips what was already put back.
     expect(rollback).toHaveBeenCalledTimes(1);
-    // Winning the verification CAS triggers the lasting GitOps PR lookup.
-    expect(triggerPutBack).toHaveBeenCalledTimes(1);
-    expect(triggerPutBack).toHaveBeenCalledWith(
-      expect.objectContaining({
-        suggestion: expect.objectContaining({ id: SUGGESTION_ID }),
-        command: expect.objectContaining({
-          sequence: 1,
-          command: COMMAND,
-          gitOps: ARGO,
-        }),
-        watch: expect.objectContaining({
-          putBackFields: ["spec.replicas"],
-          putBackAt: expect.any(String),
-        }),
-      }),
+    /*
+     * Winning the verification CAS triggers the lasting GitOps PR lookup -
+     * only once the rollback settled (#13500): it was triggered before the
+     * rollback ran, and a pull request opened for a fix the rollback then
+     * undid stayed open. The trigger reads the plan as stored, where the
+     * put-back was recorded, and opens nothing for a fix rolled back.
+     */
+    expect(triggerLastingFix).toHaveBeenCalledTimes(1);
+    expect(triggerLastingFix).toHaveBeenCalledWith({
+      suggestion: expect.objectContaining({ id: SUGGESTION_ID }),
+    });
+    expect(rollback.mock.invocationCallOrder[0]!).toBeLessThan(
+      triggerLastingFix.mock.invocationCallOrder[0]!,
     );
   });
 
@@ -326,12 +329,12 @@ describe("a fix put back on the cluster", () => {
 
     await RemediationVerifier.verifyPendingRemediations();
 
-    expect(triggerPutBack).not.toHaveBeenCalled();
+    expect(triggerLastingFix).not.toHaveBeenCalled();
     expect(rollback).not.toHaveBeenCalled();
   });
 
-  it("still rolls back and finishes verification if lasting GitOps trigger throws", async () => {
-    triggerPutBack.mockRejectedValue(new Error("trigger boom"));
+  it("still rolls back, finishes verification and starts the follow-up round if lasting GitOps trigger throws", async () => {
+    triggerLastingFix.mockRejectedValue(new Error("trigger boom"));
     mockPending(pending({ gitOps: ARGO, revertWatch: watch() }));
     mockMonitorsOperational(true);
     check.mockResolvedValue(["spec.replicas"]);
@@ -342,6 +345,25 @@ describe("a fix put back on the cluster", () => {
       AutoRemediationVerificationStatus.Failed,
     );
     expect(rollback).toHaveBeenCalledTimes(1);
+    expect(followUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fix that failed for another reason is rolled back before the trigger looks at it", async () => {
+    mockPending(
+      pending({ gitOps: ARGO, revertWatch: watch(), deadline: PAST }),
+    );
+    mockMonitorsOperational(false);
+
+    await RemediationVerifier.verifyPendingRemediations();
+
+    expect(writtenVerification()?.status).toBe(
+      AutoRemediationVerificationStatus.Failed,
+    );
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(triggerLastingFix).toHaveBeenCalledTimes(1);
+    expect(rollback.mock.invocationCallOrder[0]!).toBeLessThan(
+      triggerLastingFix.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("says something on the cluster put it back when nobody was read declaring the object", async () => {
@@ -394,6 +416,8 @@ describe("a fix of a workload Argo CD or Flux declares", () => {
     expect(check).toHaveBeenCalledTimes(1);
     expect(cas).not.toHaveBeenCalled();
     expect(rollback).not.toHaveBeenCalled();
+    // Its verification has not ended: no lasting pull request yet (#13500).
+    expect(triggerLastingFix).not.toHaveBeenCalled();
   });
 
   it("is verified as soon as the monitors recover when it is a change they do not put back", async () => {
@@ -440,6 +464,11 @@ describe("a fix of a workload Argo CD or Flux declares", () => {
       'Argo CD Application "shop" declares deployment/web and had not put the change back by the end of the window, but its next sync or upgrade will',
     );
     expect(rollback).not.toHaveBeenCalled();
+    // Verified, nothing rolled back: its lasting pull request now (#13500).
+    expect(triggerLastingFix).toHaveBeenCalledTimes(1);
+    expect(triggerLastingFix).toHaveBeenCalledWith({
+      suggestion: expect.objectContaining({ id: SUGGESTION_ID }),
+    });
   });
 
   it("is read at most every couple of minutes while the window is open", async () => {

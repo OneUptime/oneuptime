@@ -386,10 +386,11 @@ the Stable Channel") moves it to the newest release that has been out for 7 days
 with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
 picks the release and says why in the run's log. The run then moves the `stable`
 branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
-the app, probe, runner and nginx images, and puts "Stable channel" at the top of
-the release's notes on GitHub, which the update check of an install on the
-stable channel looks for. It never touches `release`, and the release loop does
-not wait for it. `PrioritizeReleaseRuns.sh` never cancels it.
+the app, probe, runner and nginx images, and of the sip-voice-gateway image when
+the release published it, and puts "Stable channel" at the top of the release's
+notes on GitHub, which the update check of an install on the stable channel
+looks for. It never touches `release`, and the release loop does not wait for
+it. `PrioritizeReleaseRuns.sh` never cancels it.
 
 - It never skips a major version, and it moves into one only once the release's
   own upgrade guide has that major's "### What you need to do for 18" under
@@ -399,6 +400,16 @@ not wait for it. `PrioritizeReleaseRuns.sh` never cancels it.
   `gh workflow run stable-channel.yml -f dry_run=true`.
 - A run that failed can be run again: each step moves what it moves to the same
   release.
+- The SIP Voice Gateway is published from 18.5.0 on, so the run first asks GHCR
+  for the release's tag of it (`STABLE_IMAGES_IF_PUBLISHED`). When GHCR answers
+  that tag is not found, the release is older than the image: the run skips the
+  gateway with a notice, and moves the other images. Any other answer fails the
+  run once the other images have moved; run it again once GHCR answers.
+- A new image that `docker-compose.yml` runs by `APP_TAG` goes in
+  `STABLE_IMAGES`, or in `STABLE_IMAGES_IF_PUBLISHED` while a release the
+  channel may still promote is older than it, in `stable-channel.yml` and in
+  `Scripts/Release/StableChannel.js`. `Tests/Ops/StableChannel.test.js` fails
+  until it is in one of them.
 - `stable` moves by fast-forward only, as `npm run update` follows it with
   `git merge --ff-only`. When the push is refused as not a fast-forward,
   `stable` has a commit that `release` does not have. Find out why before you

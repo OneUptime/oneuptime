@@ -4,6 +4,7 @@ import {
   DECLARED_CODE_ASK_HINT,
   DECLARED_CODE_ASK_TITLE,
   DECLARED_CODE_CHANGE_POLL_MS,
+  DECLARED_CODE_OPENED_ROLLED_BACK_WORDS,
   DECLARED_CODE_STATE_TONES,
   DECLARED_CODE_STATE_WORDS,
   DECLARED_CODE_TRY_AGAIN,
@@ -72,12 +73,15 @@ import React, {
  * and what to do: View progress while it is written (read again every few
  * seconds), View pull request once it is open, Answer in Code while it
  * waits for the reader, Try again once it failed. Nothing is drawn under any
- * other step. On a private incident's or alert's page, a reader whose teams
- * that own it may not approve its fixes finds the button, and Try again,
- * locked, saying why, as Approve & Run is (#9106). A pull request whose task
- * a reply carried a private incident or alert into, which the reader may
- * not open, is said to be there, behind a lock, and nothing more: the
- * task's own page answers it as not found (DeclaredCodeChangeState.Hidden).
+ * other step. A step whose fix was rolled back offers nothing - no button,
+ * no Try again - and says an open pull request asked for before without
+ * asking for it to be merged (#13481). On a private incident's or alert's
+ * page, a reader whose teams that own it may not approve its fixes finds the
+ * button, and Try again, locked, saying why, as Approve & Run is (#9106).
+ * A pull request whose task a reply carried a private incident or alert
+ * into, which the reader may not open, is said to be there, behind a lock,
+ * and nothing more: the task's own page answers it as not found
+ * (DeclaredCodeChangeState.Hidden).
  */
 
 export const DECLARED_CODE_LINE_TEST_ID: string = "declared-code-change";
@@ -105,6 +109,12 @@ export interface ComponentProps {
   showsWhy?: boolean | undefined;
   // Where the fix stands: the dialog says what becomes of the live change.
   suggestionStatus?: AutoRemediationSuggestionStatus | undefined;
+  /*
+   * The step's fix was rolled back (isFixRolledBack): its change is not one
+   * to keep, so no pull request is offered. One asked for before is still
+   * said where it stands.
+   */
+  isFixRolledBack?: boolean | undefined;
 }
 
 // Where the pull request stands, as a small mark in the AI card's colours.
@@ -143,7 +153,10 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const isOffered: boolean = canAskForDeclaredCodeChange(props.command);
+  // The step's change can be asked for in its code: where that stands is read.
+  const isAskable: boolean = canAskForDeclaredCodeChange(props.command);
+  // And one is offered, unless the step's fix was rolled back.
+  const isOffered: boolean = isAskable && props.isFixRolledBack !== true;
   const [change, setChange] = useState<DeclaredCodeChangeJSON | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState<boolean>(false);
   const [readToken, setReadToken] = useState<number>(0);
@@ -157,7 +170,7 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
 
   // Where the step's pull request stands, read as the line opens and again while it is written.
   useEffect(() => {
-    if (!isOffered || !props.suggestionId) {
+    if (!isAskable || !props.suggestionId) {
       return undefined;
     }
 
@@ -194,7 +207,7 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
     return () => {
       isCurrent = false;
     };
-  }, [isOffered, props.suggestionId, props.command.sequence, readToken]);
+  }, [isAskable, props.suggestionId, props.command.sequence, readToken]);
 
   // Read again while the pull request is being written.
   useEffect(() => {
@@ -213,7 +226,11 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
     };
   }, [change]);
 
-  if (!isOffered || !props.suggestionId) {
+  /*
+   * Nothing asked for, and nothing to offer: under a step whose fix was
+   * rolled back, no pull request is drawn - nor a lock in its place.
+   */
+  if (!isAskable || !props.suggestionId || (!change && !isOffered)) {
     return <></>;
   }
 
@@ -343,6 +360,11 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
       : change.state === DeclaredCodeChangeState.WaitingForYou
         ? DECLARED_CODE_ANSWER
         : DECLARED_CODE_VIEW_TASK;
+  // An open one of a fix that was rolled back is not asked to be merged.
+  const stateWords: string =
+    change.state === DeclaredCodeChangeState.Opened && props.isFixRolledBack
+      ? DECLARED_CODE_OPENED_ROLLED_BACK_WORDS
+      : DECLARED_CODE_STATE_WORDS[change.state];
 
   return (
     <div
@@ -357,7 +379,7 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
           data-testid={`${DECLARED_CODE_LINE_TEST_ID}-text`}
         >
           {translator.translateTemplate(
-            DECLARED_CODE_STATE_WORDS[change.state],
+            stateWords,
             {
               repository:
                 change.repositoryName ||
@@ -408,7 +430,10 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
           >
             <>{translator.translateText(taskLinkWords)}</>
           </Link>
-          {change.state === DeclaredCodeChangeState.Failed && !lockReason ? (
+          {/* Asked again as it is offered: never under a fix that was rolled back. */}
+          {isOffered &&
+          change.state === DeclaredCodeChangeState.Failed &&
+          !lockReason ? (
             <button
               type="button"
               className={LINK_CLASS_NAME}
@@ -421,7 +446,9 @@ const DeclaredCodeChangeLine: FunctionComponent<ComponentProps> = (
             <></>
           )}
         </div>
-        {change.state === DeclaredCodeChangeState.Failed && lockReason ? (
+        {isOffered &&
+        change.state === DeclaredCodeChangeState.Failed &&
+        lockReason ? (
           <RemediationFixLock
             reason={lockReason}
             testId={`${DECLARED_CODE_LINE_TEST_ID}-locked`}

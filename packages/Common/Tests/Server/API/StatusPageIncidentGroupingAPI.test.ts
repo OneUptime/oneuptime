@@ -39,6 +39,7 @@ import UptimeBarTooltipIncident from "../../../Types/Monitor/UptimeBarTooltipInc
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import StatusPageIncidentGrouping, {
+  EPISODE_INCIDENT_IDS_KEY,
   EPISODE_INCIDENTS_KEY,
   INCIDENT_LIST_MODE_RESPONSE_KEY,
   PART_OF_EPISODES_RESPONSE_KEY,
@@ -134,6 +135,10 @@ const SEPARATE_PAGE: string = "b0000000-0000-4000-8000-000000000002";
 const INCIDENTS_ONLY_PAGE: string = "b0000000-0000-4000-8000-000000000003";
 const EPISODES_ONLY_PAGE: string = "b0000000-0000-4000-8000-000000000004";
 const PRIVATE_PAGE: string = "b0000000-0000-4000-8000-000000000005";
+const GROUPED_HIDE_RELATED_PAGE: string =
+  "b0000000-0000-4000-8000-000000000006";
+const SEPARATE_HIDE_RELATED_PAGE: string =
+  "b0000000-0000-4000-8000-000000000007";
 
 // The page's monitors, and one no page lists.
 const STOREFRONT_MONITOR: string = "c0000000-0000-4000-8000-000000000001";
@@ -199,6 +204,7 @@ interface PageFixture {
   showIncidentsOnStatusPage: boolean;
   showEpisodesOnStatusPage: boolean;
   groupIncidentsByEpisode: boolean;
+  showRelatedIncidentsOnEpisodes?: boolean | undefined;
 }
 
 interface IncidentFixture {
@@ -257,6 +263,24 @@ const PAGES: Array<PageFixture> = [
     showIncidentsOnStatusPage: true,
     showEpisodesOnStatusPage: true,
     groupIncidentsByEpisode: true,
+  },
+  {
+    id: GROUPED_HIDE_RELATED_PAGE,
+    name: "Grouped without related incidents page",
+    isPublicStatusPage: true,
+    showIncidentsOnStatusPage: true,
+    showEpisodesOnStatusPage: true,
+    groupIncidentsByEpisode: true,
+    showRelatedIncidentsOnEpisodes: false,
+  },
+  {
+    id: SEPARATE_HIDE_RELATED_PAGE,
+    name: "Separate without related incidents page",
+    isPublicStatusPage: true,
+    showIncidentsOnStatusPage: true,
+    showEpisodesOnStatusPage: true,
+    groupIncidentsByEpisode: false,
+    showRelatedIncidentsOnEpisodes: false,
   },
 ];
 
@@ -630,6 +654,8 @@ function readPage(
     showIncidentsOnStatusPage: fixture.showIncidentsOnStatusPage,
     showEpisodesOnStatusPage: fixture.showEpisodesOnStatusPage,
     groupIncidentsByEpisode: fixture.groupIncidentsByEpisode,
+    showRelatedIncidentsOnEpisodes:
+      fixture.showRelatedIncidentsOnEpisodes ?? true,
     showIncidentHistoryInDays: 14,
     showEpisodeHistoryInDays: 14,
     showUptimeHistoryInDays: 14,
@@ -1860,5 +1886,174 @@ describe("StatusPageAPI groups incidents by episode on the pages that ask for it
         expect(incidentReads).toEqual([]);
       },
     );
+  });
+
+  describe("hiding related incidents on episodes (showRelatedIncidentsOnEpisodes off)", () => {
+    it("grouped overview omits episode.incidents (no titles), sends incidentIds for card folding, and swaps grouped incidents in uptime bars for their episodes", async () => {
+      const overview: JSONObject = await getJson({
+        route: OVERVIEW_ROUTE,
+        params: pageParams(GROUPED_HIDE_RELATED_PAGE),
+      });
+
+      expect(overview[INCIDENT_LIST_MODE_RESPONSE_KEY]).toBe(
+        StatusPageIncidentListMode.GroupedByEpisode,
+      );
+      expect(
+        (overview["statusPage"] as JSONObject)[
+          "showRelatedIncidentsOnEpisodes"
+        ],
+      ).toBe(false);
+
+      const outage: JSONObject = find(
+        overview["activeEpisodes"],
+        EPISODE_OUTAGE,
+      )!;
+      expect(outage).toBeDefined();
+      expect(outage).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+      expect(outage[EPISODE_INCIDENT_IDS_KEY]).toEqual([
+        OUTAGE_DATABASE,
+        OUTAGE_API,
+        OUTAGE_WEBSITE,
+      ]);
+      expect(sorted(idsOf(outage["monitors"]))).toEqual(sorted(PAGE_MONITORS));
+
+      // Episode payload carries zero internal incident titles.
+      const episodesText: string = JSON.stringify(overview["activeEpisodes"]);
+      expect(episodesText).not.toContain(titleOf(OUTAGE_WEBSITE));
+      expect(episodesText).not.toContain(titleOf(OUTAGE_API));
+      expect(episodesText).not.toContain(titleOf(OUTAGE_DATABASE));
+
+      // Cards still fold grouped incidents into their episodes while keeping standalone and hidden-episode incidents.
+      const cards: StatusPageIncidentListCards<JSONObject, JSONObject> =
+        StatusPageIncidentGrouping.getCards({
+          mode: StatusPageIncidentListMode.GroupedByEpisode,
+          incidents: (overview["activeIncidents"] as Array<JSONObject>) || [],
+          episodes: (overview["activeEpisodes"] as Array<JSONObject>) || [],
+          getIncidentId: (incident: JSONObject): string => {
+            return String(incident["_id"] || "");
+          },
+          getEpisodeIncidentIds: (episode: JSONObject): Array<string> => {
+            return StatusPageIncidentGrouping.getEpisodeIncidentIdsFromJson(
+              episode,
+            );
+          },
+        });
+
+      expect(sorted(idsOf(cards.episodes))).toEqual(
+        sorted([EPISODE_OUTAGE, EPISODE_MIXED]),
+      );
+      expect(sorted(idsOf(cards.incidents))).toEqual(
+        sorted([LONE, UNDER_HIDDEN_EPISODE]),
+      );
+
+      // Uptime bars: grouped incidents with visible episodes move to timelineEpisodes; standalone + hidden-episode incidents stay in timelineIncidents.
+      expect(sorted(idsOf(overview["timelineIncidents"]))).toEqual(
+        sorted([LONE, UNDER_HIDDEN_EPISODE]),
+      );
+      const timelineText: string = JSON.stringify({
+        timelineIncidents: overview["timelineIncidents"],
+        timelineEpisodes: overview["timelineEpisodes"],
+      });
+      expect(timelineText).not.toContain(titleOf(OUTAGE_WEBSITE));
+      expect(timelineText).not.toContain(titleOf(OUTAGE_API));
+      expect(timelineText).not.toContain(titleOf(OUTAGE_DATABASE));
+      expect(timelineText).not.toContain(titleOf(MIX_SHOWN));
+
+      const tooltipItems: Array<UptimeBarTooltipIncident> =
+        StatusPageTimelineEpisodes.toTooltipIncidents({
+          timelineEpisodes: overview[TIMELINE_EPISODES_RESPONSE_KEY],
+          translateSeverityName: (name: string): string => {
+            return name;
+          },
+          translateStateName: (name: string): string => {
+            return name;
+          },
+        });
+      expect(
+        sorted(
+          Array.from(
+            new Set(
+              tooltipItems.map((item: UptimeBarTooltipIncident): string => {
+                return item.id;
+              }),
+            ),
+          ),
+        ),
+      ).toEqual(sorted([EPISODE_OUTAGE, EPISODE_MIXED]));
+    });
+
+    it("grouped episode list and detail omit episode.incidents and never expose internal incident titles", async () => {
+      const list: JSONObject = await getJson({
+        route: EPISODES_ROUTE,
+        params: pageParams(GROUPED_HIDE_RELATED_PAGE),
+      });
+
+      const listOutage: JSONObject = find(list["episodes"], EPISODE_OUTAGE)!;
+      expect(listOutage).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+      expect(listOutage[EPISODE_INCIDENT_IDS_KEY]).toEqual([
+        OUTAGE_DATABASE,
+        OUTAGE_API,
+        OUTAGE_WEBSITE,
+      ]);
+      expect(sorted(idsOf(listOutage["monitors"]))).toEqual(
+        sorted(PAGE_MONITORS),
+      );
+      expect(JSON.stringify(list)).not.toContain(titleOf(OUTAGE_WEBSITE));
+      expect(JSON.stringify(list)).not.toContain(titleOf(OUTAGE_API));
+      expect(JSON.stringify(list)).not.toContain(titleOf(OUTAGE_DATABASE));
+
+      const detail: JSONObject = await getJson({
+        route: EPISODE_DETAIL_ROUTE,
+        params: {
+          statusPageIdOrDomain: GROUPED_HIDE_RELATED_PAGE,
+          episodeId: EPISODE_OUTAGE,
+        },
+      });
+
+      const detailOutage: JSONObject = find(
+        detail["episodes"],
+        EPISODE_OUTAGE,
+      )!;
+      expect(detailOutage).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+      expect(sorted(idsOf(detailOutage["monitors"]))).toEqual(
+        sorted(PAGE_MONITORS),
+      );
+      expect(JSON.stringify(detail)).not.toContain(titleOf(OUTAGE_WEBSITE));
+      expect(JSON.stringify(detail)).not.toContain(titleOf(OUTAGE_API));
+      expect(JSON.stringify(detail)).not.toContain(titleOf(OUTAGE_DATABASE));
+    });
+
+    it("separate mode with related incidents hidden omits both incidents and incidentIds from episodes and keeps timelineIncidents", async () => {
+      const overview: JSONObject = await getJson({
+        route: OVERVIEW_ROUTE,
+        params: pageParams(SEPARATE_HIDE_RELATED_PAGE),
+      });
+
+      const outage: JSONObject = find(
+        overview["activeEpisodes"],
+        EPISODE_OUTAGE,
+      )!;
+      expect(outage).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+      expect(outage).not.toHaveProperty(EPISODE_INCIDENT_IDS_KEY);
+      expect(overview[TIMELINE_EPISODES_RESPONSE_KEY]).toEqual([]);
+      expect(sorted(idsOf(overview["timelineIncidents"]))).toEqual(
+        sorted(SHOWN_INCIDENTS),
+      );
+
+      const detail: JSONObject = await getJson({
+        route: EPISODE_DETAIL_ROUTE,
+        params: {
+          statusPageIdOrDomain: SEPARATE_HIDE_RELATED_PAGE,
+          episodeId: EPISODE_OUTAGE,
+        },
+      });
+      const detailOutage: JSONObject = find(
+        detail["episodes"],
+        EPISODE_OUTAGE,
+      )!;
+      expect(detailOutage).not.toHaveProperty(EPISODE_INCIDENTS_KEY);
+      expect(detailOutage).not.toHaveProperty(EPISODE_INCIDENT_IDS_KEY);
+      expect(JSON.stringify(detail)).not.toContain(titleOf(OUTAGE_WEBSITE));
+    });
   });
 });

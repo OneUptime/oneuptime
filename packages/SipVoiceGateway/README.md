@@ -21,7 +21,13 @@ Standalone, zero-runtime-dependency offline SIP + RTP + local TTS Voice Gateway 
 
 ## Building & Running
 
-Every release publishes the image as `oneuptime/sip-voice-gateway` on Docker Hub and the GitHub Container Registry, at the same tags as OneUptime's other images.
+Every release from 18.5.0 on publishes the image as `oneuptime/sip-voice-gateway` on Docker Hub and `ghcr.io/oneuptime/sip-voice-gateway` on the GitHub Container Registry, with these tags. Each has an Enterprise Edition twin with `enterprise-` in front (`enterprise-18.5.0`, `enterprise-release`, `enterprise-stable`), as the Probe's and the Runner's do.
+
+- `<version>`, such as `18.5.0`: that release's image.
+- `release`: the newest release, once its end-to-end tests have passed.
+- `stable`: the stable channel's release. It first appears when the stable channel promotes a release that holds the gateway, 18.5.0 or later, and follows the channel from then on. Until then, an install on the stable channel (`APP_TAG=stable` or `enterprise-stable`) cannot pull the gateway.
+
+Docker Compose runs it at the install's `APP_TAG` (`oneuptime/sip-voice-gateway:${APP_TAG}`), under the `sip-voice-gateway` profile.
 
 ```bash
 # Build container image from repository root (npm run prerun renders Dockerfile.tpl into Dockerfile)

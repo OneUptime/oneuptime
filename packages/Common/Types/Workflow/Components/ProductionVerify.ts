@@ -219,7 +219,7 @@ const components: Array<ComponentMetadata> = [
       {
         title: translationKey("Regressed"),
         description: translationKey(
-          "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails.",
+          "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.",
         ),
         id: "regressed",
       },

@@ -1079,7 +1079,7 @@ describe("Enterprise Edition docs page", () => {
     const helpers: string = fs.readFileSync(
       path.join(
         REPOSITORY_ROOT,
-        "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
       ),
       "utf8",
     );

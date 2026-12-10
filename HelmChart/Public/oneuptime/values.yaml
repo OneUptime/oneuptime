@@ -4968,7 +4968,10 @@ sipVoiceGateway:
   replicaCount: 1
   image:
     repository: oneuptime/sip-voice-gateway
-    # Empty uses .Values.image.tag (or .Chart.AppVersion).
+    # Empty: the chart's version (its appVersion), whatever image.tag and
+    # image.type say. The gateway is the same in both editions, and image.tag
+    # can name a tag it is not published at, such as stable. To run it at the
+    # version image.tag pins, set that version here.
     tag: ""
     pullPolicy: IfNotPresent
   port: 3500

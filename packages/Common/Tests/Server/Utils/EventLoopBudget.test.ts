@@ -274,11 +274,17 @@ describe("EventLoop.now", () => {
   test("a budget on the real clock is spent once its time has really passed, and hands back through a real yield", async () => {
     jest.restoreAllMocks();
 
-    const budget: EventLoopBudget = new EventLoopBudget(2);
+    /*
+     * 50 ms, spent by a 60 ms spin: on the real clock, a budget of a few
+     * milliseconds is spent again by any stall of the runner between the
+     * hand-back and the next read (a 2 ms budget failed so on a busy CI
+     * runner), which says nothing of whether the hand-back started it again.
+     */
+    const budget: EventLoopBudget = new EventLoopBudget(50);
 
     expect(budget.isSpent()).toBe(false);
 
-    const spinUntil: number = EventLoop.now() + 3;
+    const spinUntil: number = EventLoop.now() + 60;
 
     while (EventLoop.now() < spinUntil) {
       // Holding the thread is the work here.

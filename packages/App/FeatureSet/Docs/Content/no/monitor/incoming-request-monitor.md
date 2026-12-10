@@ -431,7 +431,7 @@ For en monitor som andre systemer sender varslene sine til, bør ikke en hendels
 
 ## Publiser i Slack uten å tilkalle noen
 
-Et staging-miljø, eller et produkt der problemene kan vente, vil kanskje ha en forespørsel publisert i en chattekanal uten å tilkalle noen. Et varsel som ikke nevner noen vaktpolicy, gjør nettopp det: det publiseres i Slack, Microsoft Teams eller Mattermost via prosjektets arbeidsområderegler og starter ingen eskalering.
+Et staging-miljø, eller et produkt der problemene kan vente, vil kanskje ha en forespørsel publisert i en chattekanal uten å tilkalle noen. Et varsel som ikke nevner noen vaktpolicy, gjør nettopp det: det publiseres i Slack, Microsoft Teams, Mattermost eller Matrix via prosjektets arbeidsområderegler og starter ingen eskalering.
 
 :::steps
 1. Åpne kriteriet, og slå på **Når filtre samsvarer, opprett et varsel.** under **Handlinger**. La **Vaktpolicyer** for varselet stå tomt.

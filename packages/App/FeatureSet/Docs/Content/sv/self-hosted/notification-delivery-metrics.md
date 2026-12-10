@@ -105,7 +105,7 @@ Varje attribut har ett av några få fasta värden, aldrig ett projekt, en perso
 | `notification.provider.config` | `global` för installationens eget konto och egna inställningar; `project` för ett projekts egen SMS- och samtalsleverantör, SMTP-server, webhook eller arbetsytesanslutning, vars fel det är projektets sak att åtgärda |
 | `notification.on_call_page` | `true` för en avisering från ett jourlarm, annars `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedan |
-| `notification.destination` | Slack, Microsoft Teams och Mattermost: `direct_message` till en person, `channel` för ett inlägg i en kanal eller en gruppchatt i Teams, `incoming_webhook` för en inkommande webhook, till exempel en statussidesprenumerants. Webhooks: `status_page_subscriber` för en statussidesprenumerants egen webhook. Utelämnas för en persons webhook och för alla andra kanaler |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost och Matrix: `direct_message` till en person, `channel` för ett inlägg i en kanal, ett Matrix-rum eller en gruppchatt i Teams, `incoming_webhook` för en inkommande webhook, till exempel en statussidesprenumerants. Webhooks: `status_page_subscriber` för en statussidesprenumerants egen webhook. Utelämnas för en persons webhook och för alla andra kanaler |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Endast anpassade kanaler: kanalens ID och dess namn, avkortat till 100 tecken |
 
 - `success`: leverantören tog emot meddelandet.
@@ -134,7 +134,7 @@ Ett meddelande till en statussidesprenumerants egen webhook räknas en gång, oa
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Tills Telnyx rapporterar statusen |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Tills Vonage rapporterar statusen |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Tills Plivo rapporterar statusen |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Tills Azure rapporterar statusen |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Tills Azure rapporterar statusen |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Tills Sinch rapporterar statusen |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tills SIP Voice Gateway rapporterar statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Inte tidsmätt: ett kvitto säger om Apple eller Google tog emot pushen, inte när |

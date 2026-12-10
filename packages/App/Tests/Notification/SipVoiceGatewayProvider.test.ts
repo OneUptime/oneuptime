@@ -44,6 +44,7 @@ import SipVoiceGatewayCallProvider, {
   signSipVoiceGatewayPayload,
   verifySipVoiceGatewaySignature,
 } from "../../FeatureSet/Notification/Providers/SipVoiceGateway/SipVoiceGatewayCallProvider";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 interface CapturedRequest {
   method: string;
@@ -477,7 +478,8 @@ describe("SipVoiceGatewayCallProvider & SipVoiceGatewayCallback", () => {
           status: CallStatus.Success,
           statusMessage: expect.stringContaining("SIP 200, DTMF 1"),
         }),
-        expectedData: { status: CallStatus.Calling },
+        // Held to the message read too: of two reports at once, one writes (#13497).
+        expectedData: { status: CallStatus.Calling, statusMessage: null },
       }),
     );
     expect(metricsSpy).toHaveBeenCalledWith(
@@ -510,5 +512,87 @@ describe("SipVoiceGatewayCallProvider & SipVoiceGatewayCallback", () => {
       });
     expect(dupRes.statusCode).toBe(200);
     expect(casSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A call's end is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report the gateway sends
+   * again counts nothing more, and neither does a copy whose write lost to
+   * the other.
+   */
+  test("processSipVoiceGatewayStatusCallback counts a call's end once: not for a report sent again, nor for one whose write lost", async () => {
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue(null);
+
+    const projCfg: ProjectCallSMSConfig = new ProjectCallSMSConfig();
+    projCfg.providerSecrets = JSON.stringify({
+      sharedSecret: "project-sip-secret",
+    });
+    jest
+      .spyOn(ProjectCallSMSConfigService, "findBy")
+      .mockResolvedValue([projCfg]);
+
+    const body: JSONObject = { status: "answered", sipStatusCode: 200 };
+    const rawBody: string = JSON.stringify(body);
+
+    const report: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      const res: { statusCode: number; message: string } =
+        await processSipVoiceGatewayStatusCallback({
+          callLogIdRaw: row.id.toString(),
+          token: "secret-call-token-123",
+          rawBody,
+          signatureHeader: signSipVoiceGatewayPayload(
+            rawBody,
+            "project-sip-secret",
+          ),
+          body,
+        });
+
+      expect(res.statusCode).toBe(200);
+    };
+
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Calling,
+      statusMessage:
+        "Call dispatched to SIP Voice Gateway; awaiting call outcome callback.",
+      statusCallbackToken: "secret-call-token-123",
+    });
+    call.standIn(CallLogService);
+    await report(call);
+    await report(call);
+
+    expect(call.columns.status).toBe(CallStatus.Success);
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SipVoiceGateway,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Calling,
+      statusMessage:
+        "Call dispatched to SIP Voice Gateway; awaiting call outcome callback.",
+      statusCallbackToken: "secret-call-token-123",
+    });
+    raced.standIn(CallLogService);
+    raced.landFirst({
+      status: CallStatus.Success,
+      statusMessage: call.columns.statusMessage,
+    });
+    await report(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,7 +2,7 @@
  * THE HELM CHART'S SCALE PROFILES, AS THE CAPACITY PLAN READS THEM (#12915).
  *
  * `scale: small`, `medium`, `large` and `petabyte` size a Helm install
- * (HelmChart/Public/oneuptime/templates/_scale-profiles.tpl), and both
+ * (HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_scale-profiles.tpl), and both
  * sizing pages' starting tiers say which to run for the telemetry a day
  * (HelmChart/Public/oneuptime/docs/sizing.md, and the product's
  * installation/sizing.md). OneUptime Health > Capacity > Plan compares what

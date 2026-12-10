@@ -250,7 +250,7 @@ Mens den er slått på, sier redigeringsverktøyet at notatet publiseres når de
 
 - det vises ikke på noen statusside, og ikke i noen av RSS- og Atom-feedene deres;
 - det varsler ingen abonnenter: varslingen sendes når det publiseres, hvis **Varsle abonnentene på statussiden** var krysset av. Se [Offentlige notater som venter på godkjenning](/docs/status-pages/subscribers#offentlige-notater-som-venter-på-godkjenning);
-- det publiseres ikke i hendelsens Slack-, Microsoft Teams- eller Mattermost-kanaler, og eierne får først vite om det når det er publisert;
+- det publiseres ikke i hendelsens Slack-, Microsoft Teams-, Mattermost- eller Matrix-kanaler, og eierne får først vite om det når det er publisert;
 - det starter ingen arbeidsflyt og holdes utenfor det OneUptime AI leser, så det aldri dukker opp i et utkast til notat;
 - bildene vises bare for prosjektets medlemmer.
 
@@ -300,7 +300,7 @@ Feedoppføringer skrives av selve hendelsestjenesten, av begge notattjenestene, 
 
 - **Selve hendelsen** — `IncidentCreated`, `IncidentUpdated`, `IncidentStateChanged`. En oppføring `IncidentUpdated` registrerer hva en redigering endret: tittelen, beskrivelsen, rotårsaken, utbedringsnotatene, etikettene, alvorlighetsgraden, monitorene og statusen som ble satt på dem, og statussidene som ble lagt til i eller fjernet fra hendelsens omfang. Den har en linje for hver verdi som endret seg, og ingen for en verdi som ble lagret slik den var, så å lagre et kort uten endringer, eller en API-klient eller en arbeidsflyt som skriver hendelsen tilbake slik den er, legger ikke til noen oppføring i det hele tatt. Tekst som leses likt, er lik (linjeskift og mellomrommene rundt den unntatt), og etiketter er det samme settet i enhver rekkefølge; en verdi som ble tømt, leses som fjernet, og å fjerne alle etiketter som "All labels removed.". Et varsels oppføringer **Alert updated** fungerer på samme måte.
 - **Notater og rapporter** — `PublicNote`, `PublicNoteApproval`, `PrivateNote`, `RootCause`, `RemediationNotes`, `PostmortemNote`. En oppføring `PostmortemNote` skrives når notatet i etteranalysen endres, ikke hver gang etteranalysen lagres.
-- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` og `ChannelMemberAdded`, vist som **Kanalmedlem lagt til**, for noen som er lagt til i hendelsens Slack- eller Mattermost-kanal fra siden dens. Se [Hvem som er i kanalen til en post](/docs/workspace-connections/slack#hvem-som-er-i-kanalen-til-en-post).
+- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` og `ChannelMemberAdded`, vist som **Kanalmedlem lagt til**, for noen som er lagt til i hendelsens Slack-, Mattermost- eller Matrix-kanal fra siden dens. Se [Hvem som er i kanalen til en post](/docs/workspace-connections/slack#hvem-som-er-i-kanalen-til-en-post).
 - **Tilknyttede varsler** — `AlertLinked` og `AlertUnlinked`, vist som **Varsel tilknyttet** og **Varsel frakoblet**.
 - **Varslinger** — `OwnerNotificationSent`, `SubscriberNotificationSent`, `OnCallPolicy`, `OnCallNotification`.
 - **Automatisering** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation` og `EpisodeNotOpened`, vist som **Episode ikke åpnet**, når en grupperingsregel passet til hendelsen, men ikke kunne åpne en episode for den: oppføringen sier hvorfor, og hendelsen er ikke i noen episode før du legger den til i en.

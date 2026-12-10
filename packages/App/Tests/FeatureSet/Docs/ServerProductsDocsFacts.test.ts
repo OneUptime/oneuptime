@@ -274,7 +274,7 @@ describe("the English section", () => {
     expect(ENGLISH_SECTION).toContain("monitors keep checking");
     expect(ENGLISH_SECTION).toContain("published status pages stay up");
     expect(ENGLISH_SECTION).toContain(
-      "The API, workflows and the Slack, Microsoft Teams and Mattermost apps refuse to create, change or delete the product's records",
+      "The API, workflows and the Slack, Microsoft Teams, Mattermost and Matrix apps refuse to create, change or delete the product's records",
     );
     expect(ENGLISH_SECTION).toContain("Reading still works");
   });
@@ -522,9 +522,11 @@ describe("where the starting value is set", () => {
     expect(read("HelmChart/Public/oneuptime/values.yaml")).toMatch(
       /^products:\n {2}onThisServer: everything$/m,
     );
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toContain(
-      "- name: SERVER_PRODUCTS",
-    );
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toContain("- name: SERVER_PRODUCTS");
   });
 
   test("the server reads it", () => {

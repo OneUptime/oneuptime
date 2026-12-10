@@ -236,6 +236,8 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
         isOnCallPage: true,
         // The kind of phone, for what its receipt says of the server's push (#12936).
         deviceType: deviceType,
+        // The project it was sent for, which its push log names (#13497).
+        projectId: PROJECT_ID.toString(),
       });
       expect(entry.sentAt).toBeGreaterThanOrEqual(before);
       expect(entry.sentAt).toBeLessThanOrEqual(after);
@@ -317,6 +319,7 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
 
     expect(createdLogs).toHaveLength(0);
     expect(kept()[0]![0].pushNotificationLogId).toBeUndefined();
+    expect(kept()[0]![0].projectId).toBeUndefined();
     expect(kept()[0]![0].receiptId).toBe(receiptIdOf(1));
   });
 
@@ -492,6 +495,7 @@ describe("a push sent through the push relay (no Expo access token on this serve
         pushNotificationLogId: logIds[0],
         userOnCallLogTimelineId: TIMELINE_ID.toString(),
         isOnCallPage: true,
+        projectId: PROJECT_ID.toString(),
       }),
     ]);
   });

@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | 安装自己的账户和设置为 `global`；项目自己的短信和电话提供商、SMTP 服务器、Webhook 或工作区连接为 `project`，其故障由项目自行修复 |
 | `notification.on_call_page` | 值班呼叫的通知为 `true`，否则为 `false` |
 | `outcome` | `success`、`failure` 或 `not_sent`，见下文 |
-| `notification.destination` | Slack、Microsoft Teams 和 Mattermost：发给某个人的为 `direct_message`，发到频道或 Teams 群聊的为 `channel`，发到传入 Webhook（例如状态页订阅者的）的为 `incoming_webhook`。Webhook：发到状态页订阅者自己的 Webhook 的为 `status_page_subscriber`。个人的 Webhook 和其他所有渠道都不带此属性 |
+| `notification.destination` | Slack、Microsoft Teams、Mattermost 和 Matrix：发给某个人的为 `direct_message`，发到频道、Matrix 房间或 Teams 群聊的为 `channel`，发到传入 Webhook（例如状态页订阅者的）的为 `incoming_webhook`。Webhook：发到状态页订阅者自己的 Webhook 的为 `status_page_subscriber`。个人的 Webhook 和其他所有渠道都不带此属性 |
 | `notification.custom_channel.id`、`notification.custom_channel.name` | 仅限自定义渠道：渠道的 ID，以及截断到 100 个字符的名称 |
 
 - `success`：提供商接受了该消息。
@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`、`not_answered`、`failed` | 直到 Telnyx 报告状态 |
 | `call` | `vonage` | `answered`、`not_answered`、`failed` | 直到 Vonage 报告状态 |
 | `call` | `plivo` | `answered`、`not_answered`、`failed` | 直到 Plivo 报告状态 |
-| `call` | `azure_communication_services` | `not_answered`、`failed` | 直到 Azure 报告状态 |
+| `call` | `azure_communication_services` | `answered`、`not_answered`、`failed` | 直到 Azure 报告状态 |
 | `call` | `sinch` | `answered`、`not_answered`、`failed` | 直到 Sinch 报告状态 |
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | 直到 SIP 语音网关报告状态 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不计时：回执只说明 Apple 或 Google 是否接收了推送，不说明何时 |

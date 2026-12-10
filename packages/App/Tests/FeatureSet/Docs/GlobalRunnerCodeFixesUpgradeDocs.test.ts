@@ -238,15 +238,19 @@ function countOf(text: string, part: string): number {
 function chartTemplates(): Map<string, string> {
   const templates: Map<string, string> = new Map<string, string>();
 
-  for (const name of fs.readdirSync(
-    path.join(REPO_ROOT, CHART_DIR, "templates"),
-  )) {
-    if (
-      name.endsWith(".yaml") ||
-      name.endsWith(".tpl") ||
-      name === "NOTES.txt"
-    ) {
-      templates.set(name, source(`${CHART_DIR}/templates/${name}`));
+  // Its own, and its partials', a library subchart of their own (#13471).
+  for (const directory of [
+    `${CHART_DIR}/templates`,
+    `${CHART_DIR}/charts/oneuptime-partials/templates`,
+  ]) {
+    for (const name of fs.readdirSync(path.join(REPO_ROOT, directory))) {
+      if (
+        name.endsWith(".yaml") ||
+        name.endsWith(".tpl") ||
+        name === "NOTES.txt"
+      ) {
+        templates.set(name, source(`${directory}/${name}`));
+      }
     }
   }
 

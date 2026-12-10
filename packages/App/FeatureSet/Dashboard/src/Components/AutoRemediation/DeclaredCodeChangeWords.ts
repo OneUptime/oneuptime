@@ -1,6 +1,7 @@
 import {
   AiRemediationCommand,
   AiRemediationCommandExecutionStatus,
+  isFixRolledBack,
 } from "Common/Types/AutoRemediation/AiRemediationCommandPlan";
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import { isCloudAiResourceType } from "Common/Types/ResourceAiAgent/AiResourceType";
@@ -28,7 +29,8 @@ import type { RemediationFixStepTone } from "./RemediationFixSteps";
  * declares) can also become a pull request to that code
  * (Utils/AiRemediation/DeclaredCodeChange): a line under the step offers it,
  * a dialog asks before opening it - which repository, and why that one -
- * and the line then says where the pull request stands.
+ * and the line then says where the pull request stands. A step whose fix
+ * was rolled back offers none (isFixRolledBack, the server's rule too).
  *
  * Import-clean on purpose: the suites read it without a browser.
  */
@@ -51,6 +53,16 @@ export function canAskForDeclaredCodeChange(
       }),
   );
 }
+
+/*
+ * Whether a fix was rolled back, as its rollback step says it
+ * (RemediationFixSteps): it did not work, and its change is not one to
+ * keep, so none of its steps offers a pull request to the code (#13481) -
+ * the next round of OneUptime AI on the same page says repeating the
+ * change is not safe. The rule is the server's own (#13500): it refuses
+ * such a pull request when one is asked for, and opens none on its own.
+ */
+export { isFixRolledBack };
 
 // Whether the live change of a step ran, so the code is to say what the resource does now.
 export function hasLiveChangeRun(command: AiRemediationCommand): boolean {
@@ -213,6 +225,15 @@ export const DECLARED_CODE_STATE_WORDS: Readonly<
    */
   [DeclaredCodeChangeState.Hidden]: CODE_TASK_HIDDEN_SENTENCE,
 };
+
+/*
+ * An open pull request under a step whose fix was rolled back
+ * (isFixRolledBack), asked for before it was: said, never with "merge it,
+ * and the next apply keeps the fix" - the fix did not work.
+ */
+export const DECLARED_CODE_OPENED_ROLLED_BACK_WORDS: string = translationKey(
+  "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.",
+);
 
 /*
  * Each state's mark, in the AI card's colours (RemediationFixStepList):

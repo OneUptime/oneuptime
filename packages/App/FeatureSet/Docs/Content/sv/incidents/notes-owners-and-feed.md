@@ -250,7 +250,7 @@ Medan det är påslaget säger redigeraren att anteckningen publiceras när den 
 
 - inte visas på någon statussida och inte i något av deras RSS- och Atom-flöden;
 - inte meddelar någon prenumerant: dess avisering skickas när den publiceras, om **Avisera statussidans prenumeranter** var ikryssad. Se [Offentliga anteckningar som väntar på godkännande](/docs/status-pages/subscribers#offentliga-anteckningar-som-väntar-på-godkännande);
-- inte publiceras i incidentens Slack-, Microsoft Teams- eller Mattermost-kanaler, och att dess ägare får veta om den först när den har publicerats;
+- inte publiceras i incidentens Slack-, Microsoft Teams-, Mattermost- eller Matrix-kanaler, och att dess ägare får veta om den först när den har publicerats;
 - inte startar något arbetsflöde och hålls utanför det OneUptime AI läser, så att den aldrig dyker upp i en utkastanteckning;
 - bara visar sina bilder för projektets medlemmar.
 
@@ -300,7 +300,7 @@ Flödesposter skrivs av själva incidenttjänsten, av båda anteckningstjänster
 
 - **Själva incidenten** — `IncidentCreated`, `IncidentUpdated`, `IncidentStateChanged`. En post `IncidentUpdated` registrerar vad en redigering ändrade: titeln, beskrivningen, rotorsaken, åtgärdsanteckningarna, etiketterna, allvarlighetsgraden, monitorerna och statusen som sattes på dem, och statussidorna som lades till i eller togs bort från incidentens omfång. Den har en rad för varje värde som ändrades och ingen för ett värde som sparades som det var, så att spara ett kort utan ändringar, eller en API-klient eller ett arbetsflöde som skriver tillbaka incidenten som den är, lägger inte till någon post alls. Text som läses likadant är densamma (radbrytningar och blankstegen runt den undantagna), och etiketter är samma uppsättning i vilken ordning som helst; ett värde som rensades läses som borttaget, och att ta bort alla etiketter som "All labels removed.". Ett larms poster **Alert updated** fungerar på samma sätt.
 - **Anteckningar och rapporter** — `PublicNote`, `PublicNoteApproval`, `PrivateNote`, `RootCause`, `RemediationNotes`, `PostmortemNote`. En post `PostmortemNote` skrivs när efteranalysens anteckning ändras, inte varje gång efteranalysen sparas.
-- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` och `ChannelMemberAdded`, som visas som **Kanalmedlem tillagd**, för någon som lagts till i incidentens Slack- eller Mattermost-kanal från dess sida. Se [Vem som är i en posts kanal](/docs/workspace-connections/slack#vem-som-är-i-en-posts-kanal).
+- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` och `ChannelMemberAdded`, som visas som **Kanalmedlem tillagd**, för någon som lagts till i incidentens Slack-, Mattermost- eller Matrix-kanal från dess sida. Se [Vem som är i en posts kanal](/docs/workspace-connections/slack#vem-som-är-i-en-posts-kanal).
 - **Länkade larm** — `AlertLinked` och `AlertUnlinked`, som visas som **Larm länkat** och **Larm avlänkat**.
 - **Aviseringar** — `OwnerNotificationSent`, `SubscriberNotificationSent`, `OnCallPolicy`, `OnCallNotification`.
 - **Automatisering** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation` och `EpisodeNotOpened`, som visas som **Episod inte öppnad**, när en grupperingsregel matchade incidenten men inte kunde öppna en episod för den: posten säger varför, och incidenten ligger inte i någon episod förrän du lägger till den i en.

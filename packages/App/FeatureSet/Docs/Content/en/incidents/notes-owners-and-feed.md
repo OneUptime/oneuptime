@@ -250,7 +250,7 @@ While it is on, the composer says the note is published once it is approved and 
 
 - is shown on no status page, and in none of their RSS and Atom feeds;
 - tells no subscriber: its notification goes out when it is published, if **Notify status page subscribers** was ticked. See [Public notes that wait for approval](/docs/status-pages/subscribers#public-notes-that-wait-for-approval);
-- is not posted to the incident's Slack, Microsoft Teams or Mattermost channels, and its owners are told about it only once it is published;
+- is not posted to the incident's Slack, Microsoft Teams, Mattermost or Matrix channels, and its owners are told about it only once it is published;
 - starts no workflow, and is left out of what OneUptime AI reads, so it never turns up in a drafted note;
 - shows its images to the project's members only.
 
@@ -300,7 +300,7 @@ Feed items are written by the incident service itself, by both note services, by
 
 - **The incident itself** — `IncidentCreated`, `IncidentUpdated`, `IncidentStateChanged`. An `IncidentUpdated` entry records what an edit changed: the title, description, root cause, remediation notes, labels, severity, monitors and the status put on them, and the status pages added to or removed from the incident's scope. It has a line for each value that changed and none for a value saved as it was, so saving a card with nothing changed, or an API client or a workflow writing the incident back as it is, adds no entry at all. Text that reads the same is the same (line endings and the spaces around it aside), and labels are the same set in any order; a value that was cleared reads as removed, and taking every label off as "All labels removed.". An alert's **Alert updated** entries work the same way.
 - **Notes and write-ups** — `PublicNote`, `PublicNoteApproval`, `PrivateNote`, `RootCause`, `RemediationNotes`, `PostmortemNote`. A `PostmortemNote` item is written when the postmortem's note changes, not every time the postmortem is saved.
-- **People** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved`, and `ChannelMemberAdded`, shown as **Channel Member Added**, for someone added to the incident's Slack or Mattermost channel from its page. See [Who is in a record's channel](/docs/workspace-connections/slack#who-is-in-a-records-channel).
+- **People** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved`, and `ChannelMemberAdded`, shown as **Channel Member Added**, for someone added to the incident's Slack, Mattermost or Matrix channel from its page. See [Who is in a record's channel](/docs/workspace-connections/slack#who-is-in-a-records-channel).
 - **Linked alerts** — `AlertLinked` and `AlertUnlinked`, shown as **Alert Linked** and **Alert Unlinked**.
 - **Notifications** — `OwnerNotificationSent`, `SubscriberNotificationSent`, `OnCallPolicy`, `OnCallNotification`.
 - **Automation** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation`, and `EpisodeNotOpened`, shown as **Episode Not Opened**, when a grouping rule matched the incident but could not open an episode for it: the entry says why, and the incident is in no episode until you add it to one.

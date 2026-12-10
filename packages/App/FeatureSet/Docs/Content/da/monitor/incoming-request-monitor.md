@@ -431,7 +431,7 @@ For en monitor, som andre systemer sender deres advarsler til, bør en hændelse
 
 ## Skriv i Slack uden at tilkalde nogen
 
-Et staging-miljø, eller et produkt, hvis problemer kan vente, vil måske have en anmodning skrevet i en chatkanal uden at tilkalde nogen. En advarsel, der ikke nævner nogen vagtpolitik, gør netop det: den skrives i Slack, Microsoft Teams eller Mattermost via projektets arbejdsområderegler og starter ingen eskalering.
+Et staging-miljø, eller et produkt, hvis problemer kan vente, vil måske have en anmodning skrevet i en chatkanal uden at tilkalde nogen. En advarsel, der ikke nævner nogen vagtpolitik, gør netop det: den skrives i Slack, Microsoft Teams, Mattermost eller Matrix via projektets arbejdsområderegler og starter ingen eskalering.
 
 :::steps
 1. Åbn kriteriet, og slå **Når filtre matcher, oprettes en advarsel.** til under **Handlinger**. Lad dens **Vagtpolitikker** være tomme.

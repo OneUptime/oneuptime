@@ -51,6 +51,13 @@ const ONEUPTIME_CHART = path.join(
   "Public",
   "oneuptime",
 );
+// The chart's partials, a library subchart of their own (#13471).
+const ONEUPTIME_PARTIALS = path.join(
+  ONEUPTIME_CHART,
+  "charts",
+  "oneuptime-partials",
+  "templates",
+);
 
 const WORKLOAD_KINDS = ["Deployment", "StatefulSet", "Job", "DaemonSet"];
 
@@ -163,7 +170,7 @@ function chartProblems(hosts) {
       "apiVersion: v2\nname: host-problems\nversion: 0.1.0\n",
     );
     fs.copyFileSync(
-      path.join(ONEUPTIME_CHART, "templates", "_helpers.tpl"),
+      path.join(ONEUPTIME_PARTIALS, "_helpers.tpl"),
       path.join(dir, "templates", "_helpers.tpl"),
     );
     fs.writeFileSync(
@@ -360,7 +367,7 @@ function ipv6Shapes() {
 }
 
 const helpers = fs.readFileSync(
-  path.join(ONEUPTIME_CHART, "templates", "_helpers.tpl"),
+  path.join(ONEUPTIME_PARTIALS, "_helpers.tpl"),
   "utf8",
 );
 

@@ -49,6 +49,14 @@ const STABLE_SOAK_DAYS = 7;
 // The images an install runs by APP_TAG (docker-compose.yml), and custom probes.
 const STABLE_IMAGES = ["app", "probe", "runner", "nginx"];
 
+/*
+ * The images an install runs by APP_TAG that a release older than the image
+ * never published (#13488): stable-channel.yml moves their tags only when
+ * GHCR has the release's, and skips them, saying so, when it has not. The
+ * SIP Voice Gateway is published from 18.5.0 on.
+ */
+const STABLE_IMAGES_IF_PUBLISHED = ["sip-voice-gateway"];
+
 // What marks a release as the stable channel's in its notes: the update check reads it.
 const STABLE_LABEL_MARKER = "<!-- oneuptime:stable-channel -->";
 
@@ -417,6 +425,7 @@ module.exports = {
   STABLE_IMAGE_TAG,
   STABLE_SOAK_DAYS,
   STABLE_IMAGES,
+  STABLE_IMAGES_IF_PUBLISHED,
   STABLE_LABEL_MARKER,
   GUIDE,
   releaseOf,

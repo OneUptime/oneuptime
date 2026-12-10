@@ -164,7 +164,9 @@ describe("the oneuptime chart carries its own version in values.yaml", () => {
   });
 
   test("the chart's notes compare it with the chart's version", () => {
-    const helper = read(`${CHART_DIR}/templates/_stale-defaults.tpl`);
+    const helper = read(
+      `${CHART_DIR}/charts/oneuptime-partials/templates/_stale-defaults.tpl`,
+    );
     expect(helper).toContain(
       '{{- $from := toString (.Values.chartDefaultsVersion | default "") -}}',
     );

@@ -105,7 +105,7 @@ Jedes Attribut enthält einen von wenigen festen Werten, nie ein Projekt, eine P
 | `notification.provider.config` | `global` für das eigene Konto und die Einstellungen der Installation; `project` für den eigenen SMS- und Anrufanbieter, den SMTP-Server, den Webhook oder die Workspace-Verbindung eines Projekts, deren Fehler das Projekt beheben muss |
 | `notification.on_call_page` | `true` für eine Benachrichtigung eines Bereitschaftsalarms, sonst `false` |
 | `outcome` | `success`, `failure` oder `not_sent`, wie unten |
-| `notification.destination` | Slack, Microsoft Teams und Mattermost: `direct_message` an eine Person, `channel` für einen Beitrag in einem Kanal oder einem Teams-Gruppenchat, `incoming_webhook` für einen eingehenden Webhook, etwa den eines Statusseiten-Abonnenten. Webhooks: `status_page_subscriber` für den eigenen Webhook eines Statusseiten-Abonnenten. Fehlt beim Webhook einer Person und bei allen anderen Kanälen |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost und Matrix: `direct_message` an eine Person, `channel` für einen Beitrag in einem Kanal, einem Matrix-Raum oder einem Teams-Gruppenchat, `incoming_webhook` für einen eingehenden Webhook, etwa den eines Statusseiten-Abonnenten. Webhooks: `status_page_subscriber` für den eigenen Webhook eines Statusseiten-Abonnenten. Fehlt beim Webhook einer Person und bei allen anderen Kanälen |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Nur benutzerdefinierte Kanäle: die ID des Kanals und sein Name, gekürzt auf 100 Zeichen |
 
 - `success`: Der Anbieter hat die Nachricht angenommen.
@@ -134,7 +134,7 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Bis Telnyx den Status meldet |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Bis Vonage den Status meldet |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Bis Plivo den Status meldet |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Bis Azure den Status meldet |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Bis Azure den Status meldet |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Bis Sinch den Status meldet |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Bis das SIP Voice Gateway den Status meldet |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Nicht gemessen: Eine Quittung sagt, ob Apple oder Google den Push angenommen hat, nicht wann |

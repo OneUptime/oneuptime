@@ -185,7 +185,9 @@ describe("Update and Security Checks, in English", () => {
       "UPDATE_CHANNEL: ${APP_TAG:-release}",
     );
     expect(
-      repositoryFile("HelmChart/Public/oneuptime/templates/_helpers.tpl"),
+      repositoryFile(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
     ).toContain(
       '- name: UPDATE_CHANNEL\n  value: {{ default (toString (default "release" $.Values.image.tag)) (($.Values.updateCheck).channel) | quote }}',
     );
@@ -349,7 +351,7 @@ describe("Update and Security Checks, in English", () => {
     );
 
     const helpers: string = repositoryFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
 
     expect(helpers).toContain(

@@ -49,7 +49,7 @@ De er adskilt med vilje. At slå alle kanaler til i **Notifikationsindstillinger
 | **Profil og kalender** | **Kalenderfeed**: dine vagter i din kalenderapp, og påmindelser, før de starter; **Brugerdefinerede felter**: oplysninger, dit projekt beder sine medlemmer om |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: din egen konto, i hvert arbejdsområde, projektet har forbundet |
 
-**Kom godt i gang** og **Advarsler og notifikationer** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** vises kun, når projektet har forbundet Slack, Microsoft Teams eller Mattermost.
+**Kom godt i gang** og **Advarsler og notifikationer** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** vises kun, når projektet har forbundet Slack, Microsoft Teams, Mattermost eller Matrix.
 
 Projektejere og Projektadministratorer kan også se din opsætning: Under **Brugere** åbner de din række og dens sektion **Vagt**, med **Parathed**, **Notifikationsmetoder** og **Sådan når man mig**. De kan tilføje en metode for dig der, men koden går til selve metoden, så kun du kan bekræfte den. På en selvhostet server, hvis administrator tillader det, sendes der ingen kode til et nummer til sms eller opkald, som de tilføjer, og nummeret kan tilkalde dig, før du bekræfter det, markeret **Ikke bekræftet** i Sådan når man mig: se [En kollegas regler](/docs/notifications/on-call-rules#en-kollegas-regler).
 

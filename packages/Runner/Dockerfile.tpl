@@ -121,7 +121,7 @@ SHELL ["/bin/bash", "-c"]
 # The Helm chart's kubectl Jobs run this image too, as node: the hook that
 # grows a data volume, the Job that applies the KEDA and CloudNativePG
 # objects, the database moves and the cleanup CronJobs
-# (HelmChart/Public/oneuptime/templates/_kubectl.tpl). Their scripts run
+# (HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_kubectl.tpl). Their scripts run
 # kubectl, bash and the Debian tools installed above;
 # Tests/Ops/AirGapImagesComplete.test.js holds this image to them.
 ARG TARGETARCH

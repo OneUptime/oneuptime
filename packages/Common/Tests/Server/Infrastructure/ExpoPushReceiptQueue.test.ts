@@ -839,3 +839,71 @@ describe("the kind of phone a receipt's push went to (#12936)", () => {
     },
   );
 });
+
+/*
+ * The project the push was sent for, kept with its receipt as its push log
+ * names it: OneUptime Health > Delivery counts the projects a failed push
+ * affects by it (#13497).
+ */
+describe("the project a receipt's push was sent for (#13497)", () => {
+  const PROJECT_ID: string = "7f000000-0000-4000-8000-000000000104";
+
+  test("is read back as it was written, written last", () => {
+    const kept: PendingExpoPushReceipt = receipt({
+      pushNotificationLogId: "7f000000-0000-4000-8000-000000000101",
+      isOnCallPage: true,
+      deviceType: "ios",
+      projectId: PROJECT_ID,
+    });
+
+    const member: string = ExpoPushReceiptQueue.serialize(kept);
+
+    expect(ExpoPushReceiptQueue.parse(member)).toEqual(kept);
+    expect(Object.keys(JSON.parse(member) as Record<string, unknown>)).toEqual([
+      "receiptId",
+      "deviceToken",
+      "via",
+      "sentAt",
+      "attempts",
+      "pushNotificationLogId",
+      "isOnCallPage",
+      "deviceType",
+      "projectId",
+    ]);
+  });
+
+  test("none - a push sent for no project: the member is as it always was", () => {
+    expect(
+      ExpoPushReceiptQueue.serialize(receipt({ projectId: undefined })),
+    ).toBe(ExpoPushReceiptQueue.serialize(receipt()));
+  });
+
+  test.each([
+    ["empty", ""],
+    ["a number", 42],
+    ["null", null],
+    ["a list", [PROJECT_ID]],
+  ])(
+    "one that is %s is no project, and the receipt is still read",
+    (_name: string, projectId: unknown) => {
+      expect(
+        ExpoPushReceiptQueue.parse(
+          JSON.stringify({ ...receipt(), projectId: projectId }),
+        ),
+      ).toEqual(receipt());
+    },
+  );
+
+  test("is kept when the receipt is looked for again", async () => {
+    const kept: PendingExpoPushReceipt = receipt({ projectId: PROJECT_ID });
+
+    expect(await queue.checkAgainLater([kept], SENT_AT + 20 * MINUTE)).toEqual({
+      rescheduled: 1,
+      expired: 0,
+    });
+
+    expect(
+      (await queue.claimDue({ now: SENT_AT + HOUR, limit: 10 })).receipts,
+    ).toEqual([{ ...kept, attempts: 1 }]);
+  });
+});

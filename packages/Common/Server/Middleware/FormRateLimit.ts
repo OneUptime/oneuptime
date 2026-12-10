@@ -68,9 +68,9 @@ import TooManyRequestsException from "../../Types/Exception/TooManyRequestsExcep
  *    (or one office behind one NAT) gets on one form.
  *
  *  - Ip, keyed on the client address alone. Without it the first counter is
- *    bypassed by rotating the share key on every request, landing in a
- *    fresh bucket each time while still costing a Postgres lookup, 404 or
- *    not.
+ *    bypassed by rotating the share key (or the form id) on every request,
+ *    landing in a fresh bucket each time while still costing a Postgres
+ *    lookup, 404 or not.
  *
  *  - Form, keyed on the form alone, across every address (submissions that
  *    passed every check only). The ceiling that survives address rotation:
@@ -114,7 +114,8 @@ export enum FormRateLimitBucket {
  * share key in its path (the form's link), by the domain it was sent to
  * (the form on its own domain, which names no key), or by the form's id in
  * its path - the routes its private users sign in through (#10249), which
- * the page reaches with the id its sign-in state gave it.
+ * the page reaches with the id its sign-in state gave it, and the routes a
+ * status page serves the forms it attaches through (#13480).
  */
 export enum FormRateLimitFormSource {
   ShareKey = "share-key",
@@ -415,6 +416,26 @@ export default class FormRateLimit {
   }
 
   /*
+   * The form a request names by its id rather than by its link
+   * (FormRateLimitFormSource.FormId): a form's private-user sign-in routes,
+   * and the routes a status page serves its forms through
+   * (/status-page/forms/:statusPageId/:formId/...), which name no share
+   * key. An id is a UUID as a share key is, so it is keyed the same way
+   * (getFormKey): each form its own bucket, and anything that is not an id
+   * the one "invalid" bucket. Read from :shareKey, those status page routes
+   * all fell in one "none" bucket per address, every form of every status
+   * page together (#13480).
+   *
+   * Only the per-form + address counter reads it. The per-address counter
+   * counts every form together whatever names them, and the form's own
+   * ceiling is spent under its share key, however the form was reached
+   * (reserveFormSubmission).
+   */
+  public static resolveFormIdKey(req: ExpressRequest): string {
+    return FormRateLimit.getFormKey(req.params?.["formId"]);
+  }
+
+  /*
    * The form a request to a form's own domain is about: the domain, as its
    * Host header names it - lower case, no port - since the page there names
    * no key, and the domain answers with one form. A Host that is not a name
@@ -441,7 +462,9 @@ export default class FormRateLimit {
   /*
    * The key segment for a share key, however it was read: from the path by
    * the middleware, or handed over by FormService when it spends the
-   * form's ceiling - so both always count the same form under one key.
+   * form's ceiling - so both always count the same form under one key. A
+   * route that names its form by id is keyed the same way
+   * (resolveFormIdKey).
    */
   public static getFormKey(shareKey: unknown): string {
     if (typeof shareKey !== "string" || shareKey.trim().length === 0) {
@@ -777,9 +800,10 @@ export default class FormRateLimit {
 
   /*
    * Express middleware, mounted on each public form route ahead of
-   * UserMiddleware (it reads :shareKey from req.params, so it must sit on
-   * the route rather than the router), so a flood is refused before it costs
-   * a session lookup, let alone a Postgres read or a captcha check.
+   * UserMiddleware (it reads the form from req.params - :shareKey, or
+   * :formId - so it must sit on the route rather than the router), so a
+   * flood is refused before it costs a session lookup, let alone a Postgres
+   * read or a captcha check.
    */
   public static getMiddleware(
     bucket: FormRateLimitBucket = FormRateLimitBucket.Read,
@@ -799,7 +823,7 @@ export default class FormRateLimit {
         formSource === FormRateLimitFormSource.CustomDomain
           ? FormRateLimit.resolveCustomDomainFormKey(req)
           : formSource === FormRateLimitFormSource.FormId
-            ? FormRateLimit.getFormKey(req.params?.["formId"])
+            ? FormRateLimit.resolveFormIdKey(req)
             : FormRateLimit.resolveFormKey(req);
       const clientIp: string = FormRateLimit.resolveClientIp(req);
 

@@ -1160,7 +1160,7 @@ describe("Source Maps", () => {
     );
 
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const values: string = readRepoFile(
       "HelmChart/Public/oneuptime/values.yaml",

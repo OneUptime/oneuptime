@@ -187,8 +187,6 @@ type VerificationOutcome = {
   shouldAutoResolve: boolean;
   // Set only when verified via service telemetry or SLOs (undefined for monitors / manual resolve).
   verifiedVia?: TelemetryVerificationSignalKind | undefined;
-  // Set only when KubectlRevertWatch observed controller drift (putBackAt).
-  putBack?: PutBackFinding | undefined;
   // Loaded RunbookExecution for Runbook suggestions (avoids a second read on rollback).
   runbookExecution?: RunbookExecution | undefined;
 };
@@ -316,27 +314,6 @@ export default class RemediationVerifier {
         }
 
         /*
-         * When verification observed controller drift (KubectlRevertWatch
-         * recorded putBackAt), automatically resolve the owning GitOps
-         * repository and enqueue (or propose) the lasting GitOps PR. Fired
-         * only after winning the verification CAS, so at most one replica
-         * triggers it, and isolated so it never blocks rollback or follow-up.
-         */
-        if (outcome.putBack) {
-          try {
-            await GitOpsLastingFixTrigger.triggerForPutBack({
-              suggestion,
-              command: outcome.putBack.command,
-              watch: outcome.putBack.watch,
-            });
-          } catch (error) {
-            logger.error(
-              `RemediationVerifier: failed to trigger lasting GitOps fix for suggestion ${suggestion.id?.toString()}: ${error}`,
-            );
-          }
-        }
-
-        /*
          * G2's undo arm: a FAILED remediation triggers compensating rollback
          * and eligible Round-2 follow-up across CommandPlan, McpToolCalls, and
          * Runbook suggestions. Fired only after this sweep WON the verification
@@ -347,6 +324,7 @@ export default class RemediationVerifier {
             suggestion.suggestionType ===
             AutoRemediationSuggestionType.CommandPlan
           ) {
+            // Its lasting GitOps pull request waits for its rollback (#13500).
             await this.rollBackAndFollowUp({
               suggestion,
               verificationNote: outcome.note,
@@ -366,6 +344,12 @@ export default class RemediationVerifier {
               verificationNote: outcome.note,
             });
           }
+        } else if (
+          suggestion.suggestionType ===
+          AutoRemediationSuggestionType.CommandPlan
+        ) {
+          // Verified, or nothing to verify against: nothing is rolled back.
+          await this.triggerLastingGitOpsFix(suggestion);
         }
       } catch (error) {
         logger.error(
@@ -409,6 +393,29 @@ export default class RemediationVerifier {
   }
 
   /*
+   * A kubectl fix's lasting GitOps pull request, once its verification has
+   * ended and, for one that failed it, its rollback settled (#13500): for
+   * the step verification found put back, or a change Argo CD or Flux
+   * reconciles back on its own - never for a fix that was rolled back
+   * (GitOpsLastingFixTrigger.triggerAfterVerification). It used to be
+   * opened before the rollback ran, and nothing withdrew it after. Only
+   * after this sweep won the verification CAS, so at most one replica
+   * triggers it, and isolated so it never blocks the rollback, the
+   * follow-up round or the rest of the sweep.
+   */
+  private static async triggerLastingGitOpsFix(
+    suggestion: AutoRemediationSuggestion,
+  ): Promise<void> {
+    try {
+      await GitOpsLastingFixTrigger.triggerAfterVerification({ suggestion });
+    } catch (error) {
+      logger.error(
+        `RemediationVerifier: failed to trigger lasting GitOps fix for suggestion ${suggestion.id?.toString()}: ${error}`,
+      );
+    }
+  }
+
+  /*
    * Roll a failed command plan back, record what the rollback actually did
    * on the verification note, and only THEN decide on the follow-up round.
    *
@@ -436,6 +443,14 @@ export default class RemediationVerifier {
 
     const rollback: CommandPlanRollbackOutcome | undefined =
       await CommandPlanExecutor.executeRollback({ suggestion });
+
+    /*
+     * Only now may the fix's change get its lasting GitOps pull request
+     * (#13500): not if the rollback undid it, is still undoing it, or
+     * could not undo all of it; and one its owner had put back, with
+     * nothing else to undo, gets it now. A resumed rollback comes here too.
+     */
+    await this.triggerLastingGitOpsFix(suggestion);
 
     if (!rollback) {
       return;
@@ -1615,7 +1630,6 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
-        putBack,
       };
     }
 

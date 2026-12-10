@@ -105,7 +105,7 @@ Hver attribut har en af nogle få faste værdier, aldrig et projekt, en person, 
 | `notification.provider.config` | `global` for installationens egen konto og indstillinger; `project` for et projekts egen SMS- og opkaldsudbyder, SMTP-server, webhook eller workspace-forbindelse, hvis fejl det er projektets opgave at rette |
 | `notification.on_call_page` | `true` for en notifikation fra et vagttilkald, ellers `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedenfor |
-| `notification.destination` | Slack, Microsoft Teams og Mattermost: `direct_message` til én person, `channel` for et opslag i en kanal eller en Teams-gruppechat, `incoming_webhook` for en indgående webhook, såsom en statusside-abonnents. Webhooks: `status_page_subscriber` for en statusside-abonnents egen webhook. Udeladt for en persons webhook og for alle andre kanaler |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost og Matrix: `direct_message` til én person, `channel` for et opslag i en kanal, et Matrix-rum eller en Teams-gruppechat, `incoming_webhook` for en indgående webhook, såsom en statusside-abonnents. Webhooks: `status_page_subscriber` for en statusside-abonnents egen webhook. Udeladt for en persons webhook og for alle andre kanaler |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Kun brugerdefinerede kanaler: kanalens ID og dens navn, afkortet til 100 tegn |
 
 - `success`: udbyderen tog imod beskeden.
@@ -134,7 +134,7 @@ En besked til en statusside-abonnents egen webhook tælles én gang, uanset hvor
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Indtil Telnyx melder status |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Indtil Vonage melder status |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Indtil Plivo melder status |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Indtil Azure melder status |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Indtil Azure melder status |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Indtil Sinch melder status |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Indtil SIP Voice Gateway melder status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering siger, om Apple eller Google tog imod pushen, ikke hvornår |

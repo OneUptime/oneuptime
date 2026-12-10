@@ -694,7 +694,11 @@ describe("Video Calls docs - connecting in one click", () => {
     expect(read("HelmChart/Public/oneuptime/values.yaml")).toContain(
       "microsoftTeamsMeetingsApp:\n  clientId:\n  clientSecret:\n  tenantId:\n",
     );
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toContain(
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toContain(
       'value: {{ default "" $.Values.microsoftTeamsMeetingsApp.tenantId | quote }}',
     );
     // And Docker Compose passes it from config.env.
@@ -774,7 +778,7 @@ describe("Video Calls docs - what removing a transcript removes", () => {
       "**Remove transcript** on a call deletes its transcript and what OneUptime AI read in it from the same places. If OneUptime can no longer delete a message there, because its workspace was disconnected or the app was removed from the channel, it says where the message stays.",
     );
     expect(section).toContain(
-      "from their calls, from the incidents' feeds and from the messages OneUptime posted in the incidents' Slack, Microsoft Teams and Mattermost channels",
+      "from their calls, from the incidents' feeds and from the messages OneUptime posted in the incidents' Slack, Microsoft Teams, Mattermost and Matrix channels",
     );
     expect(section).not.toContain("but not what OneUptime AI posted");
     expect(readPage()).toContain(
@@ -1092,7 +1096,7 @@ describe("Video Calls docs - call transcripts", () => {
         "With [every call recorded and transcribed](#record-and-transcribe-every-call), OneUptime gets it by itself once the call is over.",
       );
       expect(section).toContain(
-        "What it read is posted to the incident's feed too, and from there to the incident's Slack and Microsoft Teams channels.",
+        "What it read is posted to the incident's feed too, and from there to the incident's Slack, Microsoft Teams, Mattermost and Matrix channels.",
       );
     });
   });

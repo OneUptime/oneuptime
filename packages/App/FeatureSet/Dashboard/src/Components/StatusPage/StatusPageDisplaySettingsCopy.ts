@@ -64,6 +64,7 @@ export type DisplaySwitchColumn =
   | "onlyShowScopedIncidents"
   | "showEpisodesOnStatusPage"
   | "groupIncidentsByEpisode"
+  | "showRelatedIncidentsOnEpisodes"
   | "showEpisodeLabelsOnStatusPage"
   | "showAnnouncementsOnStatusPage"
   | "showScheduledMaintenanceEventsOnStatusPage"
@@ -183,6 +184,8 @@ export const StatusPageDisplaySettingsCopy: {
   hiddenListDescription: string;
   groupedByEpisodeDescription: string;
   notGroupedByEpisodeDescription: string;
+  showRelatedIncidentsOnEpisodesDescription: string;
+  hideRelatedIncidentsOnEpisodesDescription: string;
   uptimeTitle: string;
   uptimeDescription: string;
   overallUptimeDescription: string;
@@ -215,6 +218,12 @@ export const StatusPageDisplaySettingsCopy: {
   ),
   notGroupedByEpisodeDescription: translationKey(
     "Visitors see a card for every incident and another for every episode, so an incident in an episode shows twice.",
+  ),
+  showRelatedIncidentsOnEpisodesDescription: translationKey(
+    "Visitors see an episode's individual incidents listed under it and on its page.",
+  ),
+  hideRelatedIncidentsOnEpisodesDescription: translationKey(
+    "Visitors see only the affected resources on an episode, not its individual incidents.",
   ),
   uptimeTitle: translationKey("Uptime History"),
   uptimeDescription: translationKey(
@@ -334,6 +343,16 @@ export const DISPLAY_SECTIONS: ReadonlyArray<DisplaySectionDefinition> = [
         description: StatusPageDisplaySettingsCopy.groupedByEpisodeDescription,
         offDescription:
           StatusPageDisplaySettingsCopy.notGroupedByEpisodeDescription,
+        isOnlyWhileShown: true,
+        isOnlyWhileShownWith: ["incidents"],
+      },
+      {
+        column: "showRelatedIncidentsOnEpisodes",
+        title: translationKey("Show Related Incidents on Episodes"),
+        description:
+          StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+        offDescription:
+          StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
         isOnlyWhileShown: true,
         isOnlyWhileShownWith: ["incidents"],
       },

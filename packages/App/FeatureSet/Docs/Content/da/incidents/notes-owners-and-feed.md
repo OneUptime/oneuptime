@@ -250,7 +250,7 @@ Mens den er slået til, siger editoren, at noten offentliggøres, når den er go
 
 - ikke vises på nogen statusside og ikke i nogen af deres RSS- og Atom-feeds;
 - ikke giver nogen abonnent besked: dens notifikation sendes, når den offentliggøres, hvis **Giv abonnenter på statussiden besked** var markeret. Se [Offentlige noter, der venter på godkendelse](/docs/status-pages/subscribers#offentlige-noter-der-venter-på-godkendelse);
-- ikke slås op i hændelsens Slack-, Microsoft Teams- eller Mattermost-kanaler, og at dens ejere først får besked om den, når den er offentliggjort;
+- ikke slås op i hændelsens Slack-, Microsoft Teams-, Mattermost- eller Matrix-kanaler, og at dens ejere først får besked om den, når den er offentliggjort;
 - ikke starter nogen arbejdsgang og holdes uden for det, OneUptime AI læser, så den aldrig dukker op i en udkastnote;
 - kun viser sine billeder til projektets medlemmer.
 
@@ -300,7 +300,7 @@ Feedposter skrives af selve hændelsestjenesten, af begge notetjenester, af tils
 
 - **Selve hændelsen** — `IncidentCreated`, `IncidentUpdated`, `IncidentStateChanged`. En post `IncidentUpdated` registrerer, hvad en redigering ændrede: titlen, beskrivelsen, grundårsagen, afhjælpningsnoterne, etiketterne, alvorsgraden, monitorerne og den status, der blev sat på dem, og de statussider, der blev tilføjet til eller fjernet fra hændelsens omfang. Den har en linje for hver værdi, der ændrede sig, og ingen for en værdi, der blev gemt, som den var, så at gemme et kort uden ændringer, eller en API-klient eller en arbejdsgang, der skriver hændelsen tilbage, som den er, tilføjer slet ingen post. Tekst, der lyder ens, er ens (linjeskift og mellemrummene omkring den undtaget), og etiketter er det samme sæt i enhver rækkefølge; en værdi, der blev ryddet, lyder som fjernet, og at fjerne alle etiketter som "All labels removed.". En advarsels poster **Alert updated** virker på samme måde.
 - **Noter og rapporter** — `PublicNote`, `PublicNoteApproval`, `PrivateNote`, `RootCause`, `RemediationNotes`, `PostmortemNote`. En post `PostmortemNote` skrives, når postmortemmens note ændres, ikke hver gang postmortemmen gemmes.
-- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` og `ChannelMemberAdded`, vist som **Kanalmedlem tilføjet**, for en person, der er tilføjet til hændelsens Slack- eller Mattermost-kanal fra dens side. Se [Hvem der er i en posts kanal](/docs/workspace-connections/slack#hvem-der-er-i-en-posts-kanal).
+- **Personer** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved` og `ChannelMemberAdded`, vist som **Kanalmedlem tilføjet**, for en person, der er tilføjet til hændelsens Slack-, Mattermost- eller Matrix-kanal fra dens side. Se [Hvem der er i en posts kanal](/docs/workspace-connections/slack#hvem-der-er-i-en-posts-kanal).
 - **Tilknyttede advarsler** — `AlertLinked` og `AlertUnlinked`, vist som **Advarsel tilknyttet** og **Advarsel frakoblet**.
 - **Notifikationer** — `OwnerNotificationSent`, `SubscriberNotificationSent`, `OnCallPolicy`, `OnCallNotification`.
 - **Automatisering** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation` og `EpisodeNotOpened`, vist som **Episode ikke åbnet**, når en grupperingsregel matchede hændelsen, men ikke kunne åbne en episode til den: posten siger hvorfor, og hændelsen er ikke i nogen episode, før du føjer den til en.

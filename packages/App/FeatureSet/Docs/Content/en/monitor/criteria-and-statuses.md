@@ -184,7 +184,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | **On-call rules** | The on-call rules that match it. A rule that matches who owns an alert says which owner made it match. |
 | **On-call policy** | Each policy those rules run: who its first and later escalation rules reach right now and by what, whether it repeats, and who it can't reach, and why. |
 | **Status pages** | The status pages that show it, each with the monitor group it shows the monitor through. |
-| **Chat channels** | Matching Slack, Microsoft Teams and Mattermost notification rules that post on status changes, incidents or alerts. |
+| **Chat channels** | Matching Slack, Microsoft Teams, Mattermost and Matrix notification rules that post on status changes, incidents or alerts. |
 | **Grouping rule** | The alert or incident grouping rule that groups it into an episode, and whom that episode pages: the episode on-call rules that match it, the episode label rules whose labels make them match, and each policy it pages, with who that policy reaches right now. A rule that opens the episode only once several matching incidents or alerts are ongoing says how many. |
 | **Incident Rule** | For an alert: the alert incident rule that declares an incident from it, right away or once the alert has stayed open, and that incident, told as any incident is. |
 | **Workflows** | Enabled workflows triggered when this monitor updates its status or opens a public incident or alert. |

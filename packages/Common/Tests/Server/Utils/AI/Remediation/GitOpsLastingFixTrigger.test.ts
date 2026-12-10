@@ -27,6 +27,7 @@ import GitOpsLastingFixTrigger, {
   GitOpsLastingFixOutcomeKind,
   GitOpsLastingFixSkipReason,
   GitOpsLastingFixTriggerResult,
+  LASTING_FIX_WAITS_FOR_VERIFICATION_REASON,
 } from "../../../../../Server/Utils/AI/Remediation/GitOpsLastingFixTrigger";
 import RemediationCodeRepositories from "../../../../../Server/Utils/AI/Remediation/RemediationCodeRepositories";
 import RemediationRulePullRequests from "../../../../../Server/Utils/AI/SRE/RemediationRulePullRequests";
@@ -43,6 +44,7 @@ import {
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPlan,
   AiRemediationCommandPolicyVerdict,
+  AiRemediationRollbackStatus,
 } from "../../../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import {
   AiRemediationCommandGitOps,
@@ -51,6 +53,7 @@ import {
   AiRemediationRevertWatch,
   GitOpsController,
 } from "../../../../../Types/AutoRemediation/AiRemediationGitOps";
+import AutoRemediationVerificationStatus from "../../../../../Types/AutoRemediation/AutoRemediationVerificationStatus";
 import {
   EVERY_CODE_REPOSITORY,
   NO_CODE_REPOSITORY,
@@ -85,7 +88,13 @@ import type { SpyInstance } from "jest-mock";
  *     redaction when the record cannot be read);
  *   - failing closed when no GitOps repository matches, when only a non-GitOps
  *     repository is connected, when two GitOps repos tie ambiguously, when AI
- *     or Code is disabled, or when rule allowances exclude all repositories.
+ *     or Code is disabled, or when rule allowances exclude all repositories;
+ *   - opening a pull request on its own only once the fix's verification has
+ *     ended, and never for a fix that was rolled back (#13500): before then
+ *     it is only proposed, for a person to open from the fix's card.
+ *
+ * Unless a test says otherwise, the suggestion the trigger reads again is one
+ * whose verification ended (verified), its plan the one it was handed.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -235,6 +244,39 @@ function makeSuggestion(
   return suggestion;
 }
 
+/*
+ * The suggestion as the trigger reads it again under its lock: its
+ * verification - verified, unless a test says - and its plan, when a test
+ * stores one (otherwise the trigger uses the plan it was handed).
+ */
+function makeStoredSuggestion(
+  stored: {
+    verificationStatus?: AutoRemediationVerificationStatus | undefined;
+    plan?: AiRemediationCommandPlan | undefined;
+  } = {},
+): AutoRemediationSuggestion {
+  const suggestion: AutoRemediationSuggestion = new AutoRemediationSuggestion();
+  suggestion.id = SUGGESTION_ID;
+  suggestion.projectId = PROJECT_ID;
+
+  const verificationStatus: AutoRemediationVerificationStatus | undefined =
+    "verificationStatus" in stored
+      ? stored.verificationStatus
+      : AutoRemediationVerificationStatus.Verified;
+
+  if (verificationStatus) {
+    suggestion.verificationStatus = verificationStatus;
+  }
+
+  if (stored.plan) {
+    suggestion.commandPlan = JSON.parse(
+      JSON.stringify(stored.plan),
+    ) as JSONObject;
+  }
+
+  return suggestion;
+}
+
 function makeCandidate(data: {
   id?: string;
   name?: string;
@@ -339,7 +381,7 @@ describe("GitOpsLastingFixTrigger", () => {
     findRuns = jest.spyOn(AIRunService, "findBy").mockResolvedValue([]);
     findSuggestion = jest
       .spyOn(AutoRemediationSuggestionService, "findOneBy")
-      .mockResolvedValue(null);
+      .mockResolvedValue(makeStoredSuggestion());
     productOff = jest
       .spyOn(ServerProducts, "getOffReasonOfServerWork")
       .mockResolvedValue(null);
@@ -594,10 +636,9 @@ describe("GitOpsLastingFixTrigger", () => {
   });
 
   describe("temporary-mutation detection triggering proposal or enqueue", () => {
-    test("Argo CD temporary mutation enqueues lasting GitOps PR when automatic fix PRs are enabled", async () => {
+    test("Argo CD temporary mutation that ran enqueues lasting GitOps PR once its verification ended, when automatic fix PRs are enabled", async () => {
       const command: AiRemediationCommand = makeCommand({
         gitOps: ARGO_GITOPS,
-        execution: undefined,
       });
       const plan: AiRemediationCommandPlan = { commands: [command] };
       const suggestion: AutoRemediationSuggestion = makeSuggestion([command]);
@@ -618,7 +659,7 @@ describe("GitOpsLastingFixTrigger", () => {
       });
       expect(startTask).toHaveBeenCalledTimes(1);
       expect(startTask.mock.calls[0]![0].message).toContain(
-        "proposed `kubectl scale deployment/web --replicas=4 -n shop`",
+        "ran `kubectl scale deployment/web --replicas=4 -n shop`",
       );
       expect(recordLastingFix).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1382,6 +1423,491 @@ describe("GitOpsLastingFixTrigger", () => {
         })?.sequence,
       ).toBe(3);
       expect(getCurrentPlan).toBeDefined();
+    });
+  });
+
+  /*
+   * WAITING FOR THE FIX'S VERIFICATION (#13500). A lasting pull request
+   * keeps a fix's change, and nothing here can close one once it is open.
+   * So OneUptime opens one on its own only once the fix's verification has
+   * ended - verified, with nothing to verify against, or failed with its
+   * rollback settled - and never for a fix that was rolled back. Before
+   * then it is only proposed: a person opens it from the fix's card, which
+   * offers none once the fix was rolled back (#13481), as the server
+   * refuses one then (DeclaredCodeChanges.start).
+   */
+  describe("waits for the fix's verification before it opens a pull request (#13500)", () => {
+    // What the trigger said on the incident's feed, the last time it posted.
+    function lastFeedNote(): string {
+      const calls: Array<Array<unknown>> = postIncidentFeed.mock.calls;
+
+      return String(
+        (calls[calls.length - 1]![0] as { feedInfoInMarkdown: string })
+          .feedInfoInMarkdown,
+      );
+    }
+
+    test.each([
+      ["proposed, waiting for approval", undefined],
+      [
+        "running, or still watched by its verification",
+        AutoRemediationVerificationStatus.Pending,
+      ],
+    ])(
+      "a fix %s gets its lasting pull request proposed, never opened, with automatic fix pull requests on",
+      async (
+        _name: string,
+        verificationStatus: AutoRemediationVerificationStatus | undefined,
+      ) => {
+        findSuggestion.mockResolvedValue(
+          makeStoredSuggestion({ verificationStatus }),
+        );
+
+        const command: AiRemediationCommand = makeCommand({
+          gitOps: ARGO_GITOPS,
+        });
+        const suggestion: AutoRemediationSuggestion = makeSuggestion([command]);
+
+        const result: GitOpsLastingFixTriggerResult =
+          await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+            suggestion,
+            command,
+          });
+
+        expect(result).toEqual({
+          kind: GitOpsLastingFixOutcomeKind.Proposed,
+          proposalReason: LASTING_FIX_WAITS_FOR_VERIFICATION_REASON,
+          repositoryId: GITOPS_REPO_ID,
+          repositoryFullName: "acme/k8s-gitops",
+          sequence: 1,
+          redactedPrivateRecord: false,
+        });
+        expect(startTask).not.toHaveBeenCalled();
+        expect(recordLastingFix).toHaveBeenCalledWith(
+          expect.objectContaining({
+            lastingFix: expect.objectContaining({
+              status: AiRemediationGitOpsLastingFixStatus.Proposed,
+            }),
+          }),
+        );
+        expect(lastFeedNote()).toContain(
+          "approve the lasting GitOps pull request",
+        );
+      },
+    );
+
+    test("a fix whose verification failed is opened only once its rollback settled with nothing undone", async () => {
+      const watch: AiRemediationRevertWatch = makeWatch();
+
+      // Failed, and its rollback has not settled yet: proposed.
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Failed,
+        }),
+      );
+
+      const waiting: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerForPutBack({
+          suggestion: makeSuggestion([makeCommand({ revertWatch: watch })]),
+          command: makeCommand({ revertWatch: watch }),
+          watch,
+        });
+
+      expect(waiting.kind).toBe(GitOpsLastingFixOutcomeKind.Proposed);
+      expect(waiting.proposalReason).toBe(
+        LASTING_FIX_WAITS_FOR_VERIFICATION_REASON,
+      );
+      expect(startTask).not.toHaveBeenCalled();
+
+      // Its rollback settled, and nothing was undone: its owner had put it back.
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Failed,
+          plan: {
+            commands: [makeCommand({ revertWatch: watch })],
+            rollbackStatus: AiRemediationRollbackStatus.NotApplicable,
+          },
+        }),
+      );
+
+      const opened: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerForPutBack({
+          suggestion: makeSuggestion([makeCommand({ revertWatch: watch })]),
+          command: makeCommand({ revertWatch: watch }),
+          watch,
+        });
+
+      expect(opened.kind).toBe(GitOpsLastingFixOutcomeKind.Enqueued);
+      expect(startTask).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The plan as stored decides, not the one the trigger was handed: the
+     * verifier hands the plan it read before the rollback ran.
+     */
+    const undone: AiRemediationCommand = makeCommand({
+      rollbackCommand: "kubectl scale deployment/web --replicas=2 -n shop",
+      revertWatch: makeWatch(),
+    });
+
+    test.each([
+      [
+        "rolled back",
+        {
+          commands: [
+            {
+              ...undone,
+              rollbackExecution: {
+                status: AiRemediationCommandExecutionStatus.Succeeded,
+              },
+            },
+          ],
+          rollbackStatus: AiRemediationRollbackStatus.Completed,
+        },
+      ],
+      [
+        "whose rollback failed, its change left to be undone by hand",
+        {
+          commands: [
+            {
+              ...undone,
+              rollbackExecution: {
+                status: AiRemediationCommandExecutionStatus.Failed,
+              },
+            },
+          ],
+          rollbackStatus: AiRemediationRollbackStatus.Failed,
+        },
+      ],
+      [
+        "being rolled back",
+        {
+          commands: [undone],
+          rollbackHeartbeatAt: "2026-12-07T10:05:00.000Z",
+        },
+      ],
+    ])(
+      "a fix %s gets nothing: no task, no proposal, no feed note",
+      async (_name: string, stored: AiRemediationCommandPlan) => {
+        findSuggestion.mockResolvedValue(
+          makeStoredSuggestion({
+            verificationStatus: AutoRemediationVerificationStatus.Failed,
+            plan: stored,
+          }),
+        );
+
+        const command: AiRemediationCommand = makeCommand({
+          revertWatch: makeWatch(),
+        });
+
+        const result: GitOpsLastingFixTriggerResult =
+          await GitOpsLastingFixTrigger.triggerForPutBack({
+            suggestion: makeSuggestion([command]),
+            command,
+            watch: command.revertWatch!,
+          });
+
+        expect(result).toEqual({
+          kind: GitOpsLastingFixOutcomeKind.Skipped,
+          skipReason: GitOpsLastingFixSkipReason.RolledBack,
+        });
+        expect(findRuns).not.toHaveBeenCalled();
+        expect(findGitOpsCandidates).not.toHaveBeenCalled();
+        expect(startTask).not.toHaveBeenCalled();
+        expect(recordLastingFix).not.toHaveBeenCalled();
+        expect(postIncidentFeed).not.toHaveBeenCalled();
+      },
+    );
+
+    test("a verification that cannot be read opens nothing: proposed only", async () => {
+      findSuggestion.mockRejectedValue(
+        new Error("Connection terminated unexpectedly"),
+      );
+
+      const command: AiRemediationCommand = makeCommand({
+        gitOps: ARGO_GITOPS,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+          suggestion: makeSuggestion([command]),
+          command,
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Proposed);
+      expect(startTask).not.toHaveBeenCalled();
+    });
+
+    test("proposed while it waits, opened once its verification ended", async () => {
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Pending,
+        }),
+      );
+
+      const command: AiRemediationCommand = makeCommand({
+        gitOps: ARGO_GITOPS,
+      });
+      const suggestion: AutoRemediationSuggestion = makeSuggestion([command]);
+
+      const proposed: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+          suggestion,
+          command,
+        });
+
+      expect(proposed.kind).toBe(GitOpsLastingFixOutcomeKind.Proposed);
+
+      // Verified: its proposal is on the plan as stored, and it is opened now.
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          plan: {
+            commands: [
+              makeCommand({
+                gitOps: ARGO_GITOPS,
+                gitOpsLastingFix: recordLastingFix.mock.calls[0]![0].lastingFix,
+              }),
+            ],
+          },
+        }),
+      );
+
+      const opened: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+          suggestion,
+          command: makeCommand({ gitOps: ARGO_GITOPS }),
+        });
+
+      expect(opened.kind).toBe(GitOpsLastingFixOutcomeKind.Enqueued);
+      expect(startTask).toHaveBeenCalledTimes(1);
+      expect(recordLastingFix).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          lastingFix: expect.objectContaining({
+            status: AiRemediationGitOpsLastingFixStatus.Enqueued,
+            taskId: TASK_ID.toString(),
+          }),
+        }),
+      );
+    });
+
+    test("hasVerificationEnded: verified, nothing to verify against, or failed with its rollback settled", () => {
+      const ended: (
+        verificationStatus: AutoRemediationVerificationStatus | undefined,
+        plan: AiRemediationCommandPlan | null,
+      ) => boolean = (
+        verificationStatus: AutoRemediationVerificationStatus | undefined,
+        plan: AiRemediationCommandPlan | null,
+      ): boolean => {
+        return GitOpsLastingFixTrigger.hasVerificationEnded({
+          verificationStatus,
+          plan,
+        });
+      };
+      const plan: (
+        rollbackStatus?: AiRemediationRollbackStatus,
+      ) => AiRemediationCommandPlan = (
+        rollbackStatus?: AiRemediationRollbackStatus,
+      ): AiRemediationCommandPlan => {
+        return {
+          commands: [makeCommand()],
+          ...(rollbackStatus ? { rollbackStatus } : {}),
+        };
+      };
+
+      expect(ended(AutoRemediationVerificationStatus.Verified, plan())).toBe(
+        true,
+      );
+      expect(ended(AutoRemediationVerificationStatus.Skipped, null)).toBe(true);
+      expect(
+        ended(
+          AutoRemediationVerificationStatus.Failed,
+          plan(AiRemediationRollbackStatus.NotApplicable),
+        ),
+      ).toBe(true);
+
+      // A failed one whose rollback has not settled has not ended.
+      expect(ended(AutoRemediationVerificationStatus.Failed, plan())).toBe(
+        false,
+      );
+      expect(
+        ended(
+          AutoRemediationVerificationStatus.Failed,
+          plan(AiRemediationRollbackStatus.NotAttempted),
+        ),
+      ).toBe(false);
+      expect(ended(AutoRemediationVerificationStatus.Failed, null)).toBe(false);
+      // Still watched, or never started: a proposal, or a read that failed.
+      expect(ended(AutoRemediationVerificationStatus.Pending, plan())).toBe(
+        false,
+      );
+      expect(ended(undefined, plan())).toBe(false);
+    });
+  });
+
+  /*
+   * What RemediationVerifier calls once a fix's verification has ended -
+   * and, for one that failed it, once its rollback settled (#13500): the
+   * step to make last is read from the plan as stored, where verification
+   * recorded what it found put back.
+   */
+  describe("triggerAfterVerification", () => {
+    test("the step verification found put back, as the plan as stored records it, gets its lasting pull request", async () => {
+      // The plan the verifier read before its last look found it put back.
+      const handed: AiRemediationCommand = makeCommand({
+        revertWatch: makeWatch({
+          putBackAt: undefined,
+          putBackFields: undefined,
+        }),
+      });
+
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Failed,
+          plan: {
+            commands: [makeCommand({ revertWatch: makeWatch() })],
+            rollbackStatus: AiRemediationRollbackStatus.NotApplicable,
+          },
+        }),
+      );
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([handed]),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Enqueued);
+      expect(startTask.mock.calls[0]![0].message).toContain(
+        "reverted by controller",
+      );
+      expect(recordLastingFix).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lastingFix: expect.objectContaining({
+            triggerReason:
+              AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack,
+          }),
+        }),
+      );
+    });
+
+    test("a change Argo CD or Flux reconciles back, verified and still standing, gets its lasting pull request", async () => {
+      const command: AiRemediationCommand = makeCommand({
+        gitOps: FLUX_KUSTOMIZATION_GITOPS,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([command]),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Enqueued);
+      expect(startTask.mock.calls[0]![0].message).toContain(
+        "ran `kubectl scale deployment/web --replicas=4 -n shop`",
+      );
+      expect(recordLastingFix).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lastingFix: expect.objectContaining({
+            triggerReason:
+              AiRemediationGitOpsLastingFixTriggerReason.TemporaryMutation,
+          }),
+        }),
+      );
+    });
+
+    test("a change that never ran, or failed, has nothing to keep", async () => {
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([
+            makeCommand({ gitOps: ARGO_GITOPS, execution: undefined }),
+            makeCommand({
+              sequence: 2,
+              gitOps: ARGO_GITOPS,
+              revertWatch: makeWatch(),
+              execution: {
+                status: AiRemediationCommandExecutionStatus.Failed,
+              },
+            }),
+          ]),
+        });
+
+      expect(result).toEqual({
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.NotEligible,
+      });
+      expect(startTask).not.toHaveBeenCalled();
+      expect(recordLastingFix).not.toHaveBeenCalled();
+    });
+
+    test("a plan with no step a GitOps owner declares is not read again", async () => {
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([
+            makeCommand({ gitOps: undefined, revertWatch: undefined }),
+          ]),
+        });
+
+      expect(result).toEqual({
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.NotEligible,
+      });
+      expect(findSuggestion).not.toHaveBeenCalled();
+    });
+
+    test("a fix that was rolled back gets nothing", async () => {
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Failed,
+          plan: {
+            commands: [
+              makeCommand({
+                revertWatch: makeWatch(),
+                rollbackCommand:
+                  "kubectl scale deployment/web --replicas=2 -n shop",
+              }),
+              makeCommand({
+                sequence: 2,
+                command: "kubectl rollout restart deployment/api -n shop",
+                gitOps: undefined,
+                rollbackCommand: "kubectl rollout undo deployment/api -n shop",
+                rollbackExecution: {
+                  status: AiRemediationCommandExecutionStatus.Succeeded,
+                },
+              }),
+            ],
+            rollbackStatus: AiRemediationRollbackStatus.Completed,
+          },
+        }),
+      );
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([
+            makeCommand({ revertWatch: makeWatch() }),
+          ]),
+        });
+
+      expect(result).toEqual({
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.RolledBack,
+      });
+      expect(startTask).not.toHaveBeenCalled();
+      expect(recordLastingFix).not.toHaveBeenCalled();
+      expect(postIncidentFeed).not.toHaveBeenCalled();
+    });
+
+    test("never throws", async () => {
+      jest
+        .spyOn(GitOpsLastingFixTrigger, "triggerForTemporaryMutation")
+        .mockRejectedValue(new Error("trigger boom"));
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })]),
+        });
+
+      expect(result).toEqual({
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.Error,
+      });
     });
   });
 });

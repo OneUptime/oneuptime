@@ -1,0 +1,11 @@
+apiVersion: v2
+name: oneuptime-partials
+description: >-
+  The oneuptime chart's partials: the named templates (_*.tpl) its templates
+  include, as a library chart of their own. Helm keeps every release of the
+  oneuptime chart in a Secret, which Kubernetes refuses past 1 MiB, and the
+  release holds the chart but none of its subcharts: here, the partials are in
+  no release (#13471). They render as they did, with the oneuptime chart's
+  values, release, files and templates, as each template calls them.
+type: library
+version: 0.1.0

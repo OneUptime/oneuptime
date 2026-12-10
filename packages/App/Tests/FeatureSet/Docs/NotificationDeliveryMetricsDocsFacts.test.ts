@@ -1,4 +1,5 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
+import { mapAzureAcsCallEvent } from "../../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback";
 import {
   CallOutcome,
   TwilioCallStatus,
@@ -979,7 +980,8 @@ describe("messages handed to a provider", () => {
 
 /*
  * Every call that records a final status, read from the source: the
- * channel, the providers, whose account it names and whether it is timed.
+ * channel, the providers, whose account it names, whether it is timed and
+ * whether it names the project it was sent for.
  */
 interface DeliveryCall {
   file: string;
@@ -987,6 +989,7 @@ interface DeliveryCall {
   providers: Array<string>;
   providerConfig: string;
   timed: boolean;
+  namesProject: boolean;
 }
 
 function deliveryCalls(): Array<DeliveryCall> {
@@ -1027,6 +1030,7 @@ function deliveryCalls(): Array<DeliveryCall> {
                 NotificationProviderConfig as unknown as Record<string, string>,
               ).join(","),
         timed: call.includes("timeToStatusInMs"),
+        namesProject: call.includes("projectId:"),
       });
 
       at = source.indexOf(
@@ -1246,6 +1250,39 @@ describe("what reached the phone", () => {
     expect(once(codeIn(rowFor("push")[2] as string))).toEqual(once(push));
   });
 
+  /*
+   * An Azure Communication Services call ends as its Call Automation events
+   * say: answered once it connects, not answered or failed when it could
+   * not be placed. Only the second were counted until #13497, and the row
+   * named only them.
+   */
+  it("says the statuses an Azure call ends with, as its Call Automation events say them", () => {
+    const fromEvents: Array<string> = [
+      { type: "Microsoft.Communication.CallConnected", data: {} },
+      ...[486, 480, 408, 500].map((code: number) => {
+        return {
+          type: "Microsoft.Communication.CreateCallFailed",
+          data: { resultInformation: { code: code } },
+        };
+      }),
+    ].map((event: { type: string; data: JSONObject }): string => {
+      return mapAzureAcsCallEvent(event)?.deliveryStatus as string;
+    });
+    const row: Array<string> | undefined = rows.find(
+      (candidate: Array<string>): boolean => {
+        return (
+          codeIn(candidate[0] as string)[0] === "call" &&
+          codeIn(candidate[1] as string)[0] === "azure_communication_services"
+        );
+      },
+    );
+
+    expect(Array.from(new Set(codeIn(row?.[2] || ""))).sort()).toEqual(
+      Array.from(new Set(fromEvents)).sort(),
+    );
+    expect(fromEvents).toContain(NotificationDeliveryStatus.Answered);
+  });
+
   it("says what a call that rang out, was busy or declined, a gone app and a read message are", () => {
     for (const status of [TwilioCallStatus.NoAnswer, TwilioCallStatus.Busy]) {
       expect(getCallOutcome({ providerStatus: status })?.deliveryStatus).toBe(
@@ -1337,6 +1374,36 @@ describe("what reached the phone", () => {
     expect(getProviderConfigOfAccount(null)).toBe(
       NotificationProviderConfig.Global,
     );
+  });
+
+  /*
+   * Each final status is counted for the project it was sent for, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (NotificationDeliveryLedger), whichever provider reported it and
+   * whichever account it went out on. The providers of the multi-provider
+   * engine (#13346) once left it out of SMS and calls (#13447), and Expo's
+   * receipts out of push (#13497), so their failures counted for no
+   * project. A provider or channel added later is held to it too.
+   */
+  it("counts every final status for the project it was sent for: SMS, calls and push alike", () => {
+    expect(
+      calls.flatMap((call: DeliveryCall): Array<string> => {
+        return call.channels;
+      }),
+    ).toEqual(expect.arrayContaining(["sms", "call", "push"]));
+
+    // Twilio's two, the gateway's two, the SIP Voice Gateway's, twelve of the providers', push's, WhatsApp's and email's.
+    expect(calls.length).toBeGreaterThanOrEqual(20);
+
+    expect(
+      calls
+        .filter((call: DeliveryCall): boolean => {
+          return !call.namesProject;
+        })
+        .map((call: DeliveryCall): string => {
+          return `${call.file}: ${call.channels.join(",")}`;
+        }),
+    ).toEqual([]);
   });
 
   it("carries the attributes a final status records, on its count and its duration", () => {
@@ -1837,7 +1904,7 @@ describe("turning them on", () => {
     );
     const exporter: string = yamlBlock(values, "openTelemetryExporter");
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const common: string = helpers.slice(
       helpers.indexOf('{{- define "oneuptime.env.common" }}'),
@@ -1866,7 +1933,9 @@ describe("turning them on", () => {
       '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}\n',
     );
     expect(
-      readRepoFile("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+      readRepoFile(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_integrations.tpl",
+      ),
     ).toContain(
       '{{- $exporter := $values.openTelemetryExporter | default dict -}}\n{{- $credentials = append $credentials (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" $exporter.headers ',
     );
@@ -1949,7 +2018,7 @@ describe("turning them on", () => {
       readRepoFile("HelmChart/Public/oneuptime/values.schema.json"),
     );
     const helpers: string = readRepoFile(
-      "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
     );
     const common: string = helpers.slice(
       helpers.indexOf('{{- define "oneuptime.env.common" }}'),

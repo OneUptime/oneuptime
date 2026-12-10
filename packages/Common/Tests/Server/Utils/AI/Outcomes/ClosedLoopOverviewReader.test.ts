@@ -61,6 +61,7 @@ import PullRequestState from "../../../../../Types/CodeRepository/PullRequestSta
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import NotFoundException from "../../../../../Types/Exception/NotFoundException";
+import PaymentRequiredException from "../../../../../Types/Exception/PaymentRequiredException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
@@ -870,6 +871,171 @@ describe("ClosedLoopOverviewReader", () => {
       expect(read.props.isRoot).toBeUndefined();
       expect(read.props.isMasterAdmin).toBeUndefined();
     });
+
+    /*
+     * A switch the overview could not read is unknown, never Enabled
+     * (#13481): it was shown Enabled whenever its read failed or was
+     * refused. A read that failed is marked degraded, as the overview's
+     * other reads are; a refusal is the caller's, as theirs is.
+     */
+    test("a failed read of the project's AI switch shows it as unknown, never Enabled, and marks it degraded", async () => {
+      jest
+        .spyOn(ProjectService, "findOneById")
+        .mockRejectedValue(new Error("Connection terminated unexpectedly"));
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings.projectAiEnabled).toBeNull();
+      expect(summary.degradedSources).toEqual(["project-ai"]);
+    });
+
+    test.each([
+      [
+        "refused",
+        (): Promise<Project | null> => {
+          return Promise.reject(
+            new NotAuthorizedException(
+              "You do not have permissions to read Project.",
+            ),
+          );
+        },
+      ],
+      [
+        "answered with no project",
+        (): Promise<Project | null> => {
+          return Promise.resolve(null);
+        },
+      ],
+    ])(
+      "a read of the project's AI switch %s shows it as unknown, without marking the overview degraded",
+      async (_name: string, answer: () => Promise<Project | null>) => {
+        jest.spyOn(ProjectService, "findOneById").mockImplementation(answer);
+
+        const summary: ClosedLoopOverviewData =
+          await ClosedLoopOverviewReader.readSummary({
+            projectId: PROJECT_ID,
+            props: buildProps({ permissions: [Permission.Viewer] }),
+            now: FIXED_NOW,
+          });
+
+        expect(summary.advancedSettings.projectAiEnabled).toBeNull();
+        expect(summary.degradedSources).toEqual([]);
+      },
+    );
+
+    /*
+     * The project's AI rules and its Runners (#13500): a count or a list
+     * whose read failed was swallowed, and the overview said the project
+     * had no rules and no Runner set up, with nothing marked degraded. A
+     * read that failed is now marked degraded, as the AI switch's is
+     * (#13481), which puts up the page's notice that some signals could
+     * not be read; a refusal is the caller's, as theirs is.
+     */
+    const failAutoRemediationRuleCount: (error: Error) => void = (
+      error: Error,
+    ): void => {
+      jest
+        .spyOn(AutoRemediationRuleService, "countBy")
+        .mockRejectedValue(error);
+    };
+    const failRunners: (error: Error) => void = (error: Error): void => {
+      jest.spyOn(RunnerService, "findBy").mockRejectedValue(error);
+    };
+
+    test.each([
+      [
+        "the AI rules' count",
+        "auto-remediation-rules",
+        failAutoRemediationRuleCount,
+      ],
+      ["the Runners", "runners", failRunners],
+    ])(
+      "a failed read of %s marks the overview degraded",
+      async (_name: string, source: string, fail: (error: Error) => void) => {
+        fail(new Error("Connection terminated unexpectedly"));
+
+        const summary: ClosedLoopOverviewData =
+          await ClosedLoopOverviewReader.readSummary({
+            projectId: PROJECT_ID,
+            props: buildProps(),
+            now: FIXED_NOW,
+          });
+
+        expect(summary.degradedSources).toEqual([source]);
+      },
+    );
+
+    test("both reads failing mark both, once each", async () => {
+      failAutoRemediationRuleCount(new Error("Query read timeout"));
+      failRunners(new Error("Query read timeout"));
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect([...summary.degradedSources].sort()).toEqual([
+        "auto-remediation-rules",
+        "runners",
+      ]);
+    });
+
+    test.each([
+      [
+        "the AI rules' count",
+        "refused",
+        failAutoRemediationRuleCount,
+        new NotAuthorizedException(
+          "You do not have permissions to read AI Rule.",
+        ),
+      ],
+      [
+        "the AI rules' count",
+        "refused by the project's plan",
+        failAutoRemediationRuleCount,
+        new PaymentRequiredException("Upgrade your plan to read AI Rules."),
+      ],
+      [
+        "the Runners",
+        "refused",
+        failRunners,
+        new NotAuthorizedException(
+          "You do not have permissions to read Runner.",
+        ),
+      ],
+      [
+        "the Runners",
+        "refused by the project's plan",
+        failRunners,
+        new PaymentRequiredException("Upgrade your plan to read Runners."),
+      ],
+    ])(
+      "a read of %s %s is the caller's: the overview is not marked degraded",
+      async (
+        _name: string,
+        _how: string,
+        fail: (error: Error) => void,
+        refusal: Error,
+      ) => {
+        fail(refusal);
+
+        const summary: ClosedLoopOverviewData =
+          await ClosedLoopOverviewReader.readSummary({
+            projectId: PROJECT_ID,
+            props: buildProps({ permissions: [Permission.Viewer] }),
+            now: FIXED_NOW,
+          });
+
+        expect(summary.degradedSources).toEqual([]);
+      },
+    );
 
     test("a member and an API key granted Security Admin alone read the switch, by the server's own column check", () => {
       const securityAdmin: UserPermission = {

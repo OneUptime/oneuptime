@@ -534,7 +534,9 @@ export default class ExpoPushReceiptService {
    * them. Not timed: a receipt says whether Apple or Google took the push,
    * not when, and it is read 15 minutes or more after the send. Never
    * throws. Expo's error code (DeviceNotRegistered, ...) is the reason
-   * OneUptime Health > Delivery shows for it.
+   * OneUptime Health > Delivery shows for it, and the project the push was
+   * sent for - kept with the receipt as its push log was written - is one
+   * of the projects a failed push affects there (#13497).
    */
   private static recordDelivery(
     entry: PendingExpoPushReceipt,
@@ -561,6 +563,7 @@ export default class ExpoPushReceiptService {
         NotificationDeliveryReasonSource.Expo,
         code,
       ),
+      projectId: entry.projectId,
     });
   }
 

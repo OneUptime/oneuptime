@@ -153,6 +153,26 @@ function getSandboxPill(mode: ClosedLoopSandboxMode): {
   }
 }
 
+/*
+ * The project's AI switch: Enabled, Paused - or unknown when the overview
+ * could not read it, which is never said to be Enabled (#13481).
+ */
+function getProjectAiPill(projectAiEnabled: boolean | null): {
+  tone: PillTone;
+  label: string;
+} {
+  if (projectAiEnabled === null) {
+    return {
+      tone: PillTone.Neutral,
+      label: CLOSED_LOOP_COPY.projectAiUnknownValue,
+    };
+  }
+
+  return projectAiEnabled
+    ? { tone: PillTone.Success, label: CLOSED_LOOP_COPY.projectAiEnabledValue }
+    : { tone: PillTone.Paused, label: CLOSED_LOOP_COPY.projectAiPausedValue };
+}
+
 const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -162,6 +182,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
   const hasPendingApprovals: boolean = data.pendingApprovals.length > 0;
   const sandboxPill: { tone: PillTone; label: string } = getSandboxPill(
     data.advancedSettings.sandboxMode,
+  );
+  const projectAiPill: { tone: PillTone; label: string } = getProjectAiPill(
+    data.advancedSettings.projectAiEnabled,
   );
 
   const safetyGuardActiveNote: string | undefined = !data.advancedSettings
@@ -853,16 +876,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
               <dd>
                 <Pill
                   size={PillSize.Small}
-                  tone={
-                    data.advancedSettings.projectAiEnabled
-                      ? PillTone.Success
-                      : PillTone.Paused
-                  }
-                  text={
-                    data.advancedSettings.projectAiEnabled
-                      ? CLOSED_LOOP_COPY.projectAiEnabledValue
-                      : CLOSED_LOOP_COPY.projectAiPausedValue
-                  }
+                  tone={projectAiPill.tone}
+                  text={projectAiPill.label}
+                  dataTestId="closed-loop-project-ai-pill"
                 />
               </dd>
             </div>

@@ -1,12 +1,12 @@
 # Error Budget Policy
 
-An error budget policy writes down what your team agreed to do as an SLO's error budget runs down, such as reviewing risky changes once half of it is spent, or freezing releases once all of it is. OneUptime puts the SLO in the tier of the policy its budget has reached, shows the team's agreement for that tier on the SLO's pages, can raise an alert or declare an incident when the SLO enters a tier, posts each tier change to the Slack, Microsoft Teams or Mattermost channels you pick, and tells your CI/CD pipelines whether to hold back releases. It is the error budget policy practice of the [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+An error budget policy writes down what your team agreed to do as an SLO's error budget runs down, such as reviewing risky changes once half of it is spent, or freezing releases once all of it is. OneUptime puts the SLO in the tier of the policy its budget has reached, shows the team's agreement for that tier on the SLO's pages, can raise an alert or declare an incident when the SLO enters a tier, posts each tier change to the Slack, Microsoft Teams, Mattermost or Matrix channels you pick, and tells your CI/CD pipelines whether to hold back releases. It is the error budget policy practice of the [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [How tiers work](#how-tiers-work): Which tier applies, and when the SLO leaves it.
 - [Set up a policy](#set-up-a-policy): Start from the recommended policy, or write your own tiers.
 - [Alerts and incidents](#alerts-and-incidents): Page your team when the SLO enters a tier.
-- [Post to Slack, Microsoft Teams and Mattermost](#post-to-slack-microsoft-teams-and-mattermost): Tell a channel when an SLO enters a tier or changes status, without paging anyone.
+- [Post to Slack, Microsoft Teams, Mattermost and Matrix](#post-to-slack-microsoft-teams-mattermost-and-matrix): Tell a channel when an SLO enters a tier or changes status, without paging anyone.
 - [Deployment gate](#deployment-gate): Hold back releases from CI/CD while a tier freezes deployments.
 - [Read the tier from the API](#read-the-tier-from-the-api): Check the tier from CI and scripts.
 :::
@@ -93,7 +93,7 @@ To use it on many SLOs at once, select them on the **SLOs** page and choose **Us
 - The SLO's **Overview** shows the tier it is in and what the team agreed to do there, so everyone who opens the SLO sees the agreement that holds now. While the tier freezes deployments, a red badge under its name says since when.
 - The **Error budget burn-down** chart draws a labelled line at each tier's threshold, beside the at-risk threshold's.
 - The SLO's **Feed** posts every tier change: the tier the SLO left and the tier it entered, the budget left, what the team agreed to do in the new tier, and whether the change froze deployments or allowed them again.
-- The Slack, Microsoft Teams and Mattermost channels your rules name get the same post: see [Post to Slack, Microsoft Teams and Mattermost](#post-to-slack-microsoft-teams-and-mattermost).
+- The Slack, Microsoft Teams, Mattermost and Matrix channels your rules name get the same post: see [Post to Slack, Microsoft Teams, Mattermost and Matrix](#post-to-slack-microsoft-teams-mattermost-and-matrix).
 - The SLO's **Audit Logs** record each tier change, and each time deployments are frozen or allowed again, as a change OneUptime made itself, so they show it only with **Store System Events** on: see [Turn audit logs on](/docs/slo/feed-and-audit-logs#turn-audit-logs-on). Adding, editing and removing a tier is recorded as the person who did it.
 - The SLO's read API returns the tier, and whether deployments are allowed: see [Read the tier from the API](#read-the-tier-from-the-api) and [Deployment gate](#deployment-gate).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 The built-in description names the tier, gives the budget left against the tier's threshold, and says what the team agreed to do in it.
 
-## Post to Slack, Microsoft Teams and Mattermost
+## Post to Slack, Microsoft Teams, Mattermost and Matrix
 
-A rule can post each change of an SLO's error budget policy to the Slack, Microsoft Teams or Mattermost channels your team reads, without paging anyone: when the SLO enters a tier, recovers to a less severe one or leaves every tier, and when its deployments are frozen or allowed again. Each rule picks the SLOs and the changes it posts, and a rule can post the SLO's status changes too: see [Status changes](#status-changes). Connect the workspace to the project first: see [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) or [Mattermost](/docs/workspace-connections/mattermost).
+A rule can post each change of an SLO's error budget policy to the Slack, Microsoft Teams, Mattermost or Matrix channels your team reads, without paging anyone: when the SLO enters a tier, recovers to a less severe one or leaves every tier, and when its deployments are frozen or allowed again. Each rule picks the SLOs and the changes it posts, and a rule can post the SLO's status changes too: see [Status changes](#status-changes). Connect the workspace to the project first: see [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) or [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### Open the SLOs' Workspace section
 
-Go to **SLOs** → **Workspace** → **Slack**, or **Microsoft Teams**, or **Mattermost**. The **Workspace** section lists only the chat workspaces your project has connected.
+Go to **SLOs** → **Workspace** → **Slack**, or **Microsoft Teams**, or **Mattermost**, or **Matrix**. The **Workspace** section lists only the chat workspaces your project has connected.
 
 ### Create a rule
 

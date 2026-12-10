@@ -69,6 +69,14 @@ export interface PendingExpoPushReceipt {
    * credentials and Google's fail apart. Left out by an older version.
    */
   deviceType?: string | undefined;
+  /*
+   * The project the push was sent for - its push log's - as
+   * notification.send.count said it, for its receipt's final status:
+   * OneUptime Health > Delivery counts the projects a failed push affects
+   * by it (#13497). Left out for a push sent for no project, and by an
+   * older version.
+   */
+  projectId?: string | undefined;
 }
 
 // The kinds of phone a pending receipt may name.
@@ -248,6 +256,10 @@ export class ExpoPushReceiptQueue {
       receipt.deviceType = entry["deviceType"];
     }
 
+    if (typeof entry["projectId"] === "string" && entry["projectId"]) {
+      receipt.projectId = entry["projectId"];
+    }
+
     return receipt;
   }
 
@@ -268,6 +280,7 @@ export class ExpoPushReceiptQueue {
       ...(receipt.isOnCallPage ? { isOnCallPage: true } : {}),
       ...(receipt.isDeliveryCounted ? { isDeliveryCounted: true } : {}),
       ...(receipt.deviceType ? { deviceType: receipt.deviceType } : {}),
+      ...(receipt.projectId ? { projectId: receipt.projectId } : {}),
     });
   }
 

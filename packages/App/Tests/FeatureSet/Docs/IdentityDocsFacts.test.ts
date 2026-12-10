@@ -169,7 +169,8 @@ const SOURCES: Record<string, string> = {
   serverApis: "packages/Common/Server/API/Index.ts",
   environmentConfig: "packages/Common/Server/EnvironmentConfig.ts",
   helmValues: "HelmChart/Public/oneuptime/values.yaml",
-  helmHelpers: "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+  helmHelpers:
+    "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
   composeBase: "docker-compose.base.yml",
   compose: "docker-compose.yml",
 };

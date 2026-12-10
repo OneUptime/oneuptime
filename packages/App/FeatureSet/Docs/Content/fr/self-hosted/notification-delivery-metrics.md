@@ -105,7 +105,7 @@ Chaque attribut prend l'une de quelques valeurs fixes, jamais un projet, une per
 | `notification.provider.config` | `global` pour le compte et les paramètres de l'installation ; `project` pour le propre fournisseur de SMS et d'appels, le serveur SMTP, le webhook ou la connexion à l'espace de travail d'un projet, dont les échecs relèvent du projet |
 | `notification.on_call_page` | `true` pour une notification d'une alerte d'astreinte, sinon `false` |
 | `outcome` | `success`, `failure` ou `not_sent`, comme ci-dessous |
-| `notification.destination` | Slack, Microsoft Teams et Mattermost : `direct_message` vers une personne, `channel` pour une publication dans un canal ou une conversation de groupe Teams, `incoming_webhook` pour un webhook entrant, comme celui d'un abonné à une page de statut. Webhooks : `status_page_subscriber` pour le webhook propre d'un abonné à une page de statut. Absent pour le webhook d'une personne et pour tous les autres canaux |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost et Matrix : `direct_message` vers une personne, `channel` pour une publication dans un canal, un salon Matrix ou une conversation de groupe Teams, `incoming_webhook` pour un webhook entrant, comme celui d'un abonné à une page de statut. Webhooks : `status_page_subscriber` pour le webhook propre d'un abonné à une page de statut. Absent pour le webhook d'une personne et pour tous les autres canaux |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Canaux personnalisés uniquement : l'ID du canal, et son nom tronqué à 100 caractères |
 
 - `success` : le fournisseur a accepté le message.
@@ -134,7 +134,7 @@ Un message vers le webhook propre d'un abonné à une page de statut compte une 
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Telnyx signale le statut |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Vonage signale le statut |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Plivo signale le statut |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Sinch signale le statut |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Jusqu'à ce que le SIP Voice Gateway signale le statut |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non chronométré : un reçu dit si Apple ou Google a pris le push, pas quand |

@@ -172,14 +172,13 @@ const LIST_SWITCH_COLUMNS: Array<string> = [
 
 describe("the card's settings", () => {
   /*
-   * Seventeen, Show Incidents Grouped by Episode the latest (#10767): the
-   * Powered by OneUptime switch has a card of its own under this one,
-   * because hiding the line is an Enterprise feature
-   * (StatusPagePoweredBySettings).
+   * Eighteen, Show Related Incidents on Episodes the latest: the Powered by
+   * OneUptime switch has a card of its own under this one, because hiding the
+   * line is an Enterprise feature (StatusPagePoweredBySettings).
    */
-  test("are seventeen columns of the status page, each once", () => {
-    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(17);
-    expect(new Set(DISPLAY_SETTING_COLUMNS).size).toBe(17);
+  test("are eighteen columns of the status page, each once", () => {
+    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(18);
+    expect(new Set(DISPLAY_SETTING_COLUMNS).size).toBe(18);
     expect(DISPLAY_SETTING_COLUMNS as ReadonlyArray<string>).not.toContain(
       "hidePoweredByOneUptimeBranding",
     );
@@ -221,6 +220,7 @@ describe("the card's settings", () => {
       showEpisodeHistoryInDays: 14,
       // On for a new page; a page made before it existed has it off.
       groupIncidentsByEpisode: true,
+      showRelatedIncidentsOnEpisodes: true,
       showEpisodeLabelsOnStatusPage: false,
       showAnnouncementsOnStatusPage: true,
       showAnnouncementHistoryInDays: 14,
@@ -323,7 +323,11 @@ describe("the card's settings", () => {
         "episodes",
         "showEpisodesOnStatusPage",
         "showEpisodeHistoryInDays",
-        ["groupIncidentsByEpisode", "showEpisodeLabelsOnStatusPage"],
+        [
+          "groupIncidentsByEpisode",
+          "showRelatedIncidentsOnEpisodes",
+          "showEpisodeLabelsOnStatusPage",
+        ],
       ],
       [
         "announcements",
@@ -453,10 +457,37 @@ describe("the card's settings", () => {
       expect(sentence.match(/\./g)).toHaveLength(1);
     }
 
+    const relatedIncidents: DisplayOptionDefinition = episodes.options.find(
+      (option: DisplayOptionDefinition) => {
+        return option.column === "showRelatedIncidentsOnEpisodes";
+      },
+    )!;
+
+    expect(relatedIncidents.title).toBe("Show Related Incidents on Episodes");
+    expect(relatedIncidents.isOnlyWhileShown).toBe(true);
+    expect(relatedIncidents.isOnlyWhileShownWith).toEqual(["incidents"]);
+    expect(episodes.options[1]).toBe(relatedIncidents);
+
+    expect(getDisplaySwitchDescription(relatedIncidents, true)).toBe(
+      StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+    );
+    expect(getDisplaySwitchDescription(relatedIncidents, false)).toBe(
+      StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
+    );
+
+    for (const sentence of [
+      StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+      StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
+    ]) {
+      expect(sentence).toMatch(/^Visitors see /);
+      expect(sentence.length).toBeLessThanOrEqual(150);
+      expect(sentence.match(/\./g)).toHaveLength(1);
+    }
+
     // No other option needs another list shown.
     for (const section of DISPLAY_SECTIONS) {
       for (const option of section.options) {
-        if (option !== grouping) {
+        if (option !== grouping && option !== relatedIncidents) {
           expect([option.column, option.isOnlyWhileShownWith]).toEqual([
             option.column,
             undefined,
@@ -465,9 +496,14 @@ describe("the card's settings", () => {
       }
     }
 
-    // It only lays out what is shown, so no plan is needed to change it.
+    // Both only lay out what is shown, so no plan is needed to change them.
     expect(
       new StatusPage().getColumnBillingAccessControl("groupIncidentsByEpisode"),
+    ).toBeUndefined();
+    expect(
+      new StatusPage().getColumnBillingAccessControl(
+        "showRelatedIncidentsOnEpisodes",
+      ),
     ).toBeUndefined();
 
     // Unlike the lists it lays out, which need Growth.
@@ -1129,6 +1165,8 @@ describe("translations", () => {
     StatusPageDisplaySettingsCopy.hiddenListDescription,
     StatusPageDisplaySettingsCopy.groupedByEpisodeDescription,
     StatusPageDisplaySettingsCopy.notGroupedByEpisodeDescription,
+    StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+    StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
     StatusPageDisplaySettingsCopy.uptimeDescription,
     StatusPageDisplaySettingsCopy.overallUptimeDescription,
     StatusPageDisplaySettingsCopy.downtimeDescription,

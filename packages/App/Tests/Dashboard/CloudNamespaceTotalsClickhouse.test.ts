@@ -136,11 +136,38 @@ const database: string = `cloud_namespace_totals_test_${process.pid}_${Date.now(
 
 const MINUTE_MS: number = 60 * 1000;
 
+/*
+ * The suite's now: half a minute into the minute it loaded in, taken once.
+ * Every window is read up to it, not up to the wall clock when its test
+ * runs. The stored minutes end where the clock was at load, so a window
+ * read later lost a stored minute at its start for each minute the run had
+ * taken by then: the past hour, held to 55 of its minutes, failed a run
+ * slower than about 4 minutes (#13483). Half a minute in, a window starts
+ * after the points of the minute it starts in (ten seconds into each), so
+ * the past hour holds 59 stored minutes and a monitor's quarter hour 14,
+ * however long the run takes.
+ */
+const NOW_MS: number =
+  Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS + MINUTE_MS / 2;
+
 // The newest stored minute: a whole minute before now, so it is complete.
 const NEWEST_MINUTE_MS: number =
-  Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+  Math.floor(NOW_MS / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
 // A day and an hour of minutes, so a day's range is full to its start.
 const STORED_MINUTES: number = 25 * 60;
+
+/*
+ * Each read's now: the suite's, a millisecond on from the one before, as
+ * the clock made them. The list answers a request the same as one it sent
+ * in the last 8 s from its cache (MetricUtil's AGGREGATE_RESULT_TTL_MS), so
+ * each read's own window keeps every read going to ClickHouse.
+ */
+let readsMade: number = 0;
+
+function readNow(): Date {
+  readsMade += 1;
+  return new Date(NOW_MS + readsMade);
+}
 
 const retentionDate: string = OneUptimeDate.toClickhouseDateTime(
   OneUptimeDate.addRemoveDays(new Date(), 30),
@@ -472,7 +499,10 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
     results: Map<string, AggregatedResult>;
   }> {
     const window: InBetween<Date> =
-      RangeStartAndEndDateTimeUtil.getStartAndEndDate({ range: data.range });
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: data.range },
+        readNow(),
+      );
     const rows: CloudMonitoredResourceRowAggregation | undefined =
       getCloudMonitoredResourceRowAggregation(data.resource);
     const aggregations: Dictionary<MetricsAggregationType> = {};
@@ -523,10 +553,9 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
     const incoming: Array<Interval> = intervalsOf(read.results.get(INCOMING));
     const latency: Array<Interval> = intervalsOf(read.results.get(LATENCY));
 
-    // A minute each: the hour's, less the minutes since the points' newest.
+    // A minute each: the hour's but the one it starts in, all of them stored.
     for (const intervals of [waiting, incoming, latency]) {
-      expect(intervals.length).toBeGreaterThanOrEqual(55);
-      expect(intervals.length).toBeLessThanOrEqual(60);
+      expect(intervals).toHaveLength(59);
     }
 
     for (const interval of waiting) {
@@ -550,9 +579,10 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
 
   test("the same hour read as the tab read it before, the average of series, is the average queue", async () => {
     const window: InBetween<Date> =
-      RangeStartAndEndDateTimeUtil.getStartAndEndDate({
-        range: TimeRange.PAST_ONE_HOUR,
-      });
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: TimeRange.PAST_ONE_HOUR },
+        readNow(),
+      );
     const results: Map<string, AggregatedResult> =
       await MetricUtil.fetchSparklineAggregates({
         metricNames: [WAITING, INCOMING],
@@ -642,7 +672,7 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
     expect(read.aggregations).toEqual({ [CPU]: MetricsAggregationType.Avg });
 
     const cpu: Array<Interval> = intervalsOf(read.results.get(CPU));
-    expect(cpu.length).toBeGreaterThanOrEqual(55);
+    expect(cpu).toHaveLength(59);
     for (const interval of cpu) {
       expect(interval.value).toBe(42);
     }
@@ -692,6 +722,7 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
       monitorStep: step,
       monitorId: ObjectID.generate(),
       projectId: PROJECT_ID,
+      evaluateUntil: readNow(),
     });
 
     return intervalsOf(response.metricResult[0]);
@@ -701,9 +732,10 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
     const rows: CloudMonitoredResourceRowAggregation | undefined =
       getCloudMonitoredResourceRowAggregation(SHOP);
     const pastHour: InBetween<Date> =
-      RangeStartAndEndDateTimeUtil.getStartAndEndDate({
-        range: TimeRange.PAST_ONE_HOUR,
-      });
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(
+        { range: TimeRange.PAST_ONE_HOUR },
+        readNow(),
+      );
 
     const waiting: Array<Interval> = await monitorReads({
       metricName: WAITING,
@@ -718,11 +750,12 @@ integration("A Service Bus namespace's totals against ClickHouse", () => {
       rollingTime: RollingTime.Past15Minutes,
     });
 
-    expect(waiting.length).toBeGreaterThanOrEqual(10);
+    // A minute each: the quarter hour's but the one it starts in.
+    expect(waiting).toHaveLength(14);
     for (const interval of waiting) {
       expect(interval.value).toBe(60);
     }
-    expect(incoming.length).toBeGreaterThanOrEqual(10);
+    expect(incoming).toHaveLength(14);
     for (const interval of incoming) {
       expect(interval.value).toBe(6);
     }

@@ -229,7 +229,9 @@ describe("#1521: a right CNAME behind a proxy that answers 404 (self-hosted)", (
     const ingress: string = read(
       "HelmChart/Public/oneuptime/templates/ingress.yaml",
     );
-    const edge: string = read("HelmChart/Public/oneuptime/templates/_edge.tpl");
+    const edge: string = read(
+      "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_edge.tpl",
+    );
     const values: string = read("HelmChart/Public/oneuptime/values.yaml");
     const ingressBlock: string =
       values.split(/^ingress:\n/m)[1]?.split(/^\S/m)[0] || "";
@@ -439,7 +441,11 @@ describe("#1692: 'Error connecting to server' when verifying (self-hosted)", () 
 
 describe("#1774: 'Custom Domains not enabled', then a CNAME that would not verify (Kubernetes)", () => {
   test("the chart passes statusPage.cnameRecord through as STATUS_PAGE_CNAME_RECORD", () => {
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toMatch(
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toMatch(
       /- name: STATUS_PAGE_CNAME_RECORD\n\s+value: \{\{ include "oneuptime\.envValue" \$\.Values\.statusPage\.cnameRecord \}\}/,
     );
   });

@@ -23754,15 +23754,6 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(run.getByTestId("remediation-command-exit-code")).toHaveText(
       "Exit code: 0",
     );
-    /*
-     * Its Helm release's next upgrade puts the change back, so the step as
-     * it ran offers the same change in the release's code (#13281).
-     */
-    const lasting: Locator = run.getByTestId("declared-code-change");
-    await expect(lasting).toHaveAttribute("data-state", "offered");
-    await expect(lasting.getByTestId("declared-code-change-ask")).toHaveText(
-      "Open a pull request to the code",
-    );
 
     await fixStep(ran, "rollback")
       .getByTestId("remediation-fix-step-toggle")
@@ -23776,14 +23767,6 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(undo.getByTestId("remediation-command-output")).toHaveText(
       "deployment.apps/checkout-api rolled back",
     );
-    // Where that pull request stands was read once, for this fix: with every step open.
-    expect(
-      (
-        await apiRequestsTo(page, "/auto-remediation/declared-code-changes")
-      ).map((request: RecordedApiRequest): Record<string, unknown> => {
-        return request.body;
-      }),
-    ).toEqual([{ suggestionId: uuid("93000000", 5) }]);
 
     expect(await panelsInsideTheCard(page)).toEqual([]);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -23792,6 +23775,54 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
       remediationStep(page),
       "remediation-fix-steps-rolled-back-open",
     );
+  });
+
+  /*
+   * Its Helm release's next upgrade would put the change back, which is
+   * what a step's pull request to the release's code is for (#13281). But
+   * this fix did not work and was rolled back, and the next round says
+   * repeating the change is not safe: no step of it offers a pull request
+   * that would keep the change (#13481). Whether one was asked for before
+   * the rollback is still read, once for the fix: none was.
+   */
+  test("offers no pull request to the code: the fix did not work and was rolled back", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openRolledBackFixes(page);
+    await openEveryFix(page);
+    const ran: Locator = remediationStep(page)
+      .getByTestId("remediation-fix")
+      .first();
+
+    // Its plan still says the change was a temporary fix, and how it ran is in sight.
+    await expect(
+      fixStep(ran, "plan").getByTestId("remediation-command-gitops"),
+    ).toContainText("Temporary fix");
+    await expect(
+      fixStep(ran, "run")
+        .getByTestId("remediation-command-run")
+        .getByTestId("remediation-command-execution"),
+    ).toHaveText("Succeeded");
+    await expect
+      .poll(async (): Promise<Array<Record<string, unknown>>> => {
+        return (
+          await apiRequestsTo(page, "/auto-remediation/declared-code-changes")
+        ).map((request: RecordedApiRequest): Record<string, unknown> => {
+          return request.body;
+        });
+      })
+      .toEqual([{ suggestionId: uuid("93000000", 5) }]);
+
+    await expect(
+      remediationStep(page).getByTestId("declared-code-change"),
+    ).toHaveCount(0);
+    await expect(
+      remediationStep(page).getByRole("button", {
+        name: "Open a pull request to the code",
+      }),
+    ).toHaveCount(0);
   });
 
   for (const [width, theme] of [

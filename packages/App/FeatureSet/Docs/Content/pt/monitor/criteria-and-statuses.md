@@ -184,7 +184,7 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | **Regras de plantão** | As regras de plantão que correspondem a ele. Para uma regra que compara quem é o proprietário de um alerta, diz qual proprietário faz com que ela corresponda. |
 | **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento alcança agora e por qual meio, e quem ela não alcança, e por quê. |
 | **Páginas de status** | As páginas de status que o mostram, cada uma com o grupo de monitores pelo qual mostra o monitor. |
-| **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams e Mattermost que publicam em mudanças de status, incidentes ou alertas. |
+| **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams, Mattermost e Matrix que publicam em mudanças de status, incidentes ou alertas. |
 | **Regra de agrupamento** | A regra de agrupamento de alertas ou incidentes que o agrupa em um episódio, e quem esse episódio aciona: as regras de plantão de episódio que correspondem a ele, as regras de rótulos de episódio cujos rótulos fazem com que correspondam, e cada política pela qual ele aciona, com quem ela alcança agora. Uma regra que só abre o episódio quando houver vários incidentes ou alertas correspondentes em andamento diz quantos. |
 | **Regra de incidente** | Para um alerta: a regra de incidente de alertas que declara um incidente a partir dele, imediatamente ou depois que o alerta fica aberto, e esse incidente, descrito como qualquer incidente. |
 | **Fluxos de trabalho** | Fluxos de trabalho habilitados acionados quando este monitor atualiza o status ou abre um incidente ou alerta público. |

@@ -492,7 +492,9 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
      * Helm applies only after every pre-upgrade hook (#13023): helm upgrade
      * waits for it all the same.
      */
-    const helpers: string = source(`${CHART}/templates/_helpers.tpl`);
+    const helpers: string = source(
+      `${CHART}/charts/oneuptime-partials/templates/_helpers.tpl`,
+    );
 
     expect(
       helpers.slice(helpers.indexOf('{{- define "oneuptime.migrate.hook" -}}')),
@@ -652,7 +654,9 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
       '{{- with (include "oneuptime.breakingChangesNotes" .) }}',
     );
 
-    const template: string = source(`${CHART}/templates/_breaking-changes.tpl`);
+    const template: string = source(
+      `${CHART}/charts/oneuptime-partials/templates/_breaking-changes.tpl`,
+    );
 
     expect(template).toContain(
       '{{- $ledger := .Files.Get "files/breaking-changes.json" | fromJson -}}',
@@ -1587,7 +1591,9 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
      * <release>-valkey's valkey-password is kept when it holds none, and
      * reads it there; templates/secrets.yaml writes what that finds.
      */
-    const generated: string = source(`${CHART}/templates/_secrets.tpl`);
+    const generated: string = source(
+      `${CHART}/charts/oneuptime-partials/templates/_secrets.tpl`,
+    );
 
     expect(generated).toContain(
       '{{- $entry := dict "key" "valkey-password" "setting" "valkey.auth.password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}',

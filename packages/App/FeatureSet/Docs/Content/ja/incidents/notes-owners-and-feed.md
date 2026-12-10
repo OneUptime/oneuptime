@@ -250,7 +250,7 @@ flowchart TB
 
 - どのステータスページにも、それらの RSS フィードや Atom フィードにも表示されません。
 - 購読者には知らせません。 **ステータスページの購読者に通知** にチェックが入っていれば、通知は公開されたときに送られます。 [承認待ちの公開メモ](/docs/status-pages/subscribers#承認待ちの公開メモ) を参照してください。
-- インシデントの Slack、Microsoft Teams、Mattermost のチャネルには投稿されず、インシデントの所有者には公開されてから知らされます。
+- インシデントの Slack、Microsoft Teams、Mattermost、Matrix のチャネルには投稿されず、インシデントの所有者には公開されてから知らされます。
 - ワークフローを開始せず、 OneUptime AI が読む内容からも外されるため、下書きされたメモに出てくることはありません。
 - 画像はプロジェクトのメンバーにだけ表示されます。
 
@@ -300,7 +300,7 @@ flowchart TB
 
 - **インシデント自体** — `IncidentCreated`、`IncidentUpdated`、`IncidentStateChanged`。`IncidentUpdated` エントリーは、編集で何が変わったかを記録します。タイトル、説明、根本原因、修復メモ、ラベル、重大度、モニターとそれに設定したステータス、そしてインシデントの範囲に追加または削除されたステータスページです。変わった値ごとに 1 行があり、同じ値のまま保存された値の行はないので、何も変えずにカードを保存した場合や、API クライアントやワークフローがインシデントをそのまま書き戻した場合は、エントリーはまったく追加されません。同じに読めるテキストは同じとみなされ（改行と前後の空白は除く）、ラベルは順序に関係なく同じ集合なら同じです。消した値は削除として読まれ、すべてのラベルを外すと「All labels removed.」と表示されます。アラートの **Alert updated** エントリーも同じように動作します。
 - **メモと文書** — `PublicNote`、`PublicNoteApproval`、`PrivateNote`、`RootCause`、`RemediationNotes`、`PostmortemNote`。`PostmortemNote` の項目は、ポストモーテムを保存するたびではなく、ポストモーテムのメモが変わったときに書き込まれます。
-- **人** — `OwnerUserAdded`、`OwnerTeamAdded`、`OwnerUserRemoved`、`OwnerTeamRemoved`、`IncidentMemberAdded`、`IncidentMemberRemoved`、そして `ChannelMemberAdded` です。最後のものは **チャネル メンバー追加済み** として表示され、インシデントのページからその Slack または Mattermost チャネルに人が追加されたことを示します。[レコードのチャネルにいる人](/docs/workspace-connections/slack#レコードのチャネルにいる人) を参照してください。
+- **人** — `OwnerUserAdded`、`OwnerTeamAdded`、`OwnerUserRemoved`、`OwnerTeamRemoved`、`IncidentMemberAdded`、`IncidentMemberRemoved`、そして `ChannelMemberAdded` です。最後のものは **チャネル メンバー追加済み** として表示され、インシデントのページからその Slack、Mattermost、または Matrix チャネルに人が追加されたことを示します。[レコードのチャネルにいる人](/docs/workspace-connections/slack#レコードのチャネルにいる人) を参照してください。
 - **リンクされたアラート** — `AlertLinked` と `AlertUnlinked`。**アラートリンク済み** と **アラートリンク解除済み** として表示されます。
 - **通知** — `OwnerNotificationSent`、`SubscriberNotificationSent`、`OnCallPolicy`、`OnCallNotification`。
 - **自動化** — `LabelRuleExecuted`、`OwnerRuleExecuted`、`PrivacyRuleExecuted`、`OnCallRuleExecuted`、`AutoRemediation`、そして `EpisodeNotOpened` です。最後のものは **エピソードを開けませんでした** として表示され、グループ化ルールがインシデントに一致したもののエピソードを開けなかったことを示します。エントリには理由が書かれ、インシデントは自分でエピソードに追加するまでどのエピソードにも入りません。

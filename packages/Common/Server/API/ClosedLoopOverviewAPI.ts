@@ -36,7 +36,10 @@ import CommonAPI from "./CommonAPI";
  *   POST /closed-loop-overview/summary
  *     Read-only aggregation of pending unified approvals, closed-loop funnel
  *     (Detected -> Fixed -> Verified in Production -> Lessons Learned),
- *     per-lane earned autonomy badges, and folded safety-guard status.
+ *     per-lane earned autonomy badges, and folded safety-guard status. The
+ *     project's AI switch is null when it could not be read - unknown,
+ *     never on (#13481) - and a read that failed is named in
+ *     degradedSources.
  *
  *   POST /closed-loop-overview/autonomy
  *     Tightens or loosens autonomy for a single code-fix lane strictly within

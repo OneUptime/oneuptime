@@ -182,7 +182,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
     method: "GET",
     route: "/metrics/queue-size",
     inCluster: {
-      file: "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+      file: "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
       contains:
         'url: http://{{ printf "%s-%s" $.Release.Name $.ServiceName }}:{{ .port }}{{ if .urlPath }}{{ .urlPath }}{{ else }}/metrics/queue-size{{ end }}',
     },

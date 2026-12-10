@@ -604,14 +604,18 @@ describe("User Settings, where everything on these pages is", () => {
     );
   });
 
-  it("shows Workspace only when the project has connected a workspace", () => {
+  it("shows Workspace only when the project has connected a workspace, Matrix among them", () => {
     expect(USER_SETTINGS_MENU_SOURCE).toContain(
       "...(workspaceSection ? [workspaceSection] : [])",
     );
     // No page to connect one: the section is left out instead.
     expect(USER_SETTINGS_MENU_SOURCE).not.toContain("connect:");
+    // A project with Matrix connected alone has the section too.
+    expect(USER_SETTINGS_MENU_FILE).toContain(
+      "matrix: PageMap.USER_SETTINGS_MATRIX_INTEGRATION",
+    );
     expect(english(REACHING_YOU)).toContain(
-      "**Workspace** shows only when the project has connected Slack, Microsoft Teams or Mattermost.",
+      "**Workspace** shows only when the project has connected Slack, Microsoft Teams, Mattermost or Matrix.",
     );
   });
 

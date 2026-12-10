@@ -1083,6 +1083,7 @@ export default class PushNotificationService {
       pushLogIds: pushLogIds,
       userOnCallLogTimelineId: options.userOnCallLogTimelineId,
       deviceType: request.deviceType,
+      projectId: options.projectId,
     });
 
     /*
@@ -1309,6 +1310,8 @@ export default class PushNotificationService {
     userOnCallLogTimelineId?: ObjectID | undefined;
     // The kind of phone the send went to, for what its receipts say of the server's pushes (#12936).
     deviceType?: PushDeviceType | string | undefined;
+    // The project the send was for, which its push logs name (#13497).
+    projectId?: ObjectID | undefined;
   }): Promise<void> {
     const receipts: Array<PendingExpoPushReceipt> = [];
 
@@ -1354,6 +1357,11 @@ export default class PushNotificationService {
 
         if (isExpoPushDeviceType(data.deviceType)) {
           receipt.deviceType = data.deviceType;
+        }
+
+        // As measureDeviceSend said it, for the projects a failed push affects.
+        if (data.projectId) {
+          receipt.projectId = data.projectId.toString();
         }
 
         receipts.push(receipt);

@@ -20,6 +20,7 @@ import {
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPlan,
   AiRemediationCommandPlanUtil,
+  isFixRolledBack,
 } from "../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -118,7 +119,9 @@ import RemediationFixProducts from "./RemediationFixProducts";
  *     incident or alert is asked for only through the record's owners, as
  *     approving it is (assertReachesFixSubject, #9106), and its task gets
  *     nothing of the record as context: its pull request is read by
- *     everyone with access to the repository (#9165);
+ *     everyone with access to the repository (#9165). A fix that was
+ *     rolled back is refused (isFixRolledBack, #13500): its card offers
+ *     none of its steps;
  *   - list: each step's task as it stands - being written, opened (with its
  *     pull request), ended without one, or failed;
  *   - onPullRequestOpened: the task's pull request, on the incident's or
@@ -133,11 +136,15 @@ import RemediationFixProducts from "./RemediationFixProducts";
 // The most Code tasks of one fix read at once.
 const MAX_TASKS_PER_FIX: number = 50;
 
-// What a step needs to be asked for in the code: a cloud IaC resource or a GitOps workload.
+/*
+ * What a step needs to be asked for in the code: a cloud IaC resource or a
+ * GitOps workload, with the fix's plan it is a step of.
+ */
 type DeclaredStep =
   | {
       kind: "cloud";
       suggestion: AutoRemediationSuggestion;
+      plan: AiRemediationCommandPlan;
       command: AiRemediationCommand;
       change: LastingCloudChange;
       declaredCode: DeclaredCode;
@@ -146,6 +153,7 @@ type DeclaredStep =
   | {
       kind: "gitops";
       suggestion: AutoRemediationSuggestion;
+      plan: AiRemediationCommandPlan;
       command: AiRemediationCommand;
       change: LastingGitOpsChange;
       declaredCode: DeclaredCode;
@@ -162,6 +170,9 @@ export const DECLARED_CODE_NOT_LASTING_MESSAGE: string =
 
 export const DECLARED_CODE_STEP_NOT_FOUND_MESSAGE: string =
   "This fix has no such step.";
+
+export const DECLARED_CODE_ROLLED_BACK_MESSAGE: string =
+  "This fix did not work and was rolled back, so no pull request is opened to keep its change. If you still want the change, ask for it in Code.";
 
 function readSequence(value: unknown): number {
   const sequence: number =
@@ -259,7 +270,7 @@ export default class DeclaredCodeChanges {
       },
     );
 
-    if (!command) {
+    if (!plan || !command) {
       throw new BadDataException(DECLARED_CODE_STEP_NOT_FOUND_MESSAGE);
     }
 
@@ -295,6 +306,7 @@ export default class DeclaredCodeChanges {
       return {
         kind: "gitops",
         suggestion,
+        plan,
         command,
         change: gitOpsChange,
         declaredCode,
@@ -340,6 +352,7 @@ export default class DeclaredCodeChanges {
     return {
       kind: "cloud",
       suggestion,
+      plan,
       command,
       change,
       declaredCode,
@@ -561,6 +574,17 @@ export default class DeclaredCodeChanges {
     const step: DeclaredStep = await DeclaredCodeChanges.readStep(data);
     const projectId: ObjectID = step.suggestion.projectId!;
     const suggestionId: ObjectID = step.suggestion.id!;
+
+    /*
+     * A fix that did not work and was rolled back has no change to keep
+     * (#13500): none of its steps is asked for in the code, as its card
+     * offers none - one rule for both (isFixRolledBack). Before anything,
+     * a task asked for before the rollback included: list still says
+     * where that one stands.
+     */
+    if (isFixRolledBack(step.plan)) {
+      throw new BadDataException(DECLARED_CODE_ROLLED_BACK_MESSAGE);
+    }
 
     /*
      * A fix for a private incident or alert is acted on only through the

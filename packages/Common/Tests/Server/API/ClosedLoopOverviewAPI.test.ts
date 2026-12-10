@@ -19,6 +19,7 @@ import {
   CLOSED_LOOP_OVERVIEW_SUMMARY_PATH,
   ClosedLoopAutonomyAdjustmentResponse,
   ClosedLoopOverviewData,
+  parseClosedLoopOverviewData,
 } from "../../../Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -378,6 +379,53 @@ describe("ClosedLoopOverviewAPI routes", () => {
         }),
       );
       expect(sendJsonMock).toHaveBeenCalledWith(req, res, sampleOverview());
+    });
+
+    /*
+     * The project's AI switch its reader could not read (#13481): sent as
+     * null with the read marked degraded, so the page says it is unknown -
+     * never true, which the page showed as Enabled.
+     */
+    test("sends an AI switch its reader could not read as null, with the read marked degraded", async () => {
+      jest
+        .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+        .mockResolvedValue(buildPrincipalProps());
+
+      const overview: ClosedLoopOverviewData = sampleOverview();
+      const unread: ClosedLoopOverviewData = {
+        ...overview,
+        advancedSettings: {
+          ...overview.advancedSettings,
+          projectAiEnabled: null,
+        },
+        degradedSources: ["project-ai"],
+      };
+
+      jest
+        .spyOn(ClosedLoopOverviewReader, "readSummary")
+        .mockResolvedValue(unread);
+
+      const req: ExpressRequest = createReq();
+      const res: ExpressResponse = {} as ExpressResponse;
+      const next: Mock<(err?: unknown) => void> = jest.fn();
+
+      await getSummaryHandler()(req, res, next as unknown as NextFunction);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(sendJsonMock).toHaveBeenCalledTimes(1);
+
+      // As the page reads it, once it is JSON: null stays null.
+      const sent: JSONObject = JSON.parse(
+        JSON.stringify(sendJsonMock.mock.calls[0]![2]),
+      ) as JSONObject;
+      const read: ClosedLoopOverviewData | null =
+        parseClosedLoopOverviewData(sent);
+
+      expect(
+        (sent["advancedSettings"] as JSONObject)["projectAiEnabled"],
+      ).toBeNull();
+      expect(read?.advancedSettings.projectAiEnabled).toBeNull();
+      expect(read?.degradedSources).toEqual(["project-ai"]);
     });
 
     test("admits authenticated project API keys", async () => {

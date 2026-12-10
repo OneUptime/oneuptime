@@ -66,7 +66,9 @@ import StatusPageIncidentGrouping, {
   StatusPageIncidentListMode,
 } from "Common/Utils/StatusPage/IncidentGrouping";
 import {
+  getEpisodeIncidentIds,
   getEpisodeIncidents,
+  readEpisodeIncidentIds,
   readEpisodeIncidents,
   readIncidentListMode,
 } from "../../Utils/IncidentGrouping";
@@ -81,12 +83,12 @@ const getListCards: (data: {
   mode: StatusPageIncidentListMode;
   incidents: Array<Incident>;
   episodes: Array<IncidentEpisode>;
-  episodeIncidents: Dictionary<Array<Incident>>;
+  episodeIncidentIds: Dictionary<Array<string>>;
 }) => StatusPageIncidentListCards<Incident, IncidentEpisode> = (data: {
   mode: StatusPageIncidentListMode;
   incidents: Array<Incident>;
   episodes: Array<IncidentEpisode>;
-  episodeIncidents: Dictionary<Array<Incident>>;
+  episodeIncidentIds: Dictionary<Array<string>>;
 }): StatusPageIncidentListCards<Incident, IncidentEpisode> => {
   return StatusPageIncidentGrouping.getCards<Incident, IncidentEpisode>({
     mode: data.mode,
@@ -96,12 +98,10 @@ const getListCards: (data: {
       return incident.id?.toString() || incident._id;
     },
     getEpisodeIncidentIds: (episode: IncidentEpisode): Array<string> => {
-      return getEpisodeIncidents(
-        data.episodeIncidents,
+      return getEpisodeIncidentIds(
+        data.episodeIncidentIds,
         episode.id?.toString() || episode._id,
-      ).map((incident: Incident): string => {
-        return (incident.id?.toString() || incident._id || "").toString();
-      });
+      );
     },
   });
 };
@@ -208,6 +208,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
     useState<StatusPageIncidentListMode>(StatusPageIncidentListMode.Separate);
   const [episodeIncidents, setEpisodeIncidents] = useState<
     Dictionary<Array<Incident>>
+  >({});
+  const [episodeIncidentIds, setEpisodeIncidentIds] = useState<
+    Dictionary<Array<string>>
   >({});
 
   const [allActiveEvents, setAllActiveEvents] = useState<Array<EventWithDate>>(
@@ -375,16 +378,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
       const incidentsOfEpisodes: Dictionary<Array<Incident>> =
         readEpisodeIncidents(rawEpisodesArray);
+      const incidentIdsOfEpisodes: Dictionary<Array<string>> =
+        readEpisodeIncidentIds(rawEpisodesArray);
 
       setIncidentListMode(mode);
       setEpisodeIncidents(incidentsOfEpisodes);
+      setEpisodeIncidentIds(incidentIdsOfEpisodes);
 
       const cards: StatusPageIncidentListCards<Incident, IncidentEpisode> =
         getListCards({
           mode: mode,
           incidents: incidents,
           episodes: episodes,
-          episodeIncidents: incidentsOfEpisodes,
+          episodeIncidentIds: incidentIdsOfEpisodes,
         });
 
       setHasEvents(cards.incidents.length > 0 || cards.episodes.length > 0);
@@ -461,7 +467,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
         mode: incidentListMode,
         incidents: incidents,
         episodes: episodes,
-        episodeIncidents: episodeIncidents,
+        episodeIncidentIds: episodeIncidentIds,
       });
 
     // Add incidents

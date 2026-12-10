@@ -250,7 +250,7 @@ flowchart TB
 
 - 不会出现在任何状态页上，也不会出现在它们的 RSS 和 Atom 订阅源中；
 - 不会通知任何订阅者：如果勾选了 **通知状态页订阅者** ，它的通知会在发布时发出。参见 [等待审批的公开备注](/docs/status-pages/subscribers#等待审批的公开备注)；
-- 不会发布到事件的 Slack、Microsoft Teams 或 Mattermost 频道，事件的所有者也要等它发布后才会收到通知；
+- 不会发布到事件的 Slack、Microsoft Teams、Mattermost 或 Matrix 频道，事件的所有者也要等它发布后才会收到通知；
 - 不会启动任何工作流，也不在 OneUptime AI 读取的内容之内，因此绝不会出现在起草的备注中；
 - 它的图片只对项目成员显示。
 
@@ -300,7 +300,7 @@ flowchart TB
 
 - **事件本身** —— `IncidentCreated`、`IncidentUpdated`、`IncidentStateChanged`。`IncidentUpdated` 条目记录一次编辑改变了什么：标题、描述、根本原因、补救备注、标签、严重性、监视器及为其设置的状态，以及加入或移出事件范围的状态页。每个改变了的值都有一行，按原样保存的值则没有，所以保存一张什么都没改的卡片，或者 API 客户端或工作流把事件按原样写回，根本不会添加条目。读起来相同的文本就视为相同（行尾和前后空格除外），标签只要是同一组就视为相同，与顺序无关；被清空的值显示为已移除，移除所有标签显示为“All labels removed.”。警报的 **Alert updated** 条目也是同样的工作方式。
 - **备注和文档** —— `PublicNote`、`PublicNoteApproval`、`PrivateNote`、`RootCause`、`RemediationNotes`、`PostmortemNote`。`PostmortemNote` 条目在事后分析的备注发生变化时写入，而不是每次保存事后分析时都写入。
-- **人员** —— `OwnerUserAdded`、`OwnerTeamAdded`、`OwnerUserRemoved`、`OwnerTeamRemoved`、`IncidentMemberAdded`、`IncidentMemberRemoved`，以及 `ChannelMemberAdded`，显示为 **已添加频道成员**，表示有人从事件页面被添加到事件的 Slack 或 Mattermost 频道。参见 [记录频道中的成员](/docs/workspace-connections/slack#记录频道中的成员)。
+- **人员** —— `OwnerUserAdded`、`OwnerTeamAdded`、`OwnerUserRemoved`、`OwnerTeamRemoved`、`IncidentMemberAdded`、`IncidentMemberRemoved`，以及 `ChannelMemberAdded`，显示为 **已添加频道成员**，表示有人从事件页面被添加到事件的 Slack、Mattermost 或 Matrix 频道。参见 [记录频道中的成员](/docs/workspace-connections/slack#记录频道中的成员)。
 - **关联的警报** —— `AlertLinked` 和 `AlertUnlinked`，显示为 **警报已关联** 和 **警报已取消关联**。
 - **通知** —— `OwnerNotificationSent`、`SubscriberNotificationSent`、`OnCallPolicy`、`OnCallNotification`。
 - **自动化** —— `LabelRuleExecuted`、`OwnerRuleExecuted`、`PrivacyRuleExecuted`、`OnCallRuleExecuted`、`AutoRemediation`，以及 `EpisodeNotOpened`，显示为 **片段未打开**，表示分组规则匹配了该事件，但未能为它打开片段：条目会说明原因，在你把该事件添加到某个片段之前，它不在任何片段中。
