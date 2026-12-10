@@ -2,14 +2,16 @@
   /*
    * A part of tsconfig.tests.json that `npm run compile-tests`
    * (Scripts/compile-tests.js) type-checks on its own: the tests in
-   * Tests/Server/Utils whose names start with A to O, but its AI folder
+   * Tests/Server/Utils whose names start with A to G, but its AI folder
    * (tsconfig.tests.server-utils-ai.json), and the server sources they
    * import; a folder there goes by its name too. The other letters are
-   * tsconfig.tests.server-utils-p-z.json, and tsconfig.tests.server-utils.json
-   * is the whole folder, the program editors and ESLint use for it. Split on
-   * 2026-11-15 (#8664), when the folder as one part used 85% of its heap and
-   * all of it but AI still used 79%. TypeScript's globs know * and ?, not
-   * ranges, so each letter is listed. Why the program is checked in parts:
+   * tsconfig.tests.server-utils-h-m.json, -n-o.json, -p-s.json, -t.json and
+   * -u-z.json, and tsconfig.tests.server-utils.json is the whole folder, the
+   * program editors and ESLint use for it. The folder was split on
+   * 2026-11-15 (#8664), when as one part it used 85% of its heap, and its A
+   * to O and P to Z became six parts on 2026-12-10 (#13529), when they used
+   * 90% and 92%. TypeScript's globs know * and ?, not ranges, so each letter
+   * is listed. Why the program is checked in parts:
    * Scripts/compile-tests.js.
    *
    * Everything but "include" and "exclude" is inherited, so these tests are
@@ -45,38 +47,6 @@
     "Tests/Server/Utils/G*.tsx",
     "Tests/Server/Utils/G*/**/*.ts",
     "Tests/Server/Utils/G*/**/*.tsx",
-    "Tests/Server/Utils/H*.ts",
-    "Tests/Server/Utils/H*.tsx",
-    "Tests/Server/Utils/H*/**/*.ts",
-    "Tests/Server/Utils/H*/**/*.tsx",
-    "Tests/Server/Utils/I*.ts",
-    "Tests/Server/Utils/I*.tsx",
-    "Tests/Server/Utils/I*/**/*.ts",
-    "Tests/Server/Utils/I*/**/*.tsx",
-    "Tests/Server/Utils/J*.ts",
-    "Tests/Server/Utils/J*.tsx",
-    "Tests/Server/Utils/J*/**/*.ts",
-    "Tests/Server/Utils/J*/**/*.tsx",
-    "Tests/Server/Utils/K*.ts",
-    "Tests/Server/Utils/K*.tsx",
-    "Tests/Server/Utils/K*/**/*.ts",
-    "Tests/Server/Utils/K*/**/*.tsx",
-    "Tests/Server/Utils/L*.ts",
-    "Tests/Server/Utils/L*.tsx",
-    "Tests/Server/Utils/L*/**/*.ts",
-    "Tests/Server/Utils/L*/**/*.tsx",
-    "Tests/Server/Utils/M*.ts",
-    "Tests/Server/Utils/M*.tsx",
-    "Tests/Server/Utils/M*/**/*.ts",
-    "Tests/Server/Utils/M*/**/*.tsx",
-    "Tests/Server/Utils/N*.ts",
-    "Tests/Server/Utils/N*.tsx",
-    "Tests/Server/Utils/N*/**/*.ts",
-    "Tests/Server/Utils/N*/**/*.tsx",
-    "Tests/Server/Utils/O*.ts",
-    "Tests/Server/Utils/O*.tsx",
-    "Tests/Server/Utils/O*/**/*.ts",
-    "Tests/Server/Utils/O*/**/*.tsx",
     // jest runs it before every test file (setupFilesAfterEnv), so the
     // global types it brings in belong to every part, not only to the one
     // whose include happens to match it.

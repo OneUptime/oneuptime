@@ -121,6 +121,83 @@
  *   - ../tsconfig.tests.server.json (what was left, 12,067 files):
  *     5.44 GiB (68%).
  *
+ * On 2026-12-10 (#13529) ten parts used 85% to 94% of their heap, here as
+ * in CI, and in CI all but four of the other thirteen more than 75%. Read
+ * after a full collection (node --expose-gc, so tsc's "Memory used" is what
+ * is live), nearly all of it was live: the Dashboard's P part 7.41 GiB of
+ * its 7.51, Tests/UI 7.35 of 7.43. So every part past 75% here was split by
+ * name, those outside Tests/App/Dashboard to 75% or under: Tests/UI (93%)
+ * into its Components folder by name and the rest of it, with
+ * ../tsconfig.tests.ui.json the whole folder, for editors and ESLint;
+ * Tests/Server/Utils A to O (90%) and P to Z (92%) into six parts;
+ * Tests/Server/Services A to M (74%, 80% in CI) and N to Z (80%, 83% in CI)
+ * into three; Tests/Types (79%) into two, with ../tsconfig.tests.types.json
+ * the whole folder; and the rest (82%, 84% in CI) gave Tests/Utils a part
+ * of its own, which Tests/Utils/tsconfig.json extends. Measured as above:
+ *   - ../tsconfig.tests.ui-components-a-s.json (6,682 files): 3.77 GiB (47%);
+ *   - ../tsconfig.tests.ui-components-t-z.json (12,181 files): 5.35 GiB (67%);
+ *   - ../tsconfig.tests.ui-rest.json (13,205 files): 6.02 GiB (75%);
+ *   - ../tsconfig.tests.server-utils-a-g.json (11,759 files): 5.74 GiB (72%);
+ *   - ../tsconfig.tests.server-utils-h-m.json (11,011 files): 5.25 GiB (66%);
+ *   - ../tsconfig.tests.server-utils-n-o.json (11,601 files): 5.00 GiB (62%);
+ *   - ../tsconfig.tests.server-utils-p-s.json (11,900 files): 5.94 GiB (74%);
+ *   - ../tsconfig.tests.server-utils-t.json (12,209 files): 5.45 GiB (68%);
+ *   - ../tsconfig.tests.server-utils-u-z.json (11,089 files): 5.04 GiB (63%);
+ *   - ../tsconfig.tests.server-services-a-l.json
+ *     (11,464 files): 5.78 GiB (72%);
+ *   - ../tsconfig.tests.server-services-m-q.json
+ *     (12,035 files): 5.53 GiB (69%);
+ *   - ../tsconfig.tests.server-services-r-z.json
+ *     (12,313 files): 5.83 GiB (73%);
+ *   - ../tsconfig.tests.types-a-m.json (12,600 files): 5.52 GiB (69%);
+ *   - ../tsconfig.tests.types-n-z.json (12,255 files): 5.23 GiB (65%);
+ *   - ../tsconfig.tests.utils.json (13,061 files): 5.94 GiB (74%);
+ *   - ../tsconfig.tests.rest.json (12,524 files): 5.32 GiB (66%).
+ * The Dashboard's parts went as low as names take them at a sensible number
+ * of parts, 80%. Most of a part is what its tests share: a test that reaches
+ * Common/Server - 76 of the 3,410 do, most to hold a page to what the server
+ * does - brings in 11,394 files and 4.54 GiB (57%) on its own, nearly every
+ * name range holds one, and the source it brings in grew from 98 MB on
+ * 2026-11-17 to 130 MB. Each product's pages add their own: the 195 tests
+ * whose names start with Se used 81% by themselves, the 246 with Da 83%. So
+ * the Dashboard is twenty-two parts, drawn as finely as three letters where
+ * a family needs it:
+ *   - ../tsconfig.tests.app-dashboard-a-aq.json (13,591 files): 5.95 GiB (74%);
+ *   - ../tsconfig.tests.app-dashboard-ar-b.json (14,760 files): 6.05 GiB (76%);
+ *   - ../tsconfig.tests.app-dashboard-c-cn.json (13,121 files): 6.11 GiB (76%);
+ *   - ../tsconfig.tests.app-dashboard-co-cq.json
+ *     (13,179 files): 5.80 GiB (72%);
+ *   - ../tsconfig.tests.app-dashboard-cr-das.json
+ *     (7,042 files): 4.03 GiB (50%);
+ *   - ../tsconfig.tests.app-dashboard-dat-dz.json
+ *     (14,098 files): 6.24 GiB (78%);
+ *   - ../tsconfig.tests.app-dashboard-e.json (13,496 files): 5.81 GiB (73%);
+ *   - ../tsconfig.tests.app-dashboard-f-h.json (13,549 files): 5.84 GiB (73%);
+ *   - ../tsconfig.tests.app-dashboard-i-in.json (13,851 files): 5.94 GiB (74%);
+ *   - ../tsconfig.tests.app-dashboard-io-md.json
+ *     (14,664 files): 6.07 GiB (76%);
+ *   - ../tsconfig.tests.app-dashboard-me-mn.json
+ *     (13,519 files): 6.09 GiB (76%);
+ *   - ../tsconfig.tests.app-dashboard-mo-mt.json
+ *     (13,889 files): 6.13 GiB (77%);
+ *   - ../tsconfig.tests.app-dashboard-mu-n.json (13,397 files): 6.13 GiB (77%);
+ *   - ../tsconfig.tests.app-dashboard-o-ph.json (14,012 files): 6.42 GiB (80%);
+ *   - ../tsconfig.tests.app-dashboard-pi-pz.json (7,404 files): 4.81 GiB (60%);
+ *   - ../tsconfig.tests.app-dashboard-q-rn.json (14,132 files): 6.37 GiB (80%);
+ *   - ../tsconfig.tests.app-dashboard-ro-seb.json
+ *     (13,068 files): 6.01 GiB (75%);
+ *   - ../tsconfig.tests.app-dashboard-sec-ses.json
+ *     (13,682 files): 6.06 GiB (76%);
+ *   - ../tsconfig.tests.app-dashboard-set-st.json
+ *     (13,883 files): 6.14 GiB (77%);
+ *   - ../tsconfig.tests.app-dashboard-su-tg.json
+ *     (13,635 files): 6.24 GiB (78%);
+ *   - ../tsconfig.tests.app-dashboard-th-tz.json
+ *     (12,444 files): 5.09 GiB (64%);
+ *   - ../tsconfig.tests.app-dashboard-u-z.json (13,890 files): 6.35 GiB (79%).
+ * When they near the warning again, finer lines by name will buy little:
+ * what the parts share has to shrink, or be checked once.
+ *
  * Nothing goes unchecked:
  *   - every part extends tsconfig.tests.json and changes only which files it
  *     includes, so a test is held to the same rules in whichever part it is;
@@ -168,28 +245,48 @@ const ts = require("typescript");
 const COMMON_DIRECTORY = path.resolve(__dirname, "..");
 const WHOLE_PROGRAM = "tsconfig.tests.json";
 const PARTS = [
-  "tsconfig.tests.app-dashboard-a.json",
-  "tsconfig.tests.app-dashboard-b-c.json",
-  "tsconfig.tests.app-dashboard-d.json",
-  "tsconfig.tests.app-dashboard-e-h.json",
-  "tsconfig.tests.app-dashboard-i-l.json",
-  "tsconfig.tests.app-dashboard-m.json",
-  "tsconfig.tests.app-dashboard-n-o.json",
-  "tsconfig.tests.app-dashboard-p.json",
-  "tsconfig.tests.app-dashboard-q-r.json",
-  "tsconfig.tests.app-dashboard-s.json",
-  "tsconfig.tests.app-dashboard-t-z.json",
+  "tsconfig.tests.app-dashboard-a-aq.json",
+  "tsconfig.tests.app-dashboard-ar-b.json",
+  "tsconfig.tests.app-dashboard-c-cn.json",
+  "tsconfig.tests.app-dashboard-co-cq.json",
+  "tsconfig.tests.app-dashboard-cr-das.json",
+  "tsconfig.tests.app-dashboard-dat-dz.json",
+  "tsconfig.tests.app-dashboard-e.json",
+  "tsconfig.tests.app-dashboard-f-h.json",
+  "tsconfig.tests.app-dashboard-i-in.json",
+  "tsconfig.tests.app-dashboard-io-md.json",
+  "tsconfig.tests.app-dashboard-me-mn.json",
+  "tsconfig.tests.app-dashboard-mo-mt.json",
+  "tsconfig.tests.app-dashboard-mu-n.json",
+  "tsconfig.tests.app-dashboard-o-ph.json",
+  "tsconfig.tests.app-dashboard-pi-pz.json",
+  "tsconfig.tests.app-dashboard-q-rn.json",
+  "tsconfig.tests.app-dashboard-ro-seb.json",
+  "tsconfig.tests.app-dashboard-sec-ses.json",
+  "tsconfig.tests.app-dashboard-set-st.json",
+  "tsconfig.tests.app-dashboard-su-tg.json",
+  "tsconfig.tests.app-dashboard-th-tz.json",
+  "tsconfig.tests.app-dashboard-u-z.json",
   "tsconfig.tests.app-rest.json",
-  "tsconfig.tests.ui.json",
+  "tsconfig.tests.ui-components-a-s.json",
+  "tsconfig.tests.ui-components-t-z.json",
+  "tsconfig.tests.ui-rest.json",
   "tsconfig.tests.server.json",
   "tsconfig.tests.server-api-a-o.json",
   "tsconfig.tests.server-api-p-z.json",
-  "tsconfig.tests.server-services-a-m.json",
-  "tsconfig.tests.server-services-n-z.json",
-  "tsconfig.tests.server-utils-a-o.json",
-  "tsconfig.tests.server-utils-p-z.json",
+  "tsconfig.tests.server-services-a-l.json",
+  "tsconfig.tests.server-services-m-q.json",
+  "tsconfig.tests.server-services-r-z.json",
+  "tsconfig.tests.server-utils-a-g.json",
+  "tsconfig.tests.server-utils-h-m.json",
+  "tsconfig.tests.server-utils-n-o.json",
+  "tsconfig.tests.server-utils-p-s.json",
+  "tsconfig.tests.server-utils-t.json",
+  "tsconfig.tests.server-utils-u-z.json",
   "tsconfig.tests.server-utils-ai.json",
-  "tsconfig.tests.types.json",
+  "tsconfig.tests.types-a-m.json",
+  "tsconfig.tests.types-n-z.json",
+  "tsconfig.tests.utils.json",
   "tsconfig.tests.rest.json",
 ];
 /*
