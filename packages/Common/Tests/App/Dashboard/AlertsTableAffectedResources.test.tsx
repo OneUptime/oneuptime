@@ -41,6 +41,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the filters: picking monitors is still the Monitor chip's job, on the
  *     alert's monitorId.
  *
+ * The Episode column (#13515) came after.
+ *
  * The table is replaced by a recorder so the columns and facets the list
  * builds can be read and run; each cell is then rendered for real. AppLink is
  * a plain anchor so hrefs can be read.
@@ -262,7 +264,10 @@ const SCREENSHOT_MONITOR: string =
   "oneuptime-test - High Node Memory Utilization";
 const SCREENSHOT_CLUSTER: string = "oneuptime-test";
 
-// The columns the list draws, in order.
+/*
+ * The columns the list draws, in order: Episode, the episode an alert is in
+ * (#13515), came after the Monitor column went.
+ */
 const ALERT_COLUMN_TITLES: Array<string> = [
   "Alert Number",
   "Title",
@@ -271,6 +276,7 @@ const ALERT_COLUMN_TITLES: Array<string> = [
   "Affected Resources",
   "Created",
   "Duration",
+  "Episode",
   "Labels",
   "Owners",
 ];
@@ -530,7 +536,7 @@ afterEach(() => {
 });
 
 describe("the alerts list's columns", () => {
-  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Labels and Owners", async () => {
+  test("has no Monitor column: Alert Number, Title, State, Severity, Affected Resources, Created, Duration, Episode, Labels and Owners", async () => {
     await renderTable();
 
     expect(titlesOf(modelTableColumns())).toEqual(ALERT_COLUMN_TITLES);
@@ -783,7 +789,8 @@ describe("a viewer's saved column layout", () => {
   /*
    * The ids above are what a viewer stored, so they have to be the ids the
    * old column set had: today's columns with the Monitor column back after
-   * Severity, and Affected Resources under its derived id.
+   * Severity, and Affected Resources under its derived id. The Episode
+   * column (#13515) came later, so no such layout holds it.
    */
   test("the ids a layout stored before the change are those of the list with its Monitor column", async () => {
     await renderTable();
@@ -791,6 +798,10 @@ describe("a viewer's saved column layout", () => {
     const columnsBefore: ModelTableColumns<Alert> = [];
 
     for (const current of modelTableColumns()) {
+      if (current.title === "Episode") {
+        continue;
+      }
+
       columnsBefore.push(
         current.title === "Affected Resources"
           ? withDerivedId(current)
@@ -893,6 +904,8 @@ describe("a viewer's saved column layout", () => {
       "Affected Resources",
       "Created",
       "Duration",
+      // In no stored order, as it came later (#13515): drawn after Duration.
+      "Episode",
       "Owners",
     ]);
   });
@@ -947,6 +960,7 @@ describe("the alerts list's CSV export", () => {
       "Severity",
       "Affected Resources",
       "Created",
+      "Episode",
       "Labels",
     ]);
     expect((row || "").split(",")[header.indexOf("Affected Resources")]).toBe(
