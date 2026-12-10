@@ -316,6 +316,12 @@ const SecurityBlocklistFeedViewPage: FunctionComponent<
 
   return (
     <Fragment>
+      {/*
+       * No quick-copy snippets here (#12123): firewalls send a feed's secret
+       * differently (Basic auth password, Bearer header, or URL path), and
+       * BlocklistFeedSetupCard below renders the exact firewall-specific URL,
+       * credentials or script filled in while this page stays open.
+       */}
       {isSecretShown && secret ? (
         <ShownOnceSecretModal
           title={SECRET_SHOWN_ONCE_TITLE}

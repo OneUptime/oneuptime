@@ -25,7 +25,9 @@ import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelSwitchRow from "Common/UI/Components/ModelSwitch/ModelSwitchRow";
-import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
+import ShownOnceSecretModal, {
+  getApiKeyShownOnceSnippets,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -328,6 +330,7 @@ const MasterApiKeyCard: FunctionComponent = (): ReactElement => {
           description={MasterApiKeyCopy.shownOnceDescription}
           doneButtonText={MasterApiKeyCopy.done}
           secret={shownKey}
+          snippets={getApiKeyShownOnceSnippets(shownKey)}
           onDone={() => {
             setShownKey(null);
           }}
