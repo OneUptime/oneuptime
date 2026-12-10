@@ -1628,4 +1628,40 @@ describe("the pages' ceilings", () => {
       ]);
     }
   });
+
+  /*
+   * Every page drew models, and with them typeorm's whole browser build,
+   * for its decorators: a browser build answers "typeorm" with
+   * Common/UI/TypeOrmInBrowser.ts now (#13475).
+   */
+  test("each says beside it what loading typeorm's decorators alone, not typeorm's browser build, took off it, its ceiling lowered with it (#13475)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-10: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, typeorm's decorators [^\n]*\(#13475\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // Every page: every frontend draws models.
+    expect(notes).toHaveLength(Budgets.PAGES.length);
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      // typeorm's browser build and what it brought: some 46 KiB of each page as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(40 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+  });
 });
