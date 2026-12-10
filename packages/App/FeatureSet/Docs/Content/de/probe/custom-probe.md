@@ -450,6 +450,8 @@ Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig l
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximale Anzahl ungesendeter Netzwerkgeräte-Abfrageergebnisse im Speicher der Sonde bei hoher Last, von 1 bis 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Auf `false` setzen, um weder die Warnungen und Fehler, die die Sonde protokolliert, noch die Zeitpunkte, zu denen sie OneUptime nicht erreichen konnte, noch ihre Starteinstellungen mit ihren Rückmeldungen zu senden: Diese Angaben bleiben im eigenen Log der Sonde. Siehe [Was eine Sonde bei ihrer Meldung sendet](#was-eine-sonde-bei-ihrer-meldung-sendet). |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### Netzwerk-Discovery
 
 | Variable | Standard | Was sie bewirkt |
@@ -564,6 +566,8 @@ Eine Sonde, die das Internet erreicht, prüft beim Start und alle zehn Minuten, 
 - Sie hält die Ergebnisse ihrer fehlgeschlagenen Prüfungen öffentlicher Adressen zurück, bis sie die Websites wieder erreicht, wie es die Sonden von OneUptime Cloud tun, sodass deren Monitore ihren Status behalten, statt alle auf einmal auszufallen. Eine fehlgeschlagene Prüfung fragt die Websites erneut an, sodass das Zurückhalten mit der ersten beginnt. Prüfungen privater Adressen (RFC 1918, CGNAT und IPv6-Unique-Local-Adressen, einteilige Namen, Namen, die auf `.local` oder `.internal` enden, und Namen, die in solche Adressen aufgelöst werden) werden weiterhin gemeldet, ebenso jeder Lauf von „Monitor testen“.
 
 Setzen Sie `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`, um jede fehlgeschlagene Prüfung so zu melden, wie sie ist. Eine Sonde, die seit ihrem Start keine dieser Websites erreicht hat, etwa eine in einem Netzwerk ohne Internetzugang, hält nie ein Ergebnis zurück: Sie meldet jede Prüfung so, wie sie es immer getan hat.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 Wenn mehr als eine Sonde dieselben Monitore prüft, nennt OneUptime außerdem eine Sonde, bei der fehlschlägt, was die anderen bestehen: mehr als 80 % ihrer Prüfungen von mindestens 10 Monitoren, die eine andere Sonde in den letzten 10 Minuten als erreichbar sah. „OneUptime-Zustand“ sagt das, und die Seite einer benutzerdefinierten Sonde unter **Andere Sonden**.
 

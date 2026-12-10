@@ -905,6 +905,8 @@ Schalten Sie die Zeitsynchronisierung auf dem Knoten ein, dessen Uhr falsch geht
 
 Eine globale Sonde hat das Internet erreicht und dann den Zugang verloren. Beim Start und alle zehn Minuten fragt sie bekannte Websites über HTTPS an, mit ihren eigenen Proxy-Einstellungen, und seit dem Zeitpunkt, den der Befund nennt, hat sie keine davon erreicht. Bis sie sie wieder erreicht, hält sie die Ergebnisse ihrer fehlgeschlagenen Prüfungen öffentlicher Adressen zurück, sodass deren Monitore ihren Status behalten, statt jeweils einen Vorfall zu eröffnen, und sie meldet weiterhin ihre Prüfungen privater Adressen. Ein Lauf von **Monitor testen** wird nie zurückgehalten. Stellen Sie den Weg der Sonde ins Internet wieder her: ihre Firewall-Regeln, ihren Proxy (`HTTP_PROXY`, `HTTPS_PROXY`), ihren DNS-Resolver und ihr NAT-Gateway. Eine Sonde, die die Websites seit ihrem Start nicht erreicht hat, gilt als Sonde ohne Internetzugang und meldet ihre fehlgeschlagenen Prüfungen wie zuvor. Eine Sonde, die Sie selbst betreiben, meldet sie alle mit `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Das Log der Sonde sagt, wann sie ihren Zugang verloren hat, warum, und wann sie das Internet wieder erreicht hat:
 
 :::tabs

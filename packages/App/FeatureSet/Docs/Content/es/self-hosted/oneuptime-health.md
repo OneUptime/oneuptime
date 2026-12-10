@@ -905,6 +905,8 @@ Activa la sincronización horaria en el nodo cuyo reloj va desfasado.
 
 Una sonda global llegaba a internet y luego perdió el acceso. Al arrancar, y cada diez minutos, consulta sitios conocidos por HTTPS, a través de su propia configuración de proxy, y desde la hora que indica el hallazgo no ha llegado a ninguno. Hasta que vuelva a llegar a ellos, retiene los resultados de sus comprobaciones fallidas de direcciones públicas, para que sus monitores conserven su estado en lugar de abrir cada uno un incidente, y sigue informando de sus comprobaciones de direcciones privadas. Una ejecución de **Probar monitor** nunca se retiene. Restablece la salida a internet de la sonda: sus reglas de firewall, su proxy (`HTTP_PROXY`, `HTTPS_PROXY`), su resolvedor DNS y su puerta de enlace NAT. Una sonda que no ha llegado a esos sitios desde que arrancó se considera aislada (air-gapped) e informa de sus comprobaciones fallidas como antes. Una sonda que ejecutas tú mismo las informa todas con `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 El registro de la sonda dice cuándo perdió el acceso, por qué y cuándo volvió a llegar a internet:
 
 :::tabs

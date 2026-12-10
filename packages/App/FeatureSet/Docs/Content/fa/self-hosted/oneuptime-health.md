@@ -905,6 +905,8 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 یک پراب سراسری به اینترنت رسید و سپس دسترسی‌اش را از دست داد. هنگام راه‌اندازی، و هر ده دقیقه، از راه HTTPS و با تنظیمات پراکسی خودش به چند سایت شناخته‌شده درخواست می‌فرستد، و از زمانی که یافته نام می‌برد به هیچ‌کدام از آن‌ها نرسیده است. تا وقتی دوباره به آن‌ها برسد، نتیجهٔ بررسی‌های ناموفقش روی نشانی‌های عمومی را نگه می‌دارد، پس مانیتورهای آن‌ها به‌جای اینکه هر کدام حادثه‌ای باز کنند وضعیتشان را حفظ می‌کنند، و بررسی‌هایش روی نشانی‌های خصوصی را همچنان گزارش می‌دهد. اجرای **آزمایش مانیتور** هرگز نگه داشته نمی‌شود. راه خروج پراب به اینترنت را برگردانید: قواعد فایروال، پراکسی (`HTTP_PROXY`، `HTTPS_PROXY`)، تفکیک‌گر DNS و دروازهٔ NAT آن. پرابی که از زمان راه‌اندازی به آن سایت‌ها نرسیده است ایزوله در نظر گرفته می‌شود، و بررسی‌های ناموفقش را مانند قبل گزارش می‌دهد. پرابی که خودتان اجرا می‌کنید با `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` همهٔ آن‌ها را گزارش می‌دهد.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 لاگ پراب می‌گوید چه زمانی دسترسی‌اش را از دست داد، چرا، و چه زمانی دوباره به اینترنت رسید:
 
 :::tabs
