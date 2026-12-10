@@ -2,6 +2,7 @@ import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { EventEmitter } from "events";
 import path from "path";
+import protobuf from "protobufjs";
 import zlib from "zlib";
 import {
   GRPC_INGEST_UNAVAILABLE_MESSAGE,
@@ -12,6 +13,7 @@ import LogsQueueService from "../../FeatureSet/Telemetry/Services/Queue/LogsQueu
 import MetricsQueueService from "../../FeatureSet/Telemetry/Services/Queue/MetricsQueueService";
 import ProfilesQueueService from "../../FeatureSet/Telemetry/Services/Queue/ProfilesQueueService";
 import TracesQueueService from "../../FeatureSet/Telemetry/Services/Queue/TracesQueueService";
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngest, {
@@ -23,6 +25,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
+import { RETRY_INFO_TYPE_URL } from "Common/Server/Utils/Telemetry/GoogleRpcStatus";
 import TelemetryIngestionKeyRateLimiter from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
 import ObjectID from "Common/Types/ObjectID";
 import ExceptionCode from "Common/Types/Exception/ExceptionCode";
@@ -869,8 +872,10 @@ const callExport: ExportFunction = (
  * whole HTTP/2 header block as the status metadata — including the two
  * headers the transport writes on its own (content-type, and the `date`
  * Node's http2 stamps on every response). Those are not the application's.
- * Everything else is, and handleExport passes an empty grpc.Metadata, so
- * everything else must be empty.
+ * Everything else is. handleExport refuses a credential with an empty
+ * grpc.Metadata, so there everything else must be empty; a queue that fails
+ * to admit is answered with one sanitized google.rpc.RetryInfo detail in
+ * grpc-status-details-bin and nothing else (#13588, statusDetailsOf below).
  */
 const TRANSPORT_HEADER_KEYS: ReadonlyArray<string> = ["content-type", "date"];
 
@@ -888,6 +893,95 @@ const applicationMetadata: ApplicationMetadataFunction = (
   return map;
 };
 
+/*
+ * google.rpc.Status, Any, RetryInfo and Duration, field for field from
+ * googleapis' google/rpc/status.proto, google/protobuf/any.proto,
+ * google/rpc/error_details.proto and google/protobuf/duration.proto: what an
+ * OTLP/gRPC exporter decodes grpc-status-details-bin with to find how long
+ * to wait. Written out here rather than taken from the server, so the bytes
+ * on the wire are read the way the exporter reads them.
+ */
+const STATUS_DETAILS_ROOT: protobuf.Root = protobuf.Root.fromJSON({
+  nested: {
+    Status: {
+      fields: {
+        code: { type: "int32", id: 1 },
+        message: { type: "string", id: 2 },
+        details: { rule: "repeated", type: "Any", id: 3 },
+      },
+    },
+    Any: {
+      fields: {
+        type_url: { type: "string", id: 1 },
+        value: { type: "bytes", id: 2 },
+      },
+    },
+    RetryInfo: { fields: { retry_delay: { type: "Duration", id: 1 } } },
+    Duration: {
+      fields: {
+        seconds: { type: "int64", id: 1 },
+        nanos: { type: "int32", id: 2 },
+      },
+    },
+  },
+});
+
+interface StatusDetails {
+  code: number;
+  message: string;
+  detailTypes: Array<string>;
+  retryDelaySeconds: number | null;
+}
+
+type StatusDetailsFunction = (metadata: grpc.Metadata) => StatusDetails;
+
+// The one grpc-status-details-bin of a status, decoded as an exporter does.
+const statusDetailsOf: StatusDetailsFunction = (
+  metadata: grpc.Metadata,
+): StatusDetails => {
+  const values: Array<grpc.MetadataValue> = metadata.get(
+    "grpc-status-details-bin",
+  );
+  expect(values).toHaveLength(1);
+  expect(Buffer.isBuffer(values[0])).toBe(true);
+
+  const StatusType: protobuf.Type = STATUS_DETAILS_ROOT.lookupType("Status");
+  const status: {
+    code?: number;
+    message?: string;
+    details?: Array<{ type_url: string; value: Uint8Array }>;
+  } = StatusType.toObject(StatusType.decode(values[0] as Buffer), {
+    longs: Number,
+    defaults: true,
+  });
+  const details: Array<{ type_url: string; value: Uint8Array }> =
+    status.details ?? [];
+  const retryInfo: { type_url: string; value: Uint8Array } | undefined =
+    details.find((detail: { type_url: string }): boolean => {
+      return detail.type_url === RETRY_INFO_TYPE_URL;
+    });
+  let retryDelaySeconds: number | null = null;
+
+  if (retryInfo) {
+    const RetryInfoType: protobuf.Type =
+      STATUS_DETAILS_ROOT.lookupType("RetryInfo");
+    const decoded: { retry_delay?: { seconds?: number } } =
+      RetryInfoType.toObject(RetryInfoType.decode(retryInfo.value), {
+        longs: Number,
+      });
+    retryDelaySeconds = decoded.retry_delay?.seconds ?? null;
+  }
+
+  return {
+    code: status.code ?? 0,
+    message: status.message ?? "",
+    detailTypes: details.map((detail: { type_url: string }): string => {
+      return detail.type_url;
+    }),
+    retryDelaySeconds,
+  };
+};
+
 type IsRetryableFunction = (code: grpc.status) => boolean;
 
 const isRetryableForOtlpExporter: IsRetryableFunction = (
@@ -897,9 +991,33 @@ const isRetryableForOtlpExporter: IsRetryableFunction = (
 };
 
 /*
+ * The bytes of a binary (-bin) trailer or header, as text. JSON.stringify
+ * writes a Buffer as a list of numbers, where a token inside it would not
+ * show; a status that carries grpc-status-details-bin (#13588) needs its
+ * bytes read as the words they may hold.
+ */
+type BinaryMetadataTextFunction = (
+  metadata: grpc.Metadata | null | undefined,
+) => string;
+
+const binaryMetadataText: BinaryMetadataTextFunction = (
+  metadata: grpc.Metadata | null | undefined,
+): string => {
+  return Object.values(metadata?.getMap() ?? {})
+    .filter((value: grpc.MetadataValue): boolean => {
+      return Buffer.isBuffer(value);
+    })
+    .map((value: grpc.MetadataValue): string => {
+      return (value as Buffer).toString("utf8");
+    })
+    .join("\n");
+};
+
+/*
  * Everything the client can observe about a call besides the payload, as
- * one string: details, the formatted error message, the status trailers and
- * any response headers. A token anywhere in here reached the exporter.
+ * one string: details, the formatted error message, the status trailers
+ * (binary ones read as text too) and any response headers. A token anywhere
+ * in here reached the exporter.
  */
 type ObservableTextFunction = (outcome: ExportOutcome) => string;
 
@@ -913,6 +1031,9 @@ const clientObservableText: ObservableTextFunction = (
     JSON.stringify(outcome.status.metadata.toJSON()),
     JSON.stringify(outcome.error?.metadata?.toJSON() ?? {}),
     JSON.stringify(outcome.headers?.toJSON() ?? {}),
+    binaryMetadataText(outcome.status.metadata),
+    binaryMetadataText(outcome.error?.metadata),
+    binaryMetadataText(outcome.headers),
   ].join("\n");
 };
 
@@ -1546,7 +1667,22 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       expect(outcome.response).toBeUndefined();
       expect(outcome.error?.code).toBe(grpc.status.UNAVAILABLE);
       expect(outcome.error?.details).toBe(QUEUE_UNAVAILABLE_DETAILS);
-      expect(applicationMetadata(outcome.status.metadata)).toEqual({});
+      /*
+       * Beyond the transport's own headers, the trailers carry one thing:
+       * the google.rpc.Status that tells the exporter how long to wait
+       * (#13588), as an HTTP ingest 503's Retry-After does. It holds the
+       * fixed sentence and a RetryInfo delay, and nothing of the backend
+       * error or the request.
+       */
+      expect(Object.keys(applicationMetadata(outcome.status.metadata))).toEqual(
+        ["grpc-status-details-bin"],
+      );
+      expect(statusDetailsOf(outcome.status.metadata)).toEqual({
+        code: grpc.status.UNAVAILABLE,
+        message: QUEUE_UNAVAILABLE_DETAILS,
+        detailTypes: [RETRY_INFO_TYPE_URL],
+        retryDelaySeconds: QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
       expect(isRetryableForOtlpExporter(outcome.error!.code)).toBe(true);
       expect(clientObservableText(outcome)).not.toContain(
         "redis-backend-detail-must-not-leak",
