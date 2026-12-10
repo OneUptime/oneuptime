@@ -120,16 +120,22 @@ export enum AiRemediationGitOpsLastingFixTriggerReason {
   ControllerPutBack = "controller-put-back",
 }
 
-// Whether the lasting GitOps PR was enqueued directly or proposed for one-click approval.
+/*
+ * Whether the lasting GitOps PR was enqueued directly or proposed for
+ * one-click approval - or proposed, and withdrawn once the fix was rolled
+ * back (#13507): its change is not one to keep, and the feed says so.
+ */
 export enum AiRemediationGitOpsLastingFixStatus {
   Enqueued = "enqueued",
   Proposed = "proposed",
+  Withdrawn = "withdrawn",
 }
 
 /*
  * Lasting GitOps PR link recorded on a kubectl command in commandPlan when
  * GitOpsLastingFixTrigger resolves the owning GitOps repository and either
- * enqueues the Code task or proposes it for one-click approval on the card.
+ * enqueues the Code task or proposes it for one-click approval on the card,
+ * and withdraws that proposal when the fix is rolled back.
  */
 export interface AiRemediationGitOpsLastingFix {
   status: AiRemediationGitOpsLastingFixStatus;
