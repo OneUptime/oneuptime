@@ -2176,6 +2176,7 @@ describe("what makes Firehose send a batch again", () => {
       requestId,
       errorMessage: STREAM_QUEUE_UNAVAILABLE_MESSAGE,
     });
+    expect(first.headers["retry-after"]).toBe("5");
     expect(metricJobs).toHaveLength(0);
 
     queueFails = false;
@@ -2567,7 +2568,7 @@ describe("while OneUptime catches up on a project (#12291)", () => {
     }
   });
 
-  test("a queue that cannot take it is still 503, as before", async () => {
+  test("a queue that cannot take it is still 503 with QueueUnavailable Retry-After", async () => {
     queueFails = true;
 
     const reply: FirehoseReply = await deliver({ records: metricRecords() });
@@ -2576,7 +2577,7 @@ describe("while OneUptime catches up on a project (#12291)", () => {
       status: 503,
       errorMessage: STREAM_QUEUE_UNAVAILABLE_MESSAGE,
     });
-    expect(reply.headers["retry-after"]).toBeUndefined();
+    expect(reply.headers["retry-after"]).toBe("5");
     expect(logger.warn).toHaveBeenCalled();
   });
 });

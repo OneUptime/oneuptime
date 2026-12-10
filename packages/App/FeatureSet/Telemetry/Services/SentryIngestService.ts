@@ -32,8 +32,9 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * Answered as Sentry answers: 200 with the event's {"id"}, 400 with a
  * {"detail"} for a body that is not an envelope or an event, 413 for one
  * whose JSON holds more than COMPATIBLE_JSON_MAX_VALUES values (counted
- * before it is parsed) - the SDK drops either - and 503 when the queue
- * cannot take it. While OneUptime catches up, a request is 429 with a
+ * before it is parsed) - the SDK drops either - and 503 with a Retry-After
+ * when the queue cannot take it (#13079). While OneUptime catches up, a
+ * request is 429 with a
  * Retry-After, for which the SDK pauses: before its body is read when
  * every signal it may carry is refused (TelemetryIngestRouteOptions), and
  * before any of it is queued when one it holds is (#12291). An
@@ -174,8 +175,12 @@ export default class SentryIngestService {
       return;
     }
 
-    if (!res.headersSent) {
-      res.status(failure.statusCode).json({ detail: failure.message });
-    }
+    CompatibleIngestFailureMapper.answerFailure(
+      res,
+      failure,
+      (response: ExpressResponse, mapped: CompatibleIngestFailure): void => {
+        response.status(mapped.statusCode).json({ detail: mapped.message });
+      },
+    );
   }
 }

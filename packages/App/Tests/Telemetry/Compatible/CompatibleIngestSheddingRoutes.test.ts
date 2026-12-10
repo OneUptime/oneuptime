@@ -1,3 +1,4 @@
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
@@ -869,7 +870,7 @@ describe("Splunk HEC: refused before its body is read when every signal it may c
     expect(decidedAtQueue).toEqual([true, true]);
   });
 
-  test("a queue that cannot take it for another reason is still HEC's Server is busy, without a Retry-After, and logged", async () => {
+  test("a queue that cannot take it for another reason is still HEC's Server is busy, with QueueUnavailable's Retry-After, and logged", async () => {
     queueError = new Error("down");
 
     const response: RouteResponse = await send(url(hec("/event")), {
@@ -878,7 +879,9 @@ describe("Splunk HEC: refused before its body is read when every signal it may c
     });
 
     expect(response.status).toBe(503);
-    expect(response.headers.get("retry-after")).toBeNull();
+    expect(response.headers.get("retry-after")).toBe(
+      String(QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS),
+    );
     expect(response.json()).toEqual(SERVER_BUSY);
     expect(errorsLogged()).toBeGreaterThan(0);
     expect(recordRefusal).not.toHaveBeenCalled();

@@ -376,7 +376,7 @@ describe("the Agent's APM intake: /api/v0.2/traces", () => {
     expect(jobs).toHaveLength(0);
   });
 
-  test("a queue that cannot take it is a 503, which the Agent retries", async () => {
+  test("a queue that cannot take it is a 503 with Retry-After, which the Agent retries", async () => {
     queue["addTraceIngestJob"]!.mockRejectedValue(new Error("redis down"));
 
     const response: RouteResponse = await send(datadog("/api/v0.2/traces"), {
@@ -385,6 +385,7 @@ describe("the Agent's APM intake: /api/v0.2/traces", () => {
     });
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
   });
 
   test("shows in OneUptime's ingest metrics as traces on the datadog surface, its payload as received", async () => {

@@ -228,20 +228,22 @@ export default class SplunkHecIngestService {
       return;
     }
 
-    if (res.headersSent) {
-      return;
-    }
+    CompatibleIngestFailureMapper.answerFailure(
+      res,
+      failure,
+      (response: ExpressResponse, mapped: CompatibleIngestFailure): void => {
+        if (mapped.statusCode === 503) {
+          SplunkHecIngestService.answer(response, "serverBusy");
+          return;
+        }
 
-    if (failure.statusCode === 503) {
-      SplunkHecIngestService.answer(res, "serverBusy");
-      return;
-    }
-
-    // A body it cannot read: HEC's "Invalid data format", with why.
-    res.status(failure.statusCode).json({
-      text: failure.message,
-      code: HEC_RESPONSES.invalidDataFormat.code,
-    });
+        // A body it cannot read: HEC's "Invalid data format", with why.
+        response.status(mapped.statusCode).json({
+          text: mapped.message,
+          code: HEC_RESPONSES.invalidDataFormat.code,
+        });
+      },
+    );
   }
 
   private static answer(
