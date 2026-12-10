@@ -296,6 +296,48 @@ describe("diagnose.sh --json (#12821)", () => {
     ]);
   });
 
+  test("the OTLP over gRPC port check's findings keep their stable ids (#13104)", () => {
+    const cluster = healthyCluster();
+
+    cluster.services = [
+      {
+        apiVersion: "v1",
+        kind: "Service",
+        metadata: { name: "oneuptime-nginx", namespace: "oneuptime" },
+        spec: {
+          type: "ClusterIP",
+          ports: [
+            { name: "oneuptime-http", port: 80 },
+            { name: "otlp-grpc", port: 4317 },
+          ],
+        },
+      },
+    ];
+    cluster.exec.push({
+      pod: "^oneuptime-app-",
+      command: "otlpGrpcModule",
+      stdout:
+        "warn|otlp-grpc-unreachable|nginx|Nothing answers OTLP over gRPC at oneuptime-nginx:4317, which the Service oneuptime-nginx publishes as nginx.ports.otlpGrpc (ECONNREFUSED): exporters that send OTLP over gRPC get nothing through.|Check that the gateway pods are running.\n",
+    });
+
+    const result = runDiagnose(cluster, ["--json"]);
+    const report = reportOf(result);
+
+    expect(result.status).toBe(0);
+    expect(report.findings).toEqual([
+      {
+        id: "otlp-grpc-unreachable",
+        level: "warn",
+        source: "host",
+        component: "nginx",
+        title:
+          "Nothing answers OTLP over gRPC at oneuptime-nginx:4317, which the Service oneuptime-nginx publishes as nginx.ports.otlpGrpc (ECONNREFUSED): exporters that send OTLP over gRPC get nothing through.",
+        fix: "Check that the gateway pods are running.",
+        details: [],
+      },
+    ]);
+  });
+
   test("a run that cannot start is one JSON document too, saying why", () => {
     const result = runDiagnose(healthyCluster(), ["--json"], {
       kubectl: false,
@@ -377,6 +419,9 @@ describe("diagnose.sh --json (#12821)", () => {
         "$id",
         // OneUptime's address check (#12976): its fix, warn and info, with their own ids.
         "$id",
+        "$id",
+        "$id",
+        // The gateway's OTLP over gRPC port check (#13104): warn and fix, with OtlpGrpcCheck.js's ids.
         "$id",
         "$id",
       ]);
