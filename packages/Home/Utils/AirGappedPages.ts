@@ -2074,7 +2074,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "mirror",
           title: "Mirror the images",
           description:
-            "Copy each image into your registry, and pin the ones that track `release`, such as `aiAgent.image.tag`.",
+            "Copy each image into your registry, and pin the ones that track `release`, such as `cost.agent.image.tag`.",
         },
         {
           key: "values",
