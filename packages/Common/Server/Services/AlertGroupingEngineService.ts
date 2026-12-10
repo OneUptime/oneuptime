@@ -1184,8 +1184,9 @@ class AlertGroupingEngineServiceClass {
             : { isFlapping: false, enteredFlapping: false };
 
         /*
-         * Its add was refused: the alerts that waited are in the episode,
-         * and this one stays where it is, grouped into none (#13596).
+         * Its add was refused, and the episode was kept: it holds the
+         * alerts that waited, or this one, put in it by hand meanwhile.
+         * This one stays where it is, grouped into none (#13596).
          */
         if (!openedEpisode.isAlertAdded) {
           return { grouped: false };

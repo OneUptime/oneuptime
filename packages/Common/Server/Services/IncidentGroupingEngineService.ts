@@ -1119,8 +1119,9 @@ class IncidentGroupingEngineServiceClass {
       if (openedEpisode && openedEpisode.episode.id) {
         /*
          * No incident joined it, and it was taken out again; or this one's
-         * add was refused, and the incidents that waited are in it. Either
-         * way this one stays where it is, grouped into none (#13596).
+         * add was refused, and the episode was kept: it holds the incidents
+         * that waited, or this one, put in it by hand meanwhile. Either way
+         * this one stays where it is, grouped into none (#13596).
          */
         if (openedEpisode.isTakenOut || !openedEpisode.isIncidentAdded) {
           return { grouped: false };
