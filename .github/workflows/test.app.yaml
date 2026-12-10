@@ -164,10 +164,14 @@ jobs:
       # it. By shard 4 of 10's middle each worker held 3400 to 3700 MB after
       # a full garbage collection, and on the 18.5.0 release branch one ran
       # out of its 4 GB twice, after which jest 28 waited for it until the
-      # cap (#13510). So jest (29) restarts a worker after a test file once
-      # its heap is past 2 GiB (workerIdleMemoryLimit in App's
-      # jest.config.json): no worker starts a file holding more than that,
-      # and in shard 4 none went past 3000 MB
+      # cap (#13510). Jest 29 restarts a worker after a test file once its
+      # heap is past 2 GiB (workerIdleMemoryLimit in App's jest.config.json),
+      # so no worker goes on to a file holding more than that, and one that
+      # runs out all the same fails its file ("Jest worker ran out of memory
+      # and crashed") instead of holding the job to the cap. Run as this step
+      # runs them, shards 1, 4 and 7 of 10 restarted their workers some 40
+      # times each and peaked at 2719, 3406 and 2539 MB a worker; the 3406
+      # was a file that started at 1871 MB
       # (Tests/Ops/JestWorkerHeapLimit.test.js says why 2 GiB).
       # Jest's default of three workers on this four-CPU, 16 GB runner made
       # those 4 GB a 12 GB ceiling beside ClickHouse (about 3 GB), Postgres
