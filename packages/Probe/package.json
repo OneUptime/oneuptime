@@ -34,6 +34,7 @@
     "pg": "^8.22.0",
     "ping": "^0.4.4",
     "playwright": "^1.63.0",
+    "ssh2": "^1.17.0",
     "whois-json": "^2.0.4"
   },
   "devDependencies": {
@@ -42,6 +43,7 @@
     "@types/net-snmp": "^3.23.0",
     "@types/node": "^26.1.1",
     "@types/pg": "^8.20.0",
+    "@types/ssh2": "^1.15.6",
     "@types/whois-json": "^2.0.4",
     "jest": "^28.1.0",
     "nodemon": "^3.1.14",
