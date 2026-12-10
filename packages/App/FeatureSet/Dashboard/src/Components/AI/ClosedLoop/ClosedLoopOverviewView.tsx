@@ -125,7 +125,12 @@ function getTrustLevelTone(level: AutonomyTrustLevel): PillTone {
   }
 }
 
-function getSandboxPill(mode: ClosedLoopSandboxMode): {
+/*
+ * What the project's Runners say of their sandboxes - or unknown when no
+ * Runner said, or the overview could not read them (null), which is never
+ * said to be Not configured (#13507).
+ */
+function getSandboxPill(mode: ClosedLoopSandboxMode | null): {
   tone: PillTone;
   label: string;
 } {
@@ -942,11 +947,19 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
               <dt className="text-xs font-medium text-gray-500">
                 {translator.translateText(CLOSED_LOOP_COPY.policyRulesLabel)}
               </dt>
-              <dd className="text-sm font-medium text-gray-900">
-                {translator.translatePlural(
-                  CLOSED_LOOP_COPY.policyRulesCount,
-                  data.advancedSettings.activePolicyRuleCount,
-                )}
+              <dd
+                className="text-sm font-medium text-gray-900"
+                data-testid="closed-loop-policy-rules"
+              >
+                {/* Rules that could not be counted are unknown, never none (#13507). */}
+                {data.advancedSettings.activePolicyRuleCount === null
+                  ? translator.translateText(
+                      CLOSED_LOOP_COPY.policyRulesUnknownValue,
+                    )
+                  : translator.translatePlural(
+                      CLOSED_LOOP_COPY.policyRulesCount,
+                      data.advancedSettings.activePolicyRuleCount,
+                    )}
               </dd>
             </div>
 
