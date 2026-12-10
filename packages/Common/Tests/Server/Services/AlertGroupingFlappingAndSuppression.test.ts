@@ -895,22 +895,30 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
   }
 
   interface JobSteps {
-    grouping: SpyInstance<typeof AlertGroupingEngineService.processAlert>;
+    grouping: jest.SpiedFunction<
+      typeof AlertGroupingEngineService.processAlert
+    >;
     // The engine putting the alert in an episode: grouping it again.
-    regrouping: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    paging: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    pages: SpyInstance<typeof OnCallDutyPolicyService.executePolicy>;
-    feed: SpyInstance<typeof AlertFeedService.createAlertFeedItem>;
+    regrouping: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    >;
+    paging: jest.SpiedFunction<(...args: Array<unknown>) => Promise<unknown>>;
+    pages: jest.SpiedFunction<typeof OnCallDutyPolicyService.executePolicy>;
+    feed: jest.SpiedFunction<typeof AlertFeedService.createAlertFeedItem>;
     // The alert's own notifications besides its pages.
-    channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    videoCalls: SpyInstance<typeof VideoCallRuleExecutor.startCallsForAlert>;
-    reminders: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
+    channels: jest.SpiedFunction<(...args: Array<unknown>) => Promise<unknown>>;
+    videoCalls: jest.SpiedFunction<
+      typeof VideoCallRuleExecutor.startCallsForAlert
+    >;
+    reminders: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    >;
     // Lets go of its owners' held "Alert Created" email.
-    ownersEmail: SpyInstance<
+    ownersEmail: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     >;
     // Its memberships read.
-    memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy>;
+    memberships: jest.SpiedFunction<typeof AlertEpisodeMemberService.findBy>;
   }
 
   /*
@@ -932,16 +940,17 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       });
     jest.spyOn(AlertService, "isAlertResolved").mockResolvedValue(false);
 
-    const memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy> =
-      jest
-        .spyOn(AlertEpisodeMemberService, "findBy")
-        .mockImplementation(
-          async (
-            read: FindBy<AlertEpisodeMember>,
-          ): Promise<Array<AlertEpisodeMember>> => {
-            return storedMembershipsAsRead(read);
-          },
-        );
+    const memberships: jest.SpiedFunction<
+      typeof AlertEpisodeMemberService.findBy
+    > = jest
+      .spyOn(AlertEpisodeMemberService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<AlertEpisodeMember>,
+        ): Promise<Array<AlertEpisodeMember>> => {
+          return storedMembershipsAsRead(read);
+        },
+      );
 
     // Its first steps, as the job takes them over.
     jest
@@ -959,7 +968,7 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(RunbookExecutionService, "countBy")
       .mockResolvedValue(new PositiveNumber(1) as never);
-    const ownersEmail: SpyInstance<
+    const ownersEmail: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     > = jest
       .spyOn(AlertService, "compareAndSetColumnsByIdWithoutHooks")
@@ -979,10 +988,11 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       .mockResolvedValue({ outcome: "NoRuleMatched" } as never);
 
     // The rest of its steps.
-    const channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
-      jest
-        .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
-        .mockResolvedValue([]);
+    const channels: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    > = jest
+      .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
+      .mockResolvedValue([]);
     jest
       .spyOn(alertService, "createAlertFeedAsync")
       .mockResolvedValue(undefined);
@@ -992,12 +1002,12 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(WorkspaceCreatedMessageFirst, "postHeld")
       .mockResolvedValue(undefined);
-    const videoCalls: SpyInstance<
+    const videoCalls: jest.SpiedFunction<
       typeof VideoCallRuleExecutor.startCallsForAlert
     > = jest
       .spyOn(VideoCallRuleExecutor, "startCallsForAlert")
       .mockResolvedValue(undefined);
-    const reminders: SpyInstance<
+    const reminders: jest.SpiedFunction<
       (...args: Array<unknown>) => Promise<unknown>
     > = jest
       .spyOn(alertService, "refreshReminderSchedule")
@@ -1462,14 +1472,15 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
         return member;
       };
 
-      const read: SpyInstance<typeof AlertEpisodeMemberService.findBy> = jest
-        .spyOn(AlertEpisodeMemberService, "findBy")
-        .mockResolvedValueOnce([
-          groupedBy("Notify on each alert", false),
-          groupedBy(RULE_NAME, true),
-        ])
-        .mockResolvedValueOnce([groupedBy("Notify on each alert", false)])
-        .mockResolvedValueOnce([]);
+      const read: jest.SpiedFunction<typeof AlertEpisodeMemberService.findBy> =
+        jest
+          .spyOn(AlertEpisodeMemberService, "findBy")
+          .mockResolvedValueOnce([
+            groupedBy("Notify on each alert", false),
+            groupedBy(RULE_NAME, true),
+          ])
+          .mockResolvedValueOnce([groupedBy("Notify on each alert", false)])
+          .mockResolvedValueOnce([]);
 
       const rule: AlertGroupingRule | null =
         await AlertEpisodeMemberService.findSuppressingGroupingRule({
@@ -1761,7 +1772,7 @@ describe("AlertFeedService.createAlertFeedItem: an entry its caller writes again
   });
 
   test("once the entry is in, a Slack or Microsoft Teams post that fails throws nothing", async () => {
-    const write: SpyInstance<typeof AlertFeedService.create> = jest
+    const write: jest.SpiedFunction<typeof AlertFeedService.create> = jest
       .spyOn(AlertFeedService, "create")
       .mockImplementation(
         async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
