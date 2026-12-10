@@ -6,7 +6,6 @@ import Host from "Common/Models/DatabaseModels/Host";
 import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import HostCollectionErrorCode, {
   HostCollectionErrorUtil,
@@ -99,7 +98,7 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
     title: "Bare-Metal BMC (Redfish)",
     subtitle:
       "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.",
-    icon: IconProp.CpuChip,
+    icon: IconProp.CPUChip,
     setupTitle: "Create a ReadOnly Redfish user on your BMC",
     setupCommand:
       "# In Dell iDRAC, HPE iLO, Supermicro, or Lenovo XCC:\n# 1. Enable Redfish API over HTTPS (TCP 443)\n# 2. Create a local user with the ReadOnly role",
@@ -324,13 +323,14 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         testModel.trustedIdentityFingerprint = fp;
       }
 
-      const created: HTTPResponse<HostConnectionTest> =
+      const createdTest: HostConnectionTest = (
         await ModelAPI.create<HostConnectionTest>({
           model: testModel,
           modelType: HostConnectionTest,
-        });
+        })
+      ).data as HostConnectionTest;
 
-      const createdId: ObjectID | null = created.data.id;
+      const createdId: ObjectID | null = createdTest.id;
 
       if (!createdId) {
         setIsTesting(false);
@@ -355,7 +355,8 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
                 errorMessage: true,
                 summary: true,
                 presentedIdentity: true,
-                durationInMs: true,
+                startedAt: true,
+                completedAt: true,
               },
             });
 
@@ -451,13 +452,15 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         host.trustedIdentityFingerprint = trustedFingerprint.trim();
       }
 
-      const created: HTTPResponse<Host> = await ModelAPI.create<Host>({
-        model: host,
-        modelType: Host,
-      });
+      const createdHost: Host = (
+        await ModelAPI.create<Host>({
+          model: host,
+          modelType: Host,
+        })
+      ).data as Host;
 
       setIsSaving(false);
-      props.onHostCreated?.(created.data);
+      props.onHostCreated?.(createdHost);
     } catch (err) {
       setFormError(API.getFriendlyMessage(err));
       setIsSaving(false);
@@ -827,7 +830,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           >
             <div className="text-sm font-medium text-green-700">
               Connection succeeded
-              {testResult.durationInMs ? ` (${testResult.durationInMs}ms)` : ""}
             </div>
             {summary && (
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-700">

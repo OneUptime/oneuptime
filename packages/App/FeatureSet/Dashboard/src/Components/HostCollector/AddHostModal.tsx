@@ -5,6 +5,7 @@ import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommen
 import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
 import AddAgentlessHostForm from "./AddAgentlessHostForm";
 import AddHostGuide from "./AddHostGuide";
+import BulkAddAgentlessHostsForm from "./BulkAddAgentlessHostsForm";
 
 /*
  * Add Host on the Hosts list: two simple ways to monitor a host —
@@ -31,6 +32,9 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const [mode, setMode] = useState<AddHostMode>(
     props.initialMode || "collector",
+  );
+  const [agentlessScope, setAgentlessScope] = useState<"single" | "bulk">(
+    "single",
   );
 
   return (
@@ -94,12 +98,50 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
             />
           </>
         ) : (
-          <AddAgentlessHostForm
-            onHostCreated={(host: Host) => {
-              props.onHostConnected?.(host);
-              props.onClose();
-            }}
-          />
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setAgentlessScope("single");
+                }}
+                className={
+                  agentlessScope === "single"
+                    ? "rounded-full border border-indigo-500 bg-indigo-50 px-3 py-1 font-medium text-indigo-700"
+                    : "rounded-full border border-gray-200 bg-white px-3 py-1 font-medium text-gray-600 hover:bg-gray-50"
+                }
+              >
+                Single host
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAgentlessScope("bulk");
+                }}
+                className={
+                  agentlessScope === "bulk"
+                    ? "rounded-full border border-indigo-500 bg-indigo-50 px-3 py-1 font-medium text-indigo-700"
+                    : "rounded-full border border-gray-200 bg-white px-3 py-1 font-medium text-gray-600 hover:bg-gray-50"
+                }
+              >
+                Bulk import (CSV / list)
+              </button>
+            </div>
+            {agentlessScope === "single" ? (
+              <AddAgentlessHostForm
+                onHostCreated={(host: Host) => {
+                  props.onHostConnected?.(host);
+                  props.onClose();
+                }}
+              />
+            ) : (
+              <BulkAddAgentlessHostsForm
+                onImportComplete={() => {
+                  props.onHostConnected?.(new Host());
+                }}
+              />
+            )}
+          </div>
         )}
       </div>
     </Modal>

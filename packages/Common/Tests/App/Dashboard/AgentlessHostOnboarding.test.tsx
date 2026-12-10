@@ -69,10 +69,27 @@ describe("Agentless Host Onboarding UI (#13575)", () => {
     expect(screen.getByText("Windows (WinRM / WMI)")).toBeInTheDocument();
     expect(screen.getByText("SNMP (v2c / v3)")).toBeInTheDocument();
     expect(screen.getByText("Bare-Metal BMC (Redfish)")).toBeInTheDocument();
+
+    // Switch to Bulk import (CSV / list) and preview pasted hosts.
+    const bulkBtn: HTMLElement = screen.getByRole("button", {
+      name: /Bulk import/i,
+    });
+    fireEvent.click(bulkBtn);
+    expect(
+      screen.getByTestId("bulk-add-agentless-hosts-form"),
+    ).toBeInTheDocument();
+
+    const textarea: HTMLElement = screen.getByTestId("bulk-hosts-textarea");
+    fireEvent.change(textarea, {
+      target: { value: "10.0.1.10\n10.0.1.11\n" },
+    });
+    expect(screen.getByTestId("bulk-hosts-preview")).toHaveTextContent(
+      /Ready to import: 2 hosts/i,
+    );
   });
 
   test("maps probe collection statuses to readable labels and Theme.css-safe pill classes", () => {
-    expect(getProbeStatusLabel(HostCollectionStatus.Collecting)).toBe(
+    expect(getProbeStatusLabel(HostCollectionStatus.Succeeded)).toBe(
       "Collecting",
     );
     expect(getProbeStatusLabel(HostCollectionStatus.AuthFailed)).toBe(
@@ -82,7 +99,7 @@ describe("Agentless Host Onboarding UI (#13575)", () => {
       "Paused (Untrusted identity)",
     );
     expect(
-      getProbeStatusPillClassName(HostCollectionStatus.Collecting),
+      getProbeStatusPillClassName(HostCollectionStatus.Succeeded),
     ).toContain("bg-green-50");
     expect(
       getProbeStatusPillClassName(HostCollectionStatus.AuthFailed),
