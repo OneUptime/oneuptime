@@ -1,15 +1,20 @@
 import Host from "../../../../Models/DatabaseModels/Host";
 import HostConnectionTest from "../../../../Models/DatabaseModels/HostConnectionTest";
 import HostCredentialProfile from "../../../../Models/DatabaseModels/HostCredentialProfile";
+import Probe from "../../../../Models/DatabaseModels/Probe";
+import { IsBillingEnabled } from "../../../../Server/EnvironmentConfig";
 import HostCredentialProfileService from "../../../../Server/Services/HostCredentialProfileService";
+import HostService from "../../../../Server/Services/HostService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
 import UpdateBy from "../../../../Server/Types/Database/UpdateBy";
 import HostCollectionRules, {
   HostCollectionWriteChange,
+  SavedHostCollectionState,
 } from "../../../../Server/Utils/HostCollection/HostCollectionRules";
 import { ColumnAccessControl } from "../../../../Types/BaseDatabase/AccessControl";
 import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
+import BadDataException from "../../../../Types/Exception/BadDataException";
 import HostCollectionMethod from "../../../../Types/HostCollection/HostCollectionMethod";
 import HostCollectionProtocol from "../../../../Types/HostCollection/HostCollectionProtocol";
 import HostCollectionStatus from "../../../../Types/HostCollection/HostCollectionStatus";
@@ -228,5 +233,266 @@ describe("HostCollectionRules and write-only secret metadata", () => {
     expect(postFields["collectionSettingsVersion"]).toBe(3);
     expect(postFields["nextCollectionAt"]).toBeNull();
     expect(postFields["collectionStatus"]).toBeNull();
+  });
+});
+
+/*
+ * HostService leaves a host's collection probe to these rules
+ * (getRelationsCheckedByService), so the project check skips it. They hold
+ * every probe a write names to the host's project - the project's own, or
+ * a self-hosted instance's global probe, never a OneUptime Cloud shared one
+ * - whatever the host's collection method (#13621). Before, a host its own
+ * collector reports from could name another project's probe unchecked, and
+ * show its name through the relation.
+ */
+describe("HostCollectionRules: the collection probe a write names is the host's project's", () => {
+  const PROJECT_ID: ObjectID = new ObjectID(
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+    "22222222-2222-4222-8222-222222222222",
+  );
+  const PROBE_ID: ObjectID = new ObjectID(
+    "33333333-3333-4333-8333-333333333333",
+  );
+  const HOST_ID: ObjectID = new ObjectID(
+    "44444444-4444-4444-8444-444444444444",
+  );
+  const PROFILE_ID: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+
+  const ANOTHER_PROJECTS_PROBE: string =
+    "This probe belongs to another project. Pick one of this project's probes.";
+  const NO_SUCH_PROBE: string = "The selected probe does not exist.";
+
+  type Spy = { mock: { calls: Array<Array<unknown>> } };
+
+  function probeOf(data: {
+    projectId?: ObjectID | undefined;
+    isGlobalProbe?: boolean | undefined;
+  }): Probe {
+    const probe: Probe = new Probe(PROBE_ID);
+    probe.isGlobalProbe = Boolean(data.isGlobalProbe);
+
+    if (data.projectId) {
+      probe.projectId = data.projectId;
+    }
+
+    return probe;
+  }
+
+  function stubProbe(probe: Probe | null): Spy {
+    return jest
+      .spyOn(ProbeService, "findOneById")
+      .mockResolvedValue(probe as never) as unknown as Spy;
+  }
+
+  // A host its own collector reports from, and whatever else it names.
+  function collectorHost(extra: Record<string, unknown> = {}): CreateBy<Host> {
+    const host: Host = new Host();
+    host.projectId = PROJECT_ID;
+    host.name = "app-01";
+    Object.assign(host, extra);
+
+    return { data: host, props: { tenantId: PROJECT_ID } };
+  }
+
+  function savedHost(method: HostCollectionMethod): SavedHostCollectionState {
+    return {
+      _id: HOST_ID.toString(),
+      projectId: PROJECT_ID,
+      collectionMethod: method,
+      collectionProtocol: HostCollectionProtocol.SSH,
+      collectionAddress: "10.0.1.10",
+      collectionPort: 22,
+      collectionProbeId:
+        method === HostCollectionMethod.Probe ? PROBE_ID : undefined,
+      hostCredentialProfileId:
+        method === HostCollectionMethod.Probe ? PROFILE_ID : undefined,
+      collectionSettingsVersion: 2,
+    };
+  }
+
+  function updateOf(data: Record<string, unknown>): UpdateBy<Host> {
+    return {
+      query: { _id: HOST_ID.toString() },
+      data: data,
+      limit: 1,
+      skip: 0,
+      props: { tenantId: PROJECT_ID },
+    } as unknown as UpdateBy<Host>;
+  }
+
+  async function refusalOf(promise: Promise<unknown>): Promise<string> {
+    try {
+      await promise;
+    } catch (err) {
+      expect(err).toBeInstanceOf(BadDataException);
+      return (err as Error).message;
+    }
+
+    throw new Error("Expected the write to be refused.");
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ["by its ID", { collectionProbeId: PROBE_ID }],
+    ["by the relation", { collectionProbe: new Probe(PROBE_ID) }],
+  ])(
+    "a host its own collector reports from may not name another project's probe (%s)",
+    async (_spelling: string, extra: Record<string, unknown>) => {
+      stubProbe(probeOf({ projectId: OTHER_PROJECT_ID }));
+
+      expect(
+        await refusalOf(HostCollectionRules.checkCreate(collectorHost(extra))),
+      ).toBe(ANOTHER_PROJECTS_PROBE);
+    },
+  );
+
+  test("a host its own collector reports from may not name a probe that does not exist", async () => {
+    stubProbe(null);
+
+    expect(
+      await refusalOf(
+        HostCollectionRules.checkCreate(
+          collectorHost({ collectionProbeId: PROBE_ID }),
+        ),
+      ),
+    ).toBe(NO_SUCH_PROBE);
+  });
+
+  test("a host its own collector reports from may name the project's own probe, and stays its collector's", async () => {
+    const lookup: Spy = stubProbe(probeOf({ projectId: PROJECT_ID }));
+    const createBy: CreateBy<Host> = collectorHost({
+      collectionProbe: new Probe(PROBE_ID),
+    });
+
+    expect(await HostCollectionRules.checkCreate(createBy)).toBeNull();
+    expect(lookup.mock.calls).toHaveLength(1);
+    expect(createBy.data.collectionProbeId?.toString()).toBe(
+      PROBE_ID.toString(),
+    );
+    expect(createBy.data.collectionStatus).toBeUndefined();
+    expect(createBy.data.nextCollectionAt).toBeUndefined();
+  });
+
+  test("a host that names no probe reads none", async () => {
+    const lookup: Spy = stubProbe(null);
+
+    expect(await HostCollectionRules.checkCreate(collectorHost())).toBeNull();
+    expect(lookup.mock.calls).toHaveLength(0);
+  });
+
+  test("a self-hosted instance's global probe may be named, a OneUptime Cloud shared probe may not", async () => {
+    stubProbe(probeOf({ isGlobalProbe: true }));
+
+    const createBy: CreateBy<Host> = collectorHost({
+      collectionProbeId: PROBE_ID,
+    });
+
+    if (IsBillingEnabled) {
+      expect(
+        await refusalOf(HostCollectionRules.checkCreate(createBy)),
+      ).toContain(
+        "Shared OneUptime Cloud probes never receive host credentials",
+      );
+    } else {
+      expect(await HostCollectionRules.checkCreate(createBy)).toBeNull();
+    }
+  });
+
+  test("a host collected by a probe may not name another project's probe, or one that does not exist", async () => {
+    const probeHost: () => CreateBy<Host> = (): CreateBy<Host> => {
+      return collectorHost({
+        collectionMethod: HostCollectionMethod.Probe,
+        collectionProtocol: HostCollectionProtocol.SSH,
+        collectionAddress: "10.0.1.5",
+        collectionProbeId: PROBE_ID,
+        hostCredentialProfileId: PROFILE_ID,
+      });
+    };
+
+    stubProbe(probeOf({ projectId: OTHER_PROJECT_ID }));
+    expect(await refusalOf(HostCollectionRules.checkCreate(probeHost()))).toBe(
+      ANOTHER_PROJECTS_PROBE,
+    );
+
+    jest.restoreAllMocks();
+    stubProbe(null);
+    expect(await refusalOf(HostCollectionRules.checkCreate(probeHost()))).toBe(
+      NO_SUCH_PROBE,
+    );
+  });
+
+  test.each([
+    [
+      "while the host stays on its collector",
+      HostCollectionMethod.Collector,
+      { collectionProbeId: PROBE_ID },
+    ],
+    [
+      "as the host switches back to its collector",
+      HostCollectionMethod.Probe,
+      {
+        collectionMethod: HostCollectionMethod.Collector,
+        collectionProbe: new Probe(PROBE_ID),
+      },
+    ],
+  ])(
+    "an update may not name another project's probe %s",
+    async (
+      _when: string,
+      savedMethod: HostCollectionMethod,
+      data: Record<string, unknown>,
+    ) => {
+      stubProbe(probeOf({ projectId: OTHER_PROJECT_ID }));
+
+      expect(
+        await refusalOf(
+          HostCollectionRules.checkUpdate({
+            updateBy: updateOf(data),
+            savedHosts: [savedHost(savedMethod)],
+          }),
+        ),
+      ).toBe(ANOTHER_PROJECTS_PROBE);
+    },
+  );
+
+  test("an update of a host on its collector that clears the probe reads none, and one naming the project's own is let through", async () => {
+    const lookup: Spy = stubProbe(probeOf({ projectId: PROJECT_ID }));
+
+    const cleared: Array<HostCollectionWriteChange> =
+      await HostCollectionRules.checkUpdate({
+        updateBy: updateOf({ collectionProbeId: null }),
+        savedHosts: [savedHost(HostCollectionMethod.Collector)],
+      });
+
+    expect(lookup.mock.calls).toHaveLength(0);
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]?.isProbeCollectionChanged).toBe(false);
+
+    const named: Array<HostCollectionWriteChange> =
+      await HostCollectionRules.checkUpdate({
+        updateBy: updateOf({ collectionProbeId: PROBE_ID }),
+        savedHosts: [savedHost(HostCollectionMethod.Collector)],
+      });
+
+    expect(lookup.mock.calls).toHaveLength(1);
+    expect(named).toHaveLength(1);
+    expect(named[0]?.probeId).toBeNull();
+  });
+
+  test("HostService leaves only the collection probe to these rules", () => {
+    expect(
+      (
+        HostService as unknown as {
+          getRelationsCheckedByService: () => Array<string>;
+        }
+      ).getRelationsCheckedByService(),
+    ).toEqual(["collectionProbe"]);
   });
 });
