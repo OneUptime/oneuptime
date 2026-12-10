@@ -497,7 +497,11 @@ export default abstract class Realtime {
         socket.on(
           EventName.PostmortemDocumentAwareness,
           (data: unknown): void => {
-            Realtime.handlePostmortemDocumentAwareness(socket, data);
+            Realtime.handlePostmortemDocumentAwareness(socket, data).catch(
+              (err: unknown) => {
+                logger.error(err);
+              },
+            );
           },
         );
 
@@ -2085,10 +2089,10 @@ export default abstract class Realtime {
    * others there, as the person the page is (PostmortemCollaboration
    * .applyAwareness). Never kept, never answered.
    */
-  public static handlePostmortemDocumentAwareness(
+  public static async handlePostmortemDocumentAwareness(
     socket: Socket,
     data: unknown,
-  ): void {
+  ): Promise<void> {
     const request: PostmortemDocumentAwarenessRequest | null =
       parsePostmortemDocumentAwarenessRequest(data);
 
@@ -2105,11 +2109,15 @@ export default abstract class Realtime {
       return;
     }
 
-    documents.applyAwareness({
-      socketId: socket.id,
-      membership: membership,
-      update: base64ToBytes(request.update),
-    });
+    try {
+      await documents.applyAwareness({
+        socketId: socket.id,
+        membership: membership,
+        update: base64ToBytes(request.update),
+      });
+    } catch (err) {
+      logger.error(err, { projectId: membership.tenantId } as LogAttributes);
+    }
   }
 
   // A page closed a postmortem: it leaves the room, and its cursors go.

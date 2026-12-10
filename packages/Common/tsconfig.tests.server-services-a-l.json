@@ -2,15 +2,15 @@
   /*
    * A part of tsconfig.tests.json that `npm run compile-tests`
    * (Scripts/compile-tests.js) type-checks on its own: the tests in
-   * Tests/Server/Services whose names start with A to M, and the
-   * server sources they import; a folder there goes by its name too. The
-   * other letters are tsconfig.tests.server-services-n-z.json, and
+   * Tests/Server/Services whose names start with A to L, and the server
+   * sources they import; a folder there goes by its name too. The other
+   * letters are tsconfig.tests.server-services-m-q.json and -r-z.json, and
    * tsconfig.tests.server-services.json is the whole folder, the program
    * editors and ESLint use for it. Split from tsconfig.tests.server.json on
-   * 2026-11-15 (#8631), when that part used 87% of its heap; the folder as
-   * one part used 76%. TypeScript's globs know * and ?, not ranges, so each
-   * letter is listed. Why the program is checked in parts:
-   * Scripts/compile-tests.js.
+   * 2026-11-15 (#8631), in two parts by name, and in three on 2026-12-10
+   * (#13529), when those used 80% and 83% of their heap in CI. TypeScript's
+   * globs know * and ?, not ranges, so each letter is listed. Why the
+   * program is checked in parts: Scripts/compile-tests.js.
    *
    * Everything but "include" is inherited, so these tests are held to
    * exactly the rules of the whole program.
@@ -65,10 +65,6 @@
     "Tests/Server/Services/L*.tsx",
     "Tests/Server/Services/L*/**/*.ts",
     "Tests/Server/Services/L*/**/*.tsx",
-    "Tests/Server/Services/M*.ts",
-    "Tests/Server/Services/M*.tsx",
-    "Tests/Server/Services/M*/**/*.ts",
-    "Tests/Server/Services/M*/**/*.tsx",
     // jest runs it before every test file (setupFilesAfterEnv), so the
     // global types it brings in belong to every part, not only to the one
     // whose include happens to match it.

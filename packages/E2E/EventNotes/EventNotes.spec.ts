@@ -840,8 +840,20 @@ test.describe("writing a note", () => {
     await open(page, INCIDENT_PRIVATE);
     const composer: Locator = await openComposer(page);
     const editable: Locator = composer.locator('[contenteditable="true"]');
+    const codeBlock: Locator = composer.getByTitle("Code Block");
     await page.keyboard.type("Run:");
-    await composer.getByTitle("Code Block").click();
+    await codeBlock.click();
+    /*
+     * Typed once the toolbar shows the caret in the block, as it is for
+     * anyone typing (#13143). Chromium dispatches the click's
+     * selectionchange after input already queued, so code typed at once
+     * pressed the button in its first key's render. The Tailwind runtime of
+     * the fixture's page (the product's pages link the stylesheet their
+     * build compiled) then rewrote its <style> for the button's new classes,
+     * and a node leaving the document ends Chromium's typing undo step:
+     * Ctrl+Z took back "pm ci" and left the "n".
+     */
+    await expect(codeBlock).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.type("npm ci");
 
     await page.keyboard.press("ControlOrMeta+z");

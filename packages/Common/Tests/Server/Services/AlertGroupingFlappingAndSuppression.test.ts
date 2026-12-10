@@ -1,5 +1,11 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
+import AlertEpisodeMember, {
+  AlertEpisodeMemberAddedBy,
+} from "../../../Models/DatabaseModels/AlertEpisodeMember";
+import AlertFeed, {
+  AlertFeedEventType,
+} from "../../../Models/DatabaseModels/AlertFeed";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -24,10 +30,13 @@ import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
 import AutoRemediationRuleEngineService from "../../../Server/Services/AutoRemediationRuleEngineService";
 import MonitorService from "../../../Server/Services/MonitorService";
+import OnCallDutyPolicyExecutionLogService from "../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import RunbookExecutionService from "../../../Server/Services/RunbookExecutionService";
 import RunbookRuleEngineService from "../../../Server/Services/RunbookRuleEngineService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
+import FindOneBy from "../../../Server/Types/Database/FindOneBy";
 import FindOneByID from "../../../Server/Types/Database/FindOneByID";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import AiFirstResponder from "../../../Server/Utils/AI/FirstResponder/AiFirstResponder";
@@ -35,16 +44,20 @@ import AIAlertInvestigationRunner from "../../../Server/Utils/AI/SRE/AlertInvest
 import IncidentFollowUpCheck from "../../../Server/Utils/AI/SRE/IncidentFollowUpCheck";
 import AlertOnCallRulesOnOwnerChange from "../../../Server/Utils/Alert/AlertOnCallRulesOnOwnerChange";
 import LinkedAffectedResources from "../../../Server/Utils/AffectedResources/LinkedAffectedResources";
+import CreateChainsInFlight from "../../../Server/Utils/CreateChainsInFlight";
 import { EpisodeOpenState } from "../../../Server/Utils/Episode/EpisodeMembershipLock";
+import EpisodeSingleMembershipCheck from "../../../Server/Utils/Episode/EpisodeSingleMembershipCheck";
 import CreatedNotificationHold from "../../../Server/Utils/Notification/CreatedNotificationHold";
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import RecordCreatedFollowUp from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import GroupingRuleFlappingCheck from "../../../Server/Utils/Rules/GroupingRuleFlappingCheck";
 import MonitorRuleCriteriaCache from "../../../Server/Utils/Rules/MonitorRuleCriteriaCache";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
 import VideoCallRuleExecutor from "../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
 import ChannelMembersNotAddedNotice from "../../../Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import AlertWorkspaceMessages from "../../../Server/Utils/Workspace/WorkspaceMessages/Alert";
 import WorkspaceCreatedMessageFirst from "../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import WorkspaceRuleOwnersOnCreate from "../../../Server/Utils/Workspace/WorkspaceRuleOwnersOnCreate";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -710,9 +723,10 @@ describe("AlertService: suppressAlertNotifications when grouped (#13248)", () =>
  * before its pages, or an earlier run of the job grouped it and its worker
  * stopped. Grouping then answers nothing new - its step is done, or the alert
  * is in its episode already - so the run knows the rule only from what
- * grouping kept: the alert's episode and the episode's rule, read with the
- * alert. It groups nothing again, pages nobody the rule suppressed, and its
- * feed still names the rule, not "Alert Grouping Rule".
+ * grouping kept: the alert's membership of its episode, which names the rule
+ * it matched (#13540), read with the alert. It groups nothing again, pages
+ * nobody the rule suppressed, and its feed still names the rule, not "Alert
+ * Grouping Rule".
  */
 describe("AlertService: a follow-up job run after grouping still names the rule that suppressed the alert's pages (#13529)", () => {
   const RULE_NAME: string = "Consolidate flapping alerts";
@@ -735,16 +749,34 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     (...args: Array<unknown>) => Promise<unknown>
   >;
 
+  // When its create held its owners' "Alert Created" email (CreatedNotificationHold).
+  const HELD_AT: Date = new Date("2026-12-10T09:00:00.100Z");
+  // The person who put the alert in the episode by hand (#13540).
+  const PERSON_ID: ObjectID = new ObjectID(
+    "13248000-0000-4000-8000-000000000020",
+  );
+
   // Whether grouping has put the alert in the rule's episode.
   let isGrouped: boolean = false;
+  /*
+   * Who put the alert in the rule's episode when grouping did not: a person,
+   * by hand, or a workflow - or an API key, which adds it as a workflow
+   * does, with nobody named (#13540).
+   */
+  let addedBy: "person" | "workflow" | null = null;
   // The rule's "Notify on episode instead of each alert".
   let ruleNotifiesOnEpisodeOnly: boolean = true;
 
+  function isInEpisode(): boolean {
+    return isGrouped || addedBy !== null;
+  }
+
   /*
    * The alert's row, read with the select the job reads it with
-   * (readCreatedAlertForFollowUp): once grouped, its episode and the
+   * (readCreatedAlertForFollowUp): once in the episode, its episode and the
    * episode's rule come back with the columns the select asks for, and only
-   * those, as from the database.
+   * those, as from the database. The episode is the rule's, however the
+   * alert joined it.
    */
   function storedAlertAsRead(select: JSONObject): Alert {
     const alert: Alert = new Alert(ALERT_ID);
@@ -755,7 +787,11 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     );
     alert.onCallDutyPolicies = [new OnCallDutyPolicy(POLICY_ID)];
 
-    if (!isGrouped) {
+    if (select["createdNotificationHeldAt"]) {
+      alert.createdNotificationHeldAt = HELD_AT;
+    }
+
+    if (!isInEpisode()) {
       return alert;
     }
 
@@ -793,6 +829,71 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     return alert;
   }
 
+  /*
+   * The alert's membership of the rule's episode, as the database holds it
+   * and a read returns it: the columns its select asks for, and only those.
+   * Grouping's names the rule it matched (matchedRuleId), which only
+   * OneUptime writes. A person's names no rule, and says it was added by
+   * hand and by whom. A workflow's names no rule either - a workflow cannot
+   * write one - and says nothing of how it was added: the column's default,
+   * "rule", is what its create leaves (#13540). A read whose query names the
+   * matched rule finds only the memberships that name one.
+   */
+  function storedMembershipsAsRead(
+    read: FindOneBy<AlertEpisodeMember>,
+  ): Array<AlertEpisodeMember> {
+    if (!isInEpisode()) {
+      return [];
+    }
+
+    const select: JSONObject = (read.select || {}) as JSONObject;
+    const query: JSONObject = (read.query || {}) as JSONObject;
+    const member: AlertEpisodeMember = new AlertEpisodeMember();
+
+    if (select["alertEpisodeId"]) {
+      member.alertEpisodeId = EPISODE_ID;
+    }
+
+    if (select["addedBy"]) {
+      member.addedBy =
+        addedBy === "person"
+          ? AlertEpisodeMemberAddedBy.Manual
+          : AlertEpisodeMemberAddedBy.Rule;
+    }
+
+    if (select["addedByUserId"] && addedBy === "person") {
+      member.addedByUserId = PERSON_ID;
+    }
+
+    if (!isGrouped) {
+      return "matchedRuleId" in query ? [] : [member];
+    }
+
+    if (select["matchedRuleId"]) {
+      member.matchedRuleId = RULE_ID;
+    }
+
+    const ruleSelect: JSONObject | undefined = select["matchedRule"] as
+      | JSONObject
+      | undefined;
+
+    if (ruleSelect) {
+      const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
+
+      if (ruleSelect["name"]) {
+        rule.name = RULE_NAME;
+      }
+
+      if (ruleSelect["suppressAlertNotifications"]) {
+        rule.suppressAlertNotifications = ruleNotifiesOnEpisodeOnly;
+      }
+
+      member.matchedRule = rule;
+    }
+
+    return [member];
+  }
+
   interface JobSteps {
     grouping: SpyInstance<typeof AlertGroupingEngineService.processAlert>;
     // The engine putting the alert in an episode: grouping it again.
@@ -800,16 +901,28 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     paging: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
     pages: SpyInstance<typeof OnCallDutyPolicyService.executePolicy>;
     feed: SpyInstance<typeof AlertFeedService.createAlertFeedItem>;
+    // The alert's own notifications besides its pages.
+    channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
+    videoCalls: SpyInstance<typeof VideoCallRuleExecutor.startCallsForAlert>;
+    reminders: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
+    // Lets go of its owners' held "Alert Created" email.
+    ownersEmail: SpyInstance<
+      typeof AlertService.compareAndSetColumnsByIdWithoutHooks
+    >;
+    // Its memberships read.
+    memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy>;
   }
 
   /*
    * Every step the job takes over stood in, but those under test, which run
-   * as they do: its read of the alert (from the row above), grouping, and
-   * the paging step, which pages the alert's policies or writes in its feed
-   * why it did not - the pages and the entry watched, not sent.
+   * as they do: its read of the alert (from the row above) and of its
+   * memberships, grouping, and the paging step, which pages the alert's
+   * policies or writes in its feed why it did not - the pages and the entry
+   * watched, not sent.
    */
   function standInJobSteps(): JobSteps {
     isGrouped = false;
+    addedBy = null;
     ruleNotifiesOnEpisodeOnly = true;
 
     jest
@@ -818,6 +931,17 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
         return storedAlertAsRead((read.select || {}) as JSONObject);
       });
     jest.spyOn(AlertService, "isAlertResolved").mockResolvedValue(false);
+
+    const memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy> =
+      jest
+        .spyOn(AlertEpisodeMemberService, "findBy")
+        .mockImplementation(
+          async (
+            read: FindBy<AlertEpisodeMember>,
+          ): Promise<Array<AlertEpisodeMember>> => {
+            return storedMembershipsAsRead(read);
+          },
+        );
 
     // Its first steps, as the job takes them over.
     jest
@@ -835,7 +959,9 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(RunbookExecutionService, "countBy")
       .mockResolvedValue(new PositiveNumber(1) as never);
-    jest
+    const ownersEmail: SpyInstance<
+      typeof AlertService.compareAndSetColumnsByIdWithoutHooks
+    > = jest
       .spyOn(AlertService, "compareAndSetColumnsByIdWithoutHooks")
       .mockResolvedValue(true);
     jest
@@ -853,9 +979,10 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       .mockResolvedValue({ outcome: "NoRuleMatched" } as never);
 
     // The rest of its steps.
-    jest
-      .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
-      .mockResolvedValue([]);
+    const channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
+      jest
+        .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
+        .mockResolvedValue([]);
     jest
       .spyOn(alertService, "createAlertFeedAsync")
       .mockResolvedValue(undefined);
@@ -865,10 +992,14 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(WorkspaceCreatedMessageFirst, "postHeld")
       .mockResolvedValue(undefined);
-    jest
+    const videoCalls: SpyInstance<
+      typeof VideoCallRuleExecutor.startCallsForAlert
+    > = jest
       .spyOn(VideoCallRuleExecutor, "startCallsForAlert")
       .mockResolvedValue(undefined);
-    jest
+    const reminders: SpyInstance<
+      (...args: Array<unknown>) => Promise<unknown>
+    > = jest
       .spyOn(alertService, "refreshReminderSchedule")
       .mockResolvedValue(undefined);
     jest
@@ -893,6 +1024,11 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       feed: jest
         .spyOn(AlertFeedService, "createAlertFeedItem")
         .mockResolvedValue(undefined as never),
+      channels: channels,
+      videoCalls: videoCalls,
+      reminders: reminders,
+      ownersEmail: ownersEmail,
+      memberships: memberships,
     };
   }
 
@@ -1007,5 +1143,643 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     expect(job.pages).toHaveBeenCalledTimes(1);
     expect(job.pages.mock.calls[0]![0].toString()).toBe(POLICY_ID.toString());
     expect(suppressionNotes(job)).toEqual([]);
+  });
+
+  /*
+   * AN ALERT A PERSON OR A WORKFLOW PUT IN THE RULE'S EPISODE BEFORE IT WAS
+   * GROUPED (#13540).
+   *
+   * A rule set to notify on the episode instead of each alert skips an
+   * alert's own pages when it groups the alert. A person, an API key or a
+   * workflow can put the alert in such a rule's episode first: a workflow
+   * that runs as the alert is created, before the server that made it gets
+   * to grouping, or anybody, in the lease the job waits out once that server
+   * stopped. The server that made it pages it then - grouping finds it in its
+   * episode, and the rule did not put it there. The job read the rule from
+   * the alert's episode, so when it ran again - taking over from that server,
+   * or after its own first run stopped - it skipped the alert's pages, and its
+   * feed said the rule had grouped it. Nobody was paged for it: the episode's
+   * own pages went out when the episode opened. Only a membership grouping
+   * made names the rule it matched, and the job reads that.
+   */
+  describe("put in the rule's episode by a person or a workflow, not by grouping (#13540)", () => {
+    /*
+     * The grouping engine as it runs, in a project whose one rule matches
+     * every alert and that allows an alert in only one episode: the alert's
+     * memberships say which episode holds it (findHoldingEpisodeId), as for
+     * any alert put in one since it was created.
+     */
+    function runGroupingEngine(job: JobSteps): void {
+      job.regrouping.mockRestore();
+      stubMutex();
+
+      const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
+      rule.name = RULE_NAME;
+      rule.suppressAlertNotifications = ruleNotifiesOnEpisodeOnly;
+
+      jest
+        .spyOn(RuleSetCache, "findEnabledRules")
+        .mockImplementation((async (read: {
+          service: unknown;
+        }): Promise<Array<AlertGroupingRule>> => {
+          return read.service === AlertGroupingRuleService ? [rule] : [];
+        }) as never);
+      jest.spyOn(EpisodeSingleMembershipCheck, "isOn").mockResolvedValue(true);
+      jest
+        .spyOn(AlertEpisodeMemberService, "findOneBy")
+        .mockImplementation(
+          async (
+            read: FindOneBy<AlertEpisodeMember>,
+          ): Promise<AlertEpisodeMember | null> => {
+            return storedMembershipsAsRead(read)[0] || null;
+          },
+        );
+    }
+
+    // Where the alert is made, the steps that run there and not in its job.
+    function standInFirstStepsWhereMade(): void {
+      jest
+        .spyOn(alertService, "handleAlertStateChangeAsync")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(alertService, "addMonitorCreateAdditions")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(AlertOnCallRulesOnOwnerChange, "waitForOwnersOfCreate")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(RunbookRuleEngineService, "applyRulesToAlert")
+        .mockResolvedValue(undefined as never);
+      jest
+        .spyOn(WorkspaceRuleOwnersOnCreate, "waitForOwnersOfCreate")
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(WorkspaceCreatedMessageFirst, "hold")
+        .mockResolvedValue(undefined);
+    }
+
+    // Its policy paged, and nothing in its feed says a rule skipped it.
+    function expectPaged(job: JobSteps): void {
+      expect(job.pages).toHaveBeenCalledTimes(1);
+      expect(job.pages.mock.calls[0]![0].toString()).toBe(POLICY_ID.toString());
+      expect(suppressionNotes(job)).toEqual([]);
+    }
+
+    test("the server that made it pages it: grouping finds it in the episode, and the rule did not put it there", async () => {
+      const job: JobSteps = standInJobSteps();
+      runGroupingEngine(job);
+      standInFirstStepsWhereMade();
+
+      // A workflow put it in the rule's episode as it was created.
+      addedBy = "workflow";
+
+      // As its create wrote it: in no episode, which a create cannot give.
+      const alert: Alert = storedAlertAsRead({});
+      const onCreate: OnCreate<Alert> = {
+        createBy: { data: alert, props: { isRoot: true } },
+        carryForward: { startingStage: StartingStage.Open },
+      };
+
+      await (
+        AlertService as unknown as {
+          onCreateSuccess: (
+            onCreate: OnCreate<Alert>,
+            createdItem: Alert,
+          ) => Promise<Alert>;
+        }
+      ).onCreateSuccess(onCreate, alert);
+
+      expect(await CreateChainsInFlight.waitForAll(4000)).toBe(true);
+
+      expect(job.grouping).toHaveBeenCalledTimes(1);
+      await expect(job.grouping.mock.results[0]!.value).resolves.toEqual({
+        grouped: true,
+        episodeId: EPISODE_ID,
+      });
+      expectPaged(job);
+    });
+
+    test.each(["person", "workflow"] as const)(
+      "REGRESSION: taking over from the server that made it, the job pages an alert a %s put in the episode, as that server did, and tells its owners and channels",
+      async (who: "person" | "workflow") => {
+        const job: JobSteps = standInJobSteps();
+        addedBy = who;
+
+        await AlertService.runCreatedFollowUpJob({
+          alertId: ALERT_ID,
+          context: CONTEXT,
+          isTakeOver: true,
+          steps: new CreatedFollowUpSteps(),
+        });
+
+        // Grouping finds it in its episode, and puts it in no other.
+        await expect(job.grouping.mock.results[0]!.value).resolves.toEqual({
+          grouped: true,
+          episodeId: EPISODE_ID,
+        });
+        expect(job.regrouping).not.toHaveBeenCalled();
+
+        expectPaged(job);
+
+        // Its owners' "Alert Created" email goes out: it is let go unsent.
+        expect(job.ownersEmail).toHaveBeenCalledTimes(1);
+        expect(job.ownersEmail.mock.calls[0]![0].data).toEqual({
+          isOwnerNotifiedOfAlertCreation: false,
+          createdNotificationHeldAt: null,
+        });
+
+        // And its own channels, video calls and reminders.
+        expect(job.channels).toHaveBeenCalledTimes(1);
+        expect(job.videoCalls).toHaveBeenCalledTimes(1);
+        expect(job.reminders).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test("REGRESSION: put there while the job's first run was under way, before its grouping step, it is paged when the job runs again", async () => {
+      const job: JobSteps = standInJobSteps();
+      runGroupingEngine(job);
+
+      // A workflow puts it in the rule's episode as the job adds its labels.
+      jest
+        .spyOn(AlertLabelRuleEngineService, "applyRulesToAlert")
+        .mockImplementation((async (): Promise<void> => {
+          addedBy = "workflow";
+        }) as never);
+      // Its first run stops at its pages: the worker running it stopped.
+      job.paging.mockRejectedValueOnce(new Error("The worker stopped"));
+
+      const saved: Array<CreatedFollowUpProgress> = [];
+      const save: (progress: CreatedFollowUpProgress) => Promise<void> = async (
+        progress: CreatedFollowUpProgress,
+      ): Promise<void> => {
+        saved.push(progress);
+      };
+
+      await expect(
+        AlertService.runCreatedFollowUpJob({
+          alertId: ALERT_ID,
+          context: CONTEXT,
+          isTakeOver: true,
+          steps: new CreatedFollowUpSteps({ save: save }),
+        }),
+      ).rejects.toThrow("The worker stopped");
+
+      /*
+       * Its grouping found it in the episode, which the rule did not put it
+       * in: the first run went to page it, skipping nothing.
+       */
+      await expect(job.grouping.mock.results[0]!.value).resolves.toEqual({
+        grouped: true,
+        episodeId: EPISODE_ID,
+      });
+      expect(job.paging.mock.calls[0]![3]).toBeUndefined();
+
+      const progress: CreatedFollowUpProgress = saved[saved.length - 1]!;
+      expect(progress.done).toContain("grouping");
+      expect(progress.done).not.toContain("paging");
+
+      // Run again, from its pages, it pages it all the same.
+      await AlertService.runCreatedFollowUpJob({
+        alertId: ALERT_ID,
+        context: CONTEXT,
+        isTakeOver: true,
+        steps: new CreatedFollowUpSteps({ progress: progress, save: save }),
+      });
+
+      expect(job.grouping).toHaveBeenCalledTimes(1);
+      expect(job.paging).toHaveBeenCalledTimes(2);
+      expect(job.paging.mock.calls[1]![3]).toBeUndefined();
+      expectPaged(job);
+    });
+
+    /*
+     * The rest of its steps, in the job the server that made it handed them
+     * to: its channels, its "Alert Created" posted to them, its video calls
+     * and its reminders - each skipped only when grouping put it in the
+     * episode, as that server skipped its pages.
+     */
+    function runRestOfItsSteps(): Promise<void> {
+      // Its "Alert Created" entry written as the job writes it.
+      jest.spyOn(alertService, "createAlertFeedAsync").mockRestore();
+      jest.spyOn(LinkedAffectedResources, "readForAlert").mockResolvedValue([]);
+      jest
+        .spyOn(AlertWorkspaceMessages, "getAlertCreateMessageBlocks")
+        .mockResolvedValue([]);
+
+      return AlertService.runCreatedFollowUpJob({
+        alertId: ALERT_ID,
+        context: CONTEXT,
+        isTakeOver: false,
+        steps: new CreatedFollowUpSteps(),
+      });
+    }
+
+    // Its "Alert Created" entry, as the job wrote it.
+    function alertCreatedEntry(
+      job: JobSteps,
+    ): Parameters<typeof AlertFeedService.createAlertFeedItem>[0] {
+      const entries: Array<
+        Parameters<typeof AlertFeedService.createAlertFeedItem>[0]
+      > = job.feed.mock.calls
+        .map(
+          (call: Parameters<typeof AlertFeedService.createAlertFeedItem>) => {
+            return call[0];
+          },
+        )
+        .filter(
+          (
+            entry: Parameters<typeof AlertFeedService.createAlertFeedItem>[0],
+          ) => {
+            return entry.alertFeedEventType === AlertFeedEventType.AlertCreated;
+          },
+        );
+
+      expect(entries).toHaveLength(1);
+
+      return entries[0]!;
+    }
+
+    test.each(["person", "workflow"] as const)(
+      "REGRESSION: handed over by the server that made it, which paged it, the job opens its channels and posts Alert Created to them for an alert a %s put in the episode",
+      async (who: "person" | "workflow") => {
+        const job: JobSteps = standInJobSteps();
+        addedBy = who;
+
+        await runRestOfItsSteps();
+
+        expect(job.channels).toHaveBeenCalledTimes(1);
+        expect(alertCreatedEntry(job).workspaceNotification).toEqual(
+          expect.objectContaining({ sendWorkspaceNotification: true }),
+        );
+        expect(job.videoCalls).toHaveBeenCalledTimes(1);
+        expect(job.reminders).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test("handed over for an alert grouping put in the episode, the job opens no channel and posts Alert Created to none, as its pages were skipped", async () => {
+      const job: JobSteps = standInJobSteps();
+      isGrouped = true;
+
+      await runRestOfItsSteps();
+
+      expect(job.channels).not.toHaveBeenCalled();
+      expect(alertCreatedEntry(job).workspaceNotification).toBeUndefined();
+      expect(job.videoCalls).not.toHaveBeenCalled();
+      expect(job.reminders).not.toHaveBeenCalled();
+    });
+
+    test("an alert in no episode was grouped into none: its job reads none of its memberships, and pages it", async () => {
+      const job: JobSteps = standInJobSteps();
+      job.grouping.mockResolvedValue({ grouped: false });
+
+      await AlertService.runCreatedFollowUpJob({
+        alertId: ALERT_ID,
+        context: CONTEXT,
+        isTakeOver: true,
+        steps: new CreatedFollowUpSteps(),
+      });
+
+      expect(job.memberships).not.toHaveBeenCalled();
+      expectPaged(job);
+    });
+
+    test("the rule is read from the memberships grouping made: the first whose rule notifies on the episode instead of each alert, or none", async () => {
+      const groupedBy: (
+        ruleName: string,
+        notifiesOnEpisodeOnly: boolean,
+      ) => AlertEpisodeMember = (
+        ruleName: string,
+        notifiesOnEpisodeOnly: boolean,
+      ): AlertEpisodeMember => {
+        const rule: AlertGroupingRule = new AlertGroupingRule(
+          ObjectID.generate(),
+        );
+        rule.name = ruleName;
+        rule.suppressAlertNotifications = notifiesOnEpisodeOnly;
+
+        const member: AlertEpisodeMember = new AlertEpisodeMember();
+        member.matchedRule = rule;
+        return member;
+      };
+
+      const read: SpyInstance<typeof AlertEpisodeMemberService.findBy> = jest
+        .spyOn(AlertEpisodeMemberService, "findBy")
+        .mockResolvedValueOnce([
+          groupedBy("Notify on each alert", false),
+          groupedBy(RULE_NAME, true),
+        ])
+        .mockResolvedValueOnce([groupedBy("Notify on each alert", false)])
+        .mockResolvedValueOnce([]);
+
+      const rule: AlertGroupingRule | null =
+        await AlertEpisodeMemberService.findSuppressingGroupingRule({
+          projectId: PROJECT_ID,
+          alertId: ALERT_ID,
+        });
+
+      expect(rule?.name).toBe(RULE_NAME);
+
+      for (let none: number = 0; none < 2; none++) {
+        await expect(
+          AlertEpisodeMemberService.findSuppressingGroupingRule({
+            projectId: PROJECT_ID,
+            alertId: ALERT_ID,
+          }),
+        ).resolves.toBeNull();
+      }
+
+      /*
+       * Only this alert's memberships, and only those that name the rule
+       * they matched: grouping's. A person's, an API key's and a workflow's
+       * name none.
+       */
+      const query: Record<string, unknown> = read.mock.calls[0]![0]
+        .query as Record<string, unknown>;
+
+      expect(query["projectId"]).toEqual(PROJECT_ID);
+      expect(query["alertId"]).toEqual(ALERT_ID);
+      expect(
+        (
+          query["matchedRuleId"] as { getSql: (alias: string) => string }
+        ).getSql("COLUMN"),
+      ).toBe("(COLUMN IS NOT NULL)");
+      expect(read.mock.calls[0]![0].props).toEqual({ isRoot: true });
+    });
+  });
+
+  /*
+   * ITS FEED SAYS ONCE THAT THE RULE SKIPPED ITS PAGES, HOWEVER ITS RUNS
+   * STOP (#13540).
+   *
+   * Paging claims the start of the alert's on-call policies
+   * (OnCallPoliciesStart), then writes the entry that says the rule skipped
+   * its pages. A run that found the start claimed wrote no entry: it took
+   * the claim to mean the entry was in. A run that stopped between the two -
+   * the job's own, or the server's that made the alert - or whose write
+   * failed left the alert's feed without it for good, and nobody could tell
+   * from it why nobody was paged.
+   */
+  describe("the entry that says the rule skipped its pages (#13540)", () => {
+    // Whether the alert's on-call start is claimed, as its row holds it.
+    let marked: boolean = false;
+    // The alert's feed, as the database holds it.
+    let feedRows: Array<AlertFeed> = [];
+    // How many of the next writes to the alert's feed fail.
+    let writesToFail: number = 0;
+
+    /*
+     * The feed read as the database reads it: the alert's entries of the
+     * kind asked for, whose text has what the query looks for in it (the
+     * `%...%` of its case-insensitive LIKE).
+     */
+    function feedRowsAsRead(read: FindOneBy<AlertFeed>): Array<AlertFeed> {
+      const query: Record<string, unknown> = read.query as Record<
+        string,
+        unknown
+      >;
+      const textFilter: { objectLiteralParameters?: JSONObject } | undefined =
+        query["feedInfoInMarkdown"] as
+          | { objectLiteralParameters?: JSONObject }
+          | undefined;
+      const lookedFor: Array<string> = Object.values(
+        textFilter?.objectLiteralParameters || {},
+      ).map((pattern: unknown): string => {
+        return String(pattern).replace(/^%|%$/g, "");
+      });
+
+      return feedRows.filter((row: AlertFeed): boolean => {
+        return (
+          row.alertId?.toString() === String(query["alertId"]) &&
+          (!query["alertFeedEventType"] ||
+            row.alertFeedEventType === query["alertFeedEventType"]) &&
+          lookedFor.every((text: string): boolean => {
+            return (row.feedInfoInMarkdown || "").toLowerCase().includes(text);
+          })
+        );
+      });
+    }
+
+    /*
+     * The paging step as it runs: its start claimed only while unclaimed,
+     * nobody paged before, and its entry written as the feed writes it,
+     * into the feed above. The rule groups the alert into its episode and
+     * notifies on the episode instead of each alert.
+     */
+    function standInPagingAndFeed(job: JobSteps): void {
+      isGrouped = true;
+      marked = false;
+      feedRows = [];
+      writesToFail = 0;
+
+      job.feed.mockRestore();
+
+      jest
+        .spyOn(alertService, "claimOnCallPoliciesStart")
+        .mockImplementation(async (): Promise<boolean> => {
+          if (marked) {
+            return false;
+          }
+
+          marked = true;
+          return true;
+        });
+      jest
+        .spyOn(OnCallDutyPolicyExecutionLogService, "findBy")
+        .mockResolvedValue([]);
+      jest
+        .spyOn(AlertFeedService, "create")
+        .mockImplementation(
+          async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
+            if (writesToFail > 0) {
+              writesToFail--;
+              throw new Error("The database is gone");
+            }
+
+            feedRows.push(createBy.data);
+            return createBy.data;
+          },
+        );
+      jest
+        .spyOn(AlertFeedService, "findOneBy")
+        .mockImplementation(
+          async (read: FindOneBy<AlertFeed>): Promise<AlertFeed | null> => {
+            return feedRowsAsRead(read)[0] || null;
+          },
+        );
+    }
+
+    /*
+     * The job taking over the alert's steps, run again from the progress
+     * it saved whenever a run throws, as the queue runs it, up to its
+     * attempts. How many runs it took.
+     */
+    async function runJobUntilItSucceeds(): Promise<number> {
+      // How far it got, as the queue keeps it between runs.
+      const job: { progress?: CreatedFollowUpProgress } = {};
+      const save: (progress: CreatedFollowUpProgress) => Promise<void> = async (
+        progress: CreatedFollowUpProgress,
+      ): Promise<void> => {
+        job.progress = progress;
+      };
+
+      for (
+        let run: number = 1;
+        run <= RecordCreatedFollowUp.JOB_ATTEMPTS;
+        run++
+      ) {
+        try {
+          await AlertService.runCreatedFollowUpJob({
+            alertId: ALERT_ID,
+            context: CONTEXT,
+            isTakeOver: true,
+            steps: new CreatedFollowUpSteps({
+              progress: job.progress,
+              save: save,
+            }),
+          });
+
+          return run;
+        } catch {
+          // The queue runs it again, from the first step not done.
+        }
+      }
+
+      throw new Error("The job never got to the end of its steps");
+    }
+
+    // The entries in its feed that say its pages were skipped.
+    function suppressionEntries(): Array<string> {
+      return feedRows
+        .map((row: AlertFeed): string => {
+          return row.feedInfoInMarkdown || "";
+        })
+        .filter((text: string): boolean => {
+          return text.includes("Alert notifications suppressed");
+        });
+    }
+
+    // Nobody paged, and the feed says why once, naming the rule.
+    function expectSaidOnce(job: JobSteps): void {
+      expect(job.pages).not.toHaveBeenCalled();
+
+      const entries: Array<string> = suppressionEntries();
+
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toContain(`grouping rule **${RULE_NAME}**`);
+    }
+
+    test("its first run writes the entry once, and does not look for it first", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+      expect(AlertFeedService.findOneBy).not.toHaveBeenCalled();
+    });
+
+    test("REGRESSION: its first write fails: the paging step fails with it, and the job's next run writes the entry", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      writesToFail = 1;
+
+      expect(await runJobUntilItSucceeds()).toBe(2);
+
+      expectSaidOnce(job);
+    });
+
+    test("REGRESSION: a run that stopped after claiming the start, before the entry: the next run writes it", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      jest
+        .spyOn(AlertFeedService, "createAlertFeedItem")
+        .mockRejectedValueOnce(new Error("The worker stopped"));
+
+      expect(await runJobUntilItSucceeds()).toBe(2);
+
+      expectSaidOnce(job);
+    });
+
+    test("REGRESSION: taking over from the server that made it, which claimed the start and stopped before the entry, the job writes it", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+      marked = true;
+
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+    });
+
+    test("its steps run again from the start - a take-over after a server that wrote the entry - and its feed still says it once", async () => {
+      const job: JobSteps = standInJobSteps();
+      standInPagingAndFeed(job);
+
+      // Every step, as where it was made, the entry written.
+      expect(await runJobUntilItSucceeds()).toBe(1);
+      // Then every step again, its job knowing none of them done.
+      expect(await runJobUntilItSucceeds()).toBe(1);
+
+      expectSaidOnce(job);
+    });
+  });
+});
+
+/*
+ * AN ALERT FEED ENTRY ITS CALLER WRITES AGAIN (#13540).
+ *
+ * An alert's feed entry that cannot be written is logged and dropped: most
+ * are not worth stopping for. The one that says a grouping rule skipped the
+ * alert's pages is written again by the next run of its paging step, so its
+ * write throws instead (throwIfNotWritten) - but not for a Slack or Microsoft
+ * Teams post that fails: the entry is in.
+ */
+describe("AlertFeedService.createAlertFeedItem: an entry its caller writes again (#13540)", () => {
+  function entry(): Parameters<typeof AlertFeedService.createAlertFeedItem>[0] {
+    return {
+      alertId: ALERT_ID,
+      projectId: PROJECT_ID,
+      alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+      feedInfoInMarkdown: "🔕 **Alert notifications suppressed**",
+    };
+  }
+
+  test("an entry that cannot be written is dropped, as ever, unless its caller writes it again: then the write throws", async () => {
+    jest
+      .spyOn(AlertFeedService, "create")
+      .mockRejectedValue(new Error("The database is gone"));
+
+    await expect(
+      AlertFeedService.createAlertFeedItem(entry()),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      AlertFeedService.createAlertFeedItem({
+        ...entry(),
+        throwIfNotWritten: true,
+      }),
+    ).rejects.toThrow("The database is gone");
+  });
+
+  test("once the entry is in, a Slack or Microsoft Teams post that fails throws nothing", async () => {
+    const write: SpyInstance<typeof AlertFeedService.create> = jest
+      .spyOn(AlertFeedService, "create")
+      .mockImplementation(
+        async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
+          return createBy.data;
+        },
+      );
+    jest
+      .spyOn(AlertFeedService, "sendWorkspaceNotification")
+      .mockRejectedValue(new Error("Slack is gone"));
+
+    await expect(
+      AlertFeedService.createAlertFeedItem({
+        ...entry(),
+        workspaceNotification: { sendWorkspaceNotification: true },
+        throwIfNotWritten: true,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(write).toHaveBeenCalledTimes(1);
   });
 });

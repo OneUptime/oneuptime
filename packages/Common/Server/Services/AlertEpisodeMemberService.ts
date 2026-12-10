@@ -28,6 +28,7 @@ import Model, {
 } from "../../Models/DatabaseModels/AlertEpisodeMember";
 import Alert from "../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
@@ -747,6 +748,58 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
     return isOnlyOneEpisodeAllowed ? alertIdsInAnEpisode : new Set();
+  }
+
+  /*
+   * THE GROUPING RULE THAT PUT AN ALERT IN AN EPISODE AND NOTIFIES ON THE
+   * EPISODE INSTEAD OF EACH ALERT (suppressAlertNotifications, #13248), with
+   * its name: the alert's own pages and notifications are skipped then. Null
+   * when no such rule put it in one.
+   *
+   * Read from the memberships grouping made, the only ones that name the
+   * rule they matched: only OneUptime writes matchedRuleId, and only its
+   * grouping does. A person, an API key or a workflow can put the alert in
+   * such a rule's episode too - before grouping gets to it, even - and the
+   * rule did not group it then: the server that made it pages it, and so
+   * does its follow-up job, whenever that runs (#13540). How a membership
+   * says it was added does not tell them apart: one a workflow or an API
+   * key adds says "rule", the column's default. Read as OneUptime.
+   */
+  @CaptureSpan()
+  public async findSuppressingGroupingRule(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+  }): Promise<AlertGroupingRule | null> {
+    const groupedBy: Array<Model> = await this.findBy({
+      query: {
+        projectId: data.projectId,
+        alertId: data.alertId,
+        matchedRuleId: QueryHelper.notNull(),
+      },
+      select: {
+        matchedRule: {
+          _id: true,
+          name: true,
+          suppressAlertNotifications: true,
+        },
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    for (const membership of groupedBy) {
+      if (membership.matchedRule?.suppressAlertNotifications === true) {
+        return membership.matchedRule;
+      }
+    }
+
+    return null;
   }
 
   @CaptureSpan()

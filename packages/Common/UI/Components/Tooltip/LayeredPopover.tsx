@@ -42,8 +42,11 @@ import "./Tooltip.css";
  *     can be reached;
  *   - slid along to stay 8px inside the window's sides;
  *   - following its control as the page, or a box around the control,
- *     scrolls, and hidden while the control is scrolled out of sight
- *     (Tooltip.css), as a tooltip is.
+ *     scrolls — staying visible and interactive on document scroll while
+ *     the popover itself remains in the viewport (e.g. scrolling to reach
+ *     an option inside an open menu), and hiding once a clipping ancestor
+ *     hides its control or once both the control and the popover scroll out
+ *     of view (Tooltip.css).
  *
  * And it keeps what a menu drawn right after its control had:
  *
@@ -149,6 +152,19 @@ export const LAYERED_POPOVER_MIN_HEIGHT_PX: number = 120;
 
 // On the layer's own element, the one Popper places (Tooltip.css).
 export const LAYERED_POPOVER_CLASS_NAME: string = "layered-popover";
+
+/*
+ * Set on the layer's own element once its one-shot CSS entrance finishes so
+ * subsequent scroll-driven placement flips (top <-> bottom) reposition
+ * immediately without replaying the entrance animation from opacity: 0.
+ */
+export const LAYERED_POPOVER_ENTERED_ATTRIBUTE: string =
+  "data-layered-popover-entered";
+
+const ENTRANCE_ANIMATION_NAMES: ReadonlySet<string> = new Set([
+  "ou-popover-enter-down",
+  "ou-popover-enter-up",
+]);
 
 /*
  * The width of the control a menu hangs from, on the layer's element as a
@@ -273,15 +289,85 @@ const getWindowWidth: (element: Element) => number = (
   );
 };
 
+interface ViewportBounds {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/*
+ * The visible bounds a popover is placed and checked against: the fullscreen
+ * element when the control lives inside one (matching getTooltipLayer), else
+ * the page's viewport.
+ */
+const getViewportBounds: (reference: Element) => ViewportBounds = (
+  reference: Element,
+): ViewportBounds => {
+  const fullscreenElement: Element | null =
+    reference.ownerDocument.fullscreenElement || null;
+
+  if (
+    fullscreenElement &&
+    fullscreenElement !== reference &&
+    fullscreenElement.contains(reference)
+  ) {
+    const rect: DOMRect = fullscreenElement.getBoundingClientRect();
+
+    if (rect.width > 0 && rect.height > 0) {
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+      };
+    }
+  }
+
+  return {
+    top: 0,
+    bottom: getWindowHeight(reference),
+    left: 0,
+    right: getWindowWidth(reference),
+  };
+};
+
 const CLIPPING_OVERFLOW_PATTERN: RegExp = /auto|scroll|hidden|clip/;
+const FIXED_CONTAINING_BLOCK_CONTAIN_PATTERN: RegExp =
+  /\b(?:paint|layout|strict|content)\b/;
+const FIXED_CONTAINING_BLOCK_WILL_CHANGE_PATTERN: RegExp =
+  /\b(?:transform|perspective|filter|backdrop-filter)\b/;
+
+/*
+ * Whether an ancestor establishes a containing block for `position: fixed`
+ * descendants (and can therefore clip them when it also has clipping overflow).
+ */
+const createsFixedContainingBlock: (style: CSSStyleDeclaration) => boolean = (
+  style: CSSStyleDeclaration,
+): boolean => {
+  const backdropFilter: string =
+    (style as CSSStyleDeclaration & { backdropFilter?: string })
+      .backdropFilter || "";
+
+  return Boolean(
+    (style.transform && style.transform !== "none") ||
+      (style.perspective && style.perspective !== "none") ||
+      (style.filter && style.filter !== "none") ||
+      (backdropFilter && backdropFilter !== "none") ||
+      FIXED_CONTAINING_BLOCK_CONTAIN_PATTERN.test(style.contain || "") ||
+      FIXED_CONTAINING_BLOCK_WILL_CHANGE_PATTERN.test(style.willChange || ""),
+  );
+};
 
 /*
  * Whether an ancestor clipping box (a scrolling table, a side panel body, a
- * card with overflow hidden) has clipped the trigger completely out of view.
- * Document scroll on html/body is excluded: a popover in the document flow
- * scrolls with its trigger and remains anchored to it.
+ * card with overflow hidden) has clipped the trigger completely out of view on
+ * an axis that actually clips. Document scroll on html/body (and on an active
+ * fullscreen root, where getTooltipLayer mounts the popover) is excluded: a
+ * popover in that root flow scrolls with its trigger and remains anchored to
+ * it.
  */
-const isReferenceClippedByAncestor: (reference: Element) => boolean = (
+export const isReferenceClippedByAncestor: (reference: Element) => boolean = (
   reference: Element,
 ): boolean => {
   const view: Window | null = reference.ownerDocument.defaultView;
@@ -293,20 +379,56 @@ const isReferenceClippedByAncestor: (reference: Element) => boolean = (
   const refRect: DOMRect = reference.getBoundingClientRect();
   const docElement: Element = reference.ownerDocument.documentElement;
   const body: Element = reference.ownerDocument.body;
+  const fullscreenElement: Element | null =
+    reference.ownerDocument.fullscreenElement || null;
+  const rootContainer: Element | null =
+    fullscreenElement &&
+    fullscreenElement !== reference &&
+    fullscreenElement.contains(reference)
+      ? fullscreenElement
+      : null;
+
+  let isFixed: boolean = view.getComputedStyle(reference).position === "fixed";
   let parent: Element | null = reference.parentElement;
 
-  while (parent && parent !== body && parent !== docElement) {
+  while (
+    parent &&
+    parent !== body &&
+    parent !== docElement &&
+    parent !== rootContainer
+  ) {
     const style: CSSStyleDeclaration = view.getComputedStyle(parent);
-    const overflow: string = `${style.overflow}${style.overflowX}${style.overflowY}`;
 
-    if (CLIPPING_OVERFLOW_PATTERN.test(overflow)) {
+    if (isFixed) {
+      if (!createsFixedContainingBlock(style)) {
+        parent = parent.parentElement;
+        continue;
+      }
+
+      isFixed = style.position === "fixed";
+    } else if (style.position === "fixed") {
+      isFixed = true;
+    }
+
+    const overflowX: string = style.overflowX || style.overflow || "";
+    const overflowY: string = style.overflowY || style.overflow || "";
+    const clipsX: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowX);
+    const clipsY: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowY);
+
+    if (clipsX || clipsY) {
       const box: DOMRect = parent.getBoundingClientRect();
+      const clipLeft: number =
+        parent.clientWidth > 0 ? box.left + parent.clientLeft : box.left;
+      const clipRight: number =
+        parent.clientWidth > 0 ? clipLeft + parent.clientWidth : box.right;
+      const clipTop: number =
+        parent.clientHeight > 0 ? box.top + parent.clientTop : box.top;
+      const clipBottom: number =
+        parent.clientHeight > 0 ? clipTop + parent.clientHeight : box.bottom;
 
       if (
-        refRect.bottom <= box.top ||
-        refRect.top >= box.bottom ||
-        refRect.right <= box.left ||
-        refRect.left >= box.right
+        (clipsY && (refRect.bottom <= clipTop || refRect.top >= clipBottom)) ||
+        (clipsX && (refRect.right <= clipLeft || refRect.left >= clipRight))
       ) {
         return true;
       }
@@ -397,6 +519,12 @@ const ANCHOR_WIDTH_MODIFIER: PopperModifier = {
 
 const FIT_TO_WINDOW_MODIFIER_NAME: string = "layeredPopoverFitToWindow";
 
+interface FitToWindowModifierData {
+  maxHeight: number;
+  menuHeight: number;
+  effectiveHeight: number;
+}
+
 /*
  * Picks its side by the room the window leaves above and below its control
  * (chooseLayeredPopoverSide), in place of Popper's flip, and works out the
@@ -405,9 +533,11 @@ const FIT_TO_WINDOW_MODIFIER_NAME: string = "layeredPopoverFitToWindow";
 const getFitToWindowModifier: (data: {
   preferred: LayeredPopoverSide;
   gap: number;
+  windowPadding: number;
 }) => PopperModifier = (data: {
   preferred: LayeredPopoverSide;
   gap: number;
+  windowPadding: number;
 }): PopperModifier => {
   return {
     name: FIT_TO_WINDOW_MODIFIER_NAME,
@@ -417,18 +547,17 @@ const getFitToWindowModifier: (data: {
     fn: ({ state }: { state: PopperState }): void => {
       const reference: Element = state.elements.reference as Element;
       const box: DOMRect = reference.getBoundingClientRect();
+      const viewport: ViewportBounds = getViewportBounds(reference);
       const roomAbove: number =
-        box.top - data.gap - LAYERED_POPOVER_WINDOW_PADDING_PX;
+        box.top - viewport.top - data.gap - data.windowPadding;
       const roomBelow: number =
-        getWindowHeight(reference) -
-        box.bottom -
-        data.gap -
-        LAYERED_POPOVER_WINDOW_PADDING_PX;
+        viewport.bottom - box.bottom - data.gap - data.windowPadding;
+      const menuHeight: number = getMenuHeight(state);
       const side: LayeredPopoverSide = chooseLayeredPopoverSide({
         preferred: data.preferred,
         roomAbove: roomAbove,
         roomBelow: roomBelow,
-        height: getMenuHeight(state),
+        height: menuHeight,
       });
       const edge: string | undefined = state.options.placement.split("-")[1];
       const placement: Placement = (
@@ -441,12 +570,20 @@ const getFitToWindowModifier: (data: {
         return;
       }
 
+      const maxHeight: number = Math.max(
+        LAYERED_POPOVER_MIN_HEIGHT_PX,
+        Math.floor(side === "bottom" ? roomBelow : roomAbove),
+      );
+      const effectiveHeight: number =
+        menuHeight > 0
+          ? Math.min(menuHeight, maxHeight)
+          : state.rects.popper.height;
+
       state.modifiersData[FIT_TO_WINDOW_MODIFIER_NAME] = {
-        maxHeight: Math.max(
-          LAYERED_POPOVER_MIN_HEIGHT_PX,
-          Math.floor(side === "bottom" ? roomBelow : roomAbove),
-        ),
-      };
+        maxHeight: maxHeight,
+        menuHeight: menuHeight,
+        effectiveHeight: effectiveHeight,
+      } satisfies FitToWindowModifierData;
     },
   };
 };
@@ -464,14 +601,16 @@ const APPLY_MAX_HEIGHT_MODIFIER: PopperModifier = {
   requires: [FIT_TO_WINDOW_MODIFIER_NAME],
   fn: ({ state }: { state: PopperState }): void => {
     const menu: HTMLElement | null = getMenu(state.elements.popper);
-    const fit: { maxHeight?: number } | undefined =
+    const fit: FitToWindowModifierData | undefined =
       state.modifiersData[FIT_TO_WINDOW_MODIFIER_NAME];
 
     if (!menu || !fit || fit.maxHeight === undefined) {
       return;
     }
 
-    const isCutShort: boolean = getMenuHeight(state) > fit.maxHeight;
+    const menuHeight: number =
+      fit.menuHeight > 0 ? fit.menuHeight : getMenuHeight(state);
+    const isCutShort: boolean = menuHeight > fit.maxHeight;
 
     menu.style.maxHeight = isCutShort ? `${fit.maxHeight}px` : "";
     menu.style.overflowY = isCutShort ? "auto" : "";
@@ -482,15 +621,17 @@ const APPLY_MAX_HEIGHT_MODIFIER: PopperModifier = {
  * Popper's hide modifier marks data-popper-reference-hidden whenever the
  * trigger scrolls past the viewport edge, even when no clipping ancestor hides
  * the trigger and the popover itself is still in view (e.g. scrolling down
- * slightly to reach an item near the bottom of an open menu). Keep the popover
- * visible and interactive while the popover intersects the viewport and no
- * clipping ancestor hides its trigger.
+ * slightly to reach an item near the bottom of an open menu, or browser
+ * scroll-into-view before clicking an option). Keep the popover visible and
+ * interactive while the popover intersects the viewport (using its post-write
+ * effective height so un-cutting a tall menu on scroll never falsely hides it)
+ * and no clipping ancestor hides its trigger.
  */
 const KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER: PopperModifier = {
   name: "layeredPopoverKeepVisibleInViewport",
   enabled: true,
   phase: "beforeWrite",
-  requiresIfExists: ["hide"],
+  requiresIfExists: ["hide", FIT_TO_WINDOW_MODIFIER_NAME],
   fn: ({ state }: { state: PopperState }): void => {
     const popperAttrs: Record<string, boolean | string> | undefined =
       state.attributes["popper"];
@@ -512,32 +653,47 @@ const KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER: PopperModifier = {
     const popperOffsets: { x: number; y: number } | undefined =
       state.modifiersData.popperOffsets;
 
-    if (
-      !popperOffsets ||
-      state.rects.popper.width <= 0 ||
-      state.rects.popper.height <= 0
-    ) {
+    if (!popperOffsets) {
+      return;
+    }
+
+    const fit: FitToWindowModifierData | undefined =
+      state.modifiersData[FIT_TO_WINDOW_MODIFIER_NAME];
+    const popperWidth: number = state.rects.popper.width;
+    const popperHeight: number =
+      fit?.effectiveHeight && fit.effectiveHeight > 0
+        ? fit.effectiveHeight
+        : state.rects.popper.height;
+
+    if (popperWidth <= 0 || popperHeight <= 0) {
       return;
     }
 
     const refRect: DOMRect = reference.getBoundingClientRect();
-    const popperTop: number =
+    const rawPopperTop: number =
       refRect.top + (popperOffsets.y - state.rects.reference.y);
-    const popperBottom: number = popperTop + state.rects.popper.height;
+    const isPlacedAbove: boolean = state.placement.startsWith("top");
+    const popperTop: number = isPlacedAbove
+      ? rawPopperTop + state.rects.popper.height - popperHeight
+      : rawPopperTop;
+    const popperBottom: number = popperTop + popperHeight;
     const popperLeft: number =
       refRect.left + (popperOffsets.x - state.rects.reference.x);
-    const popperRight: number = popperLeft + state.rects.popper.width;
-    const viewportWidth: number = getWindowWidth(reference);
-    const viewportHeight: number = getWindowHeight(reference);
+    const popperRight: number = popperLeft + popperWidth;
+    const viewport: ViewportBounds = getViewportBounds(reference);
 
     const isPopperInViewport: boolean =
-      popperBottom > 0 &&
-      popperTop < viewportHeight &&
-      popperRight > 0 &&
-      popperLeft < viewportWidth;
+      popperBottom > viewport.top &&
+      popperTop < viewport.bottom &&
+      popperRight > viewport.left &&
+      popperLeft < viewport.right;
 
     if (isPopperInViewport) {
       popperAttrs["data-popper-reference-hidden"] = false;
+
+      if (state.modifiersData.hide) {
+        state.modifiersData.hide.isReferenceHidden = false;
+      }
     }
   },
 };
@@ -625,7 +781,11 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
               altAxis: false,
             },
           },
-          getFitToWindowModifier({ preferred: side, gap: gap }),
+          getFitToWindowModifier({
+            preferred: side,
+            gap: gap,
+            windowPadding: windowPadding,
+          }),
           KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER,
           APPLY_MAX_HEIGHT_MODIFIER,
           ANCHOR_WIDTH_MODIFIER,
@@ -762,8 +922,27 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
       }
     }
 
+    /*
+     * Mark the one-shot CSS entrance settled once it finishes so later
+     * scroll-driven placement flips (top <-> bottom) reposition without
+     * replaying the entrance from opacity: 0.
+     */
+    const onAnimationEnd: (event: AnimationEvent) => void = (
+      event: AnimationEvent,
+    ): void => {
+      if (
+        event.target === popper.firstElementChild &&
+        ENTRANCE_ANIMATION_NAMES.has(event.animationName)
+      ) {
+        popper.setAttribute(LAYERED_POPOVER_ENTERED_ATTRIBUTE, "true");
+      }
+    };
+
+    popper.addEventListener("animationend", onAnimationEnd);
+
     return () => {
       isLettingGo = true;
+      popper.removeEventListener("animationend", onAnimationEnd);
       resizeObserver?.disconnect();
       instanceRef.current = null;
       instance.destroy();
@@ -790,6 +969,14 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
       instance.setProps(
         getPlacementPropsRef.current(instance.reference as HTMLElement),
       );
+      /*
+       * Placed now, not a microtask later: Tippy's setProps destroys and
+       * recreates the Popper instance, stripping transform and
+       * data-popper-placement until Popper's next update. Flushing
+       * synchronously keeps the popover anchored and avoids re-triggering
+       * the CSS entrance animation on an alignment update.
+       */
+      instance.popperInstance?.forceUpdate();
     }
   }, [side, align, gap, windowPadding]);
 

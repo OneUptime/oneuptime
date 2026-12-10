@@ -1,14 +1,14 @@
 {
   /*
    * The project every file in this directory belongs to, Tests/App,
-   * Tests/UI, Tests/Server and Tests/Types aside: exactly
+   * Tests/UI, Tests/Server, Tests/Types and Tests/Utils aside: exactly
    * ../tsconfig.tests.rest.json, the
    * part of `npm run compile-tests` that type-checks every Common test outside
    * those (see ../Scripts/compile-tests.js). Its "include" and "exclude" are
    * inherited and resolve against packages/Common, where they are written.
    * The tsconfig.json in Tests/App, Tests/UI, Tests/Server,
-   * Tests/Server/API, Tests/Server/Services, Tests/Server/Utils and
-   * Tests/Types are the other parts.
+   * Tests/Server/API, Tests/Server/Services, Tests/Server/Utils, Tests/Types
+   * and Tests/Utils are the other parts.
    *
    * It exists because TypeScript picks a file's project by the nearest
    * tsconfig.json - editors, and ESLint's typed linting (projectService in

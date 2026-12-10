@@ -36,7 +36,7 @@ import {
 import ProjectHealthCard from "../../Components/Home/ProjectHealthCard";
 import ProjectResources from "../../Components/Home/ProjectResources";
 import HiddenProductsWithData from "../../Components/ProjectProducts/HiddenProductsWithData";
-import ServerSetupCard from "../../Components/ServerSetup/ServerSetupCard";
+import ServerSetupCard from "../../Components/ServerSetup/LazyServerSetupCard";
 import SetupCheckInCard from "../../Components/Feedback/SetupCheckInCard";
 import useSetupHealthSummary from "../../Components/SetupHealth/UseSetupHealthSummary";
 import UpcomingMaintenance from "../../Components/Home/UpcomingMaintenance";

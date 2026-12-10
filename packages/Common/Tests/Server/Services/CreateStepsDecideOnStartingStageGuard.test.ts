@@ -169,6 +169,8 @@ const SERVICES: Array<ServiceSteps> = [
       "steps.run": "runs each step of its follow-up job once",
       "this.readCreatedAlertForFollowUp":
         "reads the alert its follow-up job's steps run on",
+      "this.readSuppressingGroupingRule":
+        "whether a grouping rule that notifies on the episode instead of each alert grouped it - not a person, an API key or a workflow - which skips its own notifications (#13540)",
       "this.takeOverCreated":
         "every step of an alert whose server stopped before handing them over",
       "AlertStateTimelineService.countBy":

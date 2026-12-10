@@ -27,6 +27,11 @@ import {
   readAwarenessUpdate,
   writeAwarenessUpdate,
 } from "../../../../Server/Utils/Realtime/PostmortemAwareness";
+import PostmortemAwarenessOwnershipStore from "../../../../Server/Utils/Realtime/PostmortemAwarenessOwnership";
+import type RedisType from "../../../../Server/Infrastructure/Redis";
+import FakePostmortemAwarenessValkey, {
+  FakeAwarenessValkeyEvalCall,
+} from "../../TestingUtils/Redis/FakePostmortemAwarenessValkey";
 import ModelPermission from "../../../../Server/Types/Database/Permissions/Index";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
@@ -961,7 +966,7 @@ describe("a page's cursor", () => {
     const membership: PostmortemDocumentMembership = membershipOf();
 
     expect(
-      PostmortemCollaboration.applyAwareness({
+      await PostmortemCollaboration.applyAwareness({
         socketId: SOCKET_ID,
         membership: membership,
         update: awarenessOf([
@@ -1003,7 +1008,7 @@ describe("a page's cursor", () => {
       ]),
     });
 
-    PostmortemCollaboration.applyAwareness({
+    await PostmortemCollaboration.applyAwareness({
       socketId: SOCKET_ID,
       membership: membership,
       update: writeAwarenessUpdate([{ clientId: 7, clock: 3, state: null }]),
@@ -1022,7 +1027,7 @@ describe("a page's cursor", () => {
     const membership: PostmortemDocumentMembership = membershipOf();
 
     expect(
-      PostmortemCollaboration.applyAwareness({
+      await PostmortemCollaboration.applyAwareness({
         socketId: SOCKET_ID,
         membership: membership,
         update: new Uint8Array([1, 2, 3, 4, 5]),
@@ -1044,14 +1049,14 @@ describe("a page's cursor", () => {
     const first: PostmortemDocumentMembership = membershipOf();
     const second: PostmortemDocumentMembership = membershipOf();
 
-    PostmortemCollaboration.applyAwareness({
+    await PostmortemCollaboration.applyAwareness({
       socketId: SOCKET_ID,
       membership: first,
       update: awarenessOf([{ clientId: 7, clock: 2, cursor: 5 }]),
     });
 
     expect(
-      PostmortemCollaboration.applyAwareness({
+      await PostmortemCollaboration.applyAwareness({
         socketId: "socket-2",
         membership: second,
         update: writeAwarenessUpdate([{ clientId: 7, clock: 9, state: null }]),
@@ -1080,7 +1085,7 @@ describe("a page's cursor", () => {
     PostmortemCollaboration.addMembership(socket as never, first);
     PostmortemCollaboration.removeMembership(socket as never, first.roomId);
 
-    PostmortemCollaboration.applyAwareness({
+    await PostmortemCollaboration.applyAwareness({
       socketId: "socket-2",
       membership: second,
       update: awarenessOf([{ clientId: 7, clock: 10, cursor: 1 }]),
@@ -1093,7 +1098,7 @@ describe("a page's cursor", () => {
     const membership: PostmortemDocumentMembership = membershipOf();
 
     for (let clock: number = 1; clock <= 5; clock++) {
-      PostmortemCollaboration.applyAwareness({
+      await PostmortemCollaboration.applyAwareness({
         socketId: SOCKET_ID,
         membership: membership,
         update: awarenessOf([{ clientId: 7, clock: clock, cursor: clock }]),
@@ -1106,6 +1111,383 @@ describe("a page's cursor", () => {
     expect(
       readAwarenessUpdate(deliveries[0]!.events[0]!.update)![0]!.clock,
     ).toBe(5);
+  });
+});
+
+describe("cursor ownership across App servers (#12109)", () => {
+  const BOB_PERSON: AwarenessPerson = {
+    id: BOB,
+    name: "Bob Example",
+    color: "#16a34a",
+  };
+
+  interface IsolatedAppServer {
+    collaboration: typeof PostmortemCollaboration;
+    delivered: Array<PostmortemDocumentDelivery>;
+  }
+
+  let valkey: FakePostmortemAwarenessValkey;
+  let isolatedServers: Array<IsolatedAppServer>;
+
+  const startIsolatedServer: () => IsolatedAppServer =
+    (): IsolatedAppServer => {
+      const delivered: Array<PostmortemDocumentDelivery> = [];
+      let loadedCollaboration: typeof PostmortemCollaboration | null = null;
+
+      jest.isolateModules((): void => {
+        /*
+         * Stub out unrelated database services inside the isolated module
+         * registry so loading two independent PostmortemCollaboration server
+         * instances exercises real PostmortemCollaboration,
+         * PostmortemAwarenessOwnershipStore and Redis without re-evaluating
+         * hundreds of models.
+         */
+        jest.doMock("yjs", () => {
+          return Y;
+        });
+        jest.doMock("../../../../Server/Utils/Realtime", () => {
+          return {
+            __esModule: true,
+            default: {
+              setPostmortemDocuments: jest.fn(),
+              deliverPostmortemDocumentEvents: async (
+                delivery: PostmortemDocumentDelivery,
+              ): Promise<void> => {
+                delivered.push(delivery);
+              },
+            },
+          };
+        });
+        jest.doMock(
+          "../../../../Server/Utils/Realtime/RealtimeAudience",
+          () => {
+            return { __esModule: true, default: {} };
+          },
+        );
+        jest.doMock("../../../../Server/Utils/Realtime/RealtimeReaders", () => {
+          return { __esModule: true, default: {} };
+        });
+        jest.doMock(
+          "../../../../Server/Types/Database/Permissions/Index",
+          () => {
+            return { __esModule: true, default: {} };
+          },
+        );
+        jest.doMock("../../../../Server/Services/IncidentService", () => {
+          return { __esModule: true, default: {} };
+        });
+        jest.doMock(
+          "../../../../Server/Services/IncidentPostmortemDocumentService",
+          () => {
+            return {
+              __esModule: true,
+              default: {},
+              POSTMORTEM_EDITING_SESSION_IDLE_MS: 120_000,
+              POSTMORTEM_WRITE_BACK_MAX_WAIT_MS: 20_000,
+              POSTMORTEM_WRITE_BACK_QUIET_MS: 3_000,
+            };
+          },
+        );
+        jest.doMock("../../../../Server/Services/UserService", () => {
+          return { __esModule: true, default: {} };
+        });
+        jest.doMock(
+          "../../../../Server/Services/IncidentPostmortemVersionService",
+          () => {
+            return { __esModule: true, default: {} };
+          },
+        );
+        jest.doMock(
+          "../../../../Server/Utils/Incident/PostmortemMentionNotifications",
+          () => {
+            return {
+              __esModule: true,
+              default: {},
+              PostmortemMentionPlace: {},
+            };
+          },
+        );
+
+        /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+        const redis: typeof RedisType =
+          require("../../../../Server/Infrastructure/Redis").default;
+        const collaboration: typeof PostmortemCollaboration =
+          require("../../../../Server/Utils/Realtime/PostmortemCollaboration").default;
+        /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+        jest.spyOn(redis, "isConnected").mockReturnValue(true);
+        jest
+          .spyOn(redis, "getClient")
+          .mockReturnValue(
+            valkey as unknown as ReturnType<typeof redis.getClient>,
+          );
+
+        loadedCollaboration = collaboration;
+      });
+
+      const server: IsolatedAppServer = {
+        collaboration: loadedCollaboration!,
+        delivered: delivered,
+      };
+      isolatedServers.push(server);
+      return server;
+    };
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW, doNotFake: ["nextTick", "setImmediate"] });
+    valkey = new FakePostmortemAwarenessValkey();
+    isolatedServers = [];
+  });
+
+  afterEach(() => {
+    for (const server of isolatedServers) {
+      server.collaboration.resetForTests();
+    }
+
+    isolatedServers = [];
+  });
+
+  test("two App servers sharing Valkey refuse cross-server cursor hijacking, accept partial batches and release on leave", async () => {
+    const serverA: IsolatedAppServer = startIsolatedServer();
+    const serverB: IsolatedAppServer = startIsolatedServer();
+
+    const aliceSocket: PostmortemDocumentSocket = { id: "socket-a" };
+    const aliceMembership: PostmortemDocumentMembership = membershipOf();
+    const bobMembership: PostmortemDocumentMembership = membershipOf({
+      person: BOB_PERSON,
+    });
+
+    serverA.collaboration.addMembership(aliceSocket, aliceMembership);
+
+    await serverA.collaboration.applyAwareness({
+      socketId: aliceSocket.id,
+      membership: aliceMembership,
+      update: awarenessOf([{ clientId: 7, clock: 1, cursor: 3 }]),
+    });
+
+    // Bob on Server B tries to announce Alice's cursor left -> refused.
+    await serverB.collaboration.applyAwareness({
+      socketId: "socket-b",
+      membership: bobMembership,
+      update: writeAwarenessUpdate([{ clientId: 7, clock: 9, state: null }]),
+    });
+
+    // Bob sends a batch with Alice's client 7 and his own client 8 -> only 8 goes out.
+    await serverB.collaboration.applyAwareness({
+      socketId: "socket-b",
+      membership: bobMembership,
+      update: awarenessOf([
+        { clientId: 7, clock: 10, cursor: 99 },
+        { clientId: 8, clock: 1, cursor: 2 },
+      ]),
+    });
+
+    await serverA.collaboration.flushAll();
+    await serverB.collaboration.flushAll();
+
+    expect(serverB.delivered).toHaveLength(1);
+    expect(
+      readAwarenessUpdate(serverB.delivered[0]!.events[0]!.update),
+    ).toEqual([
+      {
+        clientId: 8,
+        clock: 1,
+        state: { user: BOB_PERSON, cursor: 2 },
+      },
+    ]);
+    expect(Array.from(bobMembership.awarenessClients.keys())).toEqual([8]);
+
+    // Once Alice leaves on Server A, Bob on Server B can claim client 7.
+    serverA.collaboration.removeMembership(aliceSocket, ROOM_ID);
+    await serverA.collaboration.flushAll();
+
+    await serverB.collaboration.applyAwareness({
+      socketId: "socket-b",
+      membership: bobMembership,
+      update: awarenessOf([{ clientId: 7, clock: 11, cursor: 4 }]),
+    });
+
+    expect(Array.from(bobMembership.awarenessClients.keys())).toEqual([8, 7]);
+  });
+
+  test("leaving a room while an awareness claim is in flight releases the claim and never broadcasts a ghost cursor", async () => {
+    const store: PostmortemAwarenessOwnershipStore =
+      new PostmortemAwarenessOwnershipStore({
+        getClient: () => {
+          return valkey;
+        },
+        refreshIntervalMs: 0,
+      });
+    PostmortemCollaboration.setAwarenessOwnershipStoreForTests(store);
+
+    const socket: PostmortemDocumentSocket = { id: "socket-leaving" };
+    const membership: PostmortemDocumentMembership = membershipOf();
+    PostmortemCollaboration.addMembership(socket, membership);
+
+    let resumeFirstEval: (() => void) | null = null;
+    let pausedOnce: boolean = false;
+    valkey.beforeEval = async (): Promise<void> => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        await new Promise<void>((resolve: () => void): void => {
+          resumeFirstEval = resolve;
+        });
+      }
+    };
+
+    const inFlight: Promise<boolean> = PostmortemCollaboration.applyAwareness({
+      socketId: socket.id,
+      membership: membership,
+      update: awarenessOf([{ clientId: 7, clock: 1, cursor: 5 }]),
+    });
+    await settlePromises();
+
+    // Socket disconnects before the Valkey claim resolves.
+    PostmortemCollaboration.removeMembership(socket, ROOM_ID);
+    resumeFirstEval!();
+
+    await expect(inFlight).resolves.toBe(true);
+    await PostmortemCollaboration.flushAll();
+
+    // Ghost cursor was never queued, and Valkey no longer holds a claim for client 7.
+    expect(deliveries).toEqual([]);
+    expect(valkey.getLiveEntry(store.getClaimKey(ROOM_ID, 7))).toBeNull();
+    expect(store.getLocalSpeaker(ROOM_ID, 7)).toBeUndefined();
+  });
+
+  test("back-to-back updates from the same socket run in order so a slow earlier update never overwrites a leave", async () => {
+    const store: PostmortemAwarenessOwnershipStore =
+      new PostmortemAwarenessOwnershipStore({
+        getClient: () => {
+          return valkey;
+        },
+        refreshIntervalMs: 0,
+      });
+    PostmortemCollaboration.setAwarenessOwnershipStoreForTests(store);
+
+    const membership: PostmortemDocumentMembership = membershipOf();
+
+    let resumeFirst: (() => void) | null = null;
+    let callCount: number = 0;
+    valkey.beforeEval = async (): Promise<void> => {
+      callCount++;
+      if (callCount === 1) {
+        await new Promise<void>((resolve: () => void): void => {
+          resumeFirst = resolve;
+        });
+      }
+    };
+
+    const first: Promise<boolean> = PostmortemCollaboration.applyAwareness({
+      socketId: "socket-1",
+      membership: membership,
+      update: awarenessOf([{ clientId: 7, clock: 1, cursor: 5 }]),
+    });
+    const second: Promise<boolean> = PostmortemCollaboration.applyAwareness({
+      socketId: "socket-1",
+      membership: membership,
+      update: writeAwarenessUpdate([{ clientId: 7, clock: 2, state: null }]),
+    });
+
+    await settlePromises();
+    resumeFirst!();
+
+    await Promise.all([first, second]);
+    await PostmortemCollaboration.flushAll();
+
+    // Final state reflects the second update (left), never resurrected by the first.
+    expect(membership.awarenessClients.size).toBe(0);
+    expect(valkey.getLiveEntry(store.getClaimKey(ROOM_ID, 7))).toBeNull();
+    expect(deliveries).toHaveLength(1);
+    expect(readAwarenessUpdate(deliveries[0]!.events[0]!.update)).toEqual([
+      { clientId: 7, clock: 2, state: null },
+    ]);
+  });
+
+  test("when a socket loses ownership after TTL expiry, its next update forgets the client so later disconnect does not drop the new owner", async () => {
+    const storeA: PostmortemAwarenessOwnershipStore =
+      new PostmortemAwarenessOwnershipStore({
+        getClient: () => {
+          return valkey;
+        },
+        ttlMs: 10_000,
+        refreshIntervalMs: 0,
+      });
+    const storeB: PostmortemAwarenessOwnershipStore =
+      new PostmortemAwarenessOwnershipStore({
+        getClient: () => {
+          return valkey;
+        },
+        ttlMs: 10_000,
+        refreshIntervalMs: 0,
+      });
+    PostmortemCollaboration.setAwarenessOwnershipStoreForTests(storeA);
+
+    const socketA: PostmortemDocumentSocket = { id: "socket-a" };
+    const membershipA: PostmortemDocumentMembership = membershipOf();
+    PostmortemCollaboration.addMembership(socketA, membershipA);
+
+    await PostmortemCollaboration.applyAwareness({
+      socketId: socketA.id,
+      membership: membershipA,
+      update: awarenessOf([{ clientId: 7, clock: 1, cursor: 1 }]),
+    });
+    await PostmortemCollaboration.flushAll();
+    deliveries = [];
+
+    // TTL expires and Server B takes over client 7.
+    jest.advanceTimersByTime(10_001);
+    await storeB.claim(ROOM_ID, "socket-b", [
+      { clientId: 7, clock: 2, state: { cursor: 2 } },
+    ]);
+
+    // Socket A's next update is refused and clears client 7 from membershipA.
+    await PostmortemCollaboration.applyAwareness({
+      socketId: socketA.id,
+      membership: membershipA,
+      update: awarenessOf([{ clientId: 7, clock: 3, cursor: 9 }]),
+    });
+    expect(membershipA.awarenessClients.size).toBe(0);
+
+    // Socket A disconnects -> emits NO spurious "left" for client 7, and Valkey keeps socket-b.
+    PostmortemCollaboration.removeMembership(socketA, ROOM_ID);
+    await PostmortemCollaboration.flushAll();
+
+    expect(deliveries).toEqual([]);
+    expect(valkey.getLiveEntry(storeB.getClaimKey(ROOM_ID, 7))?.value).toBe(
+      "socket-b",
+    );
+  });
+
+  test("falls back safely when Valkey errors during applyAwareness", async () => {
+    const store: PostmortemAwarenessOwnershipStore =
+      new PostmortemAwarenessOwnershipStore({
+        getClient: () => {
+          return valkey;
+        },
+        refreshIntervalMs: 0,
+      });
+    PostmortemCollaboration.setAwarenessOwnershipStoreForTests(store);
+
+    valkey.beforeEval = async (
+      _call: FakeAwarenessValkeyEvalCall,
+    ): Promise<void> => {
+      throw new Error("Valkey unreachable");
+    };
+
+    const membership: PostmortemDocumentMembership = membershipOf();
+    const ok: boolean = await PostmortemCollaboration.applyAwareness({
+      socketId: "socket-1",
+      membership: membership,
+      update: awarenessOf([{ clientId: 7, clock: 1, cursor: 5 }]),
+    });
+
+    expect(ok).toBe(true);
+    expect(Array.from(membership.awarenessClients.keys())).toEqual([7]);
+    expect(logger.error).toHaveBeenCalled();
+
+    await PostmortemCollaboration.flushAll();
+    expect(deliveries).toHaveLength(1);
   });
 });
 

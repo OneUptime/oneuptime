@@ -272,6 +272,7 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
     userId: string;
   }> = [];
   public editFailure: unknown = null;
+  public awarenessFailure: unknown = null;
   public cursors: Array<{
     socketId: string;
     membership: PostmortemDocumentMembership;
@@ -391,11 +392,15 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
     this.edits.push(data);
   }
 
-  public applyAwareness(data: {
+  public async applyAwareness(data: {
     socketId: string;
     membership: PostmortemDocumentMembership;
     update: Uint8Array;
-  }): boolean {
+  }): Promise<boolean> {
+    if (this.awarenessFailure) {
+      throw this.awarenessFailure;
+    }
+
     this.cursors.push(data);
     return true;
   }
@@ -1213,7 +1218,10 @@ describe("a cursor from a page", () => {
   test("of a page in the room goes on, decoded, from its place", async () => {
     const socket: FakeServerSocket = await joined();
 
-    Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), AWARENESS);
+    await Realtime.handlePostmortemDocumentAwareness(
+      socket.asSocket(),
+      AWARENESS,
+    );
 
     expect(documents.cursors).toHaveLength(1);
     expect(documents.cursors[0]!.socketId).toBe(socket.id);
@@ -1227,7 +1235,10 @@ describe("a cursor from a page", () => {
     documents.access = { canRead: true, canEdit: false };
     const socket: FakeServerSocket = await joined();
 
-    Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), AWARENESS);
+    await Realtime.handlePostmortemDocumentAwareness(
+      socket.asSocket(),
+      AWARENESS,
+    );
 
     expect(documents.cursors).toHaveLength(1);
   });
@@ -1238,18 +1249,36 @@ describe("a cursor from a page", () => {
     const ended: FakeServerSocket = await joined();
     ended.data = { realtimeSessionEnded: true };
 
-    Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), {
+    await Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), {
       ...AWARENESS,
       update: "not base64",
     });
-    Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), {
+    await Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), {
       ...AWARENESS,
       update: Buffer.alloc(64 * 1024 + 1).toString("base64"),
     });
-    Realtime.handlePostmortemDocumentAwareness(outsider.asSocket(), AWARENESS);
-    Realtime.handlePostmortemDocumentAwareness(ended.asSocket(), AWARENESS);
+    await Realtime.handlePostmortemDocumentAwareness(
+      outsider.asSocket(),
+      AWARENESS,
+    );
+    await Realtime.handlePostmortemDocumentAwareness(
+      ended.asSocket(),
+      AWARENESS,
+    );
 
     expect(documents.cursors).toEqual([]);
+  });
+
+  test("an unexpected failure in applyAwareness is logged and never rejects unhandled", async () => {
+    const socket: FakeServerSocket = await joined();
+    documents.awarenessFailure = new Error("Awareness store failed");
+
+    await expect(
+      Realtime.handlePostmortemDocumentAwareness(socket.asSocket(), AWARENESS),
+    ).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalledWith(documents.awarenessFailure, {
+      projectId: TENANT_ID,
+    });
   });
 });
 

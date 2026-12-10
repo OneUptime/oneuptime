@@ -16,6 +16,7 @@ const {
 } = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
 const { createTimezoneDataPlugin } = require("./esbuild-timezone-data");
+const { createTypeormInBrowserPlugin } = require("./esbuild-typeorm");
 const {
   buildTailwindStylesheet,
   createTailwindWatchPlugin,
@@ -746,6 +747,13 @@ function createConfig(options) {
        * plugin loads the core and the data from.
        */
       createTimezoneDataPlugin(),
+      /*
+       * typeorm's decorators, recording nothing, and what else the code a
+       * browser runs takes from typeorm, without the ORM (see
+       * esbuild-typeorm.js, #13475). Before the single-copy plugin too, so
+       * a frontend's own import of typeorm is answered the same.
+       */
+      createTypeormInBrowserPlugin(),
       /*
        * One copy of each package Common installs: a frontend's own import of
        * one (recharts, reactflow, ...) takes Common's copy when it can stand

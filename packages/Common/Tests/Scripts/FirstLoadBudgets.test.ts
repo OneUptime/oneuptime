@@ -57,6 +57,8 @@ interface Page {
   ceiling: number;
   // The modules its first load leaves out, by their paths from packages/ (#12645).
   leavesOut?: Array<string> | undefined;
+  // Its ceiling where its frontend's build is the Enterprise Edition's (#13475).
+  enterpriseCeiling?: number | undefined;
 }
 
 interface Measured extends Page {
@@ -79,6 +81,7 @@ interface LanguageCores {
   locales: string;
   fallbackLanguage: string;
   ceiling: number;
+  enterpriseCeiling?: number | undefined;
 }
 
 interface MeasuredLanguageCores extends LanguageCores {
@@ -94,6 +97,8 @@ interface MeasuredLanguageCores extends LanguageCores {
 }
 
 interface FirstLoadBudgetsModule {
+  ENTERPRISE_FRONTENDS: Array<string>;
+  FRONTENDS: Array<string>;
   INGRESS_GZIP_LEVEL: number;
   INGRESS_GZIP_MIN_BYTES: number;
   LANGUAGE_CORES: Array<LanguageCores>;
@@ -129,6 +134,15 @@ interface FirstLoadBudgetsModule {
     head?: Head,
   ) => Measured;
   describe: (result: Measured) => string;
+  isEnterpriseBuild: (
+    metafile: { inputs: Record<string, unknown> },
+    folder: string,
+    enterpriseFolder?: string,
+  ) => boolean;
+  asEnterpriseEdition: <Budget extends Page | LanguageCores>(
+    budget: Budget,
+  ) => Budget;
+  frontendsToBuild: (edition: string) => Array<string>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
@@ -984,6 +998,8 @@ describe("a frontend's languages", () => {
         locales: "src/Locales",
         fallbackLanguage: "en",
         ceiling: 580 * 1024,
+        // As the Enterprise Edition's build loads them (#13475): see "the Enterprise Edition's budgets".
+        enterpriseCeiling: 590 * 1024,
       },
     ]);
 
@@ -1418,7 +1434,9 @@ describe("the pages' ceilings", () => {
     // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
     expect(
       Budgets.PAGES.filter((page: Page): boolean => {
-        return (page.leavesOut || []).length > 0;
+        return (page.leavesOut || []).includes(
+          "Common/Types/PermissionHelper.ts",
+        );
       }).map((page: Page): string => {
         return page.frontend;
       }),
@@ -1625,6 +1643,314 @@ describe("the pages' ceilings", () => {
       expect([name, pageNamed(name).ceiling < 1192 * 1024]).toEqual([
         name,
         true,
+      ]);
+    }
+  });
+
+  /*
+   * Every page drew models, and with them typeorm's whole browser build,
+   * for its decorators: a browser build answers "typeorm" with
+   * Common/UI/TypeOrmInBrowser.ts now (#13475).
+   */
+  test("each says beside it what loading typeorm's decorators alone, not typeorm's browser build, took off it, its ceiling lowered with it (#13475)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-10: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, typeorm's decorators [^\n]*\(#13475\): ([\d,]+) bytes and [\d,]+ files less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // Every page: every frontend draws models.
+    expect(notes).toHaveLength(Budgets.PAGES.length);
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      // typeorm's browser build and what it brought: some 46 KiB of each page as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(40 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+  });
+
+  /*
+   * The server setup card draws for a master admin of a self-hosted server
+   * alone, and came with Home, in the Dashboard's entry, with the checklist
+   * it reads: Home loads it as a file of its own now, for those readers
+   * alone (src/Components/ServerSetup/LazyServerSetupCard.tsx, #13475).
+   */
+  test("the Dashboard's pages each say beside them what loading the server setup card for a self-hosted server's master admins alone took off them, their ceilings lowered with it, and a project's home leaves the checklist out (#13475)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-10: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, the server setup card a file of its own, [^\n]*\(#13475\): ([\d,]+) bytes and [\d,]+ files? less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // Every page of the Dashboard: its entry draws Home, and drew the card with it.
+    expect(notes).toHaveLength(
+      Budgets.PAGES.filter((page: Page): boolean => {
+        return page.frontend === "Dashboard";
+      }).length,
+    );
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      // The card, the checklist's loader and its checks: some 13 KiB of each page as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(10 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+
+    // Under the ceiling's 2%, the checklist could come back unnoticed: the run fails on it instead.
+    expect(
+      Budgets.PAGES.find((page: Page): boolean => {
+        return page.page === "a project's home (/dashboard/:projectId/home)";
+      })?.leavesOut,
+    ).toEqual(["Common/Types/ServerSetup/ServerSetupChecklist.ts"]);
+  });
+});
+
+/*
+ * THE ENTERPRISE EDITION'S FIRST LOADS (#13475).
+ *
+ * The compile-frontends job removes ee/, so every ceiling above holds a
+ * page as the Community Edition. The Enterprise image builds the Dashboard
+ * and the Admin Dashboard with ee/'s UI, and their pages were held to no
+ * ceiling: on 2026-12-10 the Admin Dashboard's were some 19 KB over the
+ * Community Edition's, past its ceilings. Each page of theirs has an
+ * Enterprise ceiling now, set as the others are, which holds it wherever
+ * its frontend's build bundled ee/ - in the compile-ee job, which asks for
+ * the Enterprise Edition, and in a checkout with ee/ that does not ask for
+ * the Community Edition.
+ */
+describe("the Enterprise Edition's budgets (#13475)", () => {
+  const source: string = fs.readFileSync(
+    path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
+    "utf8",
+  );
+  const FEATURE_SETS: string = path.resolve(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "App",
+    "FeatureSet",
+  );
+  const bytes: (written: string) => number = (written: string): number => {
+    return Number(written.replace(/,/g, ""));
+  };
+
+  test("are the pages and the languages of the frontends whose build resolves ee/'s UI: the Dashboard's and the Admin Dashboard's", () => {
+    expect(Budgets.ENTERPRISE_FRONTENDS).toEqual([
+      "Dashboard",
+      "AdminDashboard",
+    ]);
+
+    for (const frontend of Budgets.FRONTENDS) {
+      const config: string = fs.readFileSync(
+        path.join(FEATURE_SETS, frontend, "esbuild.config.js"),
+        "utf8",
+      );
+
+      expect([
+        frontend,
+        config.includes('require("Common/UI/esbuild-enterprise")'),
+      ]).toEqual([frontend, Budgets.ENTERPRISE_FRONTENDS.includes(frontend)]);
+    }
+
+    for (const page of Budgets.PAGES) {
+      const hasOne: boolean =
+        Number.isInteger(page.enterpriseCeiling) && page.enterpriseCeiling! > 0;
+
+      expect([page.frontend, page.page, hasOne]).toEqual([
+        page.frontend,
+        page.page,
+        Budgets.ENTERPRISE_FRONTENDS.includes(page.frontend),
+      ]);
+    }
+
+    for (const cores of Budgets.LANGUAGE_CORES) {
+      expect([
+        cores.frontend,
+        Number.isInteger(cores.enterpriseCeiling),
+      ]).toEqual([
+        cores.frontend,
+        Budgets.ENTERPRISE_FRONTENDS.includes(cores.frontend),
+      ]);
+    }
+  });
+
+  test("each page's says beside it when it was first held to one, what it measured and what more than the Community Edition's, the ceiling about 2% above it", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it \(ONEUPTIME_EDITION=enterprise, #13475\): ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files as a browser is sent them over https, ([\d,]+) more than the Community Edition's, the entry [\d,]+ of it and its <head>'s Tailwind stylesheet [\d,]+; plain http's gzip counts [\d,]+\. The ceiling about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*enterpriseCeiling: (\d+) \* KIB,/g,
+      ),
+    ];
+
+    expect(notes).toHaveLength(
+      Budgets.PAGES.filter((page: Page): boolean => {
+        return Budgets.ENTERPRISE_FRONTENDS.includes(page.frontend);
+      }).length,
+    );
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      // A later change's note between it and the ceiling may lower it further.
+      if (note[3]!.trim().length === 0) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+      // ee/'s UI adds to every page of these frontends.
+      expect(bytes(note[2]!)).toBeGreaterThan(0);
+    }
+
+    // The Dashboard's languages, held by the heaviest.
+    const languages: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it \(ONEUPTIME_EDITION=enterprise, #13475\): [\d,]+ \([^)]+\) to ([\d,]+) bytes \([^)]+\), [^\n]*; plain http's gzip counts up to [\d,]+ \([^)]+\)\. The ceiling about 2% above the heaviest\.\n\s*enterpriseCeiling: (\d+) \* KIB,/,
+    );
+
+    expect(languages).not.toBeNull();
+    expect(Number(languages![2])).toBe(
+      Math.ceil((bytes(languages![1]!) * 1.02) / 1024),
+    );
+  });
+
+  test("a build is the Enterprise Edition's where it bundled a module of ee/, and not where it bundled the Community stub", () => {
+    const folder: string = path.join(
+      "/repository",
+      "packages",
+      "App",
+      "FeatureSet",
+      "Dashboard",
+    );
+    const ee: string = path.join("/repository", "ee");
+    const build: (inputs: Array<string>) => {
+      inputs: Record<string, unknown>;
+    } = (inputs: Array<string>): { inputs: Record<string, unknown> } => {
+      return {
+        inputs: Object.fromEntries(
+          inputs.map((input: string): [string, unknown] => {
+            return [input, { bytes: 1 }];
+          }),
+        ),
+      };
+    };
+
+    expect(
+      Budgets.isEnterpriseBuild(
+        build(["src/Index.tsx", "../../../../ee/Dashboard/Index.tsx"]),
+        folder,
+        ee,
+      ),
+    ).toBe(true);
+    expect(
+      Budgets.isEnterpriseBuild(
+        build(["src/Index.tsx", "src/Enterprise/CommunityPlugins.ts"]),
+        folder,
+        ee,
+      ),
+    ).toBe(false);
+    // A package's own folder named ee is not the Enterprise Edition.
+    expect(
+      Budgets.isEnterpriseBuild(
+        build(["../../../Common/node_modules/some-package/ee/index.js"]),
+        folder,
+        ee,
+      ),
+    ).toBe(false);
+  });
+
+  test("a page and a frontend's languages built as the Enterprise Edition are held to their Enterprise ceilings, and say so; one without fails the run, naming it", () => {
+    const page: Page = {
+      frontend: "Dashboard",
+      page: "a project's home (/dashboard/:projectId/home)",
+      ceiling: 1000 * 1024,
+      enterpriseCeiling: 1010 * 1024,
+    };
+    const enterprisePage: Page = Budgets.asEnterpriseEdition(page);
+
+    expect(enterprisePage.ceiling).toBe(1010 * 1024);
+    expect(enterprisePage.page).toBe(
+      "a project's home (/dashboard/:projectId/home), Enterprise Edition",
+    );
+    expect(enterprisePage.frontend).toBe("Dashboard");
+
+    const cores: LanguageCores = Budgets.asEnterpriseEdition(
+      Budgets.LANGUAGE_CORES[0]!,
+    );
+
+    expect(cores.ceiling).toBe(Budgets.LANGUAGE_CORES[0]!.enterpriseCeiling);
+    expect(cores.frontend).toBe("Dashboard (Enterprise Edition)");
+    expect(cores.locales).toBe(Budgets.LANGUAGE_CORES[0]!.locales);
+
+    expect(() => {
+      return Budgets.asEnterpriseEdition({
+        ...page,
+        enterpriseCeiling: undefined,
+      });
+    }).toThrow(
+      "Dashboard a project's home (/dashboard/:projectId/home) was built as the Enterprise Edition, and has no enterpriseCeiling",
+    );
+
+    // Its line, as the run prints it, says it is the Enterprise Edition's, against its own ceiling.
+    const metafile: unknown = {
+      outputs: {
+        "public/dist/Index.js": {
+          entryPoint: "src/Index.tsx",
+          imports: [],
+          inputs: { "src/Index.tsx": { bytesInOutput: 4000 } },
+        },
+      },
+    };
+    const measured: Measured = Budgets.measurePage(
+      metafile,
+      enterprisePage,
+      (): Sent => {
+        return { brotli: 2048, gzip: 3072 };
+      },
+    );
+
+    expect(Budgets.describe(measured)).toBe(
+      "Dashboard a project's home (/dashboard/:projectId/home), Enterprise Edition: 2.0 KiB as brotli over https (3.0 KiB as gzip over plain http) in 1 files (the entry, Index.js, 2.0 KiB of it), ceiling 1010.0 KiB, 1008.0 KiB under it",
+    );
+  });
+
+  test("a run that asks for the Enterprise Edition builds the frontends that have one, alone; any other builds every frontend", () => {
+    expect(Budgets.frontendsToBuild("enterprise")).toEqual([
+      "Dashboard",
+      "AdminDashboard",
+    ]);
+
+    for (const edition of ["auto", "community"]) {
+      expect([edition, Budgets.frontendsToBuild(edition)]).toEqual([
+        edition,
+        Budgets.FRONTENDS,
       ]);
     }
   });

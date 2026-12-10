@@ -5,11 +5,12 @@
    * rest), and the server sources they import. Editors and ESLint's typed
    * linting use it for the folder (its tsconfig.json extends this), and
    * `npm run compile-tests` (Scripts/compile-tests.js) type-checks it in
-   * three parts: its AI folder, tsconfig.tests.server-utils-ai.json, and the
-   * rest by name, tsconfig.tests.server-utils-a-o.json and
-   * tsconfig.tests.server-utils-p-z.json. It was one part from 2026-10-27,
-   * when it was split from tsconfig.tests.rest.json, to 2026-11-15 (#8664),
-   * when it used 85% of its heap.
+   * seven parts: its AI folder, tsconfig.tests.server-utils-ai.json, and the
+   * rest by name, tsconfig.tests.server-utils-a-g.json, -h-m.json, -n-o.json,
+   * -p-s.json, -t.json and -u-z.json. It was one part from 2026-10-27, when
+   * it was split from tsconfig.tests.rest.json, to 2026-11-15 (#8664), when
+   * it used 85% of its heap; the rest was two parts by name, A to O and P to
+   * Z, until 2026-12-10 (#13529), when they used 90% and 92%.
    *
    * Everything but "include" is inherited, so these tests are held to
    * exactly the rules of the whole program.

@@ -28,9 +28,11 @@ import ApiKeyAccessCell, {
   summarizeApiKeyAccess,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyAccessSummary";
 import ShownOnceSecretModal, {
+  SHOWN_ONCE_COPY_HEADER_TEST_ID,
   SHOWN_ONCE_SNIPPETS_TEST_ID,
   SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
   SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
+  getApiKeyShownOnceSnippets,
 } from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import Clipboard from "../../../UI/Utils/Clipboard";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
@@ -229,7 +231,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
     jest.restoreAllMocks();
   });
 
-  test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies quick snippets through Clipboard", async () => {
+  test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies opt-in API key quick snippets through Clipboard", async () => {
     const onDone: Mock = jest.fn();
 
     render(
@@ -237,6 +239,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
         title="Your new API key"
         description="Save it now."
         secret="ou_secret_abc123"
+        snippets={getApiKeyShownOnceSnippets("ou_secret_abc123")}
         doneButtonText="Done"
         onDone={onDone}
       />,
@@ -263,7 +266,9 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
     );
 
     await act(async () => {
-      fireEvent.click(within(snippets).getByTestId("shown-once-copy-header"));
+      fireEvent.click(
+        within(snippets).getByTestId(SHOWN_ONCE_COPY_HEADER_TEST_ID),
+      );
     });
 
     expect(Clipboard.copyToClipboard).toHaveBeenCalledWith(
@@ -276,6 +281,23 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
     // After copying, Done dismisses immediately on the first click.
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  test("omits quick-copy snippets by default when snippets prop is not provided (#12123)", () => {
+    render(
+      <ShownOnceSecretModal
+        title="Generic secret"
+        description="Save it now."
+        secret="ou_generic_secret"
+        doneButtonText="Done"
+        onDone={jest.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID)).toBeNull();
+    expect(screen.queryByTestId(SHOWN_ONCE_SNIPPETS_TEST_ID)).toBeNull();
+    expect(document.body.textContent).not.toContain("ApiKey:");
+    expect(document.body.textContent).not.toContain("ONEUPTIME_API_KEY");
   });
 });
 
