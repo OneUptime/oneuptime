@@ -12,6 +12,7 @@ import EpisodeMembershipLock, {
   EpisodeMembershipLockKind,
 } from "../../../Server/Utils/Episode/EpisodeMembershipLock";
 import OnCallNotRunOnCreate from "../../../Server/Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallPoliciesExecutedEntry from "../../../Server/Utils/OnCall/OnCallPoliciesExecutedEntry";
 import OnCallObserverPaging from "../../../Server/Utils/OnCall/OnCallObserverPaging";
 import { OnCallRulesPaging } from "../../../Server/Utils/OnCall/OnCallRulePageAs";
 import { OnCallRulePagingHold } from "../../../Server/Utils/OnCall/OnCallRulePagingHold";
@@ -42,7 +43,8 @@ jest.mock("../../../Server/Utils/Logger");
  * that finds it marked pages only the policies no execution log of the
  * episode names, so nobody is paged twice and a policy the first run never
  * reached still pages. Its feed's "On-Call Policy Executed" entry names the
- * policies each run paged, never one twice.
+ * policies that paged, never one twice: written once, by a later run too
+ * when the run before it stopped first (#13595).
  *
  * Before #12531 an episode had no mark: a second run paged every policy
  * again.
@@ -186,6 +188,14 @@ beforeEach(() => {
     .mockImplementation(async (): Promise<boolean> => {
       return notRun.mock.calls.length > 0;
     });
+  // And the entry naming the policies that paged, once a run wrote it (#13595).
+  jest
+    .spyOn(OnCallPoliciesExecutedEntry, "hasFeedItem")
+    .mockImplementation(async (): Promise<boolean> => {
+      return feedEntries.some((entry: string): boolean => {
+        return entry.includes("On-Call Policy Executed");
+      });
+    });
 
   readLogs = jest.fn(async (): Promise<Array<OnCallDutyPolicyExecutionLog>> => {
     return logs;
@@ -305,7 +315,7 @@ describe.each(KINDS)("a new $name's on-call policies", (kind: EpisodeKind) => {
     ).toEqual({ [kind.logColumn]: EPISODE_ID });
   });
 
-  test("REGRESSION: a run that stopped part-way: the next pages only the policies the first never reached, and its feed names only those", async () => {
+  test("REGRESSION: a run that stopped part-way: the next pages only the policies the first never reached, and its feed - which the first never wrote to - names every policy that paged, once (#13595)", async () => {
     markOnce(kind);
 
     // The first run marked the start and paged A, then its server stopped.
@@ -318,8 +328,24 @@ describe.each(KINDS)("a new $name's on-call policies", (kind: EpisodeKind) => {
     expect(pageObservers.mock.calls[0]![0].policyIds).toEqual([OBSERVER_B]);
 
     expect(feedEntries).toHaveLength(1);
+    expect(feedEntries[0]).toContain("Policy A");
     expect(feedEntries[0]).toContain("Policy B");
-    expect(feedEntries[0]).not.toContain("Policy A");
+  });
+
+  test("a run that stopped part-way once the entry was in: the next pages only the policies the first never reached, and names only those", async () => {
+    markOnce(kind);
+
+    // The first run paged A and said so, then its server stopped.
+    marked = true;
+    logs.push(log(POLICY_A), log(OBSERVER_A));
+    feedEntries.push("#### On-Call Policy Executed\n\n- Policy A\n");
+
+    await runFanOut(kind);
+
+    expect(paged()).toEqual([POLICY_B]);
+    expect(feedEntries).toHaveLength(2);
+    expect(feedEntries[1]).toContain("Policy B");
+    expect(feedEntries[1]).not.toContain("Policy A");
   });
 
   test("the mark is claimed before anything is paged", async () => {

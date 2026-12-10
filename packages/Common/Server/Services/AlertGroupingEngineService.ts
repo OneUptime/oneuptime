@@ -2732,10 +2732,10 @@ class AlertGroupingEngineServiceClass {
    * severity, its flapping not looked at, a resolved one not reopened, and
    * a new one no alert joined taken out again (groupAlertWithRule, #13596).
    * One put in the very episode by a person, an API key or a workflow
-   * counts toward it as their add counts it: Add Alerts raises the
-   * episode's severity (AlertEpisodeMemberService.addAlertsToEpisode), a
-   * member created on its own does not, and the rule adds nothing to
-   * either.
+   * counts toward it as their add counts it: their add raised the episode's
+   * severity to the alert's - Add Alerts and a member created on its own
+   * alike (AlertEpisodeMemberService, #13623) - and the rule adds nothing to
+   * it.
    */
   @CaptureSpan()
   private async addAlertToEpisode(
@@ -3009,6 +3009,14 @@ class AlertGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * Puts the alert in the episode by hand (DataAlertCause: a consequence in
+   * its cause's episode). Its member is one added on its own: the member's
+   * own create writes the episode's side - its count, its "alert added"
+   * entry, and its severity raised to the alert's when that is the more
+   * severe (AlertEpisodeMemberService.onCreateSuccess, #13623) - so nothing
+   * here raises it a second time.
+   */
   @CaptureSpan()
   public async addAlertToEpisodeManually(
     alert: Alert,
@@ -3031,17 +3039,6 @@ class AlertGroupingEngineServiceClass {
         isRoot: true,
       },
     });
-
-    // Feed entries are created by AlertEpisodeMemberService.onCreateSuccess
-
-    // Update episode severity if needed
-    if (alert.alertSeverityId) {
-      await AlertEpisodeService.updateEpisodeSeverity({
-        episodeId: episodeId,
-        severityId: alert.alertSeverityId,
-        onlyIfHigher: true,
-      });
-    }
   }
 }
 

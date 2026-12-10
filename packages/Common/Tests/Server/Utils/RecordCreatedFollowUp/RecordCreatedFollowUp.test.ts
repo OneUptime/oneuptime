@@ -536,6 +536,114 @@ describe("handing the rest over", () => {
 });
 
 /*
+ * A first step that fails here - the paging step, a feed entry of which
+ * could not be written - is left to the job (#13595): it was only logged,
+ * and the job handed the rest never ran it again. The hand-over names it,
+ * with what the job needs to run it, and the job runs it before the rest.
+ */
+describe("leaving a first step that failed here to the job (#13595)", () => {
+  test("the hand-over names it, with what the job needs to run it, in the write that hands the rest over", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    handle.leaveToJob("paging", { observerPolicyIds: ["a policy"] });
+
+    expect(await handle.handOver()).toBe(HandOverResult.Job);
+
+    expect(job.updateData).toHaveBeenCalledTimes(1);
+    expect(job.data["stage"]).toBe(RecordCreatedFollowUpStage.Rest);
+    expect(job.data["firstStepsLeft"]).toEqual({
+      paging: { observerPolicyIds: ["a policy"] },
+    });
+    // Named before the job may run.
+    expect(job.updateData.mock.invocationCallOrder[0]!).toBeLessThan(
+      job.promote.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("left twice, the job is told the last of what it needs, once", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    handle.leaveToJob("paging", { said: "first" });
+    handle.leaveToJob("paging", { said: "last" });
+    handle.leaveToJob("another step");
+
+    await handle.handOver();
+
+    expect(job.data["firstStepsLeft"]).toEqual({
+      paging: { said: "last" },
+      "another step": {},
+    });
+  });
+
+  test("nothing left: the hand-over names nothing, as it always did", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    await handle.handOver();
+
+    expect(Object.keys(job.data)).not.toContain("firstStepsLeft");
+  });
+
+  test("a step left once the rest is handed over is not run again, and says so", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    await handle.handOver();
+    handle.leaveToJob("paging");
+    await handle.handOver();
+
+    expect(job.updateData).toHaveBeenCalledTimes(1);
+    expect(Object.keys(job.data)).not.toContain("firstStepsLeft");
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "failed after the rest of its steps were handed over, and is not run again: paging",
+      ),
+      expect.objectContaining({ incidentId: incidentId.toString() }),
+    );
+  });
+
+  test("without a job, there is nobody to leave it to: every step runs here, and the hand-over says the step is not run again", async () => {
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    handle.leaveToJob("paging");
+
+    expect(await handle.handOver()).toBe(HandOverResult.RunHere);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "it has no follow-up job to leave them to (paging)",
+      ),
+      expect.anything(),
+    );
+  });
+
+  test("a hand-over Valkey refuses leaves the job delayed: it takes over every step not done once its lease runs out, the one left among them", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    job.updateData.mockRejectedValue(new Error("Valkey is gone"));
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    handle.leaveToJob("paging");
+
+    expect(await handle.handOver()).toBe(HandOverResult.Job);
+    expect(job.data["stage"]).toBe(RecordCreatedFollowUpStage.FirstSteps);
+    expect(job.promote).not.toHaveBeenCalled();
+  });
+});
+
+/*
  * A first step done here tells the job (#12533), so a job that takes over
  * from a server that stopped does not do it a second time - what a monitor
  * handed over with the create, say (MonitorCreateAdditions).

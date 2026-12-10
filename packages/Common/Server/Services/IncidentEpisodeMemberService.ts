@@ -772,9 +772,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * One of several incidents added together (EpisodeMembersBatch): the
-     * episode's count, its last-added time and its feed entry are written
-     * once, for all of them, by whoever is adding them. The incident's own
-     * side - its episode, its feed entry - is written here as always.
+     * episode's count, its last-added time, its feed entry and its severity
+     * are written once, for all of them, by whoever is adding them. The
+     * incident's own side - its episode, its feed entry - is written here as
+     * always.
      */
     const isAddedTogether: boolean = EpisodeMembersBatch.isAddedTogether({
       props: onCreate.createBy.props,
@@ -806,7 +807,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    // Get incident details for feed
+    // Get incident details for feed, and its severity for the episode's
     const incident: Incident | null = await IncidentService.findOneById({
       id: createdItem.incidentId,
       select: {
@@ -814,6 +815,7 @@ export class Service extends ProjectReferencesService<Model> {
         incidentNumberWithPrefix: true,
         title: true,
         isPrivate: true,
+        incidentSeverityId: true,
       },
       props: {
         isRoot: true,
@@ -856,6 +858,34 @@ export class Service extends ProjectReferencesService<Model> {
           leadWithAuthor: true,
         },
       });
+
+      /*
+       * The episode's severity raised to the incident's, when the
+       * incident's is the more severe (#13623): an incident added on its
+       * own - through the API, a workflow, Terraform, the MCP server -
+       * raises it as Add Incidents and a grouping rule's add do. Incidents
+       * added together leave it to whoever adds them, who raises it once,
+       * to the most severe of them (updateEpisodeAfterAddingTogether). After
+       * the entry naming the incident, so the feed reads what happened, then
+       * what that changed ("Episode severity changed to ..."). Raising it
+       * must not fail the add.
+       */
+      try {
+        await this.raiseEpisodeSeverity({
+          incidentEpisodeId: createdItem.incidentEpisodeId,
+          incidentSeverityIds: incident?.incidentSeverityId
+            ? [incident.incidentSeverityId]
+            : [],
+        });
+      } catch (error) {
+        logger.error(
+          `Error raising the episode's severity in IncidentEpisodeMemberService.onCreateSuccess: ${error}`,
+          {
+            projectId: createdItem.projectId.toString(),
+            incidentEpisodeId: createdItem.incidentEpisodeId.toString(),
+          } as LogAttributes,
+        );
+      }
     }
 
     // Create feed item on incident
@@ -2001,24 +2031,16 @@ export class Service extends ProjectReferencesService<Model> {
           },
         });
 
-        const mostSevereIncidentSeverityId: ObjectID | null =
-          await this.getMostSevereSeverityId(
-            incidents
-              .map((incident: Incident): ObjectID | undefined => {
-                return incident.incidentSeverityId;
-              })
-              .filter((id: ObjectID | undefined): id is ObjectID => {
-                return Boolean(id);
-              }),
-          );
-
-        if (mostSevereIncidentSeverityId) {
-          await IncidentEpisodeService.updateEpisodeSeverity(
-            data.incidentEpisodeId,
-            mostSevereIncidentSeverityId,
-            true, // onlyIfHigher
-          );
-        }
+        await this.raiseEpisodeSeverity({
+          incidentEpisodeId: data.incidentEpisodeId,
+          incidentSeverityIds: incidents
+            .map((incident: Incident): ObjectID | undefined => {
+              return incident.incidentSeverityId;
+            })
+            .filter((id: ObjectID | undefined): id is ObjectID => {
+              return Boolean(id);
+            }),
+        });
       } catch (error) {
         logger.error(
           `Error raising the episode's severity after incidents were added together: ${error}`,
@@ -2026,6 +2048,36 @@ export class Service extends ProjectReferencesService<Model> {
         );
       }
     }
+  }
+
+  /*
+   * The episode's severity raised to the most severe of these - the
+   * severities of the incidents just added: one incident's, added on its
+   * own (onCreateSuccess), or the most severe of several added together,
+   * once (updateEpisodeAfterAddingTogether) - when that is more severe than
+   * its own (onlyIfHigher). Written as a grouping rule writes its raise
+   * (IncidentEpisodeService.updateEpisodeSeverity, whose feed entry says
+   * so), so the episode's on-call rules, which match its severity, see it as
+   * they see every raise: its runs waiting for working hours start at once
+   * (onUpdateSuccess). Nothing when none of them is known. Throws as the
+   * write does.
+   */
+  private async raiseEpisodeSeverity(data: {
+    incidentEpisodeId: ObjectID;
+    incidentSeverityIds: Array<ObjectID>;
+  }): Promise<void> {
+    const mostSevereIncidentSeverityId: ObjectID | null =
+      await this.getMostSevereSeverityId(data.incidentSeverityIds);
+
+    if (!mostSevereIncidentSeverityId) {
+      return;
+    }
+
+    await IncidentEpisodeService.updateEpisodeSeverity(
+      data.incidentEpisodeId,
+      mostSevereIncidentSeverityId,
+      true, // onlyIfHigher
+    );
   }
 
   /*

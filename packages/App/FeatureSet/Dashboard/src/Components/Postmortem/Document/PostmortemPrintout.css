@@ -1,0 +1,334 @@
+/*
+ * An incident's postmortem on paper, or as a PDF (#13585): what
+ * PostmortemPrintout builds and puts in the page while it prints, in place
+ * of the page. Never on the screen. On paper, in colours and sizes of its
+ * own - paper is white whichever theme the page is in - and set out with
+ * the page's reading direction (margin-inline, text-align: start).
+ */
+
+.postmortem-printout {
+  display: none;
+}
+
+/* Its sheets' margins, for its sheets alone: printing another page is as it was. */
+@page postmortem {
+  margin: 18mm 16mm 20mm;
+}
+
+@media print {
+  html.postmortem-printing {
+    color-scheme: light !important;
+  }
+
+  /*
+   * The whole sheet, from its top: not the window's height, nor the page
+   * held still behind full screen or a dialog (PageScrollLock's overflow,
+   * and the padding it puts in place of the scroll bar).
+   */
+  html.postmortem-printing,
+  html.postmortem-printing body {
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  html.postmortem-printing body > :not(.postmortem-printout) {
+    display: none !important;
+  }
+
+  html.postmortem-printing .postmortem-printout {
+    display: block !important;
+  }
+}
+
+.postmortem-printout {
+  page: postmortem;
+  color: #1f2937;
+  font-size: 10.5pt;
+  line-height: 1.6;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.postmortem-printout header {
+  margin-bottom: 20pt;
+}
+
+.postmortem-printout-eyebrow {
+  margin: 0;
+  color: #6b7280;
+  font-size: 8.5pt;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.postmortem-printout-title {
+  margin: 3pt 0 0;
+  color: #111827;
+  font-size: 20pt;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.postmortem-printout-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8pt 24pt;
+  margin: 14pt 0 0;
+  padding: 9pt 0;
+  border-top: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.postmortem-printout-facts dt {
+  color: #6b7280;
+  font-size: 8pt;
+  line-height: 1.4;
+}
+
+.postmortem-printout-facts dd {
+  margin: 1pt 0 0;
+  color: #111827;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.postmortem-printout-dot {
+  display: inline-block;
+  width: 7pt;
+  height: 7pt;
+  margin-inline-end: 4pt;
+  border-radius: 9999px;
+  vertical-align: 0.05em;
+}
+
+/* What it says, as its editor draws it: spaces kept, long words broken. */
+.postmortem-printout-body {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.postmortem-printout-body * {
+  margin-block: 0;
+}
+
+.postmortem-printout-body > * + *,
+.postmortem-printout-body blockquote > * + *,
+.postmortem-printout-body td > * + *,
+.postmortem-printout-body th > * + * {
+  margin-block-start: 8pt;
+}
+
+/* A list stays close: a second paragraph or a list inside an item. */
+.postmortem-printout-body li > * + * {
+  margin-block-start: 3pt;
+}
+
+.postmortem-printout-body h1,
+.postmortem-printout-body h2,
+.postmortem-printout-body h3,
+.postmortem-printout-body h4,
+.postmortem-printout-body h5,
+.postmortem-printout-body h6 {
+  color: #111827;
+  font-weight: 600;
+  line-height: 1.3;
+  break-after: avoid;
+  break-inside: avoid;
+}
+
+.postmortem-printout-body h1 {
+  margin-block-start: 18pt;
+  font-size: 16pt;
+}
+
+.postmortem-printout-body h2 {
+  margin-block-start: 16pt;
+  padding-bottom: 3pt;
+  border-bottom: 1px solid #e5e7eb;
+  font-size: 13.5pt;
+}
+
+.postmortem-printout-body h3 {
+  margin-block-start: 12pt;
+  font-size: 11.5pt;
+}
+
+.postmortem-printout-body h4,
+.postmortem-printout-body h5,
+.postmortem-printout-body h6 {
+  margin-block-start: 10pt;
+  font-size: 10.5pt;
+}
+
+.postmortem-printout-body > :first-child {
+  margin-block-start: 0;
+}
+
+.postmortem-printout-body p {
+  orphans: 3;
+  widows: 3;
+}
+
+.postmortem-printout-body ul,
+.postmortem-printout-body ol {
+  padding-inline-start: 18pt;
+}
+
+.postmortem-printout-body ul {
+  list-style: disc;
+}
+
+.postmortem-printout-body ul ul {
+  list-style: circle;
+}
+
+.postmortem-printout-body ol {
+  list-style: decimal;
+}
+
+.postmortem-printout-body li + li {
+  margin-block-start: 3pt;
+}
+
+/* An item - a task's box beside its words - on one sheet, not cut across two. */
+.postmortem-printout-body li {
+  break-inside: avoid;
+}
+
+.postmortem-printout-body .postmortem-printout-tasks {
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.postmortem-printout-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 6pt;
+}
+
+.postmortem-printout-task > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.postmortem-printout-box {
+  flex: none;
+  width: 9pt;
+  height: 9pt;
+  /* Level with its first line's letters: 10.5pt type on 16.8pt lines. */
+  margin-top: 4.25pt;
+  border: 1px solid #9ca3af;
+  border-radius: 2pt;
+  color: #ffffff;
+  font-size: 7pt;
+  font-weight: 700;
+  line-height: 9pt;
+  text-align: center;
+}
+
+.postmortem-printout-task[data-checked="true"] > .postmortem-printout-box {
+  border-color: #4f46e5;
+  background: #4f46e5;
+}
+
+.postmortem-printout-task[data-checked="true"] > div {
+  color: #6b7280;
+  text-decoration: line-through;
+}
+
+.postmortem-printout-body blockquote {
+  padding-inline-start: 10pt;
+  border-inline-start: 3pt solid #c7d2fe;
+  color: #4b5563;
+}
+
+.postmortem-printout-body code {
+  border-radius: 3pt;
+  background: #f3f4f6;
+  padding: 0.5pt 3pt;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+.postmortem-printout-body pre {
+  border: 1px solid #e5e7eb;
+  border-radius: 4pt;
+  background: #f6f8fa;
+  padding: 8pt 10pt;
+  color: #111827;
+  font-size: 8.5pt;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+}
+
+.postmortem-printout-body pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+.postmortem-printout-body a {
+  color: #4338ca;
+  text-decoration: underline;
+  text-underline-offset: 1.5pt;
+}
+
+.postmortem-printout-body hr {
+  margin-block: 14pt;
+  border: 0;
+  border-top: 1px solid #d1d5db;
+}
+
+.postmortem-printout-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 3pt;
+  break-inside: avoid;
+}
+
+.postmortem-printout-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 9pt;
+  line-height: 1.45;
+}
+
+.postmortem-printout-body th,
+.postmortem-printout-body td {
+  border: 1px solid #d1d5db;
+  padding: 4pt 6pt;
+  vertical-align: top;
+  text-align: start;
+}
+
+.postmortem-printout-body th {
+  background: #f9fafb;
+  color: #111827;
+  font-weight: 600;
+}
+
+.postmortem-printout-body tr {
+  break-inside: avoid;
+}
+
+.postmortem-printout-mention {
+  border-radius: 3pt;
+  background: #eef2ff;
+  padding: 0 2pt;
+  color: #3730a3;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.postmortem-printout-empty {
+  color: #6b7280;
+  font-style: italic;
+}

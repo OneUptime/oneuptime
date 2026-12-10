@@ -60,6 +60,10 @@ import { DataSource } from "typeorm";
  *   - The episode's side is written once: its count, its last-added time,
  *     its severity raised to the most severe one added, and ONE feed entry -
  *     and one Slack / Microsoft Teams post - naming them all.
+ *   - One added on its own - a member created through the API, as a
+ *     workflow, Terraform or the MCP server creates it - raises the
+ *     episode's severity to its own as well, only if that is higher
+ *     (#13623).
  *   - An episode created with them is created at their most severe severity,
  *     holds them as founding members (its "created" notification covers
  *     them), and names them in one entry after "Episode Created". One the
@@ -890,6 +894,65 @@ describePostgres(
         expect(await membersOf(kind, s.episodeId)).toHaveLength(3);
         expect(await episodeFeed(kind, s.episodeId)).toEqual(entriesBefore);
         expect(postedMarkdown()).toEqual([]);
+      });
+
+      test(`one added on its own - a member created through the API, as a workflow or Terraform creates it - raises the episode's severity as Add ${kind.name}s does; a less severe one after it leaves it (#13623)`, async () => {
+        const s: Seeded = await seed(kind);
+        const props: DatabaseCommonInteractionProps = userProps(
+          s.projectId,
+          personId,
+          Permission.ProjectMember,
+        );
+
+        const createOnItsOwn: (recordId: ObjectID) => Promise<void> = async (
+          recordId: ObjectID,
+        ): Promise<void> => {
+          const member: DatabaseBaseModel = new kind.memberModel();
+          member.setColumnValue("projectId", s.projectId);
+          member.setColumnValue(kind.episodeIdColumn, s.episodeId);
+          member.setColumnValue(kind.recordIdColumn, recordId);
+          member.setColumnValue("addedBy", "api");
+
+          await kind.memberService["create"]!({ data: member, props: props });
+        };
+
+        // The episode is at Minor: a Critical one raises it to Critical.
+        await createOnItsOwn(s.criticalRecordId);
+
+        expect(await episodeRow(kind, s.episodeId)).toEqual(
+          expect.objectContaining({
+            count: 2,
+            severityId: s.criticalSeverityId.toString(),
+          }),
+        );
+
+        // A Minor one after it leaves it at Critical.
+        await createOnItsOwn(s.minorRecordId);
+
+        expect(await episodeRow(kind, s.episodeId)).toEqual(
+          expect.objectContaining({
+            count: 3,
+            severityId: s.criticalSeverityId.toString(),
+          }),
+        );
+
+        /*
+         * Each named as it was added; on an incident episode, the severity
+         * the first raised after it (IncidentEpisodeService
+         * .updateEpisodeSeverity says so) - and only that once.
+         */
+        const criticalNamed: string = `**${kind.name} ${await numberOf(kind, s.criticalRecordId)}** added to episode: ${CRITICAL_TITLE}`;
+        const minorNamed: string = `**${kind.name} ${await numberOf(kind, s.minorRecordId)}** added to episode: ${MINOR_TITLE}`;
+
+        expect(await episodeFeed(kind, s.episodeId)).toEqual(
+          kind.name === "Incident"
+            ? [
+                criticalNamed,
+                "Episode severity changed to **Critical**",
+                minorNamed,
+              ]
+            : [criticalNamed, minorNamed],
+        );
       });
 
       test(`a Viewer, who can read them, may not add ${kind.plural} to an episode: refused, and nothing is written`, async () => {

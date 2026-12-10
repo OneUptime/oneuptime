@@ -250,6 +250,9 @@ import RecordCreatedFollowUp, {
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import PagingLeftToJob, {
+  PAGING_STEP,
+} from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
 import MonitorCreateAdditionsUtil, {
   MONITOR_ADDITIONS_STEP,
   MonitorCreateAdditions,
@@ -4263,12 +4266,25 @@ export class Service extends ProjectReferencesService<Model> {
           );
         } catch (error) {
           logger.error(
-            `On-call policy execution failed in IncidentService.onCreateSuccess: ${error}`,
+            `On-call policy execution failed in IncidentService.onCreateSuccess, and is left to its follow-up job: ${error}`,
             {
               projectId: createdItem.projectId?.toString(),
               incidentId: createdItem.id?.toString(),
               userId: createdItem.createdByUserId?.toString(),
             } as LogAttributes,
+          );
+
+          /*
+           * Pages that fail here - an entry its feed must have that could
+           * not be written, say - are left to the incident's follow-up job,
+           * with what its on-call rules paged (PagingLeftToJob, #13595). The
+           * job runs them again before the rest, paging only what has not
+           * run, and writing only the entries its feed lacks. Only logged
+           * before, they were lost on a server that kept running.
+           */
+          followUp.leaveToJob(
+            PAGING_STEP,
+            PagingLeftToJob.toJSON(onCallRulesPaging),
           );
           return Promise.resolve();
         }
@@ -5026,10 +5042,11 @@ export class Service extends ProjectReferencesService<Model> {
    * create's context.
    *
    * Normally the server that declared the incident ran its first steps and
-   * handed the rest over: the job runs the rest (followUpCreated). When that
-   * server stopped first, the job takes over every step
-   * (takeOverCreated). Throws when the incident cannot be read, so the job
-   * runs again later. One that is gone needs nothing more.
+   * handed the rest over: the job runs the rest (followUpCreated) - first
+   * its pages, when that server left them to the job: they failed there
+   * (PagingLeftToJob, #13595). When that server stopped first, the job takes
+   * over every step (takeOverCreated). Throws when the incident cannot be
+   * read, so the job runs again later. One that is gone needs nothing more.
    */
   @CaptureSpan()
   public async runCreatedFollowUpJob(data: {
@@ -5071,16 +5088,46 @@ export class Service extends ProjectReferencesService<Model> {
 
     const context: IncidentCreatedFollowUpContext =
       this.readCreatedFollowUpContext(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Its pages, when the server that declared it left them to the job: they
+     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
+     * them, with what its on-call rules paged there: only what has not run
+     * is paged, and only the entries its feed lacks are written. A run of
+     * them that fails throws, and the job runs again from them - but on its
+     * last attempt, when the rest goes on without them (runLeft).
+     */
+    const pagingLeft: JSONObject | null = steps.getLeft(PAGING_STEP);
+
+    if (pagingLeft) {
+      const onCallRulesPaging: OnCallRulesPaging =
+        PagingLeftToJob.fromJSON(pagingLeft);
+
+      await steps.runLeft(PAGING_STEP, async () => {
+        await OnCallPageTiming.runAsRecordIsCreated(
+          { recordCreatedAt: createdItem.createdAt },
+          (): Promise<void> => {
+            return this.executeOnCallDutyPoliciesAsync(
+              createdItem,
+              startingStage,
+              onCallRulesPaging,
+            );
+          },
+        );
+      });
+    }
 
     await this.followUpCreated({
       createdItem: createdItem,
       incident:
         (await this.readCreatedIncidentForFeed(data.incidentId, context)) ||
         createdItem,
-      startingStage: context.startingStage,
+      startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
       apiKeyActor: context.apiKeyActor,
-      steps: data.steps,
+      steps: steps,
       opensChannels: opensChannels,
     });
   }
@@ -5286,7 +5333,7 @@ export class Service extends ProjectReferencesService<Model> {
      * rules' paging again. Not caught: a paging step that fails throws, and
      * the job runs again from it, paging only what has not run.
      */
-    await steps.run("paging", async () => {
+    await steps.run(PAGING_STEP, async () => {
       let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
       try {

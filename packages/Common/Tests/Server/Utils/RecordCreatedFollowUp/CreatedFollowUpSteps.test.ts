@@ -171,3 +171,142 @@ describe("CreatedFollowUpSteps", () => {
     expect(steps.getProgress()).toEqual({ done: ["channels"], values: {} });
   });
 });
+
+/*
+ * A first step that failed where the record was made, left to its job with
+ * the rest (RecordCreatedFollowUpHandle.leaveToJob, #13595): the job runs
+ * it before the rest, again from it when a run fails - but on its last
+ * attempt, when the rest goes on without it.
+ */
+describe("CreatedFollowUpSteps - the first steps left to the job (#13595)", () => {
+  const PAGING: { holds: Record<string, unknown> } = { holds: {} };
+
+  function stepsLeft(
+    saved: Saved,
+    options: { progress?: unknown; isFinalAttempt?: boolean } = {},
+  ): CreatedFollowUpSteps {
+    return new CreatedFollowUpSteps({
+      progress: options.progress,
+      save: async (next: CreatedFollowUpProgress): Promise<void> => {
+        saved.push(next);
+      },
+      left: { paging: PAGING },
+      isFinalAttempt: options.isFinalAttempt,
+    });
+  }
+
+  test("says what a step left to the job needs, and that no other step was left to it", () => {
+    const steps: CreatedFollowUpSteps = stepsLeft([]);
+
+    expect(steps.getLeft("paging")).toEqual(PAGING);
+    expect(steps.getLeft("channels")).toBeNull();
+  });
+
+  test.each([
+    ["nothing", undefined],
+    ["a list", [{ paging: {} }]],
+    ["a string", "paging"],
+  ])(
+    "a job told %s of the steps left to it has none left",
+    (_what: string, left: unknown) => {
+      const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
+        left: left,
+      });
+
+      expect(steps.getLeft("paging")).toBeNull();
+    },
+  );
+
+  test("a step left with what is not an object of its own was not left", () => {
+    const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
+      left: { paging: "yes", grouping: ["a"], owners: null },
+    });
+
+    expect(steps.getLeft("paging")).toBeNull();
+    expect(steps.getLeft("grouping")).toBeNull();
+    expect(steps.getLeft("owners")).toBeNull();
+  });
+
+  test("runs a step left to it once, and saves it done, as any step", async () => {
+    const saved: Saved = [];
+    const steps: CreatedFollowUpSteps = stepsLeft(saved);
+    const ran: Array<string> = [];
+
+    await steps.runLeft("paging", async () => {
+      ran.push("paging");
+    });
+    await steps.runLeft("paging", async () => {
+      ran.push("paging again");
+    });
+
+    expect(ran).toEqual(["paging"]);
+    expect(steps.isDone("paging")).toBe(true);
+    expect(saved).toEqual([{ done: ["paging"], values: {} }]);
+  });
+
+  test("a later run of the job does not run it again once an earlier one did", async () => {
+    const steps: CreatedFollowUpSteps = stepsLeft([], {
+      progress: { done: ["paging"], values: {} },
+    });
+    const ran: Array<string> = [];
+
+    await steps.runLeft("paging", async () => {
+      ran.push("paging");
+    });
+
+    expect(ran).toEqual([]);
+  });
+
+  test("one that throws is not done, and the throw goes to the job, which runs again from it", async () => {
+    const saved: Saved = [];
+    const steps: CreatedFollowUpSteps = stepsLeft(saved, {
+      isFinalAttempt: false,
+    });
+
+    await expect(
+      steps.runLeft("paging", async () => {
+        throw new Error("The database is gone");
+      }),
+    ).rejects.toThrow("The database is gone");
+
+    expect(steps.isDone("paging")).toBe(false);
+    expect(saved).toEqual([]);
+  });
+
+  test("on the job's last attempt, one that throws is logged and not done, and the job goes on to the rest", async () => {
+    (logger.error as ReturnType<typeof jest.fn>).mockClear();
+    const steps: CreatedFollowUpSteps = stepsLeft([], {
+      isFinalAttempt: true,
+    });
+
+    await expect(
+      steps.runLeft("paging", async () => {
+        throw new Error("The database is gone");
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(steps.isDone("paging")).toBe(false);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "failed for the last time; the rest of its steps go on without it (paging): Error: The database is gone",
+      ),
+      expect.anything(),
+    );
+  });
+
+  test("a step run as any other still throws on the job's last attempt", async () => {
+    const steps: CreatedFollowUpSteps = stepsLeft([], {
+      isFinalAttempt: true,
+    });
+
+    await expect(
+      steps.run("channels", async () => {
+        throw new Error("Slack is gone");
+      }),
+    ).rejects.toThrow("Slack is gone");
+  });
+
+  test("run where the record was made, nothing is left to anybody", () => {
+    expect(CreatedFollowUpSteps.here().getLeft("paging")).toBeNull();
+  });
+});
