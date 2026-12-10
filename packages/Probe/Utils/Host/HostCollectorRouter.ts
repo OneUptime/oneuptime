@@ -1,4 +1,5 @@
 import SshHostCollector from "./SshHostCollector";
+import WinRmHostCollector from "./WinRmHostCollector";
 import HostCollectionErrorCode from "Common/Types/HostCollection/HostCollectionErrorCode";
 import HostCollectionProtocol from "Common/Types/HostCollection/HostCollectionProtocol";
 import {
@@ -20,6 +21,8 @@ export default class HostCollectorRouter {
     switch (job.protocol) {
       case HostCollectionProtocol.SSH:
         return await SshHostCollector.collect(job);
+      case HostCollectionProtocol.WinRM:
+        return await WinRmHostCollector.collect(job);
       default:
         return {
           hostId: job.hostId,
@@ -39,6 +42,8 @@ export default class HostCollectorRouter {
     switch (job.protocol) {
       case HostCollectionProtocol.SSH:
         return await SshHostCollector.test(job);
+      case HostCollectionProtocol.WinRM:
+        return await WinRmHostCollector.test(job);
       default:
         return {
           hostConnectionTestId: job.hostConnectionTestId,
