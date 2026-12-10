@@ -1051,6 +1051,382 @@ test.describe("an incident's Postmortem page", () => {
     await expect(fullScreenButton(page)).toBeFocused();
   });
 
+  /*
+   * #13602: the "/" and "@" lists, and the menu over selected words, hang
+   * from words of the postmortem. Scrolled out of sight - past the window's
+   * edge, under the full-screen view's bar, under the app's sticky header -
+   * the words take them with them, and bring them back as they were. Before,
+   * a list stayed on the screen while any of it was in the window: over the
+   * view's bar, over the header, over lines it had nothing to do with.
+   */
+  const BLOCK_MENU: string = "collaborative-editor-block-menu";
+  const MENTION_MENU: string = "collaborative-editor-mention-menu";
+
+  function blockList(page: Page): Locator {
+    return page.getByRole("listbox", { name: "Blocks" });
+  }
+
+  // The list as it is on the page, drawn or hidden: a role query skips a hidden one.
+  function blockListDrawnOrNot(page: Page): Locator {
+    return page.getByRole("listbox", { name: "Blocks", includeHidden: true });
+  }
+
+  function pickedBlock(page: Page): Locator {
+    return blockListDrawnOrNot(page).locator('[aria-selected="true"]');
+  }
+
+  function line(page: Page, number: number): Locator {
+    return editor(page).getByText(`What we learned, line ${number}.`, {
+      exact: true,
+    });
+  }
+
+  /*
+   * The pointer off where a list opens: a list picks what the pointer is
+   * over, and a click leaves it on the line the list then opens under.
+   */
+  async function movePointerAway(page: Page): Promise<void> {
+    await page.mouse.move(1, (page.viewportSize()?.height || 900) - 1);
+  }
+
+  // A "/" typed on a line of its own, after line `after` of those written.
+  async function slashAfterLine(page: Page, after: number): Promise<void> {
+    await line(page, after).click();
+    await movePointerAway(page);
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+    await expect(blockList(page)).toBeVisible();
+  }
+
+  // Where the "/" or "@" a menu hangs from is on the window.
+  async function caretTop(page: Page, menu: string): Promise<number> {
+    return await page
+      .getByTestId(`${menu}-caret`)
+      .evaluate((caret: Element): number => {
+        return caret.getBoundingClientRect().top;
+      });
+  }
+
+  /*
+   * Scrolls the page - or the box with the test id `scroller` - until the
+   * "/" or "@" the menu hangs from is `top` px from the window's top, and
+   * the menu has followed it.
+   */
+  async function scrollCaretTo(
+    page: Page,
+    menu: string,
+    top: number,
+    scroller: string | null = null,
+  ): Promise<void> {
+    await page.evaluate(
+      (where: { menu: string; top: number; scroller: string | null }): void => {
+        const caret: Element = document.querySelector(
+          `[data-testid="${where.menu}-caret"]`,
+        )!;
+        const box: Element = where.scroller
+          ? document.querySelector(`[data-testid="${where.scroller}"]`)!
+          : document.scrollingElement || document.documentElement;
+
+        box.scrollBy(0, caret.getBoundingClientRect().top - where.top);
+      },
+      { menu: menu, top: top, scroller: scroller },
+    );
+    await expect
+      .poll(async (): Promise<number> => {
+        return Math.abs((await caretTop(page, menu)) - top);
+      })
+      .toBeLessThanOrEqual(1);
+  }
+
+  /*
+   * Whether `cover` (a bar or a header) is what is seen where the list -
+   * drawn or not - stands over it. Fails first if they do not overlap, so
+   * the check is never made where there is nothing to see.
+   */
+  async function isSeenOverList(
+    page: Page,
+    menu: string,
+    cover: string,
+  ): Promise<boolean> {
+    return await page.evaluate(
+      (where: { menu: string; cover: string }): boolean => {
+        const list: Element = document.querySelector(
+          `[data-testid="${where.menu}"] [role="listbox"]`,
+        )!;
+        const over: Element = document.querySelector(
+          `[data-testid="${where.cover}"]`,
+        )!;
+        const listBox: DOMRect = list.getBoundingClientRect();
+        const overBox: DOMRect = over.getBoundingClientRect();
+        const top: number = Math.max(listBox.top, overBox.top);
+        const bottom: number = Math.min(listBox.bottom, overBox.bottom);
+
+        if (bottom - top < 4) {
+          throw new Error(
+            `The list (${listBox.top}..${listBox.bottom}) is not over ${where.cover} (${overBox.top}..${overBox.bottom})`,
+          );
+        }
+
+        return over.contains(
+          document.elementFromPoint(
+            listBox.left + listBox.width / 2,
+            (top + bottom) / 2,
+          ),
+        );
+      },
+      { menu: menu, cover: cover },
+    );
+  }
+
+  test("the / list goes with its line as the page scrolls it out of sight, and comes back with it, its pick as it was (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(pickedBlock(page)).toContainText("Heading 1");
+
+    // Its "/" just past the window's top, the list under it still in the window: hidden, and still open.
+    await scrollCaretTo(page, BLOCK_MENU, -30);
+    await expect(blockList(page)).toBeHidden();
+    await expect(blockListDrawnOrNot(page)).toHaveCount(1);
+    await screenshot(page, "tab-slash-menu-scrolled-away", false);
+
+    // Back in the window: drawn again, Heading 1 still picked.
+    await scrollCaretTo(page, BLOCK_MENU, 400);
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Heading 1");
+
+    // Past the window's foot, the list turned up over it: hidden too.
+    await scrollCaretTo(page, BLOCK_MENU, 905);
+    await expect(blockList(page)).toBeHidden();
+
+    // Back, Enter inserts the block picked.
+    await scrollCaretTo(page, BLOCK_MENU, 300);
+    await expect(blockList(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(blockListDrawnOrNot(page)).toHaveCount(0);
+    await expect(editor(page).locator("h1")).toHaveCount(1);
+  });
+
+  test("full screen, the / list goes with its line up under the view's bar, and comes back with it (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+    await slashAfterLine(page, 30);
+
+    const boxTop: number = await topOf(page.getByTestId("postmortem-scroller"));
+    expect(boxTop).toBe(64);
+
+    // Its "/" in the window, but scrolled up out of the view's box: under its bar.
+    await scrollCaretTo(page, BLOCK_MENU, boxTop - 40, "postmortem-scroller");
+    await expect(blockList(page)).toBeHidden();
+    // Where the list would stand over the bar, the bar is what is seen.
+    expect(
+      await isSeenOverList(page, BLOCK_MENU, "postmortem-full-screen-bar"),
+    ).toBe(true);
+    await screenshot(page, "tab-full-screen-slash-menu-under-bar", false);
+
+    await scrollCaretTo(page, BLOCK_MENU, 300, "postmortem-scroller");
+    await expect(blockList(page)).toBeVisible();
+    await screenshot(page, "tab-full-screen-slash-menu-back", false);
+
+    // Under the bar again, Esc is the page's: full screen ends on the first press, the list with it.
+    await scrollCaretTo(page, BLOCK_MENU, boxTop - 40, "postmortem-scroller");
+    await expect(blockList(page)).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+    await expect(blockListDrawnOrNot(page)).toHaveCount(0);
+    await expect(editor(page)).toBeFocused();
+  });
+
+  test("frame=app: the / list goes with its line under the app's sticky header, and a letter typed brings the line out from under it, the list with it (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page, "&frame=app");
+
+    // The app's header and product bar, sticky over the page as it scrolls.
+    const headerHeight: number = await page.evaluate((): number => {
+      return parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(
+          "--app-header-height",
+        ),
+      );
+    });
+    expect(headerHeight).toBeGreaterThanOrEqual(100);
+
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+
+    // Its "/" in the window, but under the header.
+    await scrollCaretTo(page, BLOCK_MENU, headerHeight - 50);
+    await expect(blockList(page)).toBeHidden();
+    // Where the list would stand over the product bar under the header, the bar is what is seen.
+    expect(await isSeenOverList(page, BLOCK_MENU, "fixture-app-nav")).toBe(
+      true,
+    );
+    await screenshot(page, "tab-app-header-slash-menu-under-header", false);
+
+    // Typing brings the caret into view below the header, not under it.
+    await page.keyboard.type("head");
+    await expect(blockList(page)).toBeVisible();
+    await expect(blockList(page).getByRole("option").first()).toContainText(
+      "Heading 1",
+    );
+
+    const slashTop: number = await caretTop(page, BLOCK_MENU);
+    expect(slashTop).toBeGreaterThanOrEqual(headerHeight);
+    expect(slashTop).toBeLessThanOrEqual(headerHeight + 12);
+    await screenshot(page, "tab-app-header-slash-menu-typed", false);
+
+    // An arrow does too, and moves the pick.
+    await scrollCaretTo(page, BLOCK_MENU, headerHeight - 50);
+    await expect(blockList(page)).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Heading 2");
+    expect(await caretTop(page, BLOCK_MENU)).toBeGreaterThanOrEqual(
+      headerHeight,
+    );
+  });
+
+  test("an arrow pressed in a / list whose line has scrolled out of sight brings the line back, and the next block is picked (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+
+    await scrollCaretTo(page, BLOCK_MENU, -300);
+    await expect(blockList(page)).toBeHidden();
+
+    await page.keyboard.press("ArrowDown");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Postmortem Sections");
+    expect(await caretTop(page, BLOCK_MENU)).toBeGreaterThanOrEqual(0);
+
+    // Up, from below the window's foot, the same.
+    await scrollCaretTo(page, BLOCK_MENU, 1000);
+    await expect(blockList(page)).toBeHidden();
+
+    await page.keyboard.press("ArrowUp");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Incident Timeline");
+    expect(await caretTop(page, BLOCK_MENU)).toBeLessThan(900);
+  });
+
+  test("the @ list goes with its line too, and comes back with it to name the one picked (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await line(page, 30).click();
+    await movePointerAway(page);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Owner: @Bob");
+
+    const people: Locator = page.getByRole("listbox", {
+      name: "People to mention",
+    });
+    const bobPicked: Locator = people.getByRole("option", {
+      name: /Bob Jones/,
+      selected: true,
+    });
+
+    // The fixture lists everyone, Alice Smith first: Bob Jones is picked with the arrow.
+    await expect(
+      people.getByRole("option", { name: /Bob Jones/ }),
+    ).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(bobPicked).toBeVisible();
+
+    await scrollCaretTo(page, MENTION_MENU, -30);
+    await expect(people).toBeHidden();
+
+    await scrollCaretTo(page, MENTION_MENU, 400);
+    await expect(people).toBeVisible();
+    await expect(bobPicked).toBeVisible();
+
+    await page.keyboard.press("Enter");
+    await expect(
+      editor(page).locator(".collaborative-editor-mention").first(),
+    ).toContainText("Bob Jones");
+  });
+
+  test("full screen, the menu over selected words goes with them under the view's bar, and Esc then leaves full screen at once (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+
+    const toolbar: Locator = page.getByTestId("collaborative-editor-toolbar");
+    const scroller: Locator = page.getByTestId("postmortem-scroller");
+
+    // Line 30 selected, from its end back to its start.
+    await line(page, 30).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+Home");
+    await expect(toolbar).toBeVisible();
+
+    // Scrolls the view's box until line 30 is `top` px from the window's top.
+    const scrollLineTo: (top: number) => Promise<void> = async (
+      top: number,
+    ): Promise<void> => {
+      const by: number = (await topOf(line(page, 30))) - top;
+      await scroller.evaluate((box: Element, by: number): void => {
+        box.scrollBy(0, by);
+      }, by);
+      await expect
+        .poll(async (): Promise<number> => {
+          return Math.abs((await topOf(line(page, 30))) - top);
+        })
+        .toBeLessThanOrEqual(1);
+    };
+
+    // Under the bar: gone with its words, which stay selected.
+    await scrollLineTo(24);
+    await expect(toolbar).toHaveCount(0);
+    expect(
+      await page.evaluate((): string => {
+        return window.getSelection()!.toString();
+      }),
+    ).toBe("What we learned, line 30.");
+
+    // Back with them.
+    await scrollLineTo(300);
+    await expect(toolbar).toBeVisible();
+
+    // Under the bar again, Esc is the page's: full screen ends on the first press.
+    await scrollLineTo(24);
+    await expect(toolbar).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+  });
+
   test("full screen, the comments stay beside the postmortem as it scrolls", async ({
     page,
   }: {

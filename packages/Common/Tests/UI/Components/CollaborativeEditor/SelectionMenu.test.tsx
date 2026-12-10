@@ -30,6 +30,11 @@ import { createYDocFromMarkdown } from "../../../../Utils/CollaborativeDocument/
  * the page's - a postmortem written full screen leaves it on that one -
  * never the same press. A dialog or a menu in front of the postmortem hears
  * its own Escape. Run on a real editor bound to a real Yjs document.
+ *
+ * And it is drawn while where the selected words start can be seen
+ * (#13602): scrolled under the full-screen view's bar or the page's sticky
+ * header, they take it with them - its Escape the page's then - and bring
+ * it back. The link's address, once opened, stays.
  */
 
 const WORDS: string = "The disk filled up at 09:12.";
@@ -101,11 +106,14 @@ afterEach(() => {
   }
 
   document.body.innerHTML = "";
+  document.documentElement.style.removeProperty("--app-header-height");
 });
 
-function openEditor(options: { isEditable?: boolean } = {}): Editor {
+function openEditor(
+  options: { isEditable?: boolean; parent?: HTMLElement } = {},
+): Editor {
   const element: HTMLElement = document.createElement("div");
-  document.body.appendChild(element);
+  (options.parent || document.body).appendChild(element);
 
   const yDocument: Y.Doc = createYDocFromMarkdown(WORDS);
   const editor: Editor = new Editor({
@@ -556,5 +564,121 @@ describe("a dialog or a menu in front of the postmortem", () => {
     await select(editor, 1, 9);
 
     expect(toolbar()).toBeInTheDocument();
+  });
+});
+
+describe("where the selected words start, out of sight (#13602)", () => {
+  // The words are a line at 200 to 218 on the window (the Range stand-in above).
+  function placeAt(element: HTMLElement, top: number, height: number): void {
+    element.getBoundingClientRect = (): DOMRect => {
+      return {
+        x: 0,
+        y: top,
+        left: 0,
+        top: top,
+        width: 1024,
+        height: height,
+        right: 1024,
+        bottom: top + height,
+        toJSON: (): string => {
+          return "";
+        },
+      } as DOMRect;
+    };
+  }
+
+  // The full-screen view's box, which scrolls the postmortem under the view's bar.
+  function scroller(): HTMLElement {
+    const box: HTMLElement = document.createElement("div");
+    box.style.overflowY = "auto";
+    placeAt(box, 64, 704);
+    document.body.appendChild(box);
+    return box;
+  }
+
+  async function scrolled(box: HTMLElement, top: number): Promise<void> {
+    placeAt(box, top, 768 - top);
+    await act(async () => {
+      fireEvent.scroll(box);
+    });
+  }
+
+  test("scrolled up under the full-screen view's bar, they take the menu with them - the words still selected - and bring it back", async () => {
+    const box: HTMLElement = scroller();
+    const editor: Editor = openEditor({ parent: box });
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+
+    expect(toolbar()).toBeInTheDocument();
+
+    // The box's top below the words: they are above it, under the bar.
+    await scrolled(box, 240);
+
+    expect(toolbar()).toBeNull();
+    expect(editor.state.selection.empty).toBe(false);
+
+    await scrolled(box, 64);
+
+    expect(toolbar()).toBeInTheDocument();
+  });
+
+  test("under the page's sticky header, the same", async () => {
+    const editor: Editor = openEditor();
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+
+    expect(toolbar()).toBeInTheDocument();
+
+    document.documentElement.style.setProperty("--app-header-height", "240px");
+    await act(async () => {
+      fireEvent.scroll(window);
+    });
+
+    expect(toolbar()).toBeNull();
+
+    document.documentElement.style.setProperty("--app-header-height", "64px");
+    await act(async () => {
+      fireEvent.scroll(window);
+    });
+
+    expect(toolbar()).toBeInTheDocument();
+  });
+
+  test("its Escape is the page's then - the full-screen view leaves on it - and the words stay selected", async () => {
+    const box: HTMLElement = scroller();
+    const editor: Editor = openEditor({ parent: box });
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+    await scrolled(box, 240);
+    await pressEscape(editor.view.dom);
+
+    expect(heardByPage).toEqual([{ defaultPrevented: false }]);
+    expect(editor.state.selection.empty).toBe(false);
+  });
+
+  test("the link's address, once opened, stays as they go: its field holds what is being typed", async () => {
+    const box: HTMLElement = scroller();
+    const editor: Editor = openEditor({ parent: box });
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /link/i }));
+    });
+
+    const field: HTMLInputElement = linkAddress() as HTMLInputElement;
+
+    await act(async () => {
+      fireEvent.change(field, {
+        target: { value: "https://runbooks.acme.test" },
+      });
+    });
+    await scrolled(box, 240);
+
+    expect(linkAddress()).toBeInTheDocument();
+    expect(linkAddress()).toHaveValue("https://runbooks.acme.test");
   });
 });

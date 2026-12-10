@@ -1,3 +1,4 @@
+import { isInSight } from "./InSight";
 import Icon from "../Icon/Icon";
 import Button, { ButtonStyleType } from "../Button/Button";
 import Input from "../Input/Input";
@@ -47,6 +48,13 @@ import React, {
  * (#13598). The words can stay selected while a dialog opens - its focus
  * on a button or on itself leaves the selection where it was - and the
  * menu, drawn on the layer every popup is, was left over the dialog.
+ *
+ * And it is drawn while the words it hangs from - where the selection
+ * starts - can be seen (#13602; InSight): scrolled under the full-screen
+ * view's bar, under the page's sticky header or out of the window, they
+ * take it with them, and bring it back. Its Escape is the page's then. The
+ * link's address, once opened, stays: its field holds the focus, and what
+ * is being typed in it.
  */
 
 export const COMMENT_ON_SELECTION: string = translationKey("Comment");
@@ -204,7 +212,7 @@ const isSelectingWords: (editor: Editor) => boolean = (
   );
 };
 
-// Where the selected words are on the window: the menu hangs from them.
+// Where the selected words are on the window: the menu hangs from where they start.
 const getSelectionBox: (editor: Editor) => SelectionBox | null = (
   editor: Editor,
 ): SelectionBox | null => {
@@ -225,6 +233,15 @@ const getSelectionBox: (editor: Editor) => SelectionBox | null = (
   } catch {
     return null;
   }
+};
+
+// Whether where the selected words start can be seen: the menu is drawn from there.
+const isSelectionInSight: (editor: Editor) => boolean = (
+  editor: Editor,
+): boolean => {
+  const box: SelectionBox | null = getSelectionBox(editor);
+
+  return Boolean(box && isInSight(box, editor.view.dom));
 };
 
 const isTouchScreen: () => boolean = (): boolean => {
@@ -330,7 +347,8 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
       const isLinkShown: boolean = latest.isLinkOpen && latest.isEditable;
       const isMenuShown: boolean =
         (latest.isEditable || Boolean(latest.onComment)) &&
-        (isLinkShown || isSelectingWords(editor));
+        (isLinkShown ||
+          (isSelectingWords(editor) && isSelectionInSight(editor)));
 
       if (!isMenuShown || !isInFrontmostEscapeLayer(editor.view.dom)) {
         return;
@@ -366,6 +384,11 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   const box: SelectionBox | null = isDrawn ? getSelectionBox(editor) : null;
 
   if (!isDrawn || !box) {
+    return <></>;
+  }
+
+  // Its words out of sight: not drawn - but the link's address, being typed in.
+  if (!(props.isLinkOpen && canFormat) && !isInSight(box, editor.view.dom)) {
     return <></>;
   }
 
