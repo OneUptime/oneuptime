@@ -35,8 +35,12 @@ const TASK_ID: string = "5240fafa-3333-4333-8333-333333333333";
 const REPO_A: string = "5240fafa-4444-4444-8444-444444444444";
 const EXCEPTION_ID: string = "5240fafa-5555-4555-8555-555555555555";
 
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   const actual: Record<string, unknown> = jest.requireActual(

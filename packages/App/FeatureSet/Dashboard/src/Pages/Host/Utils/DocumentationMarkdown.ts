@@ -110,6 +110,8 @@ export interface HostSetupGuideOptions {
   oneuptimeUrl: string;
   apiKey: string;
   method: HostInstallMethod;
+  // The release this OneUptime runs (APP_VERSION): pins the Host AI agent tag & Kubernetes chart version (#13276).
+  serverVersion?: unknown;
 }
 
 // The methods that put a collector on the host itself.
@@ -1096,6 +1098,7 @@ export { getHostAiAgentInstallCommand };
 function getAiAgentTopic(
   method: HostCollectorMethod,
   oneuptimeUrl: string,
+  serverVersion?: unknown,
 ): SetupGuideTopic {
   return {
     title: HOST_AI_AGENT_TOPIC_TITLE,
@@ -1105,7 +1108,7 @@ function getAiAgentTopic(
       method === "docker" ? ", so add it on Linux hosts only" : ""
     }; it needs Docker (the system engine, not rootless Docker) with the Compose plugin:
 
-${codeBlock("bash", getHostAiAgentInstallCommand(oneuptimeUrl))}
+${codeBlock("bash", getHostAiAgentInstallCommand(oneuptimeUrl, serverVersion))}
 
 The first line downloads the script as \`install.sh\`, so you can read it before you run it. It asks for your OneUptime URL, the ingestion key and the host's name — leave the name empty to use the hostname, which is what this collector reports. Once it connects, it shows as Connected on the host's **AI → AI agent** page and at the bottom of its **Overview**. What it may run, and how fixes work: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#hosts).`,
   };
@@ -1137,6 +1140,7 @@ ${codeBlock(getHostCollectorCommandLanguage(method), getHostCollectorUpgradeComm
 function getAdvancedTopics(
   method: HostCollectorMethod,
   oneuptimeUrl: string,
+  serverVersion?: unknown,
 ): Array<SetupGuideTopic> {
   const topics: Array<SetupGuideTopic> = [];
 
@@ -1150,7 +1154,7 @@ function getAdvancedTopics(
 
   // The Host AI agent runs on Linux only.
   if (isNativeLinux(method) || method === "docker") {
-    topics.push(getAiAgentTopic(method, oneuptimeUrl));
+    topics.push(getAiAgentTopic(method, oneuptimeUrl, serverVersion));
   }
 
   // The hardware values belong to one machine, stamped into its own config.
@@ -1253,6 +1257,7 @@ function getKubernetesNodesGuide(
     oneuptimeUrl: options.oneuptimeUrl,
     apiKey: options.apiKey,
     platform: "standard",
+    serverVersion: options.serverVersion,
   });
 
   return {
@@ -1297,7 +1302,11 @@ export function getHostSetupGuide(
       getInstallStep(collectorOptions),
       getVerifyStep(method),
     ],
-    advanced: getAdvancedTopics(method, options.oneuptimeUrl),
+    advanced: getAdvancedTopics(
+      method,
+      options.oneuptimeUrl,
+      options.serverVersion,
+    ),
     troubleshooting: getTroubleshootingTopics({
       oneuptimeUrl: options.oneuptimeUrl,
       method: method,

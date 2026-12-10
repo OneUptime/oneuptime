@@ -183,7 +183,7 @@ type UpdateCall = [string, Stripe.SubscriptionUpdateParams];
 describe("StripeBillingProvider - autopay follows the customer's default payment method", () => {
   let service: StripeBillingProvider;
   let stripe: FakeStripe;
-  let loggerError: jest.SpyInstance;
+  let loggerError: jest.Spied<typeof logger.error>;
 
   beforeEach(() => {
     service = new StripeBillingProvider();
@@ -222,7 +222,7 @@ describe("StripeBillingProvider - autopay follows the customer's default payment
     getJestSpyOn(logger, "debug").mockImplementation(() => {
       return undefined;
     });
-    loggerError = getJestSpyOn(logger, "error").mockImplementation(() => {
+    loggerError = jest.spyOn(logger, "error").mockImplementation(() => {
       return undefined;
     });
   });

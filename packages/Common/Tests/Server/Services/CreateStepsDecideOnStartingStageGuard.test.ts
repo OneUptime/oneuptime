@@ -94,6 +94,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedIncidentForFollowUp":
         "reads the incident its follow-up job's steps run on",
       "this.readCreatedIncidentForFeed":
@@ -167,6 +171,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedAlertForFollowUp":
         "reads the alert its follow-up job's steps run on",
       "this.readSuppressingGroupingRule":
@@ -235,6 +243,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedEpisodeForFollowUp":
         "reads the episode its follow-up job's steps run on",
       "this.takeOverCreated":
@@ -288,6 +300,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedEpisodeForFollowUp":
         "reads the episode its follow-up job's steps run on",
       "this.takeOverCreated":

@@ -69981,5 +69981,10 @@
   "Is Flapping?": "¿Está oscilando?",
   "Notify On Episode Only": "Notificar solo sobre el episodio",
   "Reopen Count": "Número de reaperturas",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} o más cambios de estado en los últimos {{minutes}} minutos"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} o más cambios de estado en los últimos {{minutes}} minutos",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "El certificado SSL subido para {{domain}} caduca el {{time}}. Sube un certificado renovado antes de esa fecha, o el panel {{dashboard}} dejará de abrirse por HTTPS en él.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "El certificado SSL subido para {{domain}} caduca el {{time}}. Sube un certificado renovado antes de esa fecha, o el formulario {{form}} dejará de abrirse por HTTPS en él.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} no abre el panel {{dashboard}} por HTTPS: el certificado SSL subido para él caducó el {{time}}. Sube un certificado renovado.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} no abre el formulario {{form}} por HTTPS: el certificado SSL subido para él caducó el {{time}}. Sube un certificado renovado.",
+  "Print or Save as PDF": "Imprimir o guardar como PDF"
 }

@@ -168,16 +168,22 @@ describe("assets", () => {
 });
 
 describe("sidebar", () => {
-  it("marks the current page in both the rail and the drawer", async () => {
+  it("marks the current page once in the single rendered navigation", async () => {
     const html: string = await renderPage(PAGE_FIXTURES["model"]!);
 
-    /* Two navs render the same tree, so the current page is marked twice. */
+    /* One nav is rendered, in #reference-sidebar; the mobile drawer borrows it while open (#12112). */
     expect(
       countMatches(html, /data-nav-slug="monitor"\s+aria-current="page"/g),
-    ).toBe(2);
+    ).toBe(1);
     expect(
       countMatches(html, /data-nav-slug="[^"]+"\s+aria-current="page"/g),
-    ).toBe(2);
+    ).toBe(1);
+    expect(
+      countMatches(html, /<div class="ref-nav-root" data-ref-nav-root>/g),
+    ).toBe(1);
+    expect(html).toContain(
+      '<div id="mobile-menu-nav" data-mobile-menu-nav class="flex min-h-0 flex-1 flex-col"></div>',
+    );
   });
 
   it("marks nothing when the page is outside the navigation", async () => {
@@ -412,32 +418,26 @@ describe("command palette", () => {
     expect(countMatches(html, /<button[^>]*data-search-open/g)).toBe(3);
   });
 
-  it("serialises the whole navigation as its index", () => {
+  it("points the palette at the per-language JSON search index instead of inlining it (#12112)", () => {
+    expect(html).not.toContain('id="reference-search-index"');
+
     const match: RegExpMatchArray | null = html.match(
-      /<script id="reference-search-index" type="application\/json">([\s\S]*?)<\/script>/,
+      /<script id="reference-search-config" type="application\/json">([\s\S]*?)<\/script>/,
     );
 
     expect(match).not.toBeNull();
 
-    const index: Array<{ slug: string; section: string }> = JSON.parse(
-      match![1]!,
-    );
+    const config: { lang: string; indexUrl: string } = JSON.parse(match![1]!);
 
-    expect(
-      index.map((entry: { slug: string }) => {
-        return entry.slug;
-      }),
-    ).toContain("on-call-duty-policy");
-    expect(
-      index.find((entry: { slug: string }) => {
-        return entry.slug === "monitor-step";
-      })?.section,
-    ).toBe("Data Types · Monitor");
+    expect(config).toEqual({
+      lang: "en",
+      indexUrl: "/reference/search-index/en.json",
+    });
   });
 
-  it("escapes anything that could close the script element early", () => {
+  it("escapes anything that could close the search config script element early", () => {
     const match: RegExpMatchArray | null = html.match(
-      /<script id="reference-search-index" type="application\/json">([\s\S]*?)<\/script>/,
+      /<script id="reference-search-config" type="application\/json">([\s\S]*?)<\/script>/,
     );
 
     expect(match![1]).not.toContain("<");
@@ -829,11 +829,11 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(html).toContain("/docs/en/ai/mcp-server");
   });
 
-  it("renders collapsible category accordions, unique sidebar/drawer filter inputs, and method-tagged endpoint TOC hooks (#11972)", async () => {
+  it("renders collapsible category accordions, a single sidebar filter input, and method-tagged endpoint TOC hooks (#11972, #12112)", async () => {
     const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
 
     expect(modelHtml).toContain('id="sidebar-nav-filter"');
-    expect(modelHtml).toContain('id="drawer-nav-filter"');
+    expect(modelHtml).not.toContain('id="drawer-nav-filter"');
     expect(modelHtml).toContain("data-ref-nav-toggle");
     expect(modelHtml).toContain("oneuptime-reference-nav-state");
     expect(modelHtml).toContain("data-endpoint-chip");

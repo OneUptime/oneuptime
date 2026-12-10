@@ -17,7 +17,7 @@ import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterv
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { APP_API_URL, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion, HOST, HTTP_PROTOCOL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import IconProp from "Common/Types/Icon/IconProp";
 import ProviderLogo from "Common/Types/ProviderLogo/ProviderLogo";
@@ -94,7 +94,10 @@ export { canCarryServiceName, withServiceName };
  * language, through the agent the cluster already runs.
  */
 export const KUBERNETES_AGENT_PROFILING_COMMAND: string =
-  getKubernetesAgentUpgradeCommand(["--set profiling.enabled=true"]);
+  getKubernetesAgentUpgradeCommand(
+    ["--set profiling.enabled=true"],
+    AppVersion,
+  );
 
 // How often the profiles guide looks for the first profile while it waits.
 export const PROFILES_VERIFY_POLL_MS: number = 5000;

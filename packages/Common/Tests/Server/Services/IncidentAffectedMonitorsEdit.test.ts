@@ -190,7 +190,9 @@ let monitorsAfterWrite: Dictionary<Array<string>> = {};
 // Whether each incident is resolved once the update is written.
 let resolvedAfterWrite: Dictionary<boolean> = {};
 
-let disableActiveMonitoringSpy: jest.SpyInstance;
+let disableActiveMonitoringSpy: jest.Spied<
+  typeof IncidentService.disableActiveMonitoringIfManualIncident
+>;
 let changeMonitorStatus: MockFunction;
 let markMonitorsActive: MockFunction;
 let disableActiveMonitoring: MockFunction;
@@ -479,9 +481,7 @@ beforeEach(() => {
   // Restored by the tests that follow the real one down to the monitors.
   disableActiveMonitoringSpy = jest
     .spyOn(IncidentService, "disableActiveMonitoringIfManualIncident")
-    .mockImplementation(
-      disableActiveMonitoring as never,
-    ) as unknown as jest.SpyInstance;
+    .mockImplementation(disableActiveMonitoring as never);
 
   changeMonitorStatus = getJestMockFunction();
   changeMonitorStatus.mockResolvedValue(undefined);

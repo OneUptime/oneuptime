@@ -69981,5 +69981,10 @@
   "Is Flapping?": "Fladdrar?",
   "Notify On Episode Only": "Avisera endast om episoden",
   "Reopen Count": "Antal återöppningar",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} eller fler statusändringar under de senaste {{minutes}} minuterna"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} eller fler statusändringar under de senaste {{minutes}} minuterna",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "SSL-certifikatet som laddats upp för {{domain}} går ut {{time}}. Ladda upp ett förnyat certifikat innan dess, annars slutar instrumentpanelen {{dashboard}} att öppnas via HTTPS på den.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "SSL-certifikatet som laddats upp för {{domain}} går ut {{time}}. Ladda upp ett förnyat certifikat innan dess, annars slutar formuläret {{form}} att öppnas via HTTPS på den.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} öppnar inte instrumentpanelen {{dashboard}} via HTTPS: SSL-certifikatet som laddades upp för den gick ut {{time}}. Ladda upp ett förnyat certifikat.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} öppnar inte formuläret {{form}} via HTTPS: SSL-certifikatet som laddades upp för den gick ut {{time}}. Ladda upp ett förnyat certifikat.",
+  "Print or Save as PDF": "Skriv ut eller spara som PDF"
 }

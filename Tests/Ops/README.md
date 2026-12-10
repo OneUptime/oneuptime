@@ -2524,8 +2524,14 @@ boxes apart: statements in a row that each await one box, one statement that
 awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
 A box is a locator's `boundingBox()`, or a call of a spec's own function that
 returns the box it reads (a `boxOf` that fails on a null box, #10880); a
-function that returns something else of a box, such as its top, is not one. A
-box read alone, or after an action, is left alone.
+function that returns something else of a box, such as its top, is not one. An
+`evaluate` whose function returns an element's `getBoundingClientRect()`, or an
+object that holds where it is drawn (its `x`, `y`, `left`, `top`, `right` or
+`bottom`, alone or in a sum, as a `documentBox` that adds the scroll does) or
+nothing but its coordinates (its `width` and `height` alone), is a box read
+too (#13566); one that returns a number, a string or a style that holds a
+height beside its colours is not. Every spec is read. A box read alone, or
+after an action, is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 
@@ -2537,6 +2543,36 @@ a string: Europe/London where a suite reads GMT, UTC elsewhere. A project that
 sets its own must name a zone that exists too. The configs whose suites open no
 browser through `use` are listed with why: Sharding opens none, and Lighthouse
 launches its own (#8724).
+
+### `E2EConfigsReadTheirFixturePorts.test.js`
+
+A focused UI suite's fixture server takes its port from a variable
+(`MONITOR_OVERVIEW_FIXTURE_PORT`, with a default), so a second checkout can run
+the suite beside the first, but only if the suite's config waits on and browses
+the same port. Eight configs wrote the default into `use.baseURL` and
+`webServer.url` instead: with the variable set, Playwright waited on the old
+port until its webServer timed out (#13637). For each webServer of each
+`packages/E2E/playwright*.config.ts` that runs a fixture server
+(`node <file>.js`), every port variable the server reads is read by the config
+too, with the server's default, or handed to the server in the webServer's
+`env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
+writes its port as a number. Nor does a spec under the suite's `testDir`: the
+specs of four suites wrote it into the routes that let only the fixture's
+requests through, or into the origin a clipboard permission is granted to, and
+failed with the variable set. A spec reads the port as its config does, or from
+`baseURL`; a default beside a read of the environment or of `baseURL`, or the
+base a relative URL is read against, is left alone, and a spec that only quotes
+a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
+configs, servers and specs with TypeScript's parser. The configs whose fixture
+server listens on a port written into it, and reads no variable, are listed with
+why (Alerts, Pencil Button). And no two fixture servers listen on one port by
+default, counting each port a server takes from a variable as well as the one
+its webServer waits on: a suite run beside another on one machine fails to start
+or, outside CI, quietly tests the other's fixture, and `Scripts/RunUiSuites.js`
+keeps App Test's suites apart only by the ports their configs wait on, not by a
+second one such as Session Replay's recorded site. That site was on 4213, SLO
+burn rate's port, and four pairs of suites shared 4223, 4341, 4371 and 4397.
+Suites that run one fixture server share its port (Security Operations).
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 

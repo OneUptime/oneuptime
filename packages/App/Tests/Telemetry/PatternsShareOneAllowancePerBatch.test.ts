@@ -544,9 +544,15 @@ describe("LIKE filters", () => {
   }
 
   test("a NOT LIKE the batch cannot answer does not hold: the record is kept, not dropped", () => {
+    // recordDrop is private: spied through a view of it, typed as it is.
     jest
-      .spyOn(LogDropFilterService as never, "recordDrop" as never)
-      .mockImplementation((() => {}) as never);
+      .spyOn(
+        LogDropFilterService as unknown as {
+          recordDrop: (typeof LogDropFilterService)["recordDrop"];
+        },
+        "recordDrop",
+      )
+      .mockImplementation((): void => {});
 
     const filters: Array<LoadedLogDropFilter> = dropFilter(
       "NOT body LIKE '%keep%me%'",

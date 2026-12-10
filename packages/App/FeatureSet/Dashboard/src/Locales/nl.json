@@ -69981,5 +69981,10 @@
   "Is Flapping?": "Flapperend?",
   "Notify On Episode Only": "Alleen melden op de episode",
   "Reopen Count": "Aantal heropeningen",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} of meer statuswijzigingen in de afgelopen {{minutes}} minuten"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} of meer statuswijzigingen in de afgelopen {{minutes}} minuten",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "Het SSL-certificaat dat voor {{domain}} is geüpload, verloopt op {{time}}. Upload vóór die tijd een vernieuwd certificaat, anders opent dashboard {{dashboard}} daar niet meer via HTTPS.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "Het SSL-certificaat dat voor {{domain}} is geüpload, verloopt op {{time}}. Upload vóór die tijd een vernieuwd certificaat, anders opent formulier {{form}} daar niet meer via HTTPS.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} opent dashboard {{dashboard}} niet via HTTPS: het SSL-certificaat dat ervoor is geüpload, is verlopen op {{time}}. Upload een vernieuwd certificaat.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} opent formulier {{form}} niet via HTTPS: het SSL-certificaat dat ervoor is geüpload, is verlopen op {{time}}. Upload een vernieuwd certificaat.",
+  "Print or Save as PDF": "Afdrukken of opslaan als PDF"
 }

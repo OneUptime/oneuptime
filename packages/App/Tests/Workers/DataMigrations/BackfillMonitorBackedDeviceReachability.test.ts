@@ -6,6 +6,7 @@ import NetworkDeviceMonitoringMethod, {
   LEGACY_SNMP_MONITORING_METHOD,
 } from "Common/Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
+import FindBy from "Common/Server/Types/Database/FindBy";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import logger from "Common/Server/Utils/Logger";
@@ -64,15 +65,8 @@ const DATA_MIGRATIONS_DIR: string = path.join(
   "../../../FeatureSet/Workers/DataMigrations",
 );
 
-const deviceService: {
-  findBy: jest.Mock;
-  updateColumnsByIdWithoutHooks: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-} = NetworkDeviceService as unknown as {
-  findBy: jest.Mock;
-  updateColumnsByIdWithoutHooks: jest.Mock;
-  refreshStampedMonitorStatus: jest.Mock;
-};
+const deviceService: jest.Mocked<typeof NetworkDeviceService> =
+  jest.mocked(NetworkDeviceService);
 
 const mockedLogger: { error: jest.Mock } = logger as unknown as {
   error: jest.Mock;
@@ -262,13 +256,12 @@ describe("BackfillMonitorBackedDeviceReachability", () => {
       await migration.migrate();
 
       expect(deviceService.findBy).toHaveBeenCalledTimes(1);
-      const findArgs: JSONObject = deviceService.findBy.mock
-        .calls[0]![0] as JSONObject;
-      const query: JSONObject = findArgs["query"] as JSONObject;
+      const findArgs: FindBy<NetworkDevice> =
+        deviceService.findBy.mock.calls[0]![0];
 
-      expect("monitoringMethod" in query).toBe(false);
-      expect("monitorId" in query).toBe(false);
-      expect((findArgs["props"] as JSONObject)["isRoot"]).toBe(true);
+      expect("monitoringMethod" in findArgs.query).toBe(false);
+      expect("monitorId" in findArgs.query).toBe(false);
+      expect(findArgs.props.isRoot).toBe(true);
     });
 
     test("a page mixing Probe and monitor-backed rows refreshes only the monitor-backed ones", async () => {
@@ -299,12 +292,12 @@ describe("BackfillMonitorBackedDeviceReachability", () => {
     test("pages on a stable id order", async () => {
       await migration.migrate();
 
-      const findArgs: JSONObject = deviceService.findBy.mock
-        .calls[0]![0] as JSONObject;
+      const findArgs: FindBy<NetworkDevice> =
+        deviceService.findBy.mock.calls[0]![0];
 
-      expect(findArgs["sort"]).toEqual({ _id: SortOrder.Ascending });
-      expect(findArgs["limit"]).toBe(LIMIT_MAX);
-      expect(findArgs["skip"]).toBe(0);
+      expect(findArgs.sort).toEqual({ _id: SortOrder.Ascending });
+      expect(findArgs.limit).toBe(LIMIT_MAX);
+      expect(findArgs.skip).toBe(0);
     });
 
     /*
@@ -357,9 +350,7 @@ describe("BackfillMonitorBackedDeviceReachability", () => {
         LIMIT_MAX + 3,
       );
       expect(deviceService.findBy).toHaveBeenCalledTimes(2);
-      expect(
-        (deviceService.findBy.mock.calls[1]![0] as JSONObject)["skip"],
-      ).toBe(LIMIT_MAX);
+      expect(deviceService.findBy.mock.calls[1]![0].skip).toBe(LIMIT_MAX);
     });
 
     test("stops after a page that comes back short", async () => {

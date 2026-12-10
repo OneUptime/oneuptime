@@ -725,6 +725,16 @@ const POSTMORTEM_WORKSPACE: string = readDashboardSource(
 const POSTMORTEM_KEY_FACTS: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemKeyFactsStrip.tsx",
 );
+// The postmortem printed, or saved as a PDF (#13585).
+const POSTMORTEM_PRINTING: string = readDashboardSource(
+  "Components/Postmortem/Document/usePostmortemPrinting.ts",
+);
+const POSTMORTEM_PRINTOUT: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemPrintout.ts",
+);
+const POSTMORTEM_PRINTOUT_CSS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemPrintout.css",
+);
 const POSTMORTEM_SLASH_COMMANDS: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemSlashCommands.ts",
 );
@@ -746,6 +756,10 @@ const POSTMORTEM_FULL_SCREEN_KEYS: string = readDashboardSource(
 );
 const COLLABORATIVE_EDITOR: string = readCommonSource(
   "UI/Components/CollaborativeEditor/CollaborativeEditor.tsx",
+);
+// The words comment threads are on: found, and shown (#12073, #13590).
+const COMMENT_MARKS: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/CommentMarks.ts",
 );
 // No toolbar: the menu over the words selected (#12072).
 const SELECTION_MENU: string = readCommonSource(
@@ -4596,7 +4610,12 @@ describe("commenting on a postmortem and mentioning people", () => {
     );
     expect(POSTMORTEM_WORKSPACE).toContain("openThreadIds: openThreadIds,");
     expect(COLLABORATIVE_EDITOR).toContain(
-      "if (threadId && propsRef.current.openThreadIds.includes(threadId)) {",
+      "if (threadId && openThreadIds.includes(threadId)) {",
+    );
+    expect(compact(COLLABORATIVE_EDITOR)).toContain(
+      compact(
+        "const threadId: string | null = getOpenThreadAt(\n        event.target,\n        propsRef.current.openThreadIds,\n      );\n\n      if (threadId) {\n        propsRef.current.onThreadClicked?.(threadId);",
+      ),
     );
     // ...with Comments shown, though it was hidden.
     expect(compact(POSTMORTEM_WORKSPACE)).toContain(
@@ -4604,17 +4623,47 @@ describe("commenting on a postmortem and mentioning people", () => {
         "onThreadClicked: (threadId: string): void => {\n            setActiveThreadId(threadId);\n            setCommentsChoice(true);",
       ),
     );
-    // The thread quotes them, and its quote finds them.
+    // The thread quotes them, and it finds them: its quote, or a press anywhere on it but its buttons (#13590).
     expect(POSTMORTEM_COMMENTS_PANEL).toContain(
       'data-testid="postmortem-comment-quote"',
+    );
+    expect(compact(POSTMORTEM_COMMENTS_PANEL)).toContain(
+      compact(
+        "onClick={(): void => {\n              showWords(threadId);\n            }}",
+      ),
+    );
+    expect(compact(POSTMORTEM_COMMENTS_PANEL)).toContain(
+      compact(
+        "if (isPressOnThreadItself(event)) {\n                  showWords(threadId);",
+      ),
+    );
+    // ...every press, never one that lets them go.
+    expect(POSTMORTEM_COMMENTS_PANEL).not.toContain(
+      "isActive ? null : threadId",
     );
     expect(compact(POSTMORTEM_WORKSPACE)).toContain(
       compact(
         "if (threadId && editor) {\n                    revealCommentThread(editor, threadId);",
       ),
     );
+    // Brought into view, and lit up for a moment.
+    expect(COMMENT_MARKS).toContain(
+      'block: "center",\n        behavior: isCalm ? "auto" : "smooth",',
+    );
+    expect(COMMENT_MARKS).toContain(
+      "element.animate(REVEALED_WORDS_KEYFRAMES, REVEALED_WORDS_TIMING);",
+    );
+    // A press elsewhere in the postmortem lets the open thread go.
+    expect(COLLABORATIVE_EDITOR).toContain(
+      "propsRef.current.onPressAwayFromThreads?.();",
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "onPressAwayFromThreads: (): void => {\n            setActiveThreadId(pendingComment?.pendingThreadId || null);",
+      ),
+    );
     expect(commenting).toContain(
-      "- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.",
+      "- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread to find them: they come into view and light up for a moment.",
     );
   });
 
@@ -4693,11 +4742,20 @@ describe("commenting on a postmortem and mentioning people", () => {
     expect(resolve).toContain(
       compact("icon={thread.isResolved ? IconProp.Refresh : IconProp.Check}"),
     );
-    expect(resolve).toContain(
-      compact('ariaLabel={thread.isResolved ? "Reopen" : "Resolve"}'),
+    expect(compact(commentSource)).toContain(
+      compact(
+        "const resolveLabel: string | undefined = translator.translateText(thread.isResolved ? REOPEN : RESOLVE);",
+      ),
     );
+    expect(resolve).toContain(compact("aria-label={resolveLabel}"));
     expect(resolve).toContain(
-      compact('tooltip={thread.isResolved ? "Reopen" : "Resolve"}'),
+      compact("<Tooltip text={resolveLabel} isTextTranslated={true}>"),
+    );
+    expectLabelDeclared(POSTMORTEM_COMMENTS_PANEL, "RESOLVE", "Resolve");
+    expectLabelDeclared(POSTMORTEM_COMMENTS_PANEL, "REOPEN", "Reopen");
+    // ...drawn as the ⋯ beside it is, a bare icon washed grey under the pointer (#13590).
+    expect(resolve).toContain(
+      compact("className={getMoreMenuBareTriggerClassName(false)}"),
     );
     expect(
       commentSource.indexOf("{isRoot && props.canResolve ? ("),
@@ -5127,7 +5185,7 @@ describe("a postmortem's version history", () => {
     );
   });
 
-  it("copies or downloads the postmortem as Markdown from the same ⋯ as Version History, for anyone who reads it", () => {
+  it("copies or downloads the postmortem as Markdown, or prints it, from the same ⋯ as Version History, for anyone who reads it", () => {
     const header: string = compact(
       between(
         POSTMORTEM_WORKSPACE,
@@ -5168,8 +5226,58 @@ describe("a postmortem's version history", () => {
     expect(POSTMORTEM_WORKSPACE).toContain(
       "? `incident-${number}-postmortem.md`",
     );
+
+    // Print or Save as PDF: the browser's print dialog, from the same ⋯ (#13585).
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "PRINT_OR_SAVE_AS_PDF",
+      "Print or Save as PDF",
+    );
+    expect(header).toContain("onPrint={printing.print}");
+    expect(POSTMORTEM_MORE_MENU).toContain("if (props.onPrint) {");
+    expect(compact(POSTMORTEM_MORE_MENU)).toContain(
+      compact("text={PRINT_OR_SAVE_AS_PDF}\n        icon={IconProp.Printer}"),
+    );
+    // It opens the browser's own print dialog, once the postmortem's pictures are in.
+    expect(compact(POSTMORTEM_PRINTING)).toContain(
+      compact(
+        "afterPicturesCome({\n      addresses: getPrintedPictures(getPrintoutRef.current().document),",
+      ),
+    );
+    expect(compact(POSTMORTEM_PRINTING)).toContain(
+      compact("if (isOpenRef.current) {\n          window.print();\n        }"),
+    );
+    /*
+     * The browser's own Print (Ctrl+P, ⌘P on a Mac) prints the same: the
+     * browser says before it prints and after, whichever opened its dialog.
+     */
+    expect(POSTMORTEM_PRINTING).toContain(
+      'window.addEventListener("beforeprint", putIn);',
+    );
+    expect(POSTMORTEM_PRINTING).toContain(
+      'window.addEventListener("afterprint", takeAway);',
+    );
+    // The postmortem alone: the incident's name, the facts on its card, then what it says.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "facts: getShownPostmortemKeyFacts({\n          facts: props.facts,\n          translator: translator,\n        })",
+      ),
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain("document: getDocument(),");
+    expect(POSTMORTEM_PRINTOUT).toContain(
+      'create(page, "h1", "postmortem-printout-title", printout.title)',
+    );
+    // Without its comments: their highlight is a mark the printout draws no element for.
+    expect(POSTMORTEM_PRINTOUT).not.toContain("DocumentMarkType.Comment");
+    expect(between(POSTMORTEM_PRINTOUT, "const MARK_TAGS", "];")).not.toContain(
+      "Comment",
+    );
+    // Everything else in the page is off the paper while it prints.
+    expect(POSTMORTEM_PRINTOUT_CSS).toContain(
+      "html.postmortem-printing body > :not(.postmortem-printout) {\n    display: none !important;",
+    );
     expect(history).toContain(
-      "To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.",
+      "To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`, and **Print or Save as PDF** opens your browser's print dialog, where you can print it or save it as a PDF. Only the postmortem is printed: the incident's name and the facts it is written from, then what it says, without its comments. Printing the page from your browser, with Ctrl+P (⌘P on a Mac), prints the same. Anyone who can read the postmortem can do all three.",
     );
   });
 

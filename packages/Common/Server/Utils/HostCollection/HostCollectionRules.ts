@@ -169,6 +169,29 @@ export default class HostCollectionRules {
     }
   }
 
+  /*
+   * A collection probe a write names on a host that its own collector
+   * reports from, held to the host's project as a probe-collected host's is
+   * (#13621). HostService leaves collectionProbe to these rules
+   * (getRelationsCheckedByService), so the project check skips it: without
+   * this, such a host could name another project's probe and show its name
+   * through the relation. A write that names none, or no project to hold it
+   * to (left to the required project column), is let through.
+   */
+  public static async validateNamedProbeForProject(data: {
+    probeId: ObjectID | null;
+    projectId: ObjectID | null;
+  }): Promise<void> {
+    if (!data.probeId || !data.projectId) {
+      return;
+    }
+
+    await HostCollectionRules.validateProbeForProject({
+      probeId: data.probeId,
+      projectId: data.projectId,
+    });
+  }
+
   public static async validateCredentialProfileForHost(data: {
     profileId: ObjectID;
     projectId: ObjectID;
@@ -237,6 +260,18 @@ export default class HostCollectionRules {
           throw new BadDataException(intervalRefusal);
         }
       }
+
+      await HostCollectionRules.validateNamedProbeForProject({
+        probeId: RelationIdUtil.readIntoIdColumn(
+          data,
+          PROBE_KEYS,
+          "collection probe",
+        ),
+        projectId:
+          readOptionalObjectId(data["projectId"]) ||
+          createBy.props.tenantId ||
+          null,
+      });
 
       return null;
     }
@@ -477,6 +512,17 @@ export default class HostCollectionRules {
       const nextVersion: number = (saved.collectionSettingsVersion || 0) + 1;
 
       if (nextMethod === HostCollectionMethod.Collector) {
+        if (probeKeyTouched) {
+          await HostCollectionRules.validateNamedProbeForProject({
+            probeId: RelationIdUtil.readConsistent(
+              updateData,
+              PROBE_KEYS,
+              "collection probe",
+            ),
+            projectId,
+          });
+        }
+
         changes.push({
           hostId,
           projectId,

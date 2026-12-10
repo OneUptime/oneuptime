@@ -77,6 +77,7 @@ function job(data: {
   progress?: unknown;
   attemptsMade?: number;
   attempts?: number;
+  firstStepsLeft?: unknown;
 }): QueueJob & { updateProgress: Mock } {
   return {
     data: {
@@ -85,6 +86,9 @@ function job(data: {
       projectId: ObjectID.generate().toString(),
       stage: data.stage || RecordCreatedFollowUpStage.Rest,
       context: { startingStage: "Open" },
+      ...(data.firstStepsLeft !== undefined
+        ? { firstStepsLeft: data.firstStepsLeft }
+        : {}),
     },
     progress: data.progress ?? 0,
     attemptsMade: data.attemptsMade ?? 0,
@@ -292,6 +296,92 @@ describe("RecordCreatedFollowUpRun.run", () => {
         .calls[0]![0] as Record<string, ObjectID>;
       expect(Object.keys(released)).toEqual([key]);
       expect(released[key]!.toString()).toBe(episodeId.toString());
+    },
+  );
+
+  /*
+   * A first step that failed where the record was made, left to the job with
+   * the rest (#13595), reaches its service with its steps - which runs it
+   * before the rest, and again from it when a run fails, but on the job's
+   * last attempt.
+   */
+  test.each([
+    [CreatedRecordType.Incident, "incidentRun"],
+    [CreatedRecordType.Alert, "alertRun"],
+    [CreatedRecordType.IncidentEpisode, "incidentEpisodeRun"],
+    [CreatedRecordType.AlertEpisode, "alertEpisodeRun"],
+  ])(
+    "REGRESSION: a %s's first step left to the job where it was made reaches its service with the steps it runs (#13595)",
+    async (recordType: CreatedRecordType, runName: string) => {
+      const runs: Record<string, Mock> = {
+        incidentRun,
+        alertRun,
+        incidentEpisodeRun,
+        alertEpisodeRun,
+      };
+
+      await RecordCreatedFollowUpRun.run(
+        job({
+          recordType: recordType,
+          recordId: ObjectID.generate().toString(),
+          firstStepsLeft: { paging: { observerPolicyIds: ["a policy"] } },
+        }),
+      );
+
+      const args: RunArgs = runs[runName]!.mock.calls[0]![0] as RunArgs;
+      expect(args.isTakeOver).toBe(false);
+      expect(args.steps.getLeft("paging")).toEqual({
+        observerPolicyIds: ["a policy"],
+      });
+      expect(args.steps.getLeft("channels")).toBeNull();
+    },
+  );
+
+  test("a job that names no step left has none left", async () => {
+    await RecordCreatedFollowUpRun.run(
+      job({
+        recordType: CreatedRecordType.Incident,
+        recordId: ObjectID.generate().toString(),
+      }),
+    );
+
+    const args: RunArgs = incidentRun.mock.calls[0]![0] as RunArgs;
+    expect(args.steps.getLeft("paging")).toBeNull();
+  });
+
+  test.each([
+    ["not its last", 4, false],
+    ["its last", 5, true],
+  ])(
+    "on a run that is %s, a step left to the job that fails again throws, so the job runs again from it - or, at the last, goes on to the rest",
+    async (_which: string, attemptsMade: number, isLast: boolean) => {
+      let failed: unknown = null;
+
+      incidentRun.mockImplementation((async (args: RunArgs): Promise<void> => {
+        try {
+          await args.steps.runLeft("paging", async () => {
+            throw new Error("The database is gone");
+          });
+        } catch (error) {
+          failed = error;
+        }
+      }) as never);
+
+      await RecordCreatedFollowUpRun.run(
+        job({
+          recordType: CreatedRecordType.Incident,
+          recordId: ObjectID.generate().toString(),
+          firstStepsLeft: { paging: {} },
+          attemptsMade: attemptsMade,
+          attempts: 6,
+        }),
+      );
+
+      if (isLast) {
+        expect(failed).toBeNull();
+      } else {
+        expect(String(failed)).toContain("The database is gone");
+      }
     },
   );
 

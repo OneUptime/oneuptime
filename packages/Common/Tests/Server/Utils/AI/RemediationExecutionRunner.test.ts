@@ -1565,11 +1565,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   it("runs an Automatic cluster's first round FullAuto with the riskier-changes-go-to-a-human persona", async () => {
     mockSuggestionHonouringSelect(clusterRow());
-    (
-      KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-    ).mockResolvedValue(
-      clusterStatus({ remediationMode: KubernetesAiRemediationMode.Automatic }),
-    );
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+      .mockResolvedValue(
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.Automatic,
+        }),
+      );
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -1675,11 +1677,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
         ruleNameSnapshot: 'AI remediation for cluster "prod-us" (round 2)',
       }),
     );
-    (
-      KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-    ).mockResolvedValue(
-      clusterStatus({ remediationMode: KubernetesAiRemediationMode.Automatic }),
-    );
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+      .mockResolvedValue(
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.Automatic,
+        }),
+      );
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -1852,23 +1856,23 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   it("still refuses the round outright when the cluster is no longer remediation-ready, before any breaker read", async () => {
     mockSuggestionHonouringSelect(clusterRow());
-    (
-      KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-    ).mockResolvedValue(
-      clusterStatus({
-        remediationMode: KubernetesAiRemediationMode.Disabled,
-        isRemediationReady: false,
-        gaps: [
-          {
-            code: "remediation_disabled",
-            title: "AI remediation is turned off for this cluster",
-            description: "",
-            nextStep: "",
-            blocks: "remediation",
-          },
-        ],
-      }),
-    );
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+      .mockResolvedValue(
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.Disabled,
+          isRemediationReady: false,
+          gaps: [
+            {
+              code: "remediation_disabled",
+              title: "AI remediation is turned off for this cluster",
+              description: "",
+              nextStep: "",
+              blocks: "remediation",
+            },
+          ],
+        }),
+      );
     const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
       jest
         .spyOn(AIInvestigationEngine, "executeRun")
@@ -1892,13 +1896,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   it("downgrades a FullAuto round when the operator moved the cluster to Ask for approval after it was announced: row updated, feed says why, rationale prefixed, no breaker read", async () => {
     mockSuggestionHonouringSelect(clusterRow());
-    (
-      KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-    ).mockResolvedValue(
-      clusterStatus({
-        remediationMode: KubernetesAiRemediationMode.RequireApproval,
-      }),
-    );
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+      .mockResolvedValue(
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.RequireApproval,
+        }),
+      );
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -1974,13 +1978,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
         autoResolveOnRecovery: false,
       }),
     );
-    (
-      KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-    ).mockResolvedValue(
-      clusterStatus({
-        remediationMode: KubernetesAiRemediationMode.RequireApproval,
-      }),
-    );
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+      .mockResolvedValue(
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.RequireApproval,
+        }),
+      );
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -2032,15 +2036,15 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
         kubectlAllowlist: ["kubectl set image deployment/web * -n web"],
       });
 
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue({
-        ...status,
-        runner: {
-          ...status.runner!,
-          posture: postureWithNodeOperations(allowNodeOperations),
-        },
-      });
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue({
+          ...status,
+          runner: {
+            ...status.runner!,
+            posture: postureWithNodeOperations(allowNodeOperations),
+          },
+        });
     }
 
     function wholePrompt(request: InvestigationRequest): string {
@@ -2247,13 +2251,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
   describe("an Automatic round whose only fix is riskier", () => {
     beforeEach(() => {
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue(
-        clusterStatus({
-          remediationMode: KubernetesAiRemediationMode.Automatic,
-        }),
-      );
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue(
+          clusterStatus({
+            remediationMode: KubernetesAiRemediationMode.Automatic,
+          }),
+        );
     });
 
     it("ends by PROPOSING the refused change for one-click approval: Suggested with that command, the row no longer unattended, the workspace pinged", async () => {
@@ -2447,13 +2451,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       "kubectl set image deployment/api api=img:2 -n api";
 
     beforeEach(() => {
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue(
-        clusterStatus({
-          remediationMode: KubernetesAiRemediationMode.Automatic,
-        }),
-      );
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue(
+          clusterStatus({
+            remediationMode: KubernetesAiRemediationMode.Automatic,
+          }),
+        );
     });
 
     async function keepThenSettle(
@@ -2488,9 +2492,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       status: KubernetesClusterAiAccessStatus | null,
     ): () => void {
       return (): void => {
-        (
-          KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-        ).mockResolvedValue(status);
+        jest
+          .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+          .mockResolvedValue(status);
       };
     }
 
@@ -2537,9 +2541,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       [
         "the cluster's status cannot be read",
         (): void => {
-          (
-            KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-          ).mockRejectedValue(new Error("db down"));
+          jest
+            .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+            .mockRejectedValue(new Error("db down"));
         },
         "could not confirm that cluster",
       ],
@@ -2740,35 +2744,38 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       title: "Pods stuck in Pending",
       alertNumber: 9,
     } as unknown as Alert);
-    (
-      AutoRemediationSuggestionService.findBy as unknown as jest.SpyInstance
-    ).mockImplementation(
-      async (args: unknown): Promise<Array<AutoRemediationSuggestion>> => {
-        const query: Record<string, unknown> =
-          (args as { query?: Record<string, unknown> }).query || {};
-        if (query["executionMode"] === AutoRemediationExecutionMode.FullAuto) {
-          return [];
-        }
-        if (query["_id"] !== undefined) {
-          // Previous rounds of this signal: none.
-          return [];
-        }
-        return [
-          {
-            id: ObjectID.generate(),
-            status: AutoRemediationSuggestionStatus.AutoExecuted,
-            executionMode: AutoRemediationExecutionMode.FullAuto,
-            verificationStatus: AutoRemediationVerificationStatus.Pending,
-            verificationDeadlineAt: new Date(Date.now() + 10 * 60 * 1000),
-            incidentId: INCIDENT_ID,
-            ruleNameSnapshot: 'AI remediation for cluster "prod-us"',
-            createdAt: new Date(Date.now() - 5 * 60 * 1000),
-          } as unknown as AutoRemediationSuggestion,
-        ];
-      },
-    );
-    const alertFeed: jest.SpyInstance =
-      AlertFeedService.createAlertFeedItem as unknown as jest.SpyInstance;
+    jest
+      .mocked(AutoRemediationSuggestionService.findBy)
+      .mockImplementation(
+        async (args: unknown): Promise<Array<AutoRemediationSuggestion>> => {
+          const query: Record<string, unknown> =
+            (args as { query?: Record<string, unknown> }).query || {};
+          if (
+            query["executionMode"] === AutoRemediationExecutionMode.FullAuto
+          ) {
+            return [];
+          }
+          if (query["_id"] !== undefined) {
+            // Previous rounds of this signal: none.
+            return [];
+          }
+          return [
+            {
+              id: ObjectID.generate(),
+              status: AutoRemediationSuggestionStatus.AutoExecuted,
+              executionMode: AutoRemediationExecutionMode.FullAuto,
+              verificationStatus: AutoRemediationVerificationStatus.Pending,
+              verificationDeadlineAt: new Date(Date.now() + 10 * 60 * 1000),
+              incidentId: INCIDENT_ID,
+              ruleNameSnapshot: 'AI remediation for cluster "prod-us"',
+              createdAt: new Date(Date.now() - 5 * 60 * 1000),
+            } as unknown as AutoRemediationSuggestion,
+          ];
+        },
+      );
+    const alertFeed: jest.MockedFunction<
+      typeof AlertFeedService.createAlertFeedItem
+    > = jest.mocked(AlertFeedService.createAlertFeedItem);
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -2845,9 +2852,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
           ruleNameSnapshot: 'AI remediation for cluster "prod-us" (round 2)',
         }),
       );
-      (
-        AutoRemediationSuggestionService.findBy as unknown as jest.SpyInstance
-      ).mockResolvedValue([attempt]);
+      jest
+        .mocked(AutoRemediationSuggestionService.findBy)
+        .mockResolvedValue([attempt]);
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -2971,13 +2978,13 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
       mockSuggestionHonouringSelect(
         clusterRow({ executionMode: AutoRemediationExecutionMode.Suggest }),
       );
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue(
-        clusterStatus({
-          remediationMode: KubernetesAiRemediationMode.RequireApproval,
-        }),
-      );
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue(
+          clusterStatus({
+            remediationMode: KubernetesAiRemediationMode.RequireApproval,
+          }),
+        );
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -3018,8 +3025,9 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
           .spyOn(ProjectService, "findOneById")
           .mockResolvedValue(row as unknown as Project);
         mockSuggestionHonouringSelect(clusterRow());
-        const statusRead: jest.SpyInstance =
-          KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance;
+        const statusRead: jest.MockedFunction<
+          typeof KubernetesClusterAiAccessService.getStatusForCluster
+        > = jest.mocked(KubernetesClusterAiAccessService.getStatusForCluster);
         const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
           jest
             .spyOn(AIInvestigationEngine, "executeRun")
@@ -3042,25 +3050,25 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
      */
     it("runs a cluster reached through its previous in-cluster Runner with Enable AI on — no project opt-in holds it back", async () => {
       mockSuggestionHonouringSelect(clusterRow());
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue(
-        clusterStatus({
-          runner: {
-            id: CLUSTER_RUNNER_ID.toString(),
-            name: "kubernetes-agent/prod-us",
-            kind: "runner",
-            isOnline: true,
-            canRunAiCommands: true,
-            posture: {
-              inCluster: true,
-              allowWrites: true,
-              clusterIdentifier: "prod-us",
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue(
+          clusterStatus({
+            runner: {
+              id: CLUSTER_RUNNER_ID.toString(),
+              name: "kubernetes-agent/prod-us",
+              kind: "runner",
+              isOnline: true,
+              canRunAiCommands: true,
+              posture: {
+                inCluster: true,
+                allowWrites: true,
+                clusterIdentifier: "prod-us",
+              },
             },
-          },
-          accessMethod: "in_cluster",
-        }),
-      );
+            accessMethod: "in_cluster",
+          }),
+        );
       const request: { get: () => InvestigationRequest } = captureRequest();
 
       await run();
@@ -3071,33 +3079,33 @@ describe("RemediationExecutionRunner.executeRemediation — cluster rounds", () 
 
     it("still stops a round whose Runner-reached cluster is not remediation-ready, with the status's own reason", async () => {
       mockSuggestionHonouringSelect(clusterRow());
-      (
-        KubernetesClusterAiAccessService.getStatusForCluster as unknown as jest.SpyInstance
-      ).mockResolvedValue(
-        clusterStatus({
-          runner: {
-            id: CLUSTER_RUNNER_ID.toString(),
-            name: "kubernetes-agent/prod-us",
-            kind: "runner",
-            isOnline: true,
-            canRunAiCommands: false,
-          },
-          accessMethod: "in_cluster",
-          isInvestigationReady: false,
-          isRemediationReady: false,
-          gaps: [
-            {
-              code: "runner_ai_commands_disabled",
-              title: "The Runner does not accept AI commands",
-              description:
-                'Runner "kubernetes-agent/prod-us" does not run OneUptime AI\'s commands yet, so it will not be served kubectl work.',
-              nextStep:
-                "Choose the Runner again on the cluster's AI agent page (AI → Agent) to let OneUptime AI run kubectl on it.",
-              blocks: "both",
+      jest
+        .mocked(KubernetesClusterAiAccessService.getStatusForCluster)
+        .mockResolvedValue(
+          clusterStatus({
+            runner: {
+              id: CLUSTER_RUNNER_ID.toString(),
+              name: "kubernetes-agent/prod-us",
+              kind: "runner",
+              isOnline: true,
+              canRunAiCommands: false,
             },
-          ],
-        }),
-      );
+            accessMethod: "in_cluster",
+            isInvestigationReady: false,
+            isRemediationReady: false,
+            gaps: [
+              {
+                code: "runner_ai_commands_disabled",
+                title: "The Runner does not accept AI commands",
+                description:
+                  'Runner "kubernetes-agent/prod-us" does not run OneUptime AI\'s commands yet, so it will not be served kubectl work.',
+                nextStep:
+                  "Choose the Runner again on the cluster's AI agent page (AI → Agent) to let OneUptime AI run kubectl on it.",
+                blocks: "both",
+              },
+            ],
+          }),
+        );
       const executeRun: SpyInstance<typeof AIInvestigationEngine.executeRun> =
         jest
           .spyOn(AIInvestigationEngine, "executeRun")
@@ -3380,13 +3388,13 @@ describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and
   });
 
   it("does not consult the cluster breaker for a RequireApproval cluster — nothing could execute there anyway", async () => {
-    (
-      KubernetesClusterAiAccessService.getStatusesForSubject as unknown as jest.SpyInstance
-    ).mockResolvedValue([
-      clusterStatus({
-        remediationMode: KubernetesAiRemediationMode.RequireApproval,
-      }),
-    ]);
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusesForSubject)
+      .mockResolvedValue([
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.RequireApproval,
+        }),
+      ]);
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();
@@ -3661,13 +3669,13 @@ describe("RemediationExecutionRunner.executeRemediation — rule-driven runs and
   });
 
   it("never checks for a holding round on a cluster that only ever asks — nothing executes there inline anyway", async () => {
-    (
-      KubernetesClusterAiAccessService.getStatusesForSubject as unknown as jest.SpyInstance
-    ).mockResolvedValue([
-      clusterStatus({
-        remediationMode: KubernetesAiRemediationMode.RequireApproval,
-      }),
-    ]);
+    jest
+      .mocked(KubernetesClusterAiAccessService.getStatusesForSubject)
+      .mockResolvedValue([
+        clusterStatus({
+          remediationMode: KubernetesAiRemediationMode.RequireApproval,
+        }),
+      ]);
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await run();

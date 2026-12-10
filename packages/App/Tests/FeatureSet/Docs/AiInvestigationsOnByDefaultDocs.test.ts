@@ -448,7 +448,12 @@ describe.each<[string, string, string, string, string, string]>([
       expect(runs).toHaveLength(2);
       expect(runs[0]).not.toContain(service);
       expect(runs[1]).toContain(`--name ${service}`);
-      expect(runs[1]).toContain(repoService.image);
+      expect(runs[1]).toContain(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
+      expect(repoService.image).toBe(
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+      );
       expect(runs[1]).toContain(`--user ${repoService.user}`);
       expect(runs[1]).toContain("--read-only --tmpfs /tmp");
       expect(runs[1]).toContain(`-v ${repoService.volumes[0]}`);
@@ -500,7 +505,12 @@ describe.each<[string, string, string, string, string, string]>([
       } = services.services[service]!;
 
       expect(Object.keys(services.services)).toHaveLength(2);
-      expect(documented.image).toBe(repoService.image);
+      expect(documented.image).toBe(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
+      expect(repoService.image).toBe(
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+      );
       expect(documented.user).toBe(repoService.user);
       expect(documented.read_only).toBe(true);
       expect(documented.volumes).toEqual(repoService.volumes);
@@ -519,7 +529,9 @@ describe.each<[string, string, string, string, string, string]>([
         "\n## ",
       );
 
-      expect(upgrading).toContain("oneuptime/resource-ai-agent:release");
+      expect(upgrading).toContain(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
       expect(upgrading).toContain(service);
     });
   },

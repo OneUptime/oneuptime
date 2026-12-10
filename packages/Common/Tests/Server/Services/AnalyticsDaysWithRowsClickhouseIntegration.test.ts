@@ -424,8 +424,14 @@ integration(
         LogService,
         ExceptionInstanceService,
       ]) {
+        // getDatabaseClient is private, and jest.spyOn names public methods only.
         jest
-          .spyOn(service as never, "getDatabaseClient" as never)
+          .spyOn(
+            service as unknown as {
+              getDatabaseClient: (typeof service)["getDatabaseClient"];
+            },
+            "getDatabaseClient",
+          )
           .mockReturnValue(suiteClient as never);
       }
     });

@@ -236,14 +236,13 @@ describe("PublicNoteApprovalRoutes.register", () => {
 
 describe("approving and rejecting", () => {
   test("a member approves, with a comment trimmed to what a decision keeps", async () => {
-    const decide: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "decide",
-    ).mockResolvedValue({
-      noteId: NOTE_ID,
-      state: PublicNoteApprovalState.Published,
-      isPublished: true,
-    });
+    const decide: jest.Spied<typeof PublicNoteApprovalEngine.decide> = jest
+      .spyOn(PublicNoteApprovalEngine, "decide")
+      .mockResolvedValue({
+        noteId: NOTE_ID,
+        state: PublicNoteApprovalState.Published,
+        isPublished: true,
+      });
 
     const { error, answered } = await call("/:noteId/approve", {
       params: { noteId: NOTE_ID },
@@ -268,14 +267,13 @@ describe("approving and rejecting", () => {
   });
 
   test("a rejection's reason is read from reason", async () => {
-    const decide: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "decide",
-    ).mockResolvedValue({
-      noteId: NOTE_ID,
-      state: PublicNoteApprovalState.Rejected,
-      isPublished: false,
-    });
+    const decide: jest.Spied<typeof PublicNoteApprovalEngine.decide> = jest
+      .spyOn(PublicNoteApprovalEngine, "decide")
+      .mockResolvedValue({
+        noteId: NOTE_ID,
+        state: PublicNoteApprovalState.Rejected,
+        isPublished: false,
+      });
 
     await call("/:noteId/reject", {
       params: { noteId: NOTE_ID },
@@ -289,10 +287,8 @@ describe("approving and rejecting", () => {
 
   test("an API key cannot approve or reject: an approver is a person", async () => {
     props = apiKey();
-    const decide: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "decide",
-    );
+    const decide: jest.Spied<typeof PublicNoteApprovalEngine.decide> =
+      jest.spyOn(PublicNoteApprovalEngine, "decide");
 
     for (const path of ["/:noteId/approve", "/:noteId/reject"]) {
       const { error } = await call(path, {
@@ -309,10 +305,8 @@ describe("approving and rejecting", () => {
 
   test("a person who is not a member of the project cannot", async () => {
     props = { ...member(), userTenantAccessPermission: {} };
-    const decide: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "decide",
-    );
+    const decide: jest.Spied<typeof PublicNoteApprovalEngine.decide> =
+      jest.spyOn(PublicNoteApprovalEngine, "decide");
 
     const { error } = await call("/:noteId/approve", {
       params: { noteId: NOTE_ID },
@@ -323,10 +317,8 @@ describe("approving and rejecting", () => {
   });
 
   test("a note ID that is not one, and a reason that is not text, are refused before anything is read", async () => {
-    const decide: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "decide",
-    );
+    const decide: jest.Spied<typeof PublicNoteApprovalEngine.decide> =
+      jest.spyOn(PublicNoteApprovalEngine, "decide");
 
     expect(
       (await call("/:noteId/approve", { params: { noteId: "nope" } })).error,
@@ -345,22 +337,19 @@ describe("approving and rejecting", () => {
 
 describe("sending again and withdrawing an edit", () => {
   test("take whoever may edit the note: a member, or the project's API key", async () => {
-    const resubmit: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "resubmit",
-    ).mockResolvedValue({
-      noteId: NOTE_ID,
-      state: PublicNoteApprovalState.WaitingForApproval,
-      isPublished: false,
-    });
-    const discardEdit: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "discardEdit",
-    ).mockResolvedValue({
-      noteId: NOTE_ID,
-      state: PublicNoteApprovalState.Published,
-      isPublished: true,
-    });
+    const resubmit: jest.Spied<typeof PublicNoteApprovalEngine.resubmit> = jest
+      .spyOn(PublicNoteApprovalEngine, "resubmit")
+      .mockResolvedValue({
+        noteId: NOTE_ID,
+        state: PublicNoteApprovalState.WaitingForApproval,
+        isPublished: false,
+      });
+    const discardEdit: jest.Spied<typeof PublicNoteApprovalEngine.discardEdit> =
+      jest.spyOn(PublicNoteApprovalEngine, "discardEdit").mockResolvedValue({
+        noteId: NOTE_ID,
+        state: PublicNoteApprovalState.Published,
+        isPublished: true,
+      });
 
     for (const caller of [member(), apiKey()]) {
       props = caller;
@@ -381,10 +370,8 @@ describe("sending again and withdrawing an edit", () => {
 
   test("not somebody signed out", async () => {
     props = { tenantId: PROJECT_ID };
-    const resubmit: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "resubmit",
-    );
+    const resubmit: jest.Spied<typeof PublicNoteApprovalEngine.resubmit> =
+      jest.spyOn(PublicNoteApprovalEngine, "resubmit");
 
     expect(
       (await call("/:noteId/resubmit", { params: { noteId: NOTE_ID } })).error,
@@ -395,10 +382,11 @@ describe("sending again and withdrawing an edit", () => {
 
 describe("where notes stand, and who approves", () => {
   test("reads each note asked about once, up to a page of them", async () => {
-    const describeNotes: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "describeNotes",
-    ).mockResolvedValue([]);
+    const describeNotes: jest.Spied<
+      typeof PublicNoteApprovalEngine.describeNotes
+    > = jest
+      .spyOn(PublicNoteApprovalEngine, "describeNotes")
+      .mockResolvedValue([]);
 
     const { error, answered } = await call("/approval/notes", {
       body: { noteIds: [NOTE_ID, NOTE_ID] },
@@ -417,10 +405,9 @@ describe("where notes stand, and who approves", () => {
   });
 
   test("refuses a list that is not one, holds something else, or is longer than a page", async () => {
-    const describeNotes: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "describeNotes",
-    );
+    const describeNotes: jest.Spied<
+      typeof PublicNoteApprovalEngine.describeNotes
+    > = jest.spyOn(PublicNoteApprovalEngine, "describeNotes");
 
     for (const body of [
       {},
@@ -442,10 +429,11 @@ describe("where notes stand, and who approves", () => {
   });
 
   test("who approves is told to those who can read the notes", async () => {
-    const describePolicy: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "describePolicy",
-    ).mockResolvedValue({ isRequired: true, steps: [] } as never);
+    const describePolicy: jest.Spied<
+      typeof PublicNoteApprovalEngine.describePolicy
+    > = jest
+      .spyOn(PublicNoteApprovalEngine, "describePolicy")
+      .mockResolvedValue({ isRequired: true, steps: [] } as never);
 
     expect((await call("/approval/policy", {})).error).toBeUndefined();
     expect(describePolicy).toHaveBeenCalledTimes(1);

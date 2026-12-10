@@ -51,7 +51,9 @@ describe("ToolHandler actionable unknown-tool errors", () => {
 
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
-  let policySpy: jest.SpyInstance | undefined;
+  let policySpy:
+    | jest.Spied<typeof ToolGenerator.getServerWritePolicy>
+    | undefined;
 
   async function connectServer(data: {
     callableTools: McpToolInfo[];
@@ -61,7 +63,7 @@ describe("ToolHandler actionable unknown-tool errors", () => {
     if (data.policy) {
       policySpy = jest
         .spyOn(ToolGenerator, "getServerWritePolicy")
-        .mockReturnValue(data.policy) as unknown as jest.SpyInstance;
+        .mockReturnValue(data.policy);
     }
 
     const [clientTransport, serverTransport]: [

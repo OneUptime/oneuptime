@@ -2,6 +2,7 @@ import os from "os";
 import Redis from "../../Infrastructure/Redis";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger, { RecentLogEntry } from "../Logger";
+import { withTimeout } from "../Timeout";
 import { FLEET_ROLES, FleetRole } from "../../../Types/Fleet/FleetRole";
 import {
   CheckInLogLine,
@@ -186,34 +187,6 @@ export interface FleetLogClient {
   hdel(key: string, ...fields: Array<string>): Promise<unknown>;
 }
 
-const withTimeout: <T>(
-  promise: Promise<T>,
-  ms: number,
-  what: string,
-) => Promise<T> = <T>(
-  promise: Promise<T>,
-  ms: number,
-  what: string,
-): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const timeout: Promise<never> = new Promise<never>(
-    (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
-      timer = setTimeout((): void => {
-        // A no-break space: the figure keeps its unit on its line (#8303).
-        reject(new Error(`${what} took longer than ${ms}\u00A0ms.`));
-      }, ms);
-      timer.unref?.();
-    },
-  );
-
-  return Promise.race([promise, timeout]).finally((): void => {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  });
-};
-
 const messageOf: (err: unknown) => string = (err: unknown): string => {
   return err instanceof Error ? err.message : String(err);
 };
@@ -279,11 +252,13 @@ class FleetLogBatch {
    * the last day still bound what is kept.
    */
   public async exec(what: string): Promise<void> {
-    const results: Array<[Error | null, unknown]> | null = await withTimeout(
-      this.pipeline.exec(),
-      FLEET_LOG_WRITE_TIMEOUT_MS,
+    const results: Array<[Error | null, unknown]> | null = await withTimeout({
       what,
-    );
+      timeoutInMs: FLEET_LOG_WRITE_TIMEOUT_MS,
+      run: (): Promise<Array<[Error | null, unknown]> | null> => {
+        return this.pipeline.exec();
+      },
+    });
 
     (results || []).forEach(
       (result: [Error | null, unknown], index: number): void => {

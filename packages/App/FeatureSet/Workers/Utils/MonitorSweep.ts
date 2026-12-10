@@ -115,32 +115,57 @@ export async function runPageMonitorsWithConcurrency(data: {
   });
 }
 
+export interface MonitorSweepBaseInput {
+  jobName: string;
+  queries: Array<Query<Monitor>>;
+  select: Select<Monitor>;
+  // The run's report, as RunCron hands it to the run function (#13052).
+  report: CronRunReport;
+}
+
+export interface MonitorSweepPageHandlerInput extends MonitorSweepBaseInput {
+  /*
+   * Page-level handler so sweep jobs can pipeline Redis checks across the
+   * whole page (1 MGET / pipeline instead of 3N round trips) and bulk-enqueue
+   * due monitors onto QueueName.MonitorIngest (#11746).
+   */
+  onPage: (
+    monitors: Array<Monitor>,
+    context: MonitorSweepPageContext,
+  ) => Promise<void>;
+  processMonitor?: never;
+  concurrency?: never;
+}
+
+export interface MonitorSweepPerMonitorHandlerInput
+  extends MonitorSweepBaseInput {
+  processMonitor: (monitor: Monitor) => Promise<void>;
+  concurrency?: number | undefined;
+  onPage?: never;
+}
+
+export type MonitorSweepInput =
+  | MonitorSweepPageHandlerInput
+  | MonitorSweepPerMonitorHandlerInput;
+
 /*
  * Keep at most one page of monitor JSON and ten evaluations in memory. An
  * immutable ID cursor avoids OFFSET skipping rows when processing changes the
  * query's matching set. The renewing mutex also covers work that outlives the
  * queue timeout: a later tick must not start another copy of the same sweep.
  */
-export default async function runMonitorSweep(data: {
-  jobName: string;
-  queries: Array<Query<Monitor>>;
-  select: Select<Monitor>;
-  processMonitor?: ((monitor: Monitor) => Promise<void>) | undefined;
-  /*
-   * Optional page-level handler so sweep jobs can pipeline Redis checks
-   * across the whole page (1 MGET / pipeline instead of 3N round trips) and
-   * bulk-enqueue due monitors onto QueueName.MonitorIngest (#11746).
-   */
-  onPage?:
-    | ((
-        monitors: Array<Monitor>,
-        context: MonitorSweepPageContext,
-      ) => Promise<void>)
-    | undefined;
-  concurrency?: number | undefined;
-  // The run's report, as RunCron hands it to the run function (#13052).
-  report: CronRunReport;
-}): Promise<void> {
+export default async function runMonitorSweep(
+  data: MonitorSweepInput,
+): Promise<void> {
+  const hasOnPage: boolean = typeof data.onPage === "function";
+  const hasProcessMonitor: boolean = typeof data.processMonitor === "function";
+
+  if (hasOnPage === hasProcessMonitor) {
+    throw new Error(
+      `${data.jobName}: runMonitorSweep requires exactly one of onPage or processMonitor`,
+    );
+  }
+
   let mutex: SemaphoreMutex;
 
   try {
@@ -205,7 +230,7 @@ export default async function runMonitorSweep(data: {
             },
             report: data.report,
           });
-        } else if (data.processMonitor) {
+        } else {
           await runPageMonitorsWithConcurrency({
             jobName: data.jobName,
             monitors: monitors,

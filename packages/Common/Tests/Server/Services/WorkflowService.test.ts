@@ -16,10 +16,12 @@
  */
 
 import WorkflowService from "../../../Server/Services/WorkflowService";
+import UpdateByID from "../../../Server/Types/Database/UpdateByID";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import { JSONObject } from "../../../Types/JSON";
+import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
 import ObjectID from "../../../Types/ObjectID";
-import API from "../../../Utils/API";
+import API, { APIRequestOptions } from "../../../Utils/API";
 import { afterEach, describe, expect, test, jest } from "@jest/globals";
 
 const WORKFLOW_ID: string = "550e8400-e29b-41d4-a716-446655440000";
@@ -65,16 +67,16 @@ function createdWorkflow(graph: JSONObject | undefined): Workflow {
   } as unknown as Workflow;
 }
 
-function spyOnUpdateOneById(): jest.SpyInstance {
+function spyOnUpdateOneById(): jest.Spied<
+  typeof WorkflowService.updateOneById
+> {
   return jest
     .spyOn(WorkflowService, "updateOneById")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
 }
 
-function spyOnApiPost(): jest.SpyInstance {
-  return jest
-    .spyOn(API, "post")
-    .mockResolvedValue({} as never) as unknown as jest.SpyInstance;
+function spyOnApiPost(): jest.Spied<typeof API.post> {
+  return jest.spyOn(API, "post").mockResolvedValue({} as never);
 }
 
 type OnCreateSuccessFunction = (
@@ -119,40 +121,42 @@ describe("WorkflowService trigger denormalization on create", () => {
   });
 
   test("writes the trigger from the graph when a workflow is created with one", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     await onCreateSuccess(createdWorkflow(scheduleGraph()));
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
 
-    const updateArgs: JSONObject = updateSpy.mock.calls[0]![0] as JSONObject;
-    const data: JSONObject = updateArgs["data"] as JSONObject;
+    const updateArgs: UpdateByID<Workflow> = updateSpy.mock.calls[0]![0];
+    const data: QueryDeepPartialEntity<Workflow> = updateArgs.data;
 
-    expect(data["triggerId"]).toBe("Schedule");
-    expect(data["triggerArguments"]).toEqual({ "schedule-cron": "0 0 * * *" });
+    expect(data.triggerId).toBe("Schedule");
+    expect(data.triggerArguments).toEqual({ "schedule-cron": "0 0 * * *" });
 
     // must not recurse back through the hooks it is running inside of.
-    expect(updateArgs["props"]).toEqual({ isRoot: true, ignoreHooks: true });
+    expect(updateArgs.props).toEqual({ isRoot: true, ignoreHooks: true });
   });
 
   test("notifies the workflow service so schedule triggers get registered", async () => {
     spyOnUpdateOneById();
-    const postSpy: jest.SpyInstance = spyOnApiPost();
+    const postSpy: jest.Spied<typeof API.post> = spyOnApiPost();
 
     await onCreateSuccess(createdWorkflow(scheduleGraph()));
 
     expect(postSpy).toHaveBeenCalledTimes(1);
 
-    const postArgs: JSONObject = postSpy.mock.calls[0]![0] as JSONObject;
+    const postArgs: APIRequestOptions = postSpy.mock.calls[0]![0];
 
-    expect(postArgs["url"]!.toString()).toContain(
+    expect(postArgs.url.toString()).toContain(
       `/workflow/update/${WORKFLOW_ID}`,
     );
   });
 
   test("clears the trigger when the graph has no trigger node", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     await onCreateSuccess(
@@ -172,17 +176,17 @@ describe("WorkflowService trigger denormalization on create", () => {
       }),
     );
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBeNull();
-    expect(data["triggerArguments"]).toEqual({});
+    expect(data.triggerId).toBeNull();
+    expect(data.triggerArguments).toEqual({});
   });
 
   test("does no trigger work for a workflow created without a graph", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
-    const postSpy: jest.SpyInstance = spyOnApiPost();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
+    const postSpy: jest.Spied<typeof API.post> = spyOnApiPost();
 
     await onCreateSuccess(createdWorkflow(undefined));
 
@@ -191,7 +195,8 @@ describe("WorkflowService trigger denormalization on create", () => {
   });
 
   test("does not fail the create when the workflow service is unreachable", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
 
     jest
       .spyOn(API, "post")
@@ -209,7 +214,8 @@ describe("WorkflowService trigger denormalization on create", () => {
   });
 
   test("derives the trigger for a genuinely imported workflow, which has no webhook secret yet", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     /*
@@ -228,19 +234,18 @@ describe("WorkflowService trigger denormalization on create", () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(2);
 
-    const secretUpdate: JSONObject = (
-      updateSpy.mock.calls[0]![0] as JSONObject
-    )["data"] as JSONObject;
-    const triggerUpdate: JSONObject = (
-      updateSpy.mock.calls[1]![0] as JSONObject
-    )["data"] as JSONObject;
+    const secretUpdate: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
+    const triggerUpdate: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[1]![0].data;
 
-    expect(secretUpdate["webhookSecretKey"]).toBeDefined();
-    expect(triggerUpdate["triggerId"]).toBe("Schedule");
+    expect(secretUpdate.webhookSecretKey).toBeDefined();
+    expect(triggerUpdate.triggerId).toBe("Schedule");
   });
 
   test("writes no trigger for a graph that carries no nodes key", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     await onCreateSuccess(createdWorkflow({ edges: [] }));
@@ -255,37 +260,38 @@ describe("WorkflowService trigger denormalization on update", () => {
   });
 
   test("writes the trigger when a saved graph carries one", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     await onUpdateSuccess(scheduleGraph());
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBe("Schedule");
-    expect(data["triggerArguments"]).toEqual({ "schedule-cron": "0 0 * * *" });
+    expect(data.triggerId).toBe("Schedule");
+    expect(data.triggerArguments).toEqual({ "schedule-cron": "0 0 * * *" });
   });
 
   test("clears the trigger when the trigger node is removed in the builder", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     await onUpdateSuccess({ nodes: [], edges: [] });
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBeNull();
-    expect(data["triggerArguments"]).toEqual({});
+    expect(data.triggerId).toBeNull();
+    expect(data.triggerArguments).toEqual({});
   });
 
   test("touches no trigger columns when an update does not carry the graph", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
 
     // e.g. renaming a workflow must leave its trigger alone.
@@ -301,8 +307,9 @@ describe("WorkflowService trigger denormalization on update", () => {
    */
   test("writes the trigger of, and notifies the workflow service about, every workflow the update wrote", async () => {
     const OTHER_WORKFLOW_ID: string = "550e8400-e29b-41d4-a716-446655440001";
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
-    const postSpy: jest.SpyInstance = spyOnApiPost();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
+    const postSpy: jest.Spied<typeof API.post> = spyOnApiPost();
 
     const hook: OnUpdateSuccessFunction = (
       WorkflowService as unknown as {
@@ -339,14 +346,14 @@ describe("WorkflowService trigger denormalization on update", () => {
 
   test("always notifies the workflow service so trigger changes take effect", async () => {
     spyOnUpdateOneById();
-    const postSpy: jest.SpyInstance = spyOnApiPost();
+    const postSpy: jest.Spied<typeof API.post> = spyOnApiPost();
 
     await onUpdateSuccess(scheduleGraph());
 
     expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(
-      (postSpy.mock.calls[0]![0] as JSONObject)["url"]!.toString(),
-    ).toContain(`/workflow/update/${WORKFLOW_ID}`);
+    expect(postSpy.mock.calls[0]![0].url.toString()).toContain(
+      `/workflow/update/${WORKFLOW_ID}`,
+    );
   });
 });
 
@@ -385,10 +392,12 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
     };
   }
 
-  function spyOnCompareAndSet(written: boolean = true): jest.SpyInstance {
+  function spyOnCompareAndSet(
+    written: boolean = true,
+  ): jest.Spied<typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks> {
     return jest
       .spyOn(WorkflowService, "compareAndSetColumnsByIdWithoutHooks")
-      .mockResolvedValue(written as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(written as never);
   }
 
   type CompareAndSetArgs = {
@@ -398,7 +407,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   };
 
   function compareAndSetArgs(
-    spy: jest.SpyInstance,
+    spy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    >,
     call: number = 0,
   ): CompareAndSetArgs {
     return spy.mock.calls[call]![0] as unknown as CompareAndSetArgs;
@@ -411,7 +422,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   test("saving a graph with the trigger gives the workflow a key, only if it has none", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet();
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet();
 
     await onUpdateSuccess(incomingEmailGraph());
 
@@ -431,24 +444,23 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   });
 
   test("the trigger is still written, before the key", async () => {
-    const updateSpy: jest.SpyInstance = spyOnUpdateOneById();
+    const updateSpy: jest.Spied<typeof WorkflowService.updateOneById> =
+      spyOnUpdateOneById();
     spyOnApiPost();
     spyOnCompareAndSet();
 
     await onUpdateSuccess(incomingEmailGraph());
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
-    expect(
-      ((updateSpy.mock.calls[0]![0] as JSONObject)["data"] as JSONObject)[
-        "triggerId"
-      ],
-    ).toBe("incoming-email");
+    expect(updateSpy.mock.calls[0]![0].data.triggerId).toBe("incoming-email");
   });
 
   test("every new key is a fresh random one", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet(false);
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet(false);
 
     await onUpdateSuccess(incomingEmailGraph());
     await onUpdateSuccess(incomingEmailGraph());
@@ -471,7 +483,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   test("a workflow created with the trigger already in its graph - an import or a duplicate - gets a key", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet();
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet();
 
     await onCreateSuccess(createdWorkflow(incomingEmailGraph()));
 
@@ -482,7 +496,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   test("other triggers get no email key", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet();
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet();
 
     await onUpdateSuccess(scheduleGraph());
     await onCreateSuccess(createdWorkflow(scheduleGraph()));
@@ -493,7 +509,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   test("an Incoming Email step that is not the trigger node gets no key", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet();
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet();
 
     await onUpdateSuccess({
       nodes: [
@@ -516,7 +534,9 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
   test("an update that does not carry the graph leaves the key alone", async () => {
     spyOnUpdateOneById();
     spyOnApiPost();
-    const casSpy: jest.SpyInstance = spyOnCompareAndSet();
+    const casSpy: jest.Spied<
+      typeof WorkflowService.compareAndSetColumnsByIdWithoutHooks
+    > = spyOnCompareAndSet();
 
     await onUpdateSuccess(undefined);
 

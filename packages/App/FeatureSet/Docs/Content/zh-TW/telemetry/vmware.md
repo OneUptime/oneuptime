@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 也會執行 **VMware AI 代理程式**，也就是 `oneuptime-vmware-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此 vCenter 上的事件或警示時，會透過它執行唯讀的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——並且只在你允許時套用修正，例如把 VM 重新開機。它和 Collector 一樣，註冊為名為 `VMWARE_VCENTER_NAME` 的 vCenter，並顯示在 OneUptime 中該 vCenter 的 **人工智慧 → AI 代理程式** 頁面上。
+代理程式的 `docker-compose.yml` 也會執行 **VMware AI 代理程式**，也就是 `oneuptime-vmware-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此 vCenter 上的事件或警示時，會透過它執行唯讀的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——並且只在你允許時套用修正，例如把 VM 重新開機。它和 Collector 一樣，註冊為名為 `VMWARE_VCENTER_NAME` 的 vCenter，並顯示在 OneUptime 中該 vCenter 的 **人工智慧 → AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該 vCenter 上的事件和警示，vCenter 的 **概覽** 頁面會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - **vSphere 角色就是硬性界限。** 調查會以 Collector 的 **Read-Only** 使用者（`VCENTER_USERNAME` / `VCENTER_PASSWORD`）登入，該使用者只能讀取，別無他用。修正需要一個 AI 代理程式專用的使用者，其角色可以為 VM 開機、關機和重設（`VirtualMachine.Interact.PowerOn`、`PowerOff` 和 `Reset`），只在 AI 可以修正的資料夾上指派，並設定為 `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`。

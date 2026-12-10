@@ -95,6 +95,11 @@ const FROM_SLACK: SavedChatMessage = {
   postedAt: POSTED_AT.toISOString(),
 };
 
+// A feed writer's spy, whichever record's: a case reads its calls, not its type.
+type FeedSpy = jest.SpiedFunction<
+  (first: never, ...rest: Array<never>) => unknown
+>;
+
 interface NoteCase {
   name: string;
   service: DatabaseService<BaseModel>;
@@ -105,7 +110,7 @@ interface NoteCase {
   // The record, as the entry links it.
   record: string;
   // Stubs what the success hook reads; the feed writer it calls.
-  stub: () => jest.SpyInstance;
+  stub: () => FeedSpy;
   feedEventColumn: string;
 }
 
@@ -122,7 +127,7 @@ const NOTE_CASES: Array<NoteCase> = [
     role: [Permission.IncidentMember],
     record: "[Incident INC-8](https://oneuptime.example/dashboard/incidents/8)",
     feedEventColumn: "incidentFeedEventType",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(IncidentService, "getIncidentNumber").mockResolvedValue({
         number: 8,
         numberWithPrefix: "INC-8",
@@ -145,7 +150,7 @@ const NOTE_CASES: Array<NoteCase> = [
     role: [Permission.IncidentMember],
     record: "[Incident INC-8](https://oneuptime.example/dashboard/incidents/8)",
     feedEventColumn: "incidentFeedEventType",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(IncidentService, "findOneBy").mockResolvedValue(null);
       getJestSpyOn(IncidentService, "getIncidentNumber").mockResolvedValue({
         number: 8,
@@ -169,7 +174,7 @@ const NOTE_CASES: Array<NoteCase> = [
     role: [Permission.AlertMember],
     record: "[Alert ALT-3](https://oneuptime.example/dashboard/alerts/3)",
     feedEventColumn: "alertFeedEventType",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(AlertService, "getAlertNumber").mockResolvedValue({
         number: 3,
         numberWithPrefix: "ALT-3",
@@ -192,7 +197,7 @@ const NOTE_CASES: Array<NoteCase> = [
     record:
       "[Scheduled Maintenance SM-2](https://oneuptime.example/dashboard/scheduled-maintenance/2)",
     feedEventColumn: "scheduledMaintenanceFeedEventType",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(
         ScheduledMaintenanceService,
         "getScheduledMaintenanceNumber",
@@ -216,7 +221,7 @@ const NOTE_CASES: Array<NoteCase> = [
     record:
       "[Scheduled Maintenance SM-2](https://oneuptime.example/dashboard/scheduled-maintenance/2)",
     feedEventColumn: "scheduledMaintenanceFeedEventType",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(ScheduledMaintenanceService, "findOneBy").mockResolvedValue(
         null,
       );
@@ -243,7 +248,7 @@ const NOTE_CASES: Array<NoteCase> = [
     record:
       "[Episode IE-5](https://oneuptime.example/dashboard/incident-episodes/5)",
     feedEventColumn: "feedInfoInMarkdown",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(
         IncidentEpisodeService,
         "getEpisodeNumber",
@@ -267,7 +272,7 @@ const NOTE_CASES: Array<NoteCase> = [
     record:
       "[Episode IE-5](https://oneuptime.example/dashboard/incident-episodes/5)",
     feedEventColumn: "feedInfoInMarkdown",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(IncidentEpisodeService, "findOneBy").mockResolvedValue(null);
       getJestSpyOn(
         IncidentEpisodeService,
@@ -292,7 +297,7 @@ const NOTE_CASES: Array<NoteCase> = [
     record:
       "[Episode AE-4](https://oneuptime.example/dashboard/alert-episodes/4)",
     feedEventColumn: "feedInfoInMarkdown",
-    stub: (): jest.SpyInstance => {
+    stub: (): FeedSpy => {
       getJestSpyOn(AlertEpisodeService, "getEpisodeNumber").mockResolvedValue({
         number: 4,
         numberWithPrefix: "AE-4",
@@ -398,7 +403,7 @@ describe.each(NOTE_CASES.map(asRow))(
   "%s, saved from a chat message",
   (_name: string, noteCase: NoteCase) => {
     let notes: InMemoryTable;
-    let feed: jest.SpyInstance;
+    let feed: FeedSpy;
 
     beforeEach(() => {
       notes = useInMemoryTable(noteCase.service, []);

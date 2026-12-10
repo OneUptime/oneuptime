@@ -341,10 +341,12 @@ describe("a team's or a label's budget and the project check", () => {
     (TeamService.findOneBy as unknown as MockFn).mockResolvedValue(
       null as never,
     );
-    const lookups: jest.SpyInstance = jest.spyOn(
+    const lookups: jest.Spied<
+      typeof ProjectScopedReferenceValidator.validateReferencesBelongToProject
+    > = jest.spyOn(
       ProjectScopedReferenceValidator,
       "validateReferencesBelongToProject",
-    ) as unknown as jest.SpyInstance;
+    );
 
     await expect(
       hooks.onBeforeCreate({
@@ -388,10 +390,9 @@ describe("a team's or a label's budget and the project check", () => {
         "onBeforeUpdate",
       )
       .mockRejectedValue(refusal() as never);
-    const findBy: jest.SpyInstance = jest.spyOn(
-      TelemetryIngestionTeamLabelBudgetService,
-      "findBy",
-    ) as unknown as jest.SpyInstance;
+    const findBy: jest.Spied<
+      typeof TelemetryIngestionTeamLabelBudgetService.findBy
+    > = jest.spyOn(TelemetryIngestionTeamLabelBudgetService, "findBy");
 
     await expect(
       update({ logsDailyIngestionBudgetInGB: 1 }),
@@ -443,9 +444,11 @@ describe("deleting a team's or a label's budget", () => {
    * The service's own reads: a read by `_id` answers the budgets it names,
    * and any other read - a delete's query as it is - every budget.
    */
-  const stubReads: (budgets: Array<Model>) => jest.SpyInstance = (
+  const stubReads: (
     budgets: Array<Model>,
-  ): jest.SpyInstance => {
+  ) => jest.Spied<typeof TelemetryIngestionTeamLabelBudgetService.findBy> = (
+    budgets: Array<Model>,
+  ): jest.Spied<typeof TelemetryIngestionTeamLabelBudgetService.findBy> => {
     return jest
       .spyOn(TelemetryIngestionTeamLabelBudgetService, "findBy")
       .mockImplementation((async (findBy: Read): Promise<Array<Model>> => {
@@ -464,7 +467,7 @@ describe("deleting a team's or a label's budget", () => {
         return budgets.filter((budget: Model): boolean => {
           return ids.includes(String(budget._id).toLowerCase());
         });
-      }) as never) as unknown as jest.SpyInstance;
+      }) as never);
   };
 
   const deleteOf: (
@@ -532,7 +535,9 @@ describe("deleting a team's or a label's budget", () => {
       skip: 10000,
       limit: LIMIT_MAX + 50,
     };
-    const findBy: jest.SpyInstance = stubReads([
+    const findBy: jest.Spied<
+      typeof TelemetryIngestionTeamLabelBudgetService.findBy
+    > = stubReads([
       budgetOf(BUDGET_A, PROJECT_ID),
       budgetOf(BUDGET_C, PROJECT_ID),
     ]);
@@ -570,9 +575,9 @@ describe("deleting a team's or a label's budget", () => {
     stubRowsCallerMayDelete(TelemetryIngestionTeamLabelBudgetService, () => {
       return [];
     });
-    const findBy: jest.SpyInstance = stubReads([
-      budgetOf(BUDGET_B, OTHER_PROJECT_ID),
-    ]);
+    const findBy: jest.Spied<
+      typeof TelemetryIngestionTeamLabelBudgetService.findBy
+    > = stubReads([budgetOf(BUDGET_B, OTHER_PROJECT_ID)]);
 
     const deleteBy: DeleteBy<Model> = deleteOf(TEAMMATE, {
       skip: 0,

@@ -1,5 +1,6 @@
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import OneUptimeDate from "../../../Types/Date";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
@@ -54,26 +55,13 @@ export const INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS: number = 2000;
 
 // A command of Valkey's, or an error once the deadline passes.
 async function withinDeadline<T>(command: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-  const late: Promise<never> = new Promise<never>(
-    (_resolve: (value: never) => void, reject: (err: Error) => void): void => {
-      timer = setTimeout((): void => {
-        reject(
-          new Error(
-            `Valkey did not answer within ${
-              INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS / 1000
-            } seconds`,
-          ),
-        );
-      }, INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS);
+  return await withTimeout({
+    what: "Valkey",
+    timeoutInMs: INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS,
+    run: (): Promise<T> => {
+      return command;
     },
-  );
-
-  try {
-    return await Promise.race([command, late]);
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /*

@@ -9,7 +9,7 @@ and `Pages/Settings/ExternalMcpServerView.tsx`), the create and edit form
 connection dialog, the status pill, the Tools card and the switch that turns a
 server off are the production ones. It bundles them with esbuild, replaces
 only the `ModelAPI` / `API` data boundary and the synthetic user's
-permissions, and serves them on `127.0.0.1:4397`
+permissions, and serves them on `127.0.0.1:4396`
 (`EXTERNAL_MCP_SERVERS_FIXTURE_PORT`). No Docker, no database, no sign-in.
 
 ```sh

@@ -2059,6 +2059,74 @@ describe("dashboard and form custom domain findings (#13012)", () => {
     },
     {
       finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d5",
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Ops Board",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        words:
+          SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[
+            SetupHealthCertificateReason.UploadedExpiring
+          ],
+        values: {
+          domain: "dash.acme.com",
+          dashboard: "Ops Board",
+          time: "2026-11-28 03:00 UTC",
+        },
+        startsAt: "2026-11-28T03:00:00.000Z",
+      }),
+      page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+      english:
+        "The SSL certificate uploaded for dash.acme.com expires on Nov 28, 2026, 3:00 AM UTC. Upload a renewed certificate before then, or dashboard Ops Board stops opening over HTTPS on it.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d6",
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Ops Board",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        words:
+          SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[
+            SetupHealthCertificateReason.UploadedExpired
+          ],
+        values: {
+          domain: "dash.acme.com",
+          dashboard: "Ops Board",
+          time: "2026-11-10 03:00 UTC",
+        },
+        startsAt: "2026-11-10T03:00:00.000Z",
+      }),
+      page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+      english:
+        "dash.acme.com doesn't open dashboard Ops Board over HTTPS: the SSL certificate uploaded for it expired on Nov 10, 2026, 3:00 AM UTC. Upload a renewed certificate.",
+    },
+    {
+      finding: makeSetupHealthFinding({
         check: SetupHealthCheck.FormDomainNotVerified,
         level: SetupHealthLevel.WorthFixing,
         record: {
@@ -2140,6 +2208,74 @@ describe("dashboard and form custom domain findings (#13012)", () => {
       english:
         "intake.acme.com doesn't open form Incident Intake over HTTPS: its SSL certificate expired and couldn't be renewed.",
     },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f5",
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        words:
+          SETUP_HEALTH_WORDS.formDomainCertificateFailed[
+            SetupHealthCertificateReason.UploadedExpiring
+          ],
+        values: {
+          domain: "intake.acme.com",
+          form: "Incident Intake",
+          time: "2026-11-28 03:00 UTC",
+        },
+        startsAt: "2026-11-28T03:00:00.000Z",
+      }),
+      page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+      english:
+        "The SSL certificate uploaded for intake.acme.com expires on Nov 28, 2026, 3:00 AM UTC. Upload a renewed certificate before then, or form Incident Intake stops opening over HTTPS on it.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f6",
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        words:
+          SETUP_HEALTH_WORDS.formDomainCertificateFailed[
+            SetupHealthCertificateReason.UploadedExpired
+          ],
+        values: {
+          domain: "intake.acme.com",
+          form: "Incident Intake",
+          time: "2026-11-10 03:00 UTC",
+        },
+        startsAt: "2026-11-10T03:00:00.000Z",
+      }),
+      page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+      english:
+        "intake.acme.com doesn't open form Incident Intake over HTTPS: the SSL certificate uploaded for it expired on Nov 10, 2026, 3:00 AM UTC. Upload a renewed certificate.",
+    },
   ];
 
   test("in every Dashboard language, translates cleanly and links to each resource's Custom Domains page", () => {
@@ -2147,6 +2283,14 @@ describe("dashboard and form custom domain findings (#13012)", () => {
       expect(getSetupHealthSentence(item.finding, translator)).toBe(
         item.english,
       );
+
+      const expectedNames: Array<string> = Object.entries(item.finding.values)
+        .filter(([key]: [string, string]): boolean => {
+          return key !== "time";
+        })
+        .map(([, value]: [string, string]): string => {
+          return value;
+        });
 
       for (const language of DASHBOARD_LANGUAGES_BUT_ENGLISH) {
         const sentence: string = getSetupHealthSentence(
@@ -2159,8 +2303,13 @@ describe("dashboard and form custom domain findings (#13012)", () => {
           translated: true,
         });
 
-        for (const name of Object.values(item.finding.values)) {
+        for (const name of expectedNames) {
           expect(sentence).toContain(name);
+        }
+
+        if (item.finding.startsAt) {
+          expect(sentence).not.toContain("{{time}}");
+          expect(sentence).not.toContain("2026-11-");
         }
       }
 
@@ -2176,5 +2325,166 @@ describe("dashboard and form custom domain findings (#13012)", () => {
         }).toString(),
       );
     }
+  });
+
+  test("renders uploaded certificate findings for a status page, dashboard, and form with their own Custom Domains links (#13241)", async () => {
+    const statusPageUploaded: SetupHealthFinding = makeSetupHealthFinding({
+      check: SetupHealthCheck.StatusPageDomainCertificateFailed,
+      level: SetupHealthLevel.WorthFixing,
+      reason: SetupHealthCertificateReason.UploadedExpiring,
+      record: {
+        kind: SetupHealthRecordKind.StatusPageDomain,
+        id: DOMAIN,
+        name: "status.acme.com",
+      },
+      related: [
+        {
+          kind: SetupHealthRecordKind.StatusPage,
+          id: STATUS_PAGE,
+          name: "Acme Status",
+        },
+      ],
+      fix: SetupHealthFix.StatusPageDomains,
+      fixRecordId: STATUS_PAGE,
+      words:
+        SETUP_HEALTH_WORDS.statusPageDomainCertificateFailed[
+          SetupHealthCertificateReason.UploadedExpiring
+        ],
+      values: {
+        domain: "status.acme.com",
+        statusPage: "Acme Status",
+        time: "2026-11-28 03:00 UTC",
+      },
+      startsAt: "2026-11-28T03:00:00.000Z",
+    });
+
+    const dashboardUploaded: SetupHealthFinding = DOMAIN_FINDINGS.find(
+      (item: {
+        finding: SetupHealthFinding;
+        page: PageMap;
+        english: string;
+      }): boolean => {
+        return (
+          item.finding.check ===
+            SetupHealthCheck.DashboardDomainCertificateFailed &&
+          item.finding.reason === SetupHealthCertificateReason.UploadedExpiring
+        );
+      },
+    )!.finding;
+
+    const formUploaded: SetupHealthFinding = DOMAIN_FINDINGS.find(
+      (item: {
+        finding: SetupHealthFinding;
+        page: PageMap;
+        english: string;
+      }): boolean => {
+        return (
+          item.finding.check === SetupHealthCheck.FormDomainCertificateFailed &&
+          item.finding.reason === SetupHealthCertificateReason.UploadedExpired
+        );
+      },
+    )!.finding;
+
+    interface MixedUploadedItem {
+      finding: SetupHealthFinding;
+      page: PageMap;
+      relatedPage: PageMap;
+      expectedDomain: string;
+      expectedResource: string;
+    }
+
+    const mixed: Array<MixedUploadedItem> = [
+      {
+        finding: statusPageUploaded,
+        page: PageMap.STATUS_PAGE_VIEW_DOMAINS,
+        relatedPage: PageMap.STATUS_PAGE_VIEW,
+        expectedDomain: "status.acme.com",
+        expectedResource: "Acme Status",
+      },
+      {
+        finding: dashboardUploaded,
+        page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+        relatedPage: PageMap.DASHBOARD_VIEW,
+        expectedDomain: "dash.acme.com",
+        expectedResource: "Ops Board",
+      },
+      {
+        finding: formUploaded,
+        page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+        relatedPage: PageMap.FORM_VIEW,
+        expectedDomain: "intake.acme.com",
+        expectedResource: "Incident Intake",
+      },
+    ];
+
+    jest.spyOn(SetupHealthApi, "getAnswer").mockResolvedValue(
+      answer(
+        mixed.map((item: MixedUploadedItem): SetupHealthFinding => {
+          return item.finding;
+        }),
+      ),
+    );
+    jest.spyOn(ProductEvents, "send").mockImplementation(() => {
+      return undefined;
+    });
+    jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
+    jest.spyOn(User, "isMasterAdmin").mockReturnValue(false);
+
+    render(
+      <MemoryRouter>
+        <SetupHealthView />
+      </MemoryRouter>,
+    );
+
+    const worthFixing: HTMLElement = await screen.findByTestId(
+      `setup-health-level-${SetupHealthLevel.WorthFixing}`,
+    );
+
+    expect(
+      screen.getByTestId(
+        `setup-health-level-${SetupHealthLevel.WorthFixing}-count`,
+      ),
+    ).toHaveTextContent("3");
+
+    const rows: Array<HTMLElement> = within(worthFixing).getAllByTestId(
+      "setup-health-finding",
+    );
+
+    expect(rows).toHaveLength(3);
+
+    rows.forEach((row: HTMLElement, index: number): void => {
+      const item: MixedUploadedItem = mixed[index]!;
+      const names: Array<HTMLElement> =
+        within(row).getAllByTestId("setup-health-name");
+
+      expect(
+        names.map((el: HTMLElement): string | null => {
+          return el.textContent;
+        }),
+      ).toEqual([item.expectedDomain, item.expectedResource]);
+
+      const fix: HTMLElement = within(row).getByTestId("setup-health-fix");
+
+      expect(fix).toHaveTextContent("Open Custom Domains");
+      expect(fix.getAttribute("href")).toBe(
+        RouteUtil.populateRouteParams(RouteMap[item.page] as Route, {
+          modelId: new ObjectID(item.finding.fixRecordId),
+        }).toString(),
+      );
+
+      const related: HTMLElement = within(row).getByTestId(
+        "setup-health-related-record",
+      );
+
+      expect(related).toHaveTextContent(item.expectedResource);
+      expect(related.getAttribute("href")).toBe(
+        RouteUtil.populateRouteParams(RouteMap[item.relatedPage] as Route, {
+          modelId: new ObjectID(item.finding.related[0]!.id),
+        }).toString(),
+      );
+    });
+
+    cleanup();
+    jest.restoreAllMocks();
   });
 });

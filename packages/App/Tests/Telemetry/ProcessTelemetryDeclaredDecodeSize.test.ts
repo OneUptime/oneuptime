@@ -181,14 +181,18 @@ function capturedHandler(): WorkerHandler {
   return getWorkerMock.mock.calls[0]![1] as WorkerHandler;
 }
 
-const processLogsMock: jest.Mock =
-  OtelLogsIngestService.processLogsFromQueue as unknown as jest.Mock;
-const processTracesMock: jest.Mock =
-  OtelTracesIngestService.processTracesFromQueue as unknown as jest.Mock;
-const processMetricsMock: jest.Mock =
-  OtelMetricsIngestService.processMetricsFromQueue as unknown as jest.Mock;
-const processProfilesMock: jest.Mock =
-  OtelProfilesIngestService.processProfilesFromQueue as unknown as jest.Mock;
+const processLogsMock: jest.MockedFunction<
+  typeof OtelLogsIngestService.processLogsFromQueue
+> = jest.mocked(OtelLogsIngestService.processLogsFromQueue);
+const processTracesMock: jest.MockedFunction<
+  typeof OtelTracesIngestService.processTracesFromQueue
+> = jest.mocked(OtelTracesIngestService.processTracesFromQueue);
+const processMetricsMock: jest.MockedFunction<
+  typeof OtelMetricsIngestService.processMetricsFromQueue
+> = jest.mocked(OtelMetricsIngestService.processMetricsFromQueue);
+const processProfilesMock: jest.MockedFunction<
+  typeof OtelProfilesIngestService.processProfilesFromQueue
+> = jest.mocked(OtelProfilesIngestService.processProfilesFromQueue);
 const addJobMock: jest.Mock = Queue.addJob as unknown as jest.Mock;
 
 function waitMs(ms: number): Promise<void> {

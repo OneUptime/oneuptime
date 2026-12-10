@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 에이전트
 
-Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
+Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 데이터베이스의 인시던트와 경고를 조사하며, 데이터베이스의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - PostgreSQL, MySQL(과 MariaDB, Percona Server), Redis(와 Valkey, KeyDB, Dragonfly), MongoDB를 지원합니다. SQL Server, Oracle, Elasticsearch / OpenSearch, Memcached에서는 아무것도 실행하지 않으며, 데이터베이스의 **AI → AI 에이전트** 페이지에 그렇게 표시합니다.

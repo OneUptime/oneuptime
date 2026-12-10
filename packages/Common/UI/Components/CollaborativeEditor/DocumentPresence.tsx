@@ -214,6 +214,17 @@ interface StatusLook {
   className: string;
 }
 
+/*
+ * The two words that take turns as someone writes, each time what they
+ * wrote is sent and saved. The status keeps the room of the wider of them,
+ * in the reader's language, so nothing beside it moves as they change
+ * places (#13583): the header shifted sideways with every word typed.
+ */
+export const ALTERNATING_SAVE_LABELS: ReadonlyArray<string> = [
+  translationKey("Saved"),
+  translationKey("Saving…"),
+];
+
 export const getDocumentStatusLook: (state: DocumentSyncState) => StatusLook = (
   state: DocumentSyncState,
 ): StatusLook => {
@@ -286,6 +297,35 @@ export const DocumentSaveStatus: FunctionComponent<{
 }> = (props: { state: DocumentSyncState }): ReactElement => {
   const translator: Translator = useTranslator();
   const look: StatusLook = getDocumentStatusLook(props.state);
+  const label: string | undefined = translator.translateText(look.label);
+
+  /*
+   * Saved and Saving… sit in one cell of a grid over the other's room,
+   * which is kept and not drawn: never read out, never seen.
+   */
+  const words: ReactElement = ALTERNATING_SAVE_LABELS.includes(look.label) ? (
+    <span className="inline-grid" data-testid="document-save-status-room">
+      {ALTERNATING_SAVE_LABELS.map((reserved: string): ReactElement => {
+        return (
+          <span
+            key={reserved}
+            className="invisible col-start-1 row-start-1 whitespace-nowrap"
+            aria-hidden="true"
+          >
+            {translator.translateText(reserved)}
+          </span>
+        );
+      })}
+      <span
+        className="col-start-1 row-start-1 whitespace-nowrap"
+        data-testid="document-save-status-label"
+      >
+        {label}
+      </span>
+    </span>
+  ) : (
+    <span data-testid="document-save-status-label">{label}</span>
+  );
 
   const content: ReactElement = (
     <span
@@ -296,7 +336,7 @@ export const DocumentSaveStatus: FunctionComponent<{
       data-status={props.state.status}
     >
       <Icon icon={look.icon} className="h-3.5 w-3.5" />
-      {translator.translateText(look.label)}
+      {words}
     </span>
   );
 

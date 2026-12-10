@@ -264,8 +264,14 @@ describe("once the change is saved", () => {
 
 describe("before the change is saved", () => {
   beforeEach(() => {
+    // onBeforeCreate is protected: spied through a view of it, typed as it is.
     jest
-      .spyOn(ProjectReferencesService.prototype, "onBeforeCreate" as never)
+      .spyOn(
+        ProjectReferencesService.prototype as unknown as {
+          onBeforeCreate: ProjectReferencesService<IncidentStateTimeline>["onBeforeCreate"];
+        },
+        "onBeforeCreate",
+      )
       .mockImplementation((async (createBy: unknown) => {
         return { createBy, carryForward: null };
       }) as never);

@@ -209,40 +209,38 @@ function serve<T extends { id?: ObjectID | null }>(
   service: { findBy: (findBy: AnyFindBy) => Promise<Array<T>> },
   data: { all: Array<T>; visible?: ((record: T) => boolean) | Error },
 ): ReturnType<typeof jest.spyOn> {
-  return jest
-    .spyOn(service as never, "findBy" as never)
-    .mockImplementation((async (findBy: AnyFindBy): Promise<Array<T>> => {
-      if (findBy.props.isRoot) {
-        return data.all;
-      }
+  return jest.spyOn(service, "findBy").mockImplementation((async (
+    findBy: AnyFindBy,
+  ): Promise<Array<T>> => {
+    if (findBy.props.isRoot) {
+      return data.all;
+    }
 
-      if (data.visible instanceof Error) {
-        throw data.visible;
-      }
+    if (data.visible instanceof Error) {
+      throw data.visible;
+    }
 
-      // QueryHelper.any: a Raw operator holding the ids as its parameter.
-      const operator: {
-        objectLiteralParameters?: Record<string, Array<string>>;
-      } = (findBy.query as Record<string, unknown>)["_id"] as {
-        objectLiteralParameters?: Record<string, Array<string>>;
-      };
-      const asked: Array<string> = Object.values(
-        operator.objectLiteralParameters || {},
-      )
-        .flat()
-        .map((id: string): string => {
-          return id.toString().toLowerCase();
-        });
-
-      return data.all.filter((record: T): boolean => {
-        return (
-          asked.includes(record.id!.toString().toLowerCase()) &&
-          (data.visible
-            ? (data.visible as (record: T) => boolean)(record)
-            : true)
-        );
+    // QueryHelper.any: a Raw operator holding the ids as its parameter.
+    const operator: {
+      objectLiteralParameters?: Record<string, Array<string>>;
+    } = (findBy.query as Record<string, unknown>)["_id"] as {
+      objectLiteralParameters?: Record<string, Array<string>>;
+    };
+    const asked: Array<string> = Object.values(
+      operator.objectLiteralParameters || {},
+    )
+      .flat()
+      .map((id: string): string => {
+        return id.toString().toLowerCase();
       });
-    }) as never);
+
+    return data.all.filter((record: T): boolean => {
+      return (
+        asked.includes(record.id!.toString().toLowerCase()) &&
+        (data.visible ? (data.visible as (record: T) => boolean)(record) : true)
+      );
+    });
+  }) as never);
 }
 
 let monitors: Array<Monitor>;

@@ -18,6 +18,7 @@ import {
 } from "../../Types/OnCallDutyPolicy/OnCallPageLine";
 import ObjectID from "../../Types/ObjectID";
 import logger from "../Utils/Logger";
+import { withTimeout } from "../Utils/Timeout";
 import UserPushService from "./UserPushService";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
@@ -1954,21 +1955,13 @@ export default class PushNotificationService {
     timeoutInMs: number;
     timeoutMessage: string;
   }): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    return await Promise.race([
-      data.answer,
-      new Promise<never>(
-        (_resolve: (value: never) => void, reject: (error: Error) => void) => {
-          timer = setTimeout(() => {
-            reject(new Error(data.timeoutMessage));
-          }, data.timeoutInMs);
-        },
-      ),
-    ]).finally(() => {
-      if (timer) {
-        clearTimeout(timer);
-      }
+    return await withTimeout({
+      what: "Expo",
+      timeoutInMs: data.timeoutInMs,
+      message: data.timeoutMessage,
+      run: (): Promise<T> => {
+        return data.answer;
+      },
     });
   }
 

@@ -200,6 +200,16 @@ const SERVICES_WITH_THEIR_OWN_CHECKS: Record<string, string> = {
     "SsoProviderTeamGrant.test.ts (the teams), SsoProviderDomainsInProject.test.ts (the domains, by the project check)",
   "ProjectOidcService.ts":
     "SsoProviderTeamGrant.test.ts (the teams), SsoProviderDomainsInProject.test.ts (the domains, by the project check)",
+  /*
+   * Agentless host monitoring (#13568): a host's collection probe, and a
+   * connection test's probe and host, read by the services' own rules;
+   * every other reference they name - a test's credential profile among
+   * them - gets the project check, first (#13621).
+   */
+  "HostService.ts":
+    "HostCollectionRules.test.ts (the collection probe: the project's own, or one of a self-hosted instance's global probes, never a OneUptime Cloud shared one; another project's refused, a missing one not found - on every write that names one, whatever the host's collection method)",
+  "HostConnectionTestService.ts":
+    "HostConnectionTestService.test.ts (the probe as a host's collection probe; the host read within the test's project, a foreign and a missing one answered alike)",
   "OpenStackCloudService.ts":
     "OpenStackCloudConnection.test.ts (the collection probe: the project's own, or one of a self-hosted instance's global probes; another project's refused, a missing one not found)",
   "OpenStackCloudConnectionTestService.ts":

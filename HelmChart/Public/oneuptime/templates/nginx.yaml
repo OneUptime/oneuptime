@@ -394,6 +394,8 @@ spec:
 {{- $metalLbPool := include "oneuptime.metalLb.pool" $ | fromYaml }}
 {{- $ownAnnotations := $.Values.nginx.service.annotations | default dict }}
 {{- $poolNamed := or (hasKey $ownAnnotations "metallb.io/address-pool") (hasKey $ownAnnotations "metallb.universe.tf/address-pool") }}
+{{- $addMetalLbPool := and $metalLbPool.name (not $poolNamed) }}
+{{- $addGkeNeg := and $gkeIngress (eq $gatewayService.type "ClusterIP") (not (hasKey $ownAnnotations "cloud.google.com/neg")) }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -404,16 +406,18 @@ metadata:
     appname: oneuptime
   name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   namespace: {{ $.Release.Namespace }}
+  {{- if or $addMetalLbPool $addGkeNeg $.Values.nginx.service.annotations }}
   annotations:
-  {{- if and $metalLbPool.name (not $poolNamed) }}
+  {{- if $addMetalLbPool }}
     metallb.io/address-pool: {{ $metalLbPool.name }}
     metallb.universe.tf/address-pool: {{ $metalLbPool.name }}
   {{- end }}
-  {{- if and $gkeIngress (eq $gatewayService.type "ClusterIP") (not (hasKey ($.Values.nginx.service.annotations | default dict) "cloud.google.com/neg")) }}
+  {{- if $addGkeNeg }}
     cloud.google.com/neg: '{"ingress": true}'
   {{- end }}
   {{- if $.Values.nginx.service.annotations }}
   {{- toYaml $.Values.nginx.service.annotations | trim | nindent 4 }}
+  {{- end }}
   {{- end }}
 spec:
   {{- if and $.Values.nginx.service.loadBalancerClass (not $madeInternal) }}

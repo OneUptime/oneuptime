@@ -6,6 +6,7 @@ import {
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import AffectedResourcesCell from "../AffectedResources/AffectedResourcesCell";
+import { getPreferredAffectedResourceKeys } from "../AffectedResources/AffectedResourceNames";
 import ProjectUtil from "Common/UI/Utils/Project";
 import IncidentElement from "./Incident";
 import AppLink from "../AppLink/AppLink";
@@ -446,6 +447,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...incidentExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -1061,6 +1065,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                   cloudResources={item.cloudResources || []}
                   services={item.services || []}
                   serviceLevelObjectives={item.serviceLevelObjectives || []}
+                  preferredResourceKeys={preferredAffectedResourceKeys}
                 />
               );
             },

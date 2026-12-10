@@ -245,7 +245,7 @@ describe("TeamMember.inviteeName update permissions (#10174)", () => {
       membership.projectId = PROJECT_ID;
 
       jest
-        .spyOn(TeamMemberService as never, "findRowsAndHoldUpdateToThem")
+        .spyOn(TeamMemberService, "findRowsAndHoldUpdateToThem")
         .mockResolvedValue([membership] as never);
 
       const updateBy: UpdateBy<TeamMember> = {
@@ -285,7 +285,7 @@ describe("TeamMember.inviteeName update permissions (#10174)", () => {
       otherMembership.projectId = PROJECT_ID;
 
       jest
-        .spyOn(TeamMemberService as never, "findRowsAndHoldUpdateToThem")
+        .spyOn(TeamMemberService, "findRowsAndHoldUpdateToThem")
         .mockResolvedValue([otherMembership] as never);
 
       const updateBy: UpdateBy<TeamMember> = {

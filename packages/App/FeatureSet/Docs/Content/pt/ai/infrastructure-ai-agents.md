@@ -93,7 +93,7 @@ Em uma conta de nuvem, `cloud whoami` mostra a conta em que o agente de IA de nu
 
 ## Instalar um agente de IA
 
-Todo agente de IA de recursos é a mesma imagem, `oneuptime/resource-ai-agent:release`. Ao lado de um coletor ou em um host, ele não precisa de nada no painel: assim que roda, registra-se na OneUptime e aparece na página do agente de IA do recurso em até um minuto. O de uma conta de nuvem roda na própria conta, a partir de um único comando que a página da conta escreve para ele (consulte [Em uma conta de nuvem](#em-uma-conta-de-nuvem)).
+Todo agente de IA de recursos é a mesma imagem, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Ao lado de um coletor ou em um host, ele não precisa de nada no painel: assim que roda, registra-se na OneUptime e aparece na página do agente de IA do recurso em até um minuto. O de uma conta de nuvem roda na própria conta, a partir de um único comando que a página da conta escreve para ele (consulte [Em uma conta de nuvem](#em-uma-conta-de-nuvem)).
 
 ### Ao lado de um coletor
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` precisa ser o nome que o agente Docker informa. Os instaladores de Docker e Podman aceitam `--no-ai-agent` (ou `ONEUPTIME_INSTALL_AI_AGENT=false`) para deixar o agente de IA de fora, assim como o instalador do Docker Swarm. Para rodar um coletor sem ele mais tarde, exclua o serviço do agente de IA do `docker-compose.yml`, ou remova o contêiner dele com `docker rm -f`.

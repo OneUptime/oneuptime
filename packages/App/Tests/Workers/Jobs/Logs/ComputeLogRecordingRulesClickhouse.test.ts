@@ -344,13 +344,9 @@ function connectionOf(service: ConnectedService): ServiceConnection {
   };
 }
 
-const ruleService: {
-  findBy: jest.Mock;
-  compareAndSetColumnsByIdWithoutHooks: jest.Mock;
-} = LogRecordingRuleService as unknown as {
-  findBy: jest.Mock;
-  compareAndSetColumnsByIdWithoutHooks: jest.Mock;
-};
+const ruleService: jest.Mocked<typeof LogRecordingRuleService> = jest.mocked(
+  LogRecordingRuleService,
+);
 
 async function pointsFor(
   partial: Partial<LogRecordingRuleDefinition>,
@@ -666,9 +662,9 @@ integration("Log recording rules against ClickHouse", () => {
       }),
     ]);
     ruleService.compareAndSetColumnsByIdWithoutHooks.mockResolvedValue(true);
-    (
-      TelemetryUtil as unknown as { indexMetricNameServiceNameMap: jest.Mock }
-    ).indexMetricNameServiceNameMap.mockResolvedValue(undefined);
+    jest
+      .mocked(TelemetryUtil.indexMetricNameServiceNameMap)
+      .mockResolvedValue(undefined);
 
     // 40 seconds into the minute after the window: the window has elapsed.
     jest

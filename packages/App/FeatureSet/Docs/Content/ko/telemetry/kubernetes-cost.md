@@ -42,7 +42,7 @@ OpenCost는 자격 증명 없이 클라우드 제공업체의 공개 정가(AWS,
 ### 에이전트 업그레이드
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 그러면 클러스터의 개요에 사용 중인 엔진의 이름이 표시되고, 번들 OpenCost가 필요 없다고 알려 줍니다. 번들 OpenCost의 실행을 멈추세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

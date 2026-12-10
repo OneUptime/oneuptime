@@ -29,7 +29,7 @@ ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID ONEUPTIME_AI_OPENSTACK_APPLICAT
 ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET \
 ONEUPTIME_AI_OPENSTACK_REGION ONEUPTIME_AI_OPENSTACK_INTERFACE ONEUPTIME_AI_OPENSTACK_CA_FILE \
 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_ALLOW_WRITES \
-ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_AGENT_RESOURCE_NAME LOG_LEVEL"
+ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_AGENT_RESOURCE_NAME ONEUPTIME_AI_AGENT_IMAGE_TAG LOG_LEVEL"
 # The containers' names, with Docker (see "The agent's container names" below).
 CONTAINER_NAME_NAMES="OPENSTACK_AGENT_CONTAINER_NAME OPENSTACK_EXPORTER_CONTAINER_NAME \
 OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME \
@@ -45,6 +45,8 @@ $VERY_LARGE_CLOUD_NAMES $AI_AGENT_NAMES $CONTAINER_NAME_NAMES"
 CREDENTIAL_NAMES="OPENSTACK_APPLICATION_CREDENTIAL_ID OPENSTACK_APPLICATION_CREDENTIAL_SECRET \
 OPENSTACK_USERNAME OPENSTACK_PASSWORD OPENSTACK_PROJECT_NAME \
 OPENSTACK_USER_DOMAIN_NAME OPENSTACK_PROJECT_DOMAIN_NAME"
+
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
 
 # An answer given as an environment variable stays this script's, and is handed
 # to no program it runs: not curl, not Docker, not Compose, which gives variables
@@ -1774,6 +1776,39 @@ if [ "$WRITE_CLOUDS_FILE" = 1 ]; then
     write_clouds_file
 elif [ "$BUNDLED_EXPORTER" = 1 ]; then
     give_clouds_file_to_the_exporter "$CLOUDS_FILE"
+fi
+
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ "$RUNS_WITHOUT_DOCKER" = 0 ] && [ -z "$EXPLICIT_AI_AGENT_IMAGE_TAG" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+    if [ -n "$RESOLVED_AI_AGENT_IMAGE_TAG" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="$RESOLVED_AI_AGENT_IMAGE_TAG"
+    fi
 fi
 
 # Create .env file. It holds the ingestion key, so it is created owner-read-only

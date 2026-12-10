@@ -46,9 +46,9 @@ const settle: SettledFunction = async (): Promise<void> => {
  */
 describe("BillingPaymentMethodService provider sync", () => {
   let service: BillingPaymentMethodService;
-  let getPaymentMethods: jest.Mock;
-  let deleteBy: jest.Mock;
-  let create: jest.Mock;
+  let getPaymentMethods: jest.Spied<typeof BillingService.getPaymentMethods>;
+  let deleteBy: jest.Spied<typeof service.deleteBy>;
+  let create: jest.Spied<typeof service.create>;
 
   beforeEach(() => {
     jest.restoreAllMocks();
@@ -60,23 +60,22 @@ describe("BillingPaymentMethodService provider sync", () => {
     } as never);
 
     // Slow enough that a second caller is guaranteed to arrive mid-read.
-    getPaymentMethods = getJestSpyOn(
-      BillingService,
-      "getPaymentMethods",
-    ).mockImplementation((): Promise<Array<PaymentMethod>> => {
-      return new Promise((resolve: (value: Array<PaymentMethod>) => void) => {
-        setTimeout(() => {
-          return resolve([CARD]);
-        }, 40);
+    getPaymentMethods = jest
+      .spyOn(BillingService, "getPaymentMethods")
+      .mockImplementation((): Promise<Array<PaymentMethod>> => {
+        return new Promise((resolve: (value: Array<PaymentMethod>) => void) => {
+          setTimeout(() => {
+            return resolve([CARD]);
+          }, 40);
+        });
       });
-    }) as unknown as jest.Mock;
 
-    deleteBy = getJestSpyOn(service, "deleteBy").mockResolvedValue(
-      undefined as never,
-    ) as unknown as jest.Mock;
-    create = getJestSpyOn(service, "create").mockResolvedValue(
-      undefined as never,
-    ) as unknown as jest.Mock;
+    deleteBy = jest
+      .spyOn(service, "deleteBy")
+      .mockResolvedValue(undefined as never);
+    create = jest
+      .spyOn(service, "create")
+      .mockResolvedValue(undefined as never);
   });
 
   type OnBeforeFind = (findBy: unknown) => Promise<unknown>;

@@ -88,6 +88,8 @@ export interface ComponentProps {
   activeThreadId: string | null;
   onComment?: ((request: CommentRequest) => void) | undefined;
   onThreadClicked?: ((threadId: string) => void) | undefined;
+  // A press in the document away from every open thread's words: the page lets the open one go.
+  onPressAwayFromThreads?: (() => void) | undefined;
   // The editor, for the page to insert into it and find its comments.
   onEditor?: ((editor: Editor | null) => void) | undefined;
   // Where each thread's words start, as the document changes.
@@ -132,6 +134,40 @@ export const getCommentHighlightCss: (data: {
   }
 
   return css;
+};
+
+/*
+ * The open thread whose words were pressed: the innermost one, where several
+ * threads hold the same words - past a resolved one held inside an open one,
+ * which is not highlighted and so cannot have been what was meant. Null when
+ * no open thread holds them.
+ */
+export const getOpenThreadAt: (
+  target: EventTarget | null,
+  openThreadIds: Array<string>,
+) => string | null = (
+  target: EventTarget | null,
+  openThreadIds: Array<string>,
+): string | null => {
+  let element: Element | null =
+    target instanceof Element
+      ? target.closest(`[${COMMENT_THREAD_ATTRIBUTE}]`)
+      : null;
+
+  while (element) {
+    const threadId: string | null = element.getAttribute(
+      COMMENT_THREAD_ATTRIBUTE,
+    );
+
+    if (threadId && openThreadIds.includes(threadId)) {
+      return threadId;
+    }
+
+    element =
+      element.parentElement?.closest(`[${COMMENT_THREAD_ATTRIBUTE}]`) || null;
+  }
+
+  return null;
 };
 
 const CollaborativeEditor: FunctionComponent<ComponentProps> = (
@@ -249,9 +285,10 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
   }, [editor]);
 
   /*
-   * A press on words a thread is on opens it, and Mod-Alt-M comments on the
-   * selected words, as in other editors. Heard on the document itself, which
-   * handles its own keys and presses.
+   * A press on words a thread is on opens it, a press anywhere else in the
+   * document lets the open one go, and Mod-Alt-M comments on the selected
+   * words, as in other editors. Heard on the document itself, which handles
+   * its own keys and presses.
    */
   useEffect(() => {
     const element: HTMLElement | null = editor ? editor.view.dom : null;
@@ -261,14 +298,15 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
     }
 
     const onClick: (event: MouseEvent) => void = (event: MouseEvent): void => {
-      const target: Element | null = (event.target as Element)?.closest?.(
-        `[${COMMENT_THREAD_ATTRIBUTE}]`,
+      const threadId: string | null = getOpenThreadAt(
+        event.target,
+        propsRef.current.openThreadIds,
       );
-      const threadId: string | null =
-        target?.getAttribute(COMMENT_THREAD_ATTRIBUTE) || null;
 
-      if (threadId && propsRef.current.openThreadIds.includes(threadId)) {
+      if (threadId) {
         propsRef.current.onThreadClicked?.(threadId);
+      } else {
+        propsRef.current.onPressAwayFromThreads?.();
       }
     };
 

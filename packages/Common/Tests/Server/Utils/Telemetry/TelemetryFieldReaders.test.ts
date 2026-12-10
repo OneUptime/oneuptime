@@ -83,7 +83,7 @@ function serve<T extends { id?: ObjectID | null }>(
     visible?: ((record: T) => boolean) | Error;
   },
 ): void {
-  jest.spyOn(service as never, "findBy" as never).mockImplementation((async (
+  jest.spyOn(service, "findBy").mockImplementation((async (
     findBy: AnyFindBy,
   ): Promise<Array<T>> => {
     if (findBy.props.isRoot) {

@@ -125,13 +125,10 @@ function authenticate(
 }
 
 describe("ClientAuthentication", () => {
-  let resolveSpy: jest.SpyInstance;
+  let resolveSpy: jest.Spied<typeof ClientResolver.resolve>;
 
   beforeEach(() => {
-    resolveSpy = jest.spyOn(
-      ClientResolver,
-      "resolve",
-    ) as unknown as jest.SpyInstance;
+    resolveSpy = jest.spyOn(ClientResolver, "resolve");
     resolveSpy.mockResolvedValue(publicClient());
   });
 

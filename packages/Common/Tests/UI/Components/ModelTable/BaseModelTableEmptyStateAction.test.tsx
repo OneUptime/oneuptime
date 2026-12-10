@@ -110,7 +110,6 @@ import Permission from "../../../../Types/Permission";
 import ListResult from "../../../../Types/BaseDatabase/ListResult";
 import Route from "../../../../Types/API/Route";
 import { JSONObject } from "../../../../Types/JSON";
-import { getJestSpyOn } from "../../../Spy";
 
 const CTA_TEST_ID: string = "empty-table-create-button";
 const CLEAR_TEST_ID: string = "empty-table-clear-filters-button";
@@ -547,10 +546,9 @@ Where checks run from.`,
   });
 
   test("without help, the documentation link opens the docs in a new tab", async () => {
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {});
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {});
 
     renderTable({ documentationLink: new Route("/docs/monitor") });
 

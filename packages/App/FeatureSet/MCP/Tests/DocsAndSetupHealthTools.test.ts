@@ -159,11 +159,12 @@ describe("DocsTools (search_docs & read_docs)", () => {
 
 describe("get_setup_health workflow tool", () => {
   it("calls GET /api/setup-health with optional refresh=true", async () => {
-    const spy: jest.SpyInstance = jest
-      .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-      .mockResolvedValue({
-        findings: [{ code: "monitor-no-on-call", severity: "high" }],
-      } as never) as unknown as jest.SpyInstance;
+    const spy: jest.Spied<typeof OneUptimeApiService.makeAuthenticatedApiCall> =
+      jest
+        .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
+        .mockResolvedValue({
+          findings: [{ code: "monitor-no-on-call", severity: "high" }],
+        } as never);
 
     try {
       const result: Record<string, unknown> = await handleWorkflowTool(

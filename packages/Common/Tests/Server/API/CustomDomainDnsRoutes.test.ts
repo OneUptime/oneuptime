@@ -144,11 +144,12 @@ interface KindCase {
   name: string;
   crudApiPath: string;
   parentColumn: string;
+  // The domain service, as the suite stands its reads and writes in.
   service: {
-    findOneBy: unknown;
-    findBy: unknown;
-    checkCname: unknown;
-    orderCertOnceCnameIsVerified: unknown;
+    findOneBy: (...args: Array<never>) => Promise<unknown>;
+    findBy: (...args: Array<never>) => Promise<unknown>;
+    checkCname: (...args: Array<never>) => Promise<unknown>;
+    orderCertOnceCnameIsVerified: (...args: Array<never>) => Promise<unknown>;
   };
   target: string;
   variable: string;
@@ -161,7 +162,7 @@ const KINDS: Array<KindCase> = [
     name: "status page",
     crudApiPath: "/status-page-domain",
     parentColumn: "statusPageId",
-    service: StatusPageDomainService as never,
+    service: StatusPageDomainService,
     target: "statuspage.example.com",
     variable: "STATUS_PAGE_CNAME_RECORD",
     helmValue: "statusPage.cnameRecord",
@@ -175,7 +176,7 @@ const KINDS: Array<KindCase> = [
     name: "dashboard",
     crudApiPath: "/dashboard-domain",
     parentColumn: "dashboardId",
-    service: DashboardDomainService as never,
+    service: DashboardDomainService,
     target: "dashboards.example.com",
     variable: "DASHBOARD_CNAME_RECORD",
     helmValue: "dashboard.cnameRecord",
@@ -194,7 +195,7 @@ const KINDS: Array<KindCase> = [
     name: "form",
     crudApiPath: "/form-domain",
     parentColumn: "formId",
-    service: FormDomainService as never,
+    service: FormDomainService,
     target: "statuspage.example.com",
     variable: "STATUS_PAGE_CNAME_RECORD",
     helmValue: "statusPage.cnameRecord",
@@ -238,7 +239,7 @@ function setUp(
     .mockResolvedValue(customDomainCaller({ permissions: kind.permissions }));
 
   return {
-    findOneBy: jest.spyOn(kind.service as never, "findOneBy").mockResolvedValue(
+    findOneBy: jest.spyOn(kind.service, "findOneBy").mockResolvedValue(
       (data.canSee === false
         ? null
         : {
@@ -250,13 +251,13 @@ function setUp(
           }) as never,
     ) as unknown as MockedFn,
     checkCname: jest
-      .spyOn(kind.service as never, "checkCname")
+      .spyOn(kind.service, "checkCname")
       .mockResolvedValue(
         (data.check ||
           cnameCheck(kind, DnsRecordCheckOutcome.NotFound)) as never,
       ) as unknown as MockedFn,
     order: jest
-      .spyOn(kind.service as never, "orderCertOnceCnameIsVerified")
+      .spyOn(kind.service, "orderCertOnceCnameIsVerified")
       .mockResolvedValue({
         certificateStatus: CustomDomainCertificateStatus.Issuing,
       } as never) as unknown as MockedFn,
@@ -444,9 +445,7 @@ const describeKind: (kind: KindCase) => void = (kind: KindCase): void => {
 
     test("on a self-hosted server, checks this kind's target and names its setting", async () => {
       setUp(kind, {});
-      jest
-        .spyOn(kind.service as never, "findBy")
-        .mockResolvedValue([] as never);
+      jest.spyOn(kind.service, "findBy").mockResolvedValue([] as never);
 
       const readiness: CustomDomainServerReadinessResult = {
         target: kind.target,
@@ -478,9 +477,7 @@ const describeKind: (kind: KindCase) => void = (kind: KindCase): void => {
     test("on OneUptime Cloud there is nothing to check", async () => {
       mockIsBillingEnabled = true;
       setUp(kind, {});
-      jest
-        .spyOn(kind.service as never, "findBy")
-        .mockResolvedValue([] as never);
+      jest.spyOn(kind.service, "findBy").mockResolvedValue([] as never);
 
       const check: MockedFn = jest.spyOn(
         CustomDomainServerReadiness,
@@ -498,7 +495,7 @@ const describeKind: (kind: KindCase) => void = (kind: KindCase): void => {
     test("somebody who may not read this kind's domains is refused, and nothing is checked", async () => {
       setUp(kind, {});
       jest
-        .spyOn(kind.service as never, "findBy")
+        .spyOn(kind.service, "findBy")
         .mockRejectedValue(
           new NotAuthorizedException("You do not have permission") as never,
         );

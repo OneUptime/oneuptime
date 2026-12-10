@@ -142,7 +142,7 @@ La colonna **Stato** indica a che punto è ogni dominio sulla strada verso HTTPS
 | Certificato emesso, si rinnova automaticamente. | Fatto. Il dominio serve il suo certificato via HTTPS, e OneUptime lo rinnova. |
 | Certificato emesso, ma il rinnovo non è riuscito. Continuiamo a provare. | Il dominio serve ancora un certificato valido, ma il suo ultimo rinnovo è fallito, per il motivo indicato nella riga sottostante. OneUptime riprova ben prima che il certificato scada. |
 | Usa il tuo certificato caricato. | Il record è verificato, e il dominio è servito con il certificato che hai caricato. |
-| Il certificato caricato scade a breve. Caricane uno rinnovato. | Il certificato che hai caricato scade entro 30 giorni, nella data indicata nella riga sottostante. Modifica il dominio e incolla il suo certificato rinnovato prima di allora. |
+| Il certificato caricato scade a breve. Caricane uno rinnovato. | Il certificato che hai caricato scade entro 30 giorni, nella data indicata nella riga sottostante. Modifica il dominio e incolla il suo certificato rinnovato prima di allora. Lo dice anche lo Stato della configurazione del progetto. |
 | Il certificato caricato è scaduto. Caricane uno rinnovato. | Il certificato che hai caricato è scaduto nella data indicata nella riga sottostante, quindi i browser rifiutano il dominio. Modifica il dominio e incolla il suo certificato rinnovato. |
 | Verificato. Usa l'HTTPS del tuo proxy. | Su un'installazione self-hosted senza chiave dell'account Let's Encrypt, il record è verificato e il dominio è attivo. Il suo HTTPS spetta al vostro proxy, a meno che non carichiate un certificato. |
 

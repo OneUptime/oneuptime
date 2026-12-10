@@ -4,6 +4,7 @@ import {
   Browser,
   BrowserContext,
   Download,
+  ElementHandle,
   FrameLocator,
   Locator,
   Page,
@@ -43,7 +44,10 @@ const artifacts: string = path.resolve(
 const applicationRoute: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/rum/20000000-0000-4000-8000-000000000001";
 const playerRoute: string = `${applicationRoute}/session-replay/${"a".repeat(32)}`;
-const fixtureOrigin: string = "http://127.0.0.1:4212";
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 const stageIframeSelector: string = '[data-testid="replay-stage"] iframe';
 /*
  * The recorded viewports, from the manifest header and the Meta event in
@@ -762,6 +766,57 @@ const liveElement: (
 };
 
 /*
+ * Elements of the replayed page compared with each other, read in one frame
+ * of it: two read apart come from two moments. They are inside the replay
+ * iframe, where boxesInOneFrame (which reads in the page's own frame) cannot
+ * reach, so this reads them there in one evaluate, as liveElement reads one.
+ */
+const liveElements: (
+  page: Page,
+  selectors: Array<string>,
+) => Promise<Array<LiveElement>> = async (
+  page: Page,
+  selectors: Array<string>,
+): Promise<Array<LiveElement>> => {
+  const elements: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const selector of selectors) {
+      elements.push(
+        (await replayFrame(page)
+          .locator(selector)
+          .first()
+          .elementHandle()) as ElementHandle<Element>,
+      );
+    }
+
+    return await replayFrame(page)
+      .locator("html")
+      .evaluate((_root: Element, nodes: Array<Element>): Array<LiveElement> => {
+        return nodes.map((element: Element): LiveElement => {
+          const rect: DOMRect = element.getBoundingClientRect();
+          const style: CSSStyleDeclaration = getComputedStyle(element);
+
+          return {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+            background: style.backgroundColor,
+            color: style.color,
+          };
+        });
+      }, elements);
+  } finally {
+    await Promise.all(
+      elements.map((element: ElementHandle<Element>): Promise<void> => {
+        return element.dispose();
+      }),
+    );
+  }
+};
+
+/*
  * The colour the paused page paints at a recorded point: the first painted
  * background from the element there up to the root.
  */
@@ -1414,8 +1469,10 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
    * the BODY's background, which the viewport takes over - the capture has
    * to move it onto the frame for it to show there at all.
    */
-  const header: LiveElement = await liveElement(page, "header");
-  const main: LiveElement = await liveElement(page, "main");
+  const [header, main] = (await liveElements(page, ["header", "main"])) as [
+    LiveElement,
+    LiveElement,
+  ];
   const gap: PixelPoint = {
     x: main.left / 2,
     y: (header.top + header.height + main.top) / 2,
@@ -1439,8 +1496,10 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
     ).size,
   ).toBeGreaterThanOrEqual(4);
 
-  const heading: LiveElement = await liveElement(page, "h1");
-  const link: LiveElement = await liveElement(page, "#fixture-account-link");
+  const [heading, link] = (await liveElements(page, [
+    "h1",
+    "#fixture-account-link",
+  ])) as [LiveElement, LiveElement];
   const linkColour: Rgb = parseCssColour(link.color);
   const chromeRegions: Array<PixelRegion> = chrome.map(
     (item: { centre: PixelPoint }): PixelRegion => {
@@ -3504,21 +3563,17 @@ test("a frame whose page loaded its images, stylesheet and fonts from the record
    */
   expect((await liveElement(page, "header")).top).toBe(0);
 
-  const logo: LiveElement = await liveElement(page, "#fixture-asset-logo");
-  const dataImage: LiveElement = await liveElement(page, "#fixture-asset-data");
   /*
    * The same stylesheet hides the dark tooltip with visibility, so on the
    * stage it keeps its box and paints nothing - but the red mark inside it,
    * which the stylesheet shows again.
    */
-  const tooltip: LiveElement = await liveElement(
-    page,
+  const [logo, dataImage, tooltip, tooltipMark] = (await liveElements(page, [
+    "#fixture-asset-logo",
+    "#fixture-asset-data",
     "#fixture-asset-hidden-tooltip",
-  );
-  const tooltipMark: LiveElement = await liveElement(
-    page,
     "#fixture-asset-tooltip-mark",
-  );
+  ])) as [LiveElement, LiveElement, LiveElement, LiveElement];
   const underTooltip: Rgb = await liveBackgroundAt(page, {
     x: tooltip.left + 4,
     y: tooltip.top + tooltip.height / 2,

@@ -164,20 +164,22 @@ describe("a person who switched a data owner event off", () => {
       setting.alertByWebhook = false;
       setting.alertByCustomChannel = false;
 
-      const findSettings: jest.SpyInstance = jest
+      const findSettings: jest.Spied<
+        typeof UserNotificationSettingService.findOneBy
+      > = jest
         .spyOn(UserNotificationSettingService, "findOneBy")
-        .mockResolvedValue(setting as never) as unknown as jest.SpyInstance;
-      const findEmails: jest.SpyInstance = jest
+        .mockResolvedValue(setting as never);
+      const findEmails: jest.Spied<typeof UserEmailService.findBy> = jest
         .spyOn(UserEmailService, "findBy")
-        .mockResolvedValue(
-          [] as Array<UserEmail> as never,
-        ) as unknown as jest.SpyInstance;
-      const sendMail: jest.SpyInstance = jest
+        .mockResolvedValue([] as Array<UserEmail> as never);
+      const sendMail: jest.Spied<typeof MailService.sendMail> = jest
         .spyOn(MailService, "sendMail")
-        .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-      const twilioConfig: jest.SpyInstance = jest
+        .mockResolvedValue(undefined as never);
+      const twilioConfig: jest.Spied<
+        typeof ProjectCallSMSConfigService.getProjectDefaultTwilioConfig
+      > = jest
         .spyOn(ProjectCallSMSConfigService, "getProjectDefaultTwilioConfig")
-        .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+        .mockResolvedValue(undefined as never);
 
       await UserNotificationSettingService.sendUserNotification({
         userId: USER_ID,

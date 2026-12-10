@@ -101,17 +101,17 @@ function signedInMember(): McpCredential {
 describe("a tool the write policy took off the server", () => {
   const everyTool: Array<McpToolInfo> = generateAllTools();
 
-  let makeAuthenticatedApiCall: jest.SpyInstance;
-  let serverPolicy: jest.SpyInstance;
+  let makeAuthenticatedApiCall: jest.Spied<
+    typeof OneUptimeApiService.makeAuthenticatedApiCall
+  >;
+  let serverPolicy: jest.Spied<typeof ToolGenerator.getServerWritePolicy>;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
   beforeEach(() => {
     makeAuthenticatedApiCall = jest
       .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-      .mockResolvedValue([
-        { _id: INCIDENT_ID, name: "Acknowledged" },
-      ] as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue([{ _id: INCIDENT_ID, name: "Acknowledged" }] as never);
   });
 
   afterEach(async () => {
@@ -132,7 +132,7 @@ describe("a tool the write policy took off the server", () => {
   ): Promise<{ isError: boolean; payload: any }> {
     serverPolicy = jest
       .spyOn(ToolGenerator, "getServerWritePolicy")
-      .mockReturnValue(policy) as unknown as jest.SpyInstance;
+      .mockReturnValue(policy);
 
     const [clientTransport, serverTransport]: [
       InMemoryTransport,

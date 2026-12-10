@@ -430,6 +430,8 @@ interface StoredPostmortem {
   isIncidentVisible?: boolean;
   // Whether the incident is private: not, unless said.
   isIncidentPrivate?: boolean;
+  // The incident's title: none, unless said.
+  incidentTitle?: string;
 }
 
 const UNPUBLISHED: StoredPostmortem = {
@@ -497,6 +499,10 @@ function storedIncident(): Incident {
   incident._id = INCIDENT_ID;
   incident.incidentNumber = 42;
   incident.postmortemNote = stored.note;
+
+  if (stored.incidentTitle) {
+    incident.title = stored.incidentTitle;
+  }
   incident.declaredAt = DECLARED_AT;
   incident.createdAt = DECLARED_AT;
 
@@ -1685,6 +1691,204 @@ describe("the postmortem as Markdown", () => {
 
     expect(menuItem("Copy as Markdown")).toBeInTheDocument();
     expect(menuItem("Download Markdown")).toBeInTheDocument();
+  });
+});
+
+describe("the postmortem printed, or saved as a PDF", () => {
+  interface Printed {
+    printout: HTMLElement | null;
+    // The page's name while it printed: the PDF's.
+    title: string;
+    isPageOffPaper: boolean;
+  }
+
+  /*
+   * The browser's print dialog, as the page meets it: told before it prints
+   * and after (beforeprint, afterprint), what is in the page between the two
+   * is what it prints.
+   */
+  function printDialog(): Array<Printed> {
+    const printed: Array<Printed> = [];
+
+    jest.spyOn(window, "print").mockImplementation((): void => {
+      window.dispatchEvent(new Event("beforeprint"));
+
+      const printout: HTMLElement | null = document.querySelector<HTMLElement>(
+        "[data-testid='postmortem-printout']",
+      );
+
+      printed.push({
+        printout: printout ? (printout.cloneNode(true) as HTMLElement) : null,
+        title: document.title,
+        isPageOffPaper: document.documentElement.classList.contains(
+          "postmortem-printing",
+        ),
+      });
+
+      window.dispatchEvent(new Event("afterprint"));
+    });
+
+    return printed;
+  }
+
+  function factsOf(printout: HTMLElement): Array<Array<string>> {
+    return Array.from(printout.querySelectorAll("[data-fact]")).map(
+      (fact: Element): Array<string> => {
+        return [
+          fact.querySelector("dt")!.textContent || "",
+          fact.querySelector("dd")!.textContent || "",
+        ];
+      },
+    );
+  }
+
+  test("Print or Save as PDF prints the postmortem as it reads now, under the incident's name and its facts", async () => {
+    stored = { ...UNPUBLISHED, incidentTitle: "Checkout returned errors" };
+    document.title = "Postmortem - OneUptime";
+    const printed: Array<Printed> = printDialog();
+
+    await renderPage();
+    await act(async () => {
+      documentServer.writeAsSomeoneElse("## Stored note\n\nOne more line.");
+    });
+    await within(editorContent()).findByText("One more line.", {}, WAIT);
+    await waitFor(() => {
+      expect(screen.getByTestId("postmortem-fact-severity")).toHaveTextContent(
+        "SEV-1",
+      );
+    }, WAIT);
+
+    await openMoreMenu();
+    fireEvent.click(menuItem("Print or Save as PDF")!);
+
+    expect(printed).toHaveLength(1);
+    const printout: HTMLElement = printed[0]!.printout!;
+    expect(printed[0]!.isPageOffPaper).toBe(true);
+    expect(printed[0]!.title).toBe(
+      "Postmortem · #42 · Checkout returned errors",
+    );
+    expect(
+      printout.querySelector(".postmortem-printout-eyebrow"),
+    ).toHaveTextContent("Postmortem · #42");
+    expect(printout.querySelector("header h1")).toHaveTextContent(
+      "Checkout returned errors",
+    );
+    /*
+     * The facts on its card, as its card has them: resolved once, so no
+     * Lasted; each number kept on its line with its unit.
+     */
+    expect(factsOf(printout)).toEqual([
+      ["Severity", "SEV-1"],
+      ["Started", expect.any(String)],
+      ["Time to acknowledge", "5 minutes"],
+      ["Time to resolve", "1 hour, 30 minutes"],
+    ]);
+    expect(
+      printout.querySelector<HTMLElement>(".postmortem-printout-dot")!.style
+        .backgroundColor,
+    ).toBe("rgb(220, 38, 38)");
+    // What it says now, from the postmortem written together.
+    const body: HTMLElement = printout.querySelector(
+      ".postmortem-printout-body",
+    )!;
+    expect(body.querySelector("h2")).toHaveTextContent("Stored note");
+    expect(body.querySelector("p")).toHaveTextContent("One more line.");
+    // Nothing of the page: its editor, its comments, its buttons.
+    expect(
+      printout.querySelector(
+        "[data-testid='collaborative-editor-content'], [data-testid='postmortem-comment-thread'], button",
+      ),
+    ).toBeNull();
+
+    // Once the dialog is closed the page is as it was.
+    expect(screen.queryByTestId("postmortem-printout")).toBeNull();
+    expect(document.documentElement).not.toHaveClass("postmortem-printing");
+    expect(document.title).toBe("Postmortem - OneUptime");
+  });
+
+  test("the browser's own Print prints the postmortem alone too", async () => {
+    await renderPage();
+
+    act(() => {
+      window.dispatchEvent(new Event("beforeprint"));
+    });
+
+    const printout: HTMLElement = screen.getByTestId("postmortem-printout");
+    expect(printout.parentElement).toBe(document.body);
+    expect(printout.querySelector("h2")).toHaveTextContent("Stored note");
+    // With no title, the incident is named by its number.
+    expect(printout.querySelector("header h1")).toHaveTextContent("#42");
+
+    act(() => {
+      window.dispatchEvent(new Event("afterprint"));
+    });
+
+    expect(screen.queryByTestId("postmortem-printout")).toBeNull();
+  });
+
+  test("an empty postmortem prints saying so", async () => {
+    stored = EMPTY;
+    const printed: Array<Printed> = printDialog();
+
+    await renderPage();
+    await openMoreMenu();
+    fireEvent.click(menuItem("Print or Save as PDF")!);
+
+    expect(
+      printed[0]!.printout!.querySelector(".postmortem-printout-body"),
+    ).toHaveTextContent("No postmortem yet");
+  });
+
+  test("refused, it prints the postmortem as it was last saved", async () => {
+    const printed: Array<Printed> = printDialog();
+
+    await renderPage({ refusal: PostmortemDocumentRefusal.NotAuthorized });
+    await screen.findByTestId("postmortem-last-saved", {}, WAIT);
+    await openMoreMenu();
+    fireEvent.click(menuItem("Print or Save as PDF")!);
+
+    expect(
+      printed[0]!.printout!.querySelector(".postmortem-printout-body h2"),
+    ).toHaveTextContent("Stored note");
+  });
+
+  test("someone who may only read it prints it too, from an item named by its words alone", async () => {
+    const printed: Array<Printed> = printDialog();
+
+    await renderPage({ canEdit: false });
+    await openMoreMenu();
+
+    const print: HTMLElement = menuItem("Print or Save as PDF")!;
+
+    expect(print).toHaveAccessibleName("Print or Save as PDF");
+    expect(print).toHaveTextContent(/^Print or Save as PDF$/);
+    expect(print).toBeEnabled();
+
+    fireEvent.click(print);
+
+    expect(printed).toHaveLength(1);
+    expect(
+      printed[0]!.printout!.querySelector(".postmortem-printout-body h2"),
+    ).toHaveTextContent("Stored note");
+  });
+
+  test("off the page, the browser's Print prints the page again", async () => {
+    await renderPage();
+
+    cleanup();
+
+    act(() => {
+      window.dispatchEvent(new Event("beforeprint"));
+    });
+
+    expect(
+      document.querySelector("[data-testid='postmortem-printout']"),
+    ).toBeNull();
+    expect(document.documentElement).not.toHaveClass("postmortem-printing");
+
+    act(() => {
+      window.dispatchEvent(new Event("afterprint"));
+    });
   });
 });
 

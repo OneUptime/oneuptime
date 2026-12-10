@@ -45,6 +45,7 @@ import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MonitorElement from "../../../Components/Monitor/Monitor";
 import AffectedResourcesDisplay from "../../../Components/AffectedResources/AffectedResourcesDisplay";
+import { hasConcreteAffectedResources } from "../../../Components/AffectedResources/AffectedResourceNames";
 import AffectedResourcesPicker, {
   isAffectedResourcesPayload,
 } from "../../../Components/AffectedResources/AffectedResourcesPicker";
@@ -1744,7 +1745,12 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                           getElement: (item: Alert): ReactElement => {
                             return (
                               <AffectedResourcesDisplay
-                                monitors={item.monitor ? [item.monitor] : []}
+                                monitors={
+                                  !hasConcreteAffectedResources(item) &&
+                                  item.monitor
+                                    ? [item.monitor]
+                                    : []
+                                }
                                 hosts={item.hosts || []}
                                 networkDevices={item.networkDevices || []}
                                 kubernetesClusters={

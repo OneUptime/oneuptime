@@ -27,6 +27,7 @@ import {
   InstallScriptName,
   getInstallFileUrl,
 } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app install guide for the OneUptime VMware agent
@@ -221,7 +222,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
   # shows up on that vCenter's AI -> AI agent page. See README.md
   # ("OneUptime AI agent"). Remove this service if you do not use OneUptime AI.
   oneuptime-vmware-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # Named beside the collector, from .env (see above).
     container_name: \${VMWARE_AI_AGENT_CONTAINER_NAME:-oneuptime-vmware-ai-agent}
     # It only talks HTTPS to vCenter and OneUptime: no root, no capabilities,
@@ -612,6 +613,8 @@ export interface VMwareSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   vcenterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins the AI agent's image tag (#13276).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -621,6 +624,7 @@ interface GuideContext {
   method: VMwareInstallMethod;
   vcenterName: string;
   isVCenterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 /*
@@ -702,15 +706,27 @@ export function getVMwareEnvFile(data: {
   oneuptimeUrl: string;
   apiKey: string;
   vcenterName: string;
+  serverVersion?: unknown;
 }): string {
-  return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${data.apiKey}
-VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}
-VCENTER_ENDPOINT=https://vcsa.example.com
-VCENTER_USERNAME=oneuptime@vsphere.local
-VCENTER_PASSWORD='a-strong-password'
-VCENTER_INSECURE_SKIP_VERIFY=true
-VCENTER_COLLECTION_INTERVAL=2m`;
+  const aiImageTag: string | null = getResourceAiAgentImageTagEnvAssignment(
+    data.serverVersion,
+  );
+  const lines: Array<string> = [
+    `ONEUPTIME_URL=${data.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
+    `VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}`,
+    "VCENTER_ENDPOINT=https://vcsa.example.com",
+    "VCENTER_USERNAME=oneuptime@vsphere.local",
+    "VCENTER_PASSWORD='a-strong-password'",
+    "VCENTER_INSECURE_SKIP_VERIFY=true",
+    "VCENTER_COLLECTION_INTERVAL=2m",
+  ];
+
+  if (aiImageTag) {
+    lines.push(aiImageTag);
+  }
+
+  return lines.join("\n");
 }
 
 function isPrefilled(context: GuideContext): boolean {
@@ -877,6 +893,7 @@ ${codeBlock(
     oneuptimeUrl: context.oneuptimeUrl,
     apiKey: context.apiKey,
     vcenterName: context.vcenterName,
+    serverVersion: context.serverVersion,
   }),
 )}
 
@@ -1518,6 +1535,7 @@ export function getVMwareSetupGuide(
     method: options.method,
     vcenterName: knownVCenterName || VMWARE_EXAMPLE_VCENTER_NAME,
     isVCenterNameKnown: Boolean(knownVCenterName),
+    serverVersion: options.serverVersion,
   };
 
   return {

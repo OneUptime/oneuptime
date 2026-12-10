@@ -1454,15 +1454,15 @@ describe("keeping views and refreshes on each dashboard", () => {
       },
     } as unknown as JSONObject;
 
-    const find: jest.SpyInstance = jest
+    const find: jest.Spied<typeof DataDashboardService.findBy> = jest
       .spyOn(DataDashboardService, "findBy")
-      .mockResolvedValue([known]) as unknown as jest.SpyInstance;
-    const update: jest.SpyInstance = jest
+      .mockResolvedValue([known]);
+    const update: jest.Spied<typeof DataDashboardService.updateOneById> = jest
       .spyOn(DataDashboardService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const create: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const create: jest.Spied<typeof DataDashboardService.create> = jest
       .spyOn(DataDashboardService, "create")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     jest
       .spyOn(DataDashboardService, "deleteOneById")
@@ -1537,12 +1537,12 @@ describe("keeping views and refreshes on each dashboard", () => {
     known._id = ObjectID.generate().toString();
     known.externalId = "M1";
 
-    const find: jest.SpyInstance = jest
+    const find: jest.Spied<typeof DataDashboardService.findBy> = jest
       .spyOn(DataDashboardService, "findBy")
-      .mockResolvedValue([known]) as unknown as jest.SpyInstance;
-    const update: jest.SpyInstance = jest
+      .mockResolvedValue([known]);
+    const update: jest.Spied<typeof DataDashboardService.updateOneById> = jest
       .spyOn(DataDashboardService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     jest
       .spyOn(DataDashboardService, "deleteOneById")
@@ -1600,10 +1600,12 @@ describe("keeping views and refreshes on each dashboard", () => {
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const updateConnection: jest.SpyInstance = jest
+    const updateConnection: jest.Spied<
+      typeof DataBiConnectionService.updateOneById
+    > = jest
       .spyOn(DataBiConnectionService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const readSpy: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const readSpy: jest.Spied<typeof PowerBiConnector.read> = jest
       .spyOn(PowerBiConnector, "read")
       .mockResolvedValue({
         dashboards: [],
@@ -1611,7 +1613,7 @@ describe("keeping views and refreshes on each dashboard", () => {
         warnings: [
           "Views were not all read: Power BI answered 401: bad secret s3cr3t-value",
         ],
-      }) as unknown as jest.SpyInstance;
+      });
 
     jest.spyOn(OpenLineageIngest, "readCatalog").mockResolvedValue({
       stores: [],

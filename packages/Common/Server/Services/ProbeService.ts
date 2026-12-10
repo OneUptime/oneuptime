@@ -1,4 +1,5 @@
 import OldestKeyMap from "../../Utils/OldestKeyMap";
+import { withTimeout } from "../Utils/Timeout";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import crypto from "crypto";
 import User from "../../Models/DatabaseModels/User";
@@ -209,35 +210,21 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * Bounds a cache operation in time. Promise.race subscribes to both
-   * promises, so a late settlement of the losing cache operation is
-   * observed and can never surface as an unhandled rejection.
+   * Bounds a cache operation in time using the shared timeout helper so a
+   * stalled Valkey socket cannot hang probe auth and any late settlement is
+   * safely absorbed.
    */
   private async boundedCacheOperation<T>(
     operationName: string,
     operation: Promise<T>,
   ): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `${operationName} timed out after ${PROBE_CACHE_OPERATION_TIMEOUT_IN_MS}ms`,
-            ),
-          );
-        }, PROBE_CACHE_OPERATION_TIMEOUT_IN_MS);
+    return await withTimeout({
+      what: operationName,
+      timeoutInMs: PROBE_CACHE_OPERATION_TIMEOUT_IN_MS,
+      run: (): Promise<T> => {
+        return operation;
       },
-    );
-
-    try {
-      return await Promise.race([operation, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
+    });
   }
 
   public hashProbeKey(probeKey: string): string {

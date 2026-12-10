@@ -12,6 +12,7 @@ import {
   getInstallScriptRunCommand,
 } from "../SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   HOST_COLLECTOR_OPAMP_PATH,
@@ -145,6 +146,8 @@ export interface HostAddGuideOptions {
    * ingestion key.
    */
   includeAiAgent?: boolean | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins the Host AI agent image tag (#13276).
+  serverVersion?: unknown;
 }
 
 // The one command for this guide's system, filled in.
@@ -174,18 +177,28 @@ export const HOST_ADD_AI_AGENT_STEP_DESCRIPTION: string = translationKey(
 export function getHostAddAiAgentCommand(data: {
   oneuptimeUrl: string;
   apiKey: string;
+  serverVersion?: unknown;
 }): string {
   const baseUrl: string = trimHostCollectorUrl(data.oneuptimeUrl);
   const download: string = getInstallScriptDownloadCommand(
     baseUrl,
     InstallScriptName.HostAiAgent,
   );
+  const imageTagEnv: string | null = getResourceAiAgentImageTagEnvAssignment(
+    data.serverVersion,
+  );
+  const envVars: Array<string> = [
+    `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
+    `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
+    'HOST_NAME=""',
+  ];
+
+  if (imageTagEnv) {
+    envVars.push(imageTagEnv);
+  }
+
   const run: string = `sudo ${getInstallScriptRunCommand(
-    [
-      `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
-      `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-      'HOST_NAME=""',
-    ],
+    envVars,
     "bash install.sh",
   )}`;
 
@@ -387,6 +400,7 @@ export function getHostAddGuide(
                 getHostAddAiAgentCommand({
                   oneuptimeUrl: options.oneuptimeUrl,
                   apiKey: options.apiKey,
+                  serverVersion: options.serverVersion,
                 }),
               ),
               note:

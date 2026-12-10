@@ -1,5 +1,6 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import { redactLogString } from "../LogRedaction";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeRecentProblemsUtil, {
@@ -37,7 +38,7 @@ import ProbeRecentProblemsUtil, {
 
 export const PROBE_RECENT_PROBLEMS_KEY_PREFIX: string =
   "probe-recent-problems:";
-const REDIS_OP_TIMEOUT_MS: number = 250;
+const VALKEY_OP_TIMEOUT_MS: number = 250;
 
 export default class ProbeRecentProblemsStore {
   /*
@@ -49,26 +50,13 @@ export default class ProbeRecentProblemsStore {
   }
 
   private static async withTimeout<T>(operation: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error("ProbeRecentProblemsStore Redis operation timed out"),
-          );
-        }, REDIS_OP_TIMEOUT_MS);
-        timer.unref?.();
+    return await withTimeout({
+      what: "Valkey",
+      timeoutInMs: VALKEY_OP_TIMEOUT_MS,
+      run: (): Promise<T> => {
+        return operation;
       },
-    );
-
-    try {
-      return await Promise.race([operation, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
+    });
   }
 
   private static isFresh(

@@ -37,7 +37,9 @@ import React, { act } from "react";
 
 const INSIGHT_ID: string = "11111111-1111-4111-8111-111111111111";
 
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   return {
@@ -80,7 +82,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 import AIInsightViewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/AIInsights/View/Index";
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";

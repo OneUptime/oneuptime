@@ -26,6 +26,10 @@ const healthRoute: string = `${applicationRoute}/session-replay-health`;
 const policyRoute: string = `${applicationRoute}/session-replay-settings`;
 const documentationRoute: string = `${applicationRoute}/session-replay-documentation`;
 const playerRoute: string = `${listRoute}/${"a".repeat(32)}`;
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 interface FixtureRequest {
   route: string;
   data: Record<string, unknown>;
@@ -814,7 +818,7 @@ test("select text mode copies recorded DOM text while keeping the replay read-on
 }) => {
   test.setTimeout(120000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: "http://127.0.0.1:4212",
+    origin: fixtureOrigin,
   });
   await openPlayer(page);
 

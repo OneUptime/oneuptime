@@ -122,11 +122,15 @@ export const KUBERNETES_AI_SETTINGS_FIXES_OFF_NOTE: string = translationKey(
 export function getKubernetesAiSettingsInstructions(data: {
   choice: AgentAiSettingsChoice;
   status: KubernetesClusterAiAccessStatus;
+  serverVersion?: unknown;
 }): AgentAiSettingsInstructions {
-  const commands: AiAgentHelmCommands = getAiAgentHelmCommands({
-    investigation: data.choice.investigation,
-    fixes: data.choice.fixes,
-  });
+  const commands: AiAgentHelmCommands = getAiAgentHelmCommands(
+    {
+      investigation: data.choice.investigation,
+      fixes: data.choice.fixes,
+    },
+    data.serverVersion,
+  );
   const mayWriteNow: boolean =
     getAgentPosture(data.status)?.allowWrites === true;
 

@@ -17,6 +17,7 @@ import ObjectID from "../../../Types/ObjectID";
 import CloudResourceService from "../../Services/CloudResourceService";
 import MonitorService from "../../Services/MonitorService";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 
 /*
  * THE CLOUD RESOURCES A MONITOR SEEMS TO CHECK, OFFERED AS LINKS.
@@ -61,27 +62,6 @@ export interface CloudEndpointResolver {
   resolve6: (host: string) => Promise<Array<string>>;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>(
-    (resolve: (value: T) => void, reject: (reason: Error) => void) => {
-      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-        reject(new Error("DNS lookup timed out"));
-      }, ms);
-      timer.unref?.();
-
-      promise
-        .then((value: T) => {
-          clearTimeout(timer);
-          resolve(value);
-        })
-        .catch((err: Error) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-    },
-  );
-}
-
 /*
  * The lookups a resolver answers: a name's CNAME targets, and its IPv4 and
  * IPv6 addresses together. Every query that fails, finds nothing or takes
@@ -98,7 +78,13 @@ export function createCloudEndpointDns(
     query: () => Promise<Array<string>>,
   ): Promise<Array<string>> => {
     try {
-      const answer: unknown = await withTimeout(query(), timeoutMs);
+      const answer: unknown = await withTimeout({
+        what: "DNS lookup",
+        timeoutInMs: timeoutMs,
+        run: (): Promise<Array<string>> => {
+          return query();
+        },
+      });
 
       return Array.isArray(answer)
         ? answer.filter((value: unknown): value is string => {

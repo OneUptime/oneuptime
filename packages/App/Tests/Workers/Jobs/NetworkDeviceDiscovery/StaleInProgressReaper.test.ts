@@ -1,6 +1,8 @@
 import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import NetworkDeviceDiscoveryScanService from "Common/Server/Services/NetworkDeviceDiscoveryScanService";
 import ProbeService from "Common/Server/Services/ProbeService";
+import FindAllBy from "Common/Server/Types/Database/FindAllBy";
+import Query from "Common/Server/Types/Database/Query";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -89,7 +91,9 @@ import "../../../../FeatureSet/Workers/Jobs/NetworkDeviceDiscovery/RequeueRecurr
  */
 
 type MockedScanService = {
-  findAllBy: jest.Mock;
+  findAllBy: jest.MockedFunction<
+    typeof NetworkDeviceDiscoveryScanService.findAllBy
+  >;
   updateOneById: jest.Mock;
   getRepository: jest.Mock;
 };
@@ -127,10 +131,8 @@ async function runTick(): Promise<void> {
 }
 
 // The query the reaper pass (the first findAllBy of the tick) issued.
-function staleScanQuery(): JSONObject {
-  return (scanService.findAllBy.mock.calls[0]![0] as JSONObject)[
-    "query"
-  ] as JSONObject;
+function staleScanQuery(): Query<NetworkDeviceDiscoveryScan> {
+  return scanService.findAllBy.mock.calls[0]![0].query;
 }
 
 /*
@@ -176,7 +178,7 @@ describe("NetworkDeviceDiscovery reaper — a scan stranded In Progress", () => 
   test("requires the run to have gone quiet, not merely to have started long ago", async () => {
     await runTick();
 
-    const query: JSONObject = staleScanQuery();
+    const query: Query<NetworkDeviceDiscoveryScan> = staleScanQuery();
 
     expect(query["startedAt"]).toBeDefined();
     expect(query["updatedAt"]).toBeDefined();
@@ -185,7 +187,7 @@ describe("NetworkDeviceDiscovery reaper — a scan stranded In Progress", () => 
   test("uses the same two-hour window for both", async () => {
     await runTick();
 
-    const query: JSONObject = staleScanQuery();
+    const query: Query<NetworkDeviceDiscoveryScan> = staleScanQuery();
     const startedCutOff: Date = cutOffOf(query["startedAt"]);
     const updatedCutOff: Date = cutOffOf(query["updatedAt"]);
 
@@ -209,11 +211,9 @@ describe("NetworkDeviceDiscovery reaper — a scan stranded In Progress", () => 
 
     scanService.findAllBy.mockImplementation(
       async (
-        findBy: JSONObject,
+        findBy: FindAllBy<NetworkDeviceDiscoveryScan>,
       ): Promise<Array<NetworkDeviceDiscoveryScan>> => {
-        const query: JSONObject = findBy["query"] as JSONObject;
-
-        if (query["status"] === "In Progress") {
+        if (findBy.query.status === "In Progress") {
           return [
             {
               id: scanId,
@@ -248,11 +248,9 @@ describe("NetworkDeviceDiscovery reaper — a scan stranded In Progress", () => 
   test("explains that the probe went silent, and that any hosts shown are real", async () => {
     scanService.findAllBy.mockImplementation(
       async (
-        findBy: JSONObject,
+        findBy: FindAllBy<NetworkDeviceDiscoveryScan>,
       ): Promise<Array<NetworkDeviceDiscoveryScan>> => {
-        const query: JSONObject = findBy["query"] as JSONObject;
-
-        if (query["status"] === "In Progress") {
+        if (findBy.query.status === "In Progress") {
           return [
             {
               id: ObjectID.generate(),
@@ -280,11 +278,9 @@ describe("NetworkDeviceDiscovery reaper — a scan stranded In Progress", () => 
   test("preserves real partial results after an abandoned run has reported progress", async () => {
     scanService.findAllBy.mockImplementation(
       async (
-        findBy: JSONObject,
+        findBy: FindAllBy<NetworkDeviceDiscoveryScan>,
       ): Promise<Array<NetworkDeviceDiscoveryScan>> => {
-        const query: JSONObject = findBy["query"] as JSONObject;
-
-        if (query["status"] === "In Progress") {
+        if (findBy.query.status === "In Progress") {
           return [
             {
               id: ObjectID.generate(),

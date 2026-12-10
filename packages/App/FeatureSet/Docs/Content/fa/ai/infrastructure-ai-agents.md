@@ -93,7 +93,7 @@ flowchart TB
 
 ## نصب یک عامل هوش مصنوعی
 
-همهٔ عامل‌های هوش مصنوعی منبع همان ایمیج `oneuptime/resource-ai-agent:release` هستند. کنار یک کالکتور یا روی یک میزبان، به هیچ تنظیمی در داشبورد نیاز ندارد: به‌محض اجرا، در OneUptime ثبت می‌شود و ظرف یک دقیقه در صفحهٔ عامل هوش مصنوعی منبع ظاهر می‌شود. عامل یک حساب ابری در خود حساب اجرا می‌شود، با یک فرمان که صفحهٔ حساب برایش می‌نویسد (ببینید [در یک حساب ابری](#در-یک-حساب-ابری)).
+همهٔ عامل‌های هوش مصنوعی منبع همان ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` هستند. کنار یک کالکتور یا روی یک میزبان، به هیچ تنظیمی در داشبورد نیاز ندارد: به‌محض اجرا، در OneUptime ثبت می‌شود و ظرف یک دقیقه در صفحهٔ عامل هوش مصنوعی منبع ظاهر می‌شود. عامل یک حساب ابری در خود حساب اجرا می‌شود، با یک فرمان که صفحهٔ حساب برایش می‌نویسد (ببینید [در یک حساب ابری](#در-یک-حساب-ابری)).
 
 ### کنار یک کالکتور
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` باید همان نامی باشد که عامل Docker گزارش می‌دهد. نصب‌کننده‌های Docker و Podman برای کنار گذاشتن عامل هوش مصنوعی `--no-ai-agent` (یا `ONEUPTIME_INSTALL_AI_AGENT=false`) را می‌پذیرند، و نصب‌کنندهٔ Docker Swarm هم همین‌طور. برای اینکه بعداً کالکتوری را بدون آن اجرا کنید، سرویس عامل هوش مصنوعی‌اش را از `docker-compose.yml` حذف کنید، یا کانتینرش را با `docker rm -f` پاک کنید.

@@ -486,10 +486,11 @@ describe("what a move sets off, as a write of the numbers does", () => {
 
   test("a state moved: the project's list kept in every process is read again", async () => {
     useList(caseOf("IncidentState"));
-    const forget: jest.SpyInstance = getJestSpyOn(
-      IncidentStateService.statesAsOneUptime,
-      "forgetProjects",
-    ).mockResolvedValue(undefined);
+    const forget: jest.Spied<
+      typeof IncidentStateService.statesAsOneUptime.forgetProjects
+    > = jest
+      .spyOn(IncidentStateService.statesAsOneUptime, "forgetProjects")
+      .mockResolvedValue(undefined);
 
     await move(caseOf("IncidentState"), {
       id: LIST_ROWS[3]!,
@@ -504,10 +505,11 @@ describe("what a move sets off, as a write of the numbers does", () => {
 
   test("a reminder rule moved: the project's open incidents' reminders are worked out again", async () => {
     useList(caseOf("IncidentReminderRule"));
-    const refresh: jest.SpyInstance = getJestSpyOn(
-      IncidentReminderRuleService,
-      "refreshSchedulesForOpenIncidents",
-    ).mockResolvedValue(undefined);
+    const refresh: jest.Spied<
+      typeof IncidentReminderRuleService.refreshSchedulesForOpenIncidents
+    > = jest
+      .spyOn(IncidentReminderRuleService, "refreshSchedulesForOpenIncidents")
+      .mockResolvedValue(undefined);
 
     await move(caseOf("IncidentReminderRule"), {
       id: LIST_ROWS[3]!,
@@ -520,10 +522,8 @@ describe("what a move sets off, as a write of the numbers does", () => {
 
   test("a collector config moved: the project's hosts read the list again", async () => {
     useList(caseOf("HostCollectorConfig"));
-    const forget: jest.SpyInstance = getJestSpyOn(
-      HostCollectorProjectConfigsMemo,
-      "forget",
-    );
+    const forget: jest.Spied<typeof HostCollectorProjectConfigsMemo.forget> =
+      jest.spyOn(HostCollectorProjectConfigsMemo, "forget");
 
     await move(caseOf("HostCollectorConfig"), {
       id: LIST_ROWS[3]!,
@@ -535,10 +535,11 @@ describe("what a move sets off, as a write of the numbers does", () => {
 
   test("an approval step moved: the notes waiting for its kind's steps follow the new order", async () => {
     useList(caseOf("PublicNoteApprovalStep"));
-    const follow: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApproverChanges,
-      "afterStepsChanged",
-    ).mockImplementation(() => {});
+    const follow: jest.Spied<
+      typeof PublicNoteApproverChanges.afterStepsChanged
+    > = jest
+      .spyOn(PublicNoteApproverChanges, "afterStepsChanged")
+      .mockImplementation(() => {});
 
     await move(caseOf("PublicNoteApprovalStep"), {
       id: LIST_ROWS[3]!,
@@ -559,10 +560,11 @@ describe("what a move sets off, as a write of the numbers does", () => {
 
   test("a move that changes nothing sets nothing off", async () => {
     useList(caseOf("IncidentState"));
-    const forget: jest.SpyInstance = getJestSpyOn(
-      IncidentStateService.statesAsOneUptime,
-      "forgetProjects",
-    ).mockResolvedValue(undefined);
+    const forget: jest.Spied<
+      typeof IncidentStateService.statesAsOneUptime.forgetProjects
+    > = jest
+      .spyOn(IncidentStateService.statesAsOneUptime, "forgetProjects")
+      .mockResolvedValue(undefined);
 
     await move(caseOf("IncidentState"), {
       id: LIST_ROWS[1]!,

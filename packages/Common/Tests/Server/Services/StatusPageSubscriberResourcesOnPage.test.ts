@@ -6,6 +6,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import StatusPageSubscriberService from "../../../Server/Services/StatusPageSubscriberService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
@@ -21,6 +22,7 @@ import { getJestSpyOn } from "../../Spy";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   readsOfRowsCallerMayWrite,
+  RowsCallerMayWriteRead,
   stubRowsCallerMayWrite,
 } from "../TestingUtils/RowsCallerMayWrite";
 import {
@@ -195,39 +197,47 @@ function standInForThePages(): void {
   );
 }
 
-let contactLookup: jest.SpyInstance;
-let pagesLookup: jest.SpyInstance;
+let contactLookup: jest.Spied<typeof StatusPageSubscriberService.findBy>;
+let pagesLookup: jest.Spied<
+  typeof StatusPageSubscriberService.getStatusPagesToSendNotification
+>;
 
 beforeEach(() => {
   pageLookups = [];
   standInForThePages();
   stubProjectDirectory({});
 
-  contactLookup = getJestSpyOn(
-    StatusPageSubscriberService,
-    "findBy",
-  ).mockResolvedValue([]);
+  contactLookup = jest
+    .spyOn(StatusPageSubscriberService, "findBy")
+    .mockResolvedValue([]);
 
   // A teammate's change may write the subscribers the lookup answers with.
   stubRowsCallerMayWrite(
     StatusPageSubscriberService,
-    async (): Promise<Array<unknown>> => {
-      const answer: ((...args: Array<unknown>) => unknown) | undefined =
+    async (read: RowsCallerMayWriteRead): Promise<Array<unknown>> => {
+      const answer: ReturnType<typeof contactLookup.getMockImplementation> =
         contactLookup.getMockImplementation();
 
-      return answer ? ((await answer({})) as Array<unknown>) : [];
+      // The lookup's stand-ins answer their rows whatever they are asked.
+      return answer
+        ? await answer({
+            query: {},
+            props: {},
+            skip: read.skip,
+            limit: read.limit,
+          })
+        : [];
     },
   );
 
-  pagesLookup = getJestSpyOn(
-    StatusPageSubscriberService,
-    "getStatusPagesToSendNotification",
-  ).mockImplementation(async (): Promise<Array<StatusPage>> => {
-    const page: StatusPage = new StatusPage();
-    page._id = PAGE_ID.toString();
-    page.projectId = PROJECT_ID;
-    return [page];
-  });
+  pagesLookup = jest
+    .spyOn(StatusPageSubscriberService, "getStatusPagesToSendNotification")
+    .mockImplementation(async (): Promise<Array<StatusPage>> => {
+      const page: StatusPage = new StatusPage();
+      page._id = PAGE_ID.toString();
+      page.projectId = PROJECT_ID;
+      return [page];
+    });
 
   getJestSpyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
     plan: null,
@@ -361,7 +371,7 @@ describe("StatusPageSubscriberService - a new subscription", () => {
 });
 
 describe("StatusPageSubscriberService - a change to a subscription", () => {
-  let subscriberRead: jest.SpyInstance;
+  let subscriberRead: jest.Spied<typeof StatusPageSubscriberService.findBy>;
 
   function subscriberHolding(held: Array<string>): void {
     const row: StatusPageSubscriber = new StatusPageSubscriber();
@@ -434,8 +444,7 @@ describe("StatusPageSubscriberService - a change to a subscription", () => {
       }),
     );
 
-    const read: { query: JSONObject; props: JSONObject } = subscriberRead.mock
-      .calls[0]![0] as { query: JSONObject; props: JSONObject };
+    const read: FindBy<StatusPageSubscriber> = subscriberRead.mock.calls[0]![0];
 
     // The subscribers the caller may write: found in their project...
     expect(
@@ -447,8 +456,8 @@ describe("StatusPageSubscriberService - a change to a subscription", () => {
     ).toBe(PROJECT_ID.toString());
 
     // ... then read through the update's own query.
-    expect(read.query["_id"]).toBe(SUBSCRIBER_ID.toString());
-    expect(read.props["isRoot"]).toBe(true);
+    expect(read.query._id).toBe(SUBSCRIBER_ID.toString());
+    expect(read.props.isRoot).toBe(true);
   });
 
   test("the subscribers are read in the update's own window - the rows it goes on to write", async () => {
@@ -495,34 +504,36 @@ describe("StatusPageSubscriberService - a visitor's subscription on the status p
    * The visitor's sign-up runs the real create hook: create() is stood in
    * for by the hook alone, with the very row the sign-up hands it.
    */
-  function signUpRunsTheCreateHook(): jest.SpyInstance {
-    return getJestSpyOn(
-      StatusPageSubscriberService,
-      "create",
-    ).mockImplementation(
-      async (
-        createBy: CreateBy<StatusPageSubscriber>,
-      ): Promise<StatusPageSubscriber> => {
-        await hooks.onBeforeCreate(createBy);
-        return createBy.data;
-      },
-    );
+  function signUpRunsTheCreateHook(): jest.Spied<
+    typeof StatusPageSubscriberService.create
+  > {
+    return jest
+      .spyOn(StatusPageSubscriberService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<StatusPageSubscriber>,
+        ): Promise<StatusPageSubscriber> => {
+          await hooks.onBeforeCreate(createBy);
+          return createBy.data;
+        },
+      );
   }
 
   /*
    * The visitor's change runs the real update hook: updateBy() is stood in
    * for by the hook alone, with the very update the change builds.
    */
-  function changeRunsTheUpdateHook(): jest.SpyInstance {
-    return getJestSpyOn(
-      StatusPageSubscriberService,
-      "updateBy",
-    ).mockImplementation(
-      async (updateBy: UpdateBy<StatusPageSubscriber>): Promise<number> => {
-        await hooks.onBeforeUpdate(updateBy);
-        return 1;
-      },
-    );
+  function changeRunsTheUpdateHook(): jest.Spied<
+    typeof StatusPageSubscriberService.updateBy
+  > {
+    return jest
+      .spyOn(StatusPageSubscriberService, "updateBy")
+      .mockImplementation(
+        async (updateBy: UpdateBy<StatusPageSubscriber>): Promise<number> => {
+          await hooks.onBeforeUpdate(updateBy);
+          return 1;
+        },
+      );
   }
 
   function subscriberHolding(held: Array<string>): void {
@@ -581,7 +592,8 @@ describe("StatusPageSubscriberService - a visitor's subscription on the status p
       kind: string;
       contact: (row: StatusPageSubscriber) => void;
     }) => {
-      const create: jest.SpyInstance = signUpRunsTheCreateHook();
+      const create: jest.Spied<typeof StatusPageSubscriberService.create> =
+        signUpRunsTheCreateHook();
 
       await expect(
         StatusPageSubscriberService.createFromStatusPageSignUp(
@@ -637,10 +649,9 @@ describe("StatusPageSubscriberService - a visitor's subscription on the status p
   });
 
   test("a visitor's change is written as OneUptime, to that one subscriber", async () => {
-    const update: jest.SpyInstance = getJestSpyOn(
-      StatusPageSubscriberService,
-      "updateBy",
-    ).mockResolvedValue(1 as never);
+    const update: jest.Spied<typeof StatusPageSubscriberService.updateBy> = jest
+      .spyOn(StatusPageSubscriberService, "updateBy")
+      .mockResolvedValue(1 as never);
 
     await expect(
       StatusPageSubscriberService.updateFromManageSubscriptionPage({

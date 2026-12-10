@@ -687,15 +687,15 @@ describe("keeping a tool's dashboards as it says", () => {
     gone.externalId = "99";
 
     jest.spyOn(DataDashboardService, "findBy").mockResolvedValue([kept, gone]);
-    const update: jest.SpyInstance = jest
+    const update: jest.Spied<typeof DataDashboardService.updateOneById> = jest
       .spyOn(DataDashboardService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const create: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const create: jest.Spied<typeof DataDashboardService.create> = jest
       .spyOn(DataDashboardService, "create")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const remove: jest.SpyInstance = jest
+      .mockResolvedValue(undefined as never);
+    const remove: jest.Spied<typeof DataDashboardService.deleteOneById> = jest
       .spyOn(DataDashboardService, "deleteOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
 
     const result: { dashboardCount: number; matchedTableCount: number } =
       await DataBiSync.keep({
@@ -799,9 +799,10 @@ describe("keeping a tool's dashboards as it says", () => {
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const update: jest.SpyInstance = jest
-      .spyOn(DataBiConnectionService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    const update: jest.Spied<typeof DataBiConnectionService.updateOneById> =
+      jest
+        .spyOn(DataBiConnectionService, "updateOneById")
+        .mockResolvedValue(undefined as never);
     jest
       .spyOn(LookerConnector, "read")
       .mockRejectedValue(

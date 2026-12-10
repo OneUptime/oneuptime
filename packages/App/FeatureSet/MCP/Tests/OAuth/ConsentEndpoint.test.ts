@@ -1059,9 +1059,11 @@ describe("/mcp/oauth/consent", () => {
       });
 
       it("accepts an instance-wide (Global) SSO sign-in whose provider is still trusted for the project", async () => {
-        const trusted: jest.SpyInstance = jest
+        const trusted: jest.Spied<
+          typeof UserMiddleware.isGlobalSsoTokenAuthorizedForProject
+        > = jest
           .spyOn(UserMiddleware, "isGlobalSsoTokenAuthorizedForProject")
-          .mockResolvedValue(true) as unknown as jest.SpyInstance;
+          .mockResolvedValue(true);
 
         try {
           harness.setProjectSso(project, { required: true });
@@ -1086,9 +1088,11 @@ describe("/mcp/oauth/consent", () => {
       });
 
       it("refuses a Global SSO sign-in whose provider is no longer trusted for the project", async () => {
-        const distrusted: jest.SpyInstance = jest
+        const distrusted: jest.Spied<
+          typeof UserMiddleware.isGlobalSsoTokenAuthorizedForProject
+        > = jest
           .spyOn(UserMiddleware, "isGlobalSsoTokenAuthorizedForProject")
-          .mockResolvedValue(false) as unknown as jest.SpyInstance;
+          .mockResolvedValue(false);
 
         try {
           harness.setProjectSso(project, { required: true });
@@ -1574,11 +1578,11 @@ describe("/mcp/oauth/consent", () => {
         'relation "Project" does not exist at db.internal',
       );
 
-      (
-        jest.spyOn(ProjectService, "findBy") as unknown as jest.SpyInstance
-      ).mockImplementationOnce(async (): Promise<never> => {
-        throw cause;
-      });
+      jest
+        .spyOn(ProjectService, "findBy")
+        .mockImplementationOnce(async (): Promise<never> => {
+          throw cause;
+        });
 
       const response: HttpResult = await harness.consent("details", {
         request: ticket,
@@ -1598,11 +1602,12 @@ describe("/mcp/oauth/consent", () => {
         "Cannot read properties of undefined (reading 'redirectUri')",
       );
 
-      const spy: jest.SpyInstance = jest
-        .spyOn(AuthorizationRequest, "buildErrorRedirect")
-        .mockImplementationOnce((): never => {
-          throw cause;
-        }) as unknown as jest.SpyInstance;
+      const spy: jest.Spied<typeof AuthorizationRequest.buildErrorRedirect> =
+        jest
+          .spyOn(AuthorizationRequest, "buildErrorRedirect")
+          .mockImplementationOnce((): never => {
+            throw cause;
+          });
 
       try {
         const response: HttpResult = await harness.consent("deny", {
@@ -1635,11 +1640,11 @@ describe("/mcp/oauth/consent", () => {
     );
 
     it("works again on the next request: one failure poisons nothing", async () => {
-      (
-        jest.spyOn(ProjectService, "findBy") as unknown as jest.SpyInstance
-      ).mockImplementationOnce(async (): Promise<never> => {
-        throw new Error("connection terminated unexpectedly");
-      });
+      jest
+        .spyOn(ProjectService, "findBy")
+        .mockImplementationOnce(async (): Promise<never> => {
+          throw new Error("connection terminated unexpectedly");
+        });
 
       expect(
         (await harness.consent("details", { request: ticket })).status,

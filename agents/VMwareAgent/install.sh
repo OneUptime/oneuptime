@@ -412,6 +412,8 @@ if [ -f "$ENV_FILE" ]; then
     KEPT_CONTAINER_NAME="$(dotenv_get VMWARE_AGENT_CONTAINER_NAME "$ENV_FILE")"
 fi
 
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
+
 # Re-running the installer (e.g. to pick up a new collector pin) keeps the
 # existing configuration: every value already in .env is reused unless the
 # same variable is exported in the shell, and nothing is prompted for again
@@ -435,7 +437,7 @@ if [ -f "$ENV_FILE" ]; then
                 ONEUPTIME_AI_ALLOW_WRITES ONEUPTIME_AI_VCENTER_USERNAME \
                 ONEUPTIME_AI_VCENTER_PASSWORD ONEUPTIME_AI_WRITE_TARGETS \
                 ONEUPTIME_AI_PROTECTED_TARGETS VCENTER_CA_FILE GOVC_DATACENTER \
-                ONEUPTIME_AI_AGENT_RESOURCE_NAME LOG_LEVEL \
+                ONEUPTIME_AI_AGENT_RESOURCE_NAME ONEUPTIME_AI_AGENT_IMAGE_TAG LOG_LEVEL \
                 VMWARE_AGENT_CONTAINER_NAME VMWARE_AI_AGENT_CONTAINER_NAME; do
         if [ -z "${!name}" ]; then
             printf -v "$name" '%s' "$(dotenv_get "$name" "$ENV_FILE")"
@@ -655,6 +657,39 @@ echo "Downloading configuration files..."
 fetch_agent_file "docker-compose.yml" "$INSTALL_DIR/docker-compose.yml"
 fetch_agent_file "otel-collector-config.yaml" "$INSTALL_DIR/otel-collector-config.yaml"
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "$EXPLICIT_AI_AGENT_IMAGE_TAG" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+    if [ -n "$RESOLVED_AI_AGENT_IMAGE_TAG" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="$RESOLVED_AI_AGENT_IMAGE_TAG"
+    fi
+fi
+
 # Create .env file. It holds the vSphere passwords, so it is created
 # owner-read-only before anything is written to it. Every user-supplied
 # value is quoted for Compose (see compose_env_quote); the booleans and the
@@ -680,6 +715,7 @@ ONEUPTIME_AI_PROTECTED_TARGETS=$(compose_env_quote "$ONEUPTIME_AI_PROTECTED_TARG
 VCENTER_CA_FILE=$(compose_env_quote "$VCENTER_CA_FILE")
 GOVC_DATACENTER=$(compose_env_quote "$GOVC_DATACENTER")
 ONEUPTIME_AI_AGENT_RESOURCE_NAME=$(compose_env_quote "$ONEUPTIME_AI_AGENT_RESOURCE_NAME")
+ONEUPTIME_AI_AGENT_IMAGE_TAG=$(compose_env_quote "$ONEUPTIME_AI_AGENT_IMAGE_TAG")
 LOG_LEVEL=$(compose_env_quote "$LOG_LEVEL")
 VMWARE_AGENT_CONTAINER_NAME=$(compose_env_quote "$VMWARE_AGENT_CONTAINER_NAME")
 VMWARE_AI_AGENT_CONTAINER_NAME=$(compose_env_quote "$VMWARE_AI_AGENT_CONTAINER_NAME")
@@ -693,7 +729,7 @@ cd "$INSTALL_DIR"
 # Compose gives variables in its environment precedence over .env: hand it
 # none of the containers' names, so this start names them as every later
 # `docker compose up` (and the systemd unit) will: from .env alone.
-export -n ONEUPTIME_INGESTION_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY VMWARE_AGENT_CONTAINER_NAME VMWARE_AI_AGENT_CONTAINER_NAME
+export -n ONEUPTIME_INGESTION_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY ONEUPTIME_AI_AGENT_IMAGE_TAG VMWARE_AGENT_CONTAINER_NAME VMWARE_AI_AGENT_CONTAINER_NAME
 # --force-recreate, because running this again on an installed agent is how
 # it picks up new files: Compose recreates a running container only when its
 # service definition or environment changed, never for a new

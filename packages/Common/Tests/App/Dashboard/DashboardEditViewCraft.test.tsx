@@ -59,8 +59,12 @@ import DashboardViewer from "../../../../App/FeatureSet/Dashboard/src/Components
 
 jest.setTimeout(120000);
 
-const mockGetItem: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const mockUpdateById: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const mockGetItem: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const mockUpdateById: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("../../../UI/Utils/Permission", () => {
   return {

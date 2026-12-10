@@ -13,6 +13,9 @@ export const INSERT_INCIDENT_TIMELINE: string = translationKey(
 );
 export const COPY_AS_MARKDOWN: string = translationKey("Copy as Markdown");
 export const DOWNLOAD_MARKDOWN: string = translationKey("Download Markdown");
+export const PRINT_OR_SAVE_AS_PDF: string = translationKey(
+  "Print or Save as PDF",
+);
 export const POSTMORTEM_MORE_OPTIONS: string = translationKey(
   "More postmortem options",
 );
@@ -36,6 +39,11 @@ export interface ComponentProps {
   onOpenHistory?: (() => void) | undefined;
   onCopyMarkdown?: (() => void) | undefined;
   onDownloadMarkdown?: (() => void) | undefined;
+  /*
+   * The postmortem alone, printed, or saved as a PDF from the print dialog
+   * (#13585), for anyone who reads it.
+   */
+  onPrint?: (() => void) | undefined;
   /*
    * An incident's postmortem written full screen (#12705): Full Screen, or
    * Exit Full Screen while it is, in words - beside the card's square Full
@@ -76,11 +84,11 @@ export const hasPostmortemMoreMenuItems: (data: {
  * (#12072): its Version History, Insert Incident Timeline, Apply Template once the project has
  * a template and Generate with AI while AI is on - the two replace what it
  * says, after asking, which a written postmortem rarely needs, so they are
- * folded away - and Copy and Download as Markdown, for anyone who reads
- * it - then Full Screen, or Exit Full Screen (#12705). On an episode's,
- * beside Edit Postmortem: Apply Template and Generate with AI, which open
- * its editor. Locked, with the reason, for someone who may not write the
- * postmortem.
+ * folded away - Copy and Download as Markdown, and Print or Save as PDF
+ * (#13585), for anyone who reads it - then Full Screen, or Exit Full Screen
+ * (#12705). On an episode's, beside Edit Postmortem: Apply Template and
+ * Generate with AI, which open its editor. Locked, with the reason, for
+ * someone who may not write the postmortem.
  */
 const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -88,6 +96,7 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   const hasExport: boolean = Boolean(
     props.onCopyMarkdown ||
       props.onDownloadMarkdown ||
+      props.onPrint ||
       props.onOpenHistory ||
       props.onToggleFullScreen,
   );
@@ -174,6 +183,18 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
         icon={IconProp.Download}
         dataTestId="postmortem-download-markdown"
         onClick={props.onDownloadMarkdown}
+      />,
+    );
+  }
+
+  if (props.onPrint) {
+    items.push(
+      <MoreMenuItem
+        key="print"
+        text={PRINT_OR_SAVE_AS_PDF}
+        icon={IconProp.Printer}
+        dataTestId="postmortem-print"
+        onClick={props.onPrint}
       />,
     );
   }

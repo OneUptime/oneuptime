@@ -62,7 +62,7 @@ For å skrive uten noe annet på skjermen klikker du på **Fullskjerm**, den kva
 
 Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranalysen på en bred skjerm og ellers under den, viser de åpne trådene: først de som gjelder ord i etteranalysen, i den rekkefølgen ordene kommer, deretter de som gjelder hele etteranalysen. Panelet vises mens det finnes åpne tråder, og knappen med antallet deres i kortets overskrift, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
 
-- For å kommentere noen ord merker du dem og klikker på **Kommentar** i menyen over dem. Ordene forblir uthevet mens tråden er åpen: klikk på dem for å åpne tråden, eller klikk på trådens sitat av dem for å finne dem.
+- For å kommentere noen ord merker du dem og klikker på **Kommentar** i menyen over dem. Ordene forblir uthevet mens tråden er åpen: klikk på dem for å åpne tråden, eller klikk på tråden for å finne dem: de kommer til syne og lyser opp et øyeblikk.
 - For å kommentere hele etteranalysen klikker du på **Kommenter etteranalysen**, plussknappen øverst i **Kommentarer**. På en etteranalyse som ingen har kommentert ennå, åpner **Vis kommentarer** panelet **Kommentarer** med feltet for den første kommentaren.
 - **Svar** under en tråd svarer på den, og **Løs**, haken på trådens første kommentar, lukker den. **Vis løste tråder** viser de lukkede, hver med hvem som løste den, og **Gjenåpne**, der **Løs** var, åpner en igjen.
 - I menyen **⋯** for en kommentar kan forfatteren redigere den med **Rediger**, og forfatteren, en Prosjekteier eller en Prosjektadministrator kan slette den med **Slett**. Sletter du kommentaren som starter en tråd, slettes også svarene på den.
@@ -85,7 +85,7 @@ For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en
 
 Klikk på en versjon for å lese den: **Endringer siden da** viser linjene som er lagt til og fjernet siden, og **Slik den lød** viser versjonen slik den var. **Gjenopprett denne versjonen** får etteranalysen til å lyde slik den gjorde, for alle som skriver den. Det den sa rett før, tas først vare på som en versjon, så en gjenoppretting kan også angres.
 
-For å bruke etteranalysen et annet sted åpner du den samme menyen **⋯**: **Kopier som Markdown** kopierer den slik den lyder nå, og **Last ned Markdown** lagrer den som en fil oppkalt etter hendelsen, for eksempel `incident-42-postmortem.md`. Alle som kan lese etteranalysen, kan gjøre begge deler.
+For å bruke etteranalysen et annet sted åpner du den samme menyen **⋯**: **Kopier som Markdown** kopierer den slik den lyder nå, **Last ned Markdown** lagrer den som en fil oppkalt etter hendelsen, for eksempel `incident-42-postmortem.md`, og **Skriv ut eller lagre som PDF** åpner nettleserens utskriftsdialog, der du kan skrive den ut eller lagre den som PDF. Bare etteranalysen skrives ut: hendelsens navn og fakta den er skrevet ut fra, deretter det den sier, uten kommentarene. Skriver du ut siden fra nettleseren med Ctrl+P (⌘P på en Mac), skrives det samme ut. Alle som kan lese etteranalysen, kan gjøre alle tre.
 
 Å lagre en versjon krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Create Postmortem Version, og å gjenopprette en krever i tillegg at man kan skrive etteranalysen. Å lese versjoner krever det samme som å lese hendelsen. En versjon endres aldri, og bare Prosjekteiere og Prosjektadministratorer kan slette en, via API-et.
 

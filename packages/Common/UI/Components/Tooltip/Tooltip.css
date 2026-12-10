@@ -21,6 +21,17 @@
 }
 
 /*
+ * And one its owner hides, still open and placed (LayeredPopover's
+ * isHidden): the editor's "/" and "@" lists while their words are out of
+ * sight (#13602). The layer's own element, so nothing of it - not its
+ * empty box either - is left over what is under it.
+ */
+.layered-popover[data-layered-popover-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/*
  * Subtle directional entrance for menus and panels on the tooltip layer.
  * Animate the portalled child rather than `.layered-popover` itself so Popper's
  * inline `transform: translate3d(...)` positioning is untouched, and omit
