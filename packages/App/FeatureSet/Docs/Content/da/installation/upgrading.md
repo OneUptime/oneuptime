@@ -145,10 +145,9 @@ Også en mindre version kan have bagudinkompatible ændringer, ikke kun en hoved
 | Hvor | Hvornår | Læses fra |
 | --- | --- | --- |
 | `npm run update` | Før den tager backup af noget, henter et image eller flytter denne mappes filer. Ved en terminal spørger den, om den skal fortsætte, og `n` stopper den, uden at noget er ændret. Er der ingen ved terminalen, fortsætter den. | Listen, som den udgivelse, den opdaterer til, leveres med |
-| `helm upgrade` | I de noter, Helm skriver ud i slutningen af opgraderingen. `helm upgrade --dry-run=server` med de samme værdier skriver dem ud, før noget ændres. | Listen, chartet leveres med, fra den udgivelse, appen kørte |
 | Udgavemærket og OneUptime-tilstand i Admin-dashboardet | Mens en nyere udgivelse er ude | Hver udgivelses noter på GitHub, som det daglige [opdateringstjek](/docs/self-hosted/update-checks) læser dem |
 
-`npm run update` og `helm upgrade` behøver ingen forbindelse til GitHub. Disse lister er nye: når du opdaterer fra en udgivelse, der ikke skriver dem ud, så læs noterne for hver udgivelse imellem på [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` behøver ingen forbindelse til GitHub. Når du opgraderer med Helm, eller opdaterer fra en udgivelse, der ikke skriver denne liste ud, så læs noterne for hver udgivelse imellem på [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Indstillinger, hvis standardværdi er ændret
 

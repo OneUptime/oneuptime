@@ -145,10 +145,9 @@ Una versión menor también puede traer cambios incompatibles, no solo una versi
 | Dónde | Cuándo | Se leen de |
 | --- | --- | --- |
 | `npm run update` | Antes de hacer ninguna copia de seguridad, descargar una imagen o mover los archivos de esta carpeta. En una terminal pregunta si continuar, y `n` lo detiene sin cambiar nada. Sin nadie en la terminal, continúa. | La lista que incluye la versión a la que actualiza |
-| `helm upgrade` | En las notas que Helm imprime al final de la actualización. `helm upgrade --dry-run=server` con los mismos valores las imprime antes de que cambie nada. | La lista que incluye el chart, desde la versión que ejecutaba la aplicación |
 | La etiqueta de edición y Estado de OneUptime, en el panel de administración | Mientras haya una versión más reciente publicada | Las notas de cada versión en GitHub, tal como las lee la [comprobación de actualizaciones](/docs/self-hosted/update-checks) diaria |
 
-`npm run update` y `helm upgrade` no necesitan una ruta a GitHub. Estas listas son nuevas: cuando actualice desde una versión que no las imprime, lea las notas de cada versión intermedia en [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` no necesita una ruta a GitHub. Cuando actualice con Helm, o desde una versión que no imprime esta lista, lea las notas de cada versión intermedia en [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Ajustes cuyo valor predeterminado cambió
 

@@ -5,7 +5,7 @@
  * (HelmChart/Public/oneuptime/files/breaking-changes.json, #12885), as its
  * notes will list them. Run when a release is cut (RELEASING.md, "Bump the
  * version"): the list has to be in the release's commit, for npm run update
- * reads it from git and helm upgrade from the chart packaged from it.
+ * reads it from git.
  *
  * The release's own are read as Scripts/Release/GenerateReleaseNotes.js
  * reads them: the pull requests and the commits pushed straight to main

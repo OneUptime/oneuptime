@@ -96,11 +96,10 @@ files, and the list of breaking changes, nothing else.
 `WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
 list them, to the list every release ships
 (`HelmChart/Public/oneuptime/files/breaking-changes.json`): `npm run update`
-prints the ones between the release that runs and the new one, and so does
-`helm upgrade`, without asking GitHub. After a fix with a `!` lands on the
-release branch, run it again with `--to release-14.0.106` and commit the list.
-`Tests/Ops/BreakingChanges.test.js` fails while the list does not run through
-`VERSION`.
+prints the ones between the release that runs and the new one without asking
+GitHub. After a fix with a `!` lands on the release branch, run it again with
+`--to release-14.0.106` and commit the list. `Tests/Ops/BreakingChanges.test.js`
+fails while the list does not run through `VERSION`.
 
 ### 3. Push it and open the release pull request into `release`
 

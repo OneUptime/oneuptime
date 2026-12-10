@@ -127,8 +127,13 @@ const NOTES_WARNINGS = [
   [/^DEPRECATED VALUE: metalLb\.enabled/m, "deprecated-metallb-enabled"],
   [/^Note: image\.tag is /m, "image-tag-floating"],
   [/^HTTP\/2 is off for /m, "http2-off"],
-  [/^Note for GitOps /m, "generated-secrets-in-manifest"],
 ];
+
+/*
+ * Chart findings kept in <release>-chart-findings for OneUptime Health and
+ * diagnose.sh, but intentionally omitted from terminal output in NOTES.txt.
+ */
+const FINDINGS_ONLY = new Set(["generated-secrets-in-manifest"]);
 
 /*
  * The values each case renders with, and a finding it must have, so a case
@@ -435,7 +440,14 @@ describeWithHelm("the chart's findings", () => {
       });
 
       expect(ids).toContain(expected);
-      expect([...ids].sort()).toEqual([...idsOfNotes(notes)].sort());
+      expect(notes).not.toMatch(/^Note for GitOps /m);
+      expect(
+        ids
+          .filter((id) => {
+            return !FINDINGS_ONLY.has(id);
+          })
+          .sort(),
+      ).toEqual([...idsOfNotes(notes)].sort());
     },
     120000,
   );

@@ -145,10 +145,9 @@ npm run upgrade
 | 場所 | タイミング | 読み取る元 |
 | --- | --- | --- |
 | `npm run update` | 何かをバックアップする前、イメージを取得する前、このフォルダーのファイルを移動する前。ターミナルでは続行するかどうかを尋ね、`n` と答えると何も変更せずに止まります。ターミナルに誰もいない場合は続行します。 | 更新先のリリースに含まれる一覧 |
-| `helm upgrade` | アップグレードの最後に Helm が表示するノートの中。同じ値で `helm upgrade --dry-run=server` を実行すると、何かが変わる前に表示されます。 | チャートに含まれる一覧の、アプリが実行していたリリースから先の部分 |
 | 管理者ダッシュボードのエディションラベルと OneUptime のヘルス | 新しいリリースが出ている間 | 毎日の [アップデートの確認](/docs/self-hosted/update-checks) が読み取る、GitHub 上の各リリースのノート |
 
-`npm run update` と `helm upgrade` は、GitHub への経路を必要としません。これらの一覧は新しいものです: 一覧を表示しないリリースから更新する場合は、間にある各リリースのノートを [GitHub](https://github.com/OneUptime/oneuptime/releases) で読んでください。
+`npm run update` は GitHub への経路を必要としません。Helm でアップグレードする場合や、この一覧を表示しないリリースから更新する場合は、間にある各リリースのノートを [GitHub](https://github.com/OneUptime/oneuptime/releases) で読んでください。
 
 ### 既定値が変わった設定
 
