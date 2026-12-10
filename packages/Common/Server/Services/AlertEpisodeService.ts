@@ -119,6 +119,7 @@ import OnCallPoliciesExecutedEntry, {
   OnCallPoliciesExecutedRecord,
 } from "../Utils/OnCall/OnCallPoliciesExecutedEntry";
 import PagingLeftToJob from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
+import OnCallRulesPagingOfCreate from "../Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
 import StartingStageUtil, {
   StartingStage,
   StartingStageCarryForward,
@@ -915,6 +916,19 @@ export class Service extends ProjectReferencesService<Model> {
               );
             }
 
+            /*
+             * What they page, told to the episode's follow-up job before any
+             * page: a job that takes this step over from this server pages
+             * with it, rather than working the rules out again once the
+             * policies they added are on the episode - which would page a
+             * held one right away, and write their entry twice
+             * (OnCallRulesPagingOfCreate, #13626).
+             */
+            OnCallRulesPagingOfCreate.tellJob({
+              followUp: followUp,
+              paging: onCallRulesPaging,
+            });
+
             await OnCallPageTiming.runAsRecordIsCreated(
               { recordCreatedAt: createdItem.createdAt },
               (): Promise<void> => {
@@ -1233,6 +1247,12 @@ export class Service extends ProjectReferencesService<Model> {
    *   - its first state is written only when it has none;
    *   - the entry naming the alerts it was created with names those of
    *     them that are in it;
+   *   - its on-call rules page what they paged where it was made, when
+   *     that server told the job (OnCallRulesPagingOfCreate, #13626):
+   *     worked out again, they would find the policies they added on the
+   *     episode already, page one they held right away, and write their
+   *     entry twice. They are worked out only when nothing was kept, and
+   *     what they page is kept for a later run;
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
    *     failed paging step is not done: it throws, and the job runs again
@@ -1422,25 +1442,40 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Its on-call rules first, which say what it pages, then the pages, as
-     * where it was made: one step, so a later run of the job works out the
-     * rules' paging again. The pages are not caught: a paging step that
-     * fails throws, and the job runs again from it, paging only what has
-     * not run.
+     * where it was made, in one step. The pages are not caught: a paging
+     * step that fails throws, and the job runs again from it, paging only
+     * what has not run.
+     *
+     * What the rules page is what they paged where it was made, when that
+     * server got as far as them and told the job - or as an earlier run of
+     * this job worked it out. Worked out again, they would find the policies
+     * they added on the episode already: one they held until working hours
+     * would page right away, and their entry would be written twice. So they
+     * are worked out only when nothing was kept, and what they page is kept
+     * (OnCallRulesPagingOfCreate, #13626).
      */
     await steps.run(EpisodeCreatedStep.Paging, async () => {
-      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+      const onCallRulesPaging: OnCallRulesPaging =
+        await OnCallRulesPagingOfCreate.getForTakeOver({
+          steps: steps,
+          record: createdItem,
+          workOut: async (): Promise<OnCallRulesPaging> => {
+            try {
+              return (
+                (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+                  createdItem,
+                )) || getNoOnCallRulesPaging()
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert episode on-call rules failed in AlertEpisodeService.takeOverCreated: ${error}`,
+                logAttributes,
+              );
 
-      try {
-        onCallRulesPaging =
-          (await AlertEpisodeOnCallRuleEngineService.applyRulesToEpisode(
-            createdItem,
-          )) || onCallRulesPaging;
-      } catch (error) {
-        logger.error(
-          `Apply alert episode on-call rules failed in AlertEpisodeService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
-      }
+              return getNoOnCallRulesPaging();
+            }
+          },
+        });
 
       await OnCallPageTiming.runAsRecordIsCreated(
         { recordCreatedAt: createdItem.createdAt },

@@ -215,6 +215,8 @@ interface Queued {
   handOver: ReturnType<typeof jest.fn>;
   // The first steps the create left to the job, with what each needs (#13595).
   left: JSONObject;
+  // What the create told the job of its first steps, call by call (#13626).
+  told: Array<CreatedFollowUpProgress>;
   // The context the create queued its job with, as Valkey hands it back.
   context: () => JSONObject;
   begin: SpyInstance<typeof RecordCreatedFollowUp.begin>;
@@ -223,6 +225,7 @@ interface Queued {
 // The create queues its job, which answers the hand-over with `result`.
 function queued(result: HandOverResult, done?: () => void): Queued {
   const left: JSONObject = {};
+  const told: Array<CreatedFollowUpProgress> = [];
 
   const handOver: ReturnType<typeof jest.fn> = jest.fn(
     async (): Promise<HandOverResult> => {
@@ -243,11 +246,17 @@ function queued(result: HandOverResult, done?: () => void): Queued {
         steps.push(`left to its job: ${name}`);
         left[name] = JSON.parse(JSON.stringify(values));
       },
+      saveFirstStepsProgress: async (
+        progress: CreatedFollowUpProgress,
+      ): Promise<void> => {
+        told.push(JSON.parse(JSON.stringify(progress)));
+      },
     } as unknown as RecordCreatedFollowUpHandle);
 
   return {
     handOver,
     left,
+    told,
     begin,
     context: (): JSONObject => {
       return JSON.parse(
