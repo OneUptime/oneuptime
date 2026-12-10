@@ -37,12 +37,13 @@
  * A box read in the page is one too (#13566): an evaluate whose function
  * returns an element's getBoundingClientRect(), or an object that holds
  * where it is drawn - its x, y, left, top, right or bottom, alone or in a sum
- * - such as MonitorOverview's documentBox, which adds the scroll to them.
- * That documentBox read the hero's target and its pulse apart while the side
- * menu eased its width, and failed 49 runs in 100 (#13546). A function run in
- * the page that returns something else - a number such as its top, a string,
- * a style that holds the element's height - is not one. Every spec is read,
- * not only those that call boundingBox().
+ * - such as MonitorOverview's documentBox, which adds the scroll to them, or
+ * an object of nothing but its coordinates, its width and height alone. That
+ * documentBox read the hero's target and its pulse apart while the side menu
+ * eased its width, and failed 49 runs in 100 (#13546). A function run in the
+ * page that returns something else - a number such as its top, a string, a
+ * style that holds the element's height beside its colours - is not one.
+ * Every spec is read, not only those that call boundingBox().
  */
 
 const fs = require("fs");
@@ -139,8 +140,9 @@ function isRectRead(node) {
   );
 }
 
-// What of a rect says where it is drawn, rather than how big it is.
+// What of a rect says where it is drawn; and all it says, how big too.
 const POSITIONS = new Set(["x", "y", "left", "top", "right", "bottom"]);
+const COORDINATES = new Set([...POSITIONS, "width", "height"]);
 const ARITHMETIC = new Set([
   ts.SyntaxKind.PlusToken,
   ts.SyntaxKind.MinusToken,
@@ -152,9 +154,10 @@ const pageBoxReads = new WeakMap();
 /*
  * Whether a function a spec runs in the page (with evaluate) returns a box it
  * reads there: a getBoundingClientRect(), or an object that holds one of its
- * positions (`{ x: rect.left + window.scrollX, ... }`), through the names and
- * the functions it declares. A number (`rect.top`), a string or a style that
- * holds only the element's height is not one.
+ * positions (`{ x: rect.left + window.scrollX, ... }`) or nothing but its
+ * coordinates (`{ width: rect.width, height: rect.height }`), through the
+ * names and the functions it declares. A number (`rect.top`), a string or a
+ * style that holds the element's height beside its colours is not one.
  */
 function returnsBoxReadInThePage(fn) {
   if (pageBoxReads.has(fn)) {
@@ -186,27 +189,31 @@ function returnsBoxReadInThePage(fn) {
   declare(fn);
 
   const boxes = new Set();
-  const positions = new Set();
+  // The names bound to a rect's positions, and to any of its coordinates.
+  const named = new Map([
+    [POSITIONS, new Set()],
+    [COORDINATES, new Set()],
+  ]);
   const boxFunctions = new Set();
 
-  // `rect.left`, or a sum of it: `rect.top + window.scrollY`.
-  const isPosition = (node) => {
+  // Of `keys`, `rect.left`, or a sum of it: `rect.top + window.scrollY`.
+  const isCoordinate = (node, keys) => {
     const value = unwrap(node);
 
     if (ts.isPropertyAccessExpression(value)) {
-      return POSITIONS.has(value.name.text) && isBox(value.expression);
+      return keys.has(value.name.text) && isBox(value.expression);
     }
     if (ts.isIdentifier(value)) {
-      return positions.has(value.text);
+      return named.get(keys).has(value.text);
     }
     if (ts.isBinaryExpression(value)) {
       return (
         ARITHMETIC.has(value.operatorToken.kind) &&
-        (isPosition(value.left) || isPosition(value.right))
+        (isCoordinate(value.left, keys) || isCoordinate(value.right, keys))
       );
     }
     if (ts.isPrefixUnaryExpression(value)) {
-      return isPosition(value.operand);
+      return isCoordinate(value.operand, keys);
     }
     if (
       ts.isCallExpression(value) &&
@@ -214,7 +221,9 @@ function returnsBoxReadInThePage(fn) {
       ts.isIdentifier(value.expression.expression) &&
       value.expression.expression.text === "Math"
     ) {
-      return value.arguments.some(isPosition);
+      return value.arguments.some((argument) => {
+        return isCoordinate(argument, keys);
+      });
     }
     return false;
   };
@@ -250,16 +259,31 @@ function returnsBoxReadInThePage(fn) {
     ) {
       return isBox(value.left) || isBox(value.right);
     }
+    /*
+     * An object that holds where it is drawn, or one of nothing but its
+     * coordinates. A style that holds its height beside its colours is not
+     * a box.
+     */
     if (ts.isObjectLiteralExpression(value)) {
-      return value.properties.some((property) => {
+      const holds = (property, keys) => {
         if (ts.isPropertyAssignment(property)) {
-          return isPosition(property.initializer);
+          return isCoordinate(property.initializer, keys);
         }
         if (ts.isShorthandPropertyAssignment(property)) {
-          return positions.has(property.name.text);
+          return named.get(keys).has(property.name.text);
         }
         return ts.isSpreadAssignment(property) && isBox(property.expression);
-      });
+      };
+
+      return (
+        value.properties.some((property) => {
+          return holds(property, POSITIONS);
+        }) ||
+        (value.properties.length > 0 &&
+          value.properties.every((property) => {
+            return holds(property, COORDINATES);
+          }))
+      );
     }
     return false;
   };
@@ -289,9 +313,11 @@ function returnsBoxReadInThePage(fn) {
         boxes.add(name);
         grew = true;
       }
-      if (!positions.has(name) && isPosition(initializer)) {
-        positions.add(name);
-        grew = true;
+      for (const [keys, names] of named) {
+        if (!names.has(name) && isCoordinate(initializer, keys)) {
+          names.add(name);
+          grew = true;
+        }
       }
     }
     for (const [name, declared] of own) {
@@ -721,6 +747,11 @@ describe("the reader of box reads", () => {
         "      width: element.clientWidth - padding,",
         "    };",
         "  });",
+        "  // How big it is drawn, and nothing else: a box too.",
+        "  const size = await dialog.evaluate((element: Element) => {",
+        "    const rect: DOMRect = element.getBoundingClientRect();",
+        "    return { width: rect.width, height: Math.round(rect.height) };",
+        "  });",
         "});",
       ].join("\n"),
     );
@@ -738,7 +769,11 @@ describe("the reader of box reads", () => {
         line: 35,
         names: ["documentBox(menu)", "card.evaluate(...)"],
       },
-      { kind: "run", line: 39, names: ["header", "main", "content"] },
+      {
+        kind: "run",
+        line: 39,
+        names: ["header", "main", "content", "size"],
+      },
     ]);
   });
 
