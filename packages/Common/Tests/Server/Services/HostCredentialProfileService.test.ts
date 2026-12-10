@@ -1,9 +1,13 @@
 import Host from "../../../Models/DatabaseModels/Host";
-import HostCredentialProfile from "../../../Models/DatabaseModels/HostCredentialProfile";
+import HostCredentialProfile, {
+  HOST_CREDENTIAL_PROFILE_BOOKKEEPING_COLUMNS,
+} from "../../../Models/DatabaseModels/HostCredentialProfile";
 import HostCredentialProfileService from "../../../Server/Services/HostCredentialProfileService";
 import HostService from "../../../Server/Services/HostService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
+import { OnUpdate } from "../../../Server/Types/Database/Hooks";
+import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
 import HostCollectionProtocol from "../../../Types/HostCollection/HostCollectionProtocol";
 import HostCollectionStatus from "../../../Types/HostCollection/HostCollectionStatus";
@@ -178,5 +182,124 @@ describe("HostCredentialProfileService", () => {
       probeId,
       ProbePendingWorkFeature.HostCollection,
     );
+  });
+});
+
+/*
+ * HookFreeWritesAreRecorded decides the profile's write round the hooks
+ * after an update as following from the person's update (#13621): the scan
+ * cannot read the columns it builds. They are held here instead - only
+ * those the profile's audit configuration ignores, whether each secret is
+ * set and when the credentials last changed - and, for a host that halted
+ * on the old credentials, only OneUptime's scheduling columns of the host.
+ */
+describe("HostCredentialProfileService: what an update writes round the hooks is never what an audit entry holds", () => {
+  const projectId: ObjectID = ObjectID.generate();
+  const profileId: ObjectID = ObjectID.generate();
+  const hostId: ObjectID = ObjectID.generate();
+  const probeId: ObjectID = ObjectID.generate();
+
+  type Writes = Array<Record<string, unknown>>;
+
+  type ServiceInternals = {
+    onBeforeUpdate: (
+      updateBy: UpdateBy<HostCredentialProfile>,
+    ) => Promise<OnUpdate<HostCredentialProfile>>;
+    onUpdateSuccess: (
+      onUpdate: OnUpdate<HostCredentialProfile>,
+      updatedItemIds: Array<ObjectID>,
+    ) => Promise<unknown>;
+  };
+
+  type HookFreeWriter = {
+    updateColumnsByIdWithoutHooks: (input: {
+      data: Record<string, unknown>;
+    }) => Promise<void>;
+  };
+
+  // The service's hook-free writes, each one's data.
+  function captureWrites(service: unknown): Writes {
+    const writes: Writes = [];
+
+    jest
+      .spyOn(service as HookFreeWriter, "updateColumnsByIdWithoutHooks")
+      .mockImplementation(
+        async (input: { data: Record<string, unknown> }): Promise<void> => {
+          writes.push(input.data);
+        },
+      );
+
+    return writes;
+  }
+
+  function untracked(
+    columns: Array<string>,
+    model: Host | HostCredentialProfile,
+  ): Array<string> {
+    const ignored: ReadonlySet<string> = new Set<string>(
+      model.enableAuditLogOn?.ignoreColumns || [],
+    );
+
+    return columns.filter((column: string): boolean => {
+      return !ignored.has(column);
+    });
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a person's change of a profile's password", async () => {
+    const saved: HostCredentialProfile = new HostCredentialProfile(profileId);
+    saved.projectId = projectId;
+    saved.protocol = HostCollectionProtocol.SSH;
+    saved.authMethod = HostCredentialAuthMethod.SshPassword;
+    saved.username = "monitor";
+    saved.isPasswordSet = true;
+
+    jest
+      .spyOn(HostCredentialProfileService, "findBy")
+      .mockResolvedValue([saved]);
+    jest.spyOn(HostService, "findBy").mockResolvedValue([
+      {
+        id: hostId,
+        _id: hostId.toString(),
+        collectionProbeId: probeId,
+        collectionSettingsVersion: 5,
+      } as Host,
+    ]);
+    jest
+      .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+      .mockImplementation((): void => {
+        // The probe is not asked here.
+      });
+
+    const profileWrites: Writes = captureWrites(HostCredentialProfileService);
+    const hostWrites: Writes = captureWrites(HostService);
+
+    const internals: ServiceInternals =
+      HostCredentialProfileService as unknown as ServiceInternals;
+
+    const onUpdate: OnUpdate<HostCredentialProfile> =
+      await internals.onBeforeUpdate({
+        query: { _id: profileId.toString() },
+        data: { password: "rotated-password" },
+        limit: 1,
+        skip: 0,
+        props: { tenantId: projectId },
+      } as unknown as UpdateBy<HostCredentialProfile>);
+
+    await internals.onUpdateSuccess(onUpdate, [profileId]);
+
+    expect(profileWrites).toHaveLength(1);
+    expect(Object.keys(profileWrites[0]!).sort()).toEqual(
+      [...HOST_CREDENTIAL_PROFILE_BOOKKEEPING_COLUMNS].sort(),
+    );
+    expect(
+      untracked(Object.keys(profileWrites[0]!), new HostCredentialProfile()),
+    ).toEqual([]);
+
+    expect(hostWrites).toHaveLength(1);
+    expect(untracked(Object.keys(hostWrites[0]!), new Host())).toEqual([]);
   });
 });

@@ -395,8 +395,28 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Services/HolidayService.ts": {
     "(module) Holiday": Why.Reported,
   },
+  /*
+   * A credential profile's presence flags - whether each secret is set -
+   * and when its credentials last changed (#13586): the columns its audit
+   * configuration ignores (HOST_CREDENTIAL_PROFILE_BOOKKEEPING_COLUMNS),
+   * stamped after a person's update of the profile, which goes through the
+   * hooks and is recorded there, but for the secrets themselves, which
+   * nobody may read and no entry holds.
+   */
+  "packages/Common/Server/Services/HostCredentialProfileService.ts": {
+    "Service.onUpdateSuccess HostCredentialProfile": Why.FollowOn,
+  },
   "packages/Common/Server/Services/HostService.ts": {
     "Service.attachLabels Host": Why.Reported,
+    /*
+     * A host's probe collection scheduled again after a person changed its
+     * probe settings (#13586): Pending, its error and claim cleared, due
+     * now, its settings version moved on so a report begun before the
+     * change cannot stand over it - or, back on its collector, its probe
+     * scheduling cleared. OneUptime's own columns, which no entry holds,
+     * beside the settings change the audit log records.
+     */
+    "Service.onUpdateSuccess Host": Why.FollowOn,
   },
   "packages/Common/Server/Services/IncidentCustomFieldService.ts": {
     "Service.moveValuesOfRenamedFields IncidentCustomField": Why.FollowOn,
@@ -852,6 +872,24 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
    */
   "packages/Common/Server/Utils/Host/NonHostTelemetryHostRepair.ts": {
     "NonHostTelemetryHostRepair.repairOne Host": Why.Migration,
+  },
+  /*
+   * Agentless host monitoring's store (#13586), handed the hosts' service,
+   * so the scan cannot tell the table: each writes only columns no entry of
+   * a host holds - OneUptime's scheduling, and what a probe reports.
+   */
+  "packages/Common/Server/Utils/HostCollection/HostProbeCollectionStore.ts": {
+    // A claimed host with no credential profile it can use, set aside and its claim let go.
+    "HostProbeCollectionStore.claimDueHosts *": Why.Bookkeeping,
+    // What a probe found when it polled a host, as VMware's.
+    "HostProbeCollectionStore.recordCollectionReport *": Why.Reported,
+    /*
+     * A halted host's polling made due again, for the Try again a host's
+     * page is to offer: its error and claim cleared, its settings version
+     * moved on. As a database's Collect now and a collector card's Try
+     * again, it changes no setting anybody made, and no entry holds it.
+     */
+    "HostProbeCollectionStore.retryHostCollection *": Why.Bookkeeping,
   },
   "packages/Common/Server/Utils/HostCollector/HostCollectorAgent.ts": {
     "HostCollectorAgent.respondToMessage Host": Why.Reported,

@@ -486,6 +486,45 @@ describe("HostCollectionRules: the collection probe a write names is the host's 
     expect(named[0]?.probeId).toBeNull();
   });
 
+  /*
+   * HookFreeWritesAreRecorded decides HostService's write of these fields
+   * round the hooks, after a person's change of a host's probe settings, as
+   * following from that change (#13621): the scan cannot read the columns
+   * they build. They are held here instead: only columns the audit log
+   * ignores on a host, OneUptime's own.
+   */
+  test.each([
+    ["back on its collector", { switchedToCollector: true }],
+    ["moved to another address", { isAddressChanged: true }],
+    ["with other settings changed", {}],
+  ])(
+    "what a host's settings change schedules (%s) is never what an audit entry holds",
+    (_change: string, change: Partial<HostCollectionWriteChange>) => {
+      const ignored: ReadonlySet<string> = new Set<string>(
+        new Host().enableAuditLogOn?.ignoreColumns || [],
+      );
+
+      const fields: Record<string, unknown> =
+        HostCollectionRules.buildPostUpdateServerFields({
+          hostId: HOST_ID,
+          projectId: PROJECT_ID,
+          probeId: PROBE_ID,
+          switchedToCollector: false,
+          isProbeCollectionChanged: true,
+          isAddressChanged: false,
+          nextSettingsVersion: 3,
+          ...change,
+        });
+
+      expect(Object.keys(fields).length).toBeGreaterThan(0);
+      expect(
+        Object.keys(fields).filter((column: string): boolean => {
+          return !ignored.has(column);
+        }),
+      ).toEqual([]);
+    },
+  );
+
   test("HostService leaves only the collection probe to these rules", () => {
     expect(
       (
