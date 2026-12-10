@@ -69972,5 +69972,13 @@
   "In an episode": "In een episode",
   "Not in an episode": "Niet in een episode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} statuswijzigingen in de afgelopen {{minutes}} minuten",
-  "Configure flapping protection": "Flapperbescherming configureren"
+  "Configure flapping protection": "Flapperbescherming configureren",
+  "Enable Flapping Detection": "Flapperdetectie inschakelen",
+  "Flapping Cooldown (Minutes)": "Flapper-afkoeltijd (minuten)",
+  "Flapping Detected At": "Flapperen gedetecteerd op",
+  "Flapping Resolved At": "Flapperen opgelost op",
+  "Flapping Window (Minutes)": "Flappervenster (minuten)",
+  "Is Flapping?": "Flapperend?",
+  "Notify On Episode Only": "Alleen melden op de episode",
+  "Reopen Count": "Aantal heropeningen"
 }

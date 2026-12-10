@@ -69972,5 +69972,13 @@
   "In an episode": "I en episode",
   "Not in an episode": "Ikke i en episode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} statusendringer de siste {{minutes}} minuttene",
-  "Configure flapping protection": "Konfigurer flapping-beskyttelse"
+  "Configure flapping protection": "Konfigurer flapping-beskyttelse",
+  "Enable Flapping Detection": "Aktiver oppdagelse av flapping",
+  "Flapping Cooldown (Minutes)": "Flapping-nedkjøling (minutter)",
+  "Flapping Detected At": "Flapping oppdaget den",
+  "Flapping Resolved At": "Flapping løst den",
+  "Flapping Window (Minutes)": "Flapping-vindu (minutter)",
+  "Is Flapping?": "Flapper?",
+  "Notify On Episode Only": "Varsle kun på episoden",
+  "Reopen Count": "Antall gjenåpninger"
 }

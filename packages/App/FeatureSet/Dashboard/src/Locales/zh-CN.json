@@ -69972,5 +69972,13 @@
   "In an episode": "已归入片段",
   "Not in an episode": "未归入片段",
   "{{count}} status changes in the last {{minutes}} minutes": "过去 {{minutes}} 分钟内状态变更 {{count}} 次",
-  "Configure flapping protection": "配置抖动保护"
+  "Configure flapping protection": "配置抖动保护",
+  "Enable Flapping Detection": "启用抖动检测",
+  "Flapping Cooldown (Minutes)": "抖动冷却时间（分钟）",
+  "Flapping Detected At": "抖动检测时间",
+  "Flapping Resolved At": "抖动解除时间",
+  "Flapping Window (Minutes)": "抖动检测窗口（分钟）",
+  "Is Flapping?": "是否抖动？",
+  "Notify On Episode Only": "仅按片段通知",
+  "Reopen Count": "重新打开次数"
 }

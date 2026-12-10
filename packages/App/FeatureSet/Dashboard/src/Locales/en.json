@@ -69972,5 +69972,13 @@
   "In an episode": "In an episode",
   "Not in an episode": "Not in an episode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} status changes in the last {{minutes}} minutes",
-  "Configure flapping protection": "Configure flapping protection"
+  "Configure flapping protection": "Configure flapping protection",
+  "Enable Flapping Detection": "Enable Flapping Detection",
+  "Flapping Cooldown (Minutes)": "Flapping Cooldown (Minutes)",
+  "Flapping Detected At": "Flapping Detected At",
+  "Flapping Resolved At": "Flapping Resolved At",
+  "Flapping Window (Minutes)": "Flapping Window (Minutes)",
+  "Is Flapping?": "Is Flapping?",
+  "Notify On Episode Only": "Notify On Episode Only",
+  "Reopen Count": "Reopen Count"
 }

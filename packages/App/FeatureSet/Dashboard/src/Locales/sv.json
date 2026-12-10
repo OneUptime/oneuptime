@@ -69972,5 +69972,13 @@
   "In an episode": "I en episod",
   "Not in an episode": "Inte i en episod",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} statusändringar under de senaste {{minutes}} minuterna",
-  "Configure flapping protection": "Konfigurera fladderskydd"
+  "Configure flapping protection": "Konfigurera fladderskydd",
+  "Enable Flapping Detection": "Aktivera upptäckt av fladder",
+  "Flapping Cooldown (Minutes)": "Nedkylningstid för fladder (minuter)",
+  "Flapping Detected At": "Fladder upptäckt den",
+  "Flapping Resolved At": "Fladder löst den",
+  "Flapping Window (Minutes)": "Fladderfönster (minuter)",
+  "Is Flapping?": "Fladdrar?",
+  "Notify On Episode Only": "Avisera endast om episoden",
+  "Reopen Count": "Antal återöppningar"
 }

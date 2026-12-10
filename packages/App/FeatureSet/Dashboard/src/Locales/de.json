@@ -69972,5 +69972,13 @@
   "In an episode": "In einer Episode",
   "Not in an episode": "Nicht in einer Episode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} Statusänderungen in den letzten {{minutes}} Minuten",
-  "Configure flapping protection": "Flapping-Schutz konfigurieren"
+  "Configure flapping protection": "Flapping-Schutz konfigurieren",
+  "Enable Flapping Detection": "Flapping-Erkennung aktivieren",
+  "Flapping Cooldown (Minutes)": "Flapping-Abklingzeit (Minuten)",
+  "Flapping Detected At": "Flapping erkannt am",
+  "Flapping Resolved At": "Flapping behoben am",
+  "Flapping Window (Minutes)": "Flapping-Zeitfenster (Minuten)",
+  "Is Flapping?": "Flappend?",
+  "Notify On Episode Only": "Nur bei Episode benachrichtigen",
+  "Reopen Count": "Anzahl der Wiederöffnungen"
 }

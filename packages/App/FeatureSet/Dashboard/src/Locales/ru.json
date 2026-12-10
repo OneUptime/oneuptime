@@ -69972,5 +69972,13 @@
   "In an episode": "В эпизоде",
   "Not in an episode": "Не в эпизоде",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} смен статуса за последние {{minutes}} мин.",
-  "Configure flapping protection": "Настроить защиту от флаппинга"
+  "Configure flapping protection": "Настроить защиту от флаппинга",
+  "Enable Flapping Detection": "Включить обнаружение флаппинга",
+  "Flapping Cooldown (Minutes)": "Период остывания флаппинга (минуты)",
+  "Flapping Detected At": "Время обнаружения флаппинга",
+  "Flapping Resolved At": "Время устранения флаппинга",
+  "Flapping Window (Minutes)": "Окно флаппинга (минуты)",
+  "Is Flapping?": "Флаппинг?",
+  "Notify On Episode Only": "Уведомлять только об эпизоде",
+  "Reopen Count": "Количество повторных открытий"
 }

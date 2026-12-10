@@ -69972,5 +69972,13 @@
   "In an episode": "已歸入片段",
   "Not in an episode": "未歸入片段",
   "{{count}} status changes in the last {{minutes}} minutes": "過去 {{minutes}} 分鐘內狀態變更 {{count}} 次",
-  "Configure flapping protection": "設定震盪保護"
+  "Configure flapping protection": "設定震盪保護",
+  "Enable Flapping Detection": "啟用震盪偵測",
+  "Flapping Cooldown (Minutes)": "震盪冷卻時間（分鐘）",
+  "Flapping Detected At": "震盪偵測時間",
+  "Flapping Resolved At": "震盪解除時間",
+  "Flapping Window (Minutes)": "震盪偵測視窗（分鐘）",
+  "Is Flapping?": "是否震盪？",
+  "Notify On Episode Only": "僅依片段通知",
+  "Reopen Count": "重新開啟次數"
 }

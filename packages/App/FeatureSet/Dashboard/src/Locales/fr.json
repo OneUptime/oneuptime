@@ -69972,5 +69972,13 @@
   "In an episode": "Dans un épisode",
   "Not in an episode": "Hors épisode",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} changements d'état au cours des {{minutes}} dernières minutes",
-  "Configure flapping protection": "Configurer la protection contre le battement"
+  "Configure flapping protection": "Configurer la protection contre le battement",
+  "Enable Flapping Detection": "Activer la détection du battement",
+  "Flapping Cooldown (Minutes)": "Refroidissement de battement (minutes)",
+  "Flapping Detected At": "Battement détecté le",
+  "Flapping Resolved At": "Battement résolu le",
+  "Flapping Window (Minutes)": "Fenêtre de battement (minutes)",
+  "Is Flapping?": "Instable ?",
+  "Notify On Episode Only": "Notifier uniquement sur l'épisode",
+  "Reopen Count": "Nombre de réouvertures"
 }

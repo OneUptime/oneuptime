@@ -69972,5 +69972,13 @@
   "In an episode": "In un episodio",
   "Not in an episode": "Non in un episodio",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} cambi di stato negli ultimi {{minutes}} minuti",
-  "Configure flapping protection": "Configura protezione anti-oscillazione"
+  "Configure flapping protection": "Configura protezione anti-oscillazione",
+  "Enable Flapping Detection": "Abilita il rilevamento delle oscillazioni",
+  "Flapping Cooldown (Minutes)": "Raffreddamento oscillazione (minuti)",
+  "Flapping Detected At": "Oscillazione rilevata il",
+  "Flapping Resolved At": "Oscillazione risolta il",
+  "Flapping Window (Minutes)": "Finestra di oscillazione (minuti)",
+  "Is Flapping?": "Oscillante?",
+  "Notify On Episode Only": "Notifica solo sull'episodio",
+  "Reopen Count": "Numero di riaperture"
 }

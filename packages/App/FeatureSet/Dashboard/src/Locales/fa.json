@@ -69972,5 +69972,13 @@
   "In an episode": "در یک اپیزود",
   "Not in an episode": "خارج از اپیزود",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} تغییر وضعیت در {{minutes}} دقیقه گذشته",
-  "Configure flapping protection": "تنظیم محافظت در برابر نوسان"
+  "Configure flapping protection": "تنظیم محافظت در برابر نوسان",
+  "Enable Flapping Detection": "فعال کردن تشخیص نوسان",
+  "Flapping Cooldown (Minutes)": "دوره آرام‌سازی نوسان (دقیقه)",
+  "Flapping Detected At": "زمان تشخیص نوسان",
+  "Flapping Resolved At": "زمان برطرف شدن نوسان",
+  "Flapping Window (Minutes)": "بازه نوسان (دقیقه)",
+  "Is Flapping?": "در حال نوسان است؟",
+  "Notify On Episode Only": "اعلان فقط روی اپیزود",
+  "Reopen Count": "تعداد بازگشایی‌ها"
 }

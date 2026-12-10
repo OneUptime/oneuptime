@@ -69972,5 +69972,13 @@
   "In an episode": "एपिसोड में",
   "Not in an episode": "एपिसोड में नहीं",
   "{{count}} status changes in the last {{minutes}} minutes": "पिछले {{minutes}} मिनट में {{count}} स्थिति परिवर्तन",
-  "Configure flapping protection": "फ्लैपिंग सुरक्षा कॉन्फ़िगर करें"
+  "Configure flapping protection": "फ्लैपिंग सुरक्षा कॉन्फ़िगर करें",
+  "Enable Flapping Detection": "फ्लैपिंग पहचान सक्षम करें",
+  "Flapping Cooldown (Minutes)": "फ्लैपिंग कूलडाउन (मिनट)",
+  "Flapping Detected At": "फ्लैपिंग पकड़े जाने का समय",
+  "Flapping Resolved At": "फ्लैपिंग हल होने का समय",
+  "Flapping Window (Minutes)": "फ्लैपिंग विंडो (मिनट)",
+  "Is Flapping?": "फ्लैपिंग हो रही है?",
+  "Notify On Episode Only": "केवल एपिसोड पर सूचित करें",
+  "Reopen Count": "फिर से खोलने की संख्या"
 }

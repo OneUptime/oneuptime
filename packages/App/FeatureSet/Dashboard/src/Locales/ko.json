@@ -69972,5 +69972,13 @@
   "In an episode": "에피소드에 포함됨",
   "Not in an episode": "에피소드에 없음",
   "{{count}} status changes in the last {{minutes}} minutes": "최근 {{minutes}}분 동안 상태 변경 {{count}}회",
-  "Configure flapping protection": "플래핑 보호 구성"
+  "Configure flapping protection": "플래핑 보호 구성",
+  "Enable Flapping Detection": "플래핑 감지 활성화",
+  "Flapping Cooldown (Minutes)": "플래핑 쿨다운(분)",
+  "Flapping Detected At": "플래핑 감지 시각",
+  "Flapping Resolved At": "플래핑 해소 시각",
+  "Flapping Window (Minutes)": "플래핑 기간(분)",
+  "Is Flapping?": "플래핑 여부",
+  "Notify On Episode Only": "에피소드로만 알림",
+  "Reopen Count": "다시 열린 횟수"
 }

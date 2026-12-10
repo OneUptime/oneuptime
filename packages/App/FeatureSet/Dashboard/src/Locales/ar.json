@@ -69972,5 +69972,13 @@
   "In an episode": "ضمن حلقة",
   "Not in an episode": "ليست ضمن حلقة",
   "{{count}} status changes in the last {{minutes}} minutes": "{{count}} تغييرات في الحالة خلال آخر {{minutes}} دقيقة",
-  "Configure flapping protection": "إعداد الحماية من التذبذب"
+  "Configure flapping protection": "إعداد الحماية من التذبذب",
+  "Enable Flapping Detection": "تفعيل اكتشاف التذبذب",
+  "Flapping Cooldown (Minutes)": "فترة تهدئة التذبذب (بالدقائق)",
+  "Flapping Detected At": "وقت اكتشاف التذبذب",
+  "Flapping Resolved At": "وقت انتهاء التذبذب",
+  "Flapping Window (Minutes)": "نافذة التذبذب (بالدقائق)",
+  "Is Flapping?": "هل هي متذبذبة؟",
+  "Notify On Episode Only": "الإشعار على الحلقة فقط",
+  "Reopen Count": "عدد مرات إعادة الفتح"
 }

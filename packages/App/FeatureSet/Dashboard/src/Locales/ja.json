@@ -69972,5 +69972,13 @@
   "In an episode": "エピソード内",
   "Not in an episode": "エピソード外",
   "{{count}} status changes in the last {{minutes}} minutes": "直近 {{minutes}} 分間に {{count}} 回のステータス変更",
-  "Configure flapping protection": "フラッピング対策を設定"
+  "Configure flapping protection": "フラッピング対策を設定",
+  "Enable Flapping Detection": "フラッピング検出を有効化",
+  "Flapping Cooldown (Minutes)": "フラッピングクールダウン（分）",
+  "Flapping Detected At": "フラッピング検出日時",
+  "Flapping Resolved At": "フラッピング解消日時",
+  "Flapping Window (Minutes)": "フラッピング判定期間（分）",
+  "Is Flapping?": "フラッピング中か",
+  "Notify On Episode Only": "エピソードのみで通知",
+  "Reopen Count": "再オープン回数"
 }
