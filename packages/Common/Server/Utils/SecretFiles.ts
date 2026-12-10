@@ -37,6 +37,7 @@ import fs from "fs";
  */
 export const SECRETS_READ_FROM_FILES: ReadonlyArray<string> = [
   "ENCRYPTION_SECRET",
+  "ENCRYPTION_SECRET_PREVIOUS",
   "ONEUPTIME_SECRET",
   "REGISTER_PROBE_KEY",
   "CLICKHOUSE_PASSWORD",

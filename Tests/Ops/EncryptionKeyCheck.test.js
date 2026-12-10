@@ -776,11 +776,50 @@ describe("restore.sh runs it with config.env's ENCRYPTION_SECRET", () => {
     );
   });
 
-  test("keyFileAnswer is null without ENCRYPTION_SECRET_FILE, or with it empty", () => {
+  test("keyFileAnswer is null without ENCRYPTION_SECRET_FILE or ENCRYPTION_SECRET_PREVIOUS_FILE, or with them empty", () => {
     expect(keyFileAnswer({ ENCRYPTION_SECRET: "right-key" })).toBeNull();
-    expect(keyFileAnswer({ ENCRYPTION_SECRET_FILE: "  " })).toBeNull();
+    expect(
+      keyFileAnswer({
+        ENCRYPTION_SECRET_FILE: "  ",
+        ENCRYPTION_SECRET_PREVIOUS_FILE: "  ",
+      }),
+    ).toBeNull();
     expect(
       keyFileAnswer({ ENCRYPTION_SECRET_FILE: " /run/secrets/key " }).exitCode,
     ).toBe(EXIT_CANNOT_TELL);
+  });
+
+  test("with ENCRYPTION_SECRET_PREVIOUS_FILE set, alone or alongside ENCRYPTION_SECRET_FILE: exit 2, naming the file(s) (#13039)", () => {
+    const previousOnly = spawnSync(process.execPath, [SCRIPT], {
+      input: dump,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        ENCRYPTION_SECRET: "new-key",
+        ENCRYPTION_SECRET_PREVIOUS_FILE:
+          "/run/secrets/encryption_secret_previous",
+      },
+    });
+
+    expect(previousOnly.status).toBe(EXIT_CANNOT_TELL);
+    expect(previousOnly.stdout).toBe(
+      "ENCRYPTION_SECRET_PREVIOUS is read from /run/secrets/encryption_secret_previous, the file ENCRYPTION_SECRET_PREVIOUS_FILE in config.env names, inside OneUptime's containers, so this backup's keys were not checked: make sure ENCRYPTION_SECRET and that file hold the keys of the installation that made this backup.\n",
+    );
+
+    const bothFiles = spawnSync(process.execPath, [SCRIPT], {
+      input: dump,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        ENCRYPTION_SECRET_FILE: "/run/secrets/encryption_secret",
+        ENCRYPTION_SECRET_PREVIOUS_FILE:
+          "/run/secrets/encryption_secret_previous",
+      },
+    });
+
+    expect(bothFiles.status).toBe(EXIT_CANNOT_TELL);
+    expect(bothFiles.stdout).toBe(
+      "ENCRYPTION_SECRET is read from /run/secrets/encryption_secret (ENCRYPTION_SECRET_FILE) and ENCRYPTION_SECRET_PREVIOUS from /run/secrets/encryption_secret_previous (ENCRYPTION_SECRET_PREVIOUS_FILE) inside OneUptime's containers, so this backup's keys were not checked: make sure those files hold the keys of the installation that made this backup.\n",
+    );
   });
 });

@@ -127,6 +127,37 @@ describe("each setting's row", () => {
     }
   });
 
+  test("ENCRYPTION_SECRET_PREVIOUS_FILE is shown as a path and marks ENCRYPTION_SECRET_PREVIOUS as set without exposing the secret (#13039)", () => {
+    const filePath: string = "/mnt/secrets/encryption-secret-previous";
+    const answer: ConfigurationAnswer = getConfigurationAnswer({
+      env: {
+        ...ENV,
+        ENCRYPTION_SECRET_PREVIOUS_FILE: filePath,
+      },
+      installKind: "kubernetes",
+      views: [],
+    });
+
+    expect(rowOf(answer, "ENCRYPTION_SECRET_PREVIOUS_FILE")).toEqual(
+      expect.objectContaining({
+        isSecret: false,
+        value: filePath,
+        source: "environment",
+        change:
+          'encryptionSecretRotation.previousSecret.file: "/mnt/secrets/encryption-secret-previous" in values.yaml, then helm upgrade',
+      }),
+    );
+    expect(rowOf(answer, "ENCRYPTION_SECRET_PREVIOUS")).toEqual(
+      expect.objectContaining({
+        isSecret: true,
+        value: null,
+        secretState: "set",
+        source: "environment",
+        readFrom: "ENCRYPTION_SECRET_PREVIOUS_FILE",
+      }),
+    );
+  });
+
   test("the system's names and those OneUptime sets for each container are not listed", () => {
     const names: Array<string> = answerOf("docker-compose").settings.map(
       (row: ConfigurationRow): string => {

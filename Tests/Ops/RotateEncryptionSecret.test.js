@@ -25,6 +25,7 @@ const fs = require("fs");
 const path = require("path");
 const {
   FILE_SETTING,
+  PREVIOUS_FILE_SETTING,
   PREVIOUS_SETTING,
   SETTING,
   UNSET_SECRET,
@@ -34,11 +35,14 @@ const {
   stateOf,
   withSetting,
 } = require("../../Scripts/Install/RotateEncryptionSecret");
-const { readSettings } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  readSettings,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-const OLD_KEY = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e";
+const OLD_KEY =
+  "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e";
 const NEW_KEY = "f".repeat(64);
 
 const CONFIG = [
@@ -52,7 +56,9 @@ const CONFIG = [
 
 // Every effect run() takes, recorded; compose answers from `answers`.
 const fakeEffects = (options = {}) => {
-  const files = new Map(Object.entries(options.files || { "config.env": CONFIG }));
+  const files = new Map(
+    Object.entries(options.files || { "config.env": CONFIG }),
+  );
   const calls = [];
   const lines = [];
   const answers = options.answers || {};
@@ -82,9 +88,12 @@ const fakeEffects = (options = {}) => {
       },
       ask: (question) => {
         calls.push(["ask", question]);
-        return Promise.resolve(options.typed === undefined ? "rotate" : options.typed);
+        return Promise.resolve(
+          options.typed === undefined ? "rotate" : options.typed,
+        );
       },
-      isInteractive: options.isInteractive === undefined ? true : options.isInteractive,
+      isInteractive:
+        options.isInteractive === undefined ? true : options.isInteractive,
       log: (line) => {
         lines.push(line);
       },
@@ -170,7 +179,8 @@ describe("npm run rotate-encryption-secret", () => {
 
     await expect(run(["--apply"], fake.effects)).resolves.toBe(0);
 
-    const backupPath = "config.env.before-encryption-secret-rotation-20261204T102030";
+    const backupPath =
+      "config.env.before-encryption-secret-rotation-20261204T102030";
     expect(fake.files.get(backupPath)).toBe(CONFIG);
 
     const rotated = fake.files.get("config.env");
@@ -215,7 +225,9 @@ describe("npm run rotate-encryption-secret", () => {
         return call[0] === "ask";
       }),
     ).toBe(false);
-    expect(readSettings(fake.files.get("config.env")).get(SETTING)).toBe(NEW_KEY);
+    expect(readSettings(fake.files.get("config.env")).get(SETTING)).toBe(
+      NEW_KEY,
+    );
   });
 
   test("run again with both keys in config.env, carries on: no new key, no question", async () => {
@@ -302,7 +314,64 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
       "Rotating ENCRYPTION_SECRET signs every user out and voids every two-factor backup code",
     );
     expect(fake.lines[fake.lines.length - 1]).toBe(
-      "To rotate it: set ENCRYPTION_SECRET_PREVIOUS in config.env to the key that file holds now, put a new key in the file (openssl rand -hex 32 makes one), then run npm run rotate-encryption-secret -- --apply again. It restarts OneUptime with both keys, and encrypts every stored value again with the new one.",
+      "To rotate it: copy the key that file holds now into a second secret file and set ENCRYPTION_SECRET_PREVIOUS_FILE in config.env to its path (or set ENCRYPTION_SECRET_PREVIOUS in config.env to the key), put a new key in the file ENCRYPTION_SECRET_FILE names (openssl rand -hex 32 makes one), then run npm run rotate-encryption-secret -- --apply again. It restarts OneUptime with both keys, and encrypts every stored value again with the new one.",
+    );
+  });
+
+  test("with ENCRYPTION_SECRET_FILE and ENCRYPTION_SECRET_PREVIOUS_FILE set, carries on without putting either key in config.env (#13039)", async () => {
+    const previousFile = "/run/secrets/encryption_secret_previous";
+    const begun = `${FROM_FILE}${PREVIOUS_FILE_SETTING}=${previousFile}\n`;
+    const fake = fakeEffects({ files: { "config.env": begun } });
+
+    await expect(run(["--apply"], fake.effects)).resolves.toBe(0);
+    expect(fake.files.get("config.env")).toBe(begun);
+    expect(
+      fake.calls.some((call) => {
+        return call[0] === "ask" || call[0] === "write";
+      }),
+    ).toBe(false);
+    expect(composeCalls(fake.calls)).toEqual([
+      "up --remove-orphans -d",
+      "run --rm app node RotateEncryptionSecret.js --apply",
+    ]);
+    expect(fake.lines[0]).toBe(
+      `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret and ENCRYPTION_SECRET_PREVIOUS from ${previousFile}: carrying on with the rotation they began.`,
+    );
+    expect(fake.lines[fake.lines.length - 1]).toBe(
+      `ENCRYPTION_SECRET is rotated. Keep ENCRYPTION_SECRET_PREVIOUS_FILE in config.env (and the file ${previousFile}) until npm run rotate-encryption-secret lists nothing left to hash again (or you have reissued what it lists), then take ENCRYPTION_SECRET_PREVIOUS_FILE out of config.env, remove the old key file, and run npm start.`,
+    );
+  });
+
+  test("stops when ENCRYPTION_SECRET_FILE and ENCRYPTION_SECRET_PREVIOUS_FILE name the same file (#13039)", async () => {
+    const sameFile = `${FROM_FILE}${PREVIOUS_FILE_SETTING}=/run/secrets/encryption_secret\n`;
+    const fake = fakeEffects({ files: { "config.env": sameFile } });
+
+    await expect(run(["--apply", "--yes"], fake.effects)).resolves.toBe(1);
+    expect(composeCalls(fake.calls)).toEqual([]);
+    expect(fake.lines[0]).toBe(
+      "ENCRYPTION_SECRET_PREVIOUS_FILE in config.env is the same file as ENCRYPTION_SECRET_FILE (/run/secrets/encryption_secret). Point ENCRYPTION_SECRET_PREVIOUS_FILE at a file holding the previous key, or take ENCRYPTION_SECRET_PREVIOUS_FILE out.",
+    );
+  });
+
+  test("with plain ENCRYPTION_SECRET and ENCRYPTION_SECRET_PREVIOUS_FILE set, carries on and ignores an unused ENCRYPTION_SECRET_PREVIOUS line (#13039)", async () => {
+    const previousFile = "/run/secrets/encryption_secret_previous";
+    const begun = `${CONFIG}${PREVIOUS_SETTING}=${OLD_KEY}\n${PREVIOUS_FILE_SETTING}=${previousFile}\n`;
+
+    expect(stateOf(readSettings(begun))).toEqual({
+      state: "continue",
+      current: OLD_KEY,
+      previous: OLD_KEY,
+      previousFile,
+    });
+
+    const fake = fakeEffects({ files: { "config.env": begun } });
+    await expect(run(["--apply"], fake.effects)).resolves.toBe(0);
+    expect(composeCalls(fake.calls)).toEqual([
+      "up --remove-orphans -d",
+      "run --rm app node RotateEncryptionSecret.js --apply",
+    ]);
+    expect(fake.lines[0]).toBe(
+      `config.env holds ENCRYPTION_SECRET, and ENCRYPTION_SECRET_PREVIOUS is read from ${previousFile}: carrying on with the rotation they began.`,
     );
   });
 
@@ -368,12 +437,16 @@ describe("its parts", () => {
     });
     expect(
       stateOf(
-        readSettings(`ENCRYPTION_SECRET=${NEW_KEY}\nENCRYPTION_SECRET_PREVIOUS=${OLD_KEY}\n`),
+        readSettings(
+          `ENCRYPTION_SECRET=${NEW_KEY}\nENCRYPTION_SECRET_PREVIOUS=${OLD_KEY}\n`,
+        ),
       ),
     ).toEqual({ state: "continue", current: NEW_KEY, previous: OLD_KEY });
     expect(
       stateOf(
-        readSettings(`ENCRYPTION_SECRET=${OLD_KEY}\nENCRYPTION_SECRET_PREVIOUS=${OLD_KEY}\n`),
+        readSettings(
+          `ENCRYPTION_SECRET=${OLD_KEY}\nENCRYPTION_SECRET_PREVIOUS=${OLD_KEY}\n`,
+        ),
       ).state,
     ).toBe("problem");
   });
@@ -385,9 +458,9 @@ describe("its parts", () => {
   });
 
   test("the copy of config.env is named for when it was made", () => {
-    expect(backupPathOf("config.env", new Date("2026-01-02T03:04:05.678Z"))).toBe(
-      "config.env.before-encryption-secret-rotation-20260102T030405",
-    );
+    expect(
+      backupPathOf("config.env", new Date("2026-01-02T03:04:05.678Z")),
+    ).toBe("config.env.before-encryption-secret-rotation-20260102T030405");
   });
 });
 
@@ -404,21 +477,27 @@ describe("how it is run", () => {
 
   test("the app image has the command it runs there, and keeps what it needs", () => {
     expect(
-      fs.existsSync(path.join(REPO_ROOT, "packages/App/RotateEncryptionSecret.ts")),
+      fs.existsSync(
+        path.join(REPO_ROOT, "packages/App/RotateEncryptionSecret.ts"),
+      ),
     ).toBe(true);
 
     const dockerfile = fs.readFileSync(
       path.join(REPO_ROOT, "packages/App/Dockerfile.tpl"),
       "utf8",
     );
-    const entries = dockerfile.match(/--entry \/usr\/src\/app\/RotateEncryptionSecret\.ts/g) || [];
-    const migrateEntries = dockerfile.match(/--entry \/usr\/src\/app\/Migrate\.ts/g) || [];
+    const entries =
+      dockerfile.match(
+        /--entry \/usr\/src\/app\/RotateEncryptionSecret\.ts/g,
+      ) || [];
+    const migrateEntries =
+      dockerfile.match(/--entry \/usr\/src\/app\/Migrate\.ts/g) || [];
 
     expect(entries.length).toBe(migrateEntries.length);
     expect(entries.length).toBeGreaterThan(0);
   });
 
-  test("Docker Compose gives OneUptime ENCRYPTION_SECRET_PREVIOUS, empty unless set", () => {
+  test("Docker Compose gives OneUptime ENCRYPTION_SECRET_PREVIOUS, empty unless set, and ENCRYPTION_SECRET_PREVIOUS_FILE by name", () => {
     const compose = fs.readFileSync(
       path.join(REPO_ROOT, "docker-compose.base.yml"),
       "utf8",
@@ -427,5 +506,6 @@ describe("how it is run", () => {
     expect(compose).toContain(
       "ENCRYPTION_SECRET_PREVIOUS: ${ENCRYPTION_SECRET_PREVIOUS:-}",
     );
+    expect(compose).toContain("  ENCRYPTION_SECRET_PREVIOUS_FILE:\n");
   });
 });

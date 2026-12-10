@@ -7,8 +7,9 @@ import ObjectID from "../../../Types/ObjectID";
 /*
  * THE ENCRYPTION_SECRET A ROTATION REPLACES, WHILE IT IS UNDER WAY (#12875).
  *
- * Set as ENCRYPTION_SECRET_PREVIOUS - by npm run rotate-encryption-secret,
- * or the Helm chart's encryptionSecretRotation.previousSecret - while the
+ * Set as ENCRYPTION_SECRET_PREVIOUS (or read from ENCRYPTION_SECRET_PREVIOUS_FILE,
+ * #13039) - by npm run rotate-encryption-secret, or the Helm chart's
+ * encryptionSecretRotation.previousSecret - while the
  * values it encrypted are encrypted again with ENCRYPTION_SECRET
  * (EncryptionSecretRotation), and for as long after as credentials kept only
  * as a hash of it are still to be presented (RehashOnUse). Meanwhile

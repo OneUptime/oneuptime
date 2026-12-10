@@ -124,6 +124,7 @@ const SECRETS_ON_KUBERNETES =
  */
 const SECRETS_READ_FROM_FILES = [
   "ENCRYPTION_SECRET",
+  "ENCRYPTION_SECRET_PREVIOUS",
   "ONEUPTIME_SECRET",
   "REGISTER_PROBE_KEY",
   "CLICKHOUSE_PASSWORD",
@@ -1444,6 +1445,10 @@ const SETTINGS = {
  */
 const OTHER_SETTINGS = {
   ENCRYPTION_SECRET_PREVIOUS: {
+    reason:
+      "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
+  },
+  ENCRYPTION_SECRET_PREVIOUS_FILE: {
     reason:
       "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
   },
