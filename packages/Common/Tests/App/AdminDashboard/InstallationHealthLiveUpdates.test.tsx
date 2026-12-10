@@ -370,7 +370,9 @@ describe("live updates, tested from the Health page", () => {
 
     const card: HTMLElement = screen.getByTestId("installation-health");
 
-    expect(within(card).getByTestId("error-what-failed")).toBeVisible();
+    expect(
+      within(card).getByTestId("installation-health-load-failed"),
+    ).toBeVisible();
     expect(
       within(card).getByTestId(
         `installation-health-${InstallationHealthFindingId.LiveUpdatesUnreachable}`,

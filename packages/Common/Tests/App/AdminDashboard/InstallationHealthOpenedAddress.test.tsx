@@ -248,7 +248,9 @@ describe("What needs attention", () => {
 
     const card: HTMLElement = screen.getByTestId("installation-health");
 
-    expect(within(card).getByTestId("error-what-failed")).toBeVisible();
+    expect(
+      within(card).getByTestId("installation-health-load-failed"),
+    ).toBeVisible();
     expect(within(card).getByTestId(ADDRESS_ROW)).toHaveTextContent(
       "You opened OneUptime at http://localhost (HOST localhost, HTTP_PROTOCOL http), but HOST is localhost and HTTP_PROTOCOL is https",
     );

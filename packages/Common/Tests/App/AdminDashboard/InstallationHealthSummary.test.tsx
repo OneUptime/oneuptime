@@ -79,6 +79,7 @@ import InstallationHealthSummary, {
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
   INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
+  InstallationHealthDoctorLine,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import { UNCHECKED_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/UncheckedChecks";
 import {
@@ -372,6 +373,16 @@ function answerOf(facts: InstallationHealthFacts): JSONObject {
   return JSON.parse(JSON.stringify(answer)) as JSONObject;
 }
 
+// The verdict band's colour (#13559): fix, warn, all-right or unknown.
+const toneOf: () => string | null = (): string | null => {
+  return (
+    screen
+      .getByTestId("installation-health")
+      .querySelector("[data-tone]")
+      ?.getAttribute("data-tone") || null
+  );
+};
+
 const respond: (data: JSONObject) => void = (data: JSONObject): void => {
   mockGet.mockResolvedValue(new HTTPResponse<JSONObject>(200, data, {}));
 };
@@ -561,10 +572,20 @@ describe("the card", () => {
 
     await renderIn("en");
 
-    expect(screen.getByText(INSTALLATION_HEALTH_COPY.title)).toBeVisible();
+    // The card is named for a screen reader; its band says the verdict (#13559).
+    expect(
+      screen.getByRole("region", { name: INSTALLATION_HEALTH_COPY.title }),
+    ).toBe(screen.getByTestId("installation-health"));
+    expect(toneOf()).toBe("all-right");
     expect(
       screen.getByTestId("installation-health-all-right"),
     ).toHaveTextContent("Everything looks right.");
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: "Everything looks right.",
+      }),
+    ).toBeVisible();
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 
@@ -685,6 +706,11 @@ describe("the card", () => {
     ).toHaveTextContent(
       `Nothing wrong found in ${total - 1} of ${total} checks; 1 could not run.`,
     );
+    // The verdict's headline, amber: something could not be checked (#13559).
+    expect(screen.getByRole("heading", { level: 2 })).toContainElement(
+      screen.getByTestId("installation-health-unchecked-summary"),
+    );
+    expect(toneOf()).toBe("warn");
 
     const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
 
@@ -940,10 +966,8 @@ describe("the card", () => {
     }
   });
 
-  test("its description names npm run doctor as a command, with a copy button", async () => {
-    respond(answerOf(busyFacts()));
-
-    await renderIn("en");
+  test("the doctor's line names npm run doctor as a command, with a copy button", async () => {
+    await renderIn("en", <InstallationHealthDoctorLine />);
 
     const description: HTMLElement = screen.getByTestId(
       "installation-health-description",
@@ -993,9 +1017,7 @@ describe("the card", () => {
       process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
 
       try {
-        respond(answerOf(busyFacts()));
-
-        await renderIn("en");
+        await renderIn("en", <InstallationHealthDoctorLine />);
 
         const description: HTMLElement = screen.getByTestId(
           "installation-health-description",
@@ -1026,9 +1048,7 @@ describe("the card", () => {
       ServerInstallKind.DockerCompose;
 
     try {
-      respond(answerOf(busyFacts()));
-
-      await renderIn("en");
+      await renderIn("en", <InstallationHealthDoctorLine />);
 
       // "5 minutes" held on one line, as above.
       expect(
@@ -1180,9 +1200,17 @@ describe("the card", () => {
 
     const card: HTMLElement = screen.getByTestId("installation-health");
 
-    expect(within(card).getByTestId("error-what-failed")).toHaveTextContent(
-      INSTALLATION_HEALTH_COPY.loadFailed,
+    expect(toneOf()).toBe("unknown");
+    expect(
+      within(card).getByRole("heading", {
+        level: 2,
+        name: INSTALLATION_HEALTH_COPY.loadFailed,
+      }),
+    ).toBe(
+      within(card).getByTestId("installation-health-load-failed").parentElement,
     );
+    // The headline says what failed: the explanation does not say it again.
+    expect(within(card).queryByTestId("error-what-failed")).toBeNull();
     expect(within(card).getByTestId("error-reference")).toHaveTextContent(
       reference,
     );
@@ -1263,14 +1291,26 @@ describe("the card", () => {
     );
   });
 
-  test("an answer that is not one says so too", async () => {
+  test("an answer that is not one says so too, in the headline alone, with Try again", async () => {
     respond({ html: "<p>proxy error</p>" });
 
     await renderIn("en");
 
-    expect(screen.getByTestId("installation-health")).toHaveTextContent(
-      INSTALLATION_HEALTH_COPY.loadError,
-    );
+    const card: HTMLElement = screen.getByTestId("installation-health");
+
+    expect(
+      within(card).getByTestId("installation-health-load-failed"),
+    ).toHaveTextContent(INSTALLATION_HEALTH_COPY.loadFailed);
+    /*
+     * Not said twice: loadError's first sentence is the headline, and Try
+     * again does what its second asks.
+     */
+    expect(card).not.toHaveTextContent(INSTALLATION_HEALTH_COPY.loadError);
+    expect(
+      within(card).getByRole("button", {
+        name: INSTALLATION_HEALTH_COPY.tryAgain,
+      }),
+    ).toBe(within(card).getByTestId("refresh-button"));
   });
 
   test("renders a card-shaped skeleton while loading with Re-check disabled", async () => {
@@ -1292,6 +1332,8 @@ describe("the card", () => {
     );
 
     expect(screen.getByTestId("installation-health")).toBeVisible();
+    expect(toneOf()).toBe("unknown");
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     const skeleton: HTMLElement = screen.getByTestId(
       "installation-health-skeleton",
     );
@@ -1328,6 +1370,10 @@ describe("the card", () => {
     );
 
     expect(verdict).toHaveAttribute("data-level", "fix");
+    expect(verdict).toHaveAttribute("data-tone", "fix");
+    expect(within(verdict).getByRole("heading", { level: 2 })).toContainElement(
+      within(verdict).getByTestId("installation-health-fix-count"),
+    );
     expect(
       within(verdict).getByTestId("installation-health-fix-count"),
     ).toHaveTextContent("2 need fixing");
@@ -1337,13 +1383,28 @@ describe("the card", () => {
     expect(
       within(verdict).getByTestId("installation-health-warn-count"),
     ).toHaveTextContent("2 to watch");
+    /*
+     * A screen reader says the counts apart, without the mark between them:
+     * never "2 need fixing2 to watch".
+     */
+    expect(
+      within(verdict).getByRole("heading", { level: 2 }),
+    ).toHaveAccessibleName("2 need fixing 2 to watch");
     // Nothing comes before it in the card.
     expect(
       screen.getByTestId("installation-health").querySelector("[data-testid]"),
     ).toBe(verdict);
+    // When it was checked, and Re-check, at the band's end.
     expect(
-      screen.getByTestId("installation-health-checked-at"),
+      within(verdict).getByTestId("installation-health-checked-at"),
     ).toHaveTextContent(/Checked /);
+    expect(
+      within(verdict).getByRole("button", {
+        name: INSTALLATION_HEALTH_COPY.recheck,
+      }),
+    ).toBeVisible();
+    // The card has no description: the doctor's line is at the page's foot.
+    expect(screen.queryByTestId("installation-health-description")).toBeNull();
 
     // Clicking Re-check re-fetches /admin/health/doctor in place and updates findings.
     respond({ findings: [], checked: [], version: {}, checkedAt: EARLIER });
@@ -1642,6 +1703,28 @@ describe("the card, with the Workers' record (#12786)", () => {
 
     expect(url.searchParams.get("days")).toBe("8");
     expect(url.searchParams.get("timezone")).toBeTruthy();
+  });
+
+  test("the verdict says since when something has needed attention, in its two largest units (#13559)", async () => {
+    // 20 days and half a minute ago: said as 20 days, never "20 days 30 secs".
+    const openedAt: string = hoursAgo(20 * 24 + 0.5 / 60);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([
+        periodOf({ findingKey: InstallationHealthFindingId.Valkey, openedAt }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    const since: HTMLElement = within(
+      screen.getByTestId("installation-health-verdict"),
+    ).getByTestId("installation-health-verdict-since");
+
+    expect(readText(since)).toBe(
+      asRead(`Since ${formatHistoryMoment(openedAt)} (20\u00A0days)`),
+    );
   });
 
   test("each finding says since when it has been there, and how often it was there before", async () => {
@@ -1961,6 +2044,7 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.loadFailed,
   INSTALLATION_HEALTH_COPY.readTheGuide,
   INSTALLATION_HEALTH_COPY.recheck,
+  INSTALLATION_HEALTH_COPY.tryAgain,
   INSTALLATION_HEALTH_COPY.checkedAt,
   INSTALLATION_HEALTH_COPY.needFixing.other,
   INSTALLATION_HEALTH_COPY.toWatch.other,

@@ -116,8 +116,12 @@ describe("formatStatusTimelineCompactDuration in English, exactly as it read", (
     [1, "1\u00A0sec"],
     [HOUR, "1\u00A0hour"],
     [4 * HOUR + 30 * MINUTE, "4\u00A0hours 30\u00A0mins"],
-    // The two largest units that are not zero, as the four words were.
-    [2 * DAY + 30, "2\u00A0days 30\u00A0secs"],
+    /*
+     * Two units next to each other, or one: never seconds after days, which
+     * the four words it was cut from said (#13559).
+     */
+    [2 * DAY + 30, "2\u00A0days"],
+    [2 * DAY + 5 * HOUR + 30, "2\u00A0days 5\u00A0hours"],
     [LONG, "30\u00A0days 23\u00A0hours"],
   ])("%p seconds read %p", (seconds: number, text: string) => {
     expect(formatStatusTimelineCompactDuration(seconds)).toBe(text);
@@ -295,6 +299,32 @@ describe("OneUptimeDate.secondsToFormattedFriendlyTimeString's options", () => {
     expect(
       OneUptimeDate.secondsToFormattedFriendlyTimeString(LONG, { maxUnits: 9 }),
     ).toBe(full);
+  });
+
+  /*
+   * #13559: OneUptime Health said "20 days 24 secs" - seconds to someone
+   * counting days. Each unit kept is the next one down from the one before.
+   */
+  test("maxUnits never skips a unit: a zero unit ends the duration", () => {
+    const MINUTE: number = 60;
+    const HOUR: number = 60 * MINUTE;
+    const DAY: number = 24 * HOUR;
+    const twoUnits: (seconds: number) => string = (seconds: number): string => {
+      return OneUptimeDate.secondsToFormattedFriendlyTimeString(seconds, {
+        maxUnits: 2,
+      });
+    };
+
+    expect(twoUnits(20 * DAY + 24)).toBe("20 days");
+    expect(twoUnits(2 * DAY + 3 * MINUTE)).toBe("2 days");
+    expect(twoUnits(3 * HOUR + 24)).toBe("3 hours");
+    expect(twoUnits(3 * HOUR + 24 * MINUTE + 5)).toBe("3 hours 24 mins");
+    expect(twoUnits(20 * DAY + 2 * HOUR + 24)).toBe("20 days 2 hours");
+    expect(twoUnits(42 * MINUTE + 3)).toBe("42 mins 3 secs");
+    // Without maxUnits, every unit that is not zero, as before.
+    expect(
+      OneUptimeDate.secondsToFormattedFriendlyTimeString(20 * DAY + 24),
+    ).toBe("20 days 24 secs");
   });
 
   test("a maxUnits under one is no limit at all", () => {

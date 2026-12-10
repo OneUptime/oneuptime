@@ -11,7 +11,9 @@ import {
   InstallationHealthFindingsContext,
   InstallationHealthFindingsState,
 } from "../../Utils/InstallationHealthFindings";
-import InstallationHealthSummary from "./InstallationHealthSummary";
+import InstallationHealthSummary, {
+  InstallationHealthDoctorLine,
+} from "./InstallationHealthSummary";
 import MonitorOneUptimeLine from "./MonitorOneUptimeLine";
 import Route from "Common/Types/API/Route";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -65,6 +67,7 @@ const Health: FunctionComponent = (): ReactElement => {
           className="mt-8 space-y-2 border-t border-gray-200 pt-4"
           data-testid="health-landing-footer"
         >
+          <InstallationHealthDoctorLine />
           <MonitorOneUptimeLine />
           {isEnterprisePluginShown({ plugin: healthOverview }) ? (
             <></>
