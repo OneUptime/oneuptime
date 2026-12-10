@@ -117,6 +117,12 @@ import { JSONObject } from "../../../Types/JSON";
 import { MASTER_API_KEY_ROUTE } from "../../../Types/MasterApiKey/MasterApiKeyAnswer";
 import ObjectID from "../../../Types/ObjectID";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
 
@@ -424,6 +430,20 @@ describe("Settings > API Key", () => {
         "dir",
         "ltr",
       );
+
+      // Master API key dialog provides ApiKey header + ONEUPTIME_API_KEY quick-copy snippets (#12123).
+      fireEvent.click(
+        within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+      );
+      const snippets: HTMLElement = within(shown).getByTestId(
+        SHOWN_ONCE_SNIPPETS_TEST_ID,
+      );
+      expect(
+        within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+      ).toHaveTextContent(`ApiKey: ${NEW_KEY}`);
+      expect(
+        within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+      ).toHaveTextContent(`export ONEUPTIME_API_KEY="${NEW_KEY}"`);
     });
   });
 

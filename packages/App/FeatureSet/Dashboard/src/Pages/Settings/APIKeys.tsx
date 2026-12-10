@@ -46,7 +46,9 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
+import ShownOnceSecretModal, {
+  getApiKeyShownOnceSnippets,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import GrantablePermission, {
@@ -288,6 +290,7 @@ const APIKeys: FunctionComponent<PageComponentProps> = (): ReactElement => {
           description={ApiKeyShownOnceCopy.shownOnceDescription}
           doneButtonText={ApiKeyShownOnceCopy.done}
           secret={createdKey.key}
+          snippets={getApiKeyShownOnceSnippets(createdKey.key)}
           onDone={() => {
             const opened: CreatedKey = createdKey;
 
