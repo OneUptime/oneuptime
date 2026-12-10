@@ -296,7 +296,8 @@ gitops: argocd
   applies anything:
   - it fails the sync with the message `helm upgrade` gives when
     `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
-    on or off while the data is on the other side
+    on or off while the data is on the other side, or when a database move
+    would finish on an incomplete or abandoned copy or step back after cutover
     (`allowDatabaseLayoutChange` lets one sync through);
   - it grows each claim to the size you set, as
     [Growing a data volume](databases.md#growing-a-data-volume) describes.
