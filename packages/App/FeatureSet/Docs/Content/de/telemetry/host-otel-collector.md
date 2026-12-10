@@ -1602,6 +1602,7 @@ Siehe [Die erfasste Datenmenge verringern](#die-erfasste-datenmenge-verringern):
 ## Nächste Schritte
 
 :::cards
+- [Hosts ohne Agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- oder Bare-Metal-BMC-Hosts ohne installierten Agent über eine Sonde abfragen.
 - [Host-Überwachung](/docs/monitor/host-monitor): Alarmieren bei CPU, Speicher, Datenträgern und Prozessen.
 - [Logs-Überwachung](/docs/monitor/logs-monitor): Alarmieren bei Logmustern, etwa fehlgeschlagenen Anmeldungen in einem 5-Minuten-Fenster.
 - [Export in eine CMDB](/docs/inventory/cmdb-sync): Die Inventarattribute an Ihre CMDB weitergeben.

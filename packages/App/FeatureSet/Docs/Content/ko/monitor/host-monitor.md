@@ -268,6 +268,7 @@ High CPU Utilization 템플릿은 기기가 CPU 사용량을 보고하면 제공
 ## 다음 단계
 
 :::cards
+- [에이전트 없는 호스트](/docs/telemetry/hosts-agentless): 에이전트 없이 프로브에서 Linux, Windows, SNMP 또는 베어메탈 BMC 호스트를 모니터링합니다.
 - [호스트 OpenTelemetry 수집기](/docs/telemetry/host-otel-collector): 이 모니터가 읽는 수집기를 설치하고 구성합니다.
 - [서버 / VM 모니터](/docs/monitor/server-monitor): 에이전트가 데이터를 보내는 머신용 모니터.
 - [메트릭 모니터](/docs/monitor/metrics-monitor): 호스트와 서비스 전반에서 모든 메트릭으로 경고를 보냅니다.

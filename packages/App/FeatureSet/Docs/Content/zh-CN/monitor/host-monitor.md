@@ -268,6 +268,7 @@ OneUptime 有两种用于机器的监视器。它们可以在同一台主机上�
 ## 后续步骤
 
 :::cards
+- [无需代理的主机](/docs/telemetry/hosts-agentless): 无需代理，通过探测器监控 Linux、Windows、SNMP 或裸金属 BMC 主机。
 - [主机 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 安装并配置本监视器读取的 Collector。
 - [服务器 / 虚拟机监控](/docs/monitor/server-monitor): 由代理推送数据的机器监视器。
 - [指标监控](/docs/monitor/metrics-monitor): 跨主机和服务，对任何指标发出警报。

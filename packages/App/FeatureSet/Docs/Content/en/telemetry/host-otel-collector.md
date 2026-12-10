@@ -1602,6 +1602,7 @@ See [Reducing the volume of data collected](#reducing-the-volume-of-data-collect
 ## Next steps
 
 :::cards
+- [Hosts Without an Agent](/docs/telemetry/hosts-agentless): Poll Linux, Windows, SNMP, or bare-metal BMC hosts from a probe with no agent installed.
 - [Host Monitor](/docs/monitor/host-monitor): Alert on CPU, memory, disk and processes.
 - [Logs Monitor](/docs/monitor/logs-monitor): Alert on log patterns, such as failed logons in a 5-minute window.
 - [Exporting to a CMDB](/docs/inventory/cmdb-sync): Send the inventory attributes on to your CMDB.

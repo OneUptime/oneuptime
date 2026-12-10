@@ -276,6 +276,7 @@ OneUptime は古い値を表示するより、値を表示しないことを選�
 ## 次のステップ
 
 :::cards
+- [エージェントなしのホスト](/docs/telemetry/hosts-agentless): エージェントをインストールせずに、プローブから Linux、Windows、SNMP、ベアメタル BMC ホストを監視します。
 - [ホスト OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 代わりにコレクターを自分でインストールし、設定を書きます。
 - [ホストモニター](/docs/monitor/host-monitor): ホストが報告する内容でアラートを出します。
 - [取り込みキー](/docs/telemetry/ingestion-keys): ホストが送信に使うキーを作成、制限、ローテーションします。

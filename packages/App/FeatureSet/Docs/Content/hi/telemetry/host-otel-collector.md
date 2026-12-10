@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## अगले कदम
 
 :::cards
+- [एजेंट के बिना होस्ट](/docs/telemetry/hosts-agentless): बिना कोई एजेंट इंस्टॉल किए प्रोब से Linux, Windows, SNMP या बेयर-मेटल BMC होस्ट को पोल करें।
 - [होस्ट मॉनिटर](/docs/monitor/host-monitor): CPU, मेमोरी, डिस्क और प्रक्रियाओं पर अलर्ट करें।
 - [लॉग मॉनिटर](/docs/monitor/logs-monitor): लॉग पैटर्न पर अलर्ट करें, जैसे 5 मिनट की विंडो में विफल लॉगऑन।
 - [CMDB में निर्यात करना](/docs/inventory/cmdb-sync): इन्वेंटरी एट्रिब्यूट अपने CMDB तक भेजें।

@@ -276,6 +276,7 @@ OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte n'a 
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Surveiller des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans installer d'agent.
 - [OpenTelemetry Collector pour hôtes](/docs/telemetry/host-otel-collector): Installer le collecteur et écrire sa configuration vous-même à la place.
 - [Moniteur d'hôte](/docs/monitor/host-monitor): Être alerté sur ce que remontent vos hôtes.
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Créer, restreindre et renouveler les clés avec lesquelles les hôtes envoient.

@@ -276,6 +276,7 @@ OneUptime은 오래된 값을 보여 주기보다 값을 보여 주지 않습니
 ## 다음 단계
 
 :::cards
+- [에이전트 없는 호스트](/docs/telemetry/hosts-agentless): 에이전트를 설치하지 않고 프로브에서 Linux, Windows, SNMP 또는 베어메탈 BMC 호스트를 모니터링합니다.
 - [호스트 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 대신 컬렉터를 직접 설치하고 구성을 작성합니다.
 - [호스트 모니터](/docs/monitor/host-monitor): 호스트가 보고하는 내용으로 경고를 받습니다.
 - [수집 키](/docs/telemetry/ingestion-keys): 호스트가 보낼 때 쓰는 키를 만들고, 범위를 정하고, 교체합니다.

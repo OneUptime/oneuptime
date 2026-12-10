@@ -268,6 +268,7 @@ De query heeft geen **Groeperen op**. Elke controle leest dan alleen de volste s
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- of bare-metal BMC-hosts bewaken vanaf een sonde zonder agent.
 - [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector): De collector installeren en configureren die deze monitor leest.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): De monitor voor machines waarnaar een agent pusht.
 - [Metrics-monitor](/docs/monitor/metrics-monitor): Waarschuwen op elke metriek, over hosts en services heen.

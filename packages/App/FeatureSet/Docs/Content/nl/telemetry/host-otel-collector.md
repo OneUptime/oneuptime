@@ -1602,6 +1602,7 @@ Zie [Het volume van verzamelde gegevens verminderen](#het-volume-van-verzamelde-
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Poll Linux-, Windows-, SNMP- of bare-metal BMC-hosts vanaf een sonde zonder geïnstalleerde agent.
 - [Host-monitor](/docs/monitor/host-monitor): Waarschuw op CPU, geheugen, schijf en processen.
 - [Logs-monitor](/docs/monitor/logs-monitor): Waarschuw op logpatronen, zoals mislukte aanmeldingen binnen een venster van 5 minuten.
 - [Exporteren naar een CMDB](/docs/inventory/cmdb-sync): Stuur de inventarisattributen door naar je CMDB.

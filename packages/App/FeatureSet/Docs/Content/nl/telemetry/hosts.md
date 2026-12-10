@@ -276,6 +276,7 @@ OneUptime toont liever geen getal dan een oud getal: de host heeft 15 minuten ni
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Bewaak Linux-, Windows-, SNMP- of bare-metal BMC-hosts vanaf een sonde zonder een agent te installeren.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installeer de collector in plaats daarvan zelf en schrijf zelf zijn configuratie.
 - [Hostmonitor](/docs/monitor/host-monitor): Krijg waarschuwingen over wat je hosts rapporteren.
 - [Ingestiesleutels](/docs/telemetry/ingestion-keys): Maak, beperk en roteer de sleutels waarmee hosts versturen.

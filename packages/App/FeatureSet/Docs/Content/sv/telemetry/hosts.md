@@ -276,6 +276,7 @@ OneUptime visar hellre ingen siffra än en gammal: värden har inte rapporterat 
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Övervaka Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan att installera någon agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installera insamlaren och skriv dess konfiguration själv i stället.
 - [Värdmonitor](/docs/monitor/host-monitor): Få larm om det dina värdar rapporterar.
 - [Intagningsnycklar](/docs/telemetry/ingestion-keys): Skapa, avgränsa och rotera nycklarna som värdar skickar med.

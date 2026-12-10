@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 次のステップ
 
 :::cards
+- [エージェントなしのホスト](/docs/telemetry/hosts-agentless): エージェントをインストールせずに、プローブから Linux、Windows、SNMP、ベアメタル BMC ホストをポーリングします。
 - [ホスト モニター](/docs/monitor/host-monitor): CPU、メモリ、ディスク、プロセスに対してアラートを出します。
 - [ログ モニター](/docs/monitor/logs-monitor): 5 分間のウィンドウ内のログオン失敗など、ログのパターンに対してアラートを出します。
 - [CMDB へのエクスポート](/docs/inventory/cmdb-sync): インベントリ属性を CMDB に送ります。
