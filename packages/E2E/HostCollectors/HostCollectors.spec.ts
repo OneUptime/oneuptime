@@ -37,7 +37,7 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  * fixture does not model and on any request the fence had to abort.
  */
 
-const PORT: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4371";
+const PORT: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4372";
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const ONEUPTIME_URL: string = "https://oneuptime.acme-infrastructure.example";
 const KEY: string = "a1b2c3d4-0000-4000-8000-00000000f00d";

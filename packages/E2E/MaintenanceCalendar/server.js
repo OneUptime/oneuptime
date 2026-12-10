@@ -27,7 +27,7 @@ const output = path.join(
   repository,
   "output/playwright/maintenance-calendar-ui/fixture",
 );
-const port = Number(process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || 4341);
+const port = Number(process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || 4342);
 const config = createConfig({
   serviceName: "maintenance-calendar-fixture",
   publicPath: "/dist/",
