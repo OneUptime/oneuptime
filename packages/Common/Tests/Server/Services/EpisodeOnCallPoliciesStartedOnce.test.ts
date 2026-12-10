@@ -157,6 +157,15 @@ beforeEach(() => {
   notRun = jest
     .spyOn(OnCallNotRunOnCreate, "createFeedItem")
     .mockResolvedValue(undefined) as unknown as typeof notRun;
+  /*
+   * The episode's feed, as a run that finds the start claimed reads it: it
+   * has the line once a run wrote it (hasFeedItem, #13554).
+   */
+  jest
+    .spyOn(OnCallNotRunOnCreate, "hasFeedItem")
+    .mockImplementation(async (): Promise<boolean> => {
+      return notRun.mock.calls.length > 0;
+    });
 
   readLogs = jest.fn(async (): Promise<Array<OnCallDutyPolicyExecutionLog>> => {
     return logs;
