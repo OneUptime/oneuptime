@@ -678,11 +678,12 @@ describe("every way a page starts is timed from its start (guard)", () => {
       /*
        * Where the record is made - and where its follow-up job takes its
        * steps over from a server that stopped (RecordCreatedFollowUp, #12323
-       * for an incident or an alert, #12531 for an episode): its pages are
-       * still timed from its creation.
+       * for an incident or an alert, #12531 for an episode), or runs the
+       * pages that server left to it as they failed there (#13595): its
+       * pages are still timed from its creation.
        */
       expect(contexts.length).toBeGreaterThan(0);
-      expect(contexts.length).toBeLessThanOrEqual(2);
+      expect(contexts.length).toBeLessThanOrEqual(3);
 
       for (const context of contexts) {
         expect(context).toContain("OnCallPageTiming.runAsRecordIsCreated(");
