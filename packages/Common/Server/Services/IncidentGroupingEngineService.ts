@@ -1051,10 +1051,10 @@ class IncidentGroupingEngineServiceClass {
        * the same lock (IncidentEpisodeService), so it never pages before
        * they are in it; nor do auto-acknowledge and auto-resolve inspect it
        * half populated. Should none of them join it - each put in another
-       * episode meanwhile, in a project that allows an incident in only one
-       * - it is taken out again before the lock is given back: no empty
-       * episode is left, and none pages its on-call policies for incidents
-       * it does not hold (#13596).
+       * episode meanwhile, in a project that allows an incident in only
+       * one, or its add failing - it is taken out again before the lock is
+       * given back: no empty episode is left, and none pages its on-call
+       * policies for incidents it does not hold (#13596).
        */
       const newEpisodeId: ObjectID = ObjectID.generate();
 
@@ -1078,29 +1078,48 @@ class IncidentGroupingEngineServiceClass {
 
             let added: NewEpisodeAdds;
 
-            if (incidentsWaiting.length > 0) {
-              // Every incident that waited, then this one.
-              added = await this.addWaitingIncidentsToNewEpisode({
-                incident: incident,
-                incidentsWaiting: incidentsWaiting,
-                episodeId: newEpisode.id,
-                rule: rule,
-                postWorkspaceNotificationLater: postAfterRelease,
-              });
-            } else {
-              // Add incident to new episode
-              const isIncidentAdded: boolean = await this.addIncidentToEpisode(
-                incident,
-                newEpisode.id,
-                IncidentEpisodeMemberAddedBy.Rule,
-                rule.id!,
-                postAfterRelease,
-              );
+            try {
+              if (incidentsWaiting.length > 0) {
+                // Every incident that waited, then this one.
+                added = await this.addWaitingIncidentsToNewEpisode({
+                  incident: incident,
+                  incidentsWaiting: incidentsWaiting,
+                  episodeId: newEpisode.id,
+                  rule: rule,
+                  postWorkspaceNotificationLater: postAfterRelease,
+                });
+              } else {
+                // Add incident to new episode
+                const isIncidentAdded: boolean =
+                  await this.addIncidentToEpisode(
+                    incident,
+                    newEpisode.id,
+                    IncidentEpisodeMemberAddedBy.Rule,
+                    rule.id!,
+                    postAfterRelease,
+                  );
 
-              added = {
-                isIncidentAdded: isIncidentAdded,
-                isAnyIncidentAdded: isIncidentAdded,
-              };
+                added = {
+                  isIncidentAdded: isIncidentAdded,
+                  isAnyIncidentAdded: isIncidentAdded,
+                };
+              }
+            } catch (error) {
+              /*
+               * The add failed, rather than being refused: the database,
+               * say. The episode is taken out again all the same when no
+               * incident is in it, before the lock is given back, so it
+               * neither sits open empty nor pages its on-call policies.
+               * Then the error goes on, and the incident's grouping logs it
+               * (processIncident); a take-out that fails too is logged
+               * where it is tried (takeOutEpisodeNoIncidentJoined).
+               */
+              await this.takeOutEpisodeNoIncidentJoined({
+                projectId: incident.projectId!,
+                episodeId: newEpisode.id,
+              });
+
+              throw error;
             }
 
             return {
@@ -1768,15 +1787,15 @@ class IncidentGroupingEngineServiceClass {
   /*
    * AN EPISODE THE RULE OPENED THAT NO INCIDENT JOINED IS TAKEN OUT AGAIN
    * (#13596). Each incident it was opened with was refused
-   * (addIncidentToEpisode): put in another episode between grouping's check
-   * for one that holds it and its add, in a project that allows an incident
-   * in only one. Left, the episode would sit open with no incident in it,
-   * and its on-call policies would page for incidents it does not hold.
-   * Called holding its membership lock, which its create's paging reads it
-   * under (IncidentEpisodeService), so it is gone before it can page. One
-   * that holds an incident after all - put in it by a person, an API key or
-   * a workflow meanwhile - is kept. True when it was taken out. One that
-   * cannot be is logged, and stays.
+   * (addIncidentToEpisode) - put in another episode between grouping's
+   * check for one that holds it and its add, in a project that allows an
+   * incident in only one - or its add failed. Left, the episode would sit
+   * open with no incident in it, and its on-call policies would page for
+   * incidents it does not hold. Called holding its membership lock, which
+   * its create's paging reads it under (IncidentEpisodeService), so it is
+   * gone before it can page. One that holds an incident after all - put in
+   * it by a person, an API key or a workflow meanwhile - is kept. True when
+   * it was taken out. One that cannot be is logged, and stays. Never throws.
    */
   @CaptureSpan()
   private async takeOutEpisodeNoIncidentJoined(data: {

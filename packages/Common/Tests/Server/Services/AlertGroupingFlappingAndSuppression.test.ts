@@ -57,6 +57,7 @@ import OnCallPoliciesStart, {
   OnCallPoliciesStarted,
   OnCallPoliciesStartRecord,
 } from "../../../Server/Utils/OnCall/OnCallPoliciesStart";
+import logger from "../../../Server/Utils/Logger";
 import CreatedNotificationHold from "../../../Server/Utils/Notification/CreatedNotificationHold";
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
@@ -2301,7 +2302,18 @@ describe("AlertGroupingEngineService: a rule groups an alert, and skips its page
     | "a new episode"
     | "a new episode, with the alerts that waited for one";
 
-  type AddAnswer = "added" | "in that episode already" | "in another episode";
+  /*
+   * What the member's create answers for the alert. "fails" is not a
+   * refusal: the add throws - the database, say (#13596).
+   */
+  type AddAnswer =
+    | "added"
+    | "in that episode already"
+    | "in another episode"
+    | "fails";
+
+  // The error an add that fails throws.
+  const ADD_FAILURE: string = "The database is gone";
 
   const WAITED: EpisodeFound =
     "a new episode, with the alerts that waited for one";
@@ -2632,6 +2644,10 @@ describe("AlertGroupingEngineService: a rule groups an alert, and skips its page
             throw new Error("The episode is gone.");
           }
 
+          if (answer === "fails" && alertId === ALERT_ID.toString()) {
+            throw new Error(ADD_FAILURE);
+          }
+
           if (episode.alertIds.has(alertId)) {
             throw new BadDataException(ALERT_ALREADY_IN_EPISODE_MESSAGE);
           }
@@ -2842,5 +2858,83 @@ describe("AlertGroupingEngineService: a rule groups an alert, and skips its page
 
       jest.restoreAllMocks();
     }
+  });
+
+  /*
+   * AN ADD THAT FAILS, RATHER THAN BEING REFUSED (#13596). The member's
+   * create throws - the database, say. The error reaches processAlert,
+   * which logs it and leaves the alert ungrouped, as it always did. The
+   * episode the rule found is left as it was all the same: a new one no
+   * alert is in is taken out again before its paging reads it, and a
+   * resolved one is not reopened.
+   */
+  const TAKE_OUT_FAILURE: string = "The database is still gone";
+
+  // The errors logged while the alert was grouped, in order.
+  function errorsLogged(): Array<string> {
+    return jest
+      .mocked(logger.error)
+      .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+        return String(call[0]);
+      });
+  }
+
+  test("REGRESSION: an add that fails on the new episode the rule opened for it leaves no empty episode, pages nobody, and its error reaches processAlert's log", async () => {
+    standInEngine("a new episode", "fails");
+    jest.mocked(logger.error).mockClear();
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    await Promise.all(pagings);
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(errorsLogged()).toContain(
+      `Error processing alert for grouping: Error: ${ADD_FAILURE}`,
+    );
+  });
+
+  test("REGRESSION: an add that fails on its resolved episode reopens nothing", async () => {
+    standInEngine("its resolved episode, reopened", "fails");
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(episodes.get(EPISODE_ID.toString())!.isResolved).toBe(true);
+  });
+
+  test("REGRESSION: an add that fails on a new episode that cannot be taken out either: both failures are logged, and the episode stays, as one nothing took out", async () => {
+    standInEngine("a new episode", "fails");
+    jest
+      .spyOn(AlertEpisodeService, "deleteOneById")
+      .mockRejectedValue(new Error(TAKE_OUT_FAILURE));
+    jest.mocked(logger.error).mockClear();
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    await Promise.all(pagings);
+
+    // It stays, empty, and pages, as every such episode did before #13596.
+    expect(outcomeOf(result)).toEqual({
+      ...LEFT_AS_IT_WAS,
+      emptyEpisodesLeft: 1,
+      episodesPaged: 1,
+    });
+
+    const errors: Array<string> = errorsLogged();
+    const tookOut: number = errors.findIndex((error: string): boolean => {
+      return error.includes(
+        `which no alert joined: Error: ${TAKE_OUT_FAILURE}`,
+      );
+    });
+    const grouped: number = errors.indexOf(
+      `Error processing alert for grouping: Error: ${ADD_FAILURE}`,
+    );
+
+    // The take-out is tried, and logged, before the add's error goes on.
+    expect(tookOut).toBeGreaterThanOrEqual(0);
+    expect(grouped).toBeGreaterThan(tookOut);
   });
 });

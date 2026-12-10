@@ -34,6 +34,7 @@ import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupin
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
+import logger from "../../../Server/Utils/Logger";
 import ObjectID from "../../../Types/ObjectID";
 import { StartingStage } from "../../../Utils/StartingStage";
 import {
@@ -483,7 +484,18 @@ describe("the incident grouping engine, its add refused (#13596)", () => {
     | "a new episode"
     | "a new episode, with the incidents that waited for one";
 
-  type AddAnswer = "added" | "in that episode already" | "in another episode";
+  /*
+   * What the member's create answers for the incident. "fails" is not a
+   * refusal: the add throws - the database, say (#13596).
+   */
+  type AddAnswer =
+    | "added"
+    | "in that episode already"
+    | "in another episode"
+    | "fails";
+
+  // The error an add that fails throws.
+  const ADD_FAILURE: string = "The database is gone";
 
   const WAITED: EpisodeFound =
     "a new episode, with the incidents that waited for one";
@@ -802,6 +814,10 @@ describe("the incident grouping engine, its add refused (#13596)", () => {
             throw new Error("The episode is gone.");
           }
 
+          if (answer === "fails" && incidentId === RECORD_ID.toString()) {
+            throw new Error(ADD_FAILURE);
+          }
+
           if (episode.incidentIds.has(incidentId)) {
             throw new BadDataException(INCIDENT_ALREADY_IN_EPISODE_MESSAGE);
           }
@@ -939,4 +955,82 @@ describe("the incident grouping engine, its add refused (#13596)", () => {
       expect(outcomeOf(result)).toEqual(groupingCase.expected);
     },
   );
+
+  /*
+   * AN ADD THAT FAILS, RATHER THAN BEING REFUSED (#13596). The member's
+   * create throws - the database, say. The error reaches processIncident,
+   * which logs it and leaves the incident ungrouped, as it always did. The
+   * episode the rule found is left as it was all the same: a new one no
+   * incident is in is taken out again before its paging reads it, and a
+   * resolved one is not reopened.
+   */
+  const TAKE_OUT_FAILURE: string = "The database is still gone";
+
+  // The errors logged while the incident was grouped, in order.
+  function errorsLogged(): Array<string> {
+    return jest
+      .mocked(logger.error)
+      .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+        return String(call[0]);
+      });
+  }
+
+  test("REGRESSION: an add that fails on the new episode the rule opened for it leaves no empty episode, pages nobody, and its error reaches processIncident's log", async () => {
+    standInEngine("a new episode", "fails");
+    jest.mocked(logger.error).mockClear();
+
+    const result: { grouped: boolean } =
+      await IncidentGroupingEngineService.processIncident(incidentToGroup());
+
+    await Promise.all(pagings);
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(errorsLogged()).toContain(
+      `Error processing incident for grouping: Error: ${ADD_FAILURE}`,
+    );
+  });
+
+  test("REGRESSION: an add that fails on its resolved episode reopens nothing", async () => {
+    standInEngine("its resolved episode, reopened", "fails");
+
+    const result: { grouped: boolean } =
+      await IncidentGroupingEngineService.processIncident(incidentToGroup());
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(episodes.get(OPEN_EPISODE_ID.toString())!.isResolved).toBe(true);
+  });
+
+  test("REGRESSION: an add that fails on a new episode that cannot be taken out either: both failures are logged, and the episode stays, as one nothing took out", async () => {
+    standInEngine("a new episode", "fails");
+    jest
+      .spyOn(IncidentEpisodeService, "deleteOneById")
+      .mockRejectedValue(new Error(TAKE_OUT_FAILURE));
+    jest.mocked(logger.error).mockClear();
+
+    const result: { grouped: boolean } =
+      await IncidentGroupingEngineService.processIncident(incidentToGroup());
+
+    await Promise.all(pagings);
+
+    // It stays, empty, and pages, as every such episode did before #13596.
+    expect(outcomeOf(result)).toEqual({
+      ...LEFT_AS_IT_WAS,
+      emptyEpisodesLeft: 1,
+      episodesPaged: 1,
+    });
+
+    const errors: Array<string> = errorsLogged();
+    const tookOut: number = errors.findIndex((error: string): boolean => {
+      return error.includes(
+        `which no incident joined: Error: ${TAKE_OUT_FAILURE}`,
+      );
+    });
+    const grouped: number = errors.indexOf(
+      `Error processing incident for grouping: Error: ${ADD_FAILURE}`,
+    );
+
+    // The take-out is tried, and logged, before the add's error goes on.
+    expect(tookOut).toBeGreaterThanOrEqual(0);
+    expect(grouped).toBeGreaterThan(tookOut);
+  });
 });
