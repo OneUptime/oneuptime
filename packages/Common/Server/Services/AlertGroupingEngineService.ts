@@ -1978,12 +1978,14 @@ class AlertGroupingEngineServiceClass {
    * added on its own meanwhile, which its own create raised it to (#13623).
    * Only what differs is written, so an episode the first
    * that joined names the same (a rule that groups by title, say) keeps its
-   * name. Called holding its membership lock, which its create's
-   * paging reads it under (AlertEpisodeService), so it never pages as the
-   * alert it does not hold. Nothing changes when the alert it was opened
-   * with joined it, nor when none did (takeOutEpisodeNoAlertJoined). Never
-   * throws: one that cannot be written again is logged, and keeps the name
-   * and severity it was opened with.
+   * name. Once a severity is written, the episode is raised again to the
+   * alerts it holds (raiseEpisodeToAlertsItHolds, #13647). Called holding
+   * its membership lock, which its create's paging reads it under
+   * (AlertEpisodeService), so it never pages as the alert it does not hold.
+   * Nothing changes when the alert it was opened with joined it, nor when
+   * none did (takeOutEpisodeNoAlertJoined). Never throws: one that cannot be
+   * written again is logged, and keeps the name and severity it was opened
+   * with.
    */
   @CaptureSpan()
   private async nameEpisodeAfterAlertsThatJoined(data: {
@@ -2006,6 +2008,9 @@ class AlertGroupingEngineServiceClass {
       projectId: firstAlertAdded.projectId?.toString(),
       alertEpisodeId: data.episodeId.toString(),
     };
+
+    // Whether its severity was written (raiseEpisodeToAlertsItHolds).
+    let isSeverityWritten: boolean = false;
 
     try {
       const episode: AlertEpisode | null =
@@ -2098,6 +2103,8 @@ class AlertGroupingEngineServiceClass {
         },
       });
 
+      isSeverityWritten = Boolean(changes.alertSeverityId);
+
       logger.debug(
         `Episode ${data.episodeId.toString()} was opened with alert ${data.openingAlert.id?.toString()}, which went into another episode meanwhile: named after alert ${firstAlertAdded.id?.toString()}, and as severe as the alerts that joined it`,
         logAttributes,
@@ -2106,6 +2113,64 @@ class AlertGroupingEngineServiceClass {
       logger.error(
         `Error naming episode ${data.episodeId.toString()} after the alerts that joined it, rather than alert ${data.openingAlert.id?.toString()}, which went into another episode: ${error}`,
         logAttributes,
+      );
+    }
+
+    if (isSeverityWritten) {
+      await this.raiseEpisodeToAlertsItHolds({
+        projectId: firstAlertAdded.projectId!,
+        episodeId: data.episodeId,
+      });
+    }
+  }
+
+  /*
+   * A NEW EPISODE WHOSE SEVERITY ITS RENAME WROTE IS RAISED AGAIN TO THE
+   * ALERTS IT HOLDS (#13647). The rename reads the alerts the episode holds,
+   * then writes the most severe of their severities
+   * (nameEpisodeAfterAlertsThatJoined), often lower than the one it was
+   * opened with. An alert put in it on its own once they were read - by a
+   * person, a workflow, a data alert's cause - is not among them, and its
+   * own raise compared with the severity the rename then replaced: it found
+   * the episode as severe as itself and wrote nothing, or was written over.
+   * Holding the rename's write to what it read would not help: an alert's
+   * raise that wrote nothing leaves nothing to compare. So once the rename's
+   * write is in, the episode is raised to the most severe of the alerts it
+   * holds then: every alert whose raise compared with the severity replaced
+   * is in it by that read. Only where that is the more severe, and held to
+   * what it compared with (AlertEpisodeService.updateEpisodeSeverity), so an
+   * alert's own raise at the same moment writes it once. Still holding the
+   * membership lock, so before the episode's paging reads it. Never throws:
+   * one that fails is logged.
+   */
+  @CaptureSpan()
+  private async raiseEpisodeToAlertsItHolds(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<void> {
+    try {
+      const alertSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfAlertsIn({
+          projectId: data.projectId,
+          episodeId: data.episodeId,
+        });
+
+      if (!alertSeverityId) {
+        return;
+      }
+
+      await AlertEpisodeService.updateEpisodeSeverity({
+        episodeId: data.episodeId,
+        severityId: alertSeverityId,
+        onlyIfHigher: true,
+      });
+    } catch (error) {
+      logger.error(
+        `Error raising episode ${data.episodeId.toString()} to the alerts it holds, once it was named after the alerts that joined it: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          alertEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
       );
     }
   }

@@ -103,6 +103,9 @@ import EpisodeCreatedFollowUp, {
 import EpisodeMembershipLock, {
   EpisodeMembershipLockKind,
 } from "../Utils/Episode/EpisodeMembershipLock";
+import EpisodeSeverityRaise, {
+  EpisodeSeverityAsRead,
+} from "../Utils/Episode/EpisodeSeverityRaise";
 import GroupingRuleEpisodeAdditionsUtil, {
   GroupingRuleEpisodeAdditions,
 } from "../Utils/Episode/GroupingRuleEpisodeAdditions";
@@ -2410,6 +2413,15 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
+  /*
+   * The episode's severity. With onlyIfHigher - how an episode's severity
+   * follows the alerts that join it - written only when it is the more
+   * severe, and only over the severity it was compared with, so two alerts
+   * joining at the same moment leave the episode at the more severe of them
+   * (EpisodeSeverityRaise, #13647). Written through the episode's own
+   * update: a write that lands starts the episode's runs waiting for working
+   * hours (onUpdateSuccess), and a raise that writes nothing starts nothing.
+   */
   @CaptureSpan()
   public async updateEpisodeSeverity(data: {
     episodeId: ObjectID;
@@ -2418,51 +2430,86 @@ export class Service extends ProjectReferencesService<Model> {
   }): Promise<void> {
     const { episodeId, severityId, onlyIfHigher } = data;
 
-    const episode: Model | null = await this.findOneById({
-      id: episodeId,
-      select: {
-        alertSeverityId: true,
-        alertSeverity: {
-          order: true,
-        },
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!episode) {
-      throw new BadDataException("Episode not found.");
-    }
-
-    if (onlyIfHigher && episode.alertSeverity?.order !== undefined) {
-      // Get the new severity to check its order
-      const newSeverity: AlertSeverity | null =
-        await AlertSeverityService.findOneById({
-          id: severityId,
+    const readEpisode: () => Promise<EpisodeSeverityAsRead | null> =
+      async (): Promise<EpisodeSeverityAsRead | null> => {
+        const episode: Model | null = await this.findOneById({
+          id: episodeId,
           select: {
-            order: true,
+            version: true,
+            alertSeverity: {
+              order: true,
+            },
           },
           props: {
             isRoot: true,
           },
         });
 
-      if (newSeverity && newSeverity.order !== undefined) {
-        // Lower order = higher severity
-        if (newSeverity.order >= episode.alertSeverity.order) {
-          return; // Don't update if new severity is not higher
+        if (!episode) {
+          return null;
         }
+
+        return {
+          severityOrder:
+            typeof episode.alertSeverity?.order === "number"
+              ? episode.alertSeverity.order
+              : null,
+          version: episode.version,
+        };
+      };
+
+    if (!onlyIfHigher) {
+      if (!(await readEpisode())) {
+        throw new BadDataException("Episode not found.");
       }
+
+      await this.updateOneById({
+        id: episodeId,
+        data: {
+          alertSeverityId: severityId,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return;
     }
 
-    await this.updateOneById({
-      id: episodeId,
-      data: {
-        alertSeverityId: severityId,
+    await EpisodeSeverityRaise.raise({
+      episodeId: episodeId,
+      readEpisode: readEpisode,
+      readNewSeverityOrder: async (): Promise<number | null> => {
+        const newSeverity: AlertSeverity | null =
+          await AlertSeverityService.findOneById({
+            id: severityId,
+            select: {
+              order: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+        return typeof newSeverity?.order === "number"
+          ? newSeverity.order
+          : null;
       },
-      props: {
-        isRoot: true,
+      writeAtVersion: async (version: number): Promise<boolean> => {
+        const written: number = await this.updateOneBy({
+          query: {
+            _id: episodeId.toString(),
+            version: version,
+          },
+          data: {
+            alertSeverityId: severityId,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return written > 0;
       },
     });
   }

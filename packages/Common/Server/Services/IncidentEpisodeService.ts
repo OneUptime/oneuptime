@@ -119,6 +119,9 @@ import EpisodeCreatedFollowUp, {
 import EpisodeMembershipLock, {
   EpisodeMembershipLockKind,
 } from "../Utils/Episode/EpisodeMembershipLock";
+import EpisodeSeverityRaise, {
+  EpisodeSeverityAsRead,
+} from "../Utils/Episode/EpisodeSeverityRaise";
 import GroupingRuleEpisodeAdditionsUtil, {
   GroupingRuleEpisodeAdditions,
 } from "../Utils/Episode/GroupingRuleEpisodeAdditions";
@@ -2772,70 +2775,114 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
+  /*
+   * The episode's severity, and an entry in its feed naming the severity it
+   * changed to. With onlyIfHigher - how an episode's severity follows the
+   * incidents that join it - written only when it is the more severe, and
+   * only over the severity it was compared with, so two incidents joining at
+   * the same moment leave the episode at the more severe of them, with an
+   * entry for each severity written (EpisodeSeverityRaise, #13647). Written
+   * through the episode's own update: a write that lands starts the
+   * episode's runs waiting for working hours (onUpdateSuccess), and a raise
+   * that writes nothing starts nothing and adds no entry.
+   */
   @CaptureSpan()
   public async updateEpisodeSeverity(
     episodeId: ObjectID,
     severityId: ObjectID,
     onlyIfHigher: boolean = false,
   ): Promise<void> {
-    const episode: Model | null = await this.findOneById({
-      id: episodeId,
-      select: {
-        projectId: true,
-        incidentSeverityId: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
+    // The episode's project, as last read: its entry is filed under it.
+    const episodeAsRead: { projectId?: ObjectID | undefined } = {};
 
-    if (!episode || !episode.projectId) {
-      throw new BadDataException("Episode not found.");
-    }
-
-    // If onlyIfHigher is true, check if the new severity is higher than the current
-    if (onlyIfHigher && episode.incidentSeverityId) {
-      const currentSeverity: IncidentSeverity | null =
-        await IncidentSeverityService.findOneById({
-          id: episode.incidentSeverityId,
+    const readEpisode: () => Promise<EpisodeSeverityAsRead | null> =
+      async (): Promise<EpisodeSeverityAsRead | null> => {
+        const episode: Model | null = await this.findOneById({
+          id: episodeId,
           select: {
-            order: true,
+            projectId: true,
+            version: true,
+            incidentSeverity: {
+              order: true,
+            },
           },
           props: {
             isRoot: true,
           },
         });
 
-      const newSeverity: IncidentSeverity | null =
-        await IncidentSeverityService.findOneById({
-          id: severityId,
-          select: {
-            order: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        if (!episode || !episode.projectId) {
+          return null;
+        }
 
-      // Lower order number means higher severity
-      if (
-        currentSeverity?.order !== undefined &&
-        newSeverity?.order !== undefined &&
-        newSeverity.order >= currentSeverity.order
-      ) {
-        return; // New severity is not higher, don't update
+        episodeAsRead.projectId = episode.projectId;
+
+        return {
+          severityOrder:
+            typeof episode.incidentSeverity?.order === "number"
+              ? episode.incidentSeverity.order
+              : null,
+          version: episode.version,
+        };
+      };
+
+    if (onlyIfHigher) {
+      const isRaised: boolean = await EpisodeSeverityRaise.raise({
+        episodeId: episodeId,
+        readEpisode: readEpisode,
+        readNewSeverityOrder: async (): Promise<number | null> => {
+          const newSeverity: IncidentSeverity | null =
+            await IncidentSeverityService.findOneById({
+              id: severityId,
+              select: {
+                order: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+
+          return typeof newSeverity?.order === "number"
+            ? newSeverity.order
+            : null;
+        },
+        writeAtVersion: async (version: number): Promise<boolean> => {
+          const written: number = await this.updateOneBy({
+            query: {
+              _id: episodeId.toString(),
+              version: version,
+            },
+            data: {
+              incidentSeverityId: severityId,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+          return written > 0;
+        },
+      });
+
+      // As severe already, or made so meanwhile: nothing changed to say.
+      if (!isRaised) {
+        return;
       }
-    }
+    } else {
+      if (!(await readEpisode())) {
+        throw new BadDataException("Episode not found.");
+      }
 
-    await this.updateOneById({
-      id: episodeId,
-      data: {
-        incidentSeverityId: severityId,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
+      await this.updateOneById({
+        id: episodeId,
+        data: {
+          incidentSeverityId: severityId,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+    }
 
     // Create feed entry for severity change
     const newSeverity: IncidentSeverity | null =
@@ -2850,10 +2897,10 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    if (newSeverity && episode.projectId) {
+    if (newSeverity && episodeAsRead.projectId) {
       await IncidentEpisodeFeedService.createIncidentEpisodeFeedItem({
         incidentEpisodeId: episodeId,
-        projectId: episode.projectId,
+        projectId: episodeAsRead.projectId,
         incidentEpisodeFeedEventType:
           IncidentEpisodeFeedEventType.SeverityChanged,
         displayColor: newSeverity.color || Yellow500,
