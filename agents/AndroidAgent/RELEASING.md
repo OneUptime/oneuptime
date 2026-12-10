@@ -22,9 +22,12 @@ done.
 November 2026 and its four secrets are set, so every release built since
 carries the APK. Before that, the `android-agent-build` job failed with "The
 ANDROID_AGENT_KEYSTORE_BASE64 secret is not set", and the release was
-published without the APK, as it is when a mobile app build fails. **Until a
-maintainer has done Google Play's**, the `publish-android-agent-to-google-play`
-job is skipped, with a notice naming the secrets that are not set.
+published without the APK, as it is when a mobile app build fails. **Google
+Play's one-time app, service account, upload key and five secrets were set up
+on 10 December 2026**: once the first release bundle is uploaded by hand on the
+Internal testing track (step 4 below), every subsequent release's
+`publish-android-agent-to-google-play` job publishes automatically as an
+internal testing draft.
 
 ## Release sequence
 
@@ -79,11 +82,12 @@ settings.
 | Signing certificate SHA-256 | `E1:0B:D8:D3:53:F5:E1:48:13:7C:82:95:B0:98:ED:E1:18:4D:A6:1E:FD:21:80:F9:D1:5D:60:23:D8:80:75:69` |
 | Secrets for the APK (repository) | `ANDROID_AGENT_KEYSTORE_BASE64`, `ANDROID_AGENT_KEYSTORE_PASSWORD`, `ANDROID_AGENT_KEY_ALIAS`, `ANDROID_AGENT_KEY_PASSWORD` |
 | Google Play developer account | HackerBay Inc, developer ID `5923739376714705080`: the one that publishes the On-Call app. [packages/MobileApp/RELEASING.md](../../packages/MobileApp/RELEASING.md) says how to reach it |
-| Google Play app | Not created yet: see [Google Play](#google-play). Record its console app ID here |
-| Public or private on Google Play | Not decided yet: [decision 1](#1-a-public-listing-or-a-private-app) |
-| App signing key on Google Play | Not decided yet: [decision 2](#2-the-app-signing-key). Record its certificate's SHA-256 here |
-| Upload key | RSA 4096, alias `oneuptime-android-agent-upload`, valid 30 years. Not created yet. Record its certificate's SHA-256 here |
-| Secrets for Google Play (repository) | `ANDROID_AGENT_UPLOAD_KEYSTORE_BASE64`, `ANDROID_AGENT_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_AGENT_UPLOAD_KEY_ALIAS`, `ANDROID_AGENT_UPLOAD_KEY_PASSWORD`, `ANDROID_AGENT_GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` |
+| Google Play app | `OneUptime Android Agent`, console app ID `4974944502060057971` (Automatic protection turned off so sideloaded APK installs are unaffected) |
+| Public or private on Google Play | Public ([decision 1](#1-a-public-listing-or-a-private-app)) |
+| App signing key on Google Play | Pending decision before first Open Testing / Production rollout ([decision 2](#2-the-app-signing-key)). Record its certificate's SHA-256 here once confirmed |
+| Upload key | RSA 4096, alias `oneuptime-android-agent-upload`, valid 30 years. Made on 10 December 2026. SHA-256 `EE:2A:BF:AC:A0:EB:E3:68:D1:43:90:FE:D2:72:84:83:F8:21:B9:E0:1C:FB:52:95:63:C6:50:E8:22:38:4B:FA` |
+| Google Play service account | `android-agent-publisher@oneuptime-on-call.iam.gserviceaccount.com` (app-scoped to `OneUptime Android Agent`: view info, testing tracks, store presence) |
+| Secrets for Google Play (repository) | `ANDROID_AGENT_UPLOAD_KEYSTORE_BASE64`, `ANDROID_AGENT_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_AGENT_UPLOAD_KEY_ALIAS`, `ANDROID_AGENT_UPLOAD_KEY_PASSWORD`, `ANDROID_AGENT_GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (all set on 10 December 2026) |
 
 Do not print the keystores, their passwords or the service account's key,
 put them in files in the repository, or paste them into a conversation with
