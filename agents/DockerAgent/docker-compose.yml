@@ -61,7 +61,7 @@ services:
   # .env, so it serves exactly the host the collector reports
   # (DOCKER_HOST_NAME). Remove this service to run the collector without it.
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     container_name: oneuptime-docker-ai-agent
     # Root, because the Docker socket is root-owned. Neither the account nor
     # the socket's :ro mount limits what can be done through the Docker API

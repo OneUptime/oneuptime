@@ -799,7 +799,8 @@ describe("the XCP-ng agent reports the collector its compose file pins", () => {
      */
     expect(images).toEqual({
       "oneuptime-xcp-ng-agent": `otel/opentelemetry-collector-contrib:${AGENT_KINDS[AgentKind.XcpNgAgent].collectorVersion}`,
-      "oneuptime-xcp-ng-ai-agent": "oneuptime/resource-ai-agent:release",
+      "oneuptime-xcp-ng-ai-agent":
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
     });
     expect(AGENT_KINDS[AgentKind.XcpNgAgent]).toEqual({
       name: "OneUptime XCP-ng Agent",

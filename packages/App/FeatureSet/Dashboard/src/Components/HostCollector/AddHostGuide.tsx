@@ -9,6 +9,7 @@ import Host from "Common/Models/DatabaseModels/Host";
 import ObjectID from "Common/Types/ObjectID";
 import Route from "Common/Types/API/Route";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import SetupGuideCard, {
@@ -169,6 +170,7 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
           replaceExisting: props.replaceExisting,
           hideManualInstallTopic: props.hideManualInstallTopic,
           includeAiAgent: showAiAgentToggle && includeAiAgent,
+          serverVersion: AppVersion,
         });
       }}
       lastStep={{

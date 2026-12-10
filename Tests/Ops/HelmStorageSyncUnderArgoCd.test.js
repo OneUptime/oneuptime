@@ -47,10 +47,14 @@ const ARGOCD = { gitops: "argocd" };
 const STATEFULSET_EXPRESSION =
   'jsonpath={.metadata.name}{"|"}{range .spec.volumeClaimTemplates[?(@.metadata.name=="data")]}{.spec.resources.requests.storage}{"|"}{.spec.storageClassName}{"|"}{.metadata.labels}{"|"}{.spec.accessModes}{"|"}{.spec}{end}';
 const CLAIM_EXPRESSION = "jsonpath={.spec.resources.requests.storage}";
+const MOVE_STATE_EXPRESSION =
+  "jsonpath={.metadata.annotations.oneuptime\\.com/move-state}";
 
 /*
  * The layout guard's words, as templates/database-layout-guard.yaml says them
- * where lookup reads the cluster (tests/database-layout-guard_test.yaml).
+ * where lookup reads the cluster (tests/database-layout-guard_test.yaml,
+ * tests/database-move-postgres_test.yaml and
+ * tests/database-move-clickhouse_test.yaml).
  */
 const OVERRIDE =
   "Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade.";
@@ -60,7 +64,12 @@ const CNPG_ON = `postgresOperator.cnpg.enabled is true, but this install's Postg
  * off), so the guard names it as not set (#12890's oneuptime.databaseLayoutGuard.off).
  */
 const CNPG_OFF = `postgresOperator.cnpg.enabled is not set and highAvailability is off, but this install's Postgres data is in the CloudNativePG cluster ${RELEASE}-postgresql-cnpg. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead, which does not have it. Set postgresOperator.cnpg.enabled: true again, or copy the data to the built-in Postgres first. ${OVERRIDE}`;
+const CNPG_MOVE_BACK = `postgresOperator.cnpg.migrateStep is empty, but the cutover already copied this install's Postgres data into the CloudNativePG cluster ${RELEASE}-postgresql-cnpg, and OneUptime may have written there since. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade.`;
+const CNPG_MOVE_COPYING = `postgresOperator.cnpg.migrateFrom is empty, but the copy of this install's Postgres data into the CloudNativePG cluster ${RELEASE}-postgresql-cnpg did not finish, so it may miss some of it. Set postgresOperator.cnpg.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them. ${OVERRIDE}`;
+const CNPG_MOVE_ABANDONED = `postgresOperator.cnpg.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster ${RELEASE}-postgresql-cnpg, so that cluster misses what OneUptime wrote since. Move the data again: delete that cluster once nothing in it is needed (kubectl delete cluster ${RELEASE}-postgresql-cnpg -n ${NAMESPACE}), then set postgresOperator.cnpg.migrateFrom: standalone. ${OVERRIDE}`;
 const ALTINITY_ON = `clickhouseOperator.altinity.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ${RELEASE}-clickhouse-shard0, and no ClickHouseInstallation holds it yet. This upgrade would start an empty ClickHouse and point OneUptime at it: logs, traces and metrics would be gone from view. To switch with the telemetry kept, set clickhouseOperator.altinity.migrateFrom: standalone as well: HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md. ${OVERRIDE}`;
+const ALTINITY_OFF = `clickhouseOperator.altinity.enabled is not set and highAvailability is off, but this install's telemetry is in the ClickHouseInstallation ${RELEASE}-clickhouse-altinity. This upgrade would point OneUptime at the built-in ClickHouse StatefulSet instead, which does not have it. Set clickhouseOperator.altinity.enabled: true again, or copy the data to the built-in ClickHouse first. ${OVERRIDE}`;
+const ALTINITY_MOVE_BACK = `clickhouseOperator.altinity.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation ${RELEASE}-clickhouse-altinity, and it has written telemetry there since. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade.`;
 
 const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
   encoding: "utf8",
@@ -178,6 +187,10 @@ if (args[0] === "get" && KINDS[args[1]] && args.includes("--ignore-not-found")) 
   } else if (args[1] === "persistentvolumeclaim" && output === ${JSON.stringify(CLAIM_EXPRESSION)}) {
     if (object !== undefined) {
       process.stdout.write(object.storage);
+    }
+  } else if ((args[1] === "clusters.postgresql.cnpg.io" || args[1] === "clickhouseinstallations.clickhouse.altinity.com") && output === ${JSON.stringify(MOVE_STATE_EXPRESSION)}) {
+    if (object !== undefined && object.moveState) {
+      process.stdout.write(object.moveState);
     }
   } else {
     unexpected();
@@ -309,11 +322,19 @@ function clusterAfter(
     }
     cluster.statefulSets[document.metadata.name] = { volume };
   }
-  for (const name of cnpgClusters) {
-    cluster.cnpgClusters[name] = {};
+  for (const entry of cnpgClusters) {
+    if (typeof entry === "string") {
+      cluster.cnpgClusters[entry] = {};
+    } else {
+      cluster.cnpgClusters[entry.name] = { moveState: entry.moveState };
+    }
   }
-  for (const name of installations) {
-    cluster.installations[name] = {};
+  for (const entry of installations) {
+    if (typeof entry === "string") {
+      cluster.installations[entry] = {};
+    } else {
+      cluster.installations[entry.name] = { moveState: entry.moveState };
+    }
   }
 
   return cluster;
@@ -720,5 +741,355 @@ describeWithHelm("the storage-sync hook of gitops: argocd (#12861)", () => {
         return /api-resources|cnpg|altinity/.test(call);
       }),
     ).toEqual([]);
+  });
+
+  test("turning the Altinity operator off while the telemetry is in its installation fails the sync", () => {
+    const operator = {
+      ...ARGOCD,
+      clickhouseOperator: { altinity: { enabled: true } },
+    };
+    const run = runHook(
+      ARGOCD,
+      clusterAfter(operator, {
+        served: ["clickhouse.altinity.com"],
+        installations: [`${RELEASE}-clickhouse-altinity`],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 1,
+      stderr: `${ALTINITY_OFF}\n`,
+    });
+    expect(changes(run)).toEqual([]);
+  });
+
+  // --- database move state checks (#13035) --------------------------------------
+  test("finishing a CloudNativePG move while the copy did not finish fails the sync with the layout guard's words, before anything changes", () => {
+    const finish = {
+      ...ARGOCD,
+      postgresOperator: { cnpg: { enabled: true } },
+      clickhouse: { persistence: { size: "50Gi" } },
+    };
+    for (const withStandalone of [true, false]) {
+      const cluster = clusterAfter(ARGOCD, {
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "copying" },
+        ],
+      });
+      if (!withStandalone) {
+        delete cluster.statefulSets[`${RELEASE}-postgresql`];
+      }
+
+      const run = runHook(finish, cluster);
+
+      expect({
+        withStandalone,
+        status: run.status,
+        stderr: run.stderr,
+      }).toEqual({
+        withStandalone,
+        status: 1,
+        stderr: `${CNPG_MOVE_COPYING}\n`,
+      });
+      expect(changes(run)).toEqual([]);
+    }
+  });
+
+  test("finishing a CloudNativePG move on an abandoned cluster fails the sync with the layout guard's words, before anything changes", () => {
+    const finish = {
+      ...ARGOCD,
+      postgresOperator: { cnpg: { enabled: true } },
+      clickhouse: { persistence: { size: "50Gi" } },
+    };
+    for (const withStandalone of [true, false]) {
+      const cluster = clusterAfter(ARGOCD, {
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "abandoned" },
+        ],
+      });
+      if (!withStandalone) {
+        delete cluster.statefulSets[`${RELEASE}-postgresql`];
+      }
+
+      const run = runHook(finish, cluster);
+
+      expect({
+        withStandalone,
+        status: run.status,
+        stderr: run.stderr,
+      }).toEqual({
+        withStandalone,
+        status: 1,
+        stderr: `${CNPG_MOVE_ABANDONED}\n`,
+      });
+      expect(changes(run)).toEqual([]);
+    }
+  });
+
+  test("finishing a CloudNativePG move once the copy is done lets the sync through", () => {
+    const run = runHook(
+      { ...ARGOCD, postgresOperator: { cnpg: { enabled: true } } },
+      clusterAfter(ARGOCD, {
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "done" },
+        ],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+    expect(changes(run)).toEqual([]);
+  });
+
+  test("finishing a CloudNativePG move with allowDatabaseLayoutChange lets an unfinished or abandoned copy through", () => {
+    for (const moveState of ["copying", "abandoned"]) {
+      const run = runHook(
+        {
+          ...ARGOCD,
+          allowDatabaseLayoutChange: true,
+          postgresOperator: { cnpg: { enabled: true } },
+        },
+        clusterAfter(ARGOCD, {
+          served: ["postgresql.cnpg.io"],
+          cnpgClusters: [{ name: `${RELEASE}-postgresql-cnpg`, moveState }],
+        }),
+      );
+
+      expect({ moveState, status: run.status, stderr: run.stderr }).toEqual({
+        moveState,
+        status: 0,
+        stderr: "",
+      });
+    }
+  });
+
+  test("dropping CloudNativePG migrateStep alone after the cutover finished fails the sync with the layout guard's words", () => {
+    const cnpgStep1 = {
+      ...ARGOCD,
+      postgresOperator: { cnpg: { enabled: true, migrateFrom: "standalone" } },
+      clickhouse: { persistence: { size: "50Gi" } },
+    };
+    const run = runHook(
+      cnpgStep1,
+      clusterAfter(ARGOCD, {
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "done" },
+        ],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 1,
+      stderr: `${CNPG_MOVE_BACK}\n`,
+    });
+    expect(changes(run)).toEqual([]);
+  });
+
+  test("dropping CloudNativePG migrateStep with allowDatabaseLayoutChange lets going back through", () => {
+    const run = runHook(
+      {
+        ...ARGOCD,
+        allowDatabaseLayoutChange: true,
+        postgresOperator: {
+          cnpg: { enabled: true, migrateFrom: "standalone" },
+        },
+      },
+      clusterAfter(ARGOCD, {
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "done" },
+        ],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+  });
+
+  test("CloudNativePG step 1 lets the sync through when no cutover finished (operator absent, no cluster, copying, or abandoned)", () => {
+    const cnpgStep1 = {
+      ...ARGOCD,
+      postgresOperator: { cnpg: { enabled: true, migrateFrom: "standalone" } },
+    };
+    const cases = [
+      { label: "operator absent", served: [], cnpgClusters: [] },
+      {
+        label: "no cluster yet",
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [],
+      },
+      {
+        label: "unfinished copy",
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "copying" },
+        ],
+      },
+      {
+        label: "already abandoned on an earlier rollback",
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [
+          { name: `${RELEASE}-postgresql-cnpg`, moveState: "abandoned" },
+        ],
+      },
+      {
+        label: "unannotated cluster",
+        served: ["postgresql.cnpg.io"],
+        cnpgClusters: [`${RELEASE}-postgresql-cnpg`],
+      },
+    ];
+
+    for (const { label, served, cnpgClusters } of cases) {
+      const run = runHook(
+        cnpgStep1,
+        clusterAfter(ARGOCD, { served, cnpgClusters }),
+      );
+
+      expect({ label, status: run.status, stderr: run.stderr }).toEqual({
+        label,
+        status: 0,
+        stderr: "",
+      });
+    }
+  });
+
+  test("dropping Altinity migrateStep alone after the cutover finished fails the sync with the layout guard's words", () => {
+    const altinityStep1 = {
+      ...ARGOCD,
+      clickhouseOperator: {
+        altinity: { enabled: true, migrateFrom: "standalone" },
+      },
+      postgresql: { primary: { persistence: { size: "50Gi" } } },
+    };
+    const run = runHook(
+      altinityStep1,
+      clusterAfter(ARGOCD, {
+        served: ["clickhouse.altinity.com"],
+        installations: [
+          { name: `${RELEASE}-clickhouse-altinity`, moveState: "done" },
+        ],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 1,
+      stderr: `${ALTINITY_MOVE_BACK}\n`,
+    });
+    expect(changes(run)).toEqual([]);
+  });
+
+  test("dropping Altinity migrateStep with allowDatabaseLayoutChange lets going back through", () => {
+    const run = runHook(
+      {
+        ...ARGOCD,
+        allowDatabaseLayoutChange: true,
+        clickhouseOperator: {
+          altinity: { enabled: true, migrateFrom: "standalone" },
+        },
+      },
+      clusterAfter(ARGOCD, {
+        served: ["clickhouse.altinity.com"],
+        installations: [
+          { name: `${RELEASE}-clickhouse-altinity`, moveState: "done" },
+        ],
+      }),
+    );
+
+    expect({ status: run.status, stderr: run.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+  });
+
+  test("Altinity step 1 lets the sync through before the cutover finishes (operator absent, no installation, or starting)", () => {
+    const altinityStep1 = {
+      ...ARGOCD,
+      clickhouseOperator: {
+        altinity: { enabled: true, migrateFrom: "standalone" },
+      },
+    };
+    const cases = [
+      { label: "operator absent", served: [], installations: [] },
+      {
+        label: "no installation yet",
+        served: ["clickhouse.altinity.com"],
+        installations: [],
+      },
+      {
+        label: "installation still starting",
+        served: ["clickhouse.altinity.com"],
+        installations: [
+          { name: `${RELEASE}-clickhouse-altinity`, moveState: "starting" },
+        ],
+      },
+      {
+        label: "unannotated installation",
+        served: ["clickhouse.altinity.com"],
+        installations: [`${RELEASE}-clickhouse-altinity`],
+      },
+    ];
+
+    for (const { label, served, installations } of cases) {
+      const run = runHook(
+        altinityStep1,
+        clusterAfter(ARGOCD, { served, installations }),
+      );
+
+      expect({ label, status: run.status, stderr: run.stderr }).toEqual({
+        label,
+        status: 0,
+        stderr: "",
+      });
+    }
+  });
+
+  test("stops before changing anything when reading the move-state annotation is forbidden", () => {
+    const cnpgStep1 = {
+      ...ARGOCD,
+      postgresOperator: { cnpg: { enabled: true, migrateFrom: "standalone" } },
+      global: { storageClass: "fast" },
+    };
+    const cnpgCluster = clusterAfter(ARGOCD, {
+      served: ["postgresql.cnpg.io"],
+    });
+    cnpgCluster.forbidden.push(
+      `clusters.postgresql.cnpg.io/${RELEASE}-postgresql-cnpg`,
+    );
+
+    const cnpgRun = runHook(cnpgStep1, cnpgCluster);
+    expect(cnpgRun.status).toBe(1);
+    expect(cnpgRun.stderr).toContain(
+      `Could not read the clusters.postgresql.cnpg.io ${RELEASE}-postgresql-cnpg (see the error above). Nothing more was changed.`,
+    );
+    expect(changes(cnpgRun)).toEqual([]);
+
+    const altinityStep1 = {
+      ...ARGOCD,
+      clickhouseOperator: {
+        altinity: { enabled: true, migrateFrom: "standalone" },
+      },
+      global: { storageClass: "fast" },
+    };
+    const altinityCluster = clusterAfter(ARGOCD, {
+      served: ["clickhouse.altinity.com"],
+    });
+    altinityCluster.forbidden.push(
+      `clickhouseinstallations.clickhouse.altinity.com/${RELEASE}-clickhouse-altinity`,
+    );
+
+    const altinityRun = runHook(altinityStep1, altinityCluster);
+    expect(altinityRun.status).toBe(1);
+    expect(altinityRun.stderr).toContain(
+      `Could not read the clickhouseinstallations.clickhouse.altinity.com ${RELEASE}-clickhouse-altinity (see the error above). Nothing more was changed.`,
+    );
+    expect(changes(altinityRun)).toEqual([]);
   });
 });

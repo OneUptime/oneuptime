@@ -313,10 +313,8 @@ describe("Get Attachments From Record, run", () => {
   });
 
   test("a Record ID that is not an ID takes Error before anything is read", async () => {
-    const read: jest.SpyInstance<any, any> = getJestSpyOn(
-      RecordAttachments,
-      "readRecordAttachments",
-    );
+    const read: jest.Spied<typeof RecordAttachments.readRecordAttachments> =
+      jest.spyOn(RecordAttachments, "readRecordAttachments");
 
     const ran: Ran = await run({ recordType: "Incident", recordId: "INC-42" });
 

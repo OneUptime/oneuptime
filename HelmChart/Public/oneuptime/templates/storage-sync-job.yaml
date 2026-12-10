@@ -19,8 +19,9 @@
   reads the live StatefulSets, claims and operator resources, and before the
   sync applies anything:
     1. fails, with the guard's own words, when the database layout would
-       change while the data is still on the other side (unless
-       allowDatabaseLayoutChange);
+       change while the data is still on the other side, or when a database
+       move would finish on an incomplete or abandoned copy or step back after
+       its cutover (unless allowDatabaseLayoutChange, #13035);
     2. grows each claim to an explicitly set bigger size, as storage-grow.yaml
        does under helm, and stops the sync when a claim cannot grow;
     3. when the data volume template this render gives a StatefulSet (whether
@@ -272,12 +273,32 @@ spec:
               served() {
                 kubectl api-resources --api-group="$2" --output name 2>/dev/null | grep -qx "$1"
               }
-              {{- if include "oneuptime.cnpg.moving" . }}
-              # A move of the data (postgresOperator.cnpg.migrateFrom) runs: its own checks hold.
+              # move_state <resource> <name>: sets state to the object's
+              # oneuptime.com/move-state annotation, or empty when it does not
+              # exist or has none.
+              move_state() {
+                state=$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-found \
+                  --output 'jsonpath={.metadata.annotations.oneuptime\.com/move-state}') ||
+                  fail "Could not read the ${1} ${2} (see the error above). Nothing more was changed."
+              }
+              {{- if include "oneuptime.cnpg.cutover" . }}
+              # The cutover Job (templates/postgresql-cnpg-move.yaml) checks the cluster's move state before this hook runs.
+              {{- else if include "oneuptime.cnpg.moving" . }}
+              if served clusters.postgresql.cnpg.io postgresql.cnpg.io; then
+                move_state clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}
+                if [ "$state" = done ]; then
+                  fail {{ include $word $messages.cnpgMoveBack }}
+                fi
+              fi
               {{- else if include "oneuptime.cnpg.on" . }}
-              if exists statefulset {{ include $word $postgres }} &&
-                ! { served clusters.postgresql.cnpg.io postgresql.cnpg.io &&
-                  exists clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}; }; then
+              if served clusters.postgresql.cnpg.io postgresql.cnpg.io &&
+                exists clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}; then
+                move_state clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}
+                case "$state" in
+                  copying) fail {{ include $word $messages.cnpgMoveCopying }} ;;
+                  abandoned) fail {{ include $word $messages.cnpgMoveAbandoned }} ;;
+                esac
+              elif exists statefulset {{ include $word $postgres }}; then
                 fail {{ include $word $messages.cnpgOn }}
               fi
               {{- else if .Values.postgresql.enabled }}
@@ -286,8 +307,15 @@ spec:
                 fail {{ include $word $messages.cnpgOff }}
               fi
               {{- end }}
-              {{- if include "oneuptime.altinity.moving" . }}
-              # A move of the telemetry (clickhouseOperator.altinity.migrateFrom) runs: its own checks hold.
+              {{- if include "oneuptime.altinity.cutover" . }}
+              # The cutover Job (templates/clickhouse-altinity-move.yaml) handles the switch before this hook runs.
+              {{- else if include "oneuptime.altinity.moving" . }}
+              if served clickhouseinstallations.clickhouse.altinity.com clickhouse.altinity.com; then
+                move_state clickhouseinstallations.clickhouse.altinity.com {{ include $word $altinityInstallation }}
+                if [ "$state" = done ]; then
+                  fail {{ include $word $messages.altinityMoveBack }}
+                fi
+              fi
               {{- else if include "oneuptime.altinity.on" . }}
               if exists statefulset {{ include $word $clickhouse }} &&
                 ! { served clickhouseinstallations.clickhouse.altinity.com clickhouse.altinity.com &&

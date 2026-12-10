@@ -42,7 +42,7 @@ Kostnadsovervåking er av som standard. Slå den på med én oppgradering, med h
 ### Oppgrader agenten
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ Kostnadsagenten finner motoren din og leser den i stedet for den medfølgende Op
 Klyngens oversikt viser deretter navnet på motoren din og sier at den medfølgende OpenCost ikke trengs. Slutt å kjøre den:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

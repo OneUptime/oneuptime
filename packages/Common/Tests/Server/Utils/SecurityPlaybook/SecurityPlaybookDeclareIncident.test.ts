@@ -353,8 +353,14 @@ describe("what a case's incident and its paged alert are linked to", () => {
     policy._id = POLICY_ID;
     policy.name = "Security on-call";
 
+    // findNamed is private: spied through a view of it, typed as it is.
     jest
-      .spyOn(SecurityPlaybookActions as never, "findNamed" as never)
+      .spyOn(
+        SecurityPlaybookActions as unknown as {
+          findNamed: (typeof SecurityPlaybookActions)["findNamed"];
+        },
+        "findNamed",
+      )
       .mockResolvedValue([policy] as never);
     jest.spyOn(SecurityPlaybookActions, "getTemplateValues").mockResolvedValue({
       number: "SEC-12",

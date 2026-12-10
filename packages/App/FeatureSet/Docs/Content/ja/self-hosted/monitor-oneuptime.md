@@ -35,7 +35,7 @@ OneUptime は、トレース、メトリクス、ログを OTLP で設定した�
 
 ## この OneUptime に送る
 
-セルフホストの OneUptime では、スイッチ一つで、`config.env` や Helm の values を変更することも再起動することもなく、テレメトリを専用のプロジェクトに送れます。マスター管理者が **Admin Dashboard → 設定 → サーバー → この OneUptime を監視** を開き (これは **OneUptime のヘルス** の **OneUptime を監視** カードからも開けます)、 **OneUptime 自身のテレメトリを送信** をオンにします。すると次のものが作られます。以前に作ったものがあれば、それが再び使われます:
+セルフホストの OneUptime では、スイッチ一つで、`config.env` や Helm の values を変更することも再起動することもなく、テレメトリを専用のプロジェクトに送れます。マスター管理者が **Admin Dashboard → 設定 → サーバー → この OneUptime を監視** を開き (これは **OneUptime のヘルス** の下部にある **OneUptime を監視** の行からも開けます)、 **OneUptime 自身のテレメトリを送信** をオンにします。すると次のものが作られます。以前に作ったものがあれば、それが再び使われます:
 
 - プロジェクト **OneUptime (this instance)**。オンにしたマスター管理者が所有します。
 - その中のサーバー用の [取り込みキー](/docs/telemetry/ingestion-keys)。OneUptime のサービスはこれを使って送信します。

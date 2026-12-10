@@ -8,12 +8,16 @@ import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisode
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import OnCallDutyPolicyExecutionLogService from "../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "../../../Server/Utils/Episode/EpisodeMembershipLock";
 import OnCallNotRunOnCreate from "../../../Server/Utils/OnCall/OnCallNotRunOnCreate";
 import OnCallObserverPaging from "../../../Server/Utils/OnCall/OnCallObserverPaging";
 import { OnCallRulesPaging } from "../../../Server/Utils/OnCall/OnCallRulePageAs";
 import { OnCallRulePagingHold } from "../../../Server/Utils/OnCall/OnCallRulePagingHold";
 import ObjectID from "../../../Types/ObjectID";
 import { StartingStage } from "../../../Utils/StartingStage";
+import InMemoryLocks from "../TestingUtils/InMemoryLocks";
 import {
   afterEach,
   beforeEach,
@@ -54,6 +58,8 @@ const POLICY_A: string = "12531000-0000-4000-8000-00000000020a";
 const POLICY_B: string = "12531000-0000-4000-8000-00000000020b";
 const OBSERVER_A: string = "12531000-0000-4000-8000-00000000020c";
 const OBSERVER_B: string = "12531000-0000-4000-8000-00000000020d";
+// The grouping rule that opened an episode (#13596).
+const RULE_ID: ObjectID = new ObjectID("12531000-0000-4000-8000-000000000203");
 
 type Episode = IncidentEpisode | AlertEpisode;
 
@@ -71,6 +77,10 @@ interface EpisodeKind {
   feed: { target: unknown; method: string };
   // The execution logs' column that names the episode.
   logColumn: string;
+  // Its kind of episode membership lock (EpisodeMembershipLock).
+  lockKind: EpisodeMembershipLockKind;
+  // The episode, as a grouping rule opens it: naming the rule.
+  openedByRule: (episode: Episode) => Episode;
 }
 
 function policies(policyIds: Array<string>): Array<OnCallDutyPolicy> {
@@ -98,6 +108,11 @@ const KINDS: Array<EpisodeKind> = [
       method: "createIncidentEpisodeFeedItem",
     },
     logColumn: "triggeredByIncidentEpisodeId",
+    lockKind: EpisodeMembershipLockKind.Incident,
+    openedByRule: (episode: Episode): Episode => {
+      (episode as IncidentEpisode).incidentGroupingRuleId = RULE_ID;
+      return episode;
+    },
   },
   {
     name: "alert episode",
@@ -114,6 +129,11 @@ const KINDS: Array<EpisodeKind> = [
       method: "createAlertEpisodeFeedItem",
     },
     logColumn: "triggeredByAlertEpisodeId",
+    lockKind: EpisodeMembershipLockKind.Alert,
+    openedByRule: (episode: Episode): Episode => {
+      (episode as AlertEpisode).alertGroupingRuleId = RULE_ID;
+      return episode;
+    },
   },
 ];
 
@@ -157,6 +177,15 @@ beforeEach(() => {
   notRun = jest
     .spyOn(OnCallNotRunOnCreate, "createFeedItem")
     .mockResolvedValue(undefined) as unknown as typeof notRun;
+  /*
+   * The episode's feed, as a run that finds the start claimed reads it: it
+   * has the line once a run wrote it (hasFeedItem, #13554).
+   */
+  jest
+    .spyOn(OnCallNotRunOnCreate, "hasFeedItem")
+    .mockImplementation(async (): Promise<boolean> => {
+      return notRun.mock.calls.length > 0;
+    });
 
   readLogs = jest.fn(async (): Promise<Array<OnCallDutyPolicyExecutionLog>> => {
     return logs;
@@ -365,3 +394,105 @@ describe.each(KINDS)("a new $name's on-call policies", (kind: EpisodeKind) => {
     expect(executePolicy).not.toHaveBeenCalled();
   });
 });
+
+/*
+ * AN EPISODE ITS GROUPING RULE TOOK OUT AGAIN PAGES NOBODY (#13596).
+ *
+ * A grouping rule opens an episode, then puts the records it opens it with
+ * in it, holding the episode's membership lock (EpisodeMembershipLock) from
+ * before the episode exists. Should none of them join it - each put in
+ * another episode meanwhile, in a project that allows a record in only one
+ * - the rule takes the episode out again before it gives the lock back.
+ * The episode's create's chain pages its on-call policies beside the rule:
+ * so the fan-out reads an episode a rule opened under that lock, once the
+ * rule is done with it, and one that is gone pages nobody - nor the
+ * observers its on-call rules page - and writes nothing. One created by
+ * hand has no rule filling it, and is read at once.
+ */
+describe.each(KINDS)(
+  "a new $name its grouping rule took out again (#13596)",
+  (kind: EpisodeKind) => {
+    beforeEach(() => {
+      new InMemoryLocks().install();
+    });
+
+    test("one gone by the time its paging reads it pages nobody, nor its on-call rules' observers, and writes nothing", async () => {
+      const claim: ReturnType<typeof jest.fn> = jest.fn(async () => {
+        return true;
+      });
+      jest
+        .spyOn(kind.service, "claimOnCallPoliciesStart")
+        .mockImplementation(claim as never);
+
+      standInEpisode(kind, kind.episode());
+      jest.spyOn(kind.service, "findOneById").mockResolvedValue(null);
+
+      await runFanOut(
+        kind,
+        StartingStage.Open,
+        [OBSERVER_A, OBSERVER_B],
+        kind.openedByRule(kind.episode()),
+      );
+
+      expect(claim).not.toHaveBeenCalled();
+      expect(executePolicy).not.toHaveBeenCalled();
+      expect(pageObservers).not.toHaveBeenCalled();
+      expect(notRun).not.toHaveBeenCalled();
+      expect(feedEntries).toEqual([]);
+    });
+
+    test("one created by hand is read at once: no rule fills it, so its membership lock is not taken", async () => {
+      markOnce(kind);
+      standInEpisode(kind, kind.episode());
+
+      jest.spyOn(EpisodeMembershipLock, "run");
+
+      await runFanOut(kind);
+
+      expect(EpisodeMembershipLock.run).not.toHaveBeenCalled();
+      expect(paged().sort()).toEqual([POLICY_A, POLICY_B].sort());
+    });
+
+    test("its paging reads it only once its membership lock is given back: the rule that opened it is done with it", async () => {
+      markOnce(kind);
+      standInEpisode(kind, kind.episode());
+
+      let ruleIsDone: () => void = (): void => {};
+      const ruleWorks: Promise<void> = new Promise<void>(
+        (resolve: () => void): void => {
+          ruleIsDone = resolve;
+        },
+      );
+
+      // The rule holds the episode's lock, putting its first records in it.
+      const rule: Promise<void> = EpisodeMembershipLock.run({
+        kind: kind.lockKind,
+        episodeId: EPISODE_ID,
+        work: (): Promise<void> => {
+          return ruleWorks;
+        },
+      });
+
+      const fanOut: Promise<void> = runFanOut(
+        kind,
+        StartingStage.Open,
+        [OBSERVER_A, OBSERVER_B],
+        kind.openedByRule(kind.episode()),
+      );
+
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 20);
+      });
+
+      // It waits for the rule: nothing read, nothing paged.
+      expect(kind.service.findOneById).not.toHaveBeenCalled();
+      expect(executePolicy).not.toHaveBeenCalled();
+
+      ruleIsDone();
+      await rule;
+      await fanOut;
+
+      expect(paged().sort()).toEqual([POLICY_A, POLICY_B].sort());
+    });
+  },
+);

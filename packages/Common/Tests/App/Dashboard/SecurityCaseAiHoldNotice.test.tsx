@@ -69,7 +69,7 @@ interface Hold {
 let holds: Array<Hold> = [];
 let lastHold: Hold = { outcome: null, until: null };
 let reads: Array<{ id: ObjectID; select: Record<string, unknown> }> = [];
-let pageNow: jest.Mock;
+let pageNow: jest.Spied<typeof SecurityCaseApi.pageNowForAiHold>;
 
 function held(until: Date): Hold {
   return { outcome: SecurityCaseAiHoldOutcome.Holding, until };
@@ -115,7 +115,7 @@ beforeEach(() => {
 
   pageNow = jest
     .spyOn(SecurityCaseApi, "pageNowForAiHold")
-    .mockResolvedValue(undefined) as unknown as jest.Mock;
+    .mockResolvedValue(undefined);
 });
 
 afterEach(() => {

@@ -69,8 +69,9 @@ interface EngineCase {
   label: string;
   newRule: () => BaseModel;
   newRecord: () => BaseModel;
-  ruleService: { findBy: unknown };
-  recordService: { getRepository: unknown };
+  // The services as the suite stands their reads in: rules found, a repository handed out.
+  ruleService: { findBy: (...args: Array<never>) => Promise<Array<BaseModel>> };
+  recordService: { getRepository: () => unknown };
   stubFeed: () => SpyInstance<(...args: Array<unknown>) => unknown>;
   apply: (record: BaseModel) => Promise<OnCallRulesPaging>;
 }
@@ -92,11 +93,13 @@ function spyFeed(
   service: unknown,
   method: string,
 ): SpyInstance<(...args: Array<unknown>) => unknown> {
+  // A feed writer, as the suite stands it in: called, it writes nothing.
   return jest
-    .spyOn(service as never, method as never)
-    .mockResolvedValue(undefined as never) as unknown as SpyInstance<
-    (...args: Array<unknown>) => unknown
-  >;
+    .spyOn(
+      service as Record<string, (...args: Array<unknown>) => Promise<unknown>>,
+      method,
+    )
+    .mockResolvedValue(undefined);
 }
 
 const ENGINES: Array<EngineCase> = [
@@ -241,7 +244,7 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
     rules: Array<BaseModel>,
   ): SpyInstance<(...args: Array<unknown>) => unknown> {
     return jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue(rules as never) as unknown as SpyInstance<
       (...args: Array<unknown>) => unknown
     >;
@@ -264,31 +267,29 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
       records: { OnCallDutyPolicy: [POLICY_A, POLICY_B] },
     });
 
-    jest
-      .spyOn(engine.recordService as never, "getRepository" as never)
-      .mockReturnValue({
-        createQueryBuilder: () => {
-          return {
-            relation: () => {
-              return {
-                of: () => {
-                  return {
-                    add: async (ids: unknown): Promise<void> => {
-                      attached.push(
-                        ...(Array.isArray(ids) ? ids : [ids]).map(
-                          (id: unknown): string => {
-                            return String(id);
-                          },
-                        ),
-                      );
-                    },
-                  };
-                },
-              };
-            },
-          };
-        },
-      } as never);
+    jest.spyOn(engine.recordService, "getRepository").mockReturnValue({
+      createQueryBuilder: () => {
+        return {
+          relation: () => {
+            return {
+              of: () => {
+                return {
+                  add: async (ids: unknown): Promise<void> => {
+                    attached.push(
+                      ...(Array.isArray(ids) ? ids : [ids]).map(
+                        (id: unknown): string => {
+                          return String(id);
+                        },
+                      ),
+                    );
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as never);
 
     const named: Array<OnCallDutyPolicy> = [
       [POLICY_A, "Platform on-call"],

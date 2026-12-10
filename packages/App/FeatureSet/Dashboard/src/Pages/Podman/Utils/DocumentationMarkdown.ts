@@ -514,7 +514,7 @@ ${
       title: "Upgrade or uninstall the agent",
       summary: "Move to the latest image, or remove the agent from the host.",
       markdown: cli
-        ? `**Upgrade** — pull the latest image and remove the running agent:
+        ? `**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:
 
 ${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-cli", data.serverVersion))}
 
@@ -527,7 +527,7 @@ ${codeBlock(
   `podman rm -f ${PODMAN_AGENT_CONTAINER_NAME}
 podman rm -f ${PODMAN_AI_AGENT_CONTAINER_NAME}`,
 )}`
-        : `**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:
+        : `**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:
 
 ${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-compose", data.serverVersion))}
 

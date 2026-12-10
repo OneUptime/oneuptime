@@ -905,6 +905,8 @@ Activez la synchronisation de l'heure sur le nœud dont l'horloge est décalée.
 
 Une sonde globale a joint Internet, puis en a perdu l'accès. À son démarrage, puis toutes les dix minutes, elle interroge des sites bien connus en HTTPS, à travers ses propres réglages de proxy, et depuis l'heure que nomme le constat, elle n'en a joint aucun. Jusqu'à ce qu'elle les joigne de nouveau, elle retient les résultats de ses vérifications échouées d'adresses publiques, si bien que leurs moniteurs gardent leur statut au lieu d'ouvrir chacun un incident, et elle transmet toujours ses vérifications d'adresses privées. Une exécution de **Tester le moniteur** n'est jamais retenue. Rétablissez l'accès de la sonde à Internet : ses règles de pare-feu, son proxy (`HTTP_PROXY`, `HTTPS_PROXY`), son résolveur DNS et sa passerelle NAT. Une sonde qui n'a joint aucun de ces sites depuis son démarrage est considérée comme isolée (air-gapped), et transmet ses vérifications échouées comme avant. Une sonde que vous exécutez vous-même les transmet toutes avec `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Le journal de la sonde indique quand elle a perdu son accès, pourquoi, et quand elle a de nouveau joint Internet :
 
 :::tabs

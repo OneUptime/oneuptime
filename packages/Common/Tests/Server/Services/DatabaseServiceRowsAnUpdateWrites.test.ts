@@ -1,4 +1,5 @@
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import Query from "../../../Server/Types/Database/Query";
@@ -114,7 +115,7 @@ function idsTheUpdatePathNamed(query: unknown): Array<string> | null {
 
 describe("DatabaseService.findRowsAndHoldUpdateToThem - OneUptime's own update", () => {
   let service: DatabaseService<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
   let rowsRead: Array<StatusPageSubscriber>;
 
   function rowsAnUpdateWrites(): RowsAnUpdateWrites {
@@ -161,11 +162,11 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - OneUptime's own update",
     service = new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
     rowsRead = [row(ROW_A)];
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsRead;
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -417,8 +418,8 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
   let service: ServiceWithUpdateHook;
   let rowsTheCallerMayWrite: Array<StatusPageSubscriber>;
   let rowsReadAgain: Array<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
-  let findRowsCallerMayWrite: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
+  let findRowsCallerMayWrite: jest.Spied<ServiceWithUpdateHook["_findBy"]>;
 
   function callerRows(): RowsTheCallerMayWrite {
     return service as unknown as RowsTheCallerMayWrite;
@@ -452,18 +453,21 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
       },
     );
 
-    findRowsCallerMayWrite = getJestSpyOn(
-      service,
-      "_findBy",
-    ).mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-      return rowsTheCallerMayWrite;
-    });
+    // _findBy is private: spied through a view of it, typed as it is.
+    findRowsCallerMayWrite = jest
+      .spyOn(
+        service as unknown as { _findBy: ServiceWithUpdateHook["_findBy"] },
+        "_findBy",
+      )
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+        return rowsTheCallerMayWrite;
+      });
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsReadAgain;
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -604,15 +608,17 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
     ];
 
     findBy.mockImplementation(
-      async (read: {
-        query: JSONObject;
-        limit: number;
-      }): Promise<Array<StatusPageSubscriber>> => {
+      async (
+        read: FindBy<StatusPageSubscriber>,
+      ): Promise<Array<StatusPageSubscriber>> => {
         return pool
           .filter((each: StatusPageSubscriber): boolean => {
-            return meetsCondition(read.query["_id"], each._id);
+            return meetsCondition(read.query._id, each._id);
           })
-          .slice(0, read.limit);
+          .slice(
+            0,
+            typeof read.limit === "number" ? read.limit : read.limit.toNumber(),
+          );
       },
     );
 
@@ -756,22 +762,29 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
     const checked: RowsTheCallerMayWrite =
       checkedService as unknown as RowsTheCallerMayWrite;
 
-    const updatableQuery: jest.SpyInstance =
-      ModelPermission.getUpdatableQuery as unknown as jest.SpyInstance;
+    // The spy beforeEach put on it.
+    const updatableQuery: jest.MockedFunction<
+      typeof ModelPermission.getUpdatableQuery
+    > = jest.mocked(ModelPermission.getUpdatableQuery);
     updatableQuery.mockClear();
 
-    const readsCallerMayWrite: jest.SpyInstance = getJestSpyOn(
-      checkedService,
-      "_findBy",
-    ).mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-      return rowsTheCallerMayWrite;
-    });
-    const readsAgain: jest.SpyInstance = getJestSpyOn(
-      checkedService,
-      "findBy",
-    ).mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-      return rowsReadAgain;
-    });
+    // _findBy is private: spied through a view of it, typed as it is.
+    const readsCallerMayWrite: jest.Spied<ServiceWithUniqueCheck["_findBy"]> =
+      jest
+        .spyOn(
+          checkedService as unknown as {
+            _findBy: ServiceWithUniqueCheck["_findBy"];
+          },
+          "_findBy",
+        )
+        .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+          return rowsTheCallerMayWrite;
+        });
+    const readsAgain: jest.Spied<typeof checkedService.findBy> = jest
+      .spyOn(checkedService, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+        return rowsReadAgain;
+      });
 
     const updateBy: UpdateBy<StatusPageSubscriber> = update(TEAM_MEMBER);
 
@@ -964,7 +977,7 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - relations", () => {
   }
 
   let service: ServiceWithUpdateHook;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
 
   function reads(): Reads {
     return service as unknown as Reads;
@@ -990,11 +1003,11 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - relations", () => {
   beforeEach(() => {
     service = new ServiceWithUpdateHook();
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return [row(ROW_A), row(ROW_B)];
-      },
-    );
+      });
   });
 
   afterEach(() => {
@@ -1168,7 +1181,7 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - more than one check of a
   }
 
   let service: ServiceWithUpdateHook;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
 
   function reads(): Reads {
     return service as unknown as Reads;
@@ -1213,12 +1226,12 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - more than one check of a
   it("reads a teammate's rows the second time within the ones the first check held the update to", async () => {
     stubTeammateRows([row(ROW_A), row(ROW_B)]);
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         // B stopped matching between the update path's read and the check.
         return [row(ROW_A)];
-      },
-    );
+      });
 
     const updateBy: UpdateBy<StatusPageSubscriber> = update(TEAMMATE);
 
@@ -1237,11 +1250,11 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - more than one check of a
   });
 
   it("reads OneUptime's rows the second time by the ids the first check held the update to", async () => {
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return [row(ROW_A), row(ROW_B)];
-      },
-    );
+      });
 
     const updateBy: UpdateBy<StatusPageSubscriber> = update({
       isRoot: true,
@@ -1268,11 +1281,11 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - more than one check of a
   it("reads nothing more once a check held a teammate's update to none", async () => {
     stubTeammateRows([row(ROW_A)]);
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return [];
-      },
-    );
+      });
 
     const updateBy: UpdateBy<StatusPageSubscriber> = update(TEAMMATE);
 
@@ -1364,8 +1377,8 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - a check once the update 
   let rowsReadInTurn: Array<Array<StatusPageSubscriber>>;
   // The rows the caller may write, as the update path reads them.
   let rowsCallerMayWrite: Array<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
-  let updatableQuery: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
+  let updatableQuery: jest.Spied<typeof ModelPermission.getUpdatableQuery>;
   let readsOfRowsCallerMayWrite: Array<Read>;
   let writeReads: Array<Read>;
 
@@ -1408,16 +1421,16 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - a check once the update 
     }) as never);
 
     // The reads a check makes of the rows the update writes.
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      (async (): Promise<Array<StatusPageSubscriber>> => {
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation((async (): Promise<Array<StatusPageSubscriber>> => {
         const turn: number = Math.min(
           findBy.mock.calls.length - 1,
           rowsReadInTurn.length - 1,
         );
 
         return rowsReadInTurn[turn] || [];
-      }) as never,
-    );
+      }) as never);
   }
 
   beforeEach(() => {
@@ -1449,15 +1462,14 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - a check once the update 
       };
     }) as never);
 
-    updatableQuery = getJestSpyOn(
-      ModelPermission,
-      "getUpdatableQuery",
-    ).mockImplementation((async (
-      _modelType: unknown,
-      query: JSONObject,
-    ): Promise<unknown> => {
-      return { ...query, labelsTheCallerMayWrite: true };
-    }) as never);
+    updatableQuery = jest
+      .spyOn(ModelPermission, "getUpdatableQuery")
+      .mockImplementation((async (
+        _modelType: unknown,
+        query: JSONObject,
+      ): Promise<unknown> => {
+        return { ...query, labelsTheCallerMayWrite: true };
+      }) as never);
 
     useService(new ServiceWithPermittedChecks());
   });
@@ -1713,16 +1725,15 @@ describe("DatabaseService.findProjectsOfRowsAndHoldUpdateToThem", () => {
     const service: DatabaseService<StatusPageSubscriber> =
       new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
 
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "findBy",
-    ).mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-      return [
-        inProject(ROW_A, PROJECT_ID),
-        inProject(ROW_B, PROJECT_ID),
-        inProject(ROW_C, OTHER_PROJECT_ID),
-      ];
-    });
+    const findBy: jest.Spied<typeof service.findBy> = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+        return [
+          inProject(ROW_A, PROJECT_ID),
+          inProject(ROW_B, PROJECT_ID),
+          inProject(ROW_C, OTHER_PROJECT_ID),
+        ];
+      });
 
     const updateBy: UpdateBy<StatusPageSubscriber> = {
       query: { statusPageId: STATUS_PAGE_ID },
@@ -1763,7 +1774,10 @@ describe("DatabaseService.findProjectsOfRowsAndHoldUpdateToThem", () => {
 
   it("answers none, and reads nothing, for a model with no project", async () => {
     const service: DatabaseService<User> = new DatabaseService<User>(User);
-    const findBy: jest.SpyInstance = getJestSpyOn(service, "findBy");
+    const findBy: jest.Spied<typeof service.findBy> = jest.spyOn(
+      service,
+      "findBy",
+    );
 
     await expect(
       service.findProjectsOfRowsAndHoldUpdateToThem({
@@ -1817,11 +1831,11 @@ describe("DatabaseService.getProjectsToCheckRowsIn", () => {
   ];
 
   let service: DatabaseService<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
 
   beforeEach(() => {
     service = new DatabaseService<StatusPageSubscriber>(StatusPageSubscriber);
-    findBy = getJestSpyOn(service, "findBy");
+    findBy = jest.spyOn(service, "findBy");
   });
 
   afterEach(() => {
@@ -1910,7 +1924,7 @@ describe("DatabaseService.findOneRowAndHoldUpdateToIt", () => {
 
   let service: ServiceWithUpdateHook;
   let rowsRead: Array<StatusPageSubscriber>;
-  let findBy: jest.SpyInstance;
+  let findBy: jest.Spied<typeof service.findBy>;
 
   function oneRow(): OneRowAnUpdateWrites {
     return service as unknown as OneRowAnUpdateWrites;
@@ -1930,11 +1944,18 @@ describe("DatabaseService.findOneRowAndHoldUpdateToIt", () => {
     service = new ServiceWithUpdateHook();
     rowsRead = [row(ROW_A)];
 
-    findBy = getJestSpyOn(service, "findBy").mockImplementation(
-      async (read: { limit: number }): Promise<Array<StatusPageSubscriber>> => {
-        return rowsRead.slice(0, read.limit);
-      },
-    );
+    findBy = jest
+      .spyOn(service, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<StatusPageSubscriber>,
+        ): Promise<Array<StatusPageSubscriber>> => {
+          return rowsRead.slice(
+            0,
+            typeof read.limit === "number" ? read.limit : read.limit.toNumber(),
+          );
+        },
+      );
   });
 
   afterEach(() => {

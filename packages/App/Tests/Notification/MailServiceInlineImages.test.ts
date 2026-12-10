@@ -288,7 +288,7 @@ beforeEach(() => {
   graphSend.mockResolvedValue(undefined);
   jest.mocked(MicrosoftGraphMailProvider).mockImplementation((() => {
     return { send: graphSend };
-  }) as unknown as () => MicrosoftGraphMailProvider);
+  }) as unknown as () => jest.Mocked<MicrosoftGraphMailProvider>);
 });
 
 afterEach(async () => {

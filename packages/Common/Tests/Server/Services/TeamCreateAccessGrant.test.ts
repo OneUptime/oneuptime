@@ -579,10 +579,9 @@ describe("the refusals a picked role meets", () => {
   });
 
   test("a team in another project is not found, whatever the caller holds", async () => {
-    const lookup: jest.SpyInstance = getJestSpyOn(
-      TeamService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    const lookup: jest.Spied<typeof TeamService.findOneBy> = jest
+      .spyOn(TeamService, "findOneBy")
+      .mockResolvedValue(null);
 
     const createBy: CreateBy<TeamPermission> = {
       data: buildTeamAccessPermission({

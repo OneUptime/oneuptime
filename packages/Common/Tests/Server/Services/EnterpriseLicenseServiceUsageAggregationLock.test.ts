@@ -95,8 +95,14 @@ function createGate(): Gate {
   return { promise, open };
 }
 
-const lockMock: jest.Mock = Semaphore.lock as unknown as jest.Mock;
-const releaseMock: jest.Mock = Semaphore.release as unknown as jest.Mock;
+// The semaphore as the fake above stands it in, with its own mutex for Redis's.
+type FakeLock = (data: LockRequest) => Promise<FakeMutex>;
+type FakeRelease = (mutex: FakeMutex) => Promise<void>;
+
+const lockMock: jest.Mock<FakeLock> =
+  Semaphore.lock as unknown as jest.Mock<FakeLock>;
+const releaseMock: jest.Mock<FakeRelease> =
+  Semaphore.release as unknown as jest.Mock<FakeRelease>;
 const loggerErrorMock: jest.Mock = logger.error as unknown as jest.Mock;
 
 function installFakeSemaphore(): void {

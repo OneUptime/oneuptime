@@ -15,10 +15,11 @@ import { DEFAULT_DOCS_LANGUAGE, isSupportedDocsLanguage } from "./Utils/I18n";
 import ResourceUtil, { ModelDocumentation } from "./Utils/Resources";
 import DataTypeUtil, { DataTypeDocumentation } from "./Utils/DataTypes";
 import {
+  CachedSearchIndexPayload,
+  REFERENCE_SEARCH_INDEX_CACHE_CONTROL,
   getNavigationForLanguage,
-  getSearchIndexForLanguage,
+  getSearchIndexPayloadForLanguage,
 } from "./Utils/RenderContext";
-import { ReferenceSearchEntry } from "./Utils/Navigation";
 import ReferencePageCache from "./Utils/ReferencePageCache";
 import { getReferenceSitemapXml } from "./Utils/Sitemap";
 import { KeptPage } from "../../Utils/DocsSitePageCache";
@@ -37,6 +38,7 @@ import Express, {
   ExpressStatic,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import { withQueryOf } from "Common/Server/Utils/RedirectTarget";
 import {
   DocsTailwindSite,
@@ -181,9 +183,10 @@ const APIReferenceFeatureSet: FeatureSet = {
     );
 
     /*
-     * Lightweight cached search index for cross-site Cmd+K search (e.g. from
-     * the Docs site). Mounted ahead of /reference/:lang so it never matches a
-     * language or legacy page route.
+     * Cached JSON search index per language, fetched lazily by the API
+     * Reference's own command palette on first open (#12112) and by the Docs
+     * site's cross-site search. Mounted ahead of /reference/:lang so it never
+     * matches a language or legacy page route.
      */
     app.get(
       "/reference/search-index/:lang.json",
@@ -193,24 +196,30 @@ const APIReferenceFeatureSet: FeatureSet = {
           return res.status(404).json({ error: "Unsupported language" });
         }
 
-        const entries: Array<ReferenceSearchEntry> =
-          getSearchIndexForLanguage(lang);
+        const payload: CachedSearchIndexPayload =
+          getSearchIndexPayloadForLanguage(lang);
+        const isGzipped: boolean = PrecompressedFiles.acceptedEncodings(
+          req.headers["accept-encoding"],
+        ).includes("gzip");
 
-        res.setHeader("Cache-Control", "public, max-age=600");
-        return res.json({
-          lang: lang,
-          entries: entries.map((entry: ReferenceSearchEntry) => {
-            return {
-              name: entry.name,
-              slug: entry.slug,
-              section: entry.section,
-              sectionId: entry.sectionId,
-              description: entry.description,
-              apiPath: entry.apiPath || "",
-              url: `/reference/${lang}/${entry.slug}`,
-            };
-          }),
-        });
+        res.vary("Accept-Encoding");
+        res.setHeader(
+          "ETag",
+          isGzipped ? `"${payload.hash}-gzip"` : `"${payload.hash}"`,
+        );
+        res.setHeader("Cache-Control", REFERENCE_SEARCH_INDEX_CACHE_CONTROL);
+
+        if (req.fresh) {
+          return res.status(304).end();
+        }
+
+        res.type("json");
+        if (isGzipped) {
+          res.setHeader("Content-Encoding", "gzip");
+          return res.send(payload.gzip);
+        }
+
+        return res.send(payload.body);
       },
     );
 

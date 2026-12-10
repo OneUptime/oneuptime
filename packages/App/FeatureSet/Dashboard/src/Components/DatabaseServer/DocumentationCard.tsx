@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import Route from "Common/Types/API/Route";
 import SetupGuideCard, {
   SetupGuideFrameProps,
@@ -96,6 +97,7 @@ const DatabaseDocumentationCard: FunctionComponent<ComponentProps> = (
       database: props.database,
       databaseHealthMonitorUrl: databaseHealthMonitorUrl,
       recommendationsUrl: recommendationsUrl,
+      serverVersion: AppVersion,
     });
   };
 

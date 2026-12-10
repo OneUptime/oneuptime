@@ -84,6 +84,12 @@ export interface WorldMembership {
 
 export const PROJECT_NAME: string = "Acme Production";
 
+// A stood-in service as the world sees it: methods by name, each async, its arguments taken as they came.
+type StoodInMethods = Record<
+  string,
+  (...args: Array<unknown>) => Promise<unknown>
+>;
+
 const idOf: (value: unknown) => string = (value: unknown): string => {
   return String(value).toLowerCase();
 };
@@ -296,8 +302,8 @@ export default class InvitationWorld {
     });
 
     // What the rest of a create, an acceptance and a removal do.
-    const elsewhere: Record<string, unknown> =
-      TeamMemberService as unknown as Record<string, unknown>;
+    const elsewhere: StoodInMethods =
+      TeamMemberService as unknown as StoodInMethods;
 
     for (const method of [
       "acceptPendingInvitationsInProject",
@@ -313,11 +319,9 @@ export default class InvitationWorld {
       "removeWorkspaceAccountLinksIfUserLeftProject",
       "removePersonalNotificationSettingsIfUserLeftProject",
     ]) {
-      jest
-        .spyOn(elsewhere as never, method as never)
-        .mockImplementation((async () => {
-          return 0;
-        }) as never);
+      jest.spyOn(elsewhere, method).mockImplementation(async () => {
+        return 0;
+      });
     }
 
     jest
@@ -626,18 +630,18 @@ export default class InvitationWorld {
     serviceName: string,
     answer: (...args: Array<unknown>) => Promise<unknown>,
   ): void {
-    jest.spyOn(service as never, method as never).mockImplementation((async (
-      ...args: Array<unknown>
-    ) => {
-      this.calls.push(`${serviceName}.${method}`);
+    jest
+      .spyOn(service as StoodInMethods, method)
+      .mockImplementation(async (...args: Array<unknown>): Promise<unknown> => {
+        this.calls.push(`${serviceName}.${method}`);
 
-      if (this.readDelayMs > 0) {
-        await new Promise<void>((resolve: () => void) => {
-          setTimeout(resolve, this.readDelayMs);
-        });
-      }
+        if (this.readDelayMs > 0) {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, this.readDelayMs);
+          });
+        }
 
-      return await answer(...args);
-    }) as never);
+        return await answer(...args);
+      });
   }
 }

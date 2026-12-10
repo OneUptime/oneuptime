@@ -35,7 +35,7 @@ OneUptime envía sus trazas, métricas y registros por OTLP al endpoint que conf
 
 ## Enviar la telemetría a este OneUptime
 
-En un OneUptime autoalojado, un solo interruptor envía su telemetría a un proyecto propio, sin cambiar `config.env` ni los valores de Helm, y sin reiniciar. Un administrador maestro abre **Admin Dashboard → Ajustes → Servidor → Monitorizar este OneUptime**, que también abre la tarjeta **Monitorizar OneUptime** de **Estado de OneUptime**, y activa **Enviar la telemetría propia de OneUptime**. Crea lo siguiente, o vuelve a encontrar lo que creó antes:
+En un OneUptime autoalojado, un solo interruptor envía su telemetría a un proyecto propio, sin cambiar `config.env` ni los valores de Helm, y sin reiniciar. Un administrador maestro abre **Admin Dashboard → Ajustes → Servidor → Monitorizar este OneUptime**, que también abre la línea **Monitorizar OneUptime** al pie de **Estado de OneUptime**, y activa **Enviar la telemetría propia de OneUptime**. Crea lo siguiente, o vuelve a encontrar lo que creó antes:
 
 - Un proyecto, **OneUptime (this instance)**, propiedad del administrador maestro que lo activó.
 - En él, una [clave de ingesta](/docs/telemetry/ingestion-keys) de tipo Servidor, con la que envían los servicios de OneUptime.

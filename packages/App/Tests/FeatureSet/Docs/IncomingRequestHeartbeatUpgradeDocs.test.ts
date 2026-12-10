@@ -56,7 +56,7 @@ function source(relativePath: string): string {
 function sweepSelect(): string {
   const job: string = source(HEARTBEAT_JOB_FILE);
   const start: number = job.indexOf("select: {");
-  const end: number = job.indexOf("processMonitor:", start);
+  const end: number = job.indexOf("onPage:", start);
 
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);

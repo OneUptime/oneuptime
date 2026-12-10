@@ -8,6 +8,13 @@ import HostCollectionRules, {
   HostCollectionWriteChange,
   SavedHostCollectionState,
 } from "../Utils/HostCollection/HostCollectionRules";
+import HostProbeCollectionStore, {
+  HostCollectionReportOutcome,
+} from "../Utils/HostCollection/HostProbeCollectionStore";
+import {
+  HostCollectionJob,
+  HostCollectionReport,
+} from "../../Types/HostCollection/HostProbeCollection";
 import HostLabelRuleEngineService from "./HostLabelRuleEngineService";
 import HostOwnerRuleEngineService from "./HostOwnerRuleEngineService";
 import Model from "../../Models/DatabaseModels/Host";
@@ -298,6 +305,39 @@ export class Service extends ProjectReferencesService<Model> {
     _write?: ProjectReferenceWrite,
   ): Array<string> {
     return ["collectionProbe"];
+  }
+
+  @CaptureSpan()
+  public async claimForProbeCollection(data: {
+    probeId: ObjectID;
+    runningHostIds: Array<string>;
+    limit: number;
+  }): Promise<Array<HostCollectionJob>> {
+    return await HostProbeCollectionStore.claimDueHosts(this, data);
+  }
+
+  @CaptureSpan()
+  public async getNextProbeCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await HostProbeCollectionStore.getNextCollectionDueAt(this, data);
+  }
+
+  @CaptureSpan()
+  public async recordProbeCollectionReport(data: {
+    probeId: ObjectID;
+    report: HostCollectionReport;
+  }): Promise<HostCollectionReportOutcome> {
+    return await HostProbeCollectionStore.recordCollectionReport(this, data);
+  }
+
+  @CaptureSpan()
+  public async retryProbeCollection(data: {
+    hostId: ObjectID;
+    projectId: ObjectID;
+  }): Promise<boolean> {
+    return await HostProbeCollectionStore.retryHostCollection(this, data);
   }
 
   /*

@@ -366,10 +366,11 @@ describe("changing a summary's time zone", () => {
   });
 
   test("moves the next send to the schedule's time of day on the new clock, in the same write", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([stored(SUMMARY_ID, STORED_UTC)]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([stored(SUMMARY_ID, STORED_UTC)]);
 
     const onUpdate: OnUpdate<WorkspaceNotificationSummary> =
       await hooks.onBeforeUpdate(updateBy({ timezone: "Europe/Berlin" }));
@@ -407,10 +408,11 @@ describe("changing a summary's time zone", () => {
   });
 
   test("to one that is not a time zone is refused before anything is read", async () => {
-    const findBy: jest.SpyInstance<any, any> = getJestSpyOn(
-      WorkspaceNotificationSummaryService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<
+      typeof WorkspaceNotificationSummaryService.findBy
+    > = jest
+      .spyOn(WorkspaceNotificationSummaryService, "findBy")
+      .mockResolvedValue([]);
 
     await expect(
       hooks.onBeforeUpdate(updateBy({ timezone: "Europe/Atlantis" })),

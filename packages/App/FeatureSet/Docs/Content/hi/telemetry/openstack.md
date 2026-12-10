@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## AI एजेंट
 
-एजेंट का `docker-compose.yml` **OpenStack एआई एजेंट**, `oneuptime-openstack-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`) भी चलाता है। जब OneUptime AI इस क्लाउड पर किसी घटना या अलर्ट की जाँच करता है तो वह इसके ज़रिए केवल-पढ़ने वाले `openstack` कमांड चलाता है — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — और बताता है कि उसने क्या चलाया। एजेंट में कोई `openstack` बाइनरी नहीं है और कोई शेल नहीं: हर कमांड उस सेवा को एक `GET` बन जाता है जो उसका जवाब देती है, एजेंट के अपने क्रेडेंशियल से। एजेंट उसी `OPENSTACK_CLOUD_NAME` से पंजीकृत होता है जो कलेक्टर रिपोर्ट करता है, इसलिए वह इसी क्लाउड की सेवा करता है।
+एजेंट का `docker-compose.yml` **OpenStack एआई एजेंट**, `oneuptime-openstack-ai-agent` (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) भी चलाता है। जब OneUptime AI इस क्लाउड पर किसी घटना या अलर्ट की जाँच करता है तो वह इसके ज़रिए केवल-पढ़ने वाले `openstack` कमांड चलाता है — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — और बताता है कि उसने क्या चलाया। एजेंट में कोई `openstack` बाइनरी नहीं है और कोई शेल नहीं: हर कमांड उस सेवा को एक `GET` बन जाता है जो उसका जवाब देती है, एजेंट के अपने क्रेडेंशियल से। एजेंट उसी `OPENSTACK_CLOUD_NAME` से पंजीकृत होता है जो कलेक्टर रिपोर्ट करता है, इसलिए वह इसी क्लाउड की सेवा करता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू हैं।** एजेंट के जुड़ते ही, OneUptime AI इसके साथ इस क्लाउड की घटनाओं और अलर्ट की जाँच करता है, और क्लाउड का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें। **एआई → AI एजेंट** में एजेंट की स्थिति, **कनेक्शन का परीक्षण करें**, **एजेंट रीसेट करें** और इंस्टॉल निर्देश हैं, **एआई → इनसाइट्स** में उसने क्या किया, और **एआई → लॉग** में उसके चलाए कमांड।
 - **यह पढ़ता है, जब तक आप कुछ और न कहें।** फ़िक्स तब तक बंद हैं जब तक आप दो बार न चुनें, और अपना क्रेडेंशियल इस्तेमाल करते हैं: [फ़िक्स](#फ़िक्स) देखें। Keystone के उपयोगकर्ता, क्रेडेंशियल और रोल असाइनमेंट, कंसोल, गेस्ट ने जो प्रिंट किया और Barbican के secret उसके लिए वर्जित हैं, पढ़ने या बदलने के लिए।
@@ -1743,7 +1743,7 @@ sudo userdel oneuptime-openstack
 | --- | --- | --- |
 | `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | कलेक्टर। हमेशा, और [लॉग](#सेवा-लॉग) और [ट्रेस](#कंट्रोल-प्लेन-के-पार-अनुरोध-ट्रेस-करें) प्रोफ़ाइल वही चलाती हैं |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | साथ आने वाला एक्सपोर्टर, और वह जो प्रोजेक्ट कोटा पढ़ता है। अगर आप [अपना एक्सपोर्टर चलाते हैं](#एजेंट-इंस्टॉल-करें-और-शुरू-करें) तो ज़रूरी नहीं |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI एजेंट](#ai-एजेंट)। अगर आप उसकी सेवा `docker-compose.yml` से हटा दें तो ज़रूरी नहीं। `release` टैग हर OneUptime रिलीज़ के साथ हिलता है, इसलिए अपग्रेड करते समय फिर कॉपी करें |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI एजेंट](#ai-एजेंट)। अगर आप उसकी सेवा `docker-compose.yml` से हटा दें तो ज़रूरी नहीं। टैग आपकी OneUptime रिलीज़ से मेल खाता है, इसलिए अपग्रेड करते समय नई रिलीज़ का टैग कॉपी करें |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | केवल [डेटाबेस पथ](/docs/telemetry/openstack-very-large-clouds#डेटाबेस-का-रास्ता) |
 
 जो दो डाइजेस्ट का नाम लेती हैं वे डाइजेस्ट से कॉपी की जाती हैं, इसलिए डाइजेस्ट रखने वाला मिरर वही बाइट रखता है। इंटरनेट और आपकी रजिस्ट्री तक पहुँचने वाली मशीन पर, `crane copy` इसे रखता है (`skopeo copy --all --preserve-digests` भी)। या उन्हें `docker save` से फ़ाइल में सहेजें, पार ले जाएँ, और एजेंट की मशीन पर `docker load` करें।
@@ -1751,7 +1751,7 @@ sudo userdel oneuptime-openstack
 ```bash
 crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 फिर, एजेंट की मशीन पर, [इंस्टॉल स्क्रिप्ट](#एजेंट-इंस्टॉल-करें-और-शुरू-करें) हमेशा की तरह चलाएँ, अपने ही OneUptime से। यह इमेज pull करने की कोशिश करती है, न कर पाने पर यही कहती है, और उनके साथ शुरू होती है जो मशीन के पास हैं। रजिस्ट्री के साथ, `docker-compose.yml` में हर `image:` को अपनी कॉपी में बदलें और `docker compose up -d` चलाएँ। `install.sh` हर बार चलने पर `docker-compose.yml` बदल देता है और आपकी संपादित फ़ाइल `docker-compose.yml.bak.<timestamp>` के रूप में रखता है, इसलिए [अपग्रेड](#एजेंट-को-अपग्रेड-करना) के बाद संपादन फिर करें।

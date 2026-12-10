@@ -69981,5 +69981,9 @@
   "Is Flapping?": "फ्लैपिंग हो रही है?",
   "Notify On Episode Only": "केवल एपिसोड पर सूचित करें",
   "Reopen Count": "फिर से खोलने की संख्या",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "पिछले {{minutes}} मिनट में {{count}} या अधिक स्थिति परिवर्तन"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "पिछले {{minutes}} मिनट में {{count}} या अधिक स्थिति परिवर्तन",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "{{domain}} के लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त होगा। उससे पहले नवीनीकृत प्रमाणपत्र अपलोड करें, नहीं तो डैशबोर्ड {{dashboard}} उस पर HTTPS से खुलना बंद हो जाएगा।",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "{{domain}} के लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त होगा। उससे पहले नवीनीकृत प्रमाणपत्र अपलोड करें, नहीं तो फ़ॉर्म {{form}} उस पर HTTPS से खुलना बंद हो जाएगा।",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} पर डैशबोर्ड {{dashboard}} HTTPS से नहीं खुलता: उसके लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त हो गया। नवीनीकृत प्रमाणपत्र अपलोड करें।",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} पर फ़ॉर्म {{form}} HTTPS से नहीं खुलता: उसके लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त हो गया। नवीनीकृत प्रमाणपत्र अपलोड करें।"
 }

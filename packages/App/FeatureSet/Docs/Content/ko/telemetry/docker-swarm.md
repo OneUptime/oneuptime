@@ -221,7 +221,7 @@ docker compose down
 
 ## AI 에이전트
 
-Swarm의 `docker-compose.yml`(과 `install.sh`)은 **Docker Swarm AI 에이전트**도 실행합니다. 세 번째 컨테이너인 `oneuptime-docker-swarm-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)로, OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 요청하는 읽기 전용 `docker` 명령(`docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web`)을 실행하고, 허용한 경우에만 이름을 지정한 서비스의 롤링 재시작 같은 수정을 적용합니다. Collector와 같은 `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `DOCKER_SWARM_CLUSTER_NAME`을 읽으므로 바로 이 클러스터를 담당하며, OneUptime에서 클러스터의 **AI → AI 에이전트** 페이지에 표시됩니다.
+Swarm의 `docker-compose.yml`(과 `install.sh`)은 **Docker Swarm AI 에이전트**도 실행합니다. 세 번째 컨테이너인 `oneuptime-docker-swarm-ai-agent`(이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)로, OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 요청하는 읽기 전용 `docker` 명령(`docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web`)을 실행하고, 허용한 경우에만 이름을 지정한 서비스의 롤링 재시작 같은 수정을 적용합니다. Collector와 같은 `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `DOCKER_SWARM_CLUSTER_NAME`을 읽으므로 바로 이 클러스터를 담당하며, OneUptime에서 클러스터의 **AI → AI 에이전트** 페이지에 표시됩니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 클러스터의 인시던트와 경고를 조사하며, 클러스터의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - 인벤토리 폴러처럼 **매니저 노드에서 실행해야 합니다**. 노드, 서비스, 태스크 명령은 매니저에서만 쓸 수 있기 때문입니다. 워커에서는 아무것도 실행하지 않으며, 노드가 매니저가 될 때까지 클러스터에 등록되지 않습니다(이유는 `/status`에 표시됩니다). 클러스터마다 하나를 실행하세요.

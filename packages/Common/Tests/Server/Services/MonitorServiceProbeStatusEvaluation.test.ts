@@ -150,25 +150,30 @@ beforeEach(() => {
       return storedMonitor;
     }) as never);
 
-  // The rest of the create's follow-up work, which is other tests' subject.
-  const service: never = MonitorService as never;
-
+  /*
+   * The rest of the create's follow-up work, which is other tests' subject.
+   * handleWorkspaceOperationsAsync is private: spied through a view of it,
+   * typed as it is.
+   */
   jest
-    .spyOn(service, "handleWorkspaceOperationsAsync" as never)
+    .spyOn(
+      MonitorService as unknown as {
+        handleWorkspaceOperationsAsync: (typeof MonitorService)["handleWorkspaceOperationsAsync"];
+      },
+      "handleWorkspaceOperationsAsync",
+    )
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(service, "addProbesToMonitor" as never)
+    .spyOn(MonitorService, "addProbesToMonitor")
     .mockResolvedValue(undefined as never);
+  jest.spyOn(MonitorService, "changeMonitorStatus").mockImplementation((async (
+    _projectId: ObjectID,
+    monitorIds: Array<ObjectID>,
+  ): Promise<void> => {
+    calls.push(`first status ${monitorIds[0]!.toString()}`);
+  }) as never);
   jest
-    .spyOn(service, "changeMonitorStatus" as never)
-    .mockImplementation((async (
-      _projectId: ObjectID,
-      monitorIds: Array<ObjectID>,
-    ): Promise<void> => {
-      calls.push(`first status ${monitorIds[0]!.toString()}`);
-    }) as never);
-  jest
-    .spyOn(service, "refreshMonitorProbeStatus" as never)
+    .spyOn(MonitorService, "refreshMonitorProbeStatus")
     .mockImplementation((async (): Promise<void> => {
       calls.push("refresh probe status");
     }) as never);

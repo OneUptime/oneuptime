@@ -286,6 +286,40 @@ const ProbesSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      helm: "probes.one.holdResultsWhenOffline",
+      template: {
+        value: "",
+        comment: [
+          "Whether this probe holds the results of failed checks of public addresses",
+          "while it has lost the internet access it had. Holding keeps those monitors'",
+          "status instead of all reading down at once; checks of private addresses and",
+          "Test Monitor runs are reported either way, and an air-gapped probe that",
+          "never reached the internet reports every check. Empty uses the probe",
+          "default (true). Set to false to report every failed check as it is.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_SEND_RECENT_LOGS",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      helm: "probes.one.sendRecentLogs",
+      template: {
+        value: "",
+        comment: [
+          "Whether this probe sends its recent warnings, errors, connection failures",
+          "and startup settings with its check-ins, for the Admin Dashboard to show.",
+          "Empty uses the probe default (true). Set to false to keep them in the",
+          "probe's own log.",
+        ],
+      },
+    },
+    {
       name: "GLOBAL_PROBE_2_NAME",
       type: SettingType.String,
       readBy: [SettingReader.Probe],
@@ -526,6 +560,34 @@ const ProbesSettings: SettingGroupDefinition = {
       readBy: [SettingReader.Probe],
       template: {
         value: "",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+        comment: [
+          "Whether probe-2 holds the results of failed checks of public addresses",
+          "while it has lost the internet access it had. Empty uses the probe default",
+          "(true). Set to false to report every failed check as it is.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_2_SEND_RECENT_LOGS",
+      type: SettingType.Boolean,
+      defaultValue: "true",
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "",
+        comment: [
+          "Whether probe-2 sends its recent warnings, errors, connection failures and",
+          "startup settings with its check-ins. Empty uses the probe default (true).",
+          "Set to false to keep them in the probe's own log.",
+        ],
       },
     },
     {

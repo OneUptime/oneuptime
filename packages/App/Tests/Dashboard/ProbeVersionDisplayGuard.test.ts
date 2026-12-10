@@ -68,21 +68,21 @@ const READERS: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOld.ts":
     "reads it to name, in the monitor forms, the probes too old for what the monitor's steps need; the probe's name is drawn, not its release",
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOldWarning.tsx":
-    "asks for it with the project's probes, for ProbesTooOld to read",
+    "asks for it with the project's and global probes, for ProbesTooOld to read",
   "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
     "reads reportedVersion from custom Probes to feed FleetConsoleView, which draws every probe release through ProbeVersionElement",
 };
 
 /*
  * Admin Dashboard pages that list global probes only (never custom probes).
- * Global probes are updated with OneUptime itself and are never flagged as
- * outdated by ProbeVersionElement, and AdminDashboard cannot import
- * Dashboard's ProbeVersionElement directly. Each entry is verified to stay
- * scoped to isGlobalProbe: true.
+ * AdminDashboard cannot import Dashboard's ProbeVersionElement directly, so
+ * Health > Global Probes renders GlobalProbeVersionElement (which marks
+ * older and newer releases against this server's release, #13123). Each
+ * entry is verified to stay scoped to isGlobalProbe: true.
  */
 const GLOBAL_PROBE_DISPLAYS: Record<string, string> = {
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/Probes.tsx":
-    "lists global probes only (isGlobalProbe: true) in AdminDashboard and displays reportedVersion with probeVersion fallback (#12026)",
+    "lists global probes only (isGlobalProbe: true) in AdminDashboard and displays reportedVersion with probeVersion fallback (#12026) and older/newer release pills (#13123)",
 };
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;

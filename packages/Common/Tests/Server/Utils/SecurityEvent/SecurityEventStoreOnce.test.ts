@@ -894,10 +894,9 @@ describe("SecurityEventStoreOnce.withProductLock - keeping the lock", () => {
 
   test("the lock outlasts a look-up read and an insert, and is kept no sooner than ten seconds after it was last kept", async () => {
     const mutex: SemaphoreMutex = {} as SemaphoreMutex;
-    const lock: jest.SpyInstance = getJestSpyOn(
-      Semaphore,
-      "lock",
-    ).mockResolvedValue(mutex as never);
+    const lock: jest.Spied<typeof Semaphore.lock> = jest
+      .spyOn(Semaphore, "lock")
+      .mockResolvedValue(mutex as never);
 
     getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
 
@@ -945,11 +944,11 @@ describe("SecurityEventStoreOnce.withProductLock - keeping the lock", () => {
   test("a lock that ran out is said so and not kept again; a keep that fails is logged, never thrown", async () => {
     getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
 
-    const release: jest.SpyInstance = getJestSpyOn(
-      Semaphore,
-      "release",
-    ).mockResolvedValue(undefined as never);
-    const keep: jest.SpyInstance = getJestSpyOn(Semaphore, "keepLock")
+    const release: jest.Spied<typeof Semaphore.release> = jest
+      .spyOn(Semaphore, "release")
+      .mockResolvedValue(undefined as never);
+    const keep: jest.Spied<typeof Semaphore.keepLock> = jest
+      .spyOn(Semaphore, "keepLock")
       .mockRejectedValueOnce(new Error("Valkey went away") as never)
       .mockResolvedValueOnce(false as never);
     const warnings: Array<string> = [];
@@ -992,7 +991,10 @@ describe("SecurityEventStoreOnce.withProductLock - keeping the lock", () => {
     );
     getJestSpyOn(logger, "warn").mockImplementation((() => {}) as never);
 
-    const keep: jest.SpyInstance = getJestSpyOn(Semaphore, "keepLock");
+    const keep: jest.Spied<typeof Semaphore.keepLock> = jest.spyOn(
+      Semaphore,
+      "keepLock",
+    );
     const time: { advance: (ms: number) => void } = clock();
 
     await SecurityEventStoreOnce.withProductLock({

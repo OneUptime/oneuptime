@@ -30,7 +30,6 @@ import Permission, {
 import UserType from "../../../Types/UserType";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import getJestMockFunction, { MockFunction } from "../../../Tests/MockType";
-import { getJestSpyOn } from "../../../Tests/Spy";
 import {
   afterAll,
   beforeEach,
@@ -79,19 +78,17 @@ describe("ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware", () => {
   const res: ExpressResponse = {} as ExpressResponse;
   let next: MockFunction;
 
-  const spyFindApiKey: jest.SpyInstance = getJestSpyOn(
+  const spyFindApiKey: jest.Spied<typeof ApiKeyService.findApiKey> = jest.spyOn(
     ApiKeyService,
     "findApiKey",
   );
-  const spyFindApiKeyPermissions: jest.SpyInstance = getJestSpyOn(
-    ApiKeyPermissionService,
-    "findPermissionsByApiKeyId",
-  );
-  const spyGlobalConfigFindOneBy: jest.SpyInstance = getJestSpyOn(
-    GlobalConfigService,
-    "findOneBy",
-  );
-  const spyUserFindOneBy: jest.SpyInstance = getJestSpyOn(
+  const spyFindApiKeyPermissions: jest.Spied<
+    typeof ApiKeyPermissionService.findPermissionsByApiKeyId
+  > = jest.spyOn(ApiKeyPermissionService, "findPermissionsByApiKeyId");
+  const spyGlobalConfigFindOneBy: jest.Spied<
+    typeof GlobalConfigService.findOneBy
+  > = jest.spyOn(GlobalConfigService, "findOneBy");
+  const spyUserFindOneBy: jest.Spied<typeof UserService.findOneBy> = jest.spyOn(
     UserService,
     "findOneBy",
   );
@@ -104,10 +101,8 @@ describe("ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware", () => {
    * key works, the same either way; ProjectAuthorizationApiKeyPlanCutoff
    * covers the plans below it.
    */
-  const spyGetCurrentPlan: jest.SpyInstance = getJestSpyOn(
-    ProjectService,
-    "getCurrentPlan",
-  );
+  const spyGetCurrentPlan: jest.Spied<typeof ProjectService.getCurrentPlan> =
+    jest.spyOn(ProjectService, "getCurrentPlan");
 
   /*
    * Defaults describe the most hostile world: the key is unknown, the master
@@ -247,10 +242,11 @@ describe("ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware", () => {
     test("should let the key in while the whole server requires SSO, without reading the rule", async () => {
       mockResolvedApiKey();
 
-      const getRequireSsoForLogin: jest.SpyInstance = getJestSpyOn(
-        GlobalConfigService,
-        "getRequireSsoForLogin",
-      ).mockResolvedValue(true);
+      const getRequireSsoForLogin: jest.Spied<
+        typeof GlobalConfigService.getRequireSsoForLogin
+      > = jest
+        .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+        .mockResolvedValue(true);
 
       const req: Partial<ExpressRequest> = {
         headers: { apikey: apiKeyValue.toString() },

@@ -22,7 +22,6 @@ import axios, {
   AxiosHeaders,
   AxiosRequestConfig,
   AxiosResponse,
-  AxiosStatic,
 } from "axios";
 
 jest.mock("axios", () => {
@@ -30,8 +29,11 @@ jest.mock("axios", () => {
   return Object.assign(jest.fn(), jest.requireActual("axios"));
 });
 
-const mockedAxios: jest.MockedFunction<AxiosStatic> =
-  axios as unknown as jest.MockedFunction<AxiosStatic>;
+// The axios callable the factory stands in (its helpers stay real), as API calls it: with a request's config.
+type AxiosCall = (config: AxiosRequestConfig) => Promise<AxiosResponse>;
+
+const mockedAxios: jest.Mock<AxiosCall> =
+  axios as unknown as jest.Mock<AxiosCall>;
 
 const TEST_URL: URL = new URL(
   Protocol.HTTPS,

@@ -25,7 +25,7 @@ export type { ItemForProbe };
  * The server never fills a one-time code (TOTP) secret into a monitor: it
  * hands the probe the code's parameters beside the step
  * (MonitorStep.totpSecrets, MonitorUtil.attachTotpSecrets), and the probe
- * makes the code when the check uses it. A custom probe older than
+ * makes the code when the check uses it. A probe older than
  * FIRST_PROBE_VERSION_WITH_TOTP_CODES drops those parameters and sends
  * {{monitorSecrets.NAME}} as written, so the site refuses the sign-in, and
  * the check failed with a login error that said nothing of why.
@@ -97,11 +97,11 @@ export default class TotpProbeGate {
 
   /*
    * The items to hand the probe that sent `requestBody`: all of them, when
-   * it makes one-time codes, is a global probe, or none of them needs a
-   * code; otherwise each without its steps that need a code - whose
-   * results are written for the probe - and none that has no step left.
-   * Called after the items' secrets are filled in, so the steps carry
-   * their code parameters.
+   * it makes one-time codes or none of them needs a code; otherwise each
+   * without its steps that need a code - whose results are written for the
+   * probe - and none that has no step left. Applies to global probes as
+   * well as custom probes (#13123). Called after the items' secrets are
+   * filled in, so the steps carry their code parameters.
    */
   public static async keepStepsFromProbesTooOld<T extends ItemForProbe>(data: {
     items: Array<T>;

@@ -161,7 +161,9 @@ import CreatedNotificationHold, {
 } from "../Utils/Notification/CreatedNotificationHold";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import ProjectService from "./ProjectService";
-import OnCallNotRunOnCreate from "../Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallNotRunOnCreate, {
+  OnCallNotRunRecord,
+} from "../Utils/OnCall/OnCallNotRunOnCreate";
 import OnCallPoliciesStart, {
   OnCallPoliciesStarted,
 } from "../Utils/OnCall/OnCallPoliciesStart";
@@ -2457,7 +2459,8 @@ export class Service extends ProjectReferencesService<Model> {
    *     failed paging step is not done: it throws, and the job runs again
    *     from it. The entry that says a grouping rule skipped its pages is
    *     written unless its feed has it, as one that failed throws too
-   *     (#13540);
+   *     (#13540) - and so is the one that says nobody was paged, for an
+   *     alert created already acknowledged or resolved (#13554);
    *   - its incident rules leave an alert linked to an incident alone, and
    *     grouping one that has an episode. Whether the rule that grouped it
    *     skips the alert's own pages, and the rule's name its feed gives
@@ -3278,20 +3281,32 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       });
 
       if (!StartingStageUtil.pagesOnCall(startingStage)) {
-        // Its feed said so when they were first started.
-        if (started.startedBefore) {
-          return;
-        }
+        const notRunRecord: OnCallNotRunRecord = { alertId: createdItem.id! };
 
-        await OnCallNotRunOnCreate.createFeedItem({
-          record: { alertId: createdItem.id! },
-          projectId: createdItem.projectId!,
-          stage: startingStage,
-          policies: [
-            ...responderPolicies,
-            ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
-          ],
-        });
+        /*
+         * Its feed says so, once (#13554). The start is claimed before the
+         * line is written, so a run that finds it claimed comes after one
+         * that may have stopped - or failed to write the line - in
+         * between: it writes the line unless the feed has it. A write that
+         * fails throws, and the follow-up job runs this step again.
+         */
+        if (
+          !started.startedBefore ||
+          !(await OnCallNotRunOnCreate.hasFeedItem({
+            record: notRunRecord,
+            projectId: createdItem.projectId!,
+          }))
+        ) {
+          await OnCallNotRunOnCreate.createFeedItem({
+            record: notRunRecord,
+            projectId: createdItem.projectId!,
+            stage: startingStage,
+            policies: [
+              ...responderPolicies,
+              ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
+            ],
+          });
+        }
         return;
       }
 

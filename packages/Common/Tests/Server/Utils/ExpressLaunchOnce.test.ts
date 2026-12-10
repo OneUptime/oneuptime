@@ -1,3 +1,5 @@
+import type GracefulShutdownClass from "../../../Server/Utils/GracefulShutdown";
+import type LoggerClass from "../../../Server/Utils/Logger";
 import Port from "../../../Types/Port";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import http from "http";
@@ -20,27 +22,23 @@ interface ExpressShape {
 async function loadExpress(): Promise<ExpressShape> {
   jest.resetModules();
 
-  const gracefulShutdown: { default: { registerHandler: unknown } } =
-    (await import("../../../Server/Utils/GracefulShutdown")) as unknown as {
-      default: { registerHandler: unknown };
-    };
+  const gracefulShutdown: { default: typeof GracefulShutdownClass } =
+    await import("../../../Server/Utils/GracefulShutdown");
 
   // No signal listeners in a test process.
   jest
-    .spyOn(gracefulShutdown.default as never, "registerHandler" as never)
-    .mockImplementation((() => {
+    .spyOn(gracefulShutdown.default, "registerHandler")
+    .mockImplementation((): void => {
       return undefined;
-    }) as never);
+    });
 
-  const loggerModule: { default: Record<string, unknown> } = (await import(
+  const loggerModule: { default: typeof LoggerClass } = await import(
     "../../../Server/Utils/Logger"
-  )) as unknown as { default: Record<string, unknown> };
+  );
 
-  jest
-    .spyOn(loggerModule.default as never, "debug" as never)
-    .mockImplementation((() => {
-      return undefined;
-    }) as never);
+  jest.spyOn(loggerModule.default, "debug").mockImplementation((): void => {
+    return undefined;
+  });
 
   return (
     (await import("../../../Server/Utils/Express")) as unknown as {

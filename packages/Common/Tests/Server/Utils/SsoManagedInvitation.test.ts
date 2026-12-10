@@ -50,8 +50,10 @@ const USER_ID: ObjectID = new ObjectID("9a000000-0000-4000-8000-000000000001");
 
 let memberProjects: MemberProjectsStandIn;
 let joining: MemberProject | null;
-let getRequireSsoForLogin: jest.SpyInstance;
-let findUser: jest.SpyInstance;
+let getRequireSsoForLogin: jest.Spied<
+  typeof GlobalConfigService.getRequireSsoForLogin
+>;
+let findUser: jest.Spied<typeof UserService.findOneById>;
 
 function joiningProject(project: MemberProject | null): void {
   joining = project;
@@ -61,19 +63,18 @@ beforeEach(() => {
   memberProjects = standInMemberProjects([]);
   joining = managingProject("Acme Production");
 
-  getRequireSsoForLogin = getJestSpyOn(
-    GlobalConfigService,
-    "getRequireSsoForLogin",
-  ).mockResolvedValue(false);
+  getRequireSsoForLogin = jest
+    .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+    .mockResolvedValue(false);
 
-  findUser = getJestSpyOn(UserService, "findOneById").mockImplementation(
-    async (): Promise<User> => {
+  findUser = jest
+    .spyOn(UserService, "findOneById")
+    .mockImplementation(async (): Promise<User> => {
       const user: User = new User();
       user._id = USER_ID.toString();
       user.isMasterAdmin = false;
       return user;
-    },
-  );
+    });
 
   getJestSpyOn(ProjectService, "findOneById").mockImplementation(
     async (): Promise<Project | null> => {

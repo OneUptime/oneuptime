@@ -123,13 +123,10 @@ describe("server.json, the MCP Registry entry", () => {
 
   describe("signing in, or an API key in the header it names", () => {
     const tools: Array<McpToolInfo> = generateAllTools();
-    let enabledSpy: jest.SpyInstance;
+    let enabledSpy: jest.Spied<typeof McpOAuthConfig.isEnabled>;
 
     beforeEach(() => {
-      enabledSpy = jest.spyOn(
-        McpOAuthConfig,
-        "isEnabled",
-      ) as unknown as jest.SpyInstance;
+      enabledSpy = jest.spyOn(McpOAuthConfig, "isEnabled");
       enabledSpy.mockReturnValue(true);
     });
 

@@ -1100,9 +1100,9 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
   // Every part of OneUptime and the release it runs (#12772).
   versions: "/admin/health/versions",
   /*
-   * Where a queue's findings link on the Community Edition, which has no
-   * Background Queues page (#12932): the overview lists the jobs that
-   * failed, Capacity how long jobs wait.
+   * OneUptime Health's first page, which lists every finding: where the
+   * audit log's finding offers Retry on the Community Edition (#12933), and
+   * where an alert about a finding whose title is no link takes the admin.
    */
   overview: "/admin/health",
   capacity: "/admin/health/capacity",
@@ -1996,7 +1996,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     guide: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
     words: INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS.one,
     fix: translationKey(
-      'Read why the jobs fail on OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
+      'Read why the jobs fail under Background jobs that failed on the Background Queues page of OneUptime Health, or in the log of the servers that work the queues, where each failure is logged as "Queue job failed". Fix what the error names, such as a mail server or a webhook that refuses OneUptime.',
     ),
   },
   /*
@@ -4950,9 +4950,7 @@ export default class InstallationHealthUtil {
    * The catalogue entry a finding is of: the longest id it is, or starts
    * with followed by "-", so "valkey-memory-queue" is a "valkey-memory".
    */
-  private static getCatalogueId(
-    id: string,
-  ): InstallationHealthFindingId | null {
+  public static getCatalogueId(id: string): InstallationHealthFindingId | null {
     let found: InstallationHealthFindingId | null = null;
 
     for (const candidate of Object.values(InstallationHealthFindingId)) {
@@ -8700,9 +8698,11 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * The page a queue's finding links to: the Background Queues page, which
-   * only the Enterprise Edition has, or the given page of every edition on
-   * the Community Edition (#12932).
+   * The page a queue's finding links to: the Background Queues page, whose
+   * queue table only the Enterprise Edition has, or the given page of every
+   * edition on the Community Edition (#12932). The jobs that failed are on
+   * Background Queues of every edition, so their finding links there
+   * itself (#13558).
    */
   public static getQueuesAdminPath(
     facts: InstallationHealthFacts,
@@ -8745,11 +8745,11 @@ export default class InstallationHealthUtil {
         fix: catalogue.fix,
         values: words.values,
         plurals: words.plurals,
-        // The jobs that failed, on the overview of the Community Edition.
-        adminPath: InstallationHealthUtil.getQueuesAdminPath(
-          facts,
-          INSTALLATION_HEALTH_ADMIN_PATHS.overview,
-        ),
+        /*
+         * The jobs that failed, on Background Queues of every edition
+         * (#13558): above why the queues' kept jobs failed.
+         */
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
         guidePath: INSTALLATION_HEALTH_GUIDES.backgroundJobsFailing,
       }),
     ];

@@ -4544,4 +4544,193 @@ describe("what no monitor alerts on, in SetupHealthService (#12553)", () => {
       }
     }
   });
+
+  test("reads customCertificateExpiresAt for dashboard and form uploaded certificates even without free certificate issuance (#13241)", async () => {
+    const LETS_ENCRYPT_ACCOUNT_KEY: string = "LETS_ENCRYPT_ACCOUNT_KEY";
+    const PROVISION_SSL: string = "PROVISION_SSL";
+    const keyBefore: string | undefined = process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+    const provisionBefore: string | undefined = process.env[PROVISION_SSL];
+
+    delete process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+    delete process.env[PROVISION_SSL];
+
+    try {
+      const DASHBOARD_ID: string = "13241100-0000-4000-8000-0000000000d1";
+      const DASHBOARD_EXPIRING_ID: string =
+        "13241100-0000-4000-8000-0000000000d2";
+      const DASHBOARD_HEALTHY_ID: string =
+        "13241100-0000-4000-8000-0000000000d3";
+      const FORM_ID: string = "13241100-0000-4000-8000-0000000000f1";
+      const FORM_EXPIRED_ID: string = "13241100-0000-4000-8000-0000000000f2";
+      const FORM_UNREADABLE_ID: string = "13241100-0000-4000-8000-0000000000f3";
+
+      const expiringSoon: Date = new Date(Date.now() + 14 * 24 * 3600 * 1000);
+      const healthyExpiry: Date = new Date(Date.now() + 60 * 24 * 3600 * 1000);
+      const expiredYesterday: Date = new Date(Date.now() - 24 * 3600 * 1000);
+
+      jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+        [ProductKey.Dashboards]: true,
+        [ProductKey.Forms]: true,
+      });
+
+      const dashboard: Dashboard = new Dashboard();
+      dashboard.id = new ObjectID(DASHBOARD_ID);
+      dashboard.name = "Ops Board";
+
+      const expiringDashboardDomain: DashboardDomain = new DashboardDomain();
+      expiringDashboardDomain.id = new ObjectID(DASHBOARD_EXPIRING_ID);
+      expiringDashboardDomain.fullDomain = "dash-expiring.acme.com";
+      expiringDashboardDomain.dashboardId = new ObjectID(DASHBOARD_ID);
+      expiringDashboardDomain.dashboard = dashboard;
+      expiringDashboardDomain.isCnameVerified = true;
+      expiringDashboardDomain.isCustomCertificate = true;
+      expiringDashboardDomain.customCertificateExpiresAt = expiringSoon;
+      expiringDashboardDomain.createdAt = new Date(
+        Date.now() - 10 * 24 * 3600 * 1000,
+      );
+
+      const healthyDashboardDomain: DashboardDomain = new DashboardDomain();
+      healthyDashboardDomain.id = new ObjectID(DASHBOARD_HEALTHY_ID);
+      healthyDashboardDomain.fullDomain = "dash-healthy.acme.com";
+      healthyDashboardDomain.dashboardId = new ObjectID(DASHBOARD_ID);
+      healthyDashboardDomain.dashboard = dashboard;
+      healthyDashboardDomain.isCnameVerified = true;
+      healthyDashboardDomain.isCustomCertificate = true;
+      healthyDashboardDomain.customCertificateExpiresAt = healthyExpiry;
+      healthyDashboardDomain.createdAt = new Date(
+        Date.now() - 10 * 24 * 3600 * 1000,
+      );
+
+      const form: Form = new Form();
+      form.id = new ObjectID(FORM_ID);
+      form.name = "Incident Intake";
+
+      const expiredFormDomain: FormDomain = new FormDomain();
+      expiredFormDomain.id = new ObjectID(FORM_EXPIRED_ID);
+      expiredFormDomain.fullDomain = "form-expired.acme.com";
+      expiredFormDomain.formId = new ObjectID(FORM_ID);
+      expiredFormDomain.form = form;
+      expiredFormDomain.isCnameVerified = true;
+      expiredFormDomain.isCustomCertificate = true;
+      expiredFormDomain.customCertificateExpiresAt = expiredYesterday;
+      expiredFormDomain.createdAt = new Date(
+        Date.now() - 10 * 24 * 3600 * 1000,
+      );
+
+      const unreadableFormDomain: FormDomain = new FormDomain();
+      unreadableFormDomain.id = new ObjectID(FORM_UNREADABLE_ID);
+      unreadableFormDomain.fullDomain = "form-unknown.acme.com";
+      unreadableFormDomain.formId = new ObjectID(FORM_ID);
+      unreadableFormDomain.form = form;
+      unreadableFormDomain.isCnameVerified = true;
+      unreadableFormDomain.isCustomCertificate = true;
+      unreadableFormDomain.createdAt = new Date(
+        Date.now() - 10 * 24 * 3600 * 1000,
+      );
+
+      const dashboardDomainSpy: SpyInstance<
+        typeof DashboardDomainService.findBy
+      > = jest
+        .spyOn(DashboardDomainService, "findBy")
+        .mockResolvedValue([expiringDashboardDomain, healthyDashboardDomain]);
+      const formDomainSpy: SpyInstance<typeof FormDomainService.findBy> = jest
+        .spyOn(FormDomainService, "findBy")
+        .mockResolvedValue([expiredFormDomain, unreadableFormDomain]);
+      jest.spyOn(DashboardService, "findBy").mockResolvedValue([dashboard]);
+      jest.spyOn(FormService, "findBy").mockResolvedValue([form]);
+
+      const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+        projectId: PROJECT_ID,
+        props: CALLER,
+      });
+
+      // Selects customCertificateExpiresAt on both DashboardDomain and FormDomain.
+      expect(dashboardDomainSpy.mock.calls[0]?.[0]?.select).toMatchObject({
+        customCertificateExpiresAt: true,
+      });
+      expect(formDomainSpy.mock.calls[0]?.[0]?.select).toMatchObject({
+        customCertificateExpiresAt: true,
+      });
+
+      // Uploaded certificates do not ask CertificateOrder for free certificate state.
+      expect(
+        reads["CertificateOrder.getCertificateStates"]!.mock.calls,
+      ).toHaveLength(0);
+
+      const domainCertFindings: Array<SetupHealthFinding> =
+        answer.findings.filter((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check ===
+              SetupHealthCheck.DashboardDomainCertificateFailed ||
+            finding.check === SetupHealthCheck.FormDomainCertificateFailed
+          );
+        });
+
+      expect(domainCertFindings).toHaveLength(2);
+      expect(domainCertFindings).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.DashboardDomainCertificateFailed,
+          level: SetupHealthLevel.WorthFixing,
+          reason: SetupHealthCertificateReason.UploadedExpiring,
+          record: {
+            kind: SetupHealthRecordKind.DashboardDomain,
+            id: DASHBOARD_EXPIRING_ID,
+            name: "dash-expiring.acme.com",
+          },
+          fix: SetupHealthFix.DashboardDomains,
+          fixRecordId: DASHBOARD_ID,
+          startsAt: expiringSoon.toISOString(),
+        }),
+        expect.objectContaining({
+          check: SetupHealthCheck.FormDomainCertificateFailed,
+          level: SetupHealthLevel.WorthFixing,
+          reason: SetupHealthCertificateReason.UploadedExpired,
+          record: {
+            kind: SetupHealthRecordKind.FormDomain,
+            id: FORM_EXPIRED_ID,
+            name: "form-expired.acme.com",
+          },
+          fix: SetupHealthFix.FormDomains,
+          fixRecordId: FORM_ID,
+          startsAt: expiredYesterday.toISOString(),
+        }),
+      ]);
+
+      // Callers who cannot read forms do not see form uploaded-cert findings.
+      SetupHealthService.clearCache();
+      jest.spyOn(FormService, "findBy").mockResolvedValue([]);
+
+      const redacted: SetupHealthAnswer = await SetupHealthService.getForCaller(
+        {
+          projectId: PROJECT_ID,
+          props: CALLER,
+        },
+      );
+
+      expect(
+        redacted.findings.some((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.DashboardDomainCertificateFailed
+          );
+        }),
+      ).toBe(true);
+      expect(
+        redacted.findings.some((finding: SetupHealthFinding): boolean => {
+          return finding.check === SetupHealthCheck.FormDomainCertificateFailed;
+        }),
+      ).toBe(false);
+    } finally {
+      if (keyBefore === undefined) {
+        delete process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+      } else {
+        process.env[LETS_ENCRYPT_ACCOUNT_KEY] = keyBefore;
+      }
+
+      if (provisionBefore === undefined) {
+        delete process.env[PROVISION_SSL];
+      } else {
+        process.env[PROVISION_SSL] = provisionBefore;
+      }
+    }
+  });
 });

@@ -76,8 +76,8 @@ type Fixtures = {
   incidents: Array<Incident>;
   originalIncidentJSON: JSONArray;
   publicNote: IncidentPublicNote;
-  pageReadSpy: jest.SpyInstance;
-  incidentReadSpy: jest.SpyInstance;
+  pageReadSpy: jest.Spied<typeof StatusPageService.findOneBy>;
+  incidentReadSpy: jest.Spied<typeof IncidentService.findBy>;
 };
 
 function mockServices(data: { overview: boolean }): Fixtures {
@@ -118,140 +118,100 @@ function mockServices(data: { overview: boolean }): Fixtures {
   publicNote.note = "Public update remains available";
   publicNote.postedAt = new Date("2026-09-01T13:00:00.000Z");
 
-  (
-    jest.spyOn(StatusPageService, "findOneById") as unknown as jest.SpyInstance
-  ).mockResolvedValue(page as never);
+  jest.spyOn(StatusPageService, "findOneById").mockResolvedValue(page as never);
 
-  const pageReadSpy: jest.SpyInstance = (
-    jest.spyOn(StatusPageService, "findOneBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue(page as never);
+  const pageReadSpy: jest.Spied<typeof StatusPageService.findOneBy> = jest
+    .spyOn(StatusPageService, "findOneBy")
+    .mockResolvedValue(page as never);
 
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getStatusPageResources",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([resource] as never);
+  jest
+    .spyOn(StatusPageService, "getStatusPageResources")
+    .mockResolvedValue([resource] as never);
 
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorIdsOnStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({
+  jest.spyOn(StatusPageService, "getMonitorIdsOnStatusPage").mockResolvedValue({
     monitorsOnStatusPage: [resource.monitorId],
     monitorsInGroup: {},
   } as never);
 
-  (
-    jest.spyOn(MonitorStatusService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(MonitorStatusService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(StatusPageGroupService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(StatusPageGroupService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageResourceService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([resource] as never);
+  jest
+    .spyOn(StatusPageResourceService, "findBy")
+    .mockResolvedValue([resource] as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getMonitorGroupResourcesByGroupIds",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+    .mockResolvedValue({} as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getCurrentStatusesForMonitorGroups",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getCurrentStatusesForMonitorGroups")
+    .mockResolvedValue({} as never);
 
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorStatusTimelineForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageHistoryChartBarColorRuleService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageHistoryChartBarColorRuleService, "findBy")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      IncidentStateService,
-      "getUnresolvedIncidentStates",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(IncidentStateService, "getUnresolvedIncidentStates")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(IncidentStateService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(IncidentStateService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      IncidentStateTimelineService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(IncidentStateTimelineService, "findBy")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      IncidentPublicNoteService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([publicNote] as never);
+  jest
+    .spyOn(IncidentPublicNoteService, "findBy")
+    .mockResolvedValue([publicNote] as never);
 
-  const incidentReadSpy: jest.SpyInstance = (
-    jest.spyOn(IncidentService, "findBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query, select } = args as {
-      query: JSONObject;
-      select: JSONObject;
-    };
+  const incidentReadSpy: jest.Spied<typeof IncidentService.findBy> = jest
+    .spyOn(IncidentService, "findBy")
+    .mockImplementation((args: unknown) => {
+      const { query, select } = args as {
+        query: JSONObject;
+        select: JSONObject;
+      };
 
-    // The overview also fetches timeline summaries, which select no postmortem.
-    if (!select["postmortemNote"]) {
-      return Promise.resolve([]);
-    }
+      // The overview also fetches timeline summaries, which select no postmortem.
+      if (!select["postmortemNote"]) {
+        return Promise.resolve([]);
+      }
 
-    /*
-     * Each read is asked in two halves (IncidentStatusPageScope): incidents
-     * limited to no status page, which these all are, and incidents limited
-     * to this page, of which there are none.
-     */
-    if (query["isScopedToStatusPages"] !== false) {
-      return Promise.resolve([]);
-    }
+      /*
+       * Each read is asked in two halves (IncidentStatusPageScope): incidents
+       * limited to no status page, which these all are, and incidents limited
+       * to this page, of which there are none.
+       */
+      if (query["isScopedToStatusPages"] !== false) {
+        return Promise.resolve([]);
+      }
 
-    if (query["_id"]) {
+      if (query["_id"]) {
+        return Promise.resolve(
+          incidents.filter((incident: Incident) => {
+            return incident._id === query["_id"];
+          }),
+        );
+      }
+
+      if (data.overview) {
+        return Promise.resolve(incidents);
+      }
+
+      // Include both active and recent incidents, with one overlapping row.
       return Promise.resolve(
-        incidents.filter((incident: Incident) => {
-          return incident._id === query["_id"];
-        }),
+        query["currentIncidentStateId"]
+          ? [incidents[0]!, incidents[3]!]
+          : [incidents[0]!, incidents[1]!, incidents[2]!],
       );
-    }
-
-    if (data.overview) {
-      return Promise.resolve(incidents);
-    }
-
-    // Include both active and recent incidents, with one overlapping row.
-    return Promise.resolve(
-      query["currentIncidentStateId"]
-        ? [incidents[0], incidents[3]]
-        : [incidents[0], incidents[1], incidents[2]],
-    );
-  });
+    });
 
   return {
     statusPageId: page._id,

@@ -14,8 +14,15 @@ import GlobalProbeStatusElement, {
   getGlobalProbeBehindBy,
   getGlobalProbeStatus,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/Probe/GlobalProbeStatus";
-import { getGlobalProbeDisplayVersion } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
+import {
+  GLOBAL_PROBE_VERSION_MARK_TEST_ID,
+  GLOBAL_PROBE_VERSION_TEST_ID,
+  GlobalProbeVersionElement,
+  getGlobalProbeDisplayVersion,
+  getGlobalProbeReleaseStatus,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
 import Probe from "../../../Models/DatabaseModels/Probe";
+import { ComponentRelease } from "../../../Types/InstallationHealth/ComponentVersions";
 import Version from "../../../Types/Version";
 import {
   BEHIND_AFTER_MS,
@@ -270,6 +277,151 @@ describe("OneUptime Health > Global Probes and Settings > Global Probes", () => 
     // Neither set returns null (renders TableEmptyValue).
     const empty: Probe = new Probe();
     expect(getGlobalProbeDisplayVersion(empty)).toBeNull();
+  });
+
+  test("Pages/Health/Probes.tsx marks a global probe's release as Older release or Newer release against the server (#13123)", async () => {
+    const source: string = fs.readFileSync(
+      path.join(ADMIN, "Pages/Health/Probes.tsx"),
+      "utf8",
+    );
+
+    expect(source).toContain("<GlobalProbeVersionElement probe={item} />");
+
+    const drawVersion: (
+      item: Probe,
+      serverVersion: string,
+      language?: string,
+    ) => Promise<void> = async (
+      item: Probe,
+      serverVersion: string,
+      language: string = "en",
+    ): Promise<void> => {
+      const instance: i18n = createInstance();
+
+      await instance.init({
+        lng: language,
+        fallbackLng: "en",
+        resources: {
+          en: { translation: readLocale("en") },
+          [language]: { translation: readLocale(language) },
+        },
+        interpolation: { escapeValue: false },
+      });
+
+      render(
+        <I18nextProvider i18n={instance}>
+          <GlobalProbeVersionElement
+            probe={item}
+            serverVersion={serverVersion}
+          />
+        </I18nextProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+    };
+
+    // Older release: marked "Older release".
+    const older: Probe = new Probe();
+    older.reportedVersion = "18.3.2";
+    expect(getGlobalProbeReleaseStatus(older, "18.4.0")).toBe(
+      ComponentRelease.Older,
+    );
+    await drawVersion(older, "18.4.0");
+    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveAttribute(
+      "data-release",
+      ComponentRelease.Older,
+    );
+    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveTextContent(
+      "18.3.2",
+    );
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent || "",
+      ),
+    ).toBe("Older release");
+    cleanup();
+
+    // Newer release: marked "Newer release".
+    const newer: Probe = new Probe();
+    newer.reportedVersion = "18.5.0";
+    expect(getGlobalProbeReleaseStatus(newer, "18.4.0")).toBe(
+      ComponentRelease.Newer,
+    );
+    await drawVersion(newer, "18.4.0");
+    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveAttribute(
+      "data-release",
+      ComponentRelease.Newer,
+    );
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent || "",
+      ),
+    ).toBe("Newer release");
+    cleanup();
+
+    // Same release (or test build of same release): no mark.
+    for (const reportedVersion of ["18.4.0", "18.4.0-test"]) {
+      const same: Probe = new Probe();
+      same.reportedVersion = reportedVersion;
+      expect(getGlobalProbeReleaseStatus(same, "18.4.0")).toBe(
+        ComponentRelease.Same,
+      );
+      await drawVersion(same, "18.4.0");
+      expect(
+        screen.queryByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID),
+      ).not.toBeInTheDocument();
+      cleanup();
+    }
+
+    // Fallback static probeVersion "1.0.0" without reportedVersion: NEVER marked Older release.
+    const legacyFallback: Probe = new Probe();
+    legacyFallback.probeVersion = new Version("1.0.0");
+    expect(getGlobalProbeReleaseStatus(legacyFallback, "18.4.0")).toBe(
+      ComponentRelease.Unknown,
+    );
+    await drawVersion(legacyFallback, "18.4.0");
+    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveTextContent(
+      "1.0.0",
+    );
+    expect(
+      screen.queryByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    // Non-release build ("unknown") or non-release server ("1.0.0", "", "18.5.0-rc.1"): no mark.
+    const devProbe: Probe = new Probe();
+    devProbe.reportedVersion = "unknown";
+    expect(getGlobalProbeReleaseStatus(devProbe, "18.4.0")).toBe(
+      ComponentRelease.Unknown,
+    );
+    for (const serverVersion of ["", "unknown", "1.0.0", "18.5.0-rc.1"]) {
+      expect(getGlobalProbeReleaseStatus(older, serverVersion)).toBe(
+        ComponentRelease.Unknown,
+      );
+    }
+
+    // Translated in non-English locales (reusing Health > Versions' translated keys).
+    for (const language of ["de", "fa", "ja"]) {
+      await drawVersion(older, "18.4.0", language);
+      expect(
+        withoutIsolateMarks(
+          screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent ||
+            "",
+        ),
+      ).toBe(String(readLocale(language)["Older release"]));
+      cleanup();
+
+      await drawVersion(newer, "18.4.0", language);
+      expect(
+        withoutIsolateMarks(
+          screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent ||
+            "",
+        ),
+      ).toBe(String(readLocale(language)["Newer release"]));
+      cleanup();
+    }
   });
 });
 

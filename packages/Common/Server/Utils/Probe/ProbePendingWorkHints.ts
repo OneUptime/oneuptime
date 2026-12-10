@@ -1,6 +1,7 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import ObjectID from "../../../Types/ObjectID";
 import {
   ProbePendingWorkFeature,
@@ -26,7 +27,7 @@ export const PROBE_PENDING_WORK_KEY_PREFIX: string = "probe-pending-work:";
 export const PROBE_PENDING_WORK_TTL_SECONDS: number = 5 * 60;
 const LOCAL_CACHE_TTL_MS: number = 5 * 1000;
 const MAX_LOCAL_CACHE_ENTRIES: number = 50000;
-const REDIS_OP_TIMEOUT_MS: number = 250;
+const VALKEY_OP_TIMEOUT_MS: number = 250;
 
 interface LocalHintEntry {
   pendingWork: ProbePendingWork | null;
@@ -54,23 +55,13 @@ export default class ProbePendingWorkHints {
   }
 
   private static async withTimeout<T>(operation: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(new Error("ProbePendingWorkHints Redis operation timed out"));
-        }, REDIS_OP_TIMEOUT_MS);
+    return await withTimeout({
+      what: "Valkey",
+      timeoutInMs: VALKEY_OP_TIMEOUT_MS,
+      run: (): Promise<T> => {
+        return operation;
       },
-    );
-
-    try {
-      return await Promise.race([operation, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
+    });
   }
 
   private static setLocalCache(

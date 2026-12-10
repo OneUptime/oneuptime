@@ -120,8 +120,11 @@ type QueryName =
   | "getEntityAllTime"
   | "getEntityAllTimeConnections";
 
-const queries: Record<QueryName, jest.Mock> =
-  TopologyQueries as unknown as Record<QueryName, jest.Mock>;
+// A query as the routes call it and the stand-ins answer it: the request in, JSON out.
+type QueryMock = jest.Mock<(request: JSONObject) => Promise<JSONObject>>;
+
+const queries: Record<QueryName, QueryMock> =
+  TopologyQueries as unknown as Record<QueryName, QueryMock>;
 const responseUtil: { sendJsonStringResponse: jest.Mock } =
   Response as unknown as { sendJsonStringResponse: jest.Mock };
 
@@ -314,7 +317,7 @@ async function settle(): Promise<void> {
  * Makes `query` hang until released, so requests pile up in the limiter.
  * Returns the release for every call made so far and to come.
  */
-function holdQueries(query: jest.Mock): { releaseAll: () => void } {
+function holdQueries(query: QueryMock): { releaseAll: () => void } {
   const releases: Array<() => void> = [];
   let released: boolean = false;
   query.mockImplementation((): Promise<JSONObject> => {
@@ -971,7 +974,7 @@ describe("Topology API", () => {
       async (route: TopologyApiPath, method: string) => {
         const { next } = await call(route, { rangeStart: tooOld });
         expect(next).not.toHaveBeenCalled();
-        const query: jest.Mock = queries[method as QueryName];
+        const query: QueryMock = queries[method as QueryName];
         expect(query).toHaveBeenCalledTimes(1);
         const used: Date = (query.mock.calls[0]![0] as { rangeStart: Date })
           .rangeStart;

@@ -54,6 +54,15 @@ import { getDataPipelineLateAt } from "../../../../Types/DataObservability/DataP
 import ObjectID from "../../../../Types/ObjectID";
 
 /*
+ * TableHealthIngest's steps these cases stand in for, as it declares them:
+ * private, and jest.spyOn names public methods only.
+ */
+interface TableHealthIngestSteps {
+  writeMetricRows: (typeof TableHealthIngest)["writeMetricRows"];
+  writeNewPersonalDataColumns: (typeof TableHealthIngest)["writeNewPersonalDataColumns"];
+}
+
+/*
  * WHEN A TABLE OR PIPELINE GOES LATE, AND WHO A PIPELINE'S ALERT GOES TO,
  * WRITTEN AS DATA ARRIVES (#6550, #6552, #6551).
  *
@@ -131,10 +140,16 @@ describe("a table, as it is collected", () => {
       .mockResolvedValue(data.existing as never);
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeMetricRows",
+      )
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeNewPersonalDataColumns",
+      )
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(DataAssetFeedService, "createDataAssetFeedItem")
@@ -384,11 +399,22 @@ describe("a pipeline, as it runs", () => {
       .spyOn(DataPipelineRunService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never);
     jest.spyOn(DataPipelineRunService, "create").mockResolvedValue({} as never);
+    // OpenLineageIngest's learning steps are private, and jest.spyOn names public methods only.
     jest
-      .spyOn(OpenLineageIngest as never, "learnExpectedInterval")
+      .spyOn(
+        OpenLineageIngest as unknown as {
+          learnExpectedInterval: (typeof OpenLineageIngest)["learnExpectedInterval"];
+        },
+        "learnExpectedInterval",
+      )
       .mockResolvedValue((data.learnedInterval ?? null) as never);
     jest
-      .spyOn(OpenLineageIngest as never, "learnTypicalDuration")
+      .spyOn(
+        OpenLineageIngest as unknown as {
+          learnTypicalDuration: (typeof OpenLineageIngest)["learnTypicalDuration"];
+        },
+        "learnTypicalDuration",
+      )
       .mockResolvedValue(null as never);
     jest
       .spyOn(DataPipelineService, "updateColumnsByIdWithoutHooks")
@@ -599,15 +625,20 @@ describe("who a data alert goes to", () => {
   let userOwners: Array<string>;
   let teamOwners: Array<string>;
 
+  // An owner service as these cases answer it: its findBy, with owner rows.
+  interface OwnerRows {
+    findBy(findBy: unknown): Promise<Array<unknown>>;
+  }
+
   function owners(
-    service: Record<string, unknown> | { findBy: unknown },
+    service: OwnerRows,
     field: "userId" | "teamId",
     ids: Array<ObjectID>,
-  ): ReturnType<typeof jest.spyOn> {
-    return jest.spyOn(service as never, "findBy" as never).mockResolvedValue(
+  ): jest.Spied<OwnerRows["findBy"]> {
+    return jest.spyOn(service, "findBy").mockResolvedValue(
       ids.map((id: ObjectID) => {
         return { [field]: id };
-      }) as never,
+      }),
     );
   }
 
@@ -646,7 +677,7 @@ describe("who a data alert goes to", () => {
   test("a failed or late pipeline's alert goes to the pipeline's owners, its people and its teams", async () => {
     owners(DataPipelineOwnerUserService, "userId", [PIPELINE_OWNER]);
     owners(DataPipelineOwnerTeamService, "teamId", [PIPELINE_TEAM]);
-    const tableOwners: ReturnType<typeof jest.spyOn> = owners(
+    const tableOwners: jest.Spied<OwnerRows["findBy"]> = owners(
       DataAssetOwnerUserService,
       "userId",
       [TABLE_OWNER],
@@ -666,7 +697,7 @@ describe("who a data alert goes to", () => {
   });
 
   test("the pipeline's owners are read in the alert's project only", async () => {
-    const pipelineOwners: ReturnType<typeof jest.spyOn> = owners(
+    const pipelineOwners: jest.Spied<OwnerRows["findBy"]> = owners(
       DataPipelineOwnerUserService,
       "userId",
       [PIPELINE_OWNER],
@@ -762,8 +793,14 @@ describe("an alert deleted", () => {
   }
 
   async function deleteAlerts(alerts: Array<Alert>): Promise<void> {
+    // getMetricRetentionDays is private, and jest.spyOn names public methods only.
     jest
-      .spyOn(AlertService as never, "getMetricRetentionDays" as never)
+      .spyOn(
+        AlertService as unknown as {
+          getMetricRetentionDays: (typeof AlertService)["getMetricRetentionDays"];
+        },
+        "getMetricRetentionDays",
+      )
       .mockResolvedValue(30 as never);
     jest
       .spyOn(MutableMetricService, "tombstoneEntityMetrics")

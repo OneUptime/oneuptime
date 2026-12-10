@@ -1,7 +1,6 @@
 import RumApplicationService from "../../../Server/Services/RumApplicationService";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import ObjectID from "../../../Types/ObjectID";
-import { getJestSpyOn } from "../../Spy";
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 
 /*
@@ -30,24 +29,23 @@ const APPLICATION_ID: ObjectID = new ObjectID(
 );
 
 describe("RumApplicationService session replay health markers", () => {
-  let updateSpy: jest.SpyInstance;
-  let cacheGetSpy: jest.SpyInstance;
-  let cacheSetSpy: jest.SpyInstance;
+  let updateSpy: jest.Spied<
+    typeof RumApplicationService.updateColumnsByIdWithoutHooks
+  >;
+  let cacheGetSpy: jest.Spied<typeof GlobalCache.getString>;
+  let cacheSetSpy: jest.Spied<typeof GlobalCache.setString>;
 
   beforeEach(() => {
     jest.restoreAllMocks();
 
-    updateSpy = getJestSpyOn(
-      RumApplicationService,
-      "updateColumnsByIdWithoutHooks",
-    ).mockResolvedValue(undefined);
+    updateSpy = jest
+      .spyOn(RumApplicationService, "updateColumnsByIdWithoutHooks")
+      .mockResolvedValue(undefined);
 
-    cacheGetSpy = getJestSpyOn(GlobalCache, "getString").mockResolvedValue(
-      null,
-    );
-    cacheSetSpy = getJestSpyOn(GlobalCache, "setString").mockResolvedValue(
-      undefined,
-    );
+    cacheGetSpy = jest.spyOn(GlobalCache, "getString").mockResolvedValue(null);
+    cacheSetSpy = jest
+      .spyOn(GlobalCache, "setString")
+      .mockResolvedValue(undefined);
   });
 
   it("writes the last-chunk column through the hook-free path, without touching updatedAt", async () => {

@@ -2222,14 +2222,14 @@ aiAgent:
   # fixes: "off"
   image:
     repository: oneuptime/kubernetes-ai-agent
-    # Leave empty to track `release` — the moving tag the release pipeline
-    # re-points at every OneUptime version, like this chart's other OneUptime
-    # images. Pin a OneUptime version (e.g. "14.1.0") to hold it. To use a
-    # mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).
+    # Leave empty to run this chart's release tag (.Chart.AppVersion on a
+    # published chart, falling back to `release` when rendered from source).
+    # Pin a specific OneUptime version (e.g. "14.1.0") to override it. To use
+    # a mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).
     tag: ""
-    # Leave empty for Always while the tag is the moving `release` (so a node
-    # that cached an older agent, and its policy re-check, never keeps running
-    # it after an upgrade) and IfNotPresent for a pinned tag.
+    # Leave empty for IfNotPresent on a release or pinned tag and Always on a
+    # moving tag (`release`, `enterprise-release`, `latest`) so a node that
+    # cached an older moving image never keeps running it after an upgrade.
     pullPolicy: ""
   # Pull secrets for a private registry or mirror, e.g.
   #   imagePullSecrets:

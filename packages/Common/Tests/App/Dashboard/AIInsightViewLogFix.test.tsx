@@ -34,8 +34,12 @@ const SERVICE_ID: string = "5a880000-2222-4222-8222-222222222222";
 const TASK_ID: string = "5a880000-3333-4333-8333-333333333333";
 const REPO_A: string = "5a880000-4444-4444-8444-444444444444";
 
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 interface MarkdownViewerProps {
   text: string;

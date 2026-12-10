@@ -304,18 +304,17 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
     async (provider: string) => {
       const service: Service = new Service();
       const ids: SessionIds = buildIds();
-      const create: jest.SpyInstance = getJestSpyOn(
-        service,
-        "create",
-      ).mockImplementation(
-        async (
-          request: CreateBy<StatusPagePrivateUserSession>,
-        ): Promise<StatusPagePrivateUserSession> => {
-          expect(privateUserUpdate).not.toHaveBeenCalled();
-          request.data.id = ids.sessionId;
-          return request.data;
-        },
-      );
+      const create: jest.Spied<typeof service.create> = jest
+        .spyOn(service, "create")
+        .mockImplementation(
+          async (
+            request: CreateBy<StatusPagePrivateUserSession>,
+          ): Promise<StatusPagePrivateUserSession> => {
+            expect(privateUserUpdate).not.toHaveBeenCalled();
+            request.data.id = ids.sessionId;
+            return request.data;
+          },
+        );
       const options: CreateSessionOptions = {
         projectId: ids.projectId,
         statusPageId: ids.statusPageId,
@@ -356,17 +355,16 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
       const service: Service = new Service();
       const ids: SessionIds = buildIds();
       const providerId: ObjectID = ObjectID.generate();
-      const create: jest.SpyInstance = getJestSpyOn(
-        service,
-        "create",
-      ).mockImplementation(
-        async (
-          request: CreateBy<StatusPagePrivateUserSession>,
-        ): Promise<StatusPagePrivateUserSession> => {
-          request.data.id = ids.sessionId;
-          return request.data;
-        },
-      );
+      const create: jest.Spied<typeof service.create> = jest
+        .spyOn(service, "create")
+        .mockImplementation(
+          async (
+            request: CreateBy<StatusPagePrivateUserSession>,
+          ): Promise<StatusPagePrivateUserSession> => {
+            request.data.id = ids.sessionId;
+            return request.data;
+          },
+        );
 
       await service.createLoginCodeSession({
         projectId: ids.projectId,
@@ -391,17 +389,16 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
   test("a password sign-in names no provider", async () => {
     const service: Service = new Service();
     const ids: SessionIds = buildIds();
-    const create: jest.SpyInstance = getJestSpyOn(
-      service,
-      "create",
-    ).mockImplementation(
-      async (
-        request: CreateBy<StatusPagePrivateUserSession>,
-      ): Promise<StatusPagePrivateUserSession> => {
-        request.data.id = ids.sessionId;
-        return request.data;
-      },
-    );
+    const create: jest.Spied<typeof service.create> = jest
+      .spyOn(service, "create")
+      .mockImplementation(
+        async (
+          request: CreateBy<StatusPagePrivateUserSession>,
+        ): Promise<StatusPagePrivateUserSession> => {
+          request.data.id = ids.sessionId;
+          return request.data;
+        },
+      );
 
     await service.createSession({
       projectId: ids.projectId,
@@ -444,10 +441,9 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
         ids,
         loginCode,
       });
-      const warn: jest.SpyInstance = getJestSpyOn(
-        logger,
-        "warn",
-      ).mockImplementation((): void => {});
+      const warn: jest.Spied<typeof logger.warn> = jest
+        .spyOn(logger, "warn")
+        .mockImplementation((): void => {});
       privateUserUpdate.mockRejectedValue(
         new Error("Failed write containing private-user@example.com"),
       );
@@ -622,21 +618,20 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
     const created: StatusPagePrivateUserSession =
       new StatusPagePrivateUserSession();
 
-    const createSessionSpy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "createSession",
-    ).mockImplementation(
-      async (options: CreateSessionOptions): Promise<SessionMetadata> => {
-        created.id = ids.sessionId;
-        created.additionalInfo = options.additionalInfo || {};
+    const createSessionSpy: jest.Spied<typeof service.createSession> = jest
+      .spyOn(service, "createSession")
+      .mockImplementation(
+        async (options: CreateSessionOptions): Promise<SessionMetadata> => {
+          created.id = ids.sessionId;
+          created.additionalInfo = options.additionalInfo || {};
 
-        return {
-          session: created,
-          refreshToken: loginCode,
-          refreshTokenExpiresAt: options.refreshTokenExpiresAt!,
-        };
-      },
-    );
+          return {
+            session: created,
+            refreshToken: loginCode,
+            refreshTokenExpiresAt: options.refreshTokenExpiresAt!,
+          };
+        },
+      );
 
     const result: SessionMetadata = await service.createLoginCodeSession({
       projectId: ids.projectId,
@@ -662,10 +657,9 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
 
   test("rejects a malformed code before attempting a session lookup", async () => {
     const service: Service = new Service();
-    const findActiveSessionSpy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "findActiveSessionByRefreshToken",
-    );
+    const findActiveSessionSpy: jest.Spied<
+      typeof service.findActiveSessionByRefreshToken
+    > = jest.spyOn(service, "findActiveSessionByRefreshToken");
 
     await expect(
       service.exchangeLoginCode("not-a-uuid", {
@@ -744,7 +738,7 @@ describe("StatusPagePrivateUserSessionService sign-in and login-code exchange", 
         service,
         "findActiveSessionByRefreshToken",
       ).mockResolvedValue(session);
-      const repository: jest.SpyInstance = getJestSpyOn(
+      const repository: jest.Spied<typeof service.getRepository> = jest.spyOn(
         service,
         "getRepository",
       );

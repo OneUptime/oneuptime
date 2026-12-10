@@ -1563,7 +1563,7 @@ describe("what AI may do, set where the agent runs", () => {
         serverVersion: "18.3.0",
       }).steps[1]!.ways[0]!.code,
     ).toBe(
-      "cd /opt/oneuptime-proxmox-agent\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull oneuptime-proxmox-ai-agent\ndocker compose up -d oneuptime-proxmox-ai-agent",
+      "cd /opt/oneuptime-proxmox-agent\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull oneuptime-proxmox-ai-agent\ndocker compose up -d oneuptime-proxmox-ai-agent",
     );
   });
 
@@ -1583,7 +1583,7 @@ describe("what AI may do, set where the agent runs", () => {
 
       expect(lines).toHaveLength(4);
       expect(lines[1]).toBe(
-        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml",
+        "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml",
       );
       expect(lines[2]).toMatch(new RegExp(` compose pull ${service}$`));
       expect(lines[3]).toMatch(new RegExp(` compose up -d ${service}$`));
@@ -1601,7 +1601,7 @@ describe("what AI may do, set where the agent runs", () => {
 
   test("without the resource, every service of the docker-compose.yml moves to that release", () => {
     expect(getResourceAiAgentUpgradeCommand(null, "18.3.0")).toBe(
-      `${COMPOSE_DIRECTORY_COMMENT}\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d`,
+      `${COMPOSE_DIRECTORY_COMMENT}\nsed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:\${}-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml\ndocker compose pull\ndocker compose up -d`,
     );
   });
 
@@ -1619,7 +1619,7 @@ describe("what AI may do, set where the agent runs", () => {
           "utf8",
         ),
       ).toContain(
-        `AI_IMAGE="\${${RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV}:-oneuptime/resource-ai-agent:release}"`,
+        `AI_IMAGE="\${${RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV}:-oneuptime/resource-ai-agent:\${AI_IMAGE_TAG:-release}}"`,
       );
     }
   });

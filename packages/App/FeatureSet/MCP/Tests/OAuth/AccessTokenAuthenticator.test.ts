@@ -101,11 +101,11 @@ function principalFor(grant: McpOAuthGrant): McpOAuthPrincipal {
 }
 
 describe("AccessTokenAuthenticator", () => {
-  let enabledSpy: jest.SpyInstance;
-  let findBySecretSpy: jest.SpyInstance;
-  let findGrantSpy: jest.SpyInstance;
-  let touchSpy: jest.SpyInstance;
-  let evaluateSpy: jest.SpyInstance;
+  let enabledSpy: jest.Spied<typeof McpOAuthConfig.isEnabled>;
+  let findBySecretSpy: jest.Spied<typeof McpOAuthTokenService.findBySecret>;
+  let findGrantSpy: jest.Spied<typeof McpOAuthGrantService.findGrant>;
+  let touchSpy: jest.Spied<typeof McpOAuthGrantService.touchLastUsed>;
+  let evaluateSpy: jest.Spied<typeof McpOAuthGrantAccess.evaluate>;
 
   let grant: McpOAuthGrant;
   let principal: McpOAuthPrincipal;
@@ -116,34 +116,19 @@ describe("AccessTokenAuthenticator", () => {
 
     (logger.debug as unknown as jest.Mock).mockClear();
 
-    enabledSpy = jest.spyOn(
-      McpOAuthConfig,
-      "isEnabled",
-    ) as unknown as jest.SpyInstance;
+    enabledSpy = jest.spyOn(McpOAuthConfig, "isEnabled");
     enabledSpy.mockReturnValue(true);
 
-    findBySecretSpy = jest.spyOn(
-      McpOAuthTokenService,
-      "findBySecret",
-    ) as unknown as jest.SpyInstance;
+    findBySecretSpy = jest.spyOn(McpOAuthTokenService, "findBySecret");
     findBySecretSpy.mockResolvedValue(tokenRow());
 
-    findGrantSpy = jest.spyOn(
-      McpOAuthGrantService,
-      "findGrant",
-    ) as unknown as jest.SpyInstance;
+    findGrantSpy = jest.spyOn(McpOAuthGrantService, "findGrant");
     findGrantSpy.mockResolvedValue(grant);
 
-    touchSpy = jest.spyOn(
-      McpOAuthGrantService,
-      "touchLastUsed",
-    ) as unknown as jest.SpyInstance;
+    touchSpy = jest.spyOn(McpOAuthGrantService, "touchLastUsed");
     touchSpy.mockResolvedValue(undefined);
 
-    evaluateSpy = jest.spyOn(
-      McpOAuthGrantAccess,
-      "evaluate",
-    ) as unknown as jest.SpyInstance;
+    evaluateSpy = jest.spyOn(McpOAuthGrantAccess, "evaluate");
     evaluateSpy.mockResolvedValue({ isAllowed: true, principal });
   });
 
@@ -296,15 +281,12 @@ describe("AccessTokenAuthenticator", () => {
   });
 
   describe("a value that could not be an access token", () => {
-    let findOneBySpy: jest.SpyInstance;
+    let findOneBySpy: jest.Spied<typeof McpOAuthTokenService.findOneBy>;
 
     beforeEach(() => {
       // The real lookup, with only the database behind it replaced.
       findBySecretSpy.mockRestore();
-      findOneBySpy = jest.spyOn(
-        McpOAuthTokenService,
-        "findOneBy",
-      ) as unknown as jest.SpyInstance;
+      findOneBySpy = jest.spyOn(McpOAuthTokenService, "findOneBy");
       findOneBySpy.mockResolvedValue(tokenRow());
     });
 

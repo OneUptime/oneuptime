@@ -1,7 +1,9 @@
 import {
+  RESOURCE_AI_AGENT_IMAGE_TAG_ENV,
   getResourceAiAgentImage,
   getResourceAiAgentImageMoveCommand,
   getResourceAiAgentImageTag,
+  getResourceAiAgentImageTagEnvAssignment,
   joinCommandLines,
 } from "../../../Types/AI/ResourceAiAgentImage";
 import { RESOURCE_AI_AGENT_IMAGE_REPOSITORY } from "../../../Types/ResourceAiAgent/ResourceAiAccess";
@@ -27,6 +29,15 @@ describe("the resource AI agent's image", () => {
     expect(RESOURCE_AI_AGENT_IMAGE_REPOSITORY).toBe(
       "oneuptime/resource-ai-agent",
     );
+    expect(RESOURCE_AI_AGENT_IMAGE_TAG_ENV).toBe(
+      "ONEUPTIME_AI_AGENT_IMAGE_TAG",
+    );
+    expect(getResourceAiAgentImageTagEnvAssignment("18.3.0")).toBe(
+      "ONEUPTIME_AI_AGENT_IMAGE_TAG=18.3.0",
+    );
+    expect(getResourceAiAgentImageTagEnvAssignment("v18.3.0")).toBe(
+      "ONEUPTIME_AI_AGENT_IMAGE_TAG=18.3.0",
+    );
   });
 
   test.each([undefined, null, "", "1.0.0", "18.4.0-rc.1", "not a version"])(
@@ -36,6 +47,7 @@ describe("the resource AI agent's image", () => {
       expect(getResourceAiAgentImage(serverVersion)).toBe(
         "oneuptime/resource-ai-agent:release",
       );
+      expect(getResourceAiAgentImageTagEnvAssignment(serverVersion)).toBeNull();
     },
   );
 });
@@ -131,9 +143,32 @@ describe("the command that moves the agent's image in a file", () => {
     ).toBe("docker.io/oneuptime/resource-ai-agent:18.3.0");
   });
 
+  test("replaces a compose parameter expansion tag (${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release})", () => {
+    const directory: string = fs.mkdtempSync(path.join(work, "expansion-"));
+    const file: string = path.join(directory, "docker-compose.yml");
+    const before: string = [
+      "services:",
+      "  oneuptime-proxmox-agent:",
+      "    image: otel/opentelemetry-collector-contrib:0.166.0",
+      "  oneuptime-proxmox-ai-agent:",
+      "    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(file, before);
+
+    runIn(directory, getResourceAiAgentImageMoveCommand("18.3.0")!);
+
+    expect(fs.readFileSync(file, "utf8")).toBe(
+      before.replace(
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+        "oneuptime/resource-ai-agent:18.3.0",
+      ),
+    );
+  });
+
   test("names docker-compose.yml unless told another file", () => {
     expect(getResourceAiAgentImageMoveCommand("18.3.0")).toBe(
-      "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml",
+      "sed -i.bak 's#oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*#oneuptime/resource-ai-agent:18.3.0#' docker-compose.yml",
     );
   });
 

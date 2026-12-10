@@ -35,7 +35,7 @@ OneUptime sendet seine Traces, Metriken und Logs über OTLP an den Endpunkt, den
 
 ## An dieses OneUptime senden
 
-Auf einem selbst gehosteten OneUptime sendet ein einziger Schalter seine Telemetrie an ein eigenes Projekt, ohne Änderung an `config.env` oder den Helm-Werten und ohne Neustart. Ein Master-Admin öffnet **Admin Dashboard → Einstellungen → Server → Dieses OneUptime überwachen**, das auch die Karte **OneUptime überwachen** von **OneUptime-Zustand** öffnet, und schaltet **Eigene Telemetrie von OneUptime senden** ein. Der Schalter legt Folgendes an oder findet wieder, was er zuvor angelegt hat:
+Auf einem selbst gehosteten OneUptime sendet ein einziger Schalter seine Telemetrie an ein eigenes Projekt, ohne Änderung an `config.env` oder den Helm-Werten und ohne Neustart. Ein Master-Admin öffnet **Admin Dashboard → Einstellungen → Server → Dieses OneUptime überwachen**, das auch die Zeile **OneUptime überwachen** am Fuß von **OneUptime-Zustand** öffnet, und schaltet **Eigene Telemetrie von OneUptime senden** ein. Der Schalter legt Folgendes an oder findet wieder, was er zuvor angelegt hat:
 
 - Ein Projekt, **OneUptime (this instance)**, dessen Eigentümer der Master-Admin ist, der den Schalter eingeschaltet hat.
 - Darin ein [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys) vom Typ Server, mit dem die Dienste von OneUptime senden.

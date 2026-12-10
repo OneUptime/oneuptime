@@ -74,6 +74,14 @@ import {
 } from "../../../../Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
 
 /*
+ * TableHealthIngest's steps these cases stand in for, as it declares them:
+ * private, and jest.spyOn names public methods only.
+ */
+interface TableHealthIngestSteps {
+  writeMetricRows: (typeof TableHealthIngest)["writeMetricRows"];
+}
+
+/*
  * A DATABASE'S WHOLE LIFE IN DATA OBSERVABILITY, AGAINST A MIGRATED
  * POSTGRES (#11147, #11148).
  *
@@ -1329,7 +1337,10 @@ describePostgres(
 
         // ClickHouse's rows and the other servers' catalogs are stood in for.
         jest
-          .spyOn(TableHealthIngest as never, "writeMetricRows")
+          .spyOn(
+            TableHealthIngest as unknown as TableHealthIngestSteps,
+            "writeMetricRows",
+          )
           .mockResolvedValue(undefined as never);
         jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
         jest

@@ -1,5 +1,6 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import ProbeDisagreementUtil, {
   PROBE_DISAGREEMENT_WINDOW_MINUTES,
   ProbeDisagreement,
@@ -31,7 +32,7 @@ const NAMESPACE: string = "probe-agreement";
 const KEY_TTL_IN_SECONDS: number = 15 * 60;
 const MINUTE_IN_MS: number = 60 * 1000;
 const WINDOW_IN_MS: number = PROBE_DISAGREEMENT_WINDOW_MINUTES * MINUTE_IN_MS;
-const REDIS_OP_TIMEOUT_MS: number = 2000;
+const VALKEY_OP_TIMEOUT_MS: number = 2000;
 const CHECK_COUNT_FIELD: string = "c";
 const FAILED_COUNT_FIELD: string = "f";
 const FAILED_MONITOR_FIELD_PREFIX: string = "m:";
@@ -216,23 +217,12 @@ export default class ProbeAgreementStore {
   }
 
   private static async withTimeout<T>(operation: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(new Error("ProbeAgreementStore Redis operation timed out"));
-        }, REDIS_OP_TIMEOUT_MS);
-        timer.unref?.();
+    return await withTimeout({
+      what: "Valkey",
+      timeoutInMs: VALKEY_OP_TIMEOUT_MS,
+      run: (): Promise<T> => {
+        return operation;
       },
-    );
-
-    try {
-      return await Promise.race([operation, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
+    });
   }
 }

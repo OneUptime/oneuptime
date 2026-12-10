@@ -122,20 +122,16 @@ beforeEach(() => {
   });
 
   updateLog = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(new WorkflowLog() as never);
 
-  jest
-    .spyOn(WorkflowVariableService as never, "findBy")
-    .mockResolvedValue([] as never);
+  jest.spyOn(WorkflowVariableService, "findBy").mockResolvedValue([] as never);
 
-  jest
-    .spyOn(RunbookVariableService as never, "findBy")
-    .mockResolvedValue([] as never);
+  jest.spyOn(RunbookVariableService, "findBy").mockResolvedValue([] as never);
 
   jest
     .spyOn(QueueWorkflow, "removeWorkflow")
@@ -159,7 +155,7 @@ describe("Dry-run workflow simulation", () => {
     wfVar.isSecret = false;
 
     jest
-      .spyOn(WorkflowVariableService as never, "findBy")
+      .spyOn(WorkflowVariableService, "findBy")
       .mockResolvedValue([wfVar] as never);
 
     const slackWebhookSpy: SpyInstance<
@@ -225,7 +221,7 @@ describe("Dry-run workflow simulation", () => {
     };
 
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(makeWorkflow(graph) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -305,7 +301,7 @@ describe("Strict unresolved variable handling", () => {
     };
 
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(makeWorkflow(graph) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -358,7 +354,7 @@ describe("Pinned upstream step outputs for single-step testing", () => {
     };
 
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(makeWorkflow(graph) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -419,7 +415,7 @@ describe("Shared Runbook global variable cross-lookup in Workflows", () => {
     secretRbVar.secretValue = "super-secret-runbook-token-999";
 
     jest
-      .spyOn(RunbookVariableService as never, "findBy")
+      .spyOn(RunbookVariableService, "findBy")
       .mockResolvedValue([plainRbVar, secretRbVar] as never);
 
     const graph: JSONObject = {
@@ -459,7 +455,7 @@ describe("Shared Runbook global variable cross-lookup in Workflows", () => {
     };
 
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(makeWorkflow(graph) as never);
 
     await new RunWorkflow().runWorkflow({

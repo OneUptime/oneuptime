@@ -127,11 +127,20 @@ let siblings: Array<StatusPageHeaderLink>;
 let save: Mock<(entity: any) => Promise<any>>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let repositoryUpdate: Mock<(...args: Array<any>) => Promise<any>>;
-let findAllBy: jest.SpyInstance;
+// The services stubService stands in for.
+type StubbedService =
+  | typeof StatusPageHeaderLinkService
+  | typeof NetworkSiteAssignmentRuleService;
+
+let findAllBy:
+  | jest.Spied<typeof StatusPageHeaderLinkService.findAllBy>
+  | jest.Spied<typeof NetworkSiteAssignmentRuleService.findAllBy>;
 let written: Array<Written>;
 let errors: Array<string>;
 
-const stubService: (target: any) => void = (target: any): void => {
+const stubService: (target: StubbedService) => void = (
+  target: StubbedService,
+): void => {
   getJestSpyOn(target, "getRepository").mockReturnValue({
     save,
     update: repositoryUpdate,
@@ -146,17 +155,15 @@ const stubService: (target: any) => void = (target: any): void => {
     undefined as never,
   );
 
-  findAllBy = getJestSpyOn(target, "findAllBy").mockImplementation(
-    (async (args: {
-      query: Record<string, unknown>;
-    }): Promise<Array<unknown>> => {
-      const scope: string | undefined = args.query["statusPageId"]?.toString();
+  findAllBy = jest.spyOn(target, "findAllBy").mockImplementation((async (args: {
+    query: Record<string, unknown>;
+  }): Promise<Array<unknown>> => {
+    const scope: string | undefined = args.query["statusPageId"]?.toString();
 
-      return siblings.filter((row: StatusPageHeaderLink) => {
-        return !scope || row.statusPageId?.toString() === scope;
-      });
-    }) as never,
-  );
+    return siblings.filter((row: StatusPageHeaderLink) => {
+      return !scope || row.statusPageId?.toString() === scope;
+    });
+  }) as never);
 
   getJestSpyOn(target, "updateColumnsByIdWithoutHooks").mockImplementation(
     (async (input: {
@@ -263,10 +270,8 @@ describe("creating a row of a drag-ordered list", () => {
       link({ n: 3, order: 3 }),
     ];
 
-    const update: jest.SpyInstance = getJestSpyOn(
-      service,
-      "updateColumnsByIdWithoutHooks",
-    );
+    const update: jest.Spied<typeof service.updateColumnsByIdWithoutHooks> =
+      jest.spyOn(service, "updateColumnsByIdWithoutHooks");
 
     const data: StatusPageHeaderLink = newLink();
     ListOrderMaintainer.placeOnCreate({
@@ -425,10 +430,9 @@ describe("moving a row of a drag-ordered list", () => {
 
   test("the pre-update read selects what moving the row needs", async () => {
     siblings = [link({ n: 1, order: 2 })];
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "_findBy",
-    ).mockResolvedValue([link({ n: 1, order: 1 })] as never);
+    const findBy: jest.Spied<typeof service._findBy> = jest
+      .spyOn(service, "_findBy")
+      .mockResolvedValue([link({ n: 1, order: 1 })] as never);
 
     await service.updateOneById({
       id: new ObjectID(id(1)),
@@ -461,10 +465,9 @@ describe("moving a row of a drag-ordered list", () => {
   });
 
   test("an edit that does not touch the order costs no extra query", async () => {
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "_findBy",
-    ).mockResolvedValue([link({ n: 1, order: 1 })] as never);
+    const findBy: jest.Spied<typeof service._findBy> = jest
+      .spyOn(service, "_findBy")
+      .mockResolvedValue([link({ n: 1, order: 1 })] as never);
 
     await service.updateOneById({
       id: new ObjectID(id(1)),
@@ -548,11 +551,12 @@ describe("moving a row of a drag-ordered list", () => {
     siblings = [link({ n: 1, order: null }), link({ n: 2, order: 2 })];
     stubRowBeforeUpdate(link({ n: 1, order: 1 }));
 
-    const update: jest.SpyInstance = getJestSpyOn(
+    const update: jest.Spied<typeof service.updateColumnsByIdWithoutHooks> =
+      jest.spyOn(service, "updateColumnsByIdWithoutHooks");
+    const hook: jest.Spied<typeof service.onUpdateSuccess> = jest.spyOn(
       service,
-      "updateColumnsByIdWithoutHooks",
+      "onUpdateSuccess",
     );
-    const hook: jest.SpyInstance = getJestSpyOn(service, "onUpdateSuccess");
 
     await service.updateOneById({
       id: new ObjectID(id(1)),
@@ -811,7 +815,7 @@ describe("a model that is not a drag-ordered list", () => {
   });
 
   test("normalizeListOrders does nothing and reads nothing", async () => {
-    const scanFindAllBy: jest.SpyInstance = getJestSpyOn(
+    const scanFindAllBy: jest.Spied<typeof scanService.findAllBy> = jest.spyOn(
       scanService,
       "findAllBy",
     );

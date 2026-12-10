@@ -35,7 +35,7 @@ OneUptime invia le sue tracce, metriche e log su OTLP all'endpoint che imposti, 
 
 ## Inviarla a questo OneUptime
 
-Su un OneUptime self-hosted, un solo interruttore invia la sua telemetria a un progetto tutto suo, senza modifiche a `config.env` o ai valori Helm, e senza riavvio. Un amministratore master apre **Pannello amministratore → Impostazioni → Server → Monitora questo OneUptime**, che si apre anche dalla scheda **Monitora OneUptime** di **Integrità di OneUptime**, e attiva **Invia la telemetria di OneUptime**. L'interruttore crea questi elementi, o ritrova quelli che aveva creato prima:
+Su un OneUptime self-hosted, un solo interruttore invia la sua telemetria a un progetto tutto suo, senza modifiche a `config.env` o ai valori Helm, e senza riavvio. Un amministratore master apre **Pannello amministratore → Impostazioni → Server → Monitora questo OneUptime**, che si apre anche dalla riga **Monitora OneUptime** in fondo a **Integrità di OneUptime**, e attiva **Invia la telemetria di OneUptime**. L'interruttore crea questi elementi, o ritrova quelli che aveva creato prima:
 
 - Un progetto, **OneUptime (this instance)**, di proprietà dell'amministratore master che lo ha attivato.
 - Una [chiave di acquisizione](/docs/telemetry/ingestion-keys) di tipo Server al suo interno, con cui inviano i servizi di OneUptime.

@@ -2,6 +2,7 @@ import os from "os";
 import Redis from "../../Infrastructure/Redis";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
+import { withTimeout as runWithTimeout } from "../Timeout";
 import { FleetRole } from "../../../Types/Fleet/FleetRole";
 import {
   FLEET_PROCESS_FORGET_AFTER_MS,
@@ -103,24 +104,12 @@ const releaseOrNull: (value: string | null | undefined) => string | null = (
 const withTimeout: <T>(operation: Promise<T>) => Promise<T> = <T>(
   operation: Promise<T>,
 ): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const timeout: Promise<T> = new Promise<T>(
-    (_resolve: (value: T) => void, reject: (reason: Error) => void): void => {
-      timer = setTimeout((): void => {
-        reject(
-          new Error(
-            `Valkey did not answer in ${FLEET_PROCESS_WRITE_TIMEOUT_MS / 1000} seconds`,
-          ),
-        );
-      }, FLEET_PROCESS_WRITE_TIMEOUT_MS);
+  return runWithTimeout({
+    what: "Valkey",
+    timeoutInMs: FLEET_PROCESS_WRITE_TIMEOUT_MS,
+    run: (): Promise<T> => {
+      return operation;
     },
-  );
-
-  return Promise.race([operation, timeout]).finally((): void => {
-    if (timer) {
-      clearTimeout(timer);
-    }
   });
 };
 

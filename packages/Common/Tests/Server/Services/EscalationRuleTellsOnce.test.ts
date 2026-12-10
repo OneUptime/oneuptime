@@ -98,6 +98,12 @@ type Hooks = {
     onDelete: unknown,
     itemIdsBeforeDelete: Array<ObjectID>,
   ) => Promise<unknown>;
+  // The reads the hooks make, stood in below.
+  findRowsAndHoldDeleteToThem: (
+    deleteBy: unknown,
+    select: unknown,
+  ) => Promise<Array<BaseModel>>;
+  findOneById: (findOneById: { id: ObjectID }) => Promise<BaseModel | null>;
 };
 
 const userHooks: Hooks =
@@ -218,7 +224,7 @@ async function takeOff(
   const model: BaseModel = models.get(row.id.toString())!;
 
   jest
-    .spyOn(hooks as never, "findRowsAndHoldDeleteToThem" as never)
+    .spyOn(hooks, "findRowsAndHoldDeleteToThem")
     .mockResolvedValue([model] as never);
 
   await hooks.onBeforeDelete({
@@ -314,9 +320,7 @@ beforeEach(() => {
     .mockResolvedValue(undefined as never);
 
   for (const hooks of [userHooks, teamHooks, scheduleHooks]) {
-    jest
-      .spyOn(hooks as never, "findOneById" as never)
-      .mockImplementation(readRowBack as never);
+    jest.spyOn(hooks, "findOneById").mockImplementation(readRowBack as never);
   }
 });
 

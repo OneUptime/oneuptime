@@ -105,9 +105,13 @@ const READ_WRITE: McpCredential = oauthCredential([
 describe("the tool handler, reached without the HTTP gate", () => {
   const tools: Array<McpToolInfo> = generateAllTools();
 
-  let executeOperation: jest.SpyInstance;
-  let makeAuthenticatedApiCall: jest.SpyInstance;
-  let publicTool: jest.SpyInstance;
+  let executeOperation: jest.Spied<typeof OneUptimeApiService.executeOperation>;
+  let makeAuthenticatedApiCall: jest.Spied<
+    typeof OneUptimeApiService.makeAuthenticatedApiCall
+  >;
+  let publicTool: jest.Spied<
+    typeof PublicStatusPageTools.handlePublicStatusPageTool
+  >;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -116,19 +120,15 @@ describe("the tool handler, reached without the HTTP gate", () => {
       .spyOn(OneUptimeApiService, "executeOperation")
       .mockResolvedValue({
         _id: INCIDENT_ID,
-      } as never) as unknown as jest.SpyInstance;
+      } as never);
 
     makeAuthenticatedApiCall = jest
       .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-      .mockResolvedValue([
-        { _id: INCIDENT_ID, name: "Acknowledged" },
-      ] as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue([{ _id: INCIDENT_ID, name: "Acknowledged" }] as never);
 
     publicTool = jest
       .spyOn(PublicStatusPageTools, "handlePublicStatusPageTool")
-      .mockResolvedValue(
-        JSON.stringify({ success: true }),
-      ) as unknown as jest.SpyInstance;
+      .mockResolvedValue(JSON.stringify({ success: true }));
   });
 
   afterEach(async () => {

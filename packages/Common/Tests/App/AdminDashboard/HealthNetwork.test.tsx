@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
@@ -65,7 +66,7 @@ import HealthNetwork, {
   isNothingChecked,
   readNetworkPage,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Network";
-import { NETWORK_CHECK_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/NetworkCheckCard";
+import { NETWORK_CHECK_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/NetworkCheckWords";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
@@ -356,6 +357,13 @@ describe("what failed, with its fix", () => {
     expect(textOf(row)).toContain(
       PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[AddressCheckProxy.Nginx]!,
     );
+    // Under the check it is about, its finding's fix is open from the start (#13560).
+    expect(
+      within(row).getByTestId("installation-health-finding-fold"),
+    ).toBeVisible();
+    expect(
+      within(row).getByTestId("installation-health-finding-fold-toggle"),
+    ).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("network-proxy")).toHaveTextContent(
       "In front of OneUptime: Nginx",
     );

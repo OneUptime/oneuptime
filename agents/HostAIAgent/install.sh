@@ -24,6 +24,9 @@ set -e
 #   ONEUPTIME_AI_ALLOW_WRITES          "true" to allow fixes (default false)
 #   ONEUPTIME_AI_WRITE_TARGETS         unit globs fixes may touch (default any)
 #   ONEUPTIME_AI_PROTECTED_TARGETS     unit globs never to change
+#   ONEUPTIME_AI_AGENT_IMAGE_TAG       Docker image tag for oneuptime/resource-ai-agent
+#                                      (defaults to the server's release from /api/version,
+#                                       falling back to "release")
 #   INSTALL_DIR                        default /opt/oneuptime-host-ai-agent
 #
 # --systemd  run it under the oneuptime-host-ai-agent systemd unit instead
@@ -34,7 +37,7 @@ for arg in "$@"; do
     case "$arg" in
         --systemd) USE_SYSTEMD=true ;;
         -h|--help)
-            sed -n '4,30p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+            sed -n '4,33p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -163,7 +166,7 @@ case "$ONEUPTIME_AI_ALLOW_WRITES" in
         ;;
 esac
 
-for name in ONEUPTIME_URL ONEUPTIME_INGESTION_KEY ONEUPTIME_API_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY HOST_NAME ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS; do
+for name in ONEUPTIME_URL ONEUPTIME_INGESTION_KEY ONEUPTIME_API_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY HOST_NAME ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_AGENT_IMAGE_TAG; do
     case "${!name}" in
         *$'\n'*|*$'\r'*)
             echo "Error: $name must be a single line."
@@ -237,6 +240,36 @@ echo "Downloading configuration files..."
 fetch_agent_file "docker-compose.yml" "$INSTALL_DIR/docker-compose.yml"
 fetch_agent_file "systemd/oneuptime-host-ai-agent.service" "$INSTALL_DIR/systemd/oneuptime-host-ai-agent.service"
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}" ]; then
+    ONEUPTIME_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+fi
+
 # Create .env file. It holds the ingestion key, so it is made owner-only
 # before anything is written to it.
 ENV_FILE="$INSTALL_DIR/.env"
@@ -253,12 +286,14 @@ ONEUPTIME_AI_FIXES=$(compose_env_quote "${ONEUPTIME_AI_FIXES:-}")
 ONEUPTIME_AI_ALLOW_WRITES=$ONEUPTIME_AI_ALLOW_WRITES
 ONEUPTIME_AI_WRITE_TARGETS=$(compose_env_quote "${ONEUPTIME_AI_WRITE_TARGETS:-}")
 ONEUPTIME_AI_PROTECTED_TARGETS=$(compose_env_quote "${ONEUPTIME_AI_PROTECTED_TARGETS:-}")
+ONEUPTIME_AI_AGENT_IMAGE_TAG=$(compose_env_quote "${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}")
 EOF
 chmod 600 "$ENV_FILE"
 
 ENV_NAMES="ONEUPTIME_URL ONEUPTIME_API_KEY ONEUPTIME_TELEMETRY_INGESTION_KEY HOST_NAME \
 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES \
-ONEUPTIME_AI_ALLOW_WRITES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS"
+ONEUPTIME_AI_ALLOW_WRITES ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS \
+ONEUPTIME_AI_AGENT_IMAGE_TAG"
 
 echo ""
 echo "Starting the OneUptime Host AI agent (writes allowed: $ONEUPTIME_AI_ALLOW_WRITES)..."

@@ -70,7 +70,7 @@ const ingest: IngestTestMethods =
   OtelMetricsIngestService as unknown as IngestTestMethods;
 
 let rows: Array<JSONObject>;
-let findFleet: jest.Mock;
+let findFleet: jest.Spied<typeof IoTFleetService.findOneById>;
 
 function fleetReading(fleetName: string): JSONObject {
   return {
@@ -130,7 +130,7 @@ beforeEach(() => {
   jest.spyOn(ingest, "discoverMatchedIoTFleet").mockResolvedValue(FLEET_ID);
   findFleet = jest
     .spyOn(IoTFleetService, "findOneById")
-    .mockResolvedValue({ name: "Warehouse" } as never) as unknown as jest.Mock;
+    .mockResolvedValue({ name: "Warehouse" } as never);
   jest.spyOn(ingest, "flushIoTSnapshotBuffers").mockResolvedValue(undefined);
   jest.spyOn(ingest, "resolveTelemetryResource").mockResolvedValue({
     serviceName: SERVICE_NAME,

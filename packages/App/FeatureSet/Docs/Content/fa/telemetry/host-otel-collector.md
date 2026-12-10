@@ -1539,7 +1539,7 @@ exporters:
 
 ## عامل هوش مصنوعی
 
-کالکتور آنچه را میزبان گزارش می‌کند می‌فرستد؛ **عامل هوش مصنوعی میزبان** به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار روی میزبان، از خود میزبان بپرسد. فرمان‌های فقط‌خواندنی اجرا می‌کند — `systemctl status nginx --no-pager -n 50`، `journalctl -u nginx -n 200 --no-pager`، `df -h`، `free -m`، `ps aux --sort=-%cpu`، `ss -tulpn` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک واحد systemd نام‌برده را اعمال می‌کند. یک کانتینر Linux است (ایمیج `oneuptime/resource-ai-agent:release`) با نصب‌کننده خودش که به Docker (موتور سیستمی، نه rootless Docker) و افزونه Docker Compose نیاز دارد:
+کالکتور آنچه را میزبان گزارش می‌کند می‌فرستد؛ **عامل هوش مصنوعی میزبان** به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار روی میزبان، از خود میزبان بپرسد. فرمان‌های فقط‌خواندنی اجرا می‌کند — `systemctl status nginx --no-pager -n 50`، `journalctl -u nginx -n 200 --no-pager`، `df -h`، `free -m`، `ps aux --sort=-%cpu`، `ss -tulpn` — و فقط اگر اجازه دهید اصلاح‌هایی مانند راه‌اندازی دوباره یک واحد systemd نام‌برده را اعمال می‌کند. یک کانتینر Linux است (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) با نصب‌کننده خودش که به Docker (موتور سیستمی، نه rootless Docker) و افزونه Docker Compose نیاز دارد:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

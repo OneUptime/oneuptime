@@ -52,6 +52,12 @@ import {
 
 type AnyFunction = (...args: Array<any>) => any;
 
+// A service as stopsWith sees it: writes by name, each async, its arguments passed on as they came.
+type WrittenMethods = Record<
+  string,
+  (...args: Array<unknown>) => Promise<unknown>
+>;
+
 const LEVELS_NAMESPACE: string = "on-call-levels-in-flight";
 const PAGES_AGAIN_NAMESPACE: string = "on-call-pages-again-in-flight";
 
@@ -108,17 +114,17 @@ function stopsWith(
     }
   ).getMockImplementation();
 
-  jest.spyOn(service as never, method as never).mockImplementation((async (
-    ...args: Array<unknown>
-  ) => {
-    failIfStopped();
+  jest
+    .spyOn(service as WrittenMethods, method)
+    .mockImplementation(async (...args: Array<unknown>): Promise<unknown> => {
+      failIfStopped();
 
-    if (before) {
-      before();
-    }
+      if (before) {
+        before();
+      }
 
-    return await base(...args);
-  }) as never);
+      return await base(...args);
+    });
 }
 
 beforeEach(() => {

@@ -24,13 +24,15 @@ import { JSONObject } from "Common/Types/JSON";
 import { McpOAuthScopeUtil } from "Common/Types/Mcp/McpOAuthScope";
 
 describe("Metadata", () => {
-  let documentsEnabledSpy: jest.SpyInstance;
+  let documentsEnabledSpy: jest.Spied<
+    typeof McpOAuthConfig.isClientIdMetadataDocumentEnabled
+  >;
 
   beforeEach(() => {
     documentsEnabledSpy = jest.spyOn(
       McpOAuthConfig,
       "isClientIdMetadataDocumentEnabled",
-    ) as unknown as jest.SpyInstance;
+    );
     documentsEnabledSpy.mockReturnValue(true);
   });
 

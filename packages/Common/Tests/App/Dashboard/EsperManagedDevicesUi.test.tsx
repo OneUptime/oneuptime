@@ -101,6 +101,8 @@ import {
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 
 interface CapturedAction {
   title: string;
@@ -153,7 +155,7 @@ function testResult(
   };
 }
 
-let updateSpy: jest.SpyInstance<any, any>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
 
 beforeEach(() => {
   mockCapturedTableProps.length = 0;
@@ -161,7 +163,9 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 });
 
 afterEach(() => {
@@ -424,10 +428,9 @@ describe("the Esper connections list", () => {
    * Checking In - are a page of their own, opened from its row.
    */
   test("Set up alerts opens the connection's recommended monitors", () => {
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {});
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {});
     const props: Record<string, unknown> = renderConnections();
     const done: MockFunction = getJestMockFunction();
 

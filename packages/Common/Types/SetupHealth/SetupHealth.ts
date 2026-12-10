@@ -383,10 +383,10 @@ export enum SetupHealthMonitorReason {
 }
 
 /*
- * Why a custom domain is not served over HTTPS
- * (StatusPageDomainCertificateFailed's reasons): the states of the Custom
- * Domains page's Status column that say a certificate failed -
- * "Could not issue a free certificate yet" and "Certificate expired".
+ * Why a custom domain is not served over HTTPS (StatusPageDomainCertificateFailed,
+ * DashboardDomainCertificateFailed, and FormDomainCertificateFailed's reasons):
+ * the states of the Custom Domains page's Status column that say a certificate
+ * failed or an uploaded certificate is expiring / expired.
  */
 export enum SetupHealthCertificateReason {
   NotIssued = "not_issued",
@@ -399,15 +399,6 @@ export enum SetupHealthCertificateReason {
   UploadedExpiring = "uploaded_expiring",
   UploadedExpired = "uploaded_expired",
 }
-
-/*
- * A free certificate's reasons, the ones a dashboard's or form's custom
- * domain is told of: Setup health does not read when a certificate
- * uploaded for one of them expires (#12972 reads it for status pages).
- */
-export type SetupHealthFreeCertificateReason =
-  | SetupHealthCertificateReason.NotIssued
-  | SetupHealthCertificateReason.Expired;
 
 /*
  * Why a custom domain's free certificate is about to stop working
@@ -544,11 +535,11 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   >;
   dashboardDomainNotVerified: string;
   dashboardDomainCertificateFailed: Readonly<
-    Record<SetupHealthFreeCertificateReason, string>
+    Record<SetupHealthCertificateReason, string>
   >;
   formDomainNotVerified: string;
   formDomainCertificateFailed: Readonly<
-    Record<SetupHealthFreeCertificateReason, string>
+    Record<SetupHealthCertificateReason, string>
   >;
   oneOwner: string;
   workspaceNotUsed: string;
@@ -752,6 +743,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
     ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
   },
   formDomainNotVerified: translationKey(
     "{{domain}} doesn't open form {{form}} yet: its CNAME record isn't verified.",
@@ -762,6 +759,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open form {{form}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
     ),
   },
   oneOwner: translationKey(
@@ -1136,6 +1139,11 @@ export interface SetupHealthDashboardDomainFact {
   createdAt: string | null;
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
+  /*
+   * When that certificate expires, as an ISO date (#13241); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
 }
 
@@ -1149,6 +1157,11 @@ export interface SetupHealthFormDomainFact {
   createdAt: string | null;
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
+  /*
+   * When that certificate expires, as an ISO date (#13241); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
 }
 
@@ -2409,6 +2422,16 @@ export function getUploadedCertificateReason(
     : null;
 }
 
+function getUploadedCertificateExpiresAtForReason(
+  domain: Pick<SetupHealthDomainFact, "uploadedCertificateExpiresAt">,
+  reason: SetupHealthCertificateReason,
+): string | null {
+  return reason === SetupHealthCertificateReason.UploadedExpiring ||
+    reason === SetupHealthCertificateReason.UploadedExpired
+    ? domain.uploadedCertificateExpiresAt || null
+    : null;
+}
+
 /*
  * A status page's custom domain whose CNAME record is verified, but whose
  * free certificate does not serve it: the page does not open on it over
@@ -2431,10 +2454,7 @@ export function getStatusPageDomainCertificateFindings(
     }
 
     const uploadedExpiresAt: string | null =
-      reason === SetupHealthCertificateReason.UploadedExpiring ||
-      reason === SetupHealthCertificateReason.UploadedExpired
-        ? domain.uploadedCertificateExpiresAt || null
-        : null;
+      getUploadedCertificateExpiresAtForReason(domain, reason);
 
     findings.push(
       makeSetupHealthFinding({
@@ -2604,7 +2624,8 @@ export function getDashboardDomainFindings(
 
 /*
  * A dashboard's custom domain whose CNAME record is verified, but whose free
- * SSL certificate has expired or failed issuance.
+ * SSL certificate has expired or failed issuance, or whose uploaded
+ * certificate expires within 30 days or has expired (#13241).
  */
 export function getDashboardDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -2623,14 +2644,12 @@ export function getDashboardDomainCertificateFindings(
     const reason: SetupHealthCertificateReason | null =
       getDomainCertificateReason(domain, now);
 
-    // An uploaded certificate's expiry is not read for a dashboard's domain.
-    if (
-      !reason ||
-      reason === SetupHealthCertificateReason.UploadedExpiring ||
-      reason === SetupHealthCertificateReason.UploadedExpired
-    ) {
+    if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      getUploadedCertificateExpiresAtForReason(domain, reason);
 
     findings.push(
       makeSetupHealthFinding({
@@ -2655,7 +2674,12 @@ export function getDashboardDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           dashboard: domain.dashboardName,
+          // When an uploaded certificate expires, the reader's way (#13241).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
       }),
     );
   }
@@ -2722,7 +2746,8 @@ export function getFormDomainFindings(
 
 /*
  * A form's custom domain whose CNAME record is verified, but whose free SSL
- * certificate has expired or failed issuance.
+ * certificate has expired or failed issuance, or whose uploaded certificate
+ * expires within 30 days or has expired (#13241).
  */
 export function getFormDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -2740,14 +2765,12 @@ export function getFormDomainCertificateFindings(
     const reason: SetupHealthCertificateReason | null =
       getDomainCertificateReason(domain, now);
 
-    // An uploaded certificate's expiry is not read for a form's domain.
-    if (
-      !reason ||
-      reason === SetupHealthCertificateReason.UploadedExpiring ||
-      reason === SetupHealthCertificateReason.UploadedExpired
-    ) {
+    if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      getUploadedCertificateExpiresAtForReason(domain, reason);
 
     findings.push(
       makeSetupHealthFinding({
@@ -2772,7 +2795,12 @@ export function getFormDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           form: domain.formName,
+          // When an uploaded certificate expires, the reader's way (#13241).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
       }),
     );
   }

@@ -502,7 +502,7 @@ ${
       title: "Upgrade or uninstall the agent",
       summary: "Move to the latest image, or remove the agent from the host.",
       markdown: cli
-        ? `**Upgrade** — pull the latest image and remove the running agent:
+        ? `**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:
 
 ${codeBlock("bash", getDockerAgentUpgradeCommand("docker-cli", data.serverVersion))}
 
@@ -515,7 +515,7 @@ ${codeBlock(
   `docker rm -f ${DOCKER_AGENT_CONTAINER_NAME}
 docker rm -f ${DOCKER_AI_AGENT_CONTAINER_NAME}`,
 )}`
-        : `**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:
+        : `**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:
 
 ${codeBlock("bash", getDockerAgentUpgradeCommand("docker-compose", data.serverVersion))}
 

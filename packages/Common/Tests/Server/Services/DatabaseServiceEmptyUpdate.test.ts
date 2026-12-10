@@ -32,6 +32,15 @@ type ProbeUpdateData = UpdateBy<Probe>["data"];
 
 const EMPTY_DATA: ProbeUpdateData = {} as ProbeUpdateData;
 
+/*
+ * The steps of an update these cases watch, as DatabaseService declares them:
+ * private and protected, and jest.spyOn names public methods only.
+ */
+interface UpdateSteps {
+  _findBy: DatabaseService<Probe>["_findBy"];
+  onUpdateSuccess: DatabaseService<Probe>["onUpdateSuccess"];
+}
+
 const TEST_ID: string = "550e8400-e29b-41d4-a716-446655440021";
 const OTHER_ID: string = "550e8400-e29b-41d4-a716-446655440022";
 
@@ -43,7 +52,7 @@ const matchedRow: (id: string) => Probe = (id: string): Probe => {
 
 describe("DatabaseService._updateBy when the update carries no columns", () => {
   let service: DatabaseService<Probe>;
-  let findBySpy: jest.SpyInstance;
+  let findBySpy: jest.Spied<UpdateSteps["_findBy"]>;
   let saveMock: MockFunction;
   let updateMock: MockFunction;
 
@@ -71,9 +80,9 @@ describe("DatabaseService._updateBy when the update carries no columns", () => {
      * ever runs this find again for an empty payload, every expectation below
      * reports the old, wrong answer (1 row "changed") instead of 0.
      */
-    findBySpy = getJestSpyOn(service as any, "_findBy").mockResolvedValue([
-      matchedRow(TEST_ID),
-    ]);
+    findBySpy = jest
+      .spyOn(service as unknown as UpdateSteps, "_findBy")
+      .mockResolvedValue([matchedRow(TEST_ID)]);
 
     saveMock = getJestMockFunction();
     saveMock.mockImplementation((item: unknown) => {
@@ -171,10 +180,8 @@ describe("DatabaseService._updateBy when the update carries no columns", () => {
   });
 
   it("still calls onUpdateSuccess, with an empty list of ids, so hooks behave exactly as they do when the query matches nothing", async () => {
-    const onUpdateSuccessSpy: jest.SpyInstance = getJestSpyOn(
-      service as any,
-      "onUpdateSuccess",
-    );
+    const onUpdateSuccessSpy: jest.Spied<UpdateSteps["onUpdateSuccess"]> =
+      jest.spyOn(service as unknown as UpdateSteps, "onUpdateSuccess");
 
     await service.updateOneBy({
       query: { _id: TEST_ID } as any,
@@ -196,7 +203,7 @@ describe("DatabaseService._updateBy when the update carries no columns", () => {
 
 describe("DatabaseService._updateBy when the update does carry columns", () => {
   let service: DatabaseService<Probe>;
-  let findBySpy: jest.SpyInstance;
+  let findBySpy: jest.Spied<UpdateSteps["_findBy"]>;
   let saveMock: MockFunction;
   let updateMock: MockFunction;
 
@@ -206,10 +213,9 @@ describe("DatabaseService._updateBy when the update does carry columns", () => {
 
     service = new DatabaseService<Probe>(Probe);
 
-    findBySpy = getJestSpyOn(service as any, "_findBy").mockResolvedValue([
-      matchedRow(TEST_ID),
-      matchedRow(OTHER_ID),
-    ]);
+    findBySpy = jest
+      .spyOn(service as unknown as UpdateSteps, "_findBy")
+      .mockResolvedValue([matchedRow(TEST_ID), matchedRow(OTHER_ID)]);
 
     saveMock = getJestMockFunction();
     saveMock.mockImplementation((item: unknown) => {
@@ -276,10 +282,8 @@ describe("DatabaseService._updateBy when the update does carry columns", () => {
   });
 
   it("still calls onUpdateSuccess with the ids of the rows it updated", async () => {
-    const onUpdateSuccessSpy: jest.SpyInstance = getJestSpyOn(
-      service as any,
-      "onUpdateSuccess",
-    );
+    const onUpdateSuccessSpy: jest.Spied<UpdateSteps["onUpdateSuccess"]> =
+      jest.spyOn(service as unknown as UpdateSteps, "onUpdateSuccess");
 
     await service.updateOneBy({
       query: { _id: TEST_ID } as any,

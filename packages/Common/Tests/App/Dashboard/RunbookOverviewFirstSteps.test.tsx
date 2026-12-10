@@ -187,7 +187,7 @@ const ONE_STEP: Array<Record<string, unknown>> = [
   { id: "s1", type: "Manual", order: 1, title: "Check replication lag" },
 ];
 
-let navigateSpy: jest.SpyInstance;
+let navigateSpy: jest.Spied<typeof Navigation.navigate>;
 
 beforeAll(async () => {
   await i18next.use(initReactI18next).init({
@@ -216,9 +216,9 @@ beforeEach(async () => {
   getJestSpyOn(Navigation, "getLastParamAsObjectID").mockReturnValue(
     RUNBOOK_ID,
   );
-  navigateSpy = getJestSpyOn(Navigation, "navigate").mockImplementation(
-    (): void => {},
-  );
+  navigateSpy = jest
+    .spyOn(Navigation, "navigate")
+    .mockImplementation((): void => {});
 });
 
 afterEach(() => {

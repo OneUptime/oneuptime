@@ -373,8 +373,14 @@ function assessmentContext(): unknown {
 
 describe("a store's impact assessment", () => {
   beforeEach(() => {
+    // readContext is private, and jest.spyOn names public methods only.
     jest
-      .spyOn(ImpactAssessmentDrafter as never, "readContext")
+      .spyOn(
+        ImpactAssessmentDrafter as unknown as {
+          readContext: (typeof ImpactAssessmentDrafter)["readContext"];
+        },
+        "readContext",
+      )
       .mockImplementation((async () => {
         return assessmentContext();
       }) as never);
@@ -554,8 +560,14 @@ describe("the project's audit evidence", () => {
     jest
       .spyOn(DataSecuritySettingService, "findOneBy")
       .mockResolvedValue(setting);
+    // readContext is private, and jest.spyOn names public methods only.
     jest
-      .spyOn(AuditEvidenceDrafter as never, "readContext")
+      .spyOn(
+        AuditEvidenceDrafter as unknown as {
+          readContext: (typeof AuditEvidenceDrafter)["readContext"];
+        },
+        "readContext",
+      )
       .mockImplementation((async () => {
         return evidenceContext();
       }) as never);

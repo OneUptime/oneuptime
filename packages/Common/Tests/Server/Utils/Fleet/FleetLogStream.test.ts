@@ -637,7 +637,7 @@ describe("writing a process's lines", () => {
 
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(
-        `took longer than ${FLEET_LOG_WRITE_TIMEOUT_MS}\u00A0ms`,
+        `did not answer within ${FLEET_LOG_WRITE_TIMEOUT_MS}\u00A0ms`,
       ),
     );
 
