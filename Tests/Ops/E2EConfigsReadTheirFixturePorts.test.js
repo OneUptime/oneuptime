@@ -43,12 +43,17 @@
  * not passed unread. The list only holds configs that still exist and whose
  * fixture server still reads no port variable.
  *
- * Session Replay's fixture serves the recorded site on a second port, which
- * its config hands the server but does not wait on, so Scripts/RunUiSuites.js
- * (which keeps two suites off one port by the ports their configs wait on)
- * cannot keep another suite off it. It was 4213, SLO burn rate's port, so the
- * two could not run at once on one machine (#13637); now it is a port no
- * other suite's config or fixture server names.
+ * And no two fixture servers listen on one port by default: the port each
+ * webServer waits on, and each port its server takes from a variable (as the
+ * config hands it, reads it, or the server defaults it), with no variable
+ * set. A suite run beside another on one machine either fails to start on a
+ * port the other holds or, outside CI, where a server already listening is
+ * reused, quietly tests the other's fixture. Scripts/RunUiSuites.js keeps two
+ * of App Test's suites off one port, but only by the ports their configs
+ * wait on, so not by a second port such as Session Replay's recorded site,
+ * and not on a laptop. That site was on 4213, SLO burn rate's port, and four
+ * pairs of suites shared 4223, 4341, 4371 and 4397 (#13637). Suites that run
+ * one fixture server share its port, as the Security Operations suites do.
  */
 
 const fs = require("fs");
@@ -95,7 +100,6 @@ const PORT_PARSERS = new Set(["Number", "parseInt", "String"]);
 const LOOPBACK_URL_PORT = /\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)/g;
 const SESSION_REPLAY_CONFIG = "playwright.session-replay-ui.config.ts";
 const SESSION_REPLAY_SERVER = "SessionReplay/Fixture/server.js";
-const RECORDED_SITE_PORT = "SESSION_REPLAY_ASSET_PORT";
 
 function parse(file, source) {
   return ts.createSourceFile(
@@ -701,23 +705,36 @@ function portsOf(file, source, readFile = readIfThere) {
 }
 
 /*
- * The ports a config or a fixture server names: the defaults of the port
- * variables it reads, and the ports of the loopback URLs it writes out.
+ * Each port that more than one fixture server listens on by default, with
+ * the configs that run each server on it, as sentences. Configs that run one
+ * server on a port share it.
  */
-function portsNamedIn(file, source) {
-  const ports = new Set(
-    [...portVariablesReadIn(parse(file, source)).values()].filter(
-      (fallback) => {
-        return fallback !== null;
-      },
-    ),
-  );
+function sharedDefaultPortsIn(readingsByConfig) {
+  const byPort = new Map();
 
-  for (const match of source.matchAll(LOOPBACK_URL_PORT)) {
-    ports.add(match[1]);
+  for (const [name, reading] of readingsByConfig) {
+    for (const { port, server } of reading.defaultPorts) {
+      const servers = byPort.get(port) || new Map();
+
+      servers.set(server, [...(servers.get(server) || []), name]);
+      byPort.set(port, servers);
+    }
   }
 
-  return ports;
+  return [...byPort]
+    .filter(([, servers]) => {
+      return servers.size > 1;
+    })
+    .sort(([a], [b]) => {
+      return Number(a) - Number(b);
+    })
+    .map(([port, servers]) => {
+      return `${port}: ${[...servers]
+        .map(([server, names]) => {
+          return `${server} (${names.join(", ")})`;
+        })
+        .join(" and ")}`;
+    });
 }
 
 const configs = fs
@@ -1218,60 +1235,71 @@ describe("every Playwright config in packages/E2E waits on the port its fixture 
   });
 });
 
-describe("Session Replay's recorded site", () => {
-  test("the reader names the ports a file gives its port variables and writes in loopback URLs, and no other number", () => {
-    expect([
-      ...portsNamedIn(
-        "a.ts",
-        [
-          'const port: string = process.env["SUITE_FIXTURE_PORT"] || "4223";',
-          "const other = Number(process.env.OTHER_PORT ?? 4224);",
-          'const pinned = "http://127.0.0.1:4225/dashboard";',
-          'const site = "http://localhost:4226";',
-          "const timeout = 4227;",
-          'const unrelated = "https://example.com:4228";',
-        ].join("\n"),
+describe("no two fixture servers listen on one port by default", () => {
+  const readingWith = (...ports) => {
+    return {
+      defaultPorts: ports.map(([port, server]) => {
+        return { port, server, fromAVariable: true };
+      }),
+    };
+  };
+
+  test("the reader names a port two fixture servers default to, but not one that several suites run one server on", () => {
+    expect(
+      sharedDefaultPortsIn(
+        new Map([
+          ["playwright.a-ui.config.ts", readingWith(["4223", "A/server.js"])],
+          [
+            "playwright.b-ui.config.ts",
+            readingWith(["4223", "B/server.js"], ["4224", "B/server.js"]),
+          ],
+          ["playwright.c-ui.config.ts", readingWith(["4224", "B/server.js"])],
+          [
+            "playwright.d-ui.config.ts",
+            readingWith(["4225", "D/server.js"], ["4223", "D/server.js"]),
+          ],
+        ]),
       ),
-    ]).toEqual(["4223", "4224", "4225", "4226"]);
+    ).toEqual([
+      "4223: A/server.js (playwright.a-ui.config.ts) and B/server.js (playwright.b-ui.config.ts) and D/server.js (playwright.d-ui.config.ts)",
+    ]);
   });
 
-  test("is on a port no other suite's config or fixture server names, since its config does not wait on it (#13637)", () => {
-    const server = path.join(E2E_DIR, SESSION_REPLAY_SERVER);
-    const sitePort = portVariablesReadIn(
-      parse(server, fs.readFileSync(server, "utf8")),
-    ).get(RECORDED_SITE_PORT);
-    const replay = readings.get(SESSION_REPLAY_CONFIG);
+  test("the ports read are every config's, a recorded site's among them, and the Security Operations suites share theirs", () => {
+    const suitesOn = (port) => {
+      return [...readings]
+        .filter(([, reading]) => {
+          return reading.defaultPorts.some((entry) => {
+            return entry.port === port;
+          });
+        })
+        .map(([name]) => {
+          return name;
+        });
+    };
 
-    expect(sitePort).toMatch(PORT_NUMBER);
-    // The suite's config hands the server the site's port (checked above).
-    expect(replay.fromAVariable).toEqual([SESSION_REPLAY_SERVER]);
+    expect(suitesOn("4215")).toEqual([SESSION_REPLAY_CONFIG]);
+    expect(suitesOn("4234")).toEqual([
+      "playwright.security-cases-detections-ui.config.ts",
+      "playwright.security-hunts-ui.config.ts",
+      "playwright.security-operations-ui.config.ts",
+    ]);
+    expect(
+      new Set(
+        [...readings.values()].flatMap((reading) => {
+          return reading.defaultPorts.map((entry) => {
+            return entry.port;
+          });
+        }),
+      ).size,
+    ).toBeGreaterThan(100);
+  });
 
-    const namedElsewhere = [];
-
-    for (const [name, reading] of readings) {
-      if (name === SESSION_REPLAY_CONFIG) {
-        continue;
-      }
-
-      for (const file of [
-        name,
-        ...reading.fromAVariable,
-        ...reading.fixedPort,
-      ]) {
-        const absolute = path.join(E2E_DIR, file);
-
-        if (
-          portsNamedIn(absolute, fs.readFileSync(absolute, "utf8")).has(
-            sitePort,
-          )
-        ) {
-          namedElsewhere.push(
-            `packages/E2E/${file} (${name}) names ${sitePort}, the port ${SESSION_REPLAY_SERVER} serves the recorded site on (${RECORDED_SITE_PORT}): move one of them to a port nothing else names`,
-          );
-        }
-      }
-    }
-
-    expect(namedElsewhere).toEqual([]);
+  test("each fixture server has its default ports to itself (#13637)", () => {
+    expect(
+      sharedDefaultPortsIn(readings).map((shared) => {
+        return `${shared}. A suite run beside another on one machine fails to start, or quietly tests the other's fixture: give one of them a port nothing else uses, in its config, its fixture server and any spec or README that names the default.`;
+      }),
+    ).toEqual([]);
   });
 });

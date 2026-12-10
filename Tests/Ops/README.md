@@ -2565,10 +2565,14 @@ base a relative URL is read against, is left alone, and a spec that only quotes
 a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
 configs, servers and specs with TypeScript's parser. The configs whose fixture
 server listens on a port written into it, and reads no variable, are listed with
-why (Alerts, Pencil Button). Session Replay's fixture also serves the recorded
-site on a port its config does not wait on, so `Scripts/RunUiSuites.js` cannot
-keep another suite off it: no other suite's config or fixture server names that
-port. It was 4213, SLO burn rate's.
+why (Alerts, Pencil Button). And no two fixture servers listen on one port by
+default, counting each port a server takes from a variable as well as the one
+its webServer waits on: a suite run beside another on one machine fails to start
+or, outside CI, quietly tests the other's fixture, and `Scripts/RunUiSuites.js`
+keeps App Test's suites apart only by the ports their configs wait on, not by a
+second one such as Session Replay's recorded site. That site was on 4213, SLO
+burn rate's port, and four pairs of suites shared 4223, 4341, 4371 and 4397.
+Suites that run one fixture server share its port (Security Operations).
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 
