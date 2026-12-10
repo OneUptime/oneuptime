@@ -633,7 +633,8 @@ export function useInMemoryOwnerNotificationDeliveries(): InMemoryOwnerNotificat
  */
 export function usersNamedBy(
   directory: Array<User>,
-  query: JSONObject,
+  // A UserService read's query, as the stand-in reads it: only its `_id`.
+  query: { _id?: unknown },
 ): Array<User> {
   const value: unknown = query["_id"];
   const parameters: JSONObject | undefined = (

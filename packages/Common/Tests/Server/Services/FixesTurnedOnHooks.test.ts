@@ -64,6 +64,16 @@ type Hooks = {
 
 const clusterHooks: Hooks = KubernetesClusterService as unknown as Hooks;
 
+// The feeds and the marker the hook also writes are private: spied through this view, typed as they are.
+type PrivateWrites = {
+  writeKubernetesClusterUpdatedFeed: (typeof KubernetesClusterService)["writeKubernetesClusterUpdatedFeed"];
+  writeAiAccessSettingsChangedFeed: (typeof KubernetesClusterService)["writeAiAccessSettingsChangedFeed"];
+  markAiAccessConfigured: (typeof KubernetesClusterService)["markAiAccessConfigured"];
+};
+
+const privateWrites: PrivateWrites =
+  KubernetesClusterService as unknown as PrivateWrites;
+
 function onUpdate(
   data: Record<string, unknown>,
   props: DatabaseCommonInteractionProps,
@@ -107,14 +117,14 @@ describe("a Kubernetes cluster's Fixes turned on", () => {
       }) as never);
     // The feeds and markers this hook also writes have their own suites.
     jest
-      .spyOn(KubernetesClusterService, "writeKubernetesClusterUpdatedFeed")
-      .mockResolvedValue(undefined as never);
+      .spyOn(privateWrites, "writeKubernetesClusterUpdatedFeed")
+      .mockResolvedValue(undefined);
     jest
-      .spyOn(KubernetesClusterService, "writeAiAccessSettingsChangedFeed")
-      .mockResolvedValue(undefined as never);
+      .spyOn(privateWrites, "writeAiAccessSettingsChangedFeed")
+      .mockResolvedValue(undefined);
     jest
-      .spyOn(KubernetesClusterService, "markAiAccessConfigured")
-      .mockResolvedValue(undefined as never);
+      .spyOn(privateWrites, "markAiAccessConfigured")
+      .mockResolvedValue(undefined);
     jest.spyOn(logger, "error").mockImplementation((): void => {});
   });
 

@@ -45,6 +45,16 @@ const ACCOUNT_ID: ObjectID = ObjectID.generate();
 const ROW_ID: ObjectID = ObjectID.generate();
 const NOW: Date = new Date("2026-11-15T10:00:00.000Z");
 
+/*
+ * The reads a hard delete makes, as DatabaseService declares them: private,
+ * and jest.spyOn names public methods only.
+ */
+interface HardDeleteReads {
+  _findBy: DatabaseService<CloudCostRecommendation>["_findBy"];
+  readRowsShowingImages: DatabaseService<CloudCostRecommendation>["readRowsShowingImages"];
+  readRowsDeletedWith: DatabaseService<CloudCostRecommendation>["readRowsDeletedWith"];
+}
+
 describe("DatabaseService.hardDeleteBy with OneUptime's operators", () => {
   let service: DatabaseService<CloudCostRecommendation>;
   let deletes: Array<Record<string, unknown>>;
@@ -59,11 +69,15 @@ describe("DatabaseService.hardDeleteBy with OneUptime's operators", () => {
     found.id = ROW_ID;
     found.projectId = PROJECT_ID;
 
-    jest.spyOn(service, "_findBy").mockResolvedValue([found] as never);
     jest
-      .spyOn(service, "readRowsShowingImages")
+      .spyOn(service as unknown as HardDeleteReads, "_findBy")
       .mockResolvedValue([found] as never);
-    jest.spyOn(service, "readRowsDeletedWith").mockResolvedValue([] as never);
+    jest
+      .spyOn(service as unknown as HardDeleteReads, "readRowsShowingImages")
+      .mockResolvedValue([found] as never);
+    jest
+      .spyOn(service as unknown as HardDeleteReads, "readRowsDeletedWith")
+      .mockResolvedValue([] as never);
     jest.spyOn(service, "getRepository").mockReturnValue({
       delete: async (
         criteria: Record<string, unknown>,

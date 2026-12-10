@@ -107,6 +107,11 @@ const SERVICE_METADATA: TelemetryServiceMetadata = {
 } as unknown as TelemetryServiceMetadata;
 
 type Methods = Record<string, (...args: Array<unknown>) => unknown>;
+// The ones a stand-in resolves: async.
+type AsyncMethods = Record<
+  string,
+  (...args: Array<unknown>) => Promise<unknown>
+>;
 
 let fakeNow: number;
 let handBacksAt: Array<number>;
@@ -143,12 +148,12 @@ function eachItemTakes(owner: unknown, method: string, ms: number): void {
   const real: (...args: Array<unknown>) => unknown =
     methods[method]!.bind(owner);
 
-  jest.spyOn(methods as never, method as never).mockImplementation(((
-    ...args: Array<unknown>
-  ): unknown => {
-    work(ms);
-    return real(...args);
-  }) as never);
+  jest
+    .spyOn(methods, method)
+    .mockImplementation((...args: Array<unknown>): unknown => {
+      work(ms);
+      return real(...args);
+    });
 }
 
 function longestStretch(): number {
@@ -233,9 +238,7 @@ function setUpProfilesWorker(): void {
     "autoDiscoverCloudResource",
     "autoDiscoverRum",
   ]) {
-    jest
-      .spyOn(worker as never, method as never)
-      .mockResolvedValue(null as never);
+    jest.spyOn(worker as AsyncMethods, method).mockResolvedValue(null);
   }
 
   jest

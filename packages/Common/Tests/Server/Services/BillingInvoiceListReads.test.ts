@@ -2,7 +2,9 @@ import Model, {
   InvoiceStatus,
 } from "../../../Models/DatabaseModels/BillingInvoice";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
-import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreMutex,
+} from "../../../Server/Infrastructure/Semaphore";
 import {
   INVOICE_LIST_FRESH_FOR_SECONDS,
   INVOICE_LIST_LOCK_NAMESPACE,
@@ -18,6 +20,9 @@ import URL from "../../../Types/API/URL";
 import DatabaseNotConnectedException from "../../../Types/Exception/DatabaseNotConnectedException";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
+import { Redis as RedisClient } from "ioredis";
+import { Mutex } from "redis-semaphore";
+import { FindOperator } from "typeorm";
 import {
   afterEach,
   beforeEach,
@@ -77,6 +82,16 @@ function storedOf(invoice: Invoice): Model {
   row.invoiceNumber = invoice.invoiceNumber || "Unknown";
   return row;
 }
+
+/*
+ * The lock a read holds: only tested for and handed back to Semaphore.release,
+ * which is stood in for too. A mutex never taken, on a client that never
+ * connects.
+ */
+const HELD_LOCK: SemaphoreMutex = new Mutex(
+  new RedisClient({ lazyConnect: true }),
+  "invoice-read",
+);
 
 describe("reading a project's invoices (#12385)", () => {
   let service: BillingInvoiceService;
@@ -157,11 +172,11 @@ describe("reading a project's invoices (#12385)", () => {
     );
     lock = jest
       .spyOn(Semaphore, "lock")
-      .mockImplementation(async (): Promise<unknown> => {
+      .mockImplementation(async (): Promise<SemaphoreMutex> => {
         if (valkeyDown) {
           throw new Error("Redis client is not connected");
         }
-        return { id: "mutex" };
+        return HELD_LOCK;
       });
     release = jest
       .spyOn(Semaphore, "release")
@@ -238,22 +253,17 @@ describe("reading a project's invoices (#12385)", () => {
     });
 
     expect(remove).toHaveBeenCalledTimes(1);
-    // QueryHelper.any: the ids are the statement's one parameter.
-    const removed: {
-      query: {
-        projectId: ObjectID;
-        _id: { objectLiteralParameters: Record<string, Array<string>> };
-      };
-    } = remove.mock.calls[0]![0] as {
-      query: {
-        projectId: ObjectID;
-        _id: { objectLiteralParameters: Record<string, Array<string>> };
-      };
-    };
-    expect(removed.query.projectId.toString()).toBe(PROJECT_ID.toString());
-    expect(Object.values(removed.query._id.objectLiteralParameters)).toEqual([
-      [secondCopy.id!.toString(), goneRow.id!.toString()],
-    ]);
+    // What this reads of the delete: its project, and the ids it names.
+    const removed: { query: { projectId?: unknown; _id?: unknown } } =
+      remove.mock.calls[0]![0];
+    expect(String(removed.query.projectId)).toBe(PROJECT_ID.toString());
+    // QueryHelper.any, typeorm's operator: the ids are the statement's one parameter.
+    expect(
+      Object.values(
+        (removed.query._id as FindOperator<string>).objectLiteralParameters ||
+          {},
+      ),
+    ).toEqual([[secondCopy.id!.toString(), goneRow.id!.toString()]]);
   });
 
   test("a read a minute after it asks the provider nothing and writes nothing", async () => {
@@ -364,10 +374,10 @@ describe("reading a project's invoices (#12385)", () => {
   });
 
   test("a read that waited for another read's lock finds the list it read, and asks nothing", async () => {
-    lock.mockImplementation(async (): Promise<unknown> => {
+    lock.mockImplementation(async (): Promise<SemaphoreMutex> => {
       // The other read finished while this one waited.
       cache.set(`${INVOICE_LIST_READ_NAMESPACE}-${PROJECT_ID.toString()}`, "x");
-      return { id: "mutex" };
+      return HELD_LOCK;
     });
 
     await read();

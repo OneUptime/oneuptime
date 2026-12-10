@@ -39,6 +39,9 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import Service from "Common/Models/DatabaseModels/Service";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import ListResult from "Common/Types/BaseDatabase/ListResult";
 import {
   SeriesResourceTarget,
   SeriesScopedViewData,
@@ -57,6 +60,22 @@ const getListMock: jest.MockedFunction<typeof ModelAPI.getList> = jest.mocked(
 );
 const getCurrentProjectIdMock: jest.Mock =
   ProjectUtil.getCurrentProjectId as unknown as jest.Mock;
+
+// getList's answer: one page holding these records.
+function pageOf<TModel extends DatabaseBaseModel>(
+  data: Array<TModel>,
+): ListResult<TModel> {
+  return { data: data, count: data.length, skip: 0, limit: data.length };
+}
+
+// A record as the lookups read it: its id only.
+function readWithId<TModel extends DatabaseBaseModel>(
+  model: TModel,
+  id: string,
+): TModel {
+  model._id = id;
+  return model;
+}
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "3c1b6b0e-0000-4000-8000-0000000000bb",
@@ -422,7 +441,9 @@ describe("buildSeriesExceptionsPivotParams", () => {
 
 describe("resolveSeriesResourceModelId", () => {
   test("resolves a host by its canonicalized identifier and caches the hit", async () => {
-    getListMock.mockResolvedValue({ data: [{ _id: "host-object-id-1" }] });
+    getListMock.mockResolvedValue(
+      pageOf([readWithId(new Host(), "host-object-id-1")]),
+    );
 
     const target: SeriesResourceTarget = {
       kind: "host",
@@ -450,7 +471,9 @@ describe("resolveSeriesResourceModelId", () => {
   });
 
   test("resolves a Kubernetes cluster by its VERBATIM-cased identifier", async () => {
-    getListMock.mockResolvedValue({ data: [{ _id: "cluster-object-id-1" }] });
+    getListMock.mockResolvedValue(
+      pageOf([readWithId(new KubernetesCluster(), "cluster-object-id-1")]),
+    );
 
     const resolved: string | null = await resolveSeriesResourceModelId({
       kind: "kubernetesCluster",
@@ -475,7 +498,7 @@ describe("resolveSeriesResourceModelId", () => {
   });
 
   test("misses are not cached — the next click retries", async () => {
-    getListMock.mockResolvedValue({ data: [] });
+    getListMock.mockResolvedValue(pageOf([]));
 
     const target: SeriesResourceTarget = {
       kind: "host",
@@ -504,11 +527,10 @@ describe("resolveSeriesResourceModelId", () => {
   });
 
   test("resolves a service through the shared name resolver", async () => {
-    getListMock.mockResolvedValue({
-      data: [
-        { name: "series-invest-svc", id: new ObjectID("service-object-id-9") },
-      ],
-    });
+    const service: Service = new Service();
+    service.name = "series-invest-svc";
+    service.id = new ObjectID("service-object-id-9");
+    getListMock.mockResolvedValue(pageOf([service]));
 
     const resolved: string | null = await resolveSeriesResourceModelId({
       kind: "service",

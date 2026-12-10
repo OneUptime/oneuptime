@@ -10,8 +10,11 @@ import {
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import * as React from "react";
 import Metric from "../../../Models/AnalyticsModels/Metric";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import LlmObservabilityConnection from "../../../Models/DatabaseModels/LlmObservabilityConnection";
 import AggregatedModel from "../../../Types/BaseDatabase/AggregatedModel";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import LlmConnectionProvider from "../../../Types/LlmObservability/LlmConnectionProvider";
 import OneUptimeDate from "../../../Types/Date";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -152,7 +155,7 @@ beforeEach(() => {
 
   getListSpy = jest
     .spyOn(ModelAPI, "getList")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<ListResult<BaseModel>> => {
       return {
         data: connectionsForTest,
         count: connectionsForTest.length,
@@ -163,7 +166,7 @@ beforeEach(() => {
 
   aggregateSpy = jest
     .spyOn(AnalyticsModelAPI, "aggregate")
-    .mockImplementation(async (args: unknown): Promise<unknown> => {
+    .mockImplementation(async (args: unknown): Promise<AggregatedResult> => {
       const query: { name: string } = (
         args as { aggregateBy: { query: { name: string } } }
       ).aggregateBy.query;

@@ -40,6 +40,7 @@ import {
   TURN_MONITORING_ON_ERROR_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/MonitoringSwitchCopy";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   getUnexplainedServerErrorMessage,
   SERVER_DOWN_MESSAGE,
@@ -1514,8 +1515,8 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
   beforeEach(() => {
     updateByIdMock = jest
       .spyOn(ModelAPI, "updateById")
-      .mockImplementation(async (): Promise<unknown> => {
-        return {};
+      .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
+        return new HTTPResponse<JSONObject>(200, {}, {});
       });
   });
 
@@ -1580,12 +1581,14 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
 
   test("it saves once however fast it is pressed, and is busy while it saves", async () => {
     let finish: () => void = (): void => {};
-    updateByIdMock.mockImplementation((): Promise<unknown> => {
-      return new Promise<unknown>((resolve: (value: unknown) => void) => {
-        finish = (): void => {
-          resolve({});
-        };
-      });
+    updateByIdMock.mockImplementation((): Promise<HTTPResponse<JSONObject>> => {
+      return new Promise<HTTPResponse<JSONObject>>(
+        (resolve: (value: HTTPResponse<JSONObject>) => void) => {
+          finish = (): void => {
+            resolve(new HTTPResponse<JSONObject>(200, {}, {}));
+          };
+        },
+      );
     });
 
     renderDisabled();
@@ -1614,9 +1617,11 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
 
   test("a refused change says why, and the page is not told it worked", async () => {
     const onMonitoringTurnedOn: MockFunction = getJestMockFunction();
-    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
-      throw new Error("You do not have permission to update this Monitor.");
-    });
+    updateByIdMock.mockImplementation(
+      async (): Promise<HTTPResponse<JSONObject>> => {
+        throw new Error("You do not have permission to update this Monitor.");
+      },
+    );
 
     renderDisabled({ onMonitoringTurnedOn });
 
@@ -1639,9 +1644,15 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
    * failure's reference had no copy button.
    */
   test("a gateway's 502 says the server did not answer and to try again in a few minutes, never SERVER_DOWN_MESSAGE", async () => {
-    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
-      throw new HTTPErrorResponse(502, "<html>Bad Gateway</html>" as never, {});
-    });
+    updateByIdMock.mockImplementation(
+      async (): Promise<HTTPResponse<JSONObject>> => {
+        throw new HTTPErrorResponse(
+          502,
+          "<html>Bad Gateway</html>" as never,
+          {},
+        );
+      },
+    );
 
     renderDisabled();
 
@@ -1660,16 +1671,18 @@ describe("MonitorOverviewHero turns monitoring back on", () => {
   });
 
   test("a server failure's reference is code, with a Copy button", async () => {
-    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
-      throw new HTTPErrorResponse(
-        500,
-        {
-          error: getUnexplainedServerErrorMessage("1f0c9a2b"),
-          reference: "1f0c9a2b",
-        },
-        {},
-      );
-    });
+    updateByIdMock.mockImplementation(
+      async (): Promise<HTTPResponse<JSONObject>> => {
+        throw new HTTPErrorResponse(
+          500,
+          {
+            error: getUnexplainedServerErrorMessage("1f0c9a2b"),
+            reference: "1f0c9a2b",
+          },
+          {},
+        );
+      },
+    );
 
     renderDisabled();
 

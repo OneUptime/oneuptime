@@ -189,6 +189,9 @@ const logsService: Record<string, any> =
   OtelLogsIngestService as unknown as Record<string, any>;
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
+// A discovery, as a service holds it by name: it finds things for a batch.
+type Discovery = (...args: Array<unknown>) => Promise<unknown>;
+
 // Every discovery but the Host's, which runs (its Postgres row stood in for).
 const OTHER_DISCOVERIES: Array<string> = [
   "autoDiscoverDockerHost",
@@ -515,8 +518,8 @@ async function ingestRows(data: {
     for (const method of OTHER_DISCOVERIES) {
       if (typeof service[method] === "function") {
         jest
-          .spyOn(service as never, method as never)
-          .mockResolvedValue(null as never);
+          .spyOn(service as Record<string, Discovery>, method)
+          .mockResolvedValue(null);
       }
     }
 

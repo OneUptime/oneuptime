@@ -6,9 +6,12 @@ import { EncryptionSecret } from "../../../Server/EnvironmentConfig";
 import MailService from "../../../Server/Services/MailService";
 import { Service } from "../../../Server/Services/StatusPagePrivateUserService";
 import StatusPageService from "../../../Server/Services/StatusPageService";
+import EmptyResponseData from "../../../Types/API/EmptyResponse";
 import Hostname from "../../../Types/API/Hostname";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Protocol from "../../../Types/API/Protocol";
 import Email from "../../../Types/Email";
+import EmailMessage from "../../../Types/Email/EmailMessage";
 import EmailTemplateType from "../../../Types/Email/EmailTemplateType";
 import HashedString from "../../../Types/HashedString";
 import ObjectID from "../../../Types/ObjectID";
@@ -114,7 +117,10 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
     user.isSsoUser = false;
 
     update = jest.spyOn(service, "updateOneById").mockResolvedValue(1);
-    sendMail = jest.spyOn(MailService, "sendMail").mockResolvedValue(undefined);
+    // The invitation is sent without waiting on its answer.
+    sendMail = jest
+      .spyOn(MailService, "sendMail")
+      .mockResolvedValue(new HTTPResponse<EmptyResponseData>(200, {}, {}));
     findStatusPage = jest
       .spyOn(StatusPageService, "findOneById")
       .mockResolvedValue(statusPage);
@@ -235,10 +241,8 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledTimes(1);
-    const invitation: {
-      vars: { tokenVerifyUrl: string };
-    } = sendMail.mock.calls[0]![0];
-    const resetUrl: string = invitation.vars.tokenVerifyUrl;
+    const invitation: EmailMessage = sendMail.mock.calls[0]![0];
+    const resetUrl: string = invitation.vars["tokenVerifyUrl"] as string;
     expect(resetUrl).toMatch(
       /^https:\/\/status\.example\.com\/reset-password\//,
     );

@@ -1,4 +1,5 @@
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
 import {
   OnCreate,
   OnDelete,
@@ -6,6 +7,7 @@ import {
 } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
+import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Label from "../../../Models/DatabaseModels/Label";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -77,7 +79,25 @@ const HOOK_NAMES: Array<HookName> = [
   "onBeforeDelete",
 ];
 
-type HookSpies = Record<HookName, jest.SpyInstance>;
+/*
+ * The hooks these cases watch, as DatabaseService declares them: protected,
+ * and jest.spyOn names public methods only.
+ */
+interface Hooks {
+  onBeforeCreate: DatabaseService<BaseModel>["onBeforeCreate"];
+  onBeforeUpdate: DatabaseService<BaseModel>["onBeforeUpdate"];
+  onBeforeDelete: DatabaseService<BaseModel>["onBeforeDelete"];
+  onUpdateSuccess: DatabaseService<BaseModel>["onUpdateSuccess"];
+  onDeleteSuccess: DatabaseService<BaseModel>["onDeleteSuccess"];
+  onUpdatePermitted: DatabaseService<BaseModel>["onUpdatePermitted"];
+  onCreatePermitted: DatabaseService<BaseModel>["onCreatePermitted"];
+}
+
+function hooksOf(service: DatabaseService<BaseModel>): Hooks {
+  return service as unknown as Hooks;
+}
+
+type HookSpies = { [Name in HookName]: jest.Spied<Hooks[Name]> };
 
 interface StoredRow {
   _id: string;
@@ -329,10 +349,11 @@ function newLabel(): Label {
 interface Harness {
   service: DatabaseService<BaseModel>;
   hooks: HookSpies;
-  onUpdateSuccess: jest.SpyInstance;
-  onDeleteSuccess: jest.SpyInstance;
+  onUpdateSuccess: jest.Spied<Hooks["onUpdateSuccess"]>;
+  onDeleteSuccess: jest.Spied<Hooks["onDeleteSuccess"]>;
   repository: FakeRepository;
-  getRepository: jest.SpyInstance;
+  // Stood in for with the fake repository, which is no typeorm Repository.
+  getRepository: ReturnType<typeof getJestSpyOn>;
 }
 
 function makeHarness(options: { repositoryFails?: boolean } = {}): Harness {
@@ -340,31 +361,36 @@ function makeHarness(options: { repositoryFails?: boolean } = {}): Harness {
     Label,
   );
 
-  const hooks: Partial<HookSpies> = {};
-
-  for (const hookName of HOOK_NAMES) {
-    hooks[hookName] = getJestSpyOn(service, hookName).mockRejectedValue(
-      new Error(HOOK_REACHED),
-    );
-  }
+  const hooks: HookSpies = {
+    onBeforeCreate: jest
+      .spyOn(hooksOf(service), "onBeforeCreate")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+    onBeforeUpdate: jest
+      .spyOn(hooksOf(service), "onBeforeUpdate")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+    onBeforeDelete: jest
+      .spyOn(hooksOf(service), "onBeforeDelete")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+  };
 
   const repository: FakeRepository = makeFakeRepository();
 
-  const getRepository: jest.Spied<typeof service.getRepository> = jest
-    .spyOn(service, "getRepository")
-    .mockImplementation((): unknown => {
-      if (options.repositoryFails) {
-        throw new Error(REPOSITORY_REACHED);
-      }
+  const getRepository: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+    service,
+    "getRepository",
+  ).mockImplementation((): unknown => {
+    if (options.repositoryFails) {
+      throw new Error(REPOSITORY_REACHED);
+    }
 
-      return repository;
-    });
+    return repository;
+  });
 
   return {
     service,
-    hooks: hooks as HookSpies,
-    onUpdateSuccess: getJestSpyOn(service, "onUpdateSuccess"),
-    onDeleteSuccess: getJestSpyOn(service, "onDeleteSuccess"),
+    hooks: hooks,
+    onUpdateSuccess: jest.spyOn(hooksOf(service), "onUpdateSuccess"),
+    onDeleteSuccess: jest.spyOn(hooksOf(service), "onDeleteSuccess"),
     repository,
     getRepository,
   };
@@ -381,7 +407,7 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 }
 
 // What a hook spy was first called with: an UpdateBy or a DeleteBy.
-function firstArgumentOf(spy: jest.SpyInstance): {
+function firstArgumentOf(spy: HookSpies[HookName]): {
   query: Record<string, unknown>;
   skip: unknown;
   limit: unknown;
@@ -843,8 +869,8 @@ describe("DatabaseService: the rows of a project write are looked up by the proj
       Project,
     );
 
-    const onBeforeUpdate: jest.Spied<typeof service.onBeforeUpdate> = jest
-      .spyOn(service, "onBeforeUpdate")
+    const onBeforeUpdate: jest.Spied<Hooks["onBeforeUpdate"]> = jest
+      .spyOn(hooksOf(service), "onBeforeUpdate")
       .mockRejectedValue(new Error(HOOK_REACHED));
 
     const find: MockFunction = getJestMockFunction().mockImplementation(
@@ -1166,20 +1192,20 @@ describe("DatabaseService: onUpdatePermitted runs only once every permission che
 
   interface PermittedHarness {
     harness: Harness;
-    permitted: jest.SpyInstance;
+    permitted: jest.Spied<Hooks["onUpdatePermitted"]>;
   }
 
   function harnessWithPassingBeforeHook(): PermittedHarness {
     const harness: Harness = makeHarness();
 
     harness.hooks.onBeforeUpdate.mockImplementation(
-      async (updateBy: unknown): Promise<unknown> => {
+      async (updateBy: UpdateBy<BaseModel>): Promise<OnUpdate<BaseModel>> => {
         return { updateBy, carryForward: null };
       },
     );
 
-    const permitted: jest.Spied<typeof harness.service.onUpdatePermitted> = jest
-      .spyOn(harness.service, "onUpdatePermitted")
+    const permitted: jest.Spied<Hooks["onUpdatePermitted"]> = jest
+      .spyOn(hooksOf(harness.service), "onUpdatePermitted")
       .mockRejectedValue(new Error(PERMITTED_REACHED));
 
     return { harness, permitted };
@@ -1270,14 +1296,14 @@ describe("DatabaseService: onCreatePermitted runs only once every permission che
 
   interface PermittedHarness {
     harness: Harness;
-    permitted: jest.SpyInstance;
+    permitted: jest.Spied<Hooks["onCreatePermitted"]>;
   }
 
   function harnessWithPassingBeforeHook(): PermittedHarness {
     const harness: Harness = makeHarness();
 
     harness.hooks.onBeforeCreate.mockImplementation(
-      async (createBy: unknown): Promise<unknown> => {
+      async (createBy: CreateBy<BaseModel>): Promise<OnCreate<BaseModel>> => {
         return { createBy, carryForward: null };
       },
     );
@@ -1287,8 +1313,8 @@ describe("DatabaseService: onCreatePermitted runs only once every permission che
       new PositiveNumber(0),
     );
 
-    const permitted: jest.Spied<typeof harness.service.onCreatePermitted> = jest
-      .spyOn(harness.service, "onCreatePermitted")
+    const permitted: jest.Spied<Hooks["onCreatePermitted"]> = jest
+      .spyOn(hooksOf(harness.service), "onCreatePermitted")
       .mockRejectedValue(new Error(PERMITTED_REACHED));
 
     return { harness, permitted };

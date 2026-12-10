@@ -242,35 +242,45 @@ function stubIds(
   });
 }
 
+// A service as ProjectScopedReferenceValidator reads it: one record, by id, in a project.
+interface ReadsOneRecord {
+  findOneBy(findBy: {
+    query: { _id?: unknown; projectId?: unknown };
+  }): Promise<DatabaseBaseModel | null>;
+}
+
 /*
  * ProjectScopedReferenceValidator.isUsableInProject reads `{ _id,
  * projectId }` with findOneBy. Answer it as Postgres would from these rows:
  * a record of another project, or one that is gone, is not found.
  */
 function registerRecords(
-  service: { findOneBy: unknown },
+  service: ReadsOneRecord,
   rows: Array<{ id: string; projectId: ObjectID }>,
 ): void {
-  jest.spyOn(service, "findOneBy").mockImplementation((async (findBy: {
-    query: { _id: unknown; projectId: unknown };
-  }): Promise<DatabaseBaseModel | null> => {
-    const found: { id: string; projectId: ObjectID } | undefined = rows.find(
-      (row: { id: string; projectId: ObjectID }): boolean => {
-        return (
-          row.id === String(findBy.query._id).toLowerCase() &&
-          row.projectId.toString() === String(findBy.query.projectId)
-        );
+  jest
+    .spyOn(service, "findOneBy")
+    .mockImplementation(
+      async (findBy: {
+        query: { _id?: unknown; projectId?: unknown };
+      }): Promise<DatabaseBaseModel | null> => {
+        const found: { id: string; projectId: ObjectID } | undefined =
+          rows.find((row: { id: string; projectId: ObjectID }): boolean => {
+            return (
+              row.id === String(findBy.query._id).toLowerCase() &&
+              row.projectId.toString() === String(findBy.query.projectId)
+            );
+          });
+
+        if (!found) {
+          return null;
+        }
+
+        const model: Label = new Label();
+        model._id = found.id;
+        return model;
       },
     );
-
-    if (!found) {
-      return null;
-    }
-
-    const model: Label = new Label();
-    model._id = found.id;
-    return model;
-  }) as never);
 }
 
 const handler: ScheduledMaintenanceFormTarget =

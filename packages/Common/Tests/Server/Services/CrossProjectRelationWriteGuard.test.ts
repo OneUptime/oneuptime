@@ -139,6 +139,13 @@ const EVENT_ID: string = "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f";
 const ALERT_ID: string = "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a";
 const SECOND_ALERT_ID: string = "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7b";
 
+// A service as this suite reads it: its records by id, from registerRecords.
+interface ReadsRecords {
+  findBy(findBy: {
+    query: { _id?: unknown };
+  }): Promise<Array<DatabaseBaseModel>>;
+}
+
 /*
  * Every affected-resource list alerts and incidents share, with one record
  * in this project and one in another project for each.
@@ -147,7 +154,7 @@ interface ResourceList {
   column: string;
   modelName: string;
   model: new () => DatabaseBaseModel;
-  service: { findBy: unknown };
+  service: ReadsRecords;
   ownId: string;
   foreignId: string;
 }
@@ -157,7 +164,7 @@ function resourceList(
   column: string,
   modelName: string,
   model: new () => DatabaseBaseModel,
-  service: { findBy: unknown },
+  service: ReadsRecords,
 ): ResourceList {
   const suffix: string = index.toString().padStart(12, "0");
 
@@ -307,7 +314,7 @@ function relationList(
   column: string,
   modelName: string,
   model: new () => DatabaseBaseModel,
-  service: { findBy: unknown },
+  service: ReadsRecords,
   ownId: string,
   foreignId: string,
 ): ResourceList {
@@ -428,7 +435,7 @@ function expectNoResourceLookedUp(): void {
  * that writes a title has its own record read too, of the title alone, so
  * its feed line follows a real change: no list is loaded by it.)
  */
-function listReadsOf(service: { findBy: unknown }): Array<Array<unknown>> {
+function listReadsOf(service: ReadsRecords): Array<Array<unknown>> {
   return (
     service.findBy as unknown as { mock: { calls: Array<Array<unknown>> } }
   ).mock.calls.filter((call: Array<unknown>): boolean => {
@@ -465,7 +472,7 @@ function stubOf<T extends DatabaseBaseModel>(ctor: new () => T, id: string): T {
 // Stand-in for the database: every record the validator can find, by service.
 function registerRecords(): void {
   const byService: Array<{
-    service: { findBy: unknown };
+    service: ReadsRecords;
     records: Array<DatabaseBaseModel>;
   }> = [
     {
@@ -527,26 +534,30 @@ function registerRecords(): void {
   ];
 
   for (const { service, records } of byService) {
-    jest.spyOn(service, "findBy").mockImplementation((async (findBy: {
-      query: { _id?: unknown };
-    }): Promise<Array<DatabaseBaseModel>> => {
-      // The validator looks ids up with QueryHelper.any (a Raw IN operator).
-      const idFilter: FindOperator<unknown> = findBy.query
-        ._id as FindOperator<unknown>;
-      const requestedIds: Array<string> = (
-        Object.values(idFilter.objectLiteralParameters || {}) as Array<
-          Array<string>
-        >
-      )
-        .flat()
-        .map((id: string) => {
-          return id.toLowerCase();
-        });
+    jest
+      .spyOn(service, "findBy")
+      .mockImplementation(
+        async (findBy: {
+          query: { _id?: unknown };
+        }): Promise<Array<DatabaseBaseModel>> => {
+          // The validator looks ids up with QueryHelper.any (a Raw IN operator).
+          const idFilter: FindOperator<unknown> = findBy.query
+            ._id as FindOperator<unknown>;
+          const requestedIds: Array<string> = (
+            Object.values(idFilter.objectLiteralParameters || {}) as Array<
+              Array<string>
+            >
+          )
+            .flat()
+            .map((id: string) => {
+              return id.toLowerCase();
+            });
 
-      return records.filter((record: DatabaseBaseModel) => {
-        return requestedIds.includes(record._id!.toLowerCase());
-      });
-    }) as never);
+          return records.filter((record: DatabaseBaseModel) => {
+            return requestedIds.includes(record._id!.toLowerCase());
+          });
+        },
+      );
   }
 }
 

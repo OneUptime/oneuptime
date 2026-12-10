@@ -64,8 +64,9 @@ interface EngineCase {
   label: string;
   newRule: () => BaseModel;
   newRecord: () => BaseModel;
-  ruleService: { findBy: unknown };
-  recordService: { getRepository: unknown };
+  // The services as the suite stands their reads in: rules found, a repository handed out.
+  ruleService: { findBy: (...args: Array<never>) => Promise<Array<BaseModel>> };
+  recordService: { getRepository: () => unknown };
   // Stubs the feed and returns the spy, to read what the feed item says.
   stubFeed: () => ReturnType<typeof jest.spyOn>;
   // The holds of the policies it added that wait to page (OnCallRulePagingHold).

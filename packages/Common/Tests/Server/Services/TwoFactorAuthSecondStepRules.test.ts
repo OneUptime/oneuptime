@@ -14,6 +14,7 @@ import UserService, {
 import UserTotpAuthService from "../../../Server/Services/UserTotpAuthService";
 import UserWebAuthnService from "../../../Server/Services/UserWebAuthnService";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
+import FindOneBy from "../../../Server/Types/Database/FindOneBy";
 import User from "../../../Models/DatabaseModels/User";
 import UserTotpAuth from "../../../Models/DatabaseModels/UserTotpAuth";
 import UserWebAuthn from "../../../Models/DatabaseModels/UserWebAuthn";
@@ -107,22 +108,18 @@ beforeEach(() => {
 
   findUser = jest
     .spyOn(UserService, "findOneBy")
-    .mockImplementation(
-      async (data: { query: { _id: unknown } }): Promise<User | null> => {
-        const account: Account | undefined = accounts.get(
-          String(data.query._id),
-        );
+    .mockImplementation(async (data: FindOneBy<User>): Promise<User | null> => {
+      const account: Account | undefined = accounts.get(String(data.query._id));
 
-        if (!account) {
-          return null;
-        }
+      if (!account) {
+        return null;
+      }
 
-        const user: User = new User();
-        user._id = String(data.query._id);
-        user.enableTwoFactorAuth = account.enableTwoFactorAuth;
-        return user;
-      },
-    );
+      const user: User = new User();
+      user._id = String(data.query._id);
+      user.enableTwoFactorAuth = account.enableTwoFactorAuth;
+      return user;
+    });
 
   countApps = jest
     .spyOn(UserTotpAuthService, "countBy")
@@ -269,12 +266,9 @@ describe("UserService.assertTwoFactorAuthKeepsASecondStep", () => {
       removed(OWNER_ID, true),
     ]);
 
-    const call: Record<string, unknown> = findUser.mock.calls[0]![0] as Record<
-      string,
-      unknown
-    >;
-    expect(call["select"]).toEqual({ _id: true, enableTwoFactorAuth: true });
-    expect(call["props"]).toEqual({ isRoot: true });
+    const call: FindOneBy<User> = findUser.mock.calls[0]![0];
+    expect(call.select).toEqual({ _id: true, enableTwoFactorAuth: true });
+    expect(call.props).toEqual({ isRoot: true });
   });
 });
 

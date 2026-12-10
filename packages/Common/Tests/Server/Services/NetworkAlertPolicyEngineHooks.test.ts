@@ -55,7 +55,9 @@ jest.mock("../../../Server/Services/NetworkAlertPolicyEngineService", () => {
   };
 });
 
-import NetworkAlertPolicyEngineService from "../../../Server/Services/NetworkAlertPolicyEngineService";
+import NetworkAlertPolicyEngineService, {
+  PolicyRunContext,
+} from "../../../Server/Services/NetworkAlertPolicyEngineService";
 import NetworkAlertPolicyService from "../../../Server/Services/NetworkAlertPolicyService";
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import NetworkDeviceLabelRuleEngineService from "../../../Server/Services/NetworkDeviceLabelRuleEngineService";
@@ -122,6 +124,26 @@ const setPausedMock: jest.Mock =
  * The device create and the policy update hand their work to the engine
  * DETACHED, so the assertions have to wait for the microtask chain to drain.
  */
+// A policy run that changed nothing: what reconcileDevice answers, which the device's hooks never read.
+function runThatChangedNothing(projectId: ObjectID): PolicyRunContext {
+  return {
+    projectId: projectId,
+    policies: null,
+    templatesById: new Map<string, MonitorTemplate | null>(),
+    planChecked: false,
+    planException: null,
+    isStopped: false,
+    monitorBudget: 0,
+    monitorsWritten: 0,
+    monitorsCreated: 0,
+    monitorsAdopted: 0,
+    monitorsDeleted: 0,
+    monitorsPaused: 0,
+    isTruncated: false,
+    failures: [],
+  };
+}
+
 async function flushDetachedWork(): Promise<void> {
   await new Promise((resolve: (value: unknown) => void) => {
     setTimeout(resolve, 0);
@@ -204,9 +226,12 @@ describe("NetworkDeviceService.onCreateSuccess hands the new device to the engin
       .mockImplementation(async (): Promise<void> => {
         order.push("site");
       });
-    reconcileDeviceMock.mockImplementation(async (): Promise<void> => {
-      order.push("policies");
-    });
+    reconcileDeviceMock.mockImplementation(
+      async (data: { projectId: ObjectID }): Promise<PolicyRunContext> => {
+        order.push("policies");
+        return runThatChangedNothing(data.projectId);
+      },
+    );
 
     await (NetworkDeviceService as any).onCreateSuccess(
       { createBy: { data: {}, props: {} }, carryForward: null },

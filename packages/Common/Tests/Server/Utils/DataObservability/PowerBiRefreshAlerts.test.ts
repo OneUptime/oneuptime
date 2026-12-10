@@ -1428,7 +1428,7 @@ describe("the datasets Power BI's reader returns, and what the sync keeps of the
     expect(data["failedRefreshes"]).toBe(null);
 
     update.mockClear();
-    (PowerBiConnector.read as unknown as jest.SpyInstance).mockResolvedValue({
+    jest.mocked(PowerBiConnector.read).mockResolvedValue({
       dashboards: [],
       usage: null,
       warnings: [],

@@ -21,6 +21,9 @@ import { MemoryRouter } from "react-router-dom";
 import CloudCost from "../../../Models/AnalyticsModels/CloudCost";
 import CloudCostSetting from "../../../Models/DatabaseModels/CloudCostSetting";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
+import { JSONValue } from "../../../Types/JSON";
+import AggregateModel from "../../../Types/BaseDatabase/AggregatedModel";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
 import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import Route from "../../../Types/API/Route";
 import {
@@ -173,8 +176,19 @@ const DATA: CloudAccountRow = row({
   costSummary: summary({ monthToDate: 1000 }),
 });
 
-let trendForTest: Array<{ timestamp: string; value: number }> | Error = [];
-let sharesForTest: Array<Record<string, unknown>> | Error = [];
+let trendForTest: Array<AggregateModel> | Error = [];
+let sharesForTest: Array<AggregateModel> | Error = [];
+
+/*
+ * A row of a sum, as AnalyticsModelAPI.aggregate answers it. The breakdown
+ * reads a row's columns and its value, never its time: each is stamped NOW.
+ */
+function sumRow(columns: {
+  value: number;
+  [column: string]: JSONValue;
+}): AggregateModel {
+  return { ...columns, timestamp: NOW };
+}
 let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
 
 beforeEach(() => {
@@ -184,13 +198,13 @@ beforeEach(() => {
   getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
   trendForTest = [
-    { timestamp: "2026-11-20T00:00:00.000Z", value: 120 },
-    { timestamp: "2026-11-19T00:00:00.000Z", value: 80 },
+    { timestamp: new Date("2026-11-20T00:00:00.000Z"), value: 120 },
+    { timestamp: new Date("2026-11-19T00:00:00.000Z"), value: 80 },
   ];
   sharesForTest = [
-    { service: "Amazon EC2", value: 1700 },
-    { service: "Amazon RDS", value: 900 },
-    { service: "", value: 400 },
+    sumRow({ service: "Amazon EC2", value: 1700 }),
+    sumRow({ service: "Amazon RDS", value: 900 }),
+    sumRow({ service: "", value: 400 }),
   ];
 
   aggregateSpy = jest
@@ -198,7 +212,7 @@ beforeEach(() => {
     .mockImplementation(
       async (request: {
         aggregateBy: AggregateBy<CloudCost>;
-      }): Promise<unknown> => {
+      }): Promise<AggregatedResult> => {
         if (
           request.aggregateBy.aggregationInterval === AggregationInterval.Day
         ) {
@@ -419,9 +433,12 @@ describe("every account's costs", () => {
 
   test("by account: each named and linked to its own Costs; one since removed said so", async () => {
     sharesForTest = [
-      { cloudAccountId: DATA_ROW, value: 1000 },
-      { cloudAccountId: WEB_ROW, value: 2000 },
-      { cloudAccountId: "10000000-0000-4000-8000-0000000000ff", value: 5 },
+      sumRow({ cloudAccountId: DATA_ROW, value: 1000 }),
+      sumRow({ cloudAccountId: WEB_ROW, value: 2000 }),
+      sumRow({
+        cloudAccountId: "10000000-0000-4000-8000-0000000000ff",
+        value: 5,
+      }),
     ];
 
     await openView();
@@ -469,8 +486,8 @@ describe("every account's costs", () => {
 
   test("the first ten, then the rest on asking", async () => {
     sharesForTest = Array.from({ length: BREAKDOWN_SHOWN + 3 }).map(
-      (_: unknown, index: number): Record<string, unknown> => {
-        return { service: `Service ${index + 1}`, value: 100 - index };
+      (_: unknown, index: number): AggregateModel => {
+        return sumRow({ service: `Service ${index + 1}`, value: 100 - index });
       },
     );
 
@@ -494,12 +511,12 @@ describe("every account's costs", () => {
 
   test("by resource: the resource's name, and what each cloud can name", async () => {
     sharesForTest = [
-      {
+      sumRow({
         resourceId:
           "/subscriptions/0000/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-1",
         value: 300,
-      },
-      { resourceId: "", value: 100 },
+      }),
+      sumRow({ resourceId: "", value: 100 }),
     ];
 
     await openView();
@@ -528,7 +545,7 @@ describe("every account's costs", () => {
       expect(breakdown).toHaveTextContent("ClickHouse is busy");
     });
 
-    sharesForTest = [{ service: "Amazon EC2", value: 10 }];
+    sharesForTest = [sumRow({ service: "Amazon EC2", value: 10 })];
 
     await act(async () => {
       fireEvent.click(within(breakdown).getByTestId("refresh-button"));
@@ -547,7 +564,9 @@ describe("one account's Costs tab", () => {
     await screen.findByTestId("daily-spend-chart-stub");
 
     for (const call of aggregateSpy.mock.calls) {
-      expect(call[0].aggregateBy.query["cloudAccountId"]).toEqual(WEB.id);
+      expect(call[0].aggregateBy.query).toMatchObject({
+        cloudAccountId: WEB.id,
+      });
     }
     expect(
       screen.queryByTestId("cloud-cost-breakdown-dimension-cloudAccountId"),

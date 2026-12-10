@@ -6,6 +6,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import StatusPageSubscriberService from "../../../Server/Services/StatusPageSubscriberService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
@@ -21,6 +22,7 @@ import { getJestSpyOn } from "../../Spy";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   readsOfRowsCallerMayWrite,
+  RowsCallerMayWriteRead,
   stubRowsCallerMayWrite,
 } from "../TestingUtils/RowsCallerMayWrite";
 import {
@@ -212,11 +214,19 @@ beforeEach(() => {
   // A teammate's change may write the subscribers the lookup answers with.
   stubRowsCallerMayWrite(
     StatusPageSubscriberService,
-    async (): Promise<Array<unknown>> => {
-      const answer: ((...args: Array<unknown>) => unknown) | undefined =
+    async (read: RowsCallerMayWriteRead): Promise<Array<unknown>> => {
+      const answer: ReturnType<typeof contactLookup.getMockImplementation> =
         contactLookup.getMockImplementation();
 
-      return answer ? ((await answer({})) as Array<unknown>) : [];
+      // The lookup's stand-ins answer their rows whatever they are asked.
+      return answer
+        ? await answer({
+            query: {},
+            props: {},
+            skip: read.skip,
+            limit: read.limit,
+          })
+        : [];
     },
   );
 
@@ -434,8 +444,7 @@ describe("StatusPageSubscriberService - a change to a subscription", () => {
       }),
     );
 
-    const read: { query: JSONObject; props: JSONObject } = subscriberRead.mock
-      .calls[0]![0] as { query: JSONObject; props: JSONObject };
+    const read: FindBy<StatusPageSubscriber> = subscriberRead.mock.calls[0]![0];
 
     // The subscribers the caller may write: found in their project...
     expect(
@@ -447,8 +456,8 @@ describe("StatusPageSubscriberService - a change to a subscription", () => {
     ).toBe(PROJECT_ID.toString());
 
     // ... then read through the update's own query.
-    expect(read.query["_id"]).toBe(SUBSCRIBER_ID.toString());
-    expect(read.props["isRoot"]).toBe(true);
+    expect(read.query._id).toBe(SUBSCRIBER_ID.toString());
+    expect(read.props.isRoot).toBe(true);
   });
 
   test("the subscribers are read in the update's own window - the rows it goes on to write", async () => {

@@ -72,7 +72,7 @@ interface RetentionQuery {
 
 interface RepositoryBoundary {
   rows: Array<LlmLog>;
-  find: jest.SpyInstance;
+  find: jest.Spied<LlmLogServiceClass["_findBy"]>;
   deleteRows: Mock<(query: RetentionQuery) => Promise<DeleteResult>>;
 }
 
@@ -105,12 +105,16 @@ function installRepositoryBoundary(
   initialRows: Array<LlmLog>,
 ): RepositoryBoundary {
   const rows: Array<LlmLog> = [...initialRows];
-  const find: jest.Spied<typeof service._findBy> = jest
-    .spyOn(service, "_findBy")
+  // _findBy is private: spied through a view of it, typed as it is.
+  const find: jest.Spied<LlmLogServiceClass["_findBy"]> = jest
+    .spyOn(
+      service as unknown as { _findBy: LlmLogServiceClass["_findBy"] },
+      "_findBy",
+    )
     .mockImplementation(
       async (
         request: FindBy<LlmLog>,
-        includeDeleted: boolean,
+        includeDeleted?: boolean,
       ): Promise<Array<LlmLog>> => {
         expect(includeDeleted).toBe(true);
         expect(request.props.isRoot).toBe(true);

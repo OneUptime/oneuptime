@@ -12,6 +12,24 @@ import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import Project from "Common/Models/DatabaseModels/Project";
+import AlertReminderRule from "Common/Models/DatabaseModels/AlertReminderRule";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
+import IncidentEpisodePublicNote from "Common/Models/DatabaseModels/IncidentEpisodePublicNote";
+import IncidentMember from "Common/Models/DatabaseModels/IncidentMember";
+import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
+import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderRule";
+import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import ScheduledMaintenancePublicNote from "Common/Models/DatabaseModels/ScheduledMaintenancePublicNote";
+import ScheduledMaintenanceReminderRule from "Common/Models/DatabaseModels/ScheduledMaintenanceReminderRule";
+import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
+import FindBy from "Common/Server/Types/Database/FindBy";
+import FindOneBy from "Common/Server/Types/Database/FindOneBy";
+import URL from "Common/Types/API/URL";
+import { MarkdownText, mdText } from "Common/Utils/Markdown/FeedMarkdown";
 import User from "Common/Models/DatabaseModels/User";
 import OneUptimeDate from "Common/Types/Date";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
@@ -1097,10 +1115,21 @@ import "../../../FeatureSet/Workers/Jobs/MonitorGroupOwners/SendOwnerAddedNotifi
 import "../../../FeatureSet/Workers/Jobs/RunnerOwners/SendOwnerAddedNotification";
 import "../../../FeatureSet/Workers/Jobs/IncidentMembers/SendMemberAddedNotification";
 
-type AnyMock = jest.Mock;
+// A method of a stood-in service, read by name: async, answering what a test says.
+type StandInMethod = (...args: Array<unknown>) => Promise<unknown>;
 
-function asMock(fn: unknown): AnyMock {
-  return fn as AnyMock;
+function asMock<
+  TMethod extends (...args: Array<never>) => unknown = StandInMethod,
+>(fn: unknown): jest.Mock<TMethod> {
+  return fn as jest.Mock<TMethod>;
+}
+
+// A record as a read returns it: the model, with these columns and relations.
+function record<TModel extends DatabaseBaseModel>(
+  model: TModel,
+  fields: Partial<TModel>,
+): TModel {
+  return Object.assign(model, fields);
 }
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -1277,8 +1306,10 @@ function readWhileThere<T>(record: () => T): () => Promise<Array<T>> {
  * the next one later, counted - is the take, one compare-and-set only one
  * run wins; taking the reminders away is not.
  */
-async function reminderMove(data: { data: JSONObject }): Promise<boolean> {
-  if (data.data["nextReminderNotificationAt"] === null) {
+async function reminderMove(data: {
+  data: { nextReminderNotificationAt?: unknown };
+}): Promise<boolean> {
+  if (data.data.nextReminderNotificationAt === null) {
     return true;
   }
 
@@ -1308,8 +1339,7 @@ function feedOf(
   id: ObjectID,
 ): () => Array<{ moreInformationInMarkdown: string }> {
   return (): Array<{ moreInformationInMarkdown: string }> => {
-    return jest
-      .mocked(mock)
+    return asMock(mock)
       .mock.calls.map((call: Array<unknown>) => {
         return call[0] as Record<string, unknown>;
       })
@@ -1523,10 +1553,10 @@ const CASES: Array<JobCase> = [
       // Read again only while it is published, as the job asks.
       jest
         .mocked(IncidentPublicNoteService.findOneBy)
-        .mockImplementation(async (data: { query: JSONObject }) => {
+        .mockImplementation(async (data: FindOneBy<IncidentPublicNote>) => {
           return world.exists &&
             world.isPublished &&
-            data.query["isPublished"] === true
+            data.query.isPublished === true
             ? note()
             : null;
         });
@@ -1701,9 +1731,9 @@ const CASES: Array<JobCase> = [
         .mockImplementation(reminderMove);
       jest
         .mocked(IncidentReminderRuleService.findMatchingRule)
-        .mockResolvedValue({
-          reminderIntervalInMinutes: 30,
-        });
+        .mockResolvedValue(
+          record(new IncidentReminderRule(), { reminderIntervalInMinutes: 30 }),
+        );
     },
   },
   {
@@ -1727,9 +1757,11 @@ const CASES: Array<JobCase> = [
       jest
         .mocked(AlertService.compareAndSetColumnsByIdWithoutHooks)
         .mockImplementation(reminderMove);
-      jest.mocked(AlertReminderRuleService.findMatchingRule).mockResolvedValue({
-        reminderIntervalInMinutes: 30,
-      });
+      jest
+        .mocked(AlertReminderRuleService.findMatchingRule)
+        .mockResolvedValue(
+          record(new AlertReminderRule(), { reminderIntervalInMinutes: 30 }),
+        );
     },
   },
 ];
@@ -1884,6 +1916,9 @@ const TEAM_ID: ObjectID = new ObjectID("aaaaaaaa-0000-4000-8000-0000000000c1");
 
 type PlainRecord = Record<string, unknown>;
 
+// What a stood-in read hands back: the model, or a plain record of its columns.
+type StoodInRecord = DatabaseBaseModel | PlainRecord;
+
 function plain(fields: PlainRecord): PlainRecord {
   const id: ObjectID | undefined = fields["id"] as ObjectID | undefined;
   return { ...(id ? { _id: id.toString() } : {}), ...fields };
@@ -1894,16 +1929,20 @@ const OF_THE_PROJECT: PlainRecord = {
   project: { name: "Acme" },
 };
 
-function incidentEpisode(): PlainRecord {
-  return plain({
-    id: RESOURCE_ID,
-    ...OF_THE_PROJECT,
+function acme(): Project {
+  return record(new Project(), { name: "Acme" });
+}
+
+function incidentEpisode(): IncidentEpisode {
+  return record(new IncidentEpisode(RESOURCE_ID), {
+    projectId: PROJECT_ID,
+    project: acme(),
     title: "Checkout is flapping",
     description: "Three incidents in an hour",
     episodeNumber: 3,
     createdAt: START,
-    currentIncidentState: { name: "Active" },
-    incidentSeverity: { name: "Major" },
+    currentIncidentState: record(new IncidentState(), { name: "Active" }),
+    incidentSeverity: record(new IncidentSeverity(), { name: "Major" }),
   });
 }
 
@@ -1920,24 +1959,26 @@ function alertEpisode(): PlainRecord {
   });
 }
 
-function monitor(): PlainRecord {
-  return plain({
-    id: RESOURCE_ID,
-    ...OF_THE_PROJECT,
+function monitor(): Monitor {
+  return record(new Monitor(RESOURCE_ID), {
+    projectId: PROJECT_ID,
+    project: acme(),
     name: "Checkout API",
     description: "The checkout endpoint",
-    currentMonitorStatus: { name: "Operational" },
+    currentMonitorStatus: record(new MonitorStatus(), { name: "Operational" }),
   });
 }
 
-function scheduledMaintenance(): PlainRecord {
-  return plain({
-    id: RESOURCE_ID,
-    ...OF_THE_PROJECT,
+function scheduledMaintenance(): ScheduledMaintenance {
+  return record(new ScheduledMaintenance(RESOURCE_ID), {
+    projectId: PROJECT_ID,
+    project: acme(),
     title: "Database upgrade",
     description: "Postgres 16",
     scheduledMaintenanceNumber: 4,
-    currentScheduledMaintenanceState: { name: "Ongoing" },
+    currentScheduledMaintenanceState: record(new ScheduledMaintenanceState(), {
+      name: "Ongoing",
+    }),
     createdAt: START,
     startsAt: START,
     enableReminders: true,
@@ -2047,7 +2088,7 @@ function serviceOf(service: unknown): Record<string, unknown> {
 }
 
 // The record a job tells of, read by its id while it is there.
-function arrangeRecord(service: unknown, record: () => PlainRecord): void {
+function arrangeRecord(service: unknown, record: () => StoodInRecord): void {
   asMock(serviceOf(service)["findOneById"]).mockImplementation(async () => {
     return world.exists ? record() : null;
   });
@@ -2058,7 +2099,7 @@ function arrangeRecord(service: unknown, record: () => PlainRecord): void {
  * #8862): read a page at a time while it is there and not taken, read again
  * by its id, and taken by one compare-and-set that only one run wins.
  */
-function arrangeBacklog(service: unknown, record: () => PlainRecord): void {
+function arrangeBacklog(service: unknown, record: () => StoodInRecord): void {
   asMock(serviceOf(service)["findBy"]).mockImplementation(
     dueWhileNotTaken(record),
   );
@@ -2083,7 +2124,7 @@ interface OwnerAddedOf {
   recordService: unknown;
   teamService: unknown;
   recordIdField: string;
-  record: () => PlainRecord;
+  record: () => StoodInRecord;
 }
 
 function ownerAddedCase(of: OwnerAddedOf): JobCase {
@@ -2121,7 +2162,7 @@ interface EpisodeOf {
   feedCreate: string;
   episodeIdField: string;
   memberIdField: string;
-  episode: () => PlainRecord;
+  episode: () => StoodInRecord;
   kinds: {
     created: OwnerNotificationKind;
     stateChanged: OwnerNotificationKind;
@@ -2242,8 +2283,10 @@ function episodeCases(of: EpisodeOf): Array<JobCase> {
          * notified since.
          */
         asMock(serviceOf(of.memberService)["findBy"]).mockImplementation(
-          async (data: { query: JSONObject }) => {
-            if (data.query[of.memberMark] === false) {
+          async (findBy: unknown) => {
+            const query: JSONObject = (findBy as { query: JSONObject }).query;
+
+            if (query[of.memberMark] === false) {
               return world.exists && !world.isTaken ? [member()] : [];
             }
 
@@ -2282,9 +2325,8 @@ const scheduledMaintenanceFeed: () => Array<{
   "scheduledMaintenanceId",
 );
 
-function scheduledMaintenanceNote(): PlainRecord {
-  return plain({
-    id: EVENT_ID,
+function scheduledMaintenanceNote(): ScheduledMaintenancePublicNote {
+  return record(new ScheduledMaintenancePublicNote(EVENT_ID), {
     projectId: PROJECT_ID,
     scheduledMaintenanceId: RESOURCE_ID,
     note: "Halfway through",
@@ -2299,9 +2341,8 @@ const incidentEpisodeFeed: () => Array<{
   "incidentEpisodeId",
 );
 
-function incidentEpisodePublicNote(): PlainRecord {
-  return plain({
-    id: EVENT_ID,
+function incidentEpisodePublicNote(): IncidentEpisodePublicNote {
+  return record(new IncidentEpisodePublicNote(EVENT_ID), {
     projectId: PROJECT_ID,
     incidentEpisodeId: RESOURCE_ID,
     note: "Payments are back",
@@ -2332,13 +2373,15 @@ const INCIDENT_EPISODE_PUBLIC_NOTE_CASE: JobCase = {
     // Read again only while it is published, as the job asks.
     jest
       .mocked(IncidentEpisodePublicNoteService.findOneBy)
-      .mockImplementation(async (data: { query: JSONObject }) => {
-        return world.exists &&
-          world.isPublished &&
-          data.query["isPublished"] === true
-          ? incidentEpisodePublicNote()
-          : null;
-      });
+      .mockImplementation(
+        async (data: FindOneBy<IncidentEpisodePublicNote>) => {
+          return world.exists &&
+            world.isPublished &&
+            data.query.isPublished === true
+            ? incidentEpisodePublicNote()
+            : null;
+        },
+      );
     jest
       .mocked(
         IncidentEpisodePublicNoteService.compareAndSetColumnsByIdWithoutHooks,
@@ -2515,13 +2558,15 @@ const EVERY_RESOURCE_CASES: Array<JobCase> = [
       // Read again only while it is published, as the job asks.
       jest
         .mocked(ScheduledMaintenancePublicNoteService.findOneBy)
-        .mockImplementation(async (data: { query: JSONObject }) => {
-          return world.exists &&
-            world.isPublished &&
-            data.query["isPublished"] === true
-            ? scheduledMaintenanceNote()
-            : null;
-        });
+        .mockImplementation(
+          async (data: FindOneBy<ScheduledMaintenancePublicNote>) => {
+            return world.exists &&
+              world.isPublished &&
+              data.query.isPublished === true
+              ? scheduledMaintenanceNote()
+              : null;
+          },
+        );
       jest
         .mocked(
           ScheduledMaintenancePublicNoteService.compareAndSetColumnsByIdWithoutHooks,
@@ -2586,10 +2631,12 @@ const EVERY_RESOURCE_CASES: Array<JobCase> = [
         .mockImplementation(reminderMove);
       jest
         .mocked(ScheduledMaintenanceReminderRuleService.findMatchingRule)
-        .mockResolvedValue({
-          reminderIntervalInMinutes: 30,
-          remindWhileScheduled: true,
-        });
+        .mockResolvedValue(
+          record(new ScheduledMaintenanceReminderRule(), {
+            reminderIntervalInMinutes: 30,
+            remindWhileScheduled: true,
+          }),
+        );
     },
   },
   {
@@ -3112,7 +3159,9 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
           isResolved,
         );
         asMock(each["isScheduledMaintenanceOngoing"]).mockResolvedValue(false);
-        asMock(each["getMonitorDestinationInfo"]).mockReturnValue({
+        asMock<() => unknown>(
+          each["getMonitorDestinationInfo"],
+        ).mockReturnValue({
           monitorDestination: "",
           requestType: "",
           monitorType: "",
@@ -3171,10 +3220,10 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
         .mockResolvedValue([]);
       jest
         .mocked(IncidentService.getIncidentLinkInDashboard)
-        .mockResolvedValue("https://oneuptime.test/incident");
+        .mockResolvedValue(URL.fromString("https://oneuptime.test/incident"));
       jest
         .mocked(AlertService.getAlertLinkInDashboard)
-        .mockResolvedValue("https://oneuptime.test/alert");
+        .mockResolvedValue(URL.fromString("https://oneuptime.test/alert"));
       jest
         .mocked(IncidentService.getIncidentIdentifiedDate)
         .mockResolvedValue(START);
@@ -3206,14 +3255,16 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
 
       jest
         .mocked(UserService.findBy)
-        .mockImplementation(async (data: { query: JSONObject }) => {
+        .mockImplementation(async (data: FindBy<User>) => {
           return usersNamedBy(OWNERS, data.query);
         });
       jest
         .mocked(UserService.getUserMarkdownString)
-        .mockImplementation(async (data: { userId: ObjectID }) => {
-          return `Owner ${data.userId.toString()}`;
-        });
+        .mockImplementation(
+          async (data: { userId: ObjectID }): Promise<MarkdownText> => {
+            return mdText`Owner ${data.userId.toString()}`;
+          },
+        );
 
       jest
         .mocked(UserNotificationSettingService.sendUserNotification)
@@ -3458,7 +3509,7 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
       }
 
       // The worker is killed as it writes the feed item.
-      jest.mocked(jobCase.feedService).mockImplementationOnce(async () => {
+      asMock(jobCase.feedService).mockImplementationOnce(async () => {
         world.stoppedAt.push("feed");
         await NEVER;
       });
@@ -3500,9 +3551,9 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
         return;
       }
 
-      jest
-        .mocked(jobCase.feedService)
-        .mockRejectedValue(new Error("the feed refused it"));
+      asMock(jobCase.feedService).mockRejectedValue(
+        new Error("the feed refused it"),
+      );
 
       await runJob();
       expect(sendsByOwner()).toEqual(everyOwnerOnce());
@@ -3514,7 +3565,7 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
       }
 
       // The run that told them, and the two more a notification is given.
-      expect(jest.mocked(jobCase.feedService).mock.calls).toHaveLength(
+      expect(asMock(jobCase.feedService).mock.calls).toHaveLength(
         OwnerNotificationDeliveries.ATTEMPTS_AT_MOST,
       );
       expect(sendsByOwner()).toEqual(everyOwnerOnce());
@@ -3528,7 +3579,7 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
         return;
       }
 
-      jest.mocked(jobCase.feedService).mockImplementationOnce(async () => {
+      asMock(jobCase.feedService).mockImplementationOnce(async () => {
         world.stoppedAt.push("feed");
         await NEVER;
       });
@@ -3812,7 +3863,7 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
 
       test("stopped after the last owner was told, before the feed item: the later run's item never names the one the page reached as told", async () => {
         pageTheSecondOwner();
-        jest.mocked(jobCase.feedService).mockImplementationOnce(async () => {
+        asMock(jobCase.feedService).mockImplementationOnce(async () => {
           world.stoppedAt.push("feed");
           await NEVER;
         });
@@ -4061,7 +4112,7 @@ describe.each([...CASES, ...EVERY_RESOURCE_CASES])(
             ? IncidentService.findBy
             : AlertService.findBy;
 
-        jest.mocked(findBy).mockImplementation(async () => {
+        asMock(findBy).mockImplementation(async () => {
           if (world.isTaken) {
             return [];
           }
@@ -4114,30 +4165,29 @@ describe("the owners of an owner row", () => {
     jest.mocked(IncidentService.findBy).mockResolvedValue([incident()]);
     jest
       .mocked(IncidentService.getIncidentLinkInDashboard)
-      .mockResolvedValue("https://oneuptime.test/incident");
+      .mockResolvedValue(URL.fromString("https://oneuptime.test/incident"));
 
     const teamRow: IncidentOwnerTeam = new IncidentOwnerTeam(EVENT_ID);
     teamRow.incidentId = INCIDENT_ID;
     teamRow.teamId = new ObjectID("aaaaaaaa-0000-4000-8000-0000000000c1");
 
-    const userRow: { id: ObjectID; incidentId: ObjectID; user: User } = {
-      id: new ObjectID("aaaaaaaa-0000-4000-8000-0000000000e2"),
-      incidentId: INCIDENT_ID,
-      user: OWNER_1,
-    };
+    const userRow: IncidentOwnerUser = record(
+      new IncidentOwnerUser(
+        new ObjectID("aaaaaaaa-0000-4000-8000-0000000000e2"),
+      ),
+      { incidentId: INCIDENT_ID, user: OWNER_1 },
+    );
 
     // Each table answers its rows not taken yet, and takes each once.
-    const stillToTell: (
-      rows: Array<{ id: ObjectID | null }>,
-    ) => () => Promise<Array<unknown>> = (
-      rows: Array<{ id: ObjectID | null }>,
-    ) => {
-      return async (): Promise<Array<unknown>> => {
-        return rows.filter((row: { id: ObjectID | null }): boolean => {
+    function stillToTell<TRow extends { id: ObjectID | null }>(
+      rows: Array<TRow>,
+    ): () => Promise<Array<TRow>> {
+      return async (): Promise<Array<TRow>> => {
+        return rows.filter((row: TRow): boolean => {
           return !takenRows.has(row.id!.toString());
         });
       };
-    };
+    }
     const takeOnce: (data: {
       id: ObjectID;
     }) => Promise<boolean> = async (data: {
@@ -4187,7 +4237,7 @@ describe("the owners of an owner row", () => {
 
     expect(sent.sort()).toEqual([idOf(OWNER_1), idOf(OWNER_2)].sort());
     expect(takenRows).toEqual(
-      new Set<string>([teamRow.id!.toString(), userRow.id.toString()]),
+      new Set<string>([teamRow.id!.toString(), userRow.id!.toString()]),
     );
 
     jest.restoreAllMocks();
@@ -4204,17 +4254,18 @@ describe("the owners of an owner row", () => {
     });
     jest
       .mocked(IncidentService.getIncidentLinkInDashboard)
-      .mockResolvedValue("https://oneuptime.test/incident");
+      .mockResolvedValue(URL.fromString("https://oneuptime.test/incident"));
 
     const teamRow: IncidentOwnerTeam = new IncidentOwnerTeam(EVENT_ID);
     teamRow.incidentId = INCIDENT_ID;
     teamRow.teamId = new ObjectID("aaaaaaaa-0000-4000-8000-0000000000c1");
 
-    const userRow: { id: ObjectID; incidentId: ObjectID; user: User } = {
-      id: new ObjectID("aaaaaaaa-0000-4000-8000-0000000000e2"),
-      incidentId: INCIDENT_ID,
-      user: OWNER_1,
-    };
+    const userRow: IncidentOwnerUser = record(
+      new IncidentOwnerUser(
+        new ObjectID("aaaaaaaa-0000-4000-8000-0000000000e2"),
+      ),
+      { incidentId: INCIDENT_ID, user: OWNER_1 },
+    );
 
     // Read a page at a time, the incident's rows of both tables together (#8862).
     jest.mocked(IncidentOwnerTeamService.findBy).mockResolvedValue([teamRow]);
@@ -4274,7 +4325,7 @@ describe("people assigned to an incident with a role", () => {
 
   let table: InMemoryOwnerNotificationDeliveries;
   let now: Date;
-  let rows: Array<PlainRecord>;
+  let rows: Array<IncidentMember>;
   let marked: Set<string>;
   let sent: Array<{ userId: string; subject: string }>;
   let stoppedAt: Array<string>;
@@ -4282,18 +4333,22 @@ describe("people assigned to an incident with a role", () => {
   let sendStopsFor: string | null;
   let markStops: boolean;
 
-  function memberRow(n: number, user: User, roleId: ObjectID): PlainRecord {
-    return plain({
-      id: new ObjectID(`aaaaaaaa-0000-4000-8000-00000000010${n}`),
-      incidentId: INCIDENT_ID,
-      userId: user.id,
-      incidentRoleId: roleId,
-      user: user,
-    });
+  function memberRow(n: number, user: User, roleId: ObjectID): IncidentMember {
+    return record(
+      new IncidentMember(
+        new ObjectID(`aaaaaaaa-0000-4000-8000-00000000010${n}`),
+      ),
+      {
+        incidentId: INCIDENT_ID,
+        userId: user.id!,
+        incidentRoleId: roleId,
+        user: user,
+      },
+    );
   }
 
-  function rowIdOf(row: PlainRecord): string {
-    return String(row["_id"]);
+  function rowIdOf(row: IncidentMember): string {
+    return String(row._id);
   }
 
   function run(): Promise<void> {
@@ -4359,7 +4414,7 @@ describe("people assigned to an incident with a role", () => {
 
     // Read a page at a time, each row taken by one compare-and-set (#8862).
     jest.mocked(IncidentMemberService.findBy).mockImplementation(async () => {
-      return rows.filter((row: PlainRecord): boolean => {
+      return rows.filter((row: IncidentMember): boolean => {
         return !marked.has(rowIdOf(row));
       });
     });
@@ -4367,7 +4422,7 @@ describe("people assigned to an incident with a role", () => {
       .mocked(IncidentMemberService.findOneById)
       .mockImplementation(async (data: { id: ObjectID }) => {
         return (
-          rows.find((row: PlainRecord): boolean => {
+          rows.find((row: IncidentMember): boolean => {
             return rowIdOf(row) === data.id.toString();
           }) || null
         );
@@ -4395,17 +4450,19 @@ describe("people assigned to an incident with a role", () => {
     jest
       .mocked(IncidentRoleService.findOneById)
       .mockImplementation(async (data: { id: ObjectID }) => {
-        return { name: ROLE_NAMES[data.id.toString()] };
+        const name: string | undefined = ROLE_NAMES[data.id.toString()];
+
+        return record(new IncidentRole(), name ? { name: name } : {});
       });
     jest.mocked(IncidentService.findOneById).mockImplementation(async () => {
       return incidentExists ? incident() : null;
     });
     jest
       .mocked(IncidentService.getIncidentLinkInDashboard)
-      .mockResolvedValue("https://oneuptime.test/incident");
+      .mockResolvedValue(URL.fromString("https://oneuptime.test/incident"));
     jest
       .mocked(UserService.findBy)
-      .mockImplementation(async (data: { query: JSONObject }) => {
+      .mockImplementation(async (data: FindBy<User>) => {
         return usersNamedBy(OWNERS, data.query);
       });
     jest

@@ -80,6 +80,17 @@ const message: (title: string) => string = (title: string): string => {
   return `${title} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.`;
 };
 
+// The private steps these tests watch: spied through views of them, typed as they are.
+type QueueSteps = { claim: (typeof AIInvestigationQueue)["claim"] };
+type RuleEngineSteps = {
+  applyRules: (typeof AutoRemediationRuleEngineService)["applyRules"];
+  postFeedItem: (typeof AutoRemediationRuleEngineService)["postFeedItem"];
+};
+
+const queueSteps: QueueSteps = AIInvestigationQueue as unknown as QueueSteps;
+const ruleEngineSteps: RuleEngineSteps =
+  AutoRemediationRuleEngineService as unknown as RuleEngineSteps;
+
 beforeEach(() => {
   for (const silenced of ["debug", "info", "warn", "error"]) {
     getJestSpyOn(logger, silenced).mockImplementation((): void => {
@@ -299,8 +310,8 @@ describe("the investigation queue", () => {
 
   test("a run queued before its product was switched off is left queued, not claimed", async () => {
     switchOff([ProductKey.Alerts]);
-    const claim: jest.Spied<typeof AIInvestigationQueue.claim> = jest.spyOn(
-      AIInvestigationQueue,
+    const claim: jest.Spied<QueueSteps["claim"]> = jest.spyOn(
+      queueSteps,
       "claim",
     );
     // The claim's other gates - the project's caps, the budget - are not asked.
@@ -335,9 +346,10 @@ describe("auto-remediation", () => {
 
   test("decides nothing, and writes nothing, for an incident while Incidents is off", async () => {
     switchOff([ProductKey.Incidents]);
-    const applyRules: jest.Spied<
-      typeof AutoRemediationRuleEngineService.applyRules
-    > = jest.spyOn(AutoRemediationRuleEngineService, "applyRules");
+    const applyRules: jest.Spied<RuleEngineSteps["applyRules"]> = jest.spyOn(
+      ruleEngineSteps,
+      "applyRules",
+    );
 
     await AutoRemediationRuleEngineService.applyRulesToIncident(incident());
 
@@ -346,10 +358,8 @@ describe("auto-remediation", () => {
 
   test("nor for an alert while Alerts is off - and an incident goes on", async () => {
     switchOff([ProductKey.Alerts]);
-    const applyRules: jest.Spied<
-      typeof AutoRemediationRuleEngineService.applyRules
-    > = jest
-      .spyOn(AutoRemediationRuleEngineService, "applyRules")
+    const applyRules: jest.Spied<RuleEngineSteps["applyRules"]> = jest
+      .spyOn(ruleEngineSteps, "applyRules")
       .mockResolvedValue(undefined);
 
     const alert: Alert = new Alert();
@@ -392,10 +402,8 @@ describe("auto-remediation", () => {
     const started: SpyInstance<
       typeof RunbookRuleEngineService.startRunbookFor
     > = jest.spyOn(RunbookRuleEngineService, "startRunbookFor");
-    const posted: jest.Spied<
-      typeof AutoRemediationRuleEngineService.postFeedItem
-    > = jest
-      .spyOn(AutoRemediationRuleEngineService, "postFeedItem")
+    const posted: jest.Spied<RuleEngineSteps["postFeedItem"]> = jest
+      .spyOn(ruleEngineSteps, "postFeedItem")
       .mockResolvedValue(undefined);
 
     const rule: AutoRemediationRule = new AutoRemediationRule();

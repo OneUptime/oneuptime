@@ -932,9 +932,15 @@ describe("the owners a dashboard declare picks", () => {
 
   test("and refused when the incident will carry none of its permission's labels", async () => {
     templateCarrying([]);
+    // findLabelNames is private: spied through a view of it, typed as it is.
     jest
-      .spyOn(DatabaseService, "findLabelNames")
-      .mockResolvedValue(["Production"] as never);
+      .spyOn(
+        DatabaseService as unknown as {
+          findLabelNames: (typeof DatabaseService)["findLabelNames"];
+        },
+        "findLabelNames",
+      )
+      .mockResolvedValue(["Production"]);
 
     const attempt: Promise<OnCreate<Incident>> = declare(
       declarer(LABEL_LIMITED_OWNERS),

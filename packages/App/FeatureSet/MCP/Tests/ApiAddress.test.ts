@@ -52,6 +52,9 @@ const ENVIRONMENT: Record<string, string> = {
 
 const STATUS_PAGE_ID: string = "550e8400-e29b-41d4-a716-446655440000";
 
+// API.post, as these cases load it and spy on it.
+type ApiPost = (...args: Array<unknown>) => Promise<unknown>;
+
 interface Loaded {
   getApiUrl: () => string;
   OneUptimeApiService: {
@@ -67,7 +70,7 @@ interface Loaded {
     toolName: string,
     args: Record<string, unknown>,
   ) => Promise<string>;
-  postSpy: jest.SpyInstance;
+  postSpy: jest.Spied<ApiPost>;
 }
 
 type LoadFunction = () => Loaded;
@@ -90,8 +93,7 @@ const load: LoadFunction = (): Loaded => {
   try {
     jest.isolateModules(() => {
       /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
-      const API: { post: (...args: Array<unknown>) => Promise<unknown> } =
-        require("Common/Utils/API").default;
+      const API: { post: ApiPost } = require("Common/Utils/API").default;
       const HTTPResponse: new (
         statusCode: number,
         data: JSONObject,
@@ -103,7 +105,7 @@ const load: LoadFunction = (): Loaded => {
 
       StatusPageService.isMcpServerEnabled.mockResolvedValue(true as never);
 
-      const postSpy: jest.Spied<typeof API.post> = jest
+      const postSpy: jest.Spied<ApiPost> = jest
         .spyOn(API, "post")
         .mockResolvedValue(new HTTPResponse(200, { data: [] }, {}) as never);
 
@@ -130,10 +132,10 @@ const load: LoadFunction = (): Loaded => {
   return loaded!;
 };
 
-type RequestedUrlFunction = (postSpy: jest.SpyInstance) => string;
+type RequestedUrlFunction = (postSpy: jest.Spied<ApiPost>) => string;
 
 const requestedUrl: RequestedUrlFunction = (
-  postSpy: jest.SpyInstance,
+  postSpy: jest.Spied<ApiPost>,
 ): string => {
   expect(postSpy).toHaveBeenCalledTimes(1);
 

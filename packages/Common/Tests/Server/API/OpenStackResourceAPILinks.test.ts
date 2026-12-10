@@ -118,7 +118,8 @@ afterEach(() => {
 });
 
 function idsReadBy(
-  service: { findBy: unknown },
+  // The service, as the suite stands its read in.
+  service: { findBy: (...args: Array<never>) => Promise<unknown> },
   ids: Array<string>,
 ): SpyInstance<() => Promise<unknown>> {
   return jest.spyOn(service, "findBy").mockResolvedValue(

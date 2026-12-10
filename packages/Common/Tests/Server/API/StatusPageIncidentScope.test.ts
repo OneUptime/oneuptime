@@ -887,8 +887,11 @@ function mockDatabase(): void {
     [IncidentEpisodeStateTimelineService, "findBy", []],
   ] as Array<[unknown, string, unknown]>) {
     jest
-      .spyOn(service as never, method as never)
-      .mockResolvedValue(value as never);
+      .spyOn(
+        service as Record<string, (...args: Array<never>) => Promise<unknown>>,
+        method,
+      )
+      .mockResolvedValue(value);
   }
 
   jest
@@ -921,8 +924,8 @@ function mockDatabase(): void {
   });
 
   // Nothing on a status page may read incidents without the scope helper.
-  for (const method of ["findOneBy", "findAllBy", "countBy"]) {
-    jest.spyOn(IncidentService, method as never).mockImplementation(() => {
+  for (const method of ["findOneBy", "findAllBy", "countBy"] as const) {
+    jest.spyOn(IncidentService, method).mockImplementation((): never => {
       throw new Error(`IncidentService.${method} is not expected here`);
     });
   }

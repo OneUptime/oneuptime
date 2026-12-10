@@ -104,6 +104,8 @@ import { ModelField } from "../../../UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "0a000000-0000-4000-8000-000000000001",
@@ -1115,7 +1117,7 @@ describe("giving a new record its access", () => {
   test("goes through the shared ModelAPI when none is handed in", async () => {
     const create: jest.Spied<typeof ModelAPI.create> = jest
       .spyOn(ModelAPI, "create")
-      .mockResolvedValue({});
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 
     await giveRoleAccess({
       holder: RoleAccessHolder.Team,

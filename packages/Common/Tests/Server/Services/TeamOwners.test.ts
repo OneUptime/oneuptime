@@ -8,10 +8,14 @@ import TeamOwnerUserService from "../../../Server/Services/TeamOwnerUserService"
 import TeamPermissionService from "../../../Server/Services/TeamPermissionService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import TeamService from "../../../Server/Services/TeamService";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
+import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
+import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import Errors from "../../../Server/Utils/Errors";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import CustomRole from "../../../Models/DatabaseModels/CustomRole";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CustomRolePermission from "../../../Models/DatabaseModels/CustomRolePermission";
 import Team from "../../../Models/DatabaseModels/Team";
 import TeamOwnerTeam from "../../../Models/DatabaseModels/TeamOwnerTeam";
@@ -29,6 +33,16 @@ import { BUILT_IN_TEAM_OWNERS_MESSAGE } from "../../../Types/Team/BuiltInTeam";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { SpyInstance } from "jest-mock";
+
+/*
+ * The project's reference check every ProjectReferencesService runs first:
+ * its hooks are protected, and jest.spyOn names public methods, so they are
+ * spied on its prototype through a view typed as they are.
+ */
+type ReferenceCheckHooks = {
+  onBeforeCreate: ProjectReferencesService<BaseModel>["onBeforeCreate"];
+  onBeforeUpdate: ProjectReferencesService<BaseModel>["onBeforeUpdate"];
+};
 
 /*
  * A TEAM HAS OWNERS, AND THE TEAM PERMISSIONS SCOPED TO OWNED REACH THE
@@ -216,11 +230,18 @@ describe("Owners and Admin take no owners", () => {
       const order: Array<string> = [];
 
       jest
-        .spyOn(ProjectReferencesService.prototype, "onBeforeCreate")
-        .mockImplementation((async (createBy: unknown) => {
-          order.push("references");
-          return { createBy: createBy, carryForward: null };
-        }) as never);
+        .spyOn(
+          ProjectReferencesService.prototype as unknown as ReferenceCheckHooks,
+          "onBeforeCreate",
+        )
+        .mockImplementation(
+          async (
+            createBy: CreateBy<BaseModel>,
+          ): Promise<OnCreate<BaseModel>> => {
+            order.push("references");
+            return { createBy: createBy, carryForward: null };
+          },
+        );
 
       const assertion: SpyInstance<never> = jest
         .spyOn(TeamService, "assertTeamCanHaveOwners")
@@ -712,15 +733,25 @@ describe("a custom role is changed only with Edit Team Permissions over the whol
 
   test("a change of what a role holds asks after the project's reference check, and its delete first", async () => {
     jest
-      .spyOn(ProjectReferencesService.prototype, "onBeforeCreate")
-      .mockImplementation((async (createBy: unknown) => {
-        return { createBy: createBy, carryForward: null };
-      }) as never);
+      .spyOn(
+        ProjectReferencesService.prototype as unknown as ReferenceCheckHooks,
+        "onBeforeCreate",
+      )
+      .mockImplementation(
+        async (createBy: CreateBy<BaseModel>): Promise<OnCreate<BaseModel>> => {
+          return { createBy: createBy, carryForward: null };
+        },
+      );
     jest
-      .spyOn(ProjectReferencesService.prototype, "onBeforeUpdate")
-      .mockImplementation((async (updateBy: unknown) => {
-        return { updateBy: updateBy, carryForward: null };
-      }) as never);
+      .spyOn(
+        ProjectReferencesService.prototype as unknown as ReferenceCheckHooks,
+        "onBeforeUpdate",
+      )
+      .mockImplementation(
+        async (updateBy: UpdateBy<BaseModel>): Promise<OnUpdate<BaseModel>> => {
+          return { updateBy: updateBy, carryForward: null };
+        },
+      );
 
     const props: DatabaseCommonInteractionProps = propsHolding([
       row(Permission.EditProjectTeamPermissions, PermissionScope.Owned, {

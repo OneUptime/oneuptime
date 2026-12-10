@@ -177,15 +177,22 @@ const persistedEmail: PersistedEmailFunction = (): JSONObject => {
   ] as JSONObject;
 };
 
-type RefuseLikePostgresFunction = (write: {
-  data: JSONObject;
-}) => Promise<void>;
+// A write of Monitor's columns, as updateColumnsByIdWithoutHooks takes it.
+type ColumnsWrite = Parameters<
+  typeof MonitorService.updateColumnsByIdWithoutHooks
+>[0];
+
+type RefuseLikePostgresFunction = (write: ColumnsWrite) => Promise<void>;
 
 // Every column value, checked the way the driver binds it.
-const refuseLikePostgres: RefuseLikePostgresFunction = (write: {
-  data: JSONObject;
-}): Promise<void> => {
-  for (const value of Object.values(write.data)) {
+const refuseLikePostgres: RefuseLikePostgresFunction = (
+  write: ColumnsWrite,
+): Promise<void> => {
+  // Read as a plain record: Object.values over Monitor's deep partial type is too deep for tsc.
+  const columns: Record<string, unknown> = write.data;
+  const values: Array<unknown> = Object.values(columns);
+
+  for (const value of values) {
     assertJsonbAccepts(value);
   }
 

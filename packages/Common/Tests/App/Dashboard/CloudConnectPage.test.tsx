@@ -17,10 +17,13 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudConnectionAwsRoleSetup } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
@@ -297,7 +300,7 @@ beforeEach(() => {
 
   getListSpy = jest
     .spyOn(ModelAPI, "getList")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<ListResult<BaseModel>> => {
       return {
         data: connectionsForTest,
         count: connectionsForTest.length,
@@ -308,12 +311,12 @@ beforeEach(() => {
 
   getSpy = jest
     .spyOn(API, "get")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
       if (roleSetupForTest instanceof Error) {
         throw roleSetupForTest;
       }
 
-      return { data: roleSetupForTest };
+      return new HTTPResponse<JSONObject>(200, roleSetupForTest, {});
     });
 
   getJestSpyOn(PermissionGate, "check").mockImplementation(
@@ -887,7 +890,7 @@ describe("a link naming a connection (#11039)", () => {
 
     getItemSpy = jest
       .spyOn(ModelAPI, "getItem")
-      .mockImplementation(async (): Promise<unknown> => {
+      .mockImplementation(async (): Promise<BaseModel | null> => {
         if (linkedForTest instanceof Error) {
           throw linkedForTest;
         }
@@ -982,8 +985,8 @@ describe("a link naming a connection (#11039)", () => {
 
   test("the list is on that connection from the start, before its name is read: never every connection first", async () => {
     updateGate = { isAllowed: false, disabledReason: "Read only." };
-    getItemSpy.mockImplementation((): Promise<unknown> => {
-      return new Promise<unknown>(() => {
+    getItemSpy.mockImplementation((): Promise<BaseModel | null> => {
+      return new Promise<BaseModel | null>(() => {
         // Never answered: the name is still being read.
       });
     });
@@ -1174,7 +1177,7 @@ describe("a link to a connection's logs (#12549)", () => {
 
     getItemSpy = jest
       .spyOn(ModelAPI, "getItem")
-      .mockImplementation(async (): Promise<unknown> => {
+      .mockImplementation(async (): Promise<BaseModel | null> => {
         if (linkedForTest instanceof Error) {
           throw linkedForTest;
         }

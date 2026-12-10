@@ -125,6 +125,9 @@ type MakeApiRequestArgs = [
   JSONObject | undefined,
 ];
 
+// OneUptimeApiService's private makeApiRequest, as the cases spy on it.
+type MakeApiRequest = (...args: MakeApiRequestArgs) => Promise<unknown>;
+
 /*
  * A project API key holding Viewer: the least that reads incidents, alerts
  * and monitors, as the API reads it.
@@ -492,7 +495,7 @@ describe("a select an agent writes", () => {
 });
 
 describe("the request list_incidents sends", () => {
-  let makeApiRequest: jest.SpyInstance;
+  let makeApiRequest: jest.Spied<MakeApiRequest>;
 
   beforeAll(() => {
     OneUptimeApiService.initialize({ url: "https://test.oneuptime.com" });
@@ -502,7 +505,7 @@ describe("the request list_incidents sends", () => {
     makeApiRequest = jest
       .spyOn(
         OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
+          makeApiRequest: MakeApiRequest;
         },
         "makeApiRequest",
       )
@@ -628,7 +631,7 @@ describe("the API reads the names for a project API key holding Viewer", () => {
 describe("what an agent reads", () => {
   const tools: Array<McpToolInfo> = generateAllTools();
 
-  let makeApiRequest: jest.SpyInstance;
+  let makeApiRequest: jest.Spied<MakeApiRequest>;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -656,7 +659,7 @@ describe("what an agent reads", () => {
     makeApiRequest = jest
       .spyOn(
         OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
+          makeApiRequest: MakeApiRequest;
         },
         "makeApiRequest",
       )
@@ -807,7 +810,7 @@ describe("what an agent reads", () => {
     makeApiRequest = jest
       .spyOn(
         OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
+          makeApiRequest: MakeApiRequest;
         },
         "makeApiRequest",
       )

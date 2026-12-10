@@ -18,6 +18,8 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { getCloudResourceTypeLabel } from "../../../Types/Cloud/CloudResourceCatalog";
@@ -42,8 +44,11 @@ import {
 } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import {
   CloudConnectionFailureKind,
+  CloudConnectionRegionCount,
   CloudConnectionTestResult,
+  CloudConnectionTypeCount,
 } from "../../../Types/CloudConnection/CloudConnectionTest";
+import { JSONObject } from "../../../Types/JSON";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate, {
@@ -778,6 +783,29 @@ const PASS: CloudConnectionTestResult = {
   durationMs: 300,
 };
 
+// The API's answer to a test: its result, in the JSON the server sends.
+function testAnswer(
+  result: CloudConnectionTestResult,
+): HTTPResponse<JSONObject> {
+  return new HTTPResponse<JSONObject>(
+    200,
+    {
+      ...result,
+      resourceTypes: result.resourceTypes?.map(
+        (entry: CloudConnectionTypeCount): JSONObject => {
+          return { ...entry };
+        },
+      ),
+      regions: result.regions?.map(
+        (entry: CloudConnectionRegionCount): JSONObject => {
+          return { ...entry };
+        },
+      ),
+    },
+    {},
+  );
+}
+
 async function clickTest(): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByTestId("cloud-connection-test-button"));
@@ -1000,14 +1028,24 @@ describe("a saved connection's test, from the list", () => {
   }
 
   test("runs as the dialog opens, once, for that connection - and says so while it runs", async () => {
-    let answer: (value: unknown) => void = (): void => {};
+    let answer: (
+      value: HTTPResponse<JSONObject> | HTTPErrorResponse,
+    ) => void = (): void => {};
     const post: jest.Spied<typeof API.post> = jest
       .spyOn(API, "post")
-      .mockImplementation((): Promise<unknown> => {
-        return new Promise((resolve: (value: unknown) => void) => {
-          answer = resolve;
-        });
-      });
+      .mockImplementation(
+        (): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+          return new Promise(
+            (
+              resolve: (
+                value: HTTPResponse<JSONObject> | HTTPErrorResponse,
+              ) => void,
+            ) => {
+              answer = resolve;
+            },
+          );
+        },
+      );
 
     await act(async () => {
       render(
@@ -1037,7 +1075,7 @@ describe("a saved connection's test, from the list", () => {
     });
 
     await act(async () => {
-      answer({ data: { ...PASS } });
+      answer(testAnswer(PASS));
     });
 
     expect(
@@ -1053,7 +1091,7 @@ describe("a saved connection's test, from the list", () => {
   test("Test again sits in the footer beside Close, and runs the test again", async () => {
     const post: jest.Spied<typeof API.post> = jest
       .spyOn(API, "post")
-      .mockResolvedValue({ data: { ...PASS } });
+      .mockResolvedValue(testAnswer(PASS));
     const onClose: MockFunction = getJestMockFunction();
 
     await act(async () => {

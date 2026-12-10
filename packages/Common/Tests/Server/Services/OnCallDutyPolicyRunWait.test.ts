@@ -230,7 +230,10 @@ function stub(options?: {
   };
 }
 
-function feedTexts(spy: jest.SpyInstance): Array<string> {
+// A spy on one of the feed writers, whichever: feedTexts reads only what each call was given.
+type FeedSpy = jest.SpiedFunction<(...args: Array<never>) => unknown>;
+
+function feedTexts(spy: FeedSpy): Array<string> {
   return spy.mock.calls.map((call: Array<unknown>): string => {
     return (call[0] as { feedInfoInMarkdown: string }).feedInfoInMarkdown;
   });
@@ -261,7 +264,9 @@ describe("executePolicy with a moment to start paging", () => {
   }
 
   test("later than now, creates the run waiting, with the moment and what it says", async () => {
-    const create: jest.SpyInstance = stubCreate();
+    const create: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.create
+    > = stubCreate();
     const pagingStartsAt: Date = new Date(Date.now() + 7 * HOUR);
 
     await OnCallDutyPolicyService.executePolicy(POLICY_ID, {
@@ -282,7 +287,9 @@ describe("executePolicy with a moment to start paging", () => {
   });
 
   test("now or earlier, pages straight away, as every run did before", async () => {
-    const create: jest.SpyInstance = stubCreate();
+    const create: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.create
+    > = stubCreate();
 
     await OnCallDutyPolicyService.executePolicy(POLICY_ID, {
       triggeredByAlertId: ALERT_ID,
@@ -460,7 +467,7 @@ describe("a run created waiting", () => {
         }),
       );
 
-      expect(feedTexts(stubs[feed] as jest.SpyInstance)).toEqual([
+      expect(feedTexts(stubs[feed])).toEqual([
         expect.stringContaining("is not paging yet."),
       ]);
       expect(stubs.alertFeed).not.toHaveBeenCalled();
@@ -936,7 +943,9 @@ describe("a run OneUptime AI holds", () => {
   }
 
   test("is created waiting, marked Holding, saying it waits for OneUptime AI", async () => {
-    const create: jest.SpyInstance = stubCreate();
+    const create: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.create
+    > = stubCreate();
     const pagingStartsAt: Date = new Date(Date.now() + 10 * 60 * 1000);
 
     await OnCallDutyPolicyService.executePolicy(POLICY_ID, {
@@ -956,7 +965,9 @@ describe("a run OneUptime AI holds", () => {
   });
 
   test("a working-hours wait is no AI hold", async () => {
-    const create: jest.SpyInstance = stubCreate();
+    const create: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.create
+    > = stubCreate();
 
     await OnCallDutyPolicyService.executePolicy(POLICY_ID, {
       triggeredByAlertId: ALERT_ID,
@@ -972,7 +983,9 @@ describe("a run OneUptime AI holds", () => {
   });
 
   test("whose moment is already past pages at once, holding nothing", async () => {
-    const create: jest.SpyInstance = stubCreate();
+    const create: jest.Spied<
+      typeof OnCallDutyPolicyExecutionLogService.create
+    > = stubCreate();
 
     await OnCallDutyPolicyService.executePolicy(POLICY_ID, {
       triggeredByIncidentId: ALERT_ID,

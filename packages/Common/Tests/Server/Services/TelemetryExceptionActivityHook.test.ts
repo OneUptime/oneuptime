@@ -348,10 +348,16 @@ describe("updates through the service record their activity", () => {
     ).mockRestore();
 
     jest
-      .spyOn(TelemetryExceptionService, "_findBy")
-      .mockImplementation((async () => {
+      .spyOn(
+        // Private: jest.spyOn names public methods, so through a view typed as it is.
+        TelemetryExceptionService as unknown as {
+          _findBy: (typeof TelemetryExceptionService)["_findBy"];
+        },
+        "_findBy",
+      )
+      .mockImplementation(async (): Promise<Array<TelemetryException>> => {
         return rowsBefore;
-      }) as never);
+      });
 
     updateMock = getJestMockFunction();
     updateMock.mockImplementation(() => {

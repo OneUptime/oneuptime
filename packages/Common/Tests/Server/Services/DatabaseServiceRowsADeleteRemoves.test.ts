@@ -413,10 +413,12 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
   let rowsTheCallerMayDelete: Array<StatusPageSubscriber>;
   let rowsReadAgain: Array<StatusPageSubscriber>;
   let findBy: jest.Spied<typeof service.findBy>;
-  let findRowsCallerMayDelete: jest.Spied<typeof service._findBy>;
-  let deleteQueryPermission: jest.Spied<
-    typeof ModelPermission.checkDeleteQueryPermission
-  >;
+  let findRowsCallerMayDelete: jest.Spied<ServiceWithDeleteHook["_findBy"]>;
+  /*
+   * The permission check is stood in with the query it was given and a
+   * marker no Query<Model> has: the untyped getJestSpyOn stands it in.
+   */
+  let deleteQueryPermission: ReturnType<typeof getJestSpyOn>;
 
   function callerRows(): RowsADeleteRemoves {
     return service as unknown as RowsADeleteRemoves;
@@ -434,16 +436,21 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - the rows the caller may 
     rowsTheCallerMayDelete = [row(ROW_A), row(ROW_B)];
     rowsReadAgain = [row(ROW_A), row(ROW_B)];
 
-    deleteQueryPermission = jest
-      .spyOn(ModelPermission, "checkDeleteQueryPermission")
-      .mockImplementation(
-        async (_modelType: unknown, query: unknown): Promise<unknown> => {
-          return { ...(query as JSONObject), labelsTheCallerMayDelete: true };
-        },
-      );
+    deleteQueryPermission = getJestSpyOn(
+      ModelPermission,
+      "checkDeleteQueryPermission",
+    ).mockImplementation(
+      async (_modelType: unknown, query: unknown): Promise<unknown> => {
+        return { ...(query as JSONObject), labelsTheCallerMayDelete: true };
+      },
+    );
 
+    // _findBy is private: spied through a view of it, typed as it is.
     findRowsCallerMayDelete = jest
-      .spyOn(service, "_findBy")
+      .spyOn(
+        service as unknown as { _findBy: ServiceWithDeleteHook["_findBy"] },
+        "_findBy",
+      )
       .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsTheCallerMayDelete;
       });
@@ -849,10 +856,13 @@ describe("DatabaseService.findRowsAndHoldDeleteToThem - a hard delete", () => {
 
   it("reads the rows deleted before as well, and holds the purge to every row read", async () => {
     const service: ReadsRowsItRemoves = new ReadsRowsItRemoves();
-    const rawRead: jest.SpyInstance = getJestSpyOn(
-      service as unknown as { _findBy: () => Promise<unknown> },
-      "_findBy",
-    ).mockResolvedValue([row(ROW_A), row(ROW_B)] as never);
+    // _findBy is private: spied through a view of it, typed as it is.
+    const rawRead: jest.Spied<ReadsRowsItRemoves["_findBy"]> = jest
+      .spyOn(
+        service as unknown as { _findBy: ReadsRowsItRemoves["_findBy"] },
+        "_findBy",
+      )
+      .mockResolvedValue([row(ROW_A), row(ROW_B)]);
     const findBy: jest.Spied<typeof service.findBy> = jest.spyOn(
       service,
       "findBy",

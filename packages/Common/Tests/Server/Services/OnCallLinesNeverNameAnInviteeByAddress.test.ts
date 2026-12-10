@@ -352,14 +352,26 @@ async function takeOffRule(userId: ObjectID): Promise<void> {
 const FROM: Date = new Date("2026-11-23T09:00:00.000Z");
 const UNTIL: Date = new Date("2026-11-27T17:00:00.000Z");
 
+/*
+ * The override service's steps the suite stands in are private, and
+ * jest.spyOn names only public methods: their spies go through this view of
+ * them, each typed as it is declared.
+ */
+interface OverrideServiceSteps {
+  refreshRostersForOverrideUser: (typeof OnCallDutyPolicyUserOverrideService)["refreshRostersForOverrideUser"];
+  propagateShiftChangeForOverrides: (typeof OnCallDutyPolicyUserOverrideService)["propagateShiftChangeForOverrides"];
+  checkTeamAccess: (typeof OnCallDutyPolicyUserOverrideService)["checkTeamAccess"];
+}
+
+const overrideServiceSteps: OverrideServiceSteps =
+  OnCallDutyPolicyUserOverrideService as unknown as OverrideServiceSteps;
+
 function stubOverrideRosters(): void {
   for (const method of [
     "refreshRostersForOverrideUser",
     "propagateShiftChangeForOverrides",
-  ]) {
-    jest
-      .spyOn(OnCallDutyPolicyUserOverrideService as never, method as never)
-      .mockResolvedValue(undefined as never);
+  ] as const) {
+    jest.spyOn(overrideServiceSteps, method).mockResolvedValue(undefined);
   }
 }
 
@@ -442,8 +454,8 @@ async function removeOverride(away: ObjectID): Promise<void> {
     .mockResolvedValue([override] as never);
   // The team rule is not what this is about.
   jest
-    .spyOn(OnCallDutyPolicyUserOverrideService, "checkTeamAccess")
-    .mockResolvedValue(undefined as never);
+    .spyOn(overrideServiceSteps, "checkTeamAccess")
+    .mockResolvedValue(undefined);
 
   await (
     OnCallDutyPolicyUserOverrideService as unknown as {

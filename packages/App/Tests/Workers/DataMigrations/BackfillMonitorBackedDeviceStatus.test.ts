@@ -3,6 +3,7 @@ import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceMonitoringMethod from "Common/Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
+import FindBy from "Common/Server/Types/Database/FindBy";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import logger from "Common/Server/Utils/Logger";
@@ -89,13 +90,13 @@ describe("BackfillMonitorBackedDeviceStatus", () => {
     await migration.migrate();
 
     expect(deviceService.findBy).toHaveBeenCalledTimes(1);
-    const findArgs: JSONObject = deviceService.findBy.mock
-      .calls[0]![0] as JSONObject;
+    const findArgs: FindBy<NetworkDevice> =
+      deviceService.findBy.mock.calls[0]![0];
 
-    expect((findArgs["query"] as JSONObject)["monitorId"]).toBeDefined();
-    expect((findArgs["props"] as JSONObject)["isRoot"]).toBe(true);
-    expect(findArgs["limit"]).toBe(LIMIT_MAX);
-    expect(findArgs["skip"]).toBe(0);
+    expect(findArgs.query.monitorId).toBeDefined();
+    expect(findArgs.props.isRoot).toBe(true);
+    expect(findArgs.limit).toBe(LIMIT_MAX);
+    expect(findArgs.skip).toBe(0);
   });
 
   /*

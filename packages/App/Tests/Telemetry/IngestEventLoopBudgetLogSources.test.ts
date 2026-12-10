@@ -56,7 +56,7 @@ import ServiceType from "Common/Types/Telemetry/ServiceType";
  * ---------------------------------------------------------------------------
  */
 
-type ServiceMethods = Record<string, unknown>;
+type ServiceMethods = Record<string, (...args: Array<unknown>) => unknown>;
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const SERVICE_ID: ObjectID = ObjectID.generate();
@@ -128,13 +128,13 @@ function eachMessageTakes(owner: unknown, method: string, ms: number): void {
     methods[method] as (...args: Array<unknown>) => unknown
   ).bind(owner);
 
-  jest.spyOn(methods as never, method as never).mockImplementation(((
-    ...args: Array<unknown>
-  ): unknown => {
-    messageStartsAt.push(fakeNow);
-    fakeNow += ms;
-    return real(...args);
-  }) as never);
+  jest
+    .spyOn(methods, method)
+    .mockImplementation((...args: Array<unknown>): unknown => {
+      messageStartsAt.push(fakeNow);
+      fakeNow += ms;
+      return real(...args);
+    });
 }
 
 function longestStretch(): number {

@@ -5,6 +5,7 @@ import StatusPagePrivateUserService from "../../../Server/Services/StatusPagePri
 import StatusPageService from "../../../Server/Services/StatusPageService";
 import StatusPageSubscriberService from "../../../Server/Services/StatusPageSubscriberService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
@@ -622,8 +623,7 @@ describe("a change of a subscriber", () => {
     await hooks.onBeforeUpdate(change({ subscriberEmail: "b@acme.com" }));
 
     expect(pagesForUpdate).toHaveBeenCalledTimes(1);
-    const read: { select: JSONObject; props: JSONObject } = pagesForUpdate.mock
-      .calls[0]![0] as { select: JSONObject; props: JSONObject };
+    const read: FindBy<StatusPage> = pagesForUpdate.mock.calls[0]![0];
     expect(read.select).toEqual({
       _id: true,
       limitSubscribersToPrivateUsers: true,

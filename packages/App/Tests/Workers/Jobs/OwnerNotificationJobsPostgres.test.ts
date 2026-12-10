@@ -4,6 +4,19 @@ import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import Project from "Common/Models/DatabaseModels/Project";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderRule";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
+import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
+import ScheduledMaintenanceStateTimeline from "Common/Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
+import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import StatusPageOwnerTeam from "Common/Models/DatabaseModels/StatusPageOwnerTeam";
+import FindBy from "Common/Server/Types/Database/FindBy";
+import URL from "Common/Types/API/URL";
+import { MarkdownText, mdText } from "Common/Utils/Markdown/FeedMarkdown";
 import User from "Common/Models/DatabaseModels/User";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import OneUptimeDate from "Common/Types/Date";
@@ -380,28 +393,32 @@ function feedLineByUserMarkdown(owner: User): string {
   return `- Owner ${owner.id!.toString()}\n`;
 }
 
-// The record the other resources' cases tell of, as the job reads it.
-function plain(fields: Record<string, unknown>): Record<string, unknown> {
-  const id: ObjectID | undefined = fields["id"] as ObjectID | undefined;
-  return { ...(id ? { _id: id.toString() } : {}), ...fields };
+// A record as the job reads it: the model, with these columns and relations.
+function record<TModel extends DatabaseBaseModel>(
+  model: TModel,
+  fields: Partial<TModel>,
+): TModel {
+  return Object.assign(model, fields);
 }
 
-function scheduledMaintenance(): Record<string, unknown> {
-  return plain({
-    id: world.incidentId,
+function acme(): Project {
+  return record(new Project(), { name: "Acme" });
+}
+
+function scheduledMaintenance(): ScheduledMaintenance {
+  return record(new ScheduledMaintenance(world.incidentId), {
     projectId: PROJECT_ID,
-    project: { name: "Acme" },
+    project: acme(),
     title: "Database upgrade",
     description: "Postgres 16",
     scheduledMaintenanceNumber: 4,
   });
 }
 
-function monitor(): Record<string, unknown> {
-  return plain({
-    id: world.incidentId,
+function monitor(): Monitor {
+  return record(new Monitor(world.incidentId), {
     projectId: PROJECT_ID,
-    project: { name: "Acme" },
+    project: acme(),
     name: "Checkout API",
     description: "The checkout endpoint",
   });
@@ -450,8 +467,10 @@ function timeline(): IncidentStateTimeline {
  * one later, counted - is the take, one compare-and-set only the first run
  * to make it wins; taking the reminders away is not.
  */
-async function reminderMove(data: { data: JSONObject }): Promise<boolean> {
-  if (data.data["nextReminderNotificationAt"] === null) {
+async function reminderMove(data: {
+  data: { nextReminderNotificationAt?: unknown };
+}): Promise<boolean> {
+  if (data.data.nextReminderNotificationAt === null) {
     return true;
   }
 
@@ -572,9 +591,9 @@ const CASES: Array<JobCase> = [
         .mockImplementation(reminderMove);
       jest
         .mocked(IncidentReminderRuleService.findMatchingRule)
-        .mockResolvedValue({
-          reminderIntervalInMinutes: 30,
-        });
+        .mockResolvedValue(
+          record(new IncidentReminderRule(), { reminderIntervalInMinutes: 30 }),
+        );
     },
   },
   {
@@ -587,14 +606,15 @@ const CASES: Array<JobCase> = [
     },
     feedLineOf: feedLineByUserMarkdown,
     arrange: (): void => {
-      const stateChange: () => Record<string, unknown> = () => {
-        return plain({
-          id: world.eventId,
+      const stateChange: () => ScheduledMaintenanceStateTimeline = () => {
+        return record(new ScheduledMaintenanceStateTimeline(world.eventId), {
           projectId: PROJECT_ID,
-          project: { name: "Acme" },
+          project: acme(),
           scheduledMaintenanceId: world.incidentId,
           scheduledMaintenance: scheduledMaintenance(),
-          scheduledMaintenanceState: { name: "Completed" },
+          scheduledMaintenanceState: record(new ScheduledMaintenanceState(), {
+            name: "Completed",
+          }),
           createdAt: START,
           startsAt: START,
         });
@@ -627,7 +647,9 @@ const CASES: Array<JobCase> = [
         .mocked(
           ScheduledMaintenanceService.getScheduledMaintenanceLinkInDashboard,
         )
-        .mockResolvedValue("https://oneuptime.test/scheduled-maintenance");
+        .mockResolvedValue(
+          URL.fromString("https://oneuptime.test/scheduled-maintenance"),
+        );
       jest
         .mocked(
           ScheduledMaintenanceFeedService.createScheduledMaintenanceFeedItem,
@@ -641,13 +663,12 @@ const CASES: Array<JobCase> = [
     kind: OwnerNotificationKind.MonitorStatusChanged,
     eventIdIsTheIncident: false,
     arrange: (): void => {
-      const statusChange: () => Record<string, unknown> = () => {
-        return plain({
-          id: world.eventId,
+      const statusChange: () => MonitorStatusTimeline = () => {
+        return record(new MonitorStatusTimeline(world.eventId), {
           projectId: PROJECT_ID,
-          project: { name: "Acme" },
+          project: acme(),
           monitorId: world.incidentId,
-          monitorStatus: { name: "Offline" },
+          monitorStatus: record(new MonitorStatus(), { name: "Offline" }),
           createdAt: START,
           rootCause: "Connection refused",
         });
@@ -682,7 +703,7 @@ const CASES: Array<JobCase> = [
       });
       jest
         .mocked(MonitorService.getMonitorLinkInDashboard)
-        .mockResolvedValue("https://oneuptime.test/monitor");
+        .mockResolvedValue(URL.fromString("https://oneuptime.test/monitor"));
       jest.mocked(MonitorService.getMonitorDestinationInfo).mockReturnValue({
         monitorDestination: "",
         requestType: "",
@@ -707,8 +728,7 @@ const CASES: Array<JobCase> = [
           return world.isTaken
             ? []
             : [
-                plain({
-                  id: world.eventId,
+                record(new StatusPageOwnerTeam(world.eventId), {
                   statusPageId: world.incidentId,
                   teamId: teamId,
                 }),
@@ -733,17 +753,18 @@ const CASES: Array<JobCase> = [
       jest
         .mocked(StatusPageService.findOneById)
         .mockImplementation(async () => {
-          return plain({
-            id: world.incidentId,
+          return record(new StatusPage(world.incidentId), {
             projectId: PROJECT_ID,
-            project: { name: "Acme" },
+            project: acme(),
             name: "Acme Status",
             description: "How Acme is doing",
           });
         });
       jest
         .mocked(StatusPageService.getStatusPageLinkInDashboard)
-        .mockResolvedValue("https://oneuptime.test/status-page");
+        .mockResolvedValue(
+          URL.fromString("https://oneuptime.test/status-page"),
+        );
     },
   },
 ];
@@ -942,7 +963,7 @@ describePostgres("the owner notification jobs, against Postgres", () => {
       });
       jest
         .mocked(IncidentService.getIncidentLinkInDashboard)
-        .mockResolvedValue("https://oneuptime.test/incident");
+        .mockResolvedValue(URL.fromString("https://oneuptime.test/incident"));
       jest
         .mocked(IncidentService.getIncidentIdentifiedDate)
         .mockResolvedValue(START);
@@ -953,14 +974,16 @@ describePostgres("the owner notification jobs, against Postgres", () => {
       jest.mocked(ProjectService.getOwners).mockResolvedValue([]);
       jest
         .mocked(UserService.findBy)
-        .mockImplementation(async (data: { query: JSONObject }) => {
+        .mockImplementation(async (data: FindBy<User>) => {
           return usersNamedBy(world.owners, data.query);
         });
       jest
         .mocked(UserService.getUserMarkdownString)
-        .mockImplementation(async (data: { userId: ObjectID }) => {
-          return `Owner ${data.userId.toString()}`;
-        });
+        .mockImplementation(
+          async (data: { userId: ObjectID }): Promise<MarkdownText> => {
+            return mdText`Owner ${data.userId.toString()}`;
+          },
+        );
       jest
         .mocked(IncidentFeedService.createIncidentFeedItem)
         .mockResolvedValue(undefined);

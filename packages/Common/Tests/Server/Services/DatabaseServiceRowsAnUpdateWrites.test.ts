@@ -1,4 +1,5 @@
 import DatabaseService from "../../../Server/Services/DatabaseService";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import Query from "../../../Server/Types/Database/Query";
@@ -418,7 +419,7 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
   let rowsTheCallerMayWrite: Array<StatusPageSubscriber>;
   let rowsReadAgain: Array<StatusPageSubscriber>;
   let findBy: jest.Spied<typeof service.findBy>;
-  let findRowsCallerMayWrite: jest.Spied<typeof service._findBy>;
+  let findRowsCallerMayWrite: jest.Spied<ServiceWithUpdateHook["_findBy"]>;
 
   function callerRows(): RowsTheCallerMayWrite {
     return service as unknown as RowsTheCallerMayWrite;
@@ -452,8 +453,12 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
       },
     );
 
+    // _findBy is private: spied through a view of it, typed as it is.
     findRowsCallerMayWrite = jest
-      .spyOn(service, "_findBy")
+      .spyOn(
+        service as unknown as { _findBy: ServiceWithUpdateHook["_findBy"] },
+        "_findBy",
+      )
       .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
         return rowsTheCallerMayWrite;
       });
@@ -603,15 +608,17 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
     ];
 
     findBy.mockImplementation(
-      async (read: {
-        query: JSONObject;
-        limit: number;
-      }): Promise<Array<StatusPageSubscriber>> => {
+      async (
+        read: FindBy<StatusPageSubscriber>,
+      ): Promise<Array<StatusPageSubscriber>> => {
         return pool
           .filter((each: StatusPageSubscriber): boolean => {
-            return meetsCondition(read.query["_id"], each._id);
+            return meetsCondition(read.query._id, each._id);
           })
-          .slice(0, read.limit);
+          .slice(
+            0,
+            typeof read.limit === "number" ? read.limit : read.limit.toNumber(),
+          );
       },
     );
 
@@ -755,15 +762,24 @@ describe("DatabaseService.findRowsAndHoldUpdateToThem - the rows the caller may 
     const checked: RowsTheCallerMayWrite =
       checkedService as unknown as RowsTheCallerMayWrite;
 
-    const updatableQuery: jest.SpyInstance =
-      ModelPermission.getUpdatableQuery as unknown as jest.SpyInstance;
+    // The spy beforeEach put on it.
+    const updatableQuery: jest.MockedFunction<
+      typeof ModelPermission.getUpdatableQuery
+    > = jest.mocked(ModelPermission.getUpdatableQuery);
     updatableQuery.mockClear();
 
-    const readsCallerMayWrite: jest.Spied<typeof checkedService._findBy> = jest
-      .spyOn(checkedService, "_findBy")
-      .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
-        return rowsTheCallerMayWrite;
-      });
+    // _findBy is private: spied through a view of it, typed as it is.
+    const readsCallerMayWrite: jest.Spied<ServiceWithUniqueCheck["_findBy"]> =
+      jest
+        .spyOn(
+          checkedService as unknown as {
+            _findBy: ServiceWithUniqueCheck["_findBy"];
+          },
+          "_findBy",
+        )
+        .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
+          return rowsTheCallerMayWrite;
+        });
     const readsAgain: jest.Spied<typeof checkedService.findBy> = jest
       .spyOn(checkedService, "findBy")
       .mockImplementation(async (): Promise<Array<StatusPageSubscriber>> => {
@@ -1931,10 +1947,13 @@ describe("DatabaseService.findOneRowAndHoldUpdateToIt", () => {
     findBy = jest
       .spyOn(service, "findBy")
       .mockImplementation(
-        async (read: {
-          limit: number;
-        }): Promise<Array<StatusPageSubscriber>> => {
-          return rowsRead.slice(0, read.limit);
+        async (
+          read: FindBy<StatusPageSubscriber>,
+        ): Promise<Array<StatusPageSubscriber>> => {
+          return rowsRead.slice(
+            0,
+            typeof read.limit === "number" ? read.limit : read.limit.toNumber(),
+          );
         },
       );
   });

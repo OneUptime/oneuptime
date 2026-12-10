@@ -101,6 +101,8 @@ import {
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 
 interface CapturedAction {
   title: string;
@@ -161,7 +163,9 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({});
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 });
 
 afterEach(() => {

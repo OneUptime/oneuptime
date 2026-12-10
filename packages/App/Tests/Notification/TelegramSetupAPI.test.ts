@@ -1,6 +1,7 @@
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import TelegramVerificationToken from "Common/Server/Utils/TelegramVerificationToken";
 import Response from "Common/Server/Utils/Response";
 import API from "Common/Utils/API";
@@ -165,6 +166,15 @@ const responseMock: { sendJsonObjectResponse: jest.Mock } =
 const getTelegramConfigMock: jest.MockedFunction<typeof getTelegramConfig> =
   jest.mocked(getTelegramConfig);
 
+// The global config row, holding the Telegram settings given.
+function globalConfigWith(settings: {
+  telegramBotToken?: string;
+  telegramPollForUpdates?: boolean;
+  telegramWebhookSecretToken?: string;
+}): GlobalConfig {
+  return Object.assign(new GlobalConfig(), settings);
+}
+
 describe("Telegram setup endpoints & Bot API helpers", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -313,8 +323,8 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
           new HTTPResponse<JSONObject>(200, { ok: true, result: true }, {}),
         );
 
-      globalConfigService.findOneBy.mockResolvedValue({});
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.findOneBy.mockResolvedValue(globalConfigWith({}));
+      globalConfigService.updateOneById.mockResolvedValue(1);
 
       const { handler } = getPostRoute("/connect");
       const req: ExpressRequest = createReq({ botToken: VALID_BOT_TOKEN });
@@ -368,12 +378,14 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
         ),
       );
 
-      globalConfigService.findOneBy.mockResolvedValue({
-        telegramBotToken: VALID_BOT_TOKEN,
-        telegramPollForUpdates: false,
-        telegramWebhookSecretToken: VALID_SECRET,
-      });
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.findOneBy.mockResolvedValue(
+        globalConfigWith({
+          telegramBotToken: VALID_BOT_TOKEN,
+          telegramPollForUpdates: false,
+          telegramWebhookSecretToken: VALID_SECRET,
+        }),
+      );
+      globalConfigService.updateOneById.mockResolvedValue(1);
 
       const { handler } = getPostRoute("/connect");
       const req: ExpressRequest = createReq({ botToken: VALID_BOT_TOKEN });
@@ -396,12 +408,14 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
 
   describe("POST /register-webhook", () => {
     test("mints a strong secret, saves it before setWebhook, registers with Telegram, and never returns the secret", async () => {
-      globalConfigService.findOneBy.mockResolvedValue({
-        telegramBotToken: VALID_BOT_TOKEN,
-        telegramPollForUpdates: true,
-        telegramWebhookSecretToken: "",
-      });
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.findOneBy.mockResolvedValue(
+        globalConfigWith({
+          telegramBotToken: VALID_BOT_TOKEN,
+          telegramPollForUpdates: true,
+          telegramWebhookSecretToken: "",
+        }),
+      );
+      globalConfigService.updateOneById.mockResolvedValue(1);
       apiMock.post.mockResolvedValueOnce(
         new HTTPResponse<JSONObject>(200, { ok: true, result: true }, {}),
       );
@@ -459,12 +473,14 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
     });
 
     test("rolls back settings when Telegram rejects setWebhook", async () => {
-      globalConfigService.findOneBy.mockResolvedValue({
-        telegramBotToken: VALID_BOT_TOKEN,
-        telegramPollForUpdates: true,
-        telegramWebhookSecretToken: "",
-      });
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.findOneBy.mockResolvedValue(
+        globalConfigWith({
+          telegramBotToken: VALID_BOT_TOKEN,
+          telegramPollForUpdates: true,
+          telegramWebhookSecretToken: "",
+        }),
+      );
+      globalConfigService.updateOneById.mockResolvedValue(1);
       apiMock.post.mockResolvedValueOnce(
         new HTTPErrorResponse(
           400,
@@ -497,7 +513,7 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
     });
 
     test("refuses when no bot token is configured", async () => {
-      globalConfigService.findOneBy.mockResolvedValue({});
+      globalConfigService.findOneBy.mockResolvedValue(globalConfigWith({}));
 
       const { handler } = getPostRoute("/register-webhook");
       const req: ExpressRequest = createReq({});

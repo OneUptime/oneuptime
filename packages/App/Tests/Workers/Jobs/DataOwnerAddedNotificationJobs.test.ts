@@ -145,7 +145,8 @@ import "../../../FeatureSet/Workers/Jobs/DataAssetOwners/SendOwnerAddedNotificat
 import "../../../FeatureSet/Workers/Jobs/DataPipelineOwners/SendOwnerAddedNotification";
 import "../../../FeatureSet/Workers/Jobs/DataStoreOwners/SendOwnerAddedNotification";
 
-type AnyMock = jest.Mock;
+// A record service's method as the tests stand it in: async, answering what a test says.
+type StandInMethod = (...args: Array<unknown>) => Promise<unknown>;
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "aaaaaaaa-0000-4000-8000-000000000001",
@@ -317,8 +318,13 @@ interface World {
 let world: World;
 let table: InMemoryOwnerNotificationDeliveries;
 
-function serviceOf(service: unknown): Record<string, AnyMock> {
-  return service as Record<string, AnyMock>;
+function serviceOf(service: unknown): Record<string, jest.Mock<StandInMethod>> {
+  return service as Record<string, jest.Mock<StandInMethod>>;
+}
+
+// A method of one of the real record services, stood in for by name.
+function standIn(service: unknown, method: string): jest.Spied<StandInMethod> {
+  return jest.spyOn(service as Record<string, StandInMethod>, method);
 }
 
 /*
@@ -335,33 +341,33 @@ function arrange(jobCase: JobCase): void {
     user: OWNER,
   } as unknown as JSONObject;
 
-  jest.spyOn(jobCase.teamService, "findBy").mockResolvedValue([] as never);
-  jest
-    .spyOn(jobCase.teamService, "compareAndSetColumnsByIdWithoutHooks")
-    .mockResolvedValue(true as never);
-  jest.spyOn(jobCase.userService, "findBy").mockImplementation((async () => {
+  standIn(jobCase.teamService, "findBy").mockResolvedValue([]);
+  standIn(
+    jobCase.teamService,
+    "compareAndSetColumnsByIdWithoutHooks",
+  ).mockResolvedValue(true);
+  standIn(jobCase.userService, "findBy").mockImplementation(async () => {
     return world.exists && !world.isTaken ? [ownerRow] : [];
-  }) as never);
-  jest
-    .spyOn(jobCase.userService, "compareAndSetColumnsByIdWithoutHooks")
-    .mockImplementation((async () => {
-      if (world.isTaken) {
-        return false;
-      }
+  });
+  standIn(
+    jobCase.userService,
+    "compareAndSetColumnsByIdWithoutHooks",
+  ).mockImplementation(async () => {
+    if (world.isTaken) {
+      return false;
+    }
 
-      world.isTaken = true;
-      world.takes++;
-      return true;
-    }) as never);
+    world.isTaken = true;
+    world.takes++;
+    return true;
+  });
 
-  jest
-    .spyOn(jobCase.recordService, "findOneById")
-    .mockImplementation((async () => {
-      return world.exists ? jobCase.record() : null;
-    }) as never);
-  jest.spyOn(jobCase.recordService, "findBy").mockImplementation((async () => {
+  standIn(jobCase.recordService, "findOneById").mockImplementation(async () => {
+    return world.exists ? jobCase.record() : null;
+  });
+  standIn(jobCase.recordService, "findBy").mockImplementation(async () => {
     return world.exists ? [jobCase.record()] : [];
-  }) as never);
+  });
 }
 
 async function runJob(jobCase: JobCase): Promise<void> {
@@ -431,9 +437,9 @@ describe.each(CASES)("the new owner of $title", (jobCase: JobCase) => {
     expect(sends()[0]!.eventType).toBe(jobCase.eventType);
 
     // The setting is made sure of before the send, for this event.
-    const ensure: AnyMock = jest.mocked(
-      UserNotificationSettingService.ensureSettingExistsForUser,
-    );
+    const ensure: jest.MockedFunction<
+      typeof UserNotificationSettingService.ensureSettingExistsForUser
+    > = jest.mocked(UserNotificationSettingService.ensureSettingExistsForUser);
     expect(ensure).toHaveBeenCalledTimes(1);
     expect(ensure.mock.calls[0]![0]).toEqual({
       userId: OWNER.id,

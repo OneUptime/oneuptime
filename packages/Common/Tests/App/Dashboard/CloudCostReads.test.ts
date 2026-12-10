@@ -9,11 +9,14 @@ import {
   CloudAccountCostSummary,
   CloudCostState,
 } from "../../../Types/Cloud/CloudCost";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
 import Timezone from "../../../Types/Timezone";
 import AggregationIntervalUtil from "../../../Types/BaseDatabase/AggregationIntervalUtil";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
+import API from "../../../UI/Utils/API/API";
 import {
   CloudCostPoint,
   CloudCostScope,
@@ -65,6 +68,17 @@ function summary(
     readAt: "2026-11-04T00:00:00.000Z",
     ...overrides,
   };
+}
+
+/*
+ * What the server answers an aggregate with, as its JSON carries it: each
+ * sum a string or null, each time a string. AnalyticsModelAPI.aggregate hands
+ * it on as it came, so the reads are spied on beneath it.
+ */
+function serverAnswers(body: JSONObject): void {
+  jest
+    .spyOn(API, "fetch")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, body, {}));
 }
 
 afterEach(() => {
@@ -213,14 +227,14 @@ describe("each day of the window", () => {
   });
 
   test("the trend is read summed by day, and filled", async () => {
-    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest
-      .spyOn(AnalyticsModelAPI, "aggregate")
-      .mockResolvedValue({
-        data: [
-          { timestamp: "2026-11-02T00:00:00.000Z", value: "12.5" },
-          { timestamp: "2026-11-04T00:00:00.000Z", value: null },
-        ],
-      });
+    serverAnswers({
+      data: [
+        { timestamp: "2026-11-02T00:00:00.000Z", value: "12.5" },
+        { timestamp: "2026-11-04T00:00:00.000Z", value: null },
+      ],
+    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      jest.spyOn(AnalyticsModelAPI, "aggregate");
 
     const trend: Array<CloudCostPoint> = await fetchCloudCostTrend(scope());
 
@@ -263,14 +277,14 @@ describe("where the money goes", () => {
   });
 
   test("the window summed once, grouped by the dimension asked for", async () => {
-    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest
-      .spyOn(AnalyticsModelAPI, "aggregate")
-      .mockResolvedValue({
-        data: [
-          { service: "Amazon EC2", value: 30 },
-          { service: "Amazon S3", value: 31 },
-        ],
-      });
+    serverAnswers({
+      data: [
+        { service: "Amazon EC2", value: 30 },
+        { service: "Amazon S3", value: 31 },
+      ],
+    });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> =
+      jest.spyOn(AnalyticsModelAPI, "aggregate");
 
     const shares: Array<CloudCostShare> = await fetchCloudCostShares({
       scope: scope(),

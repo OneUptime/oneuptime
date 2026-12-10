@@ -11,7 +11,12 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import * as React from "react";
 import CloudCost from "../../../Models/AnalyticsModels/CloudCost";
 import CloudCostRecommendation from "../../../Models/DatabaseModels/CloudCostRecommendation";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
+import AggregateModel from "../../../Types/BaseDatabase/AggregatedModel";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
+import { JSONValue } from "../../../Types/JSON";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import { CloudSavingKind } from "../../../Types/Cloud/CloudCost";
 import OneUptimeDate from "../../../Types/Date";
@@ -47,8 +52,19 @@ const AZURE_ID: string =
 const NOW: Date = new Date("2026-11-20T12:00:00.000Z");
 const MONTH_START: Date = new Date("2026-11-01T00:00:00.000Z");
 
-let monthRows: Array<Record<string, unknown>> = [];
-let thirtyDayRows: Array<Record<string, unknown>> = [];
+let monthRows: Array<AggregateModel> = [];
+let thirtyDayRows: Array<AggregateModel> = [];
+
+/*
+ * A row of a sum, as AnalyticsModelAPI.aggregate answers it. The card reads
+ * a row's currency and value, never its time: each is stamped NOW.
+ */
+function sumRow(columns: {
+  value: number;
+  [column: string]: JSONValue;
+}): AggregateModel {
+  return { ...columns, timestamp: NOW };
+}
 let recommendations: Array<CloudCostRecommendation> = [];
 let aggregateSpy: jest.Spied<typeof AnalyticsModelAPI.aggregate>;
 let listSpy: jest.Spied<typeof ModelAPI.getList>;
@@ -71,11 +87,11 @@ function recommendation(
 }
 
 beforeEach(() => {
-  monthRows = [{ currency: "EUR", value: 210.5 }];
+  monthRows = [sumRow({ currency: "EUR", value: 210.5 })];
   thirtyDayRows = [
-    { currency: "EUR", value: 380 },
+    sumRow({ currency: "EUR", value: 380 }),
     // A few cents billed in another currency is left out.
-    { currency: "USD", value: 0.4 },
+    sumRow({ currency: "USD", value: 0.4 }),
   ];
   recommendations = [recommendation()];
 
@@ -87,7 +103,7 @@ beforeEach(() => {
     .mockImplementation(
       async (request: {
         aggregateBy: AggregateBy<CloudCost>;
-      }): Promise<unknown> => {
+      }): Promise<AggregatedResult> => {
         const start: Date = request.aggregateBy.startTimestamp as Date;
         return {
           data:
@@ -99,7 +115,7 @@ beforeEach(() => {
     );
   listSpy = jest
     .spyOn(ModelAPI, "getList")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<ListResult<BaseModel>> => {
       return {
         data: recommendations,
         count: recommendations.length,
@@ -172,9 +188,9 @@ describe("what one resource costs", () => {
     });
 
     expect(cost).toMatchObject({ hasCosts: false, currency: "EUR" });
-    expect(aggregateSpy.mock.calls[0]![0].aggregateBy.query["resourceId"]).toBe(
-      "arn:aws:ec2:us-east-1:1:instance/i-0ABC",
-    );
+    expect(aggregateSpy.mock.calls[0]![0].aggregateBy.query).toMatchObject({
+      resourceId: "arn:aws:ec2:us-east-1:1:instance/i-0ABC",
+    });
   });
 
   test("no id to bill it under: no cost read at all", async () => {

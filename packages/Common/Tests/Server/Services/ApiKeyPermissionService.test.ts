@@ -387,22 +387,26 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
   });
 
   describe("invalidation", () => {
-    type PrimeCacheFunction = () => Promise<jest.SpyInstance>;
+    type PrimeCacheFunction = () => Promise<
+      jest.Spied<typeof ApiKeyPermissionService.findBy>
+    >;
 
-    const primeCache: PrimeCacheFunction =
-      async (): Promise<jest.SpyInstance> => {
-        const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
-          spyOnFindBy().mockResolvedValue([] as never);
-        await ApiKeyPermissionService.findPermissionsByApiKeyId(
-          apiKeyId,
-          projectId,
-        );
-        expect(findBy).toHaveBeenCalledTimes(1);
-        return findBy;
-      };
+    const primeCache: PrimeCacheFunction = async (): Promise<
+      jest.Spied<typeof ApiKeyPermissionService.findBy>
+    > => {
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        spyOnFindBy().mockResolvedValue([] as never);
+      await ApiKeyPermissionService.findPermissionsByApiKeyId(
+        apiKeyId,
+        projectId,
+      );
+      expect(findBy).toHaveBeenCalledTimes(1);
+      return findBy;
+    };
 
     test("clearCache() drops every cached entry", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       ApiKeyPermissionService.clearCache();
 
@@ -414,7 +418,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("creating a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       // The duplicate-permission check inside the hook must find nothing.
       getJestSpyOn(ApiKeyPermissionService, "findOneBy").mockResolvedValue(
@@ -442,7 +447,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("updating a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onBeforeUpdate({
         query: {},
@@ -464,7 +470,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("deleting a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onBeforeDelete({
         query: {},
@@ -489,7 +496,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful create clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onCreateSuccess(
         { createBy: {}, carryForward: null },
@@ -504,7 +512,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful update clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onUpdateSuccess(
         { updateBy: {}, carryForward: null },
@@ -519,7 +528,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful delete clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onDeleteSuccess(
         { deleteBy: {}, carryForward: null },
@@ -536,7 +546,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     test.each(["onCreateError", "onUpdateError", "onDeleteError"] as const)(
       "%s also clears after a write-path failure that may follow a partial commit",
       async (hookName: "onCreateError" | "onUpdateError" | "onDeleteError") => {
-        const findBy: jest.SpyInstance = await primeCache();
+        const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+          await primeCache();
         const error: Error = new Error("write failed");
 
         await expect(

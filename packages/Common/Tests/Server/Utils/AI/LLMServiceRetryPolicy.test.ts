@@ -20,16 +20,19 @@ import {
 import axios, {
   AxiosError,
   AxiosHeaders,
+  AxiosRequestConfig,
   AxiosResponse,
-  AxiosStatic,
 } from "axios";
 
 jest.mock("axios", () => {
   return Object.assign(jest.fn(), jest.requireActual("axios"));
 });
 
-const mockedAxios: jest.MockedFunction<AxiosStatic> =
-  axios as unknown as jest.MockedFunction<AxiosStatic>;
+// axios called with a request's config: the call the jest.fn above stands in for.
+type AxiosCall = (config: AxiosRequestConfig) => Promise<AxiosResponse>;
+
+const mockedAxios: jest.MockedFunction<AxiosCall> =
+  jest.mocked<AxiosCall>(axios);
 
 interface ProviderCase {
   name: string;

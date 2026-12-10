@@ -246,10 +246,16 @@ const deviceFindOneByMock: jest.MockedFunction<
 const currentPlanMock: jest.MockedFunction<
   typeof ProjectService.getCurrentPlan
 > = jest.mocked(ProjectService.getCurrentPlan);
-const semaphoreLockMock: jest.MockedFunction<typeof Semaphore.lock> =
-  jest.mocked(Semaphore.lock);
-const semaphoreReleaseMock: jest.MockedFunction<typeof Semaphore.release> =
-  jest.mocked(Semaphore.release);
+// The semaphore as these tests stand it in, with FAKE_MUTEX for Redis's mutex.
+type FakeLock = (
+  data: Parameters<typeof Semaphore.lock>[0],
+) => Promise<typeof FAKE_MUTEX>;
+type FakeRelease = (mutex: typeof FAKE_MUTEX) => Promise<void>;
+
+const semaphoreLockMock: jest.Mock<FakeLock> =
+  Semaphore.lock as unknown as jest.Mock<FakeLock>;
+const semaphoreReleaseMock: jest.Mock<FakeRelease> =
+  Semaphore.release as unknown as jest.Mock<FakeRelease>;
 
 /*
  * A query value the engine could have written. Understanding the raw

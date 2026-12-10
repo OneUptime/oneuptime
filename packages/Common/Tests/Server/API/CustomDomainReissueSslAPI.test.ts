@@ -487,7 +487,11 @@ describe("reissue-ssl with custom domains switched off", () => {
       const FreshAPI: new () => unknown = require(
         disabled.apiModulePath,
       ).default;
-      type FreshService = { reissueCert: unknown; findOneBy: unknown };
+      // The fresh service, as the test stands its reads and writes in.
+      type FreshService = {
+        reissueCert: (...args: Array<never>) => Promise<unknown>;
+        findOneBy: (...args: Array<never>) => Promise<unknown>;
+      };
       // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
       const freshService: FreshService = require(
         disabled.serviceModulePath,

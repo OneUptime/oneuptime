@@ -47,7 +47,10 @@ import UptimeUtil from "../../../Utils/Uptime/UptimeUtil";
 import UptimePrecision from "../../../Types/StatusPage/UptimePrecision";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
-type AnySpy = jest.SpyInstance;
+// A spy on whichever function: every jest.spyOn result is one, its calls read as the suite knows them.
+type AnySpy = jest.SpiedFunction<
+  (first: never, ...rest: Array<never>) => unknown
+>;
 
 interface MemberFlags {
   isArchived?: boolean | undefined;
@@ -298,10 +301,10 @@ describe("a monitor group's status leaves out monitors whose monitoring is off",
           monitorId: checkedB,
         }),
       ]);
-      const anySpy: AnySpy = jest.spyOn(
+      const anySpy: jest.Spied<typeof QueryHelper.any> = jest.spyOn(
         QueryHelper,
         "any",
-      ) as unknown as AnySpy;
+      );
       const row: MonitorStatusTimeline = new MonitorStatusTimeline();
       const timelines: AnySpy = spyOnTimelines([row]);
 
@@ -336,10 +339,10 @@ describe("a monitor group's status leaves out monitors whose monitoring is off",
           monitorId: second,
         }),
       ]);
-      const anySpy: AnySpy = jest.spyOn(
+      const anySpy: jest.Spied<typeof QueryHelper.any> = jest.spyOn(
         QueryHelper,
         "any",
-      ) as unknown as AnySpy;
+      );
       const row: MonitorStatusTimeline = new MonitorStatusTimeline();
       const timelines: AnySpy = spyOnTimelines([row]);
 
@@ -527,10 +530,10 @@ describe("a monitor group's status leaves out monitors whose monitoring is off",
         ]);
 
         // The database returns the rows of the monitors it is asked for.
-        const anySpy: AnySpy = jest.spyOn(
+        const anySpy: jest.Spied<typeof QueryHelper.any> = jest.spyOn(
           QueryHelper,
           "any",
-        ) as unknown as AnySpy;
+        );
         (
           jest.spyOn(
             MonitorStatusTimelineService,

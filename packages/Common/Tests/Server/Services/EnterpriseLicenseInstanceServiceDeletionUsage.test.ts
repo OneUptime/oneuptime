@@ -12,16 +12,35 @@ interface UsageLockRequest {
   fn: () => Promise<number>;
 }
 
+// The usage update the stand-in reads, as the instance service writes it.
+interface LicenseUsageUpdate {
+  data: Partial<{
+    currentUserCount: number;
+    userCountSource: import("../../../Types/EnterpriseLicense/EnterpriseLicenseUserCountSource").default;
+  }>;
+}
+
+// EnterpriseLicenseService's calls, as the stand-ins below answer them.
+type RunWithUsageAggregationLock = (
+  request: UsageLockRequest,
+) => Promise<number>;
+type FindLicenseById = (request: {
+  select: Record<string, boolean>;
+}) => Promise<
+  import("../../../Models/DatabaseModels/EnterpriseLicense").default | null
+>;
+type UpdateLicenseById = (request: LicenseUsageUpdate) => Promise<void>;
+
 interface EnterpriseLicenseServiceMock {
-  runWithUsageAggregationLock: jest.Mock;
-  findOneById: jest.Mock;
-  updateOneById: jest.Mock;
+  runWithUsageAggregationLock: jest.Mock<RunWithUsageAggregationLock>;
+  findOneById: jest.Mock<FindLicenseById>;
+  updateOneById: jest.Mock<UpdateLicenseById>;
 }
 
 const mockEnterpriseLicenseService: EnterpriseLicenseServiceMock = {
-  runWithUsageAggregationLock: jest.fn() as unknown as jest.Mock,
-  findOneById: jest.fn() as unknown as jest.Mock,
-  updateOneById: jest.fn() as unknown as jest.Mock,
+  runWithUsageAggregationLock: jest.fn<RunWithUsageAggregationLock>(),
+  findOneById: jest.fn<FindLicenseById>(),
+  updateOneById: jest.fn<UpdateLicenseById>(),
 };
 
 jest.mock("../../../Server/Services/EnterpriseLicenseService", () => {
@@ -34,6 +53,7 @@ jest.mock("../../../Server/Services/EnterpriseLicenseService", () => {
 import EnterpriseLicenseInstanceService from "../../../Server/Services/EnterpriseLicenseInstanceService";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import DeleteById from "../../../Server/Types/Database/DeleteById";
+import FindOneByID from "../../../Server/Types/Database/FindOneByID";
 import EnterpriseLicense from "../../../Models/DatabaseModels/EnterpriseLicense";
 import EnterpriseLicenseInstance from "../../../Models/DatabaseModels/EnterpriseLicenseInstance";
 import User from "../../../Models/DatabaseModels/User";
@@ -144,7 +164,7 @@ describe("EnterpriseLicenseInstanceService deletion usage reconciliation", () =>
     findOneByIdSpy = jest
       .spyOn(EnterpriseLicenseInstanceService, "findOneById")
       .mockImplementation(
-        async (request: { select?: Record<string, boolean> }) => {
+        async (request: FindOneByID<EnterpriseLicenseInstance>) => {
           if (request.select?.["enterpriseLicenseId"]) {
             operationEvents.push("instance:ownership-read");
           } else if (request.select?.["lastReportedAt"]) {

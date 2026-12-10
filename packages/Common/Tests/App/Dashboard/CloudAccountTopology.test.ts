@@ -4,8 +4,10 @@ import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
   CloudRelationshipKind,
@@ -912,36 +914,45 @@ describe("loading an account's topology", () => {
       { _id: INSTANCE.id },
     ];
 
+    // A page of rows: every row the loader asked for.
+    const page: (rows: Array<BaseModel>) => Promise<ListResult<BaseModel>> = (
+      pageRows: Array<BaseModel>,
+    ): Promise<ListResult<BaseModel>> => {
+      return Promise.resolve({
+        data: pageRows,
+        count: pageRows.length,
+        skip: 0,
+        limit: 10000,
+      });
+    };
+
     const getList: jest.Spied<typeof ModelAPI.getList> = jest
       .spyOn(ModelAPI, "getList")
-      .mockImplementation((request: { modelType: unknown }) => {
-        if (request.modelType === CloudResource) {
-          return Promise.resolve({
-            data: rows,
-            count: rows.length,
-            skip: 0,
-            limit: 10000,
-          });
-        }
+      .mockImplementation(
+        (request: { modelType: unknown }): Promise<ListResult<BaseModel>> => {
+          if (request.modelType === CloudResource) {
+            return page(rows);
+          }
 
-        if (request.modelType === IncidentState) {
-          return Promise.resolve({ data: [incidentState], count: 1 });
-        }
+          if (request.modelType === IncidentState) {
+            return page([incidentState]);
+          }
 
-        if (request.modelType === AlertState) {
-          return Promise.resolve({ data: [alertState], count: 1 });
-        }
+          if (request.modelType === AlertState) {
+            return page([alertState]);
+          }
 
-        if (request.modelType === Incident) {
-          return Promise.resolve({ data: [openIncident], count: 1 });
-        }
+          if (request.modelType === Incident) {
+            return page([openIncident]);
+          }
 
-        if (request.modelType === Alert) {
-          return Promise.resolve({ data: [], count: 0 });
-        }
+          if (request.modelType === Alert) {
+            return page([]);
+          }
 
-        return Promise.resolve({ data: [], count: 0 });
-      });
+          return page([]);
+        },
+      );
 
     const data: ResourceTopologyData = await loadCloudAccountTopology(
       new ObjectID(ACCOUNT_ROW_ID),

@@ -382,11 +382,16 @@ describe.each(STORED)(
     });
 
     test("an auto-import rule creates each device with its set's credentials, encrypted", async () => {
-      const engine: Record<string, unknown> =
-        NetworkDeviceAutoImportRuleEngineService as unknown as Record<
-          string,
-          unknown
-        >;
+      // The engine's private steps this pass stands in: spied through this view, each typed as it is.
+      type EngineSteps = {
+        loadEnabledRules: (typeof NetworkDeviceAutoImportRuleEngineService)["loadEnabledRules"];
+        improveDiscoveredDeviceNames: (typeof NetworkDeviceAutoImportRuleEngineService)["improveDiscoveredDeviceNames"];
+        recordDiscoveredDetails: (typeof NetworkDeviceAutoImportRuleEngineService)["recordDiscoveredDetails"];
+        stampScan: (typeof NetworkDeviceAutoImportRuleEngineService)["stampScan"];
+      };
+
+      const engine: EngineSteps =
+        NetworkDeviceAutoImportRuleEngineService as unknown as EngineSteps;
 
       const rule: NetworkDeviceAutoImportRule = Object.assign(
         new NetworkDeviceAutoImportRule(),

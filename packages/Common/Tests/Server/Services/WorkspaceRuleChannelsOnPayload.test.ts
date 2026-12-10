@@ -83,12 +83,17 @@ beforeEach(() => {
 
   jest
     .spyOn(
-      WorkspaceNotificationRuleService,
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      WorkspaceNotificationRuleService as unknown as {
+        getWorkspaceChannelsByNotificationFor: (typeof WorkspaceNotificationRuleService)["getWorkspaceChannelsByNotificationFor"];
+      },
       "getWorkspaceChannelsByNotificationFor",
     )
-    .mockImplementation((async () => {
-      return recordChannels;
-    }) as never);
+    .mockImplementation(
+      async (): Promise<Array<NotificationRuleWorkspaceChannel>> => {
+        return recordChannels;
+      },
+    );
 });
 
 afterEach(() => {

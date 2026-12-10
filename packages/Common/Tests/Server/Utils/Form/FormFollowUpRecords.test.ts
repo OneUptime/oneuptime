@@ -369,9 +369,15 @@ interface RecordList {
   type: FormTargetType;
   list: StateListType;
   // The service the list's states are read from.
-  stateService: unknown;
+  stateService:
+    | typeof IncidentStateService
+    | typeof AlertStateService
+    | typeof ScheduledMaintenanceStateService;
   // The service the record's state timeline is read from.
-  timelineService: unknown;
+  timelineService:
+    | typeof IncidentStateTimelineService
+    | typeof AlertStateTimelineService
+    | typeof ScheduledMaintenanceStateTimelineService;
   // The timeline's column of the record, and of the state.
   recordColumn: string;
   stateColumn: string;

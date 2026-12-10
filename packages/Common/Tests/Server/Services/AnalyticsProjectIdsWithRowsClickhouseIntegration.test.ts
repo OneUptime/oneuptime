@@ -276,8 +276,14 @@ integration(
       });
 
       for (const service of [LogService, MetricService]) {
+        // getDatabaseClient is private, and jest.spyOn names public methods only.
         jest
-          .spyOn(service, "getDatabaseClient")
+          .spyOn(
+            service as unknown as {
+              getDatabaseClient: (typeof service)["getDatabaseClient"];
+            },
+            "getDatabaseClient",
+          )
           .mockReturnValue(suiteClient as never);
       }
     });

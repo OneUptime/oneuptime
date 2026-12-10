@@ -68,6 +68,22 @@ class RecordingService extends DatabaseService<IncidentInternalNote> {
   }
 }
 
+// The steps of a create these cases make fail, as DatabaseService declares them.
+interface CreateSteps {
+  onBeforeCreateUniqueCheck: DatabaseService<IncidentInternalNote>["onBeforeCreateUniqueCheck"];
+  onCreatePermitted: DatabaseService<IncidentInternalNote>["onCreatePermitted"];
+  onCreateSuccess: DatabaseService<IncidentInternalNote>["onCreateSuccess"];
+  sanitizeCreateOrUpdate: DatabaseService<IncidentInternalNote>["sanitizeCreateOrUpdate"];
+  assertCreateWillInsert: DatabaseService<IncidentInternalNote>["assertCreateWillInsert"];
+  checkUniqueColumnBy: DatabaseService<IncidentInternalNote>["checkUniqueColumnBy"];
+  checkRequiredFields: DatabaseService<IncidentInternalNote>["checkRequiredFields"];
+}
+
+// A service's create steps, to spy on: they are protected or private, and jest.spyOn names public methods only.
+function stepsOf(service: DatabaseService<IncidentInternalNote>): CreateSteps {
+  return service as unknown as CreateSteps;
+}
+
 function note(): IncidentInternalNote {
   const internalNote: IncidentInternalNote = new IncidentInternalNote();
   internalNote.projectId = PROJECT_ID;
@@ -148,7 +164,7 @@ describe("a create's error hook", () => {
    * a create refused by any of them reaches onCreateError too. They used to
    * run outside the create's try.
    */
-  const REFUSALS: Array<[string, string, boolean]> = [
+  const REFUSALS: Array<[string, keyof CreateSteps, boolean]> = [
     // [what refuses, the method, whether it answers synchronously]
     ["the clash check after the hook", "onBeforeCreateUniqueCheck", false],
     ["the last hook before the write", "onCreatePermitted", false],
@@ -160,20 +176,22 @@ describe("a create's error hook", () => {
 
   test.each(REFUSALS)(
     "one refused by %s (%s) reaches onCreateError with what onBeforeCreate handed back",
-    async (_what: string, method: string, isSynchronous: boolean) => {
+    async (
+      _what: string,
+      method: keyof CreateSteps,
+      isSynchronous: boolean,
+    ) => {
       const refusal: BadDataException = new BadDataException(
         "This note clashes with another.",
       );
 
       if (isSynchronous) {
-        jest
-          .spyOn(service as never, method as never)
-          .mockImplementation((() => {
-            throw refusal;
-          }) as never);
+        jest.spyOn(stepsOf(service), method).mockImplementation((() => {
+          throw refusal;
+        }) as never);
       } else {
         jest
-          .spyOn(service as never, method as never)
+          .spyOn(stepsOf(service), method)
           .mockRejectedValue(refusal as never);
       }
 
@@ -188,7 +206,7 @@ describe("a create's error hook", () => {
 
   test("one whose success hook throws reaches onCreateError too: the hook may not have given back what it took", async () => {
     jest
-      .spyOn(service, "onCreateSuccess")
+      .spyOn(stepsOf(service), "onCreateSuccess")
       .mockRejectedValue(new Error("The feed could not be written") as never);
 
     const error: unknown = await rejectionOf(
@@ -461,16 +479,16 @@ describe("a create's one OnCreate", () => {
    * and onCreatePermitted is handed it too - not the create the hook handed
    * back for an early failure and the caller's for a late one.
    */
-  test.each([
+  test.each<[string, keyof CreateSteps]>([
     ["a unique-column check", "checkUniqueColumnBy"],
     ["the clash check after the hook", "onBeforeCreateUniqueCheck"],
   ])(
     "a create refused by %s, before onCreatePermitted, hands onCreateError the same create a late failure does",
-    async (_what: string, method: string) => {
+    async (_what: string, method: keyof CreateSteps) => {
       service.handsBackNewCreate = true;
 
       jest
-        .spyOn(service as never, method as never)
+        .spyOn(stepsOf(service), method)
         .mockRejectedValue(
           new BadDataException("This note clashes with another.") as never,
         );
@@ -498,7 +516,7 @@ describe("a create's one OnCreate", () => {
    * handed back the caller's create or one of its own, and whether the lock
    * is kept by the OnCreate or by the create it holds.
    */
-  const FAILURES: Array<[string, string | null, boolean]> = [
+  const FAILURES: Array<[string, keyof CreateSteps | null, boolean]> = [
     // [what fails, the method made to fail (null: the INSERT), synchronously]
     ["the INSERT", null, false],
     ["the serializing of the row", "sanitizeCreateOrUpdate", false],
@@ -516,7 +534,7 @@ describe("a create's one OnCreate", () => {
         "a create that fails at %s gives back every lock onCreatePermitted took, once",
         async (
           _failure: string,
-          method: string | null,
+          method: keyof CreateSteps | null,
           isSynchronous: boolean,
         ) => {
           service.handsBackNewCreate = handsBackNewCreate;
@@ -528,14 +546,12 @@ describe("a create's one OnCreate", () => {
           if (method === null) {
             saveFails = true;
           } else if (isSynchronous) {
-            jest
-              .spyOn(service as never, method as never)
-              .mockImplementation((() => {
-                throw failure;
-              }) as never);
+            jest.spyOn(stepsOf(service), method).mockImplementation((() => {
+              throw failure;
+            }) as never);
           } else {
             jest
-              .spyOn(service as never, method as never)
+              .spyOn(stepsOf(service), method)
               .mockRejectedValue(failure as never);
           }
 

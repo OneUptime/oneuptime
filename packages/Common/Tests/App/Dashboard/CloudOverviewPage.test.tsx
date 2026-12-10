@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import {
   afterEach,
   beforeEach,
@@ -252,7 +254,7 @@ beforeEach(() => {
       async (request: {
         modelType: unknown;
         query: Record<string, unknown>;
-      }): Promise<unknown> => {
+      }): Promise<ListResult<BaseModel>> => {
         if (request.modelType === CloudAccount) {
           if (accountsForTest instanceof Error) {
             throw accountsForTest;
@@ -667,7 +669,7 @@ describe("with accounts connected", () => {
       async (request: {
         modelType: unknown;
         query: Record<string, unknown>;
-      }): Promise<unknown> => {
+      }): Promise<ListResult<BaseModel>> => {
         if (request.modelType === CloudAccount) {
           return list([webAccount()]);
         }

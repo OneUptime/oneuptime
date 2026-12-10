@@ -241,6 +241,7 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { APIRequestOptions } from "../../../Utils/API";
 import {
   formatBytes,
   summarizeClickhouseCapacity,
@@ -298,7 +299,12 @@ const installPlugin: (key: PagePluginKey) => string = (
   return testId;
 };
 
-const apiGet: jest.MockedFunction<typeof API.get> = jest.mocked(API.get);
+// API.get as the pages call it: each endpoint answers with its own JSON.
+type ApiGet = (
+  ...args: Parameters<typeof API.get>
+) => ReturnType<typeof API.get>;
+
+const apiGet: jest.MockedFunction<ApiGet> = jest.mocked(API.get);
 
 interface GatedPage {
   label: string;
@@ -388,15 +394,13 @@ beforeEach(() => {
 
   apiGet.mockReset();
   apiGet.mockImplementation(
-    async (request: {
-      url: { toString: () => string };
-    }): Promise<{ data: JSONObject }> => {
+    async (request: APIRequestOptions): Promise<HTTPResponse<JSONObject>> => {
       // No background job failed in the last hour (#12932).
       if (isJobFailuresRequest(request)) {
-        return { data: NO_FAILED_JOBS };
+        return new HTTPResponse<JSONObject>(200, NO_FAILED_JOBS, {});
       }
 
-      return { data: CAPACITY };
+      return new HTTPResponse<JSONObject>(200, CAPACITY, {});
     },
   );
 });
@@ -693,13 +697,17 @@ describe("Health > Diagnostic Logs", () => {
     "loads this instance's recent log lines on either edition, in tabs for each source (Enterprise=%s)",
     async (isEnterprise: boolean) => {
       enterpriseEditionForTest = isEnterprise;
-      apiGet.mockImplementation(async (data: unknown): Promise<unknown> => {
-        const url: string = String(
-          (data as { url: { toString: () => string } }).url,
-        );
+      apiGet.mockImplementation(
+        async (data: APIRequestOptions): Promise<HTTPResponse<JSONObject>> => {
+          const url: string = String(data.url);
 
-        return { data: url.includes("/admin/health/logs") ? LOGS : CAPACITY };
-      });
+          return new HTTPResponse<JSONObject>(
+            200,
+            url.includes("/admin/health/logs") ? LOGS : CAPACITY,
+            {},
+          );
+        },
+      );
 
       render(<HealthLogs />);
 
@@ -855,15 +863,13 @@ describe("Health > Overview (the landing page)", () => {
 
   test("shows the capacity endpoint's error instead of numbers", async () => {
     apiGet.mockImplementation(
-      async (request: {
-        url: { toString: () => string };
-      }): Promise<{ data: JSONObject }> => {
+      async (request: APIRequestOptions): Promise<HTTPResponse<JSONObject>> => {
         /*
          * The background jobs that failed (#12932) are read: a card that
          * failed its read would say the same error, below the capacity's.
          */
         if (isJobFailuresRequest(request)) {
-          return { data: NO_FAILED_JOBS };
+          return new HTTPResponse<JSONObject>(200, NO_FAILED_JOBS, {});
         }
 
         throw new Error("ClickHouse capacity is unavailable");
@@ -896,8 +902,8 @@ describe("Health > Overview (the landing page)", () => {
   });
 
   test("says when ClickHouse cannot be reached", async () => {
-    apiGet.mockImplementation(async (): Promise<{ data: JSONObject }> => {
-      return { data: { connected: false } };
+    apiGet.mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
+      return new HTTPResponse<JSONObject>(200, { connected: false }, {});
     });
 
     render(<HealthLanding />);
@@ -1012,37 +1018,37 @@ describe("the landing page's findings", () => {
   const answerRoutes: (doctor: JSONObject | null) => void = (
     doctor: JSONObject | null,
   ): void => {
-    apiGet.mockImplementation(async (data: unknown): Promise<unknown> => {
-      const url: string = String(
-        (data as { url: { toString: () => string } }).url,
-      );
+    apiGet.mockImplementation(
+      async (data: APIRequestOptions): Promise<HTTPResponse<JSONObject>> => {
+        const url: string = String(data.url);
 
-      if (doctor && url.includes(INSTALLATION_HEALTH_API_ROUTE)) {
-        return new HTTPResponse<JSONObject>(200, doctor, {});
-      }
+        if (doctor && url.includes(INSTALLATION_HEALTH_API_ROUTE)) {
+          return new HTTPResponse<JSONObject>(200, doctor, {});
+        }
 
-      /*
-       * The landing page reads the background jobs that failed too
-       * (#12932): none did, so its card stays out of what is read here.
-       */
-      if (isJobFailuresRequest(data as { url: { toString: () => string } })) {
-        return { data: NO_FAILED_JOBS };
-      }
+        /*
+         * The landing page reads the background jobs that failed too
+         * (#12932): none did, so its card stays out of what is read here.
+         */
+        if (isJobFailuresRequest(data)) {
+          return new HTTPResponse<JSONObject>(200, NO_FAILED_JOBS, {});
+        }
 
-      if (url.includes(VISITOR_ADDRESSES_API_ROUTE)) {
-        return new HTTPResponse<JSONObject>(
-          200,
-          {
-            checked: true,
-            addresses: [{ address: "10.0.0.5", people: 4 }],
-            addressCount: 1,
-          },
-          {},
-        );
-      }
+        if (url.includes(VISITOR_ADDRESSES_API_ROUTE)) {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              checked: true,
+              addresses: [{ address: "10.0.0.5", people: 4 }],
+              addressCount: 1,
+            },
+            {},
+          );
+        }
 
-      return { data: CAPACITY };
-    });
+        return new HTTPResponse<JSONObject>(200, CAPACITY, {});
+      },
+    );
   };
 
   test("the visitor-address card steps aside while What needs attention lists the same, whose row says it", async () => {

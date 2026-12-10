@@ -148,7 +148,7 @@ describe("a BI tool's read state", () => {
   ): {
     updateTool: jest.Spied<typeof DataBiConnectionService.updateOneById>;
     create: jest.Spied<typeof DataDashboardService.create>;
-    powerBiRead: jest.SpyInstance;
+    powerBiRead: jest.Spied<typeof PowerBiConnector.read>;
     listTables: jest.Spied<typeof DataverseApi.prototype.listTables>;
   } {
     jest
@@ -158,11 +158,10 @@ describe("a BI tool's read state", () => {
       jest
         .spyOn(DataBiConnectionService, "updateOneById")
         .mockResolvedValue(undefined as never);
-    const powerBiRead: jest.SpyInstance = (read instanceof Error
-      ? jest.spyOn(PowerBiConnector, "read").mockRejectedValue(read)
-      : jest
-          .spyOn(PowerBiConnector, "read")
-          .mockResolvedValue(read)) as unknown as jest.SpyInstance;
+    const powerBiRead: jest.Spied<typeof PowerBiConnector.read> =
+      read instanceof Error
+        ? jest.spyOn(PowerBiConnector, "read").mockRejectedValue(read)
+        : jest.spyOn(PowerBiConnector, "read").mockResolvedValue(read);
     jest
       .spyOn(OpenLineageIngest, "readCatalog")
       .mockResolvedValue(projectCatalog);

@@ -103,6 +103,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   advance,
   resetTabVisibility,
@@ -186,10 +187,12 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = jest.spyOn(API, "post").mockResolvedValue({
-    data: { queued: true },
-  });
-  updateSpy = jest.spyOn(ModelAPI, "updateById").mockResolvedValue({});
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, { queued: true }, {}));
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
   // The connection as the list asks after a read it started: not read again yet.
   getItemSpy = jest
     .spyOn(ModelAPI, "getItem")
@@ -1238,16 +1241,20 @@ describe("its actions", () => {
   });
 
   test("Test opens a test of the saved connection, run at once", async () => {
-    postSpy.mockResolvedValue({
-      data: {
-        provider: "aws",
-        status: "pass",
-        message: "Signed in.",
-        resourceCount: 1,
-        resourceTypes: [{ type: "AWS::EC2::Instance", count: 1 }],
-        durationMs: 5,
-      },
-    });
+    postSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          provider: "aws",
+          status: "pass",
+          message: "Signed in.",
+          resourceCount: 1,
+          resourceTypes: [{ type: "AWS::EC2::Instance", count: 1 }],
+          durationMs: 5,
+        },
+        {},
+      ),
+    );
     renderTable();
 
     await act(async () => {

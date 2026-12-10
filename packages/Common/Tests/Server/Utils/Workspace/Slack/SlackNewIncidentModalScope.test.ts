@@ -947,7 +947,9 @@ describe("the New Scheduled Maintenance form is filled in as the member", (): vo
 describe("Execute On-Call Policy pickers ask first, then offer what the member may read", (): void => {
   interface PickerCase {
     name: string;
-    resourceService: { findOneBy: unknown };
+    resourceService: {
+      findOneBy: (...args: Array<never>) => Promise<unknown>;
+    };
     refusal: string;
     open: (id: string) => Promise<void>;
     // The form's submission, as it always was.

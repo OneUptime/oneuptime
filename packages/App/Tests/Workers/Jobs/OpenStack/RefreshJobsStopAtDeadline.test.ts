@@ -108,6 +108,8 @@ import TelemetryQueueService from "../../../../FeatureSet/Telemetry/Services/Que
 import { expectQueuedAsPlainJson } from "../../../Telemetry/Helpers/QueuedPlainJson";
 import OpenStackUsageRefresh from "Common/Server/Utils/OpenStack/OpenStackUsageRefresh";
 import OpenStackBudgetEvaluator from "Common/Server/Utils/OpenStack/OpenStackBudgetEvaluator";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import { OpenStackSpendSnapshot } from "Common/Types/OpenStack/OpenStackSpendSnapshot";
 import {
   REFRESH_OPENSTACK_CAPACITY_JOB_NAME,
   REFRESH_OPENSTACK_CAPACITY_TIME_LIMIT_MS,
@@ -141,25 +143,81 @@ const PROJECT_ID: ObjectID = new ObjectID(
   "9f000000-0000-4000-8000-000000000009",
 );
 
-function clouds(): Array<Record<string, unknown>> {
+// Clouds never read before: no capacity or spend snapshot, usage reading or price list.
+function clouds(): Array<OpenStackCloud> {
   // Not in id order, as Postgres may hand them back.
   return [CLOUD_IDS[2], CLOUD_IDS[0], CLOUD_IDS[3], CLOUD_IDS[1]].map(
-    (id: string | undefined, index: number): Record<string, unknown> => {
-      return {
-        _id: id,
-        projectId: PROJECT_ID,
-        name: `cloud-${index}`,
-        capacitySnapshot: null,
-        usageReadAt: null,
-        spendSnapshot: null,
-        priceList: null,
-      };
+    (id: string | undefined, index: number): OpenStackCloud => {
+      const cloud: OpenStackCloud = new OpenStackCloud();
+
+      if (id) {
+        cloud._id = id;
+      }
+
+      cloud.projectId = PROJECT_ID;
+      cloud.name = `cloud-${index}`;
+      return cloud;
     },
   );
 }
 
+// What a refresh of a cloud with nothing in it answers.
+const EMPTY_CAPACITY_SNAPSHOT: OpenStackCapacitySnapshot =
+  buildOpenStackCapacitySnapshot({
+    hosts: [],
+    flavors: [],
+    pools: [],
+    now: new Date("2026-11-10T00:00:00.000Z"),
+  });
+
+const EMPTY_SPEND_SNAPSHOT: OpenStackSpendSnapshot = {
+  readAt: "2026-11-10T00:00:00.000Z",
+  month: "2026-11",
+  currency: null,
+  source: "usage-only",
+  projectCount: 0,
+  projectsRatedByCloudKitty: 0,
+  cloudKittyReadAt: null,
+  projectsPartlyPriced: 0,
+  thisMonth: null,
+  lastMonth: null,
+  onCourseFor: null,
+  usage: {
+    instanceHours: 0,
+    shutOffInstanceHours: 0,
+    unknownFlavorHours: 0,
+    vcpuHours: 0,
+    memoryGbHours: 0,
+    volumeGbHours: 0,
+    floatingIpHours: 0,
+    imageGbHours: 0,
+    snapshotGbHours: 0,
+  },
+  lastMonthUsage: null,
+  comparison: null,
+  coverage: { firstReadAt: null, countedHours: 0, notCountedHours: 0 },
+  lastMonthCoverage: null,
+  byFlavor: [],
+  flavorCount: 0,
+  byVolumeType: [],
+  volumeTypeCount: 0,
+  domains: [],
+  domainCount: 0,
+  growers: [],
+  days: [],
+  months: [],
+  monthAtLastMidnight: null,
+  waste: null,
+  wasteReadAt: null,
+};
+
+// The call each cloud's work starts with, in either job.
+type RefreshMock =
+  | jest.MockedFunction<typeof OpenStackCapacityRefresh.refresh>
+  | jest.MockedFunction<typeof OpenStackUsageRefresh.refresh>;
+
 // The clouds a refresh was called for, in the order called.
-function cloudsRefreshed(refresh: jest.Mock): Array<string> {
+function cloudsRefreshed(refresh: RefreshMock): Array<string> {
   return refresh.mock.calls.map((call: Array<unknown>): string => {
     return (
       call[0] as { openStackCloudId: ObjectID }
@@ -172,16 +230,18 @@ beforeEach(() => {
   mockCursors.clear();
   cloudsMock.findBy.mockResolvedValue(clouds());
   capacityMock.refresh.mockResolvedValue({
-    snapshot: {},
+    snapshot: EMPTY_CAPACITY_SNAPSHOT,
     resourceMetrics: [],
   });
   capacityMock.save.mockResolvedValue(undefined);
   usageMock.refresh.mockResolvedValue({
     wasSaved: true,
-    snapshot: {},
+    snapshot: EMPTY_SPEND_SNAPSHOT,
     projects: [],
+    rowsWritten: 0,
   });
-  budgetsMock.evaluateCloud.mockResolvedValue(undefined);
+  // No budget to evaluate: the job reads nothing back from it.
+  budgetsMock.evaluateCloud.mockResolvedValue(0);
 });
 
 interface RefreshJob {
@@ -190,7 +250,9 @@ interface RefreshJob {
   periodInMs: number;
   timeLimitInMs: number;
   // The call each cloud's work starts with.
-  refresh: () => jest.Mock;
+  refresh: () => RefreshMock;
+  // Has that call run `before` for the cloud, then answer as for a cloud with nothing in it.
+  answer: (before: (openStackCloudId: ObjectID) => void) => void;
 }
 
 const JOBS: Array<RefreshJob> = [
@@ -199,8 +261,17 @@ const JOBS: Array<RefreshJob> = [
     schedule: EVERY_TWO_MINUTES,
     periodInMs: 2 * 60 * 1000,
     timeLimitInMs: REFRESH_OPENSTACK_CAPACITY_TIME_LIMIT_MS,
-    refresh: (): jest.Mock => {
+    refresh: (): RefreshMock => {
       return capacityMock.refresh;
+    },
+    answer: (before: (openStackCloudId: ObjectID) => void): void => {
+      capacityMock.refresh.mockImplementation(
+        async (data: { openStackCloudId: ObjectID }) => {
+          before(data.openStackCloudId);
+
+          return { snapshot: EMPTY_CAPACITY_SNAPSHOT, resourceMetrics: [] };
+        },
+      );
     },
   },
   {
@@ -208,8 +279,22 @@ const JOBS: Array<RefreshJob> = [
     schedule: EVERY_FIFTEEN_MINUTE,
     periodInMs: 15 * 60 * 1000,
     timeLimitInMs: REFRESH_OPENSTACK_USAGE_TIME_LIMIT_MS,
-    refresh: (): jest.Mock => {
+    refresh: (): RefreshMock => {
       return usageMock.refresh;
+    },
+    answer: (before: (openStackCloudId: ObjectID) => void): void => {
+      usageMock.refresh.mockImplementation(
+        async (data: { openStackCloudId: ObjectID }) => {
+          before(data.openStackCloudId);
+
+          return {
+            snapshot: EMPTY_SPEND_SNAPSHOT,
+            wasSaved: true,
+            projects: [],
+            rowsWritten: 0,
+          };
+        },
+      );
     },
   },
 ];
@@ -244,19 +329,12 @@ describe.each(JOBS)("$name", (job: RefreshJob) => {
     const deadline: JobDeadline = new JobDeadline();
     let refreshes: number = 0;
 
-    job.refresh().mockImplementation(async () => {
+    job.answer((): void => {
       refreshes++;
 
       if (refreshes === 2) {
         deadline.end();
       }
-
-      return {
-        snapshot: {},
-        resourceMetrics: [],
-        wasSaved: true,
-        projects: [],
-      };
     });
 
     await mockCapturedJobs[job.name]!(deadline);
@@ -286,20 +364,10 @@ describe.each(JOBS)("$name", (job: RefreshJob) => {
   });
 
   test("one cloud failing costs the others nothing", async () => {
-    job.refresh().mockImplementation(async (data: unknown) => {
-      if (
-        (data as { openStackCloudId: ObjectID }).openStackCloudId.toString() ===
-        CLOUD_IDS[1]
-      ) {
+    job.answer((openStackCloudId: ObjectID): void => {
+      if (openStackCloudId.toString() === CLOUD_IDS[1]) {
         throw new Error("Placement unreachable");
       }
-
-      return {
-        snapshot: {},
-        resourceMetrics: [],
-        wasSaved: true,
-        projects: [],
-      };
     });
 
     await mockCapturedJobs[job.name]!(JobDeadline.none());

@@ -16,10 +16,12 @@
  */
 
 import WorkflowService from "../../../Server/Services/WorkflowService";
+import UpdateByID from "../../../Server/Types/Database/UpdateByID";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import { JSONObject } from "../../../Types/JSON";
+import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
 import ObjectID from "../../../Types/ObjectID";
-import API from "../../../Utils/API";
+import API, { APIRequestOptions } from "../../../Utils/API";
 import { afterEach, describe, expect, test, jest } from "@jest/globals";
 
 const WORKFLOW_ID: string = "550e8400-e29b-41d4-a716-446655440000";
@@ -127,14 +129,14 @@ describe("WorkflowService trigger denormalization on create", () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
 
-    const updateArgs: JSONObject = updateSpy.mock.calls[0]![0] as JSONObject;
-    const data: JSONObject = updateArgs["data"] as JSONObject;
+    const updateArgs: UpdateByID<Workflow> = updateSpy.mock.calls[0]![0];
+    const data: QueryDeepPartialEntity<Workflow> = updateArgs.data;
 
-    expect(data["triggerId"]).toBe("Schedule");
-    expect(data["triggerArguments"]).toEqual({ "schedule-cron": "0 0 * * *" });
+    expect(data.triggerId).toBe("Schedule");
+    expect(data.triggerArguments).toEqual({ "schedule-cron": "0 0 * * *" });
 
     // must not recurse back through the hooks it is running inside of.
-    expect(updateArgs["props"]).toEqual({ isRoot: true, ignoreHooks: true });
+    expect(updateArgs.props).toEqual({ isRoot: true, ignoreHooks: true });
   });
 
   test("notifies the workflow service so schedule triggers get registered", async () => {
@@ -145,9 +147,9 @@ describe("WorkflowService trigger denormalization on create", () => {
 
     expect(postSpy).toHaveBeenCalledTimes(1);
 
-    const postArgs: JSONObject = postSpy.mock.calls[0]![0] as JSONObject;
+    const postArgs: APIRequestOptions = postSpy.mock.calls[0]![0];
 
-    expect(postArgs["url"]!.toString()).toContain(
+    expect(postArgs.url.toString()).toContain(
       `/workflow/update/${WORKFLOW_ID}`,
     );
   });
@@ -174,12 +176,11 @@ describe("WorkflowService trigger denormalization on create", () => {
       }),
     );
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBeNull();
-    expect(data["triggerArguments"]).toEqual({});
+    expect(data.triggerId).toBeNull();
+    expect(data.triggerArguments).toEqual({});
   });
 
   test("does no trigger work for a workflow created without a graph", async () => {
@@ -233,15 +234,13 @@ describe("WorkflowService trigger denormalization on create", () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(2);
 
-    const secretUpdate: JSONObject = (
-      updateSpy.mock.calls[0]![0] as JSONObject
-    )["data"] as JSONObject;
-    const triggerUpdate: JSONObject = (
-      updateSpy.mock.calls[1]![0] as JSONObject
-    )["data"] as JSONObject;
+    const secretUpdate: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
+    const triggerUpdate: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[1]![0].data;
 
-    expect(secretUpdate["webhookSecretKey"]).toBeDefined();
-    expect(triggerUpdate["triggerId"]).toBe("Schedule");
+    expect(secretUpdate.webhookSecretKey).toBeDefined();
+    expect(triggerUpdate.triggerId).toBe("Schedule");
   });
 
   test("writes no trigger for a graph that carries no nodes key", async () => {
@@ -269,12 +268,11 @@ describe("WorkflowService trigger denormalization on update", () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBe("Schedule");
-    expect(data["triggerArguments"]).toEqual({ "schedule-cron": "0 0 * * *" });
+    expect(data.triggerId).toBe("Schedule");
+    expect(data.triggerArguments).toEqual({ "schedule-cron": "0 0 * * *" });
   });
 
   test("clears the trigger when the trigger node is removed in the builder", async () => {
@@ -284,12 +282,11 @@ describe("WorkflowService trigger denormalization on update", () => {
 
     await onUpdateSuccess({ nodes: [], edges: [] });
 
-    const data: JSONObject = (updateSpy.mock.calls[0]![0] as JSONObject)[
-      "data"
-    ] as JSONObject;
+    const data: QueryDeepPartialEntity<Workflow> =
+      updateSpy.mock.calls[0]![0].data;
 
-    expect(data["triggerId"]).toBeNull();
-    expect(data["triggerArguments"]).toEqual({});
+    expect(data.triggerId).toBeNull();
+    expect(data.triggerArguments).toEqual({});
   });
 
   test("touches no trigger columns when an update does not carry the graph", async () => {
@@ -354,9 +351,9 @@ describe("WorkflowService trigger denormalization on update", () => {
     await onUpdateSuccess(scheduleGraph());
 
     expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(
-      (postSpy.mock.calls[0]![0] as JSONObject)["url"]!.toString(),
-    ).toContain(`/workflow/update/${WORKFLOW_ID}`);
+    expect(postSpy.mock.calls[0]![0].url.toString()).toContain(
+      `/workflow/update/${WORKFLOW_ID}`,
+    );
   });
 });
 
@@ -455,11 +452,7 @@ describe("WorkflowService gives an Incoming Email trigger its address", () => {
     await onUpdateSuccess(incomingEmailGraph());
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
-    expect(
-      ((updateSpy.mock.calls[0]![0] as JSONObject)["data"] as JSONObject)[
-        "triggerId"
-      ],
-    ).toBe("incoming-email");
+    expect(updateSpy.mock.calls[0]![0].data.triggerId).toBe("incoming-email");
   });
 
   test("every new key is a fresh random one", async () => {

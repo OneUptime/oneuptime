@@ -44,6 +44,11 @@ import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
  * statements against a real Postgres, with ingest in between.
  */
 
+// The transaction runner as the stand-ins below answer it: run with a manager that only queries.
+type TransactionStandIn = jest.Mock<
+  (run: (manager: unknown) => Promise<unknown>) => Promise<unknown>
+>;
+
 const PROJECT_ID: ObjectID = new ObjectID(
   "10000000-0000-4000-8000-000000000001",
 );
@@ -494,18 +499,18 @@ describe("unmerging", () => {
 
   test("unmerged by someone else meanwhile: nothing written", async () => {
     rows = [row(A), row(B, { mergedIntoId: A })];
-    jest
-      .mocked(TelemetryExceptionService.executeTransaction)
-      .mockImplementation(
-        async (run: (manager: unknown) => Promise<unknown>) => {
-          return run({
-            query: async (sql: string) => {
-              statements.push({ sql, params: [] });
-              return [row(B), row(A)];
-            },
-          });
-        },
-      );
+    (
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
+    ).mockImplementation(
+      async (run: (manager: unknown) => Promise<unknown>) => {
+        return run({
+          query: async (sql: string) => {
+            statements.push({ sql, params: [] });
+            return [row(B), row(A)];
+          },
+        });
+      },
+    );
 
     const result: ExceptionUnmergeResult = await unmerge(B);
 
@@ -1225,20 +1230,20 @@ describe("the audit log entries a merge or an unmerge leaves", () => {
 
   test("an unmerge of one merged into another meanwhile: from that one, as its row held it", async () => {
     rows = [row(A), row(B, { mergedIntoId: A })];
-    jest
-      .mocked(TelemetryExceptionService.executeTransaction)
-      .mockImplementation(
-        async (run: (manager: unknown) => Promise<unknown>) => {
-          return run({
-            query: async (sql: string) => {
-              statements.push({ sql, params: [] });
-              return sql.trim().startsWith("SELECT")
-                ? [row(A), row(B, { mergedIntoId: D })]
-                : [];
-            },
-          });
-        },
-      );
+    (
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
+    ).mockImplementation(
+      async (run: (manager: unknown) => Promise<unknown>) => {
+        return run({
+          query: async (sql: string) => {
+            statements.push({ sql, params: [] });
+            return sql.trim().startsWith("SELECT")
+              ? [row(A), row(B, { mergedIntoId: D })]
+              : [];
+          },
+        });
+      },
+    );
 
     await unmerge(B);
 
@@ -1354,42 +1359,41 @@ describe("the audit log entries a merge or an unmerge leaves", () => {
       );
     };
 
-    jest
-      .mocked(TelemetryExceptionService.executeTransaction)
-      .mockImplementation(
-        async (run: (manager: unknown) => Promise<unknown>) => {
-          const kept: Array<Row> = rows.map(copy);
+    (
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
+    ).mockImplementation(
+      async (run: (manager: unknown) => Promise<unknown>) => {
+        const kept: Array<Row> = rows.map(copy);
 
-          try {
-            return await run({
-              query: async (sql: string, params: Array<unknown>) => {
-                if (sql.trim().startsWith("SELECT")) {
-                  const locked: Array<string> =
-                    (params[0] as Array<string>) || [];
-                  const into: Array<string> =
-                    (params[1] as Array<string>) || [];
+        try {
+          return await run({
+            query: async (sql: string, params: Array<unknown>) => {
+              if (sql.trim().startsWith("SELECT")) {
+                const locked: Array<string> =
+                  (params[0] as Array<string>) || [];
+                const into: Array<string> = (params[1] as Array<string>) || [];
 
-                  return rows
-                    .filter((candidate: Row): boolean => {
-                      return (
-                        locked.includes(candidate.id) ||
-                        (candidate.mergedIntoId !== null &&
-                          into.includes(candidate.mergedIntoId))
-                      );
-                    })
-                    .map(copy);
-                }
+                return rows
+                  .filter((candidate: Row): boolean => {
+                    return (
+                      locked.includes(candidate.id) ||
+                      (candidate.mergedIntoId !== null &&
+                        into.includes(candidate.mergedIntoId))
+                    );
+                  })
+                  .map(copy);
+              }
 
-                apply(sql, params);
-                return [];
-              },
-            });
-          } catch (err) {
-            rows = kept;
-            throw err;
-          }
-        },
-      );
+              apply(sql, params);
+              return [];
+            },
+          });
+        } catch (err) {
+          rows = kept;
+          throw err;
+        }
+      },
+    );
 
     let moves: number = 0;
 

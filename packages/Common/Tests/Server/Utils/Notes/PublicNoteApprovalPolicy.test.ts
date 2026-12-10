@@ -536,16 +536,19 @@ describe("PublicNoteApprovalStepService: every step names somebody", () => {
    * (findRowsAndHoldUpdateToThem): handed the update itself, so it is held
    * to the steps checked - never a read of its query of its own.
    */
-  function stepsOfUpdate(steps: Array<PublicNoteApprovalStep>): {
-    held: jest.SpyInstance;
-    find: jest.SpyInstance;
-  } {
+  type StepReads = {
+    held: jest.Spied<
+      typeof PublicNoteApprovalStepService.findRowsAndHoldUpdateToThem
+    >;
+    find: jest.Spied<typeof PublicNoteApprovalStepService.findBy>;
+  };
+
+  function stepsOfUpdate(steps: Array<PublicNoteApprovalStep>): StepReads {
     return {
-      held: getJestSpyOn(
-        PublicNoteApprovalStepService,
-        "findRowsAndHoldUpdateToThem",
-      ).mockResolvedValue(steps as never),
-      find: getJestSpyOn(PublicNoteApprovalStepService, "findBy"),
+      held: jest
+        .spyOn(PublicNoteApprovalStepService, "findRowsAndHoldUpdateToThem")
+        .mockResolvedValue(steps),
+      find: jest.spyOn(PublicNoteApprovalStepService, "findBy"),
     };
   }
 
@@ -583,8 +586,9 @@ describe("PublicNoteApprovalStepService: every step names somebody", () => {
 
   test("the steps checked are the steps the update writes, and it is held to them", async () => {
     passReferences();
-    const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
-      stepsOfUpdate([storedStep({ id: "s1", users: [ALICE], teams: [TEAM] })]);
+    const reads: StepReads = stepsOfUpdate([
+      storedStep({ id: "s1", users: [ALICE], teams: [TEAM] }),
+    ]);
     const updateBy: UpdateBy<PublicNoteApprovalStep> = stepUpdate({
       approverTeams: [],
     });
@@ -620,8 +624,7 @@ describe("PublicNoteApprovalStepService: every step names somebody", () => {
 
   test("an update of anything else reads nothing", async () => {
     passReferences();
-    const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
-      stepsOfUpdate([]);
+    const reads: StepReads = stepsOfUpdate([]);
 
     await hooks.onBeforeUpdate(stepUpdate({ name: "Legal" }));
 
@@ -716,28 +719,28 @@ describe("ProjectService: turning public note approval on", () => {
     } as UpdateBy<Project>;
   }
 
-  function projectsOfUpdate(ids: Array<ObjectID>): {
-    held: jest.SpyInstance;
-    find: jest.SpyInstance;
-  } {
+  type ProjectReads = {
+    held: jest.Spied<typeof ProjectService.findRowsAndHoldUpdateToThem>;
+    find: jest.Spied<typeof ProjectService.findBy>;
+  };
+
+  function projectsOfUpdate(ids: Array<ObjectID>): ProjectReads {
     return {
-      held: getJestSpyOn(
-        ProjectService,
-        "findRowsAndHoldUpdateToThem",
-      ).mockResolvedValue(
-        ids.map((id: ObjectID): Project => {
-          const project: Project = new Project();
-          project._id = id.toString();
-          return project;
-        }) as never,
-      ),
-      find: getJestSpyOn(ProjectService, "findBy"),
+      held: jest
+        .spyOn(ProjectService, "findRowsAndHoldUpdateToThem")
+        .mockResolvedValue(
+          ids.map((id: ObjectID): Project => {
+            const project: Project = new Project();
+            project._id = id.toString();
+            return project;
+          }),
+        ),
+      find: jest.spyOn(ProjectService, "findBy"),
     };
   }
 
   test("checks the projects the update writes, with the update held to them", async () => {
-    const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
-      projectsOfUpdate([PROJECT_ID]);
+    const reads: ProjectReads = projectsOfUpdate([PROJECT_ID]);
     const assertCanTurnOn: jest.Spied<
       typeof PublicNoteApprovalPolicy.assertCanTurnOn
     > = jest
@@ -785,8 +788,7 @@ describe("ProjectService: turning public note approval on", () => {
   });
 
   test("a write that turns no switch on reads nothing", async () => {
-    const reads: { held: jest.SpyInstance; find: jest.SpyInstance } =
-      projectsOfUpdate([PROJECT_ID]);
+    const reads: ProjectReads = projectsOfUpdate([PROJECT_ID]);
     const assertCanTurnOn: jest.Spied<
       typeof PublicNoteApprovalPolicy.assertCanTurnOn
     > = jest.spyOn(PublicNoteApprovalPolicy, "assertCanTurnOn");

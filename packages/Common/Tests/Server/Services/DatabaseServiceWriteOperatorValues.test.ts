@@ -103,10 +103,14 @@ describe("Query operators supplied as write values", () => {
       .mockImplementation((() => {
         throw new Error("countBy must not run for an operator-carrying create");
       }) as never);
-    const hookSpy: jest.SpyInstance = jest.spyOn(
-      ProbeService,
-      "onBeforeCreate" as never,
-    );
+    // onBeforeCreate is protected: spied through a view of it, typed as it is.
+    const hookSpy: jest.Spied<(typeof ProbeService)["onBeforeCreate"]> =
+      jest.spyOn(
+        ProbeService as unknown as {
+          onBeforeCreate: (typeof ProbeService)["onBeforeCreate"];
+        },
+        "onBeforeCreate",
+      );
 
     const probe: Probe = new Probe();
     (probe as unknown as { key: unknown }).key = new StartsWith("a");

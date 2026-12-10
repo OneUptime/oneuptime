@@ -9,6 +9,7 @@ import UserTelegramService, {
 } from "../../../Server/Services/UserTelegramService";
 import logger from "../../../Server/Utils/Logger";
 import UserTelegram from "../../../Models/DatabaseModels/UserTelegram";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../Utils/API";
@@ -140,7 +141,8 @@ describe("TelegramBotUpdates.handleUpdate", () => {
     notificationRuleService.addDefaultNotificationRulesForVerifiedMethod.mockResolvedValue(
       undefined,
     );
-    api.post.mockResolvedValue({});
+    // Telegram took the reply.
+    api.post.mockResolvedValue(new HTTPResponse(200, {}, {}));
   });
 
   test.each([

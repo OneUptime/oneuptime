@@ -481,7 +481,7 @@ describe("updating a summary", () => {
       typeof WorkspaceNotificationSummaryService.updateOneById
     > = jest
       .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(1);
 
     // Only the summaries the update wrote get theirs.
     await hooks.onUpdateSuccess(onUpdate, [SUMMARY_ID, OTHER_SUMMARY_ID]);
@@ -516,7 +516,7 @@ describe("updating a summary", () => {
       typeof WorkspaceNotificationSummaryService.updateOneById
     > = jest
       .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(1);
 
     await hooks.onUpdateSuccess(
       {
@@ -548,7 +548,7 @@ describe("updating a summary", () => {
       typeof WorkspaceNotificationSummaryService.updateOneById
     > = jest
       .spyOn(WorkspaceNotificationSummaryService, "updateOneById")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(1);
 
     await hooks.onUpdateSuccess(
       { updateBy: updateBy({}), carryForward: null },

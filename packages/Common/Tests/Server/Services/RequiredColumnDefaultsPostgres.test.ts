@@ -243,12 +243,17 @@ describePostgres(
         .mockReturnValue(database);
 
       for (const contract of REQUIRED_COLUMN_DEFAULTS) {
-        jest
-          .spyOn(contract.service, "onTriggerRealtime")
-          .mockResolvedValue(undefined as never);
-        jest
-          .spyOn(contract.service, "onTriggerWorkflow")
-          .mockResolvedValue(undefined as never);
+        // The service's realtime and workflow triggers, as the suite stands them in.
+        const triggers: Record<
+          "onTriggerRealtime" | "onTriggerWorkflow",
+          (...args: Array<never>) => Promise<unknown>
+        > = contract.service as Record<
+          "onTriggerRealtime" | "onTriggerWorkflow",
+          (...args: Array<never>) => Promise<unknown>
+        >;
+
+        jest.spyOn(triggers, "onTriggerRealtime").mockResolvedValue(undefined);
+        jest.spyOn(triggers, "onTriggerWorkflow").mockResolvedValue(undefined);
       }
     });
 

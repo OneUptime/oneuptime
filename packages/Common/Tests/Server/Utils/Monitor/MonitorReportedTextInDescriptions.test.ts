@@ -312,7 +312,7 @@ function incidentCriteria(template: Template): MonitorCriteriaInstance {
 const NO_AUTO_RESOLVE: Dictionary<Array<string>> = {};
 
 function registerSeverity(
-  service: { findOneBy: unknown },
+  service: { findOneBy: (...args: Array<never>) => Promise<unknown> },
   severity: DatabaseBaseModel,
   id: ObjectID,
 ): void {

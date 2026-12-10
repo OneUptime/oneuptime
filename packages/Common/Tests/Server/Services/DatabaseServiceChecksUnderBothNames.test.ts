@@ -86,7 +86,9 @@ describe.each([
   "a status page's %s links are limited on the page named either way",
   (
     _which: string,
-    service: unknown,
+    service:
+      | typeof StatusPageHeaderLinkService
+      | typeof StatusPageFooterLinkService,
     makeLink: () => StatusPageHeaderLink | StatusPageFooterLink,
     limitMessage: string,
   ) => {

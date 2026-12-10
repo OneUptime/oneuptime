@@ -3,9 +3,13 @@ import RumSessionReplayViewService, {
   SESSION_REPLAY_WATCH_BUCKET_SECONDS,
   normalizeSecondsWatched,
 } from "../../../Server/Services/RumSessionReplayViewService";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
+import FindOneBy from "../../../Server/Types/Database/FindOneBy";
+import Query from "../../../Server/Types/Database/Query";
+import UpdateOneBy from "../../../Server/Types/Database/UpdateOneBy";
 import RumSessionReplayView from "../../../Models/DatabaseModels/RumSessionReplayView";
 import ColumnLength from "../../../Types/Database/ColumnLength";
-import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import {
   afterEach,
@@ -73,8 +77,9 @@ describe("RumSessionReplayViewService", () => {
         });
 
       expect(createSpy).toHaveBeenCalledTimes(1);
-      const createBy: JSONObject = createSpy.mock.calls[0]![0] as JSONObject;
-      expect((createBy["props"] as JSONObject)["isRoot"]).toBe(true);
+      const createBy: CreateBy<RumSessionReplayView> =
+        createSpy.mock.calls[0]![0];
+      expect(createBy.props.isRoot).toBe(true);
 
       expect(view.projectId?.toString()).toBe(projectId.toString());
       expect(view.rumApplicationId?.toString()).toBe(
@@ -120,21 +125,21 @@ describe("RumSessionReplayViewService", () => {
         sessionId: "s-1",
       });
 
-      const args: JSONObject = findOneBySpy.mock.calls[0]![0] as JSONObject;
-      const query: JSONObject = args["query"] as JSONObject;
-      const select: JSONObject = args["select"] as JSONObject;
+      const args: FindOneBy<RumSessionReplayView> =
+        findOneBySpy.mock.calls[0]![0];
+      const query: Query<RumSessionReplayView> = args.query;
 
-      expect(query["_id"]).toBe(viewId.toString());
-      expect((query["projectId"] as ObjectID).toString()).toBe(
+      expect(query._id).toBe(viewId.toString());
+      expect((query.projectId as ObjectID).toString()).toBe(
         projectId.toString(),
       );
-      expect((query["viewedByUserId"] as ObjectID).toString()).toBe(
+      expect((query.viewedByUserId as ObjectID).toString()).toBe(
         userId.toString(),
       );
-      expect(query["sessionId"]).toBe("s-1");
-      expect(select["secondsWatched"]).toBe(true);
-      expect(select["rumApplicationId"]).toBe(true);
-      expect((args["props"] as JSONObject)["isRoot"]).toBe(true);
+      expect(query.sessionId).toBe("s-1");
+      expect(args.select?.secondsWatched).toBe(true);
+      expect(args.select?.rumApplicationId).toBe(true);
+      expect(args.props.isRoot).toBe(true);
     });
 
     test("omits the session predicate when no session is given", async () => {
@@ -144,11 +149,10 @@ describe("RumSessionReplayViewService", () => {
         viewedByUserId: userId,
       });
 
-      const query: JSONObject = (findOneBySpy.mock.calls[0]![0] as JSONObject)[
-        "query"
-      ] as JSONObject;
+      const query: Query<RumSessionReplayView> =
+        findOneBySpy.mock.calls[0]![0].query;
 
-      expect(query["sessionId"]).toBeUndefined();
+      expect(query.sessionId).toBeUndefined();
     });
   });
 
@@ -204,12 +208,12 @@ describe("RumSessionReplayViewService", () => {
       expect(findOneBySpy).not.toHaveBeenCalled();
       expect(updateOneBySpy).toHaveBeenCalledTimes(1);
 
-      const args: JSONObject = updateOneBySpy.mock.calls[0]![0] as JSONObject;
-      const query: JSONObject = args["query"] as JSONObject;
-      const data: JSONObject = args["data"] as JSONObject;
+      const args: UpdateOneBy<RumSessionReplayView> =
+        updateOneBySpy.mock.calls[0]![0];
+      const query: Query<RumSessionReplayView> = args.query;
 
-      expect(query["_id"]).toBe(viewId.toString());
-      expect((query["projectId"] as ObjectID).toString()).toBe(
+      expect(query._id).toBe(viewId.toString());
+      expect((query.projectId as ObjectID).toString()).toBe(
         projectId.toString(),
       );
       /*
@@ -217,10 +221,10 @@ describe("RumSessionReplayViewService", () => {
        * NULL"), not a plain number - a plain number would be an equality
        * match and the guard would be gone.
        */
-      expect(query["secondsWatched"]).toBeDefined();
-      expect(typeof query["secondsWatched"]).not.toBe("number");
-      expect(data["secondsWatched"]).toBe(30);
-      expect((args["props"] as JSONObject)["isRoot"]).toBe(true);
+      expect(query.secondsWatched).toBeDefined();
+      expect(typeof query.secondsWatched).not.toBe("number");
+      expect(args.data.secondsWatched).toBe(30);
+      expect(args.props.isRoot).toBe(true);
     });
 
     test("still guards in the predicate when the caller holds no current figure", async () => {
@@ -231,10 +235,9 @@ describe("RumSessionReplayViewService", () => {
       });
 
       expect(updateOneBySpy).toHaveBeenCalledTimes(1);
-      const query: JSONObject = (
-        updateOneBySpy.mock.calls[0]![0] as JSONObject
-      )["query"] as JSONObject;
-      expect(query["secondsWatched"]).toBeDefined();
+      const query: Query<RumSessionReplayView> =
+        updateOneBySpy.mock.calls[0]![0].query;
+      expect(query.secondsWatched).toBeDefined();
     });
   });
 
@@ -250,15 +253,15 @@ describe("RumSessionReplayViewService", () => {
         limit: 0,
       });
 
-      const args: JSONObject = findBySpy.mock.calls[0]![0] as JSONObject;
-      const query: JSONObject = args["query"] as JSONObject;
+      const args: FindBy<RumSessionReplayView> = findBySpy.mock.calls[0]![0];
+      const query: Query<RumSessionReplayView> = args.query;
 
-      expect((query["rumApplicationId"] as ObjectID).toString()).toBe(
+      expect((query.rumApplicationId as ObjectID).toString()).toBe(
         rumApplicationId.toString(),
       );
-      expect(query["sessionId"]).toBe("s-1");
-      expect(args["limit"]).toBe(1);
-      expect((args["props"] as JSONObject)["isRoot"]).toBe(true);
+      expect(query.sessionId).toBe("s-1");
+      expect(args.limit).toBe(1);
+      expect(args.props.isRoot).toBe(true);
     });
   });
 });

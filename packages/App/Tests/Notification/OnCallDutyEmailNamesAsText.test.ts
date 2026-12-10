@@ -264,7 +264,14 @@ async function runHook(
   const call: AnyFunction = (service as Record<string, AnyFunction>)[hook]!;
 
   if (hook === "onCreateSuccess") {
-    jest.spyOn(service, "findOneById").mockResolvedValue(row as never);
+    jest
+      .spyOn(
+        service as {
+          findOneById: (...args: Array<unknown>) => Promise<unknown>;
+        },
+        "findOneById",
+      )
+      .mockResolvedValue(row);
     await call.call(service, { createBy: {}, carryForward: null }, row);
     return;
   }
@@ -360,19 +367,27 @@ beforeEach(() => {
   jest
     .spyOn(OnCallDutyPolicyScheduleService, "getCurrentUserIdInSchedule")
     .mockResolvedValue(ANA as never);
-  // Attaching or detaching a schedule brings its roster up to date first.
+  /*
+   * Attaching or detaching a schedule brings its roster up to date first.
+   * Both steps are private: jest.spyOn names public methods, so each is spied
+   * through a view of the service that has it, typed as the method is.
+   */
   jest
     .spyOn(
-      OnCallDutyPolicyEscalationRuleScheduleService,
+      OnCallDutyPolicyEscalationRuleScheduleService as unknown as {
+        refreshScheduleRoster: (typeof OnCallDutyPolicyEscalationRuleScheduleService)["refreshScheduleRoster"];
+      },
       "refreshScheduleRoster",
     )
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue(undefined);
   jest
     .spyOn(
-      OnCallDutyPolicyEscalationRuleScheduleService,
+      OnCallDutyPolicyEscalationRuleScheduleService as unknown as {
+        propagateAttachmentChange: (typeof OnCallDutyPolicyEscalationRuleScheduleService)["propagateAttachmentChange"];
+      },
       "propagateAttachmentChange",
     )
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue(undefined);
 });
 
 afterEach(() => {

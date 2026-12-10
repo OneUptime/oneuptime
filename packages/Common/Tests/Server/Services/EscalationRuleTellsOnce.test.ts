@@ -98,6 +98,12 @@ type Hooks = {
     onDelete: unknown,
     itemIdsBeforeDelete: Array<ObjectID>,
   ) => Promise<unknown>;
+  // The reads the hooks make, stood in below.
+  findRowsAndHoldDeleteToThem: (
+    deleteBy: unknown,
+    select: unknown,
+  ) => Promise<Array<BaseModel>>;
+  findOneById: (findOneById: { id: ObjectID }) => Promise<BaseModel | null>;
 };
 
 const userHooks: Hooks =

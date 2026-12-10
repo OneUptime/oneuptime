@@ -2,7 +2,12 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import CloudCost from "../../../Models/AnalyticsModels/CloudCost";
 import CloudApp from "../../../Models/DatabaseModels/CloudApp";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
+import API from "../../../UI/Utils/API/API";
 import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import {
@@ -138,13 +143,25 @@ type AggregateRequest = {
  * /aggregate stubbed by what a request groups by: "accountId,region,service"
  * for the costs by place and service, with ",resourceId" for apps, and
  * "tag:<key>" (plus ",accountId,region" when by place too) for a tag.
+ *
+ * The rows are the server's JSON - a column as text or null, a sum as text
+ * or a number - so it is the server that answers them: AnalyticsModelAPI
+ * .aggregate posts the request its spy has just been handed, before it waits
+ * on anything, and hands the rows on as they came.
  */
 function stubAggregate(
-  answers: Record<string, Array<Record<string, unknown>>>,
+  answers: Record<string, JSONArray>,
 ): jest.Spied<typeof AnalyticsModelAPI.aggregate> {
-  return jest
-    .spyOn(AnalyticsModelAPI, "aggregate")
-    .mockImplementation(async (request: AggregateRequest): Promise<unknown> => {
+  const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest.spyOn(
+    AnalyticsModelAPI,
+    "aggregate",
+  );
+
+  jest
+    .spyOn(API, "fetch")
+    .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
+      const request: Parameters<typeof AnalyticsModelAPI.aggregate>[0] =
+        aggregate.mock.lastCall![0];
       const columns: Array<string> = Object.keys(
         request.aggregateBy.groupBy || {},
       );
@@ -154,14 +171,16 @@ function stubAggregate(
             ...columns,
           ].join(",")
         : columns.join(",");
-      const answer: Array<Record<string, unknown>> | undefined = answers[key];
+      const answer: JSONArray | undefined = answers[key];
 
       if (!answer) {
         throw new Error(`No answer for ${key}`);
       }
 
-      return { data: answer };
+      return new HTTPResponse<JSONObject>(200, { data: answer }, {});
     });
+
+  return aggregate;
 }
 
 function requestsOf(
@@ -438,10 +457,20 @@ describe("the project's environments and apps", () => {
     const getList: jest.Spied<typeof ModelAPI.getList> = jest
       .spyOn(ModelAPI, "getList")
       .mockImplementation(
-        async (request: { modelType: unknown }): Promise<unknown> => {
-          return request.modelType === CloudResource
-            ? { data: [environment, unknown], count: 2 }
-            : { data: [app, eb, orphan], count: 3 };
+        async (request: {
+          modelType: unknown;
+        }): Promise<ListResult<BaseModel>> => {
+          const rows: Array<BaseModel> =
+            request.modelType === CloudResource
+              ? [environment, unknown]
+              : [app, eb, orphan];
+
+          return {
+            data: rows,
+            count: rows.length,
+            skip: 0,
+            limit: rows.length,
+          };
         },
       );
 
@@ -787,7 +816,7 @@ describe("a breakdown", () => {
     ).toBe(15556.499999999998);
     stubAggregate({
       service: HALF_DOLLAR_MONTH.map(
-        (value: number, index: number): Record<string, unknown> => {
+        (value: number, index: number): JSONObject => {
           return { service: `Service ${index + 1}`, value };
         },
       ),
@@ -803,7 +832,7 @@ describe("a breakdown", () => {
     stubAggregate({
       // The cheapest costs carry no team: they are the rest.
       "tag:team": HALF_DOLLAR_MONTH.map(
-        (value: number, index: number): Record<string, unknown> => {
+        (value: number, index: number): JSONObject => {
           return {
             attributes: {
               team:
@@ -816,7 +845,7 @@ describe("a breakdown", () => {
         },
       ),
       "accountId,region,service": HALF_DOLLAR_MONTH.map(
-        (value: number, index: number): Record<string, unknown> => {
+        (value: number, index: number): JSONObject => {
           return {
             accountId: "1",
             region: "us-east-1",

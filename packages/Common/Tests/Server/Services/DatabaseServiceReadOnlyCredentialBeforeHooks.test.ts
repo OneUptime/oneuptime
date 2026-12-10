@@ -63,7 +63,15 @@ const HOOK_NAMES: Array<HookName> = [
   "onBeforeDelete",
 ];
 
-type HookSpies = Record<HookName, jest.SpyInstance>;
+// The before-hooks are protected: a spy on one goes through this view, typed as the hook is.
+type BeforeHooks = {
+  onBeforeCreate: DatabaseService<BaseModel>["onBeforeCreate"];
+  onBeforeFind: DatabaseService<BaseModel>["onBeforeFind"];
+  onBeforeUpdate: DatabaseService<BaseModel>["onBeforeUpdate"];
+  onBeforeDelete: DatabaseService<BaseModel>["onBeforeDelete"];
+};
+
+type HookSpies = { [Name in HookName]: jest.Spied<BeforeHooks[Name]> };
 
 // A project owner: allowed to create, update and delete a Label.
 function ownerProps(
@@ -277,7 +285,11 @@ function named(
 interface Harness {
   service: DatabaseService<BaseModel>;
   hooks: HookSpies;
-  repository: jest.SpyInstance;
+  /*
+   * A repository with only the calls these writes reach is no
+   * Repository<BaseModel>: the untyped getJestSpyOn stands it in.
+   */
+  repository: ReturnType<typeof getJestSpyOn>;
 }
 
 function makeHarness(): Harness {
@@ -285,36 +297,46 @@ function makeHarness(): Harness {
     Label,
   );
 
-  const hooks: Partial<HookSpies> = {};
+  const hookView: BeforeHooks = service as unknown as BeforeHooks;
 
-  for (const hookName of HOOK_NAMES) {
-    hooks[hookName] = getJestSpyOn(service, hookName).mockRejectedValue(
-      new Error(HOOK_REACHED),
-    );
-  }
+  const hooks: HookSpies = {
+    onBeforeCreate: jest
+      .spyOn(hookView, "onBeforeCreate")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+    onBeforeFind: jest
+      .spyOn(hookView, "onBeforeFind")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+    onBeforeUpdate: jest
+      .spyOn(hookView, "onBeforeUpdate")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+    onBeforeDelete: jest
+      .spyOn(hookView, "onBeforeDelete")
+      .mockRejectedValue(new Error(HOOK_REACHED)),
+  };
 
-  const repository: jest.Spied<typeof service.getRepository> = jest
-    .spyOn(service, "getRepository")
-    .mockImplementation((): unknown => {
-      return {
-        find: async (): Promise<Array<Label>> => {
-          const label: Label = newLabel();
-          label._id = ROW_ID.toString();
-          return [label];
-        },
-        save: (): never => {
-          throw new Error(REPOSITORY_REACHED);
-        },
-        update: (): never => {
-          throw new Error(REPOSITORY_REACHED);
-        },
-        delete: (): never => {
-          throw new Error(REPOSITORY_REACHED);
-        },
-      };
-    });
+  const repository: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+    service,
+    "getRepository",
+  ).mockImplementation((): unknown => {
+    return {
+      find: async (): Promise<Array<Label>> => {
+        const label: Label = newLabel();
+        label._id = ROW_ID.toString();
+        return [label];
+      },
+      save: (): never => {
+        throw new Error(REPOSITORY_REACHED);
+      },
+      update: (): never => {
+        throw new Error(REPOSITORY_REACHED);
+      },
+      delete: (): never => {
+        throw new Error(REPOSITORY_REACHED);
+      },
+    };
+  });
 
-  return { service, hooks: hooks as HookSpies, repository };
+  return { service, hooks, repository };
 }
 
 async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {

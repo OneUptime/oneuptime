@@ -30,6 +30,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID } from "./SideMenuHarness";
 import LlmConnectionFormModal from "../../../../App/FeatureSet/Dashboard/src/Components/AI/Connect/LlmConnectionFormModal";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 
 /*
  * The connection form, drawn for real (BasicFormModal and its steps):
@@ -52,7 +54,9 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  createSpy = jest.spyOn(ModelAPI, "create").mockResolvedValue({});
+  createSpy = jest
+    .spyOn(ModelAPI, "create")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 });
 
 afterEach(() => {

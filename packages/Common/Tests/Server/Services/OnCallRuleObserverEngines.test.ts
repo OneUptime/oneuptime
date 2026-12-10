@@ -69,8 +69,9 @@ interface EngineCase {
   label: string;
   newRule: () => BaseModel;
   newRecord: () => BaseModel;
-  ruleService: { findBy: unknown };
-  recordService: { getRepository: unknown };
+  // The services as the suite stands their reads in: rules found, a repository handed out.
+  ruleService: { findBy: (...args: Array<never>) => Promise<Array<BaseModel>> };
+  recordService: { getRepository: () => unknown };
   stubFeed: () => SpyInstance<(...args: Array<unknown>) => unknown>;
   apply: (record: BaseModel) => Promise<OnCallRulesPaging>;
 }
@@ -92,11 +93,13 @@ function spyFeed(
   service: unknown,
   method: string,
 ): SpyInstance<(...args: Array<unknown>) => unknown> {
+  // A feed writer, as the suite stands it in: called, it writes nothing.
   return jest
-    .spyOn(service as never, method as never)
-    .mockResolvedValue(undefined as never) as unknown as SpyInstance<
-    (...args: Array<unknown>) => unknown
-  >;
+    .spyOn(
+      service as Record<string, (...args: Array<unknown>) => Promise<unknown>>,
+      method,
+    )
+    .mockResolvedValue(undefined);
 }
 
 const ENGINES: Array<EngineCase> = [

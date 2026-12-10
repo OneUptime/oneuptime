@@ -1,4 +1,6 @@
-import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreMutex,
+} from "../../../Server/Infrastructure/Semaphore";
 import IncidentAlertService from "../../../Server/Services/IncidentAlertService";
 import IncidentFeedService from "../../../Server/Services/IncidentFeedService";
 import IncidentMeasurementValueService from "../../../Server/Services/IncidentMeasurementValueService";
@@ -52,6 +54,8 @@ import {
 import { mockProjectStates } from "../TestingUtils/Services/ProjectStatesHelper";
 
 import FeedMarkdown from "../../../Utils/Markdown/FeedMarkdown";
+import { Redis as RedisClient } from "ioredis";
+import { Mutex } from "redis-semaphore";
 // Every refusal below is deliberate; @CaptureSpan logs each one's stack.
 jest.mock("../../../Server/Utils/Logger");
 
@@ -313,6 +317,15 @@ function withNote(note: string | undefined): JSONObject {
   return note === undefined ? {} : { publicNote: note };
 }
 
+/*
+ * What the stubbed Semaphore.lock hands over: a mutex never taken, on a client
+ * that never connects. Only the stubbed release is given it.
+ */
+const STATE_CHANGE_LOCK: SemaphoreMutex = new Mutex(
+  new RedisClient({ lazyConnect: true }),
+  "state-change",
+);
+
 let lock: jest.Spied<typeof Semaphore.lock>;
 let release: jest.Spied<typeof Semaphore.release>;
 
@@ -338,9 +351,7 @@ beforeEach(() => {
    * none of these is.
    */
   stubPrivateRecords();
-  lock = jest.spyOn(Semaphore, "lock").mockResolvedValue({
-    key: "state-change",
-  });
+  lock = jest.spyOn(Semaphore, "lock").mockResolvedValue(STATE_CHANGE_LOCK);
   release = jest.spyOn(Semaphore, "release").mockResolvedValue(undefined);
   getJestSpyOn(UserService, "getUserMarkdownString").mockResolvedValue(
     FeedMarkdown.asMarkdown("[Ada Lovelace](mailto:ada@example.com)"),

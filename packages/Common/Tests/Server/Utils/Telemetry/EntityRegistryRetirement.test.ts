@@ -12,6 +12,7 @@ import {
   ExtractedEntity,
   RetiredEntityIdentity,
 } from "../../../../Server/Utils/Telemetry/TelemetryEntity";
+import Host from "../../../../Models/DatabaseModels/Host";
 import ObjectID from "../../../../Types/ObjectID";
 import EntitySource from "../../../../Types/Telemetry/EntitySource";
 import EntityType from "../../../../Types/Telemetry/EntityType";
@@ -100,9 +101,9 @@ describe("retireEntityRegistryIdentitiesBestEffort", () => {
       QueryHelper,
       "findWithSameText",
     );
-    jest.mocked(HostService.findOneBy).mockResolvedValueOnce({
-      _id: ObjectID.generate().toString(),
-    });
+    const canonical: Host = new Host();
+    canonical._id = ObjectID.generate().toString();
+    jest.mocked(HostService.findOneBy).mockResolvedValueOnce(canonical);
 
     await retireEntityRegistryIdentitiesBestEffort({
       projectId: PROJECT_A,

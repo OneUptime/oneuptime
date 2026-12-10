@@ -72,8 +72,9 @@ interface EngineCase {
   label: string;
   newRule: () => BaseModel;
   newRecord: () => BaseModel;
-  ruleService: { findBy: unknown };
-  recordService: { getRepository: unknown };
+  // The services as the suite stands their reads in: rules found, a repository handed out.
+  ruleService: { findBy: (...args: Array<never>) => Promise<Array<BaseModel>> };
+  recordService: { getRepository: () => unknown };
   stubFeed: () => void;
   apply: (record: BaseModel) => Promise<Map<string, OnCallRulePagingHold>>;
   // The policies its matching rules page now (WaitingRunsOnRecordChange).

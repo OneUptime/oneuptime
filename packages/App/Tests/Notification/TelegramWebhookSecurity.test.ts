@@ -13,6 +13,7 @@ import TelegramVerificationToken from "Common/Server/Utils/TelegramVerificationT
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import API from "Common/Utils/API";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
 import UserTelegram from "Common/Models/DatabaseModels/UserTelegram";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -217,7 +218,7 @@ describe("Telegram webhook security", () => {
     notificationRuleService.addDefaultNotificationRulesForVerifiedMethod.mockResolvedValue(
       undefined,
     );
-    api.post.mockResolvedValue({});
+    api.post.mockResolvedValue(new HTTPResponse(200, {}, {}));
   });
 
   test("allows only a master administrator to invoke the global bot test route", () => {

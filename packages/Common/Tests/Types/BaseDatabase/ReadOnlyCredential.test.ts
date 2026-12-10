@@ -25,7 +25,6 @@ import Permission, {
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
 import UserType from "../../../Types/UserType";
-import { getJestSpyOn } from "../../Spy";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -276,10 +275,13 @@ describe("DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite", () => {
   });
 });
 
+// A spy on a permission check, whatever its signature: the tests only count its calls.
+type CheckSpy = jest.SpiedFunction<(...args: Array<never>) => unknown>;
+
 interface WriteEntryPoint {
   name: string;
   // Spies on the Create/Update/Delete check the entry point delegates to.
-  spyOnUnderlying: () => jest.SpyInstance<any, any>;
+  spyOnUnderlying: () => CheckSpy;
   /*
    * True when the entry point lets root through itself and never reaches the
    * check it delegates to; the others hand root on to that check.
@@ -666,8 +668,7 @@ describe("the Postgres permission layer (ModelPermission)", () => {
     test.each(postgresEntryPoints())(
       "%s refuses a read-only credential without consulting the permission check at all",
       async (_name: string, entryPoint: WriteEntryPoint) => {
-        const underlying: jest.SpyInstance<any, any> =
-          entryPoint.spyOnUnderlying();
+        const underlying: CheckSpy = entryPoint.spyOnUnderlying();
         const fetchModel: jest.Mock = jest.fn(fetchExistingLabel) as jest.Mock;
 
         expectReadOnlyRefusal(
@@ -688,8 +689,7 @@ describe("the Postgres permission layer (ModelPermission)", () => {
     test.each(postgresEntryPoints())(
       "%s does consult the permission check for a credential that may write",
       async (_name: string, entryPoint: WriteEntryPoint) => {
-        const underlying: jest.SpyInstance<any, any> =
-          entryPoint.spyOnUnderlying();
+        const underlying: CheckSpy = entryPoint.spyOnUnderlying();
 
         await entryPoint.call(ownerProps());
 
@@ -700,8 +700,7 @@ describe("the Postgres permission layer (ModelPermission)", () => {
     test.each(postgresEntryPoints())(
       "%s lets root through even with the read-only mark",
       async (_name: string, entryPoint: WriteEntryPoint) => {
-        const underlying: jest.SpyInstance<any, any> =
-          entryPoint.spyOnUnderlying();
+        const underlying: CheckSpy = entryPoint.spyOnUnderlying();
 
         expect(
           await rejectionOf((): Promise<unknown> => {
@@ -755,6 +754,16 @@ describe("the Postgres permission layer (ModelPermission)", () => {
   });
 });
 
+/*
+ * The permission checks an analytics entry point goes on to. The model-level
+ * one is private, and jest.spyOn names only public methods, so the marker
+ * below spies through this view of them, each typed as it is declared.
+ */
+interface AnalyticsPermissionChecks {
+  checkModelLevelPermissions: (typeof AnalyticsModelPermission)["checkModelLevelPermissions"];
+  getReadScope: (typeof AnalyticsModelPermission)["getReadScope"];
+}
+
 interface AnalyticsWriteEntryPoint {
   name: string;
   call: (props: DatabaseCommonInteractionProps) => Promise<unknown>;
@@ -762,7 +771,7 @@ interface AnalyticsWriteEntryPoint {
    * The permission check it goes on to for a caller who may write: the
    * model-level check, unless named here.
    */
-  permissionCheck?: string;
+  permissionCheck?: keyof AnalyticsPermissionChecks;
 }
 
 function newLog(): Log {
@@ -844,13 +853,15 @@ const REACHED_THE_PERMISSION_CHECK: string = "reached the permission check";
  */
 function markAnalyticsPermissionCheck(
   entryPoint: AnalyticsWriteEntryPoint,
-): jest.SpyInstance<any, any> {
-  return getJestSpyOn(
-    AnalyticsModelPermission,
-    entryPoint.permissionCheck || "checkModelLevelPermissions",
-  ).mockImplementation((): never => {
-    throw new Error(REACHED_THE_PERMISSION_CHECK);
-  });
+): CheckSpy {
+  return jest
+    .spyOn(
+      AnalyticsModelPermission as unknown as AnalyticsPermissionChecks,
+      entryPoint.permissionCheck || "checkModelLevelPermissions",
+    )
+    .mockImplementation((): never => {
+      throw new Error(REACHED_THE_PERMISSION_CHECK);
+    });
 }
 
 describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", () => {
@@ -868,7 +879,7 @@ describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", 
   test.each(analyticsEntryPoints())(
     "%s refuses it before any permission is looked at",
     async (_name: string, entryPoint: AnalyticsWriteEntryPoint) => {
-      const permissionCheck: jest.SpyInstance<any, any> =
+      const permissionCheck: CheckSpy =
         markAnalyticsPermissionCheck(entryPoint);
 
       expectReadOnlyRefusal(
@@ -884,7 +895,7 @@ describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", 
   test.each(analyticsEntryPoints())(
     "%s goes on to the permission check for a credential that may write (the control)",
     async (_name: string, entryPoint: AnalyticsWriteEntryPoint) => {
-      const permissionCheck: jest.SpyInstance<any, any> =
+      const permissionCheck: CheckSpy =
         markAnalyticsPermissionCheck(entryPoint);
 
       const error: unknown = await rejectionOf((): Promise<unknown> => {
@@ -899,7 +910,7 @@ describe("the ClickHouse permission layer (AnalyticsDatabase/ModelPermission)", 
   test.each(analyticsEntryPoints())(
     "%s lets root through even with the read-only mark",
     async (_name: string, entryPoint: AnalyticsWriteEntryPoint) => {
-      const permissionCheck: jest.SpyInstance<any, any> =
+      const permissionCheck: CheckSpy =
         markAnalyticsPermissionCheck(entryPoint);
 
       expect(

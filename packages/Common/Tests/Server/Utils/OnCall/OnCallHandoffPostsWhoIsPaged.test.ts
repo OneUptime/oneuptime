@@ -55,6 +55,14 @@ import {
   test,
 } from "@jest/globals";
 
+// The rule service's private reads these posts stand in: spied through this view, typed as they are.
+type PrivateRuleReads = {
+  getWorkspaceChannelsByNotificationFor: (typeof WorkspaceNotificationRuleService)["getWorkspaceChannelsByNotificationFor"];
+};
+
+const privateRuleReads: PrivateRuleReads =
+  WorkspaceNotificationRuleService as unknown as PrivateRuleReads;
+
 jest.mock("../../../../Server/Utils/Logger");
 
 /*
@@ -632,10 +640,7 @@ describe("where the lines of a turn nothing pages go", () => {
         rule("next-only", [OnCallNext]),
       ]);
     jest
-      .spyOn(
-        WorkspaceNotificationRuleService,
-        "getWorkspaceChannelsByNotificationFor",
-      )
+      .spyOn(privateRuleReads, "getWorkspaceChannelsByNotificationFor")
       .mockResolvedValue([] as never);
 
     const heard: Record<string, Array<string>> = {};

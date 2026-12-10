@@ -74,6 +74,9 @@ import CloudCostRuleSummary, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CostGroups/CloudCostRuleSummary";
 import CloudCostUnallocatedCard from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CostGroups/CloudCostUnallocatedCard";
 import { CloudCostState } from "../../../Types/Cloud/CloudCost";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
+import JSONFunctions from "../../../Types/JSONFunctions";
 
 /*
  * COST GROUPS IN THE DASHBOARD (#11006), with the network stubbed: a
@@ -162,6 +165,17 @@ function unallocated(
     topOwnerTeams: [],
     ...overrides,
   };
+}
+
+// The server's answer: an allocation, in the JSON it sends.
+function allocationAnswer(
+  result: CloudCostAllocationResult,
+): HTTPResponse<JSONObject> {
+  return new HTTPResponse<JSONObject>(
+    200,
+    JSONFunctions.parseJSONObject(JSON.stringify(result)),
+    {},
+  );
 }
 
 function allocation(
@@ -642,7 +656,7 @@ describe("a rule started from what no rule matches", () => {
   test("into a group of the person's own: its rules keep theirs, the new one appended", async () => {
     const update: jest.Spied<typeof ModelAPI.updateById> = jest
       .spyOn(ModelAPI, "updateById")
-      .mockResolvedValue({});
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
     getJestSpyOn(Toast, "success").mockReturnValue("");
     let added: number = 0;
     const own: CloudCostRule = {
@@ -708,7 +722,9 @@ describe("a rule started from what no rule matches", () => {
   test("into a new group, named after what it takes", async () => {
     const create: jest.Spied<typeof ModelAPI.create> = jest
       .spyOn(ModelAPI, "create")
-      .mockResolvedValue({ data: { _id: SEARCH } });
+      .mockResolvedValue(
+        new HTTPResponse<JSONObject>(200, { _id: SEARCH }, {}),
+      );
     getJestSpyOn(Toast, "success").mockReturnValue("");
 
     await act(async () => {
@@ -758,7 +774,7 @@ describe("the first view, one click away", () => {
   test("By team, from owners: a view made per owner team, then opened", async () => {
     const create: jest.Spied<typeof ModelAPI.create> = jest
       .spyOn(ModelAPI, "create")
-      .mockResolvedValue({ data: { _id: VIEW } });
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, { _id: VIEW }, {}));
     const navigate: jest.Spied<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
       .mockReturnValue(undefined);
@@ -805,7 +821,7 @@ describe("the first view, one click away", () => {
   test("By a tag names the view after the tag; with no tags it cannot be pressed", async () => {
     const create: jest.Spied<typeof ModelAPI.create> = jest
       .spyOn(ModelAPI, "create")
-      .mockResolvedValue({ data: { _id: VIEW } });
+      .mockResolvedValue(new HTTPResponse<JSONObject>(200, { _id: VIEW }, {}));
     getJestSpyOn(Navigation, "navigate").mockReturnValue(undefined);
 
     const { rerender } = render(
@@ -1010,36 +1026,38 @@ describe("Where the money goes, by cost group", () => {
 
     const post: jest.Spied<typeof API.post> = jest
       .spyOn(API, "post")
-      .mockResolvedValue({
-        data: allocation({
-          total: 1000,
-          groups: [
-            groupResult({
-              id: PAYMENTS,
-              name: "Payments",
-              total: 600,
-              previousTotal: 500,
-            }),
-            groupResult({
-              id: SEARCH,
-              name: "Search",
-              order: 2,
-              total: 250,
-            }),
-            // A shared group that split everything away is left out.
-            groupResult({
-              id: MADE,
-              name: "Support",
-              order: 3,
-              isShared: true,
-              split: CloudCostSharedSplit.Proportional,
-              total: 0,
-              sharedOut: 100,
-            }),
-          ],
-          unallocated: unallocated({ total: 150, cloud: 150 }),
-        }),
-      });
+      .mockResolvedValue(
+        allocationAnswer(
+          allocation({
+            total: 1000,
+            groups: [
+              groupResult({
+                id: PAYMENTS,
+                name: "Payments",
+                total: 600,
+                previousTotal: 500,
+              }),
+              groupResult({
+                id: SEARCH,
+                name: "Search",
+                order: 2,
+                total: 250,
+              }),
+              // A shared group that split everything away is left out.
+              groupResult({
+                id: MADE,
+                name: "Support",
+                order: 3,
+                isShared: true,
+                split: CloudCostSharedSplit.Proportional,
+                total: 0,
+                sharedOut: 100,
+              }),
+            ],
+            unallocated: unallocated({ total: 150, cloud: 150 }),
+          }),
+        ),
+      );
 
     await openByGroup([view]);
 
@@ -1078,12 +1096,16 @@ describe("Where the money goes, by cost group", () => {
 
     const post: jest.Spied<typeof API.post> = jest
       .spyOn(API, "post")
-      .mockResolvedValue({
-        data: allocation({
-          basis: CloudCostBasis.Net,
-          groups: [groupResult({ id: PAYMENTS, name: "Payments", total: 600 })],
-        }),
-      });
+      .mockResolvedValue(
+        allocationAnswer(
+          allocation({
+            basis: CloudCostBasis.Net,
+            groups: [
+              groupResult({ id: PAYMENTS, name: "Payments", total: 600 }),
+            ],
+          }),
+        ),
+      );
 
     await openByGroup([view], CloudCostBasis.Net);
 
@@ -1103,7 +1125,7 @@ describe("Where the money goes, by cost group", () => {
 
     const post: jest.Spied<typeof API.post> = jest
       .spyOn(API, "post")
-      .mockResolvedValue({ data: allocation() });
+      .mockResolvedValue(allocationAnswer(allocation()));
 
     await openByGroup([view]);
 

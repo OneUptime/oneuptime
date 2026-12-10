@@ -3,6 +3,7 @@ import ProjectSCIM from "../../../Models/DatabaseModels/ProjectSCIM";
 import ProjectSso from "../../../Models/DatabaseModels/ProjectSso";
 import User from "../../../Models/DatabaseModels/User";
 import EnterpriseEdition from "../../../Server/Enterprise/EnterpriseEdition";
+import DatabaseService from "../../../Server/Services/DatabaseService";
 import ProjectSCIMService from "../../../Server/Services/ProjectSCIMService";
 import ProjectSSOService from "../../../Server/Services/ProjectSsoService";
 import UserService from "../../../Server/Services/UserService";
@@ -106,9 +107,9 @@ function loggedInUserProps(): DatabaseCommonInteractionProps {
  * Stands in for Postgres: `save` stamps the generated uuid onto the entity the
  * way the driver writes it back, and `find` returns a row that has one.
  */
-function mockRepository(
-  service: unknown,
-  modelType: { new (): BaseModel },
+function mockRepository<TModel extends BaseModel>(
+  service: DatabaseService<TModel>,
+  modelType: { new (): TModel },
   rowFields: JSONObject,
 ): void {
   const repository: Record<string, unknown> = {

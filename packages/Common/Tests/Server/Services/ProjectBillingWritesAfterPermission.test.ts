@@ -398,11 +398,7 @@ describe("turning AI credits' auto recharge on", () => {
 
     expect(recharge).toHaveBeenCalledTimes(1);
     expect(aiRecharge).toHaveBeenCalledTimes(1);
-    expect(
-      (aiRecharge.mock.calls[0]![1] as Record<string, unknown>)[
-        "autoAiRechargeByBalanceInUSD"
-      ],
-    ).toBe(50);
+    expect(aiRecharge.mock.calls[0]![1]?.autoAiRechargeByBalanceInUSD).toBe(50);
   });
 });
 

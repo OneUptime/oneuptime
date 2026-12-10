@@ -81,6 +81,11 @@ type ServiceUnderTest = {
   getOwnedDomains: (domains: Array<string>) => Promise<Array<string>>;
 };
 
+// The services whose certificates these cases renew.
+type DomainService =
+  | typeof StatusPageDomainService
+  | typeof DashboardDomainService;
+
 function expiringInDays(domain: string, days: number): Certificate {
   return {
     domain: domain,
@@ -196,12 +201,12 @@ function setUpWorld(data: {
     );
 
   const wireDomainService: (
-    service: unknown,
+    service: DomainService,
     rows: () => Array<string>,
     cnameChecks: Array<string>,
     notified: Array<string>,
   ) => void = (
-    service: unknown,
+    service: DomainService,
     rows: () => Array<string>,
     cnameChecks: Array<string>,
     notified: Array<string>,
@@ -578,34 +583,34 @@ describe("the regression, with each service's real CNAME check", () => {
     jest.restoreAllMocks();
   });
 
-  type RegressionCase = [string, ServiceUnderTest, string];
+  type RegressionCase = [string, DomainService, string];
 
   const cases: Array<RegressionCase> = [
     [
       "the status page run keeps a dashboard certificate that came due",
-      StatusPageDomainService as unknown as ServiceUnderTest,
+      StatusPageDomainService,
       DASHBOARD_DOMAINS[0]!,
     ],
     [
       "the status page run keeps the primary host's certificate that came due",
-      StatusPageDomainService as unknown as ServiceUnderTest,
+      StatusPageDomainService,
       PRIMARY_HOST,
     ],
     [
       "the dashboard run keeps a status page certificate that came due",
-      DashboardDomainService as unknown as ServiceUnderTest,
+      DashboardDomainService,
       STATUS_PAGE_DOMAINS[0]!,
     ],
     [
       "the dashboard run keeps the primary host's certificate that came due",
-      DashboardDomainService as unknown as ServiceUnderTest,
+      DashboardDomainService,
       PRIMARY_HOST,
     ],
   ];
 
   test.each(cases)(
     "%s",
-    async (_name: string, service: ServiceUnderTest, foreignDomain: string) => {
+    async (_name: string, service: DomainService, foreignDomain: string) => {
       const deleted: Array<string> = [];
       const ordered: Array<string> = [];
 
@@ -1054,10 +1059,10 @@ describe("each run's cap", () => {
   });
 });
 
-describe.each([
-  ["StatusPageDomainService", StatusPageDomainService as unknown],
-  ["DashboardDomainService", DashboardDomainService as unknown],
-])("%s.getOwnedDomains", (_name: string, service: unknown) => {
+describe.each<[string, DomainService]>([
+  ["StatusPageDomainService", StatusPageDomainService],
+  ["DashboardDomainService", DashboardDomainService],
+])("%s.getOwnedDomains", (_name: string, service: DomainService) => {
   let findByCalls: Array<{
     query: { fullDomain: unknown };
     select: Record<string, unknown>;

@@ -43,10 +43,14 @@ afterEach(() => {
 describe("a read that names who deleted a record", () => {
   test("with a value no record held reads nothing, and asks nothing of a hook or the database", async () => {
     const monitors: DatabaseService<Monitor> = service();
-    const narrow: jest.Spied<typeof monitors.narrowRead> = jest.spyOn(
-      monitors,
-      "narrowRead",
-    );
+    // narrowRead is private: spied through a view of it, typed as it is.
+    const narrow: jest.Spied<DatabaseService<Monitor>["narrowRead"]> =
+      jest.spyOn(
+        monitors as unknown as {
+          narrowRead: DatabaseService<Monitor>["narrowRead"];
+        },
+        "narrowRead",
+      );
 
     for (const condition of [SOMEBODY, { name: "Alex" }]) {
       await expect(
@@ -312,8 +316,15 @@ describe("an update that names who deleted a record", () => {
 describe("a delete by a query that names who deleted a record", () => {
   test("that no record could match deletes nothing, and asks nothing", async () => {
     const monitors: DatabaseService<Monitor> = service();
-    const caller: jest.Spied<typeof monitors.checkCallerBeforeHooks> =
-      jest.spyOn(monitors, "checkCallerBeforeHooks");
+    // checkCallerBeforeHooks is private: spied through a view of it, typed as it is.
+    const caller: jest.Spied<
+      DatabaseService<Monitor>["checkCallerBeforeHooks"]
+    > = jest.spyOn(
+      monitors as unknown as {
+        checkCallerBeforeHooks: DatabaseService<Monitor>["checkCallerBeforeHooks"];
+      },
+      "checkCallerBeforeHooks",
+    );
 
     await expect(
       monitors.deleteBy({

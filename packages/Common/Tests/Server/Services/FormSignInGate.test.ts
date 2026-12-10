@@ -128,7 +128,7 @@ const session: () => FormPrivateUserSession = (): FormPrivateUserSession => {
 let findSession: SpyInstance<
   typeof FormPrivateUserSessionService.findSignedInSessionOnRequest
 >;
-let buildPublicForm: SpyInstance<(...args: never) => never>;
+let buildPublicForm: jest.Spied<typeof FormService.buildPublicFormFor>;
 
 beforeEach(() => {
   stored = {

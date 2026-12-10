@@ -161,7 +161,7 @@ beforeEach(() => {
 
   fetchSpy = jest
     .spyOn(API, "fetch")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
       return new HTTPResponse<JSONObject>(
         200,
         JSON.parse(JSON.stringify({ channels: answered })) as JSONObject,
@@ -290,7 +290,7 @@ describe("the card on Settings > Telegram and Settings > WhatsApp", () => {
   });
 
   test("a server that cannot be asked: says so, and why, and claims nothing", async () => {
-    fetchSpy.mockImplementation(async (): Promise<unknown> => {
+    fetchSpy.mockImplementation(async (): Promise<HTTPErrorResponse> => {
       return new HTTPErrorResponse(
         403,
         { message: "You do not have permission to access this resource." },

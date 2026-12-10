@@ -336,9 +336,21 @@ describe("the channels OneUptime created for the record", () => {
     };
   }
 
+  /*
+   * The service's lookups of a record's channels and of the rules: private,
+   * and jest.spyOn names public methods, so they are spied through a view of
+   * the service typed as they are.
+   */
+  type Lookups = {
+    getWorkspaceChannelsByNotificationFor: (typeof WorkspaceNotificationRuleService)["getWorkspaceChannelsByNotificationFor"];
+    getNotificationRules: (typeof WorkspaceNotificationRuleService)["getNotificationRules"];
+  };
+
   interface Spies {
-    rulesRead: SpyInstance<(...args: never) => never>;
-    recordChannelsRead: SpyInstance<(...args: never) => never>;
+    rulesRead: jest.Spied<Lookups["getNotificationRules"]>;
+    recordChannelsRead: jest.Spied<
+      Lookups["getWorkspaceChannelsByNotificationFor"]
+    >;
   }
 
   function spies(data: {
@@ -352,13 +364,16 @@ describe("the channels OneUptime created for the record", () => {
     return {
       recordChannelsRead: jest
         .spyOn(
-          WorkspaceNotificationRuleService,
+          WorkspaceNotificationRuleService as unknown as Lookups,
           "getWorkspaceChannelsByNotificationFor",
         )
-        .mockResolvedValue(data.recordChannels as never),
+        .mockResolvedValue(data.recordChannels),
       rulesRead: jest
-        .spyOn(WorkspaceNotificationRuleService, "getNotificationRules")
-        .mockResolvedValue((data.rules || RULES) as never),
+        .spyOn(
+          WorkspaceNotificationRuleService as unknown as Lookups,
+          "getNotificationRules",
+        )
+        .mockResolvedValue(data.rules || RULES),
     };
   }
 

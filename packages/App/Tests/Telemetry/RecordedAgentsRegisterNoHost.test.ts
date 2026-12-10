@@ -143,23 +143,25 @@ let resolveSpy: CallRecorder;
 let findOrCreateSpy: CallRecorder;
 let dockerHostAnswer: ObjectID | null = null;
 
-function stubService(service: Record<string, unknown>): void {
+// What stubService stands in for on a service: async methods, by name.
+type AsyncMethods = Record<
+  string,
+  (...args: Array<unknown>) => Promise<unknown>
+>;
+
+function stubService(service: AsyncMethods): void {
   for (const method of OTHER_DISCOVERIES) {
     if (typeof service[method] === "function") {
-      jest
-        .spyOn(service as never, method as never)
-        .mockResolvedValue(null as never);
+      jest.spyOn(service, method).mockResolvedValue(null);
     }
   }
 
   jest
     .spyOn(service, "autoDiscoverDockerHost")
-    .mockImplementation((async () => {
+    .mockImplementation(async (): Promise<ObjectID | null> => {
       return dockerHostAnswer;
-    }) as never);
-  jest
-    .spyOn(service, "autoDiscoverPodmanHost")
-    .mockResolvedValue(null as never);
+    });
+  jest.spyOn(service, "autoDiscoverPodmanHost").mockResolvedValue(null);
   jest.spyOn(service, "resolveTelemetryResource").mockResolvedValue({
     serviceName: "recorded",
     primaryEntityId: SERVICE_ID,

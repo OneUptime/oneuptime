@@ -56,10 +56,16 @@ type EntryPointCall = (
   props: DatabaseCommonInteractionProps,
 ) => Promise<unknown>;
 
+/*
+ * The underlying check as the cases drive it: whatever it is called with, it
+ * throws, or answers a sentinel in place of what it returns.
+ */
+type UnderlyingSpy = jest.SpiedFunction<(...args: Array<never>) => unknown>;
+
 interface EntryPoint {
   name: string;
   // Stubs the underlying Read/Create/Update/Delete check.
-  stubUnderlying: () => jest.SpyInstance<any, any>;
+  stubUnderlying: () => UnderlyingSpy;
   // Calls the ModelPermission entry point; a sync throw becomes a rejection.
   call: EntryPointCall;
 }
@@ -73,7 +79,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkReadQueryPermission",
     stubUnderlying: () => {
-      return getJestSpyOn(ReadPermission, "checkReadPermission");
+      return jest.spyOn(ReadPermission, "checkReadPermission");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkReadQueryPermission(
@@ -87,7 +93,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkCreatePermissions",
     stubUnderlying: () => {
-      return getJestSpyOn(CreatePermission, "checkCreatePermissions");
+      return jest.spyOn(CreatePermission, "checkCreatePermissions");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return ModelPermission.checkCreatePermissions(Probe, new Probe(), props);
@@ -96,7 +102,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkUpdateQueryPermissions",
     stubUnderlying: () => {
-      return getJestSpyOn(UpdatePermission, "checkUpdatePermissions");
+      return jest.spyOn(UpdatePermission, "checkUpdatePermissions");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkUpdateQueryPermissions(
@@ -110,7 +116,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkUpdatePermissionByModel",
     stubUnderlying: () => {
-      return getJestSpyOn(UpdatePermission, "checkUpdatePermissionByModel");
+      return jest.spyOn(UpdatePermission, "checkUpdatePermissionByModel");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkUpdatePermissionByModel({
@@ -123,7 +129,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkDeleteQueryPermission",
     stubUnderlying: () => {
-      return getJestSpyOn(DeletePermission, "checkDeletePermission");
+      return jest.spyOn(DeletePermission, "checkDeletePermission");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkDeleteQueryPermission(Probe, {}, props);
@@ -132,7 +138,7 @@ const entryPoints: Array<EntryPoint> = [
   {
     name: "checkDeletePermissionByModel",
     stubUnderlying: () => {
-      return getJestSpyOn(DeletePermission, "checkDeletePermissionByModel");
+      return jest.spyOn(DeletePermission, "checkDeletePermissionByModel");
     },
     call: async (props: DatabaseCommonInteractionProps): Promise<unknown> => {
       return await ModelPermission.checkDeletePermissionByModel({
@@ -357,7 +363,7 @@ describe("ModelPermission: anonymous refusals become 401 (stubbed underlying che
     test("passes the underlying return value through for an anonymous caller", async () => {
       const sentinel: { sentinel: string } = { sentinel: entry.name };
 
-      const spy: jest.SpyInstance<any, any> = entry.stubUnderlying();
+      const spy: UnderlyingSpy = entry.stubUnderlying();
 
       if (entry.name === "checkCreatePermissions") {
         spy.mockImplementation(() => {

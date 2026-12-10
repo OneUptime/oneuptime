@@ -10,6 +10,7 @@ import TelegramUpdatePolling, {
 import TelegramBotUpdates from "../../../Server/Utils/TelegramBotUpdates";
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
+import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import logger from "../../../Server/Utils/Logger";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -75,7 +76,18 @@ const BOT_TOKEN: string = "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321";
 
 const globalConfigService: jest.Mocked<typeof GlobalConfigService> =
   jest.mocked(GlobalConfigService);
-const semaphore: jest.Mocked<typeof Semaphore> = jest.mocked(Semaphore);
+// Semaphore as this suite stands it in, with an object of its own for Redis's mutex.
+interface FakeMutex {
+  id: string;
+}
+type SemaphoreStandIn = {
+  lock: jest.Mock<
+    (data: Parameters<typeof Semaphore.lock>[0]) => Promise<FakeMutex>
+  >;
+  release: jest.Mock<(mutex: FakeMutex) => Promise<void>>;
+};
+
+const semaphore: SemaphoreStandIn = Semaphore as unknown as SemaphoreStandIn;
 const botUpdates: jest.Mocked<typeof TelegramBotUpdates> =
   jest.mocked(TelegramBotUpdates);
 const api: jest.Mocked<typeof API> = jest.mocked(API);
@@ -90,6 +102,17 @@ const log: {
   warn: jest.Mock;
   error: jest.Mock;
 };
+
+// The settings row the polling reads: the bot's token, and whether to poll.
+function telegramSettings(
+  telegramBotToken: string,
+  telegramPollForUpdates: boolean,
+): GlobalConfig {
+  const config: GlobalConfig = new GlobalConfig();
+  config.telegramBotToken = telegramBotToken;
+  config.telegramPollForUpdates = telegramPollForUpdates;
+  return config;
+}
 
 const nowInSeconds: () => number = (): number => {
   return Math.floor(Date.now() / 1000);
@@ -150,10 +173,9 @@ describe("TelegramUpdatePolling", () => {
     ).lastFailureLoggedAt.clear();
     // Each test reads the settings it sets: nothing is kept from the last.
     TelegramUpdatePolling.forgetPollingSettings();
-    globalConfigService.findOneBy.mockResolvedValue({
-      telegramBotToken: ` ${BOT_TOKEN} `,
-      telegramPollForUpdates: true,
-    });
+    globalConfigService.findOneBy.mockResolvedValue(
+      telegramSettings(` ${BOT_TOKEN} `, true),
+    );
     semaphore.lock.mockResolvedValue({ id: "mutex" });
     semaphore.release.mockResolvedValue(undefined);
     botUpdates.handleUpdate.mockResolvedValue(undefined);
@@ -161,10 +183,9 @@ describe("TelegramUpdatePolling", () => {
 
   describe("run", () => {
     test("does nothing while polling is off", async () => {
-      globalConfigService.findOneBy.mockResolvedValue({
-        telegramBotToken: BOT_TOKEN,
-        telegramPollForUpdates: false,
-      });
+      globalConfigService.findOneBy.mockResolvedValue(
+        telegramSettings(BOT_TOKEN, false),
+      );
 
       const result: TelegramPollResult = await TelegramUpdatePolling.run();
 
@@ -177,10 +198,9 @@ describe("TelegramUpdatePolling", () => {
     });
 
     test("does nothing while no bot is configured, even with polling on", async () => {
-      globalConfigService.findOneBy.mockResolvedValue({
-        telegramBotToken: "  ",
-        telegramPollForUpdates: true,
-      });
+      globalConfigService.findOneBy.mockResolvedValue(
+        telegramSettings("  ", true),
+      );
 
       const result: TelegramPollResult = await TelegramUpdatePolling.run();
 

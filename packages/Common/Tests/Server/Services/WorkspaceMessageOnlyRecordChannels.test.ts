@@ -148,12 +148,19 @@ beforeEach(() => {
 
   jest
     .spyOn(
-      WorkspaceNotificationRuleService,
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      WorkspaceNotificationRuleService as unknown as {
+        getWorkspaceChannelsByNotificationFor: (typeof WorkspaceNotificationRuleService)["getWorkspaceChannelsByNotificationFor"];
+      },
       "getWorkspaceChannelsByNotificationFor",
     )
-    .mockImplementation((async (data: { workspaceType: WorkspaceType }) => {
-      return OWN_CHANNELS[data.workspaceType] || [];
-    }) as never);
+    .mockImplementation(
+      async (data: {
+        workspaceType: WorkspaceType;
+      }): Promise<Array<NotificationRuleWorkspaceChannel>> => {
+        return OWN_CHANNELS[data.workspaceType] || [];
+      },
+    );
 
   rulesMatched = jest
     .spyOn(WorkspaceNotificationRuleService, "getMatchingNotificationRules")
@@ -246,10 +253,13 @@ describe("a message for the record's own channels only (#12682)", () => {
   test("an alert with no channel of its own is posted nowhere", async () => {
     jest
       .spyOn(
-        WorkspaceNotificationRuleService,
+        // Private: jest.spyOn names public methods, so through a view typed as it is.
+        WorkspaceNotificationRuleService as unknown as {
+          getWorkspaceChannelsByNotificationFor: (typeof WorkspaceNotificationRuleService)["getWorkspaceChannelsByNotificationFor"];
+        },
         "getWorkspaceChannelsByNotificationFor",
       )
-      .mockResolvedValue([] as never);
+      .mockResolvedValue([]);
 
     await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification(
       messageOfMovedAlert(true),

@@ -143,7 +143,12 @@ describe("QueueWorkflow in a blocked project", () => {
   test("lets a schedule be registered, so it fires again once unblocked", async () => {
     // The schedule's own reads: its variables, and the check after the job is added.
     jest
-      .spyOn(QueueWorkflow, "resolveScheduleCron")
+      .spyOn(
+        QueueWorkflow as unknown as {
+          resolveScheduleCron: (typeof QueueWorkflow)["resolveScheduleCron"];
+        },
+        "resolveScheduleCron",
+      )
       .mockResolvedValue({ cron: "*/5 * * * *", error: null } as never);
     jest
       .spyOn(QueueWorkflow, "reconcileSchedule")

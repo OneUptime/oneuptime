@@ -643,7 +643,12 @@ describe("what a run's log row keeps", () => {
 
   test("registering a schedule writes no row, so keeps nothing", async () => {
     jest
-      .spyOn(QueueWorkflow, "resolveScheduleCron")
+      .spyOn(
+        QueueWorkflow as unknown as {
+          resolveScheduleCron: (typeof QueueWorkflow)["resolveScheduleCron"];
+        },
+        "resolveScheduleCron",
+      )
       .mockResolvedValue({ cron: "*/5 * * * *", error: null } as never);
     jest
       .spyOn(QueueWorkflow, "reconcileSchedule")

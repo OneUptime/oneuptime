@@ -118,10 +118,14 @@ describe("Primary keys supplied on a create payload", () => {
       .mockImplementation((() => {
         throw new Error("save() must not be reached for an _id create");
       }) as never);
-    const hookSpy: jest.SpyInstance = jest.spyOn(
-      MonitorService,
-      "onBeforeCreate" as never,
-    );
+    // onBeforeCreate is protected, and jest.spyOn names public methods only.
+    const hookSpy: jest.Spied<(typeof MonitorService)["onBeforeCreate"]> =
+      jest.spyOn(
+        MonitorService as unknown as {
+          onBeforeCreate: (typeof MonitorService)["onBeforeCreate"];
+        },
+        "onBeforeCreate",
+      );
 
     const incoming: Monitor = new Monitor();
     incoming._id = EXISTING_ROW_ID;

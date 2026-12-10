@@ -1,4 +1,5 @@
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import FindBy from "../../../../Server/Types/Database/FindBy";
 import { getModelTypeByName } from "../../../../Models/DatabaseModels/Index";
 import Workflow from "../../../../Models/DatabaseModels/Workflow";
 import { CUSTOM_FIELD_RECORD_KINDS } from "../../../../Types/CustomField/CustomFieldRecordKinds";
@@ -94,6 +95,11 @@ const DRAFT: JSONObject = {
 interface RecordedSpy {
   mock: { calls: Array<Array<any>> };
   mockResolvedValue: (value: unknown) => unknown;
+}
+
+// A custom field service as the readers' cases drive it: its findBy.
+interface CustomFieldReads {
+  findBy(findBy: FindBy<BaseModel>): Promise<Array<BaseModel>>;
 }
 
 type StoredWorkflowFunction = (values?: Partial<Workflow>) => Workflow;
@@ -396,7 +402,7 @@ describe("find_workflow_components", () => {
 });
 
 describe("the custom fields of every kind of record", () => {
-  const SERVICES: Array<[string, unknown]> = [
+  const SERVICES: Array<[string, CustomFieldReads]> = [
     ["IncidentCustomField", IncidentCustomFieldService],
     ["AlertCustomField", AlertCustomFieldService],
     ["MonitorCustomField", MonitorCustomFieldService],
@@ -420,7 +426,7 @@ describe("the custom fields of every kind of record", () => {
 
   test.each(SERVICES)(
     "%s is read as the person, in the project, by columns its table has",
-    async (table: string, service: unknown) => {
+    async (table: string, service: CustomFieldReads) => {
       const findBy: RecordedSpy = jest
         .spyOn(service, "findBy")
         .mockResolvedValue([] as never) as unknown as RecordedSpy;

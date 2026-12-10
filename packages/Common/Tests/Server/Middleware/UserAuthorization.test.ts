@@ -234,10 +234,14 @@ describe("UserMiddleware", () => {
     });
 
     test("should return false, when getSsoTokens does not return a value", () => {
-      const spyGetSsoTokens: jest.Spied<typeof UserMiddleware.getSsoTokens> =
-        jest
-          .spyOn(UserMiddleware, "getSsoTokens")
-          .mockImplementationOnce(jest.fn().mockReturnValue(null));
+      /*
+       * null is outside getSsoTokens' type: the untyped getJestSpyOn stands
+       * it in, for the read that guards against it.
+       */
+      const spyGetSsoTokens: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+        UserMiddleware,
+        "getSsoTokens",
+      ).mockImplementationOnce(jest.fn().mockReturnValue(null));
 
       const result: boolean = UserMiddleware.doesSsoTokenForProjectExist(
         req,

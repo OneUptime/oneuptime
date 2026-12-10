@@ -496,7 +496,7 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
    */
   async function loadCertificates(
     certificates: Array<JSONObject>,
-  ): Promise<jest.SpyInstance<any, any>> {
+  ): Promise<jest.Spied<typeof API.get>> {
     const get: jest.Spied<typeof API.get> = jest
       .spyOn(API, "get")
       .mockResolvedValue(
@@ -778,7 +778,7 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
     test("reads this page's certificates whenever the table loads its rows", async () => {
       renderPage();
 
-      const get: jest.SpyInstance<any, any> = await loadCertificates([]);
+      const get: jest.Spied<typeof API.get> = await loadCertificates([]);
 
       expect(get).toHaveBeenCalledTimes(1);
       expect(String(get.mock.calls[0]![0].url)).toContain(

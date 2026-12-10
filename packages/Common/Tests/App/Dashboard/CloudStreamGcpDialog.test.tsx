@@ -100,6 +100,8 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
 
 const CONNECTION_ID: string = "6f1c3a2e-9b8d-4c7e-a1f0-2d3c4b5a6e7f";
 const STREAM_KEY: string = `oucs_${CONNECTION_ID}_${"cd".repeat(32)}`;
@@ -147,14 +149,18 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = jest.spyOn(API, "post").mockResolvedValue({
-    data: {
-      streamKey: STREAM_KEY,
-      createdAt: NOW.toISOString(),
-      previousKeyWorksUntil: null,
-      pushServiceAccount: PUSHER,
-    },
-  });
+  postSpy = jest.spyOn(API, "post").mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        streamKey: STREAM_KEY,
+        createdAt: NOW.toISOString(),
+        previousKeyWorksUntil: null,
+        pushServiceAccount: PUSHER,
+      },
+      {},
+    ),
+  );
   getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 

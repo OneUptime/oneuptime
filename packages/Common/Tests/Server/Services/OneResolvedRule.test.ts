@@ -136,28 +136,41 @@ function idOf(query: unknown): string {
  * list (findBy), one by id (findOneById, findOneBy({_id})) or the resolved
  * state (findOneBy({ isResolvedState: true })).
  */
+// A service's state reads, as serveStates stands them in.
+interface StateReads<T> {
+  findBy: (findBy: { query?: Record<string, unknown> }) => Promise<Array<T>>;
+  findOneBy: (findOneBy: {
+    query: Record<string, unknown>;
+  }) => Promise<T | null>;
+  findOneById: (findOneById: { id: ObjectID | string }) => Promise<T | null>;
+}
+
 function serveStates<T extends IncidentState | AlertState>(
   service: unknown,
   modelType: { new (): T },
 ): void {
-  const target: Record<string, unknown> = service as Record<string, unknown>;
+  const target: StateReads<T> = service as StateReads<T>;
 
-  jest.spyOn(target, "findBy").mockImplementation((async (findBy: {
-    query?: Record<string, unknown>;
-  }): Promise<Array<T>> => {
-    const query: Record<string, unknown> = findBy?.query || {};
-    return STATES.filter((row: StateRow): boolean => {
-      if (query["isResolvedState"] === true) {
-        return Boolean(row.isResolvedState);
-      }
-      if (query["isResolvedState"] === false) {
-        return !row.isResolvedState;
-      }
-      return true;
-    }).map((row: StateRow): T => {
-      return toModel(modelType, row);
-    });
-  }) as never);
+  jest
+    .spyOn(target, "findBy")
+    .mockImplementation(
+      async (findBy: {
+        query?: Record<string, unknown>;
+      }): Promise<Array<T>> => {
+        const query: Record<string, unknown> = findBy?.query || {};
+        return STATES.filter((row: StateRow): boolean => {
+          if (query["isResolvedState"] === true) {
+            return Boolean(row.isResolvedState);
+          }
+          if (query["isResolvedState"] === false) {
+            return !row.isResolvedState;
+          }
+          return true;
+        }).map((row: StateRow): T => {
+          return toModel(modelType, row);
+        });
+      },
+    );
 
   const findOne: (query: Record<string, unknown>) => T | null = (
     query: Record<string, unknown>,
@@ -186,17 +199,23 @@ function serveStates<T extends IncidentState | AlertState>(
     return null;
   };
 
-  jest.spyOn(target, "findOneBy").mockImplementation((async (findOneBy: {
-    query: Record<string, unknown>;
-  }): Promise<T | null> => {
-    return findOne(findOneBy.query);
-  }) as never);
+  jest
+    .spyOn(target, "findOneBy")
+    .mockImplementation(
+      async (findOneBy: {
+        query: Record<string, unknown>;
+      }): Promise<T | null> => {
+        return findOne(findOneBy.query);
+      },
+    );
 
-  jest.spyOn(target, "findOneById").mockImplementation((async (findOneById: {
-    id: ObjectID | string;
-  }): Promise<T | null> => {
-    return findOne({ _id: findOneById.id.toString() });
-  }) as never);
+  jest
+    .spyOn(target, "findOneById")
+    .mockImplementation(
+      async (findOneById: { id: ObjectID | string }): Promise<T | null> => {
+        return findOne({ _id: findOneById.id.toString() });
+      },
+    );
 }
 
 // Lets the fire-and-forget steps of a success hook (the SLA) settle.

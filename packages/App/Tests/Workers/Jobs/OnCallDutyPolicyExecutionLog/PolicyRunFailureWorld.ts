@@ -104,6 +104,12 @@ interface PlannedFailure {
 
 type AnyFunction = (...args: Array<any>) => any;
 
+// A service as wrap sees it: methods by name, each async, its arguments passed on as they came.
+type WrappedMethods = Record<
+  string,
+  (...args: Array<unknown>) => Promise<unknown>
+>;
+
 // A read of escalation rules, as the services ask for it.
 interface RuleRead {
   query?: Record<string, unknown> | undefined;
@@ -600,12 +606,12 @@ export default class PolicyRunFailureWorld extends EmptyLevelWorld {
       }
     ).getMockImplementation();
 
-    jest.spyOn(target as never, method as never).mockImplementation((async (
-      ...args: Array<unknown>
-    ) => {
-      before(args);
-      return await base!.apply(target, args);
-    }) as never);
+    jest
+      .spyOn(target as WrappedMethods, method)
+      .mockImplementation(async (...args: Array<unknown>): Promise<unknown> => {
+        before(args);
+        return await base!.apply(target, args);
+      });
   }
 
   /*

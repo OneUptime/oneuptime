@@ -146,8 +146,8 @@ afterAll(() => {
 });
 
 describe("OTelIngestService service-resolution cache", () => {
-  let findOneBy: jest.Mock;
-  let create: jest.Mock;
+  let findOneBy: jest.MockedFunction<typeof ServiceService.findOneBy>;
+  let create: jest.MockedFunction<typeof ServiceService.create>;
 
   beforeEach(() => {
     fakeRedis = new Map<string, JSONObject>();
@@ -171,8 +171,8 @@ describe("OTelIngestService service-resolution cache", () => {
         },
       );
 
-    findOneBy = ServiceService.findOneBy as unknown as jest.Mock;
-    create = ServiceService.create as unknown as jest.Mock;
+    findOneBy = jest.mocked(ServiceService.findOneBy);
+    create = jest.mocked(ServiceService.create);
 
     findOneBy.mockReset();
     create.mockReset();

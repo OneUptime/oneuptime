@@ -127,11 +127,20 @@ let siblings: Array<StatusPageHeaderLink>;
 let save: Mock<(entity: any) => Promise<any>>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let repositoryUpdate: Mock<(...args: Array<any>) => Promise<any>>;
-let findAllBy: jest.SpyInstance;
+// The services stubService stands in for.
+type StubbedService =
+  | typeof StatusPageHeaderLinkService
+  | typeof NetworkSiteAssignmentRuleService;
+
+let findAllBy:
+  | jest.Spied<typeof StatusPageHeaderLinkService.findAllBy>
+  | jest.Spied<typeof NetworkSiteAssignmentRuleService.findAllBy>;
 let written: Array<Written>;
 let errors: Array<string>;
 
-const stubService: (target: any) => void = (target: any): void => {
+const stubService: (target: StubbedService) => void = (
+  target: StubbedService,
+): void => {
   getJestSpyOn(target, "getRepository").mockReturnValue({
     save,
     update: repositoryUpdate,
@@ -146,17 +155,15 @@ const stubService: (target: any) => void = (target: any): void => {
     undefined as never,
   );
 
-  findAllBy = getJestSpyOn(target, "findAllBy").mockImplementation(
-    (async (args: {
-      query: Record<string, unknown>;
-    }): Promise<Array<unknown>> => {
-      const scope: string | undefined = args.query["statusPageId"]?.toString();
+  findAllBy = jest.spyOn(target, "findAllBy").mockImplementation((async (args: {
+    query: Record<string, unknown>;
+  }): Promise<Array<unknown>> => {
+    const scope: string | undefined = args.query["statusPageId"]?.toString();
 
-      return siblings.filter((row: StatusPageHeaderLink) => {
-        return !scope || row.statusPageId?.toString() === scope;
-      });
-    }) as never,
-  );
+    return siblings.filter((row: StatusPageHeaderLink) => {
+      return !scope || row.statusPageId?.toString() === scope;
+    });
+  }) as never);
 
   getJestSpyOn(target, "updateColumnsByIdWithoutHooks").mockImplementation(
     (async (input: {

@@ -42,6 +42,16 @@ const BOB: ObjectID = new ObjectID("f0000000-0000-4000-8000-0000000000b1");
 const GROUP_ID: ObjectID = new ObjectID("f0000000-0000-4000-8000-0000000000c1");
 
 // The steps of a refresh, in order.
+/*
+ * The schedule service's steps the suite stands in are private, and
+ * jest.spyOn names only public methods: their spies go through this view of
+ * them, each typed as it is declared.
+ */
+interface ScheduleServiceSteps {
+  getSingleAttachedPolicyId: (typeof OnCallDutyPolicyScheduleService)["getSingleAttachedPolicyId"];
+  sendNotificationToUserOnScheduleHandoff: (typeof OnCallDutyPolicyScheduleService)["sendNotificationToUserOnScheduleHandoff"];
+}
+
 let steps: Array<string>;
 let requested: Array<Array<string>>;
 
@@ -107,14 +117,17 @@ beforeEach(() => {
     steps.push("release");
   }) as never);
   jest
-    .spyOn(OnCallDutyPolicyScheduleService, "getSingleAttachedPolicyId")
-    .mockResolvedValue(undefined as never);
+    .spyOn(
+      OnCallDutyPolicyScheduleService as unknown as ScheduleServiceSteps,
+      "getSingleAttachedPolicyId",
+    )
+    .mockResolvedValue(undefined);
   jest
     .spyOn(
-      OnCallDutyPolicyScheduleService,
+      OnCallDutyPolicyScheduleService as unknown as ScheduleServiceSteps,
       "sendNotificationToUserOnScheduleHandoff",
     )
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue(undefined);
   jest
     .spyOn(OnCallDutyPolicyScheduleService, "updateOneById")
     .mockImplementation((async () => {

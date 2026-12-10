@@ -13,10 +13,12 @@ import UserService from "../../../Server/Services/UserService";
 import UserTotpAuthService from "../../../Server/Services/UserTotpAuthService";
 import UserWebAuthnService from "../../../Server/Services/UserWebAuthnService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindOneByID from "../../../Server/Types/Database/FindOneByID";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import logger from "../../../Server/Utils/Logger";
 import User from "../../../Models/DatabaseModels/User";
 import UserTotpAuth from "../../../Models/DatabaseModels/UserTotpAuth";
+import UserWebAuthn from "../../../Models/DatabaseModels/UserWebAuthn";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Email from "../../../Types/Email";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -71,6 +73,19 @@ import {
  */
 
 const USER_ID: ObjectID = new ObjectID("9c000000-0000-4000-8000-000000000001");
+
+/*
+ * UserWebAuthnService's challenge store is private, and jest.spyOn names only
+ * public methods: its spies go through this view of the two, typed as they
+ * are declared.
+ */
+interface ChallengeStore {
+  storeChallenge: (typeof UserWebAuthnService)["storeChallenge"];
+  consumeChallenge: (typeof UserWebAuthnService)["consumeChallenge"];
+}
+
+const challengeStore: ChallengeStore =
+  UserWebAuthnService as unknown as ChallengeStore;
 
 let isMasterAdmin: boolean;
 let getRequireSsoForLogin: jest.Spied<
@@ -170,10 +185,9 @@ describe("a new password from the profile (UserService.onBeforeUpdate)", () => {
     ).rejects.toThrow(SSO_MANAGED_SIGN_IN_MESSAGE);
 
     expect(findOneById).toHaveBeenCalledTimes(1);
-    const call: Record<string, unknown> = findOneById.mock
-      .calls[0]![0] as Record<string, unknown>;
-    expect(String(call["id"])).toBe(USER_ID.toString());
-    expect(call["props"]).toEqual({ isRoot: true });
+    const call: FindOneByID<User> = findOneById.mock.calls[0]![0];
+    expect(String(call.id)).toBe(USER_ID.toString());
+    expect(call.props).toEqual({ isRoot: true });
   });
 
   test("is allowed while the server does not require SSO", async () => {
@@ -329,16 +343,16 @@ describe("an authenticator app (UserTotpAuthService.onBeforeCreate)", () => {
 });
 
 describe("a passkey or a security key (UserWebAuthnService)", () => {
-  let storeChallenge: jest.Spied<typeof UserWebAuthnService.storeChallenge>;
-  let consumeChallenge: jest.Spied<typeof UserWebAuthnService.consumeChallenge>;
+  let storeChallenge: jest.Spied<ChallengeStore["storeChallenge"]>;
+  let consumeChallenge: jest.Spied<ChallengeStore["consumeChallenge"]>;
   let create: jest.Spied<typeof UserWebAuthnService.create>;
 
   beforeEach(() => {
     storeChallenge = jest
-      .spyOn(UserWebAuthnService, "storeChallenge")
+      .spyOn(challengeStore, "storeChallenge")
       .mockResolvedValue(undefined);
     consumeChallenge = jest
-      .spyOn(UserWebAuthnService, "consumeChallenge")
+      .spyOn(challengeStore, "consumeChallenge")
       .mockResolvedValue(
         JSON.stringify({
           challenge: "a-challenge",
@@ -348,7 +362,7 @@ describe("a passkey or a security key (UserWebAuthnService)", () => {
       );
     create = jest
       .spyOn(UserWebAuthnService, "create")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(new UserWebAuthn());
     getJestSpyOn(UserWebAuthnService, "findBy").mockResolvedValue([]);
     /*
      * The relying party is read from HOST, which a shell may or may not set
@@ -487,8 +501,8 @@ describe("while every project the person is in manages their sign-in (#9763)", (
     typeof UserService.findRowsAndHoldUpdateToThem
   >;
   let countApps: jest.Spied<typeof UserTotpAuthService.countBy>;
-  let storeChallenge: jest.Spied<typeof UserWebAuthnService.storeChallenge>;
-  let consumeChallenge: jest.Spied<typeof UserWebAuthnService.consumeChallenge>;
+  let storeChallenge: jest.Spied<ChallengeStore["storeChallenge"]>;
+  let consumeChallenge: jest.Spied<ChallengeStore["consumeChallenge"]>;
 
   beforeEach(() => {
     getRequireSsoForLogin.mockResolvedValue(false);
@@ -507,10 +521,10 @@ describe("while every project the person is in manages their sign-in (#9763)", (
     );
 
     storeChallenge = jest
-      .spyOn(UserWebAuthnService, "storeChallenge")
+      .spyOn(challengeStore, "storeChallenge")
       .mockResolvedValue(undefined);
     consumeChallenge = jest
-      .spyOn(UserWebAuthnService, "consumeChallenge")
+      .spyOn(challengeStore, "consumeChallenge")
       .mockResolvedValue(
         JSON.stringify({
           challenge: "a-challenge",

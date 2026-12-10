@@ -347,10 +347,14 @@ describe.each(serviceCases)(
         .mockResolvedValue([]);
       refreshGlobal = jest
         .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
-        .mockResolvedValue(undefined);
+        .mockResolvedValue({
+          projectIds: [],
+          globalPermissions: [],
+          _type: "UserGlobalAccessPermission",
+        });
       refreshTenant = jest
         .spyOn(AccessTokenService, "refreshUserTenantAccessPermission")
-        .mockResolvedValue(undefined);
+        .mockResolvedValue(null);
       invalidateTenant = jest
         .spyOn(AccessTokenService, "invalidateUserTenantAccessPermissions")
         .mockResolvedValue(undefined);

@@ -869,12 +869,14 @@ export default class PersonPageFailureWorld {
         );
       }) as never);
 
-    for (const method of ["updateOneById", "updateOneBy"]) {
+    for (const method of ["updateOneById", "updateOneBy"] as const) {
       jest
-        .spyOn(UserOnCallLogTimelineService as never, method as never)
-        .mockImplementation((async () => {
+        .spyOn(UserOnCallLogTimelineService, method)
+        .mockImplementation(async (): Promise<number> => {
           this.throwIfStopped();
-        }) as never);
+          // No row written, as the stand-in always answered.
+          return 0;
+        });
     }
 
     // The push sender: what reaches it left OneUptime.

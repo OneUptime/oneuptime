@@ -17,12 +17,16 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Span from "../../../Models/AnalyticsModels/Span";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import LlmCostBudget from "../../../Models/DatabaseModels/LlmCostBudget";
 import LlmObservabilityConnection from "../../../Models/DatabaseModels/LlmObservabilityConnection";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import Query from "../../../Types/BaseDatabase/Query";
 import { LlmConnectionKind } from "../../../Types/LlmObservability/LlmConnectionCatalog";
 import LlmConnectionProvider from "../../../Types/LlmObservability/LlmConnectionProvider";
@@ -328,7 +332,7 @@ beforeEach(() => {
 
   getListSpy = jest
     .spyOn(ModelAPI, "getList")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<ListResult<BaseModel>> => {
       if (connectionsForTest instanceof Error) {
         throw connectionsForTest;
       }
@@ -353,7 +357,7 @@ beforeEach(() => {
 
   analyticsGetListSpy = jest
     .spyOn(AnalyticsModelAPI, "getList")
-    .mockImplementation(async (): Promise<unknown> => {
+    .mockImplementation(async (): Promise<ListResult<AnalyticsBaseModel>> => {
       if (llmSpansForTest instanceof Error) {
         throw llmSpansForTest;
       }
@@ -579,27 +583,25 @@ describe("the three ways tick themselves", () => {
       expect(analyticsGetListSpy).toHaveBeenCalledTimes(1);
     });
 
-    const request: {
-      modelType: unknown;
-      query: Query<Span>;
-      limit: number;
-      select: Record<string, boolean>;
-    } = analyticsGetListSpy.mock.calls[0]![0];
+    const request: Parameters<typeof AnalyticsModelAPI.getList>[0] =
+      analyticsGetListSpy.mock.calls[0]![0];
+    // A read of spans: its query is theirs.
+    const query: Query<Span> = request.query;
 
     expect(request.modelType).toBe(Span);
     expect(request.limit).toBe(1);
     expect(request.select).toEqual({ spanId: true });
-    expect(request.query.isLlmSpan).toBe(true);
-    expect(String(request.query.projectId)).toBe(PROJECT_ID);
+    expect(query.isLlmSpan).toBe(true);
+    expect(String(query.projectId)).toBe(PROJECT_ID);
 
-    const excluded: IncludesNone = request.query
-      .primaryEntityId as unknown as IncludesNone;
+    const excluded: IncludesNone =
+      query.primaryEntityId as unknown as IncludesNone;
 
     expect(excluded).toBeInstanceOf(IncludesNone);
     expect(excluded.values.map(String)).toEqual([TOOL_SERVICE_ID]);
 
-    const window: InBetween<Date> = request.query
-      .startTime as unknown as InBetween<Date>;
+    const window: InBetween<Date> =
+      query.startTime as unknown as InBetween<Date>;
     const days: number =
       (new Date(window.endValue).getTime() -
         new Date(window.startValue).getTime()) /
@@ -618,9 +620,9 @@ describe("the three ways tick themselves", () => {
       expect(analyticsGetListSpy).toHaveBeenCalledTimes(1);
     });
 
-    expect(
-      analyticsGetListSpy.mock.calls[0]![0].query.primaryEntityId,
-    ).toBeUndefined();
+    const query: Query<Span> = analyticsGetListSpy.mock.calls[0]![0].query;
+
+    expect(query.primaryEntityId).toBeUndefined();
   });
 
   test("the connections are read with their health, for this project only, and so are the budgets", async () => {
@@ -630,12 +632,13 @@ describe("the three ways tick themselves", () => {
       expect(countSpy).toHaveBeenCalledTimes(1);
     });
 
-    const read: {
-      query: Record<string, unknown>;
-      select: Record<string, boolean>;
-    } = getListSpy.mock.calls[0]![0];
+    const read: Parameters<typeof ModelAPI.getList>[0] =
+      getListSpy.mock.calls[0]![0];
+    // A read of the connections, and a count of the budgets: each query theirs.
+    const query: Query<LlmObservabilityConnection> = read.query;
+    const budgets: Query<LlmCostBudget> = countSpy.mock.calls[0]![0].query;
 
-    expect(String(read.query["projectId"])).toBe(PROJECT_ID);
+    expect(String(query.projectId)).toBe(PROJECT_ID);
     expect(read.select).toMatchObject({
       provider: true,
       serviceId: true,
@@ -644,7 +647,7 @@ describe("the three ways tick themselves", () => {
       lastSuccessfulPullAt: true,
       lastError: true,
     });
-    expect(String(countSpy.mock.calls[0]![0].query.projectId)).toBe(PROJECT_ID);
+    expect(String(budgets.projectId)).toBe(PROJECT_ID);
   });
 
   test("what could not be read is neither done nor to do, and suggests nothing", async () => {

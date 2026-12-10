@@ -99,8 +99,14 @@ async function settle(): Promise<void> {
 
 function observerRun(isObserver: boolean): void {
   jest
-    .spyOn(UserNotificationRuleService, "isObserverRun" as never)
-    .mockResolvedValue(isObserver as never);
+    .spyOn(
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      UserNotificationRuleService as unknown as {
+        isObserverRun: (typeof UserNotificationRuleService)["isObserverRun"];
+      },
+      "isObserverRun",
+    )
+    .mockResolvedValue(isObserver);
 }
 
 function createdLog(): Model {
@@ -165,9 +171,7 @@ describe("recording a merged page", () => {
   });
 
   test("a page it does not merge still starts Scheduled, as every page did", async () => {
-    jest
-      .spyOn(UserNotificationRuleService, "isObserverRun" as never)
-      .mockResolvedValue(false as never);
+    observerRun(false);
 
     await UserNotificationRuleService.startUserNotificationRulesExecution(
       USER_ID,

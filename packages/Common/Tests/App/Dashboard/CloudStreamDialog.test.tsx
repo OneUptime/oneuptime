@@ -116,6 +116,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 
 const CONNECTION_ID: string = "6f1c3a2e-9b8d-4c7e-a1f0-2d3c4b5a6e7f";
 const STREAM_KEY: string = `oucs_${CONNECTION_ID}_${"ab".repeat(32)}`;
@@ -158,13 +159,17 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = jest.spyOn(API, "post").mockResolvedValue({
-    data: {
-      streamKey: STREAM_KEY,
-      createdAt: NOW.toISOString(),
-      previousKeyWorksUntil: null,
-    },
-  });
+  postSpy = jest.spyOn(API, "post").mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        streamKey: STREAM_KEY,
+        createdAt: NOW.toISOString(),
+        previousKeyWorksUntil: null,
+      },
+      {},
+    ),
+  );
   getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 
@@ -954,13 +959,17 @@ describe("the dialog", () => {
   test("a connection that streams already makes a new key, and hears how long the old one works", async () => {
     const madeAt: Date = new Date("2026-11-01T09:00:00.000Z");
     const worksUntil: string = "2026-11-05T10:00:00.000Z";
-    postSpy.mockResolvedValue({
-      data: {
-        streamKey: STREAM_KEY,
-        createdAt: NOW.toISOString(),
-        previousKeyWorksUntil: worksUntil,
-      },
-    });
+    postSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          streamKey: STREAM_KEY,
+          createdAt: NOW.toISOString(),
+          previousKeyWorksUntil: worksUntil,
+        },
+        {},
+      ),
+    );
     openDialog(connection({ streamKeyCreatedAt: madeAt }));
 
     expect(part("key")).toHaveTextContent(

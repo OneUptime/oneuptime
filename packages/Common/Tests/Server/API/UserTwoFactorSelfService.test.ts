@@ -81,10 +81,18 @@ interface RequestOptions {
  * replaced. In particular, neither getDatabaseCommonInteractionProps nor any
  * permission check is stubbed, so a forged body cannot become caller identity.
  */
+/*
+ * UserService's own read is private, and jest.spyOn names only public
+ * methods: the spy goes through this view of it, typed as it is declared.
+ */
+interface UserReads {
+  _findBy: (typeof UserService)["_findBy"];
+}
+
 describe("User two-factor self-service API integration", () => {
   const rows: Map<string, User> = new Map<string, User>();
   let api: UserAPI;
-  let find: jest.Spied<typeof UserService._findBy>;
+  let find: jest.Spied<UserReads["_findBy"]>;
   let update: MockFunction;
   let response: ExpressResponse;
   /*
@@ -160,7 +168,7 @@ describe("User two-factor self-service API integration", () => {
     }
 
     find = jest
-      .spyOn(UserService, "_findBy")
+      .spyOn(UserService as unknown as UserReads, "_findBy")
       .mockImplementation(async (data: FindBy<User>): Promise<Array<User>> => {
         const predicate: unknown = data.query._id;
         let id: string;

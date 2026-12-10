@@ -109,6 +109,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 
 const CONNECTION_ID: string = "6f1c3a2e-9b8d-4c7e-a1f0-2d3c4b5a6e7f";
 const APP_ID: string = "00001111-aaaa-2222-bbbb-3333cccc4444";
@@ -150,9 +151,11 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = jest.spyOn(API, "post").mockResolvedValue({
-    data: { startedAt: NOW.toISOString() },
-  });
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, { startedAt: NOW.toISOString() }, {}),
+    );
   getItemSpy = jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null);
 });
 

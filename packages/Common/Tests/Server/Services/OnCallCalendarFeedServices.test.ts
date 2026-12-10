@@ -734,8 +734,7 @@ describe.each(SHARED_FEEDS)(
       await service.rotateTokenById({ id: FEED_ID });
 
       const select: Record<string, unknown> = (
-        (service.findOneBy as unknown as jest.SpyInstance).mock
-          .calls[0]![0] as {
+        jest.mocked(service.findOneBy).mock.calls[0]![0] as {
           select: Record<string, unknown>;
         }
       ).select;
@@ -920,7 +919,9 @@ describe("OnCallDutyPolicyScheduleCalendarFeedService.onBeforeCreate", () => {
 
   test("refuses a second feed for the same schedule with a readable message", async () => {
     scheduleExists(true);
-    const countBy: jest.SpyInstance = existingFeeds(1);
+    const countBy: jest.Spied<
+      typeof OnCallDutyPolicyScheduleCalendarFeedService.countBy
+    > = existingFeeds(1);
 
     await expect(
       scheduleFeedHooks.onBeforeCreate(userCreate(feed())),
@@ -1136,7 +1137,16 @@ describe("OnCallDutyPolicyScheduleCalendarFeedService.rotateFeedsForMemberLeave"
       typeof OnCallDutyPolicyScheduleCalendarFeedService.findBy
     > = jest
       .spyOn(OnCallDutyPolicyScheduleCalendarFeedService, "findBy")
-      .mockResolvedValue([{ id: FEED_ID }, { id: FEED_ID_2 }]);
+      .mockResolvedValue(
+        [FEED_ID, FEED_ID_2].map(
+          (id: ObjectID): OnCallDutyPolicyScheduleCalendarFeed => {
+            const feed: OnCallDutyPolicyScheduleCalendarFeed =
+              new OnCallDutyPolicyScheduleCalendarFeed();
+            feed.id = id;
+            return feed;
+          },
+        ),
+      );
     const rotate: jest.Spied<
       typeof OnCallDutyPolicyScheduleCalendarFeedService.rotateTokenById
     > = jest
@@ -1228,7 +1238,8 @@ describe("ProjectOnCallCalendarFeedService.onBeforeCreate", () => {
   });
 
   test("refuses a second feed for the project", async () => {
-    const countBy: jest.SpyInstance = existingFeeds(1);
+    const countBy: jest.Spied<typeof ProjectOnCallCalendarFeedService.countBy> =
+      existingFeeds(1);
 
     await expect(
       projectFeedHooks.onBeforeCreate(userCreate(feed())),
@@ -1304,11 +1315,14 @@ describe("ProjectOnCallCalendarFeedService.onBeforeUpdate", () => {
 
 describe("ProjectOnCallCalendarFeedService.rotateFeedsForMemberLeave", () => {
   test("rotates the project's feed when it is enabled and opted in", async () => {
+    const projectFeed: ProjectOnCallCalendarFeed =
+      new ProjectOnCallCalendarFeed();
+    projectFeed.id = FEED_ID;
     const findOneBy: jest.Spied<
       typeof ProjectOnCallCalendarFeedService.findOneBy
     > = jest
       .spyOn(ProjectOnCallCalendarFeedService, "findOneBy")
-      .mockResolvedValue({ id: FEED_ID });
+      .mockResolvedValue(projectFeed);
     const rotate: jest.Spied<
       typeof ProjectOnCallCalendarFeedService.rotateTokenById
     > = jest

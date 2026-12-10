@@ -1,5 +1,6 @@
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import Response from "Common/Server/Utils/Response";
 import API from "Common/Utils/API";
@@ -349,9 +350,9 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
     test("GET /webhook verifies Meta hub.challenge using constant-time token comparison", async () => {
       const handler: RouteHandler = getGetRoute("/webhook");
 
-      globalConfigService.findOneBy.mockResolvedValue({
-        metaWhatsAppWebhookVerifyToken: "my_verify_token_12345678",
-      });
+      const globalConfig: GlobalConfig = new GlobalConfig();
+      globalConfig.metaWhatsAppWebhookVerifyToken = "my_verify_token_12345678";
+      globalConfigService.findOneBy.mockResolvedValue(globalConfig);
 
       const okRes: ReturnType<typeof createRes> = createRes();
       await handler(
@@ -663,7 +664,7 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
           {},
         ),
       );
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.updateOneById.mockResolvedValue(1);
 
       const { handler } = getPostRoute("/connect");
       const req: ExpressRequest = createReq({
@@ -764,7 +765,7 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
 
   describe("POST /generate-webhook-token", () => {
     test("mints a CSPRNG verify token, saves it to GlobalConfig, and returns the token and webhook URL", async () => {
-      globalConfigService.updateOneById.mockResolvedValue(undefined);
+      globalConfigService.updateOneById.mockResolvedValue(1);
 
       const { handler } = getPostRoute("/generate-webhook-token");
       const req: ExpressRequest = createReq({});

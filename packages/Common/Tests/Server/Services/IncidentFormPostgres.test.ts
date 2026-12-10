@@ -185,8 +185,8 @@ describePostgres("Forms against a migrated Postgres", () => {
       FormSubmissionService,
       IncidentCustomFieldService,
     ] as Array<{
-      onTriggerRealtime: unknown;
-      onTriggerWorkflow: unknown;
+      onTriggerRealtime: (...args: Array<never>) => Promise<unknown>;
+      onTriggerWorkflow: (...args: Array<never>) => Promise<unknown>;
     }>) {
       jest
         .spyOn(service, "onTriggerRealtime")

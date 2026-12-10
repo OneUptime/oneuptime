@@ -95,6 +95,9 @@ const LABEL_OTHER: string = "12124000-0000-4000-8000-0000000000d3";
 
 type AnyFunction = (...args: Array<unknown>) => unknown;
 
+// A service of a case, as its stand-ins see it: methods by name, answering what the real ones do.
+type ServiceMethods = Record<string, (...args: Array<unknown>) => unknown>;
+
 interface EpisodeCase {
   noun: string;
   // The record that opens the episode: "Checkout API is down", on Checkout API.
@@ -444,17 +447,19 @@ describe.each(CASES)(
         },
       });
 
-      jest.spyOn(c.episodeService, "create").mockImplementation((async (data: {
-        data: BaseModel;
-      }): Promise<BaseModel> => {
-        data.data.id = EPISODE_ID;
-        created.push(data.data);
-        return data.data;
-      }) as never);
+      jest
+        .spyOn(c.episodeService as ServiceMethods, "create")
+        .mockImplementation((async (data: {
+          data: BaseModel;
+        }): Promise<BaseModel> => {
+          data.data.id = EPISODE_ID;
+          created.push(data.data);
+          return data.data;
+        }) as never);
 
       // The episode as the database has it: no labels yet.
       jest
-        .spyOn(c.episodeService, "findOneById")
+        .spyOn(c.episodeService as ServiceMethods, "findOneById")
         .mockImplementation((async (): Promise<BaseModel> => {
           const row: BaseModel = c.newEpisode();
           row.id = EPISODE_ID;
@@ -464,33 +469,35 @@ describe.each(CASES)(
           return row;
         }) as never);
 
-      jest.spyOn(c.episodeService, "getRepository").mockReturnValue({
-        createQueryBuilder: () => {
-          return {
-            relation: (_entity: unknown, relation: string) => {
-              return {
-                of: () => {
-                  return {
-                    add: async (ids: unknown): Promise<void> => {
-                      writes.push({
-                        relation: relation,
-                        ids: (Array.isArray(ids) ? ids : [ids]).map(
-                          (id: unknown): string => {
-                            return String(id);
-                          },
-                        ),
-                      });
-                    },
-                  };
-                },
-              };
-            },
-          };
-        },
-      } as never);
+      jest
+        .spyOn(c.episodeService as ServiceMethods, "getRepository")
+        .mockReturnValue({
+          createQueryBuilder: () => {
+            return {
+              relation: (_entity: unknown, relation: string) => {
+                return {
+                  of: () => {
+                    return {
+                      add: async (ids: unknown): Promise<void> => {
+                        writes.push({
+                          relation: relation,
+                          ids: (Array.isArray(ids) ? ids : [ids]).map(
+                            (id: unknown): string => {
+                              return String(id);
+                            },
+                          ),
+                        });
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        } as never);
 
       jest
-        .spyOn(c.feedService as never, c.feedMethod as never)
+        .spyOn(c.feedService as ServiceMethods, c.feedMethod)
         .mockResolvedValue(undefined as never);
 
       jest
@@ -586,7 +593,7 @@ describe.each(CASES)(
 
       // What the engine pages the same episode by, on its create.
       jest
-        .spyOn(c.onCallRuleService, "findBy")
+        .spyOn(c.onCallRuleService as ServiceMethods, "findBy")
         .mockResolvedValue(rules as never);
 
       await c.applyOnCallRules(episode);
@@ -676,20 +683,24 @@ describe.each(CASES)(
       episode.setColumnValue("labels", []);
       episode.setColumnValue("onCallDutyPolicies", []);
 
-      jest.spyOn(c.labelRuleService, "findBy").mockResolvedValue([
-        labelRule({
-          name: "Checkout episodes",
-          labelIds: [LABEL_ADDED],
-          titlePattern: "^Checkout",
-        }),
-      ] as never);
-      jest.spyOn(c.onCallRuleService, "findBy").mockResolvedValue([
-        onCallRule({
-          name: "Page for checkout episodes",
-          policyIds: [POLICY_A],
-          labelIds: [LABEL_ADDED],
-        }),
-      ] as never);
+      jest
+        .spyOn(c.labelRuleService as ServiceMethods, "findBy")
+        .mockResolvedValue([
+          labelRule({
+            name: "Checkout episodes",
+            labelIds: [LABEL_ADDED],
+            titlePattern: "^Checkout",
+          }),
+        ] as never);
+      jest
+        .spyOn(c.onCallRuleService as ServiceMethods, "findBy")
+        .mockResolvedValue([
+          onCallRule({
+            name: "Page for checkout episodes",
+            policyIds: [POLICY_A],
+            labelIds: [LABEL_ADDED],
+          }),
+        ] as never);
 
       await c.applyLabelRules(episode);
 

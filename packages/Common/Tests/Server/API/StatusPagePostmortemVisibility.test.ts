@@ -208,8 +208,8 @@ function mockServices(data: { overview: boolean }): Fixtures {
       // Include both active and recent incidents, with one overlapping row.
       return Promise.resolve(
         query["currentIncidentStateId"]
-          ? [incidents[0], incidents[3]]
-          : [incidents[0], incidents[1], incidents[2]],
+          ? [incidents[0]!, incidents[3]!]
+          : [incidents[0]!, incidents[1]!, incidents[2]!],
       );
     });
 
