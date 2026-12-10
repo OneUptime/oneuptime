@@ -19,7 +19,7 @@ import ts from "typescript";
  * "@jest/globals", what a type written `jest.X` names depends on the jest its
  * package runs:
  *
- *   - jest 29 or later (Common and App, since #13510): @jest/globals exports
+ *   - jest 29 or later (Common, App and ee, since #13510): @jest/globals exports
  *     `jest` as a type namespace too, of jest-mock's types - the ones
  *     jest.spyOn and jest.fn return. `jest.X` is that type, and @types/jest's
  *     spellings, which compiled on jest 28, do not:
@@ -33,14 +33,16 @@ import ts from "typescript";
  *     A bare jest.Mock compiles, as a mock of an unknown function: where a
  *     test hands such a mock a value, jest.fn<FunctionType>() and
  *     jest.mocked(f) say what it mocks.
- *   - jest 28 (ee): @jest/globals exports only the value, so `jest.X` is
- *     still @types/jest's global namespace, which disagrees with jest-mock's
- *     spies and mocks: jest.SpiedFunction<...> is not what jest.spyOn
- *     returns, @types/jest's jest.Mock<T> takes the mock's return type, so
- *     jest.Mock<(rows) => void> is a mock that returns a function, and a bare
- *     jest.Mock is not what jest.fn returns (a cast, `jest.fn() as never`,
- *     compiles and is let through). There, jest-mock's own SpyInstance and
- *     Mock, imported from "jest-mock", are written instead.
+ *   - jest 28 (ee's until it moved to jest 29 too; no package read here runs
+ *     it now, and a package that locks it gets this rule): @jest/globals
+ *     exports only the value, so `jest.X` is still @types/jest's global
+ *     namespace, which disagrees with jest-mock's spies and mocks:
+ *     jest.SpiedFunction<...> is not what jest.spyOn returns, @types/jest's
+ *     jest.Mock<T> takes the mock's return type, so jest.Mock<(rows) => void>
+ *     is a mock that returns a function, and a bare jest.Mock is not what
+ *     jest.fn returns (a cast, `jest.fn() as never`, compiles and is let
+ *     through). There, jest-mock's own SpyInstance and Mock, imported from
+ *     "jest-mock", are written instead.
  *
  * A test that imports `jest` under another name has @types/jest's `jest.X`
  * beside @jest/globals' values on any version: it writes its types under the
@@ -500,16 +502,16 @@ const COMMON_JEST_MAJOR: number = majorOf(
   ).version,
 );
 
-// The namespace `jest.X` names in a package's tests: Common's, on a package locked to the same major of jest.
-function namespaceOfPackage(packageDirectory: string): JestNamespace | null {
-  const locked: string | null = lockedJestGlobals(packageDirectory);
-
-  if (!locked) {
-    throw new Error(
-      `${packageDirectory}/package-lock.json locks no @jest/globals: which jest its tests run on is unknown`,
-    );
-  }
-
+/*
+ * The namespace `jest.X` names in the tests of a package that locks
+ * @jest/globals `locked`: Common's, on the same major of jest; none on jest
+ * 28, whose @jest/globals declares only the value, so its tests get jest 28's
+ * rule.
+ */
+function namespaceForLockedJestGlobals(
+  locked: string,
+  packageDirectory: string,
+): JestNamespace | null {
   if (majorOf(locked) === COMMON_JEST_MAJOR) {
     return COMMON_NAMESPACE;
   }
@@ -521,6 +523,19 @@ function namespaceOfPackage(packageDirectory: string): JestNamespace | null {
   throw new Error(
     `${packageDirectory} locks @jest/globals ${locked}, Common has jest ${COMMON_JEST_MAJOR}: read its own namespace for its tests`,
   );
+}
+
+// The namespace `jest.X` names in a package's tests, by the @jest/globals its package-lock.json locks.
+function namespaceOfPackage(packageDirectory: string): JestNamespace | null {
+  const locked: string | null = lockedJestGlobals(packageDirectory);
+
+  if (!locked) {
+    throw new Error(
+      `${packageDirectory}/package-lock.json locks no @jest/globals: which jest its tests run on is unknown`,
+    );
+  }
+
+  return namespaceForLockedJestGlobals(locked, packageDirectory);
 }
 
 const NAMESPACE_29: JestNamespace = COMMON_NAMESPACE || new Map();
@@ -560,6 +575,38 @@ describe("@jest/globals' jest type namespace, as Common has it installed", () =>
   test("is the one the packages scanned run on", () => {
     expect(namespaceOfPackage("packages/Common")).toBe(COMMON_NAMESPACE);
     expect(namespaceOfPackage("packages/App")).toBe(COMMON_NAMESPACE);
+  });
+
+  test("is the one ee's tests run on, since ee moved to jest 29 too (#13510)", () => {
+    if (!fs.existsSync(path.join(EE, "package-lock.json"))) {
+      return; // No ee/ in this checkout (CI's Common jobs remove it): nothing of it is scanned.
+    }
+
+    expect(majorOf(lockedJestGlobals("ee") as string)).toBe(COMMON_JEST_MAJOR);
+    expect(namespaceOfPackage("ee")).toBe(COMMON_NAMESPACE);
+  });
+});
+
+describe("the rule a package's tests get, by the @jest/globals it locks", () => {
+  test("jest 29's where it locks Common's major: @jest/globals' namespace", () => {
+    expect(
+      namespaceForLockedJestGlobals(`${COMMON_JEST_MAJOR}.7.0`, "ee"),
+    ).toBe(COMMON_NAMESPACE);
+  });
+
+  test("jest 28's where it locks jest 28, whose @jest/globals has no namespace", () => {
+    expect(namespaceForLockedJestGlobals("28.1.3", "packages/Home")).toBeNull();
+  });
+
+  test("none where it locks a later jest than Common's: its namespace is not the one read here", () => {
+    expect(() => {
+      return namespaceForLockedJestGlobals(
+        `${COMMON_JEST_MAJOR + 1}.0.0`,
+        "packages/Next",
+      );
+    }).toThrow(
+      `packages/Next locks @jest/globals ${COMMON_JEST_MAJOR + 1}.0.0, Common has jest ${COMMON_JEST_MAJOR}: read its own namespace for its tests`,
+    );
   });
 });
 
@@ -730,7 +777,7 @@ describe("on jest 29, the rule, on what it accepts", () => {
   });
 });
 
-describe("on jest 28 (ee), the rule, where jest.X is @types/jest's", () => {
+describe("on jest 28, the rule, where jest.X is @types/jest's", () => {
   test("refuses a spy from @jest/globals annotated jest.SpiedFunction, written any of the ways it was", () => {
     expect(
       findJestTypeTraps(
@@ -790,19 +837,6 @@ describe("on jest 28 (ee), the rule, where jest.X is @types/jest's", () => {
         null,
       ),
     ).toEqual([]);
-  });
-
-  test("is the rule of ee's tests while ee locks jest 28", () => {
-    if (!fs.existsSync(path.join(EE, "package-lock.json"))) {
-      return; // No ee/ in this checkout (CI's Common jobs remove it): nothing of it is scanned.
-    }
-
-    const locked: string | null = lockedJestGlobals("ee");
-
-    expect(locked).not.toBeNull();
-    expect(namespaceOfPackage("ee")).toBe(
-      majorOf(locked as string) < 29 ? null : COMMON_NAMESPACE,
-    );
   });
 });
 
@@ -942,32 +976,58 @@ describe("on jest 29, the rule is tsc's, not a style", () => {
 });
 
 /*
- * On jest 28, with ee's own installed jest (a checkout with ee/ installed):
- * CI's Common jobs remove ee/, and there nothing of it is scanned either.
+ * On jest 28, with a jest 28 install in the checkout. It was ee's until ee
+ * moved to jest 29 too (#13510); no package scanned here runs jest 28 now, so
+ * this compiles with the first package under packages/ that still has it
+ * installed, beside an @types/jest of 28 or 29 (packages/Home has jest 28
+ * beside @types/jest 29, as ee had). CI's Common jobs install none of them,
+ * and there it is skipped, as it was when it compiled with ee's.
  * Which error a refused shape gets depends on the @types/jest beside jest 28:
  * with its own 28 one, as Common had, TS2322 (lastCall); with 29's, as ee
- * has, TS2741 (withImplementation, which jest-mock 28's spies lack).
+ * had, TS2741 (withImplementation, which jest-mock 28's spies lack).
  */
 const ASSIGNABILITY_ERROR: RegExp = /^TS(2322|2741)$/;
-const EE_JEST_28: string | null = ((): string | null => {
-  const installed: string | null = installedJestGlobals(EE);
 
-  return installed &&
-    majorOf(
-      JSON.parse(fs.readFileSync(path.join(installed, "package.json"), "utf8"))
-        .version,
-    ) < 29
-    ? path.join(EE, "node_modules")
+// The major of the package installed in a directory, null where none is.
+function installedMajor(directory: string): number | null {
+  const manifest: string = path.join(directory, "package.json");
+
+  return fs.existsSync(manifest)
+    ? majorOf(JSON.parse(fs.readFileSync(manifest, "utf8")).version)
     : null;
+}
+
+const JEST_28_NODE_MODULES: string | null = ((): string | null => {
+  const packagesDirectory: string = path.join(REPOSITORY, "packages");
+
+  for (const name of fs.readdirSync(packagesDirectory).sort()) {
+    const nodeModules: string = path.join(
+      packagesDirectory,
+      name,
+      "node_modules",
+    );
+    const typesJest: number | null = installedMajor(
+      path.join(nodeModules, "@types", "jest"),
+    );
+
+    if (
+      installedMajor(path.join(nodeModules, "@jest", "globals")) === 28 &&
+      (typesJest === 28 || typesJest === 29)
+    ) {
+      return nodeModules;
+    }
+  }
+
+  return null;
 })();
 
-const describeOnEeJest28: typeof describe.skip = EE_JEST_28
+const describeOnJest28: typeof describe.skip = JEST_28_NODE_MODULES
   ? describe
   : describe.skip;
 
-describeOnEeJest28("on jest 28 (ee's), the rule is tsc's, not a style", () => {
+describeOnJest28("on jest 28, the rule is tsc's, not a style", () => {
   const compile: (source: string) => Array<string> = compileWith(
-    EE_JEST_28 || "",
+    JEST_28_NODE_MODULES || "",
   );
 
   test("a spy annotated jest.SpiedFunction does not compile; jest-mock's SpyInstance does", () => {
