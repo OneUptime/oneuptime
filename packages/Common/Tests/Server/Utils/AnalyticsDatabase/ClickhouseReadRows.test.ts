@@ -4,11 +4,15 @@ import ClickhouseReadResult, {
 } from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
 import EventLoop, { EventLoopBudget } from "../../../../Server/Utils/EventLoop";
 import QueryTimeoutException from "../../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException from "../../../../Types/Exception/QueryTooLargeException";
 import ServerException from "../../../../Types/Exception/ServerException";
+import ServiceUnavailableException from "../../../../Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "../../../../Types/JSON";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import { ClickHouseError } from "@clickhouse/client";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Readable } from "stream";
+import zlib from "zlib";
 
 /*
  * READING A CLICKHOUSE ANSWER ROW BY ROW, AS IT ARRIVES (issue #10316).
@@ -44,6 +48,61 @@ const MEMORY_TEXT_26: string =
 
 const THROW_IF_TEXT_24: string =
   "Code: 395. DB::Exception: boom after rows: while executing 'FUNCTION throwIf(equals(__table1.number, 5000_UInt16) :: 0, 'boom after rows'_String :: 2) -> throwIf(equals(__table1.number, 5000_UInt16), 'boom after rows'_String) UInt8 : 3'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 24.8.14.39 (official build))";
+
+const THROW_IF_TEXT_26: string =
+  "Code: 395. DB::Exception: boom after rows é→😀: while executing 'FUNCTION throwIf(equals(__table1.number, 50000_UInt16) :: 0, 'boom after rows'_String :: 2)'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.7.38.18 (official build))";
+
+const TOO_MANY_ROWS_TEXT_26: string =
+  "Code: 158. DB::Exception: Limit for rows to read exceeded: 1000001 rows read, maximum: 1000000. (TOO_MANY_ROWS) (version 26.7.38.18 (official build))";
+
+function abortedConnectionError(): Error {
+  return Object.assign(new Error("aborted"), { code: "ECONNRESET" });
+}
+
+/*
+ * A Node Readable that mimics http.IncomingMessage when ClickHouse 26.x
+ * closes TCP right after writing its trailing __exception__ block (#11983):
+ * `initial` is read first; once `abort()` is called (e.g. during an event
+ * loop hand-back), `buffered` is pushed into the stream's internal buffer
+ * and the stream is immediately destroyed with `failure` before the async
+ * iterator pulls the next chunk.
+ */
+function abortingReadable(
+  initial: Array<Buffer | string>,
+  buffered: Array<Buffer | string>,
+  failure: Error = abortedConnectionError(),
+): { stream: Readable; abort: () => void } {
+  const stream: Readable = new Readable({
+    read(): void {
+      // Driven explicitly by pushes below.
+    },
+  });
+
+  for (const chunk of initial) {
+    stream.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"));
+  }
+
+  let didAbort: boolean = false;
+
+  return {
+    stream,
+    abort: (): void => {
+      if (didAbort) {
+        return;
+      }
+
+      didAbort = true;
+
+      for (const chunk of buffered) {
+        stream.push(
+          Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8"),
+        );
+      }
+
+      stream.destroy(failure);
+    },
+  };
+}
 
 const TAG: string = "ltstoiprrmfwblyw";
 
@@ -509,6 +568,544 @@ describe("ClickhouseReadResult.readRows: ClickHouse's error after the rows", () 
     });
 
     expect(stopped).toBeInstanceOf(QueryTimeoutException);
+  });
+});
+
+describe("ClickhouseReadResult.readRows: 26.x error buffered on a destroyed Readable (#11983)", () => {
+  const firstChunk: string = eachRowAnswer(
+    ["value", "t"],
+    [
+      ["0", 0],
+      ["1", 0],
+    ],
+  );
+  const bufferedRows: string =
+    [JSON.stringify(["2", 0]), JSON.stringify(["3", 0])].join("\n") + "\n";
+
+  test("recovers ClickHouseError when Node destroys IncomingMessage while __exception__ is still buffered", async () => {
+    const { stream, abort } = abortingReadable(
+      [firstChunk],
+      [bufferedRows + exceptionBlock(THROW_IF_TEXT_26)],
+    );
+    const seen: Array<JSONObject> = [];
+
+    const error: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stream,
+        (row: JSONObject): void => {
+          seen.push(row);
+
+          if (seen.length === 1) {
+            // Simulates TCP FIN + res.destroy(aborted) arriving mid-read.
+            abort();
+          }
+        },
+        { exceptionTag: TAG },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+    // Rows buffered behind the abort are never handed to onRow.
+    expect(seen).toEqual([
+      { value: "0", t: 0 },
+      { value: "1", t: 0 },
+    ]);
+  });
+
+  test("recovers a __exception__ block split mid-UTF-8 character across partial bytes and Readable buffer", async () => {
+    const fullBlock: Buffer = Buffer.from(
+      exceptionBlock(THROW_IF_TEXT_26),
+      "utf8",
+    );
+    // Cut right inside the 4-byte emoji "😀" in THROW_IF_TEXT_26.
+    const emojiOffset: number = fullBlock.indexOf(Buffer.from("😀", "utf8"));
+    const splitAt: number = emojiOffset + 2;
+
+    const { stream, abort } = abortingReadable(
+      [
+        Buffer.concat([
+          Buffer.from(firstChunk, "utf8"),
+          fullBlock.subarray(0, splitAt),
+        ]),
+      ],
+      [fullBlock.subarray(splitAt)],
+    );
+
+    const error: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stream,
+        (): void => {
+          abort();
+        },
+        { exceptionTag: TAG },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+    expect((error as ClickHouseError).message).toContain("é→😀");
+  });
+
+  test("recovers buffered timeout and read-limit blocks as QueryTimeoutException and QueryTooLargeException", async () => {
+    const timeoutStream: { stream: Readable; abort: () => void } =
+      abortingReadable(
+        [firstChunk],
+        [bufferedRows + exceptionBlock(TIMEOUT_TEXT_26)],
+      );
+    const timeoutError: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        timeoutStream.stream,
+        (): void => {
+          timeoutStream.abort();
+        },
+        { exceptionTag: TAG, timeLimitInSeconds: 45 },
+      );
+    });
+
+    expect(timeoutError).toBeInstanceOf(QueryTimeoutException);
+    expect((timeoutError as Error).message).toBe(LIMIT_MESSAGE_45);
+
+    const tooLargeStream: { stream: Readable; abort: () => void } =
+      abortingReadable(
+        [firstChunk],
+        [bufferedRows + exceptionBlock(TOO_MANY_ROWS_TEXT_26)],
+      );
+    const tooLargeError: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        tooLargeStream.stream,
+        (): void => {
+          tooLargeStream.abort();
+        },
+        { exceptionTag: TAG, readLimits: { maxRowsToRead: 1_000_000 } },
+      );
+    });
+
+    expect(tooLargeError).toBeInstanceOf(QueryTooLargeException);
+  });
+
+  test("ignores a buffered block framed by a different tag and surfaces the socket failure", async () => {
+    const { stream, abort } = abortingReadable(
+      [firstChunk],
+      [bufferedRows + exceptionBlock(THROW_IF_TEXT_26, "wrongtag")],
+    );
+
+    const error: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stream,
+        (): void => {
+          abort();
+        },
+        { exceptionTag: TAG },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  test("a genuine ECONNRESET with only rows buffered still surfaces as ServiceUnavailableException", async () => {
+    const { stream, abort } = abortingReadable([firstChunk], [bufferedRows]);
+
+    const error: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stream,
+        (): void => {
+          abort();
+        },
+        { exceptionTag: TAG },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  test("a broken read() during buffer draining never masks the original stream error", async () => {
+    const original: Error = new Error("transport broken");
+    const brokenBody: AsyncIterable<unknown> & {
+      readableLength: number;
+      read: () => unknown;
+    } = {
+      readableLength: 10,
+      read: (): unknown => {
+        throw new Error("read() exploded");
+      },
+      [Symbol.asyncIterator]: (): AsyncIterator<unknown> => {
+        let called: boolean = false;
+        return {
+          next: async (): Promise<IteratorResult<unknown>> => {
+            if (!called) {
+              called = true;
+              return { done: false, value: Buffer.from(firstChunk, "utf8") };
+            }
+
+            throw original;
+          },
+        };
+      },
+    };
+
+    const error: unknown = await failureOf(() => {
+      return readAll(brokenBody, { exceptionTag: TAG });
+    });
+
+    expect(error).toBe(original);
+  });
+});
+
+describe("ClickhouseReadResult.readRows: gzip-compressed responses (#11983)", () => {
+  const rowsSoFar: string = eachRowAnswer(
+    ["value", "t"],
+    [
+      ["0", 0],
+      ["1", 0],
+    ],
+  );
+
+  function gzipped(text: string): Buffer {
+    return zlib.gzipSync(Buffer.from(text, "utf8"));
+  }
+
+  function cutBuffer(
+    bytes: Buffer,
+    random: SeededRandom,
+    largestChunk: number,
+  ): Array<Buffer> {
+    const chunks: Array<Buffer> = [];
+    let offset: number = 0;
+
+    while (offset < bytes.length) {
+      const size: number = 1 + random(largestChunk);
+      chunks.push(bytes.subarray(offset, offset + size));
+      offset += size;
+    }
+
+    return chunks;
+  }
+
+  test("40,000 gzipped rows cut into arbitrary chunks read identically to uncompressed", async () => {
+    const random: SeededRandom = seededRandom(11983);
+    const rows: Array<Array<unknown>> = groupedRows(40_000, random);
+    const text: string = eachRowAnswer(COLUMNS, rows);
+    const expected: Array<JSONObject> = (
+      await readAll(bodyOf([Buffer.from(text, "utf8")]))
+    ).rows;
+    const compressed: Buffer = gzipped(text);
+
+    for (const largestChunk of [1_000, 16_384, 65_536]) {
+      const read: { rows: Array<JSONObject>; read: ClickhouseRowsRead } =
+        await readAll(bodyOf(cutBuffer(compressed, random, largestChunk)), {
+          contentEncoding: "gzip",
+        });
+
+      expect(read.read).toEqual({ columns: COLUMNS, rowCount: 40_000 });
+      expect(read.rows).toEqual(expected);
+    }
+  });
+
+  test("an empty result (names line only) gzipped reads as no rows with its columns", async () => {
+    const read: { rows: Array<JSONObject>; read: ClickhouseRowsRead } =
+      await readAll(bodyOf([gzipped('["value", "time"]\n')]), {
+        contentEncoding: "gzip",
+      });
+
+    expect(read.rows).toEqual([]);
+    expect(read.read).toEqual({ columns: ["value", "time"], rowCount: 0 });
+  });
+
+  test("handles padded/uppercase gzip and identity, and rejects unsupported encodings after releasing the body", async () => {
+    const gz: Buffer = gzipped('["value"]\n[42]\n');
+
+    expect(
+      (await readAll(bodyOf([gz]), { contentEncoding: "  GZIP " })).rows,
+    ).toEqual([{ value: 42 }]);
+    expect(
+      (
+        await readAll(bodyOf(['["value"]\n[42]\n']), {
+          contentEncoding: "identity",
+        })
+      ).rows,
+    ).toEqual([{ value: 42 }]);
+
+    const unsupportedBody: AsyncIterable<unknown> & {
+      returned: () => boolean;
+    } = bodyOf(['["value"]\n[42]\n']);
+    const error: unknown = await failureOf(() => {
+      return readAll(unsupportedBody, { contentEncoding: "br" });
+    });
+
+    expect((error as Error).message).toBe("Unexpected encoding: br");
+    expect(unsupportedBody.returned()).toBe(true);
+  });
+
+  test("26.x gzipped __exception__ block followed by ECONNRESET is recovered as ClickHouseError", async () => {
+    const text: string = rowsSoFar + exceptionBlock(THROW_IF_TEXT_26);
+    const compressed: Buffer = gzipped(text);
+    const error: unknown = await failureOf(() => {
+      return readAll(
+        bodyOf(
+          cutBuffer(compressed, seededRandom(11), 32),
+          abortedConnectionError(),
+        ),
+        { exceptionTag: TAG, contentEncoding: "gzip" },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+  });
+
+  test("26.x gzipped __exception__ block buffered on a destroyed Readable during event-loop hand-back is recovered", async () => {
+    // Large enough that gzip flushes early rows before the final chunks.
+    const manyRows: Array<Array<unknown>> = [];
+    for (let index: number = 0; index < 8_000; index++) {
+      manyRows.push([
+        String(index),
+        `payload-${index.toString(16).padStart(8, "0")}`,
+      ]);
+    }
+    const text: string =
+      eachRowAnswer(["value", "pad"], manyRows) +
+      exceptionBlock(THROW_IF_TEXT_26);
+    const compressed: Buffer = gzipped(text);
+    const splitAt: number = Math.floor(compressed.length * 0.4);
+
+    const { stream, abort } = abortingReadable(
+      [compressed.subarray(0, splitAt)],
+      [compressed.subarray(splitAt)],
+    );
+
+    const seen: Array<JSONObject> = [];
+    const error: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stream,
+        (row: JSONObject): void => {
+          seen.push(row);
+
+          if (seen.length === 10) {
+            abort();
+          }
+        },
+        { exceptionTag: TAG, contentEncoding: "gzip" },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+    // Did not deliver all 8,000 rows after abort fired at row 10.
+    expect(seen.length).toBeLessThan(8_000);
+  });
+
+  test("26.x gzipped timeout and read-limit blocks become QueryTimeoutException and QueryTooLargeException", async () => {
+    const timeoutError: unknown = await failureOf(() => {
+      return readAll(
+        bodyOf(
+          [gzipped(rowsSoFar + exceptionBlock(TIMEOUT_TEXT_26))],
+          abortedConnectionError(),
+        ),
+        {
+          exceptionTag: TAG,
+          contentEncoding: "gzip",
+          timeLimitInSeconds: 45,
+        },
+      );
+    });
+
+    expect(timeoutError).toBeInstanceOf(QueryTimeoutException);
+    expect((timeoutError as Error).message).toBe(LIMIT_MESSAGE_45);
+
+    const tooLargeError: unknown = await failureOf(() => {
+      return readAll(
+        bodyOf(
+          [gzipped(rowsSoFar + exceptionBlock(TOO_MANY_ROWS_TEXT_26))],
+          abortedConnectionError(),
+        ),
+        {
+          exceptionTag: TAG,
+          contentEncoding: "gzip",
+          readLimits: { maxRowsToRead: 1_000_000 },
+        },
+      );
+    });
+
+    expect(tooLargeError).toBeInstanceOf(QueryTooLargeException);
+  });
+
+  test("24.x gzipped error row is recovered as ClickHouseError", async () => {
+    const error: unknown = await failureOf(() => {
+      return readAll(
+        bodyOf([
+          gzipped(rowsSoFar + `${JSON.stringify([THROW_IF_TEXT_24])}\n`),
+        ]),
+        { contentEncoding: "gzip" },
+      );
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+  });
+
+  test("an empty or truncated gzipped body with clean EOF is reported as incomplete (or QueryTimeoutException under a time limit)", async () => {
+    const validGz: Buffer = gzipped(rowsSoFar);
+    const truncatedGz: Buffer = validGz.subarray(
+      0,
+      Math.floor(validGz.length / 2),
+    );
+
+    for (const chunks of [[], [truncatedGz]]) {
+      const noLimit: unknown = await failureOf(() => {
+        return readAll(bodyOf(chunks), { contentEncoding: "gzip" });
+      });
+      expect(noLimit).toBeInstanceOf(ServerException);
+      expect((noLimit as Error).message).toBe(INCOMPLETE_MESSAGE);
+
+      const withLimit: unknown = await failureOf(() => {
+        return readAll(bodyOf(chunks), {
+          contentEncoding: "gzip",
+          timeLimitInSeconds: 45,
+        });
+      });
+      expect(withLimit).toBeInstanceOf(QueryTimeoutException);
+      expect((withLimit as Error).message).toBe(LIMIT_MESSAGE_45);
+    }
+  });
+
+  test("a gzipped body aborted mid-stream by ECONNRESET with no __exception__ surfaces ServiceUnavailableException", async () => {
+    const validGz: Buffer = gzipped(rowsSoFar);
+    const truncatedGz: Buffer = validGz.subarray(
+      0,
+      Math.floor(validGz.length / 2),
+    );
+    const error: unknown = await failureOf(() => {
+      return readAll(bodyOf([truncatedGz], abortedConnectionError()), {
+        exceptionTag: TAG,
+        contentEncoding: "gzip",
+      });
+    });
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  test("corrupt non-gzip bytes fail with the decompression error and release the underlying body", async () => {
+    const junkChunks: Array<Buffer> = Array.from({ length: 32 }, (): Buffer => {
+      return Buffer.alloc(4_096, 0x41);
+    });
+    const body: AsyncIterable<unknown> & { returned: () => boolean } =
+      bodyOf(junkChunks);
+
+    const error: unknown = await failureOf(() => {
+      return readAll(body, { contentEncoding: "gzip" });
+    });
+
+    expect((error as { code?: string }).code).toBe("Z_DATA_ERROR");
+    expect(body.returned()).toBe(true);
+  });
+
+  test("a row onRow refuses stops a gzipped read early and releases the raw body", async () => {
+    const random: SeededRandom = seededRandom(19);
+    const manyRows: Array<Array<unknown>> = [];
+    for (let index: number = 0; index < 8_000; index++) {
+      // High-entropy values so the gzip stream exceeds gunzip's highWaterMark.
+      manyRows.push([
+        index,
+        `${random(1_000_000_000).toString(36)}-${random(1_000_000_000).toString(36)}-${index}`,
+      ]);
+    }
+    const compressed: Buffer = gzipped(
+      eachRowAnswer(["value", "label"], manyRows),
+    );
+    const chunks: Array<Buffer> = cutBuffer(
+      compressed,
+      seededRandom(23),
+      1_024,
+    );
+
+    // 1. Custom AsyncIterable
+    const customBody: AsyncIterable<unknown> & { returned: () => boolean } =
+      bodyOf(chunks);
+    const refused: Error = new Error("refused gzip");
+
+    const customError: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        customBody,
+        (row: JSONObject): void => {
+          if (row["value"] === 5) {
+            throw refused;
+          }
+        },
+        { contentEncoding: "gzip" },
+      );
+    });
+
+    expect(customError).toBe(refused);
+    expect(customBody.returned()).toBe(true);
+
+    // 2. Real Node Readable that stalls after the first few chunks
+    const stalledReadable: Readable = new Readable({
+      read(): void {
+        // Stalls after initial chunks until destroyed.
+      },
+    });
+    stalledReadable.push(chunks[0]!);
+    stalledReadable.push(chunks[1]!);
+    stalledReadable.push(chunks[2]!);
+
+    const readableError: unknown = await failureOf(() => {
+      return ClickhouseReadResult.readRows(
+        stalledReadable,
+        (row: JSONObject): void => {
+          if (row["value"] === 2) {
+            throw refused;
+          }
+        },
+        { contentEncoding: "gzip" },
+      );
+    });
+
+    expect(readableError).toBe(refused);
+    expect(stalledReadable.destroyed).toBe(true);
+  });
+
+  test("recovers trailing __exception__ even when >256 KiB of rows flush out after abort", async () => {
+    const bigRows: Array<Array<unknown>> = [];
+    for (let index: number = 0; index < 20_000; index++) {
+      bigRows.push([index, `row-payload-${index}-${"x".repeat(20)}`]);
+    }
+    const text: string =
+      eachRowAnswer(["value", "pad"], bigRows) +
+      exceptionBlock(THROW_IF_TEXT_26);
+    const compressed: Buffer = gzipped(text);
+
+    // Deliver the whole compressed payload in the post-abort buffer so >500 KiB flushes after rawError.
+    const { stream, abort } = abortingReadable([], [compressed]);
+    abort();
+
+    const error: unknown = await failureOf(() => {
+      return readAll(stream, {
+        exceptionTag: TAG,
+        contentEncoding: "gzip",
+      });
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
   });
 });
 

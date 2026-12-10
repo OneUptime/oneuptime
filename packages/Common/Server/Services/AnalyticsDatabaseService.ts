@@ -4165,6 +4165,14 @@ export default class AnalyticsDatabaseService<
       result = (await read.client.exec({
         query: ClickhouseReadResult.withRowsFormat(read.query),
         query_params: read.queryParams || (undefined as any), // undefined is not specified in the type for query_params, but its ok to pass undefined.
+        /*
+         * Let ClickhouseReadResult.readRows decompress gzip itself (#11983):
+         * @clickhouse/client's stream.pipeline(response, gunzip) destroys
+         * gunzip as soon as ClickHouse drops the connection after writing a
+         * trailing __exception__ block, losing the error inside gunzip's
+         * buffered bytes. Response compression stays on over the wire.
+         */
+        decompress_response_stream: false,
         ...(read.clickhouseSettings
           ? { clickhouse_settings: read.clickhouseSettings }
           : {}),
@@ -4177,8 +4185,14 @@ export default class AnalyticsDatabaseService<
       });
     }
 
-    const exceptionTag: unknown =
-      result.response_headers?.["x-clickhouse-exception-tag"];
+    const exceptionTag: string | undefined = ClickhouseReadResult.readHeader(
+      result.response_headers,
+      "x-clickhouse-exception-tag",
+    );
+    const contentEncoding: string | undefined = ClickhouseReadResult.readHeader(
+      result.response_headers,
+      "content-encoding",
+    );
 
     return await ClickhouseReadResult.readRows(
       result.stream as unknown as AsyncIterable<unknown>,
@@ -4186,11 +4200,8 @@ export default class AnalyticsDatabaseService<
       {
         timeLimitInSeconds: read.timeLimitInSeconds,
         readLimits: read.readLimits,
-        exceptionTag: Array.isArray(exceptionTag)
-          ? String(exceptionTag[0] || "") || undefined
-          : typeof exceptionTag === "string"
-            ? exceptionTag || undefined
-            : undefined,
+        exceptionTag: exceptionTag,
+        contentEncoding: contentEncoding,
         budget: data.budget,
       },
     );
