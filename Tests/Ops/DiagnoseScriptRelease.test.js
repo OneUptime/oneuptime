@@ -52,7 +52,11 @@ const filesOf = (archive) => {
         return entry.type === "file";
       })
       .map((entry) => {
-        return [entry.path.replace(/^[^/]+\//, ""), entry.text];
+        const slashIndex = entry.path.indexOf("/");
+        const relativePath =
+          slashIndex > 0 ? entry.path.slice(slashIndex + 1) : entry.path;
+
+        return [relativePath, entry.text];
       }),
   );
 };
