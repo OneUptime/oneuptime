@@ -3,6 +3,7 @@ import { JSONObject } from "Common/Types/JSON";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import ObjectID from "Common/Types/ObjectID";
 import ProbeReportedVersionUtil, {
   ProbeFeature,
   ProbeFeatureSupport,
@@ -20,7 +21,7 @@ import {
  * (OneUptime issues #9759, #10788), and the words that say so - kept
  * React-free, so tests read them without the Dashboard's React.
  *
- * Some steps need a feature only a newer custom probe has
+ * Some steps need a feature only a newer probe has
  * (ProbeReportedVersion's ProbeFeature):
  *
  *   - a one-time code (TOTP) secret's code, which a probe older than
@@ -33,9 +34,10 @@ import {
  * update it. The monitor forms say so before that happens, where the
  * probes are picked and where the steps are written (ProbesTooOldWarning),
  * one list of probes for each feature the steps need; the probe's own page
- * says what the probe cannot run (Components/Probe/ProbeVersion). A global
- * probe is never one: OneUptime's own probes are always current. A new
- * ProbeFeature needs its sentence here and a way to tell a step needs it.
+ * says what the probe cannot run (Components/Probe/ProbeVersion). Global
+ * probes are judged by the release they report too (#13123), and are
+ * Unknown (not TooOld) when they report none. A new ProbeFeature needs its
+ * sentence here and a way to tell a step needs it.
  */
 
 /*
@@ -184,7 +186,16 @@ export const getNeededFeatures: (
 };
 
 // What a probe is read for here.
-export type ProbeRead = Probe | JSONObject;
+export interface ProbeVersionRead {
+  id?: string | ObjectID | null | undefined;
+  _id?: string | ObjectID | null | undefined;
+  name?: string | null | undefined;
+  isGlobalProbe?: boolean | null | undefined;
+  reportedVersion?: string | null | undefined;
+  lastAlive?: Date | string | null | undefined;
+}
+
+export type ProbeRead = Probe | ProbeVersionRead | JSONObject;
 
 function readOf(probe: ProbeRead): {
   id: string;
@@ -193,7 +204,7 @@ function readOf(probe: ProbeRead): {
   reportedVersion: string | null;
   lastAlive: Date | string | null;
 } {
-  const record: JSONObject = probe as JSONObject;
+  const record: Record<string, unknown> = probe as Record<string, unknown>;
   const id: unknown = (probe as Probe).id || record["_id"];
 
   return {
@@ -209,24 +220,24 @@ function readOf(probe: ProbeRead): {
 }
 
 /*
- * Of the project's probes, the ones among these ids too old for a
- * feature, in the order the ids give them, each once. A probe that is not
- * among the project's - a global probe - is never one, nor is one whose
- * release cannot be told.
+ * Of these probes (custom and global alike), the ones among these ids too
+ * old for a feature, in the order the ids give them, each once. A probe
+ * whose release cannot be told (one that never connected, a global probe
+ * that reports no release, or a build that is no release) is not one.
  */
 export const getProbesTooOldFor: (data: {
-  projectProbes: Array<ProbeRead>;
+  probes: Array<ProbeRead>;
   probeIds: Array<string>;
   feature: ProbeFeature;
 }) => Array<{ id: string; name: string }> = (data: {
-  projectProbes: Array<ProbeRead>;
+  probes: Array<ProbeRead>;
   probeIds: Array<string>;
   feature: ProbeFeature;
 }): Array<{ id: string; name: string }> => {
   const tooOld: Array<{ id: string; name: string }> = [];
 
   for (const probeId of data.probeIds) {
-    const probe: ProbeRead | undefined = data.projectProbes.find(
+    const probe: ProbeRead | undefined = data.probes.find(
       (candidate: ProbeRead): boolean => {
         return readOf(candidate).id === probeId;
       },
