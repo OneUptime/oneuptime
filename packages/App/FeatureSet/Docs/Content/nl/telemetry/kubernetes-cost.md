@@ -42,7 +42,7 @@ Kostenmonitoring staat standaard uit. Zet het aan met één upgrade, met elke pr
 ### De agent upgraden
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ De kostenagent vindt je eigen engine en leest die uit in plaats van de meegeleve
 Het overzicht van het cluster noemt dan je engine en meldt dat de meegeleverde OpenCost niet nodig is. Laat hem niet langer draaien:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

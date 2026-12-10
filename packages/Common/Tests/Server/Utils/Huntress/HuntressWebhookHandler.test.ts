@@ -377,7 +377,7 @@ describe("the signature", () => {
     expect(runs).toHaveLength(0);
   });
 
-  test("a request signed with another secret is refused 401, and says so", async () => {
+  test("a request signed with another secret is refused 401, telling the reader to copy the signing secret from Huntress again", async () => {
     const body: string = reportBody();
     const answer: HuntressWebhookAnswer = await deliver(body, {
       headers: signedHeaders(body, {
@@ -385,10 +385,13 @@ describe("the signature", () => {
       }),
     });
 
-    expect(answer.statusCode).toBe(401);
-    expect(String(answer.body["message"])).toMatch(
-      /^The request's signature does not match the signing secret/,
-    );
+    expect(answer).toEqual({
+      statusCode: 401,
+      body: {
+        message:
+          "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
+      },
+    });
     expect(lastUpdate()?.["lastWebhookError"]).toBe(answer.body["message"]);
     expect(runs).toHaveLength(0);
   });
@@ -432,7 +435,13 @@ describe("the signature", () => {
       { headers },
     );
 
-    expect(answer.statusCode).toBe(401);
+    expect(answer).toEqual({
+      statusCode: 401,
+      body: {
+        message:
+          "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
+      },
+    });
     expect(runs).toHaveLength(0);
   });
 

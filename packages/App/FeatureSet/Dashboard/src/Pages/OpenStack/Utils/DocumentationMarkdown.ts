@@ -35,6 +35,7 @@ import {
   doesOpenStackToolUseAgent,
   getOpenStackDeploymentGuide,
 } from "./OpenStackDeploymentGuides";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app guide for connecting an OpenStack cloud with the OneUptime OpenStack
@@ -257,6 +258,8 @@ export interface OpenStackSetupGuideOptions {
    * tool has its own paths, and what it already runs. Left out means the general steps.
    */
   tool?: OpenStackDeploymentTool | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -267,6 +270,7 @@ interface GuideContext {
   cloudName: string;
   isCloudNameKnown: boolean;
   now: Date;
+  serverVersion?: unknown;
 }
 
 function isPrefilled(context: { apiKey: string; hasApiKey: boolean }): boolean {
@@ -623,6 +627,20 @@ function getCloudsFileExample(): string {
 }
 
 function getDockerComposeStep(context: GuideContext): SetupGuideStep {
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    `OPENSTACK_CLOUD_NAME=${shellQuote(context.cloudName)}`,
+    `OPENSTACK_EXPORTER_CLOUDS=[${OPENSTACK_EXAMPLE_REGION}]`,
+    "COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent",
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
+
   return {
     title: "Install the agent",
     description:
@@ -641,14 +659,7 @@ ${codeBlock("yaml", getCloudsFileExample())}
 
 Create a \`.env\` file next to them too:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-OPENSTACK_CLOUD_NAME=${shellQuote(context.cloudName)}
-OPENSTACK_EXPORTER_CLOUDS=[${OPENSTACK_EXAMPLE_REGION}]
-COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 - ${getCloudNameNote(context)}
 - List every region in \`OPENSTACK_EXPORTER_CLOUDS\`, in square brackets, such as \`[RegionOne,RegionTwo]\`.
@@ -1123,6 +1134,7 @@ export function getOpenStackSetupGuide(
     cloudName: knownCloudName || OPENSTACK_EXAMPLE_CLOUD_NAME,
     isCloudNameKnown: Boolean(knownCloudName),
     now: options.now || new Date(),
+    serverVersion: options.serverVersion,
   };
 
   const tool: OpenStackDeploymentTool =

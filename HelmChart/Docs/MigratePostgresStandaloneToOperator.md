@@ -134,8 +134,15 @@ Argo CD renders the chart with `helm template`. The steps are values, so it
 renders them the same: Argo CD runs the copy as a `PreSync` hook in step 2, and
 the cluster joins the desired state in step 3. Without a live cluster to look
 at, the chart cannot refuse a cutover before the operator runs, so the Job fails
-with that message instead. Argo CD has no `helm rollback`: to go back after step
-2, set the values of step 1 again.
+with that message instead. With `gitops: argocd`, the `<release>-storage-sync`
+`PreSync` hook runs the move-state checks in the cluster: it refuses step 3
+while the copy did not finish or was abandoned, and refuses dropping
+`migrateStep` alone once step 2 has finished. Argo CD has no `helm rollback`: to
+go back after step 2, set the values of step 1 again together with
+`allowDatabaseLayoutChange: true` for that one sync (the post-sync Job then
+marks the CloudNativePG cluster abandoned and makes the standalone writable
+again, so remove `allowDatabaseLayoutChange` on the next sync; if step 2 did not
+finish, step 1 alone needs no override).
 
 Flux installs the chart through Helm, so each step runs as its `helm upgrade`
 above does, the chart's checks included: set the step's values in Git, and

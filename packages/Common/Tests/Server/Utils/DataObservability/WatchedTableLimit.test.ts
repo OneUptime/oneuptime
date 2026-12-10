@@ -12,6 +12,16 @@ import DataAssetKind from "../../../../Types/DataObservability/DataAssetKind";
 import ObjectID from "../../../../Types/ObjectID";
 
 /*
+ * TableHealthIngest's steps these cases stand in for, as it declares them:
+ * private, and jest.spyOn names public methods only.
+ */
+interface TableHealthIngestSteps {
+  writeMetricRows: (typeof TableHealthIngest)["writeMetricRows"];
+  writeNewPersonalDataColumns: (typeof TableHealthIngest)["writeNewPersonalDataColumns"];
+  createAsset: (typeof TableHealthIngest)["createAsset"];
+}
+
+/*
  * Once watched tables are charged, a project with no way to pay keeps what it
  * watches and adds no more than its free tables. Views are free, so they are
  * always added, and where nothing is billed nothing is held back.
@@ -44,16 +54,25 @@ async function collect(data: {
     .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(TableHealthIngest as never, "writeMetricRows")
+    .spyOn(
+      TableHealthIngest as unknown as TableHealthIngestSteps,
+      "writeMetricRows",
+    )
     .mockResolvedValue(undefined as never);
   jest
-    .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+    .spyOn(
+      TableHealthIngest as unknown as TableHealthIngestSteps,
+      "writeNewPersonalDataColumns",
+    )
     .mockResolvedValue(undefined as never);
 
   const created: Array<string> = [];
 
   jest
-    .spyOn(TableHealthIngest as never, "createAsset")
+    .spyOn(
+      TableHealthIngest as unknown as TableHealthIngestSteps,
+      "createAsset",
+    )
     .mockImplementation((async (input: {
       table: CollectedTable;
     }): Promise<ObjectID> => {

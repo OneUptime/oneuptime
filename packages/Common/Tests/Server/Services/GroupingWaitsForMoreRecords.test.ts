@@ -368,8 +368,10 @@ function stub(kind: Kind, setup: Setup): void {
   jest.spyOn(kind.engine, kind.addMethod).mockImplementation((async (
     record: GroupedRecord,
     episodeId: unknown,
-  ) => {
+  ): Promise<boolean> => {
     seen.joined.push(`${String(record.id)}->${String(episodeId)}`);
+    // It joined: the rule put it in the episode (#13596).
+    return true;
   }) as never);
   jest
     .spyOn(kind.memberService as Record<string, AnyFunction>, kind.batchMethod)

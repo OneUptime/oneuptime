@@ -23,6 +23,7 @@ import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import NetworkDevice from "../../../../Models/DatabaseModels/NetworkDevice";
 import MonitorService from "../../../../Server/Services/MonitorService";
 import NetworkDeviceService from "../../../../Server/Services/NetworkDeviceService";
+import FindBy from "../../../../Server/Types/Database/FindBy";
 import LinkedAffectedResources, {
   LinkedAffectedResourceType,
 } from "../../../../Server/Utils/AffectedResources/LinkedAffectedResources";
@@ -290,8 +291,8 @@ describe("the step's device is looked up by id, in the monitor's project", () =>
 });
 
 describe("the devices a monitor reports on without its steps naming them", () => {
-  let findBy: jest.Mock;
-  let findMonitor: jest.Mock;
+  let findBy: jest.Spied<typeof NetworkDeviceService.findBy>;
+  let findMonitor: jest.Spied<typeof MonitorService.findOneBy>;
   let bound: Array<NetworkDevice>;
   let madeFor: Array<NetworkDevice>;
 
@@ -333,11 +334,11 @@ describe("the devices a monitor reports on without its steps naming them", () =>
           const query: JSONObject = (data as { query: JSONObject }).query;
           return query["monitorId"] ? bound : madeFor;
         },
-      ) as unknown as jest.Mock;
+      );
 
     findMonitor = jest
       .spyOn(MonitorService, "findOneBy")
-      .mockResolvedValue(null) as unknown as jest.Mock;
+      .mockResolvedValue(null);
   });
 
   async function read(monitor: Monitor): Promise<SeriesResolvedResourceIds> {
@@ -358,10 +359,10 @@ describe("the devices a monitor reports on without its steps naming them", () =>
     expect(query["projectId"]).toBe(PROJECT_ID);
     expect(String(query["monitorId"])).toBe(MONITOR_ID.toString());
 
-    const call: JSONObject = findBy.mock.calls[0]![0] as JSONObject;
+    const call: FindBy<NetworkDevice> = findBy.mock.calls[0]![0];
 
-    expect(call["limit"]).toBe(10);
-    expect(call["select"]).toEqual({ _id: true });
+    expect(call.limit).toBe(10);
+    expect(call.select).toEqual({ _id: true });
   });
 
   test("the device a discovery import made the monitor for, read in the monitor's project", async () => {

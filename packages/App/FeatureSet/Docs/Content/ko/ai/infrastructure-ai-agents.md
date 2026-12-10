@@ -93,7 +93,7 @@ Docker Swarm 워커에서는 `docker node ls` 가 실패합니다. Docker Swarm 
 
 ## AI 에이전트 설치
 
-모든 리소스 AI 에이전트는 같은 이미지인 `oneuptime/resource-ai-agent:release` 입니다. 수집기 옆이나 호스트에서는 대시보드에서 설정할 것이 없습니다. 실행되면 OneUptime에 등록되고 1분 안에 리소스의 AI 에이전트 페이지에 나타납니다. 클라우드 계정의 에이전트는 계정 페이지가 작성해 주는 명령 하나로 계정 안에서 실행됩니다([클라우드 계정에서](#클라우드-계정에서) 참조).
+모든 리소스 AI 에이전트는 같은 이미지인 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` 입니다. 수집기 옆이나 호스트에서는 대시보드에서 설정할 것이 없습니다. 실행되면 OneUptime에 등록되고 1분 안에 리소스의 AI 에이전트 페이지에 나타납니다. 클라우드 계정의 에이전트는 계정 페이지가 작성해 주는 명령 하나로 계정 안에서 실행됩니다([클라우드 계정에서](#클라우드-계정에서) 참조).
 
 ### 수집기 옆에서
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 은 Docker 에이전트가 보고하는 이름이어야 합니다. Docker와 Podman 설치 프로그램은 AI 에이전트를 제외하는 `--no-ai-agent`(또는 `ONEUPTIME_INSTALL_AI_AGENT=false`)를 받으며, Docker Swarm 설치 프로그램도 마찬가지입니다. 나중에 에이전트 없이 수집기를 실행하려면 `docker-compose.yml` 에서 AI 에이전트 서비스를 삭제하거나 `docker rm -f` 로 그 컨테이너를 제거하세요.

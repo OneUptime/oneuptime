@@ -298,11 +298,13 @@ function stubEngine(
   jest.spyOn(engine.engine, engine.addMethod).mockImplementation((async (
     _record: unknown,
     episodeId: unknown,
-  ) => {
+  ): Promise<boolean> => {
     events.push(`engine: added to ${String(episodeId)}`);
     if (String(episodeId) === EPISODE_ID.toString()) {
       episode.members.set(RECORD_ID.toString(), false);
     }
+    // It joined: the rule put it in the episode (#13596).
+    return true;
   }) as never);
   jest
     .spyOn(
@@ -359,12 +361,39 @@ describe.each(ENGINES)("$name that reopens an episode", (engine: Engine) => {
     expect(episode.members.get(RECORD_ID.toString())).toBe(false);
     expect(episode.state).toBe(EpisodeOpenState.Open);
 
-    // The job ran only once the member was in: never in between.
+    /*
+     * The job ran only once the member was in: never in between. The member
+     * goes in first, and the episode is reopened once it is in (#13596).
+     */
     expect(events).toEqual([
       "engine: read episode resolved",
-      "engine: reopened the episode",
       `engine: added to ${EPISODE_ID.toString()}`,
+      "engine: reopened the episode",
       "job: 1 unresolved, left open",
+    ]);
+  });
+
+  test("REGRESSION: its add refused - the record put in another episode meanwhile - reopens nothing, and the episode stays resolved (#13596)", async () => {
+    stubEngine(engine, { reopenWindow: true });
+
+    jest.spyOn(engine.engine, engine.addMethod).mockImplementation((async (
+      _record: unknown,
+      episodeId: unknown,
+    ): Promise<boolean> => {
+      events.push(`engine: refused by ${String(episodeId)}`);
+      return false;
+    }) as never);
+
+    const result: GroupingResult = await engine.group(engine.newRecord());
+
+    expect(result.grouped).toBe(false);
+    expect(episode.state).toBe(EpisodeOpenState.Resolved);
+    expect(
+      (engine.episodeService as Record<string, AnyFunction>)["reopenEpisode"],
+    ).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      "engine: read episode resolved",
+      `engine: refused by ${EPISODE_ID.toString()}`,
     ]);
   });
 
@@ -454,8 +483,8 @@ describe.each(ENGINES)("$name that joins an open episode", (engine: Engine) => {
       "job: resolved the episode",
       "engine: read episode resolved",
       "engine: read episode resolved",
-      "engine: reopened the episode",
       `engine: added to ${EPISODE_ID.toString()}`,
+      "engine: reopened the episode",
     ]);
   });
 

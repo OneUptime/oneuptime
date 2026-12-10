@@ -1,6 +1,7 @@
 import PostgresAppInstance from "../PostgresDatabase";
 import Redis, { ClientType } from "../Redis";
 import logger from "../../Utils/Logger";
+import { withTimeout } from "../../Utils/Timeout";
 import AppMetrics from "../../Utils/Telemetry/AppMetrics";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../Types/ObjectID";
@@ -263,6 +264,8 @@ export default class ReadReplicaRouting {
       return false;
     }
 
+    const tenantId: ObjectID = props.tenantId;
+
     const actorKey: string | null = ReadReplicaRouting.getActorKey(props);
 
     if (!actorKey) {
@@ -281,12 +284,16 @@ export default class ReadReplicaRouting {
     let marks: Array<string | null>;
 
     try {
-      marks = await ReadReplicaRouting.withinMarkTimeout(
-        client.mget(
-          ReadReplicaRouting.getActorMarkKey(actorKey),
-          ReadReplicaRouting.getTableMarkKey(props.tenantId, data.tableName),
-        ),
-      );
+      marks = await withTimeout({
+        what: "Valkey",
+        timeoutInMs: ReadReplicaRouting.MARK_TIMEOUT_IN_MS,
+        run: (): Promise<Array<string | null>> => {
+          return client.mget(
+            ReadReplicaRouting.getActorMarkKey(actorKey),
+            ReadReplicaRouting.getTableMarkKey(tenantId, data.tableName),
+          );
+        },
+      });
     } catch (err) {
       ReadReplicaRouting.setMarksUnavailable("read", err);
       ReadReplicaRouting.count(
@@ -499,8 +506,13 @@ export default class ReadReplicaRouting {
         );
       }
 
-      const results: Array<[Error | null, unknown]> | null =
-        await ReadReplicaRouting.withinMarkTimeout(pipeline.exec());
+      const results: Array<[Error | null, unknown]> | null = await withTimeout({
+        what: "Valkey",
+        timeoutInMs: ReadReplicaRouting.MARK_TIMEOUT_IN_MS,
+        run: (): Promise<Array<[Error | null, unknown]> | null> => {
+          return pipeline.exec();
+        },
+      });
 
       const failed: [Error | null, unknown] | undefined = (results || []).find(
         (result: [Error | null, unknown]): boolean => {
@@ -568,30 +580,5 @@ export default class ReadReplicaRouting {
         ReadReplicaRouting.READ_YOUR_WRITES_WINDOW_IN_MS
       } ms: ${err instanceof Error ? err.message : String(err)}`,
     );
-  }
-
-  private static async withinMarkTimeout<T>(promise: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>(
-          (_resolve: (value: T) => void, reject: (reason: Error) => void) => {
-            timer = setTimeout(() => {
-              reject(
-                new Error(
-                  `Valkey took longer than ${ReadReplicaRouting.MARK_TIMEOUT_IN_MS} ms.`,
-                ),
-              );
-            }, ReadReplicaRouting.MARK_TIMEOUT_IN_MS);
-          },
-        ),
-      ]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
   }
 }

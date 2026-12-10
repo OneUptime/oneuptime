@@ -44,6 +44,11 @@ import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
  * statements against a real Postgres, with ingest in between.
  */
 
+// The transaction runner as the stand-ins below answer it: run with a manager that only queries.
+type TransactionStandIn = jest.Mock<
+  (run: (manager: unknown) => Promise<unknown>) => Promise<unknown>
+>;
+
 const PROJECT_ID: ObjectID = new ObjectID(
   "10000000-0000-4000-8000-000000000001",
 );
@@ -495,7 +500,7 @@ describe("unmerging", () => {
   test("unmerged by someone else meanwhile: nothing written", async () => {
     rows = [row(A), row(B, { mergedIntoId: A })];
     (
-      TelemetryExceptionService.executeTransaction as unknown as jest.Mock
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
     ).mockImplementation(
       async (run: (manager: unknown) => Promise<unknown>) => {
         return run({
@@ -1226,7 +1231,7 @@ describe("the audit log entries a merge or an unmerge leaves", () => {
   test("an unmerge of one merged into another meanwhile: from that one, as its row held it", async () => {
     rows = [row(A), row(B, { mergedIntoId: A })];
     (
-      TelemetryExceptionService.executeTransaction as unknown as jest.Mock
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
     ).mockImplementation(
       async (run: (manager: unknown) => Promise<unknown>) => {
         return run({
@@ -1355,7 +1360,7 @@ describe("the audit log entries a merge or an unmerge leaves", () => {
     };
 
     (
-      TelemetryExceptionService.executeTransaction as unknown as jest.Mock
+      TelemetryExceptionService.executeTransaction as unknown as TransactionStandIn
     ).mockImplementation(
       async (run: (manager: unknown) => Promise<unknown>) => {
         const kept: Array<Row> = rows.map(copy);

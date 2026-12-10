@@ -278,6 +278,22 @@ spec:
             # a warning) when BILLING_ENABLED above is "true". Issue #3879.
             - name: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS
               value: {{ default false $val.allowPrivateNetworkMonitors | squote }}
+            # Whether this probe holds the results of failed checks of public
+            # addresses while it has lost the internet access it had (#12957,
+            # #13081). Unset uses the probe's own default (true); false reports
+            # every failed check as it is.
+            {{- if kindIs "bool" $val.holdResultsWhenOffline }}
+            - name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+              value: {{ $val.holdResultsWhenOffline | squote }}
+            {{- end }}
+            # Whether this probe sends its recent warnings, errors, connection
+            # failures and startup settings with its check-ins (#12964, #13081).
+            # Unset uses the probe's own default (true); false keeps them in its
+            # own log.
+            {{- if kindIs "bool" $val.sendRecentLogs }}
+            - name: PROBE_SEND_RECENT_LOGS
+              value: {{ $val.sendRecentLogs | squote }}
+            {{- end }}
             - name: PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.customCodeMonitorScriptTimeoutInMs | squote }}
             - name: PROBE_KEY

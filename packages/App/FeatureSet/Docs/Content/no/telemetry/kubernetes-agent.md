@@ -64,7 +64,7 @@ Erstatt `YOUR_ONEUPTIME_URL`, `YOUR_ONEUPTIME_API_KEY` (inntaksnøkkelen) og kly
 Selvadministrerte klynger, EKS on EC2, GKE Standard, AKS, minikube, kind og k3s:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -344,7 +344,7 @@ Benchmarkens kontroller for noder og kontrollplan, altså flaggene til API-serve
 - Tjenestekontoen monterer ikke noe token og er ikke bundet til noen rolle, og en NetworkPolicy holder podene til kube-bench borte fra nettverket. kube-bench skriver nummeret og resultatet for hver sjekk som avslutningsmeldingen til containeren sin, som agentens øyeblikksbilder av ressursene allerede sender med.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -406,7 +406,7 @@ Hvert valg nedenfor er en Helm-verdi. Sett den ved installasjon, eller på en in
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
@@ -431,7 +431,7 @@ Et mønster samsvarer med hele navnet på navnerommet og kan bruke `*` (`team-*`
 For å begrense pod-logger og eBPF-oppdagelse til noen navnerom:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -590,7 +590,7 @@ Samsvar etter mønster i stedet for etter nøyaktig navn:
 Filtrene over fjerner en kategori telemetri: et navnerom, en alvorlighetsgrad, et målingsnavn. Sampling beholder hver kategori og tynner i stedet ut bestanden. Sett `sampling.traces.percentage` til andelen spor som skal beholdes:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -624,7 +624,7 @@ Det beholder ett spor av ti og dropper de andre ni i agenten, før de forlater k
 Hvis du ikke trenger pod-logger:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -652,7 +652,7 @@ På klynger med Windows-nodepooler dekker `daemonset`-modus bare Linux-nodene, f
 Klyngens side **Kontrollplan** viser grafer for etcd, API-serveren, planleggeren og kontrollerbehandleren. Slå på `controlPlane.enabled`, så leser agenten API-serveren der den svarer inne i enhver klynge, `https://kubernetes.default.svc:443/metrics`, med tokenet til tjenestekontoen sin:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -664,7 +664,7 @@ Den adressen er chartets standardverdi for `controlPlane.apiServer.endpoints`; �
 etcd, planleggeren og kontrollerbehandleren kjører på kontrollplannodene, og scrapen kjører i agentens pod, som ikke har noe vertsnettverk: `localhost` er der selve poden. Derfor er `controlPlane.etcd.endpoints`, `controlPlane.scheduler.endpoints` og `controlPlane.controllerManager.endpoints` tomme til du oppgir adressen til hver node, og en komponent uten endepunkter scrapes ikke:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -712,7 +712,7 @@ Administrerte Kubernetes-tjenester (EKS, GKE, AKS) eksponerer ikke etcd, planleg
 Fanen **CoreDNS** på siden **Kontrollplan** viser grafer for DNS-spørringer, latens, hurtigbufferen og videresending. Innsamlingen er av som standard:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -725,7 +725,7 @@ Agenten scraper port `9153` på podene merket `k8s-app=kube-dns` i `kube-system`
 Klyngens side **Service Mesh** viser grafer for Istio og Linkerd. Agenten scraper ett mesh, det `serviceMesh.provider` navngir (`istio` eller `linkerd`):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
@@ -743,7 +743,7 @@ Noen grafer viser målinger agenten ikke har noen scrape for: **kube-proxy** på
 Kostnadsobserverbarhet er av som standard. Når den er på, viser klyngens oversikt og siden **Kostnader** hva hvert navnerom, hver arbeidsbelastning og hver pod koster, med ledig kapasitet og hvor mye av hver request som brukes, og kostnadsmålingene kan vises i grafer og varsles på. `cost.enabled=auto` og `profile=full` slår den også på, unntatt med presetene `gke-autopilot` og `eks-fargate`, som fakturerer hver pod etter requestene dens. Slå den på med én oppgradering:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -756,7 +756,7 @@ Det alene er en komplett installasjon: chartet inkluderer opensource-motoren [Op
 Hvert ressursattributt som begynner med `oneuptime.label.`, blir en prosjektetikett, knyttet til klyngen og til tjenestene og vertene denne agenten rapporterer: `oneuptime.label.<dimension>=<value>` er etiketten `<dimension>:<value>`. Send etiketter ved installasjon med `--set oneuptime.labels.<key>=<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -822,7 +822,7 @@ eBPF er av som standard. Slå det på med oppgraderingen nedenfor, unntatt når:
 - Du allerede sender spor fra OpenTelemetry SDK-er i hver app og ikke vil ha eBPF-målingene heller. (For spor alene trenger du ikke det: OBI slutter å sende eBPF-spor for en app den ser eksportere sine egne, som over.)
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set ebpf.enabled=true
@@ -855,7 +855,7 @@ På en agent som ble installert før AI-agenten fantes, oppdater chart-indeksen 
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -877,7 +877,7 @@ Rettelser er av til du slår dem på med `aiAgent.fixes` — et separat, valgfri
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -890,7 +890,7 @@ Eller for hele klyngen:
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -923,7 +923,7 @@ Uansett modus krever en skriving i kube-system, kube-public eller kube-node-leas
 | `aiAgent.remediation.namespaces` | `[]` | Bind skriverollen bare i disse navnerommene, én RoleBinding i hvert; en skriving andre steder avvises når den foreslås eller godkjennes, og av AI-agenten. Hvert må allerede finnes, ellers feiler oppgraderingen. Tom binder den for hele klyngen; `--set-json 'aiAgent.remediation.namespaces=[]'` tilbakestiller en lagret liste (`--set aiAgent.remediation.namespaces=null` tilbakestiller ikke en lagret liste under `--reuse-values`). Agentens eget navnerom kan ikke listes. |
 | `aiAgent.remediation.nodeOperations` | `true` | Med `remediation.enabled` gis også cordon/uncordon/taint (patch på noder) og drain (utkastelse av poder), for hele klyngen. Sett `false` for å holde rettelser unna noder: ingen node-RBAC, nodeoperasjoner avvises når de foreslås eller godkjennes, og AI-agenten avviser dem (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
 | `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | Agentimaget. Pek det mot speilet ditt hvis nodene ikke kan hente fra Docker Hub. |
-| `aiAgent.image.tag` | `release` | `release` følger hver OneUptime-utgivelse; fest en versjon for å holde den. |
+| `aiAgent.image.tag` | chartets `appVersion` (`release` på utviklingsbygg) | Bruker som standard chartets OneUptime-utgaveversjon på publiserte charts, eller `release` på utviklingsbygg; angi en versjon for å overstyre den. |
 | `aiAgent.image.pullPolicy` | `Always` for `release`, `IfNotPresent` for en festet tag | La den stå tom for den standarden, så en nodes hurtigbufrede agent aldri overlever en oppgradering. |
 | `aiAgent.imagePullSecrets` | `[]` | Pull-secrets for et privat register eller speil, som `[{name: <secret>}]`. |
 | `aiAgent.resources` | `50m` / `64Mi` i requests, `500m` / `256Mi` i limits | Agenten er inaktiv mellom kommandoer. |
@@ -949,7 +949,7 @@ Når agenten er eldre enn OneUptime-en din, vises et varseltegn ved siden av **A
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -959,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -1029,7 +1029,7 @@ Containerlogger er nesten alltid den største andelen av inntaket: én post per 
 - Vil du bare ha logger fra noen navnerom? Bruk en include-regel for `podLogs`. Samsvaret skjer ved kilden, så filtrerte navnerom leses aldri, og eBPF-telemetri påvirkes ikke:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1038,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Bryr du deg bare om advarsler og feil? `filters.logs.minSeverity` dropper resten i agenten. På en pratsom klynge er dette ofte det største enkeltkuttet, fordi INFO og DEBUG er det meste av det applikasjoner skriver (se [Filtrering etter loggalvorlighetsgrad](#filtrering-etter-loggalvorlighetsgrad) for hvordan alvorlighetsgrad leses):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1046,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Trenger du ikke pod-logger i OneUptime i det hele tatt? Slå dem av:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1060,7 +1060,7 @@ eBPF gir deg spor, RED-målinger, tjenestekartet og nettverksflytmålinger uten 
 - Sender du allerede spor fra OpenTelemetry SDK-er, eller vil du ikke ha automatiske spor? Slå av eBPF:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1068,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Behold sporene, og dropp de tunge målingsfamiliene. [Tabellen over signalfamilier](#slå-enkelte-signalfamilier-av-og-på) lister hvert `ebpf.features.*`-flagg; nettverks- og spennmålingene er de største, og å slå dem av beholder spor, HTTP RED-målinger og tjenestekartet:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1079,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Instrumenter bare kjøretidene du bryr deg om. Som standard kobler OBI seg til hver prosess den gjenkjenner (`ebpf.autoTargetExe: "*"`); begrens den, eller legg binærfiler til hopp-over-listen (`ebpf.excludeExePaths` i chartets verdier), for å kutte tjenestene og sporene agenten produserer. `--set` deler på komma, så escape kommaet mellom de to mønstrene:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1089,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Målingsvolumet er proporsjonalt med hvor ofte agenten scraper. Å doble et intervall halverer omtrent datapunktene til den målingen, med samme dekning og grovere oppløsning. Hvis 30 sekunders oppløsning er mer enn du trenger, er 60 eller 120 sekunder et stort, trygt kutt:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1112,7 +1112,7 @@ Kardinalitet, antall distinkte serier, betyr like mye som frekvens, fordi hver s
 - Dropp målinger etter navn med `filters.metrics.exclude`, som spenner over alle receivere, for alt receivernes tillatelseslister ikke kan uttrykke (se [Inkludere eller utelukke målinger etter navn](#inkludere-eller-utelukke-målinger-etter-navn)):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1121,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Dropp alle målingene til et navnerom med en exclude-regel avgrenset til `metrics`. Serier per pod og per container filtreres, og node- og klyngeserier uten navnerom beholdes alltid:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1146,7 +1146,7 @@ Kostnadsobserverbarhet (`cost.enabled`) er også av som standard: å slå den p�
 Hver innstilling over kjøper volum ved å gi opp noe: et navnerom du slutter å overvåke, en alvorlighetsgrad du slutter å beholde, en målingsfamilie du slutter å samle inn. Sampling er unntaket, og på en travel klynge er det ofte det største kuttet for det minste tapet:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1199,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1231,7 +1231,7 @@ Klyngen din avviser `hostPath`, slik GKE Autopilot og EKS Fargate gjør. Bytt ti
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1254,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. Hvis den svarer `401`, er nøkkelen i utgivelsen din feil eller tilbakekalt. Kopier en aktiv nøkkel fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og rull den ut:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

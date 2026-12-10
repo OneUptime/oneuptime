@@ -96,9 +96,11 @@ import {
 type BullQueue = ReturnType<typeof Queue.getQueue>;
 type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 
-const processWalk: jest.Mock =
-  processNetworkDeviceWalkFromQueue as unknown as jest.Mock;
-const processTrap: jest.Mock = processSnmpTrapFromQueue as unknown as jest.Mock;
+const processWalk: jest.MockedFunction<
+  typeof processNetworkDeviceWalkFromQueue
+> = jest.mocked(processNetworkDeviceWalkFromQueue);
+const processTrap: jest.MockedFunction<typeof processSnmpTrapFromQueue> =
+  jest.mocked(processSnmpTrapFromQueue);
 
 let queue: BullQueue;
 const workers: Array<BullWorker> = [];

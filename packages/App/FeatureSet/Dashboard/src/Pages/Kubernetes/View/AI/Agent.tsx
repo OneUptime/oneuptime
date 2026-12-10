@@ -153,7 +153,7 @@ import {
 } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import Project from "Common/Models/DatabaseModels/Project";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
@@ -1011,13 +1011,16 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
    * The write-access upgrades set what is in effect, so granting write
    * access never changes investigation or the fixes mode on the way.
    */
-  const helmCommands: AiAgentHelmCommands = getAiAgentHelmCommands({
-    investigation: currentChoice.investigation,
-    fixes:
-      currentChoice.fixes === KubernetesAiRemediationMode.Disabled
-        ? KubernetesAiRemediationMode.RequireApproval
-        : currentChoice.fixes,
-  });
+  const helmCommands: AiAgentHelmCommands = getAiAgentHelmCommands(
+    {
+      investigation: currentChoice.investigation,
+      fixes:
+        currentChoice.fixes === KubernetesAiRemediationMode.Disabled
+          ? KubernetesAiRemediationMode.RequireApproval
+          : currentChoice.fixes,
+    },
+    AppVersion,
+  );
   const meta: AiAgentMeta = getAiAgentMeta(status);
   const isAgentVersionShown: boolean =
     meta.showsAgentVersion && Boolean(aiAgent?.agentVersion);
@@ -1858,7 +1861,11 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
           getInstructions={(
             choice: AgentAiSettingsChoice,
           ): AgentAiSettingsInstructions => {
-            return getKubernetesAiSettingsInstructions({ choice, status });
+            return getKubernetesAiSettingsInstructions({
+              choice,
+              status,
+              serverVersion: AppVersion,
+            });
           }}
           onClose={() => {
             setAgentSettingsDialog(null);

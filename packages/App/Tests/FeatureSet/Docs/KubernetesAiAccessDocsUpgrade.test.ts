@@ -15,6 +15,7 @@ import {
   read,
   readFlat,
   relative,
+  withChartVersionFlagPlaceholder,
 } from "./KubernetesAiAgentDocsSupport";
 import slugify from "Common/Server/Types/MarkdownSlugify";
 import {
@@ -412,7 +413,9 @@ describe("the upgrade notes on the docs site", () => {
     });
 
     it("prints the shared install command", () => {
-      expect(getBashBlocks(note)).toEqual([AI_AGENT_INSTALL_COMMAND]);
+      expect(getBashBlocks(note)).toEqual([
+        withChartVersionFlagPlaceholder(AI_AGENT_INSTALL_COMMAND),
+      ]);
     });
   });
 
@@ -431,8 +434,12 @@ describe("the Kubernetes agent page's Upgrading section", () => {
 
   it("keeps the plain upgrade first, then the one for Helm before 3.14", () => {
     expect(getBashBlocks(upgrading).slice(0, 2)).toEqual([
-      "helm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent \\\n  --reset-then-reuse-values",
-      "helm repo update\nhelm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \\\n  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent -f values.yaml",
+      withChartVersionFlagPlaceholder(
+        "helm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent \\\n  --reset-then-reuse-values",
+      ),
+      withChartVersionFlagPlaceholder(
+        "helm repo update\nhelm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \\\n  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent -f values.yaml",
+      ),
     ]);
   });
 

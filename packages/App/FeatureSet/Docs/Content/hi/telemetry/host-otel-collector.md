@@ -1539,7 +1539,7 @@ exporters:
 
 ## AI एजेंट
 
-कलेक्टर वह भेजता है जो होस्ट बताता है; **होस्ट AI एजेंट** OneUptime AI को किसी घटना या अलर्ट की जाँच करते समय खुद होस्ट से पूछने देता है। यह केवल-पढ़ने वाले कमांड चलाता है — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित systemd यूनिट को फिर से शुरू करने जैसे सुधार लागू करता है। यह एक Linux कंटेनर है (इमेज `oneuptime/resource-ai-agent:release`) जिसका अपना इंस्टॉलर है, और उसे Docker (सिस्टम इंजन, rootless Docker नहीं) और Docker Compose प्लगइन चाहिए:
+कलेक्टर वह भेजता है जो होस्ट बताता है; **होस्ट AI एजेंट** OneUptime AI को किसी घटना या अलर्ट की जाँच करते समय खुद होस्ट से पूछने देता है। यह केवल-पढ़ने वाले कमांड चलाता है — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — और सिर्फ़ आपकी अनुमति होने पर किसी नामित systemd यूनिट को फिर से शुरू करने जैसे सुधार लागू करता है। यह एक Linux कंटेनर है (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) जिसका अपना इंस्टॉलर है, और उसे Docker (सिस्टम इंजन, rootless Docker नहीं) और Docker Compose प्लगइन चाहिए:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

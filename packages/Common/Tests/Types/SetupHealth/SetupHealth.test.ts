@@ -36,12 +36,14 @@ import {
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthCollectorResourceFact,
+  SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
   SetupHealthDomainFact,
   SetupHealthEventKind,
   SetupHealthFacts,
   SetupHealthFinding,
   SetupHealthFix,
+  SetupHealthFormDomainFact,
   SetupHealthIngestionKeyFact,
   SetupHealthLevel,
   SetupHealthMonitorFact,
@@ -4719,5 +4721,409 @@ describe("dashboard and form custom domains (#13012)", () => {
         id: FORM_ID,
       }),
     ).toBe(true);
+  });
+
+  /*
+   * #13241: a dashboard's or form's uploaded certificate, by when it expires -
+   * worth fixing from 30 days before, and once expired, with the day in the
+   * reader's way, just as for a status page's custom domain (#12972).
+   */
+  describe("a dashboard's uploaded certificate (#13241)", () => {
+    const verifiedDashboard: (
+      overrides: Partial<SetupHealthDashboardDomainFact>,
+    ) => SetupHealthDashboardDomainFact = (
+      overrides: Partial<SetupHealthDashboardDomainFact>,
+    ): SetupHealthDashboardDomainFact => {
+      return {
+        id: DASHBOARD_DOMAIN_ID,
+        fullDomain: "dash.acme.com",
+        dashboardId: DASHBOARD_ID,
+        dashboardName: "Executive Overview",
+        isCnameVerified: true,
+        createdAt: daysAgo(10),
+        isCustomCertificate: true,
+        certificate: null,
+        ...overrides,
+      };
+    };
+
+    function findingsForDashboard(
+      domain: SetupHealthDashboardDomainFact,
+    ): Array<SetupHealthFinding> {
+      return getSetupHealthFindings(facts({ dashboardDomains: [domain] }));
+    }
+
+    test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+      const expiresAt: string = daysAgo(-20);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: DASHBOARD_DOMAIN_ID,
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `The SSL certificate uploaded for dash.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or dashboard Executive Overview stops opening over HTTPS on it.`,
+      );
+    });
+
+    test("an uploaded certificate that expires within 7 days is worth fixing with UploadedExpiring", () => {
+      const expiresAt: string = daysAgo(-5);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        startsAt: expiresAt,
+      });
+    });
+
+    test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+      const expiresAt: string = daysAgo(1);
+      const findings: Array<SetupHealthFinding> = findingsForDashboard(
+        verifiedDashboard({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `dash.acme.com doesn't open dashboard Executive Overview over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+      );
+    });
+
+    test.each([
+      ["with 40 days left", daysAgo(-40)],
+      ["whose expiry could not be read", null],
+      ["from before its expiry was kept", undefined],
+      ["with an invalid expiry date string", "not-a-date"],
+    ])(
+      "an uploaded certificate %s is no finding",
+      (_name: string, expiresAt: string | null | undefined) => {
+        expect(
+          findingsForDashboard(
+            verifiedDashboard({
+              uploadedCertificateExpiresAt: expiresAt,
+            }),
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    test("a non-uploaded ACME domain ignores uploadedCertificateExpiresAt", () => {
+      expect(
+        findingsForDashboard(
+          verifiedDashboard({
+            isCustomCertificate: false,
+            uploadedCertificateExpiresAt: daysAgo(1),
+            certificate: { expiresAt: daysAgo(-60), hasOrderFailed: false },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an unverified dashboard domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+      expect(
+        findingsForDashboard(
+          verifiedDashboard({
+            isCnameVerified: false,
+            uploadedCertificateExpiresAt: daysAgo(-3),
+          }),
+        ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+          return finding.check;
+        }),
+      ).toEqual([SetupHealthCheck.DashboardDomainNotVerified]);
+    });
+  });
+
+  describe("a form's uploaded certificate (#13241)", () => {
+    const verifiedForm: (
+      overrides: Partial<SetupHealthFormDomainFact>,
+    ) => SetupHealthFormDomainFact = (
+      overrides: Partial<SetupHealthFormDomainFact>,
+    ): SetupHealthFormDomainFact => {
+      return {
+        id: FORM_DOMAIN_ID,
+        fullDomain: "intake.acme.com",
+        formId: FORM_ID,
+        formName: "Incident Intake",
+        isCnameVerified: true,
+        createdAt: daysAgo(10),
+        isCustomCertificate: true,
+        certificate: null,
+        ...overrides,
+      };
+    };
+
+    function findingsForForm(
+      domain: SetupHealthFormDomainFact,
+    ): Array<SetupHealthFinding> {
+      return getSetupHealthFindings(facts({ formDomains: [domain] }));
+    }
+
+    test("an uploaded certificate that expires in 20 days is worth fixing, with the day it does", () => {
+      const expiresAt: string = daysAgo(-20);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: FORM_DOMAIN_ID,
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `The SSL certificate uploaded for intake.acme.com expires on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate before then, or form Incident Intake stops opening over HTTPS on it.`,
+      );
+    });
+
+    test("an uploaded certificate that expires within 7 days is worth fixing with UploadedExpiring", () => {
+      const expiresAt: string = daysAgo(-5);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.UploadedExpiring,
+        startsAt: expiresAt,
+      });
+    });
+
+    test("an uploaded certificate that has expired says so, and to upload a renewed one", () => {
+      const expiresAt: string = daysAgo(1);
+      const findings: Array<SetupHealthFinding> = findingsForForm(
+        verifiedForm({
+          uploadedCertificateExpiresAt: expiresAt,
+        }),
+      );
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.UploadedExpired,
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        startsAt: expiresAt,
+      });
+      expect(findings[0]!.sentence).toBe(
+        `intake.acme.com doesn't open form Incident Intake over HTTPS: the SSL certificate uploaded for it expired on ${formatEnglishTime(expiresAt)}. Upload a renewed certificate.`,
+      );
+    });
+
+    test.each([
+      ["with 40 days left", daysAgo(-40)],
+      ["whose expiry could not be read", null],
+      ["from before its expiry was kept", undefined],
+      ["with an invalid expiry date string", "not-a-date"],
+    ])(
+      "an uploaded certificate %s is no finding",
+      (_name: string, expiresAt: string | null | undefined) => {
+        expect(
+          findingsForForm(
+            verifiedForm({
+              uploadedCertificateExpiresAt: expiresAt,
+            }),
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    test("a non-uploaded ACME domain ignores uploadedCertificateExpiresAt", () => {
+      expect(
+        findingsForForm(
+          verifiedForm({
+            isCustomCertificate: false,
+            uploadedCertificateExpiresAt: daysAgo(1),
+            certificate: { expiresAt: daysAgo(-60), hasOrderFailed: false },
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("an unverified form domain's uploaded certificate is no finding: the CNAME record comes first", () => {
+      expect(
+        findingsForForm(
+          verifiedForm({
+            isCnameVerified: false,
+            uploadedCertificateExpiresAt: daysAgo(-3),
+          }),
+        ).map((finding: SetupHealthFinding): SetupHealthCheck => {
+          return finding.check;
+        }),
+      ).toEqual([SetupHealthCheck.FormDomainNotVerified]);
+    });
+  });
+
+  test("mixed project with status page, dashboard, and form uploaded certificates preserves ordering, counts, placeholders, and readability (#13241)", () => {
+    const expiringSoon: string = daysAgo(-15);
+    const expiredYesterday: string = daysAgo(1);
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        statusPageDomains: [
+          {
+            id: DOMAIN,
+            fullDomain: "status.acme.com",
+            statusPageId: STATUS_PAGE,
+            statusPageName: "Acme Status",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+        ],
+        dashboardDomains: [
+          {
+            id: "13241000-0000-4000-8000-0000000000d2",
+            fullDomain: "z-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+          {
+            id: "13241000-0000-4000-8000-0000000000d1",
+            fullDomain: "a-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiredYesterday,
+            certificate: null,
+          },
+        ],
+        formDomains: [
+          {
+            id: "13241000-0000-4000-8000-0000000000f2",
+            fullDomain: "z-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiringSoon,
+            certificate: null,
+          },
+          {
+            id: "13241000-0000-4000-8000-0000000000f1",
+            fullDomain: "a-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: daysAgo(30),
+            isCustomCertificate: true,
+            uploadedCertificateExpiresAt: expiredYesterday,
+            certificate: null,
+          },
+        ],
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding): string => {
+        return `${finding.check}:${finding.record.name}:${finding.reason}`;
+      }),
+    ).toEqual([
+      `${SetupHealthCheck.StatusPageDomainCertificateFailed}:status.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+      `${SetupHealthCheck.DashboardDomainCertificateFailed}:a-dash.acme.com:${SetupHealthCertificateReason.UploadedExpired}`,
+      `${SetupHealthCheck.DashboardDomainCertificateFailed}:z-dash.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+      `${SetupHealthCheck.FormDomainCertificateFailed}:a-form.acme.com:${SetupHealthCertificateReason.UploadedExpired}`,
+      `${SetupHealthCheck.FormDomainCertificateFailed}:z-form.acme.com:${SetupHealthCertificateReason.UploadedExpiring}`,
+    ]);
+
+    expect(getSetupHealthCounts(findings)).toEqual({
+      pagesWillNotArrive: 0,
+      worthFixing: 5,
+      suggestion: 0,
+      needsALook: 5,
+    });
+
+    for (const finding of findings) {
+      for (const placeholder of getTemplatePlaceholders(finding.words)) {
+        expect(finding.values[placeholder]).toBeTruthy();
+      }
+      expect(finding.sentence).not.toContain("{{");
+      expect(finding.startsAt).toBeTruthy();
+    }
+
+    const formOnlyReader: Array<SetupHealthFinding> = redactSetupHealthFindings(
+      findings,
+      {
+        monitorIds: new Set<string>(),
+        policyIds: new Set<string>(),
+        scheduleIds: new Set<string>(),
+        statusPageIds: new Set<string>(),
+        dashboardIds: new Set<string>(),
+        formIds: new Set<string>([FORM_ID]),
+        ingestionKeyIds: new Set<string>(),
+        canReadResponders: false,
+      },
+    );
+
+    expect(
+      formOnlyReader.map((finding: SetupHealthFinding): string => {
+        return finding.record.name;
+      }),
+    ).toEqual(["a-form.acme.com", "z-form.acme.com"]);
   });
 });

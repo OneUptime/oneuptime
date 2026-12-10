@@ -905,6 +905,8 @@ Turn on time sync on the node whose clock is off.
 
 A global probe reached the internet and then lost it. When it starts, and every ten minutes, it asks well-known sites over HTTPS, through its own proxy settings, and since the time the finding names it has reached none of them. Until it reaches them again, it holds the results of its failed checks of public addresses, so their monitors keep their status instead of each opening an incident, and it still reports its checks of private addresses. A **Test Monitor** run is never held. Restore the probe's way out to the internet: its firewall rules, its proxy (`HTTP_PROXY`, `HTTPS_PROXY`), its DNS resolver and its NAT gateway. A probe that has not reached the sites since it started is taken to be air-gapped, and reports its failed checks as before. A probe you run yourself reports them all with `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 The probe's log says when it lost its access, why, and when it reached the internet again:
 
 :::tabs

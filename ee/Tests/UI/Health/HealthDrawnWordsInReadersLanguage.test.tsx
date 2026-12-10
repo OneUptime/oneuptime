@@ -418,9 +418,8 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
       );
     });
 
-    expect(pageText()).toContain(
-      wordIn(language, "Not reachable from this instance"),
-    );
+    // ClickHouse does not answer (#13561).
+    expect(pageText()).toContain(wordIn(language, "Unreachable"));
     expect(pageText()).toContain(
       sentenceIn(language, "{{healthy}}/{{count}} queues healthy", {
         healthy: digits(language, 3),
@@ -438,13 +437,15 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
       }),
     );
 
-    // Each tile's title too (#12803).
-    expect(pageText()).toContain(wordIn(language, "Background queues"));
+    // Each tile's title too (#12803), and their heading (#13561).
+    expect(pageText()).toContain(wordIn(language, "Background Queues"));
+    expect(pageText()).toContain(wordIn(language, "Components"));
 
     if (language !== "en") {
-      expect(pageText()).not.toContain("Not reachable from this instance");
+      expect(pageText()).not.toContain("Unreachable");
       expect(pageText()).not.toContain("queues healthy");
-      expect(pageText()).not.toContain("Background queues");
+      expect(pageText()).not.toContain("Background Queues");
+      expect(pageText()).not.toContain("Components");
       expect(pageText()).not.toContain("delayed jobs");
     }
   });

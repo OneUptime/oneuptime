@@ -1,8 +1,9 @@
 <%#
-   Command palette. The API reference documents a couple of hundred resources
-   and data types; the sidebar lists all of them, which is a long scroll and no
-   way to answer "where is the on-call policy model". The index is the same
-   `navSections` tree the sidebar renders, serialised once per page.
+   Command palette. The API reference documents hundreds of resources and data
+   types; the sidebar lists all of them, which is a long scroll and no way to
+   answer "where is the on-call policy model". The search index is served per
+   language at /reference/search-index/<lang>.json and fetched lazily on first
+   open rather than serialised inline into every page (#12112).
 
    Opened by the two buttons in the top bar, by Cmd/Ctrl-K, and by "/".
 -%>
@@ -75,5 +76,7 @@
    </div>
 </div>
 
-<script id="reference-search-index" type="application/json"><%- JSON.stringify(typeof searchIndex !== 'undefined' ? searchIndex : []).replace(/</g, '\\u003c') %></script>
-<script id="reference-search-config" type="application/json"><%- JSON.stringify({ lang: typeof lang !== 'undefined' ? lang : 'en' }).replace(/</g, '\\u003c') %></script>
+<%
+   var searchLang = typeof lang !== 'undefined' && lang ? lang : 'en';
+-%>
+<script id="reference-search-config" type="application/json"><%- JSON.stringify({ lang: searchLang, indexUrl: '/reference/search-index/' + encodeURIComponent(searchLang) + '.json' }).replace(/</g, '\\u003c') %></script>

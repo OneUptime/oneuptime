@@ -59,7 +59,7 @@ export default class HostCollectionSettings {
       value < MIN_HOST_COLLECTION_INTERVAL_IN_MINUTES ||
       value > MAX_HOST_COLLECTION_INTERVAL_IN_MINUTES
     ) {
-      return `Collect every ${MIN_HOST_COLLECTION_INTERVAL_IN_MINUTES} to ${MAX_HOST_COLLECTION_INTERVAL_IN_MINUTES} minutes, in whole minutes.`;
+      return `Collect every ${MIN_HOST_COLLECTION_INTERVAL_IN_MINUTES} to ${MAX_HOST_COLLECTION_INTERVAL_IN_MINUTES}\u00a0minutes, in whole minutes.`;
     }
 
     return null;

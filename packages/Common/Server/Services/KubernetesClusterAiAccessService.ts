@@ -55,7 +55,8 @@ import {
 import { KubernetesClusterFeedEventType } from "../../Models/DatabaseModels/KubernetesClusterFeed";
 import { Blue500, Green500, Yellow500 } from "../../Types/BrandColors";
 import QueryHelper from "../Types/Database/QueryHelper";
-import { isShippedSecretValue } from "../EnvironmentConfig";
+import { getKubernetesAgentChartVersionFlagSuffix } from "../../Types/Kubernetes/KubernetesAgentChartVersion";
+import { AppVersion, isShippedSecretValue } from "../EnvironmentConfig";
 import AIService from "./AIService";
 import AlertService from "./AlertService";
 import CodeRepositoryService from "./CodeRepositoryService";
@@ -205,16 +206,25 @@ export const CLUSTER_AI_AGENT_PAGE: string =
 /*
  * The one command that installs the Kubernetes AI agent (or turns it back
  * on), exactly as the dashboard, the docs and the chart's notes print it.
- * --reset-then-reuse-values keeps every other value the release was given
- * and takes the rest from the chart (--reuse-values would keep the old
- * chart's defaults too).
+ * On a release OneUptime, --version pins the kubernetes-agent chart to the
+ * release this server runs (#13276); on a development or pre-release build
+ * --version is omitted. --reset-then-reuse-values keeps every other value
+ * the release was given and takes the rest from the chart (--reuse-values
+ * would keep the old chart's defaults too).
  */
-export const AI_AGENT_INSTALL_COMMAND: string = [
-  "helm repo update",
-  "helm upgrade kubernetes-agent oneuptime/kubernetes-agent \\",
-  "  --namespace oneuptime-agent --reset-then-reuse-values \\",
-  "  --set aiAgent.enabled=true",
-].join("\n");
+export function getAiAgentInstallCommand(serverVersion?: unknown): string {
+  const versionFlag: string =
+    getKubernetesAgentChartVersionFlagSuffix(serverVersion);
+
+  return [
+    "helm repo update",
+    `helm upgrade kubernetes-agent oneuptime/kubernetes-agent${versionFlag} \\`,
+    "  --namespace oneuptime-agent --reset-then-reuse-values \\",
+    "  --set aiAgent.enabled=true",
+  ].join("\n");
+}
+
+export const AI_AGENT_INSTALL_COMMAND: string = getAiAgentInstallCommand();
 
 /*
  * How to read the agent pod's logs. The namespace is the one the agent
@@ -230,7 +240,14 @@ export function getAiAgentLogsCommand(namespace?: string | undefined): string {
  * The next step for a cluster no access target can reach: install the
  * agent, with the command verbatim, or check its pod if that was done.
  */
-export const AI_AGENT_NOT_CONNECTED_NEXT_STEP: string = `Install the Kubernetes AI agent (use your own release name and namespace if they differ):\n\n${AI_AGENT_INSTALL_COMMAND}\n\nAlready installed? Check its logs: ${getAiAgentLogsCommand()}`;
+export function getAiAgentNotConnectedNextStep(
+  serverVersion?: unknown,
+): string {
+  return `Install the Kubernetes AI agent (use your own release name and namespace if they differ):\n\n${getAiAgentInstallCommand(serverVersion)}\n\nAlready installed? Check its logs: ${getAiAgentLogsCommand()}`;
+}
+
+export const AI_AGENT_NOT_CONNECTED_NEXT_STEP: string =
+  getAiAgentNotConnectedNextStep();
 
 /*
  * Who runs kubectl for a cluster, as the chart-value wording tells them
@@ -1028,7 +1045,7 @@ class KubernetesClusterAiAccessServiceClass {
                   description: `OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.${this.getIgnoredBoundRunnerNote(
                     { cluster, boundRunner: loaded.boundRunner },
                   )}`,
-                  nextStep: AI_AGENT_NOT_CONNECTED_NEXT_STEP,
+                  nextStep: getAiAgentNotConnectedNextStep(AppVersion),
                   blocks: "both",
                 },
           ],
@@ -1226,7 +1243,7 @@ class KubernetesClusterAiAccessServiceClass {
         code: "runner_cluster_mismatch",
         title: "The previous in-cluster Runner has not reported this cluster",
         description: `Runner "${runner.name}" has not reported that it runs in this cluster, so OneUptime AI does not use it.`,
-        nextStep: `Upgrade the Kubernetes agent chart: the Kubernetes AI agent replaces this Runner and your settings carry over.\n\n${AI_AGENT_INSTALL_COMMAND}`,
+        nextStep: `Upgrade the Kubernetes agent chart: the Kubernetes AI agent replaces this Runner and your settings carry over.\n\n${getAiAgentInstallCommand(AppVersion)}`,
         blocks: "both",
       });
     }
@@ -1297,7 +1314,7 @@ class KubernetesClusterAiAccessServiceClass {
       description: presence.isSignedOff
         ? `Runner "${runner.name}" shut down after its last report at ${lastAliveText}.`
         : `Runner "${runner.name}" last reported in at ${lastAliveText}.`,
-      nextStep: `Upgrade the Kubernetes agent chart: the Kubernetes AI agent replaces this Runner and your settings carry over.\n\n${AI_AGENT_INSTALL_COMMAND}`,
+      nextStep: `Upgrade the Kubernetes agent chart: the Kubernetes AI agent replaces this Runner and your settings carry over.\n\n${getAiAgentInstallCommand(AppVersion)}`,
       blocks: "both",
     };
   }

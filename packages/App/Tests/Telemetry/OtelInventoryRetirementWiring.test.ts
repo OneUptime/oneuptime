@@ -99,10 +99,10 @@ class IngestProbe extends OtelIngestBaseService {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  (OTelIngestService.telemetryServiceFromName as jest.Mock).mockResolvedValue(
-    metadata(),
-  );
-  (reconcileEntityRegistryThrottled as jest.Mock).mockResolvedValue(undefined);
+  jest
+    .mocked(OTelIngestService.telemetryServiceFromName)
+    .mockResolvedValue(metadata());
+  jest.mocked(reconcileEntityRegistryThrottled).mockResolvedValue(undefined);
 });
 
 afterEach(() => {

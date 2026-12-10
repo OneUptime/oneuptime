@@ -192,13 +192,20 @@ let statusTimelineSpy: SpyLike;
 let resolveIncidentsSpy: SpyLike;
 let resolveAlertsSpy: SpyLike;
 
-const processMonitorStepMock: jest.Mock =
-  MonitorCriteriaEvaluator.processMonitorStep as unknown as jest.Mock;
+const processMonitorStepMock: jest.MockedFunction<
+  typeof MonitorCriteriaEvaluator.processMonitorStep
+> = jest.mocked(MonitorCriteriaEvaluator.processMonitorStep);
 
-const findOneByIdMock: jest.Mock =
-  MonitorService.findOneById as unknown as jest.Mock;
+const findOneByIdMock: jest.MockedFunction<typeof MonitorService.findOneById> =
+  jest.mocked(MonitorService.findOneById);
 
-const lockMock: jest.Mock = Semaphore.lock as unknown as jest.Mock;
+// Semaphore.lock as this suite stands it in: an empty object for Redis's mutex.
+type StandInLock = (
+  data: Parameters<typeof Semaphore.lock>[0],
+) => Promise<Record<string, unknown>>;
+
+const lockMock: jest.Mock<StandInLock> =
+  Semaphore.lock as unknown as jest.Mock<StandInLock>;
 
 function ongoingWindow(input: {
   databaseServerIds?: Array<string>;

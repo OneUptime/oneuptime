@@ -57,8 +57,8 @@ import UserNotificationStatus from "../../../../Types/UserNotification/UserNotif
 import axios, {
   AxiosError,
   AxiosHeaders,
+  AxiosRequestConfig,
   AxiosResponse,
-  AxiosStatic,
   InternalAxiosRequestConfig,
 } from "axios";
 
@@ -95,8 +95,11 @@ jest.mock("../../../../Server/Services/UserOnCallLogTimelineService", () => {
   };
 });
 
-const mockedAxios: jest.MockedFunction<AxiosStatic> =
-  axios as unknown as jest.MockedFunction<AxiosStatic>;
+// axios's callable, as Common's API calls it with a request: all the stand-ins answer for.
+type AxiosCall = (config: AxiosRequestConfig) => Promise<AxiosResponse>;
+
+const mockedAxios: jest.Mock<AxiosCall> =
+  axios as unknown as jest.Mock<AxiosCall>;
 
 const NOTIFICATION_ID: ObjectID = new ObjectID(
   "0c0c0000-0000-4000-8000-0000000000c7",

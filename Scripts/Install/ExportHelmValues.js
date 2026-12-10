@@ -801,6 +801,14 @@ const SETTINGS = {
     path: ["probes.one.proxy.httpProxyUrl", "probes.one.proxy.httpsProxyUrl"],
     orUnset: true,
   },
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: {
+    path: "probes.one.holdResultsWhenOffline",
+    as: asBoolean,
+  },
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
+    path: "probes.one.sendRecentLogs",
+    as: asBoolean,
+  },
   GLOBAL_PROBE_2_NAME: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_DESCRIPTION: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_MONITORING_WORKERS: { reason: PROBE_TWO },
@@ -831,6 +839,8 @@ const SETTINGS = {
   GLOBAL_PROBE_2_HTTPS_PROXY_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_NO_PROXY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_PROXY_URL: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SEND_RECENT_LOGS: { reason: PROBE_TWO },
   GLOBAL_RUNNER_KEY: { path: "globalRunner.key", always: true },
   GLOBAL_RUNNER_REPLICAS: { path: "globalRunner.replicaCount", as: asInteger },
   GLOBAL_RUNNER_CONCURRENCY: {

@@ -15,6 +15,8 @@ import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import runMonitorSweep, {
   MONITOR_SWEEP_BATCH_SIZE,
   MONITOR_SWEEP_CONCURRENCY,
+  MonitorSweepInput,
+  MonitorSweepPageContext,
 } from "../../../FeatureSet/Workers/Utils/MonitorSweep";
 import RunLockUnavailableError from "../../../FeatureSet/Workers/Utils/RunLockUnavailableError";
 import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
@@ -442,5 +444,157 @@ describe("bounded monitor sweeps", () => {
     expect(processed).toHaveLength(rows.length);
     expect(new Set(processed).size).toBe(rows.length);
     expect(findBy).toHaveBeenCalledTimes(4);
+  });
+
+  test("pages through multiple batches via onPage and stops if the sweep lock is lost", async () => {
+    const page1: Array<Monitor> = monitors(MONITOR_SWEEP_BATCH_SIZE, 0);
+    const page2: Array<Monitor> = monitors(2, MONITOR_SWEEP_BATCH_SIZE);
+    findBy.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
+
+    const seenPages: Array<Array<string>> = [];
+    const onPage: jest.Mock = jest.fn(
+      async (
+        page: Array<Monitor>,
+        context: MonitorSweepPageContext,
+      ): Promise<void> => {
+        seenPages.push(
+          page.map((monitor: Monitor): string => {
+            return monitor.id!.toString();
+          }),
+        );
+        expect(context.report).toBe(report);
+        expect(context.isAcquired()).toBe(true);
+      },
+    );
+
+    await runMonitorSweep({
+      jobName: "test-sweep",
+      queries: [{ disableActiveMonitoring: false }],
+      select: { monitorSteps: true },
+      onPage: onPage,
+      report: report,
+    });
+
+    expect(onPage).toHaveBeenCalledTimes(2);
+    expect(seenPages[0]).toHaveLength(MONITOR_SWEEP_BATCH_SIZE);
+    expect(seenPages[1]).toEqual(
+      page2.map((monitor: Monitor): string => {
+        return monitor.id!.toString();
+      }),
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+
+    // Losing the lock during page 1 prevents reading page 2.
+    findBy.mockReset();
+    findBy.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
+    const stopOnPage: jest.Mock = jest.fn(async (): Promise<void> => {
+      mutex.isAcquired = false;
+    });
+
+    await runMonitorSweep({
+      jobName: "test-sweep",
+      queries: [{ disableActiveMonitoring: false }],
+      select: { monitorSteps: true },
+      onPage: stopOnPage,
+      report: report,
+    });
+
+    expect(stopOnPage).toHaveBeenCalledTimes(1);
+    expect(findBy).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  test("releases the lock and propagates errors thrown by onPage", async () => {
+    const failure: Error = new Error("page handler failed");
+    findBy.mockResolvedValueOnce(monitors(2));
+
+    await expect(
+      runMonitorSweep({
+        jobName: "test-sweep",
+        queries: [{ disableActiveMonitoring: false }],
+        select: { monitorSteps: true },
+        onPage: async (): Promise<void> => {
+          throw failure;
+        },
+        report: report,
+      }),
+    ).rejects.toBe(failure);
+
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * compile-tests type-checks this file, so each @ts-expect-error below fails
+   * the build if runMonitorSweep ever allows passing both handlers (leaving
+   * processMonitor as dead code, #13244), neither handler, or concurrency
+   * alongside onPage (where it is ignored).
+   */
+  test("passing both onPage and processMonitor, neither handler, or concurrency with onPage does not compile (#13244)", () => {
+    // Made, never called: what each checks is that it does not compile.
+    const invalidCalls: Array<() => Promise<void>> = [
+      (): Promise<void> => {
+        // @ts-expect-error - cannot pass both onPage and processMonitor (#13244)
+        return runMonitorSweep({
+          jobName: "test-sweep",
+          queries: [{ disableActiveMonitoring: false }],
+          select: { monitorSteps: true },
+          onPage: async (): Promise<void> => {},
+          processMonitor: async (): Promise<void> => {},
+          report: report,
+        });
+      },
+      (): Promise<void> => {
+        // @ts-expect-error - must pass either onPage or processMonitor (#13244)
+        return runMonitorSweep({
+          jobName: "test-sweep",
+          queries: [{ disableActiveMonitoring: false }],
+          select: { monitorSteps: true },
+          report: report,
+        });
+      },
+      (): Promise<void> => {
+        // @ts-expect-error - concurrency is only used by processMonitor, not onPage (#13244)
+        return runMonitorSweep({
+          jobName: "test-sweep",
+          queries: [{ disableActiveMonitoring: false }],
+          select: { monitorSteps: true },
+          onPage: async (): Promise<void> => {},
+          concurrency: 5,
+          report: report,
+        });
+      },
+    ];
+
+    expect(invalidCalls).toHaveLength(3);
+  });
+
+  test("rejects at runtime before taking the lock if both or neither handler is passed past the compiler (#13244)", async () => {
+    const bothHandlers: MonitorSweepInput = {
+      jobName: "test-sweep",
+      queries: [{ disableActiveMonitoring: false }],
+      select: { monitorSteps: true },
+      onPage: async (): Promise<void> => {},
+      processMonitor: async (): Promise<void> => {},
+      report: report,
+    } as unknown as MonitorSweepInput;
+
+    await expect(runMonitorSweep(bothHandlers)).rejects.toThrow(
+      "test-sweep: runMonitorSweep requires exactly one of onPage or processMonitor",
+    );
+
+    const noHandler: MonitorSweepInput = {
+      jobName: "test-sweep",
+      queries: [{ disableActiveMonitoring: false }],
+      select: { monitorSteps: true },
+      report: report,
+    } as unknown as MonitorSweepInput;
+
+    await expect(runMonitorSweep(noHandler)).rejects.toThrow(
+      "test-sweep: runMonitorSweep requires exactly one of onPage or processMonitor",
+    );
+
+    expect(lock).not.toHaveBeenCalled();
+    expect(findBy).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
   });
 });

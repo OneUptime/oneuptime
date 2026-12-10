@@ -1539,7 +1539,7 @@ Atrás de um proxy, o coletor usa as variáveis padrão `HTTPS_PROXY`, `HTTP_PRO
 
 ## Agente de IA
 
-O coletor envia o que um host informa; o **Agente de IA de host** permite que a OneUptime AI pergunte ao próprio host enquanto investiga um incidente ou alerta nele. Ele executa comandos somente leitura — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — e, só se você permitir, aplica correções como reiniciar uma unidade específica do systemd. É um contêiner Linux (imagem `oneuptime/resource-ai-agent:release`) com um instalador próprio, que precisa do Docker (o mecanismo do sistema, não o Docker rootless) e do plugin Docker Compose:
+O coletor envia o que um host informa; o **Agente de IA de host** permite que a OneUptime AI pergunte ao próprio host enquanto investiga um incidente ou alerta nele. Ele executa comandos somente leitura — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — e, só se você permitir, aplica correções como reiniciar uma unidade específica do systemd. É um contêiner Linux (imagem `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) com um instalador próprio, que precisa do Docker (o mecanismo do sistema, não o Docker rootless) e do plugin Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

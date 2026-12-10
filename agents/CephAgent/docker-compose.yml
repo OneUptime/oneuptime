@@ -61,7 +61,7 @@ services:
   # page. See README.md ("OneUptime AI agent"). Remove this service if you do
   # not use OneUptime AI.
   oneuptime-ceph-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # Named beside the collector, from .env (see above).
     container_name: ${CEPH_AI_AGENT_CONTAINER_NAME:-oneuptime-ceph-ai-agent}
     # It only talks to the Ceph daemons and to OneUptime: no root, no

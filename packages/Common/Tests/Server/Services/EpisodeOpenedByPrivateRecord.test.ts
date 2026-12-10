@@ -347,11 +347,17 @@ afterEach(() => {
 describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
   let episodes: Array<Episode> = [];
   let feed: Array<FeedItem> = [];
+  /*
+   * The ids the engine picked for the episodes it opened, before it opened
+   * them (#13596): the create below names them its own way.
+   */
+  let pickedEpisodeIds: Array<string> = [];
 
   beforeEach(() => {
     readEpisodesAgainAsFound(engine.engine);
     episodes = [];
     feed = [];
+    pickedEpisodeIds = [];
     let created: number = 0;
 
     /*
@@ -372,6 +378,8 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
         miscDataProps?: JSONObject;
         props: DatabaseCommonInteractionProps;
       }): Promise<Episode> => {
+        pickedEpisodeIds.push(String(data.data.id));
+
         // The first episode the engine opens is EPISODE_ID.
         data.data.id = created === 0 ? EPISODE_ID : ObjectID.generate();
         created++;
@@ -628,8 +636,10 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
       jest.spyOn(engine.engine, engine.addMethod).mockImplementation((async (
         _record: unknown,
         episodeId: unknown,
-      ): Promise<void> => {
+      ): Promise<boolean> => {
         joined.push(String(episodeId));
+        // It joined: the rule put it in the episode (#13596).
+        return true;
       }) as never);
 
       const result: GroupingResult = await engine.process(record);
@@ -811,11 +821,13 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
       jest.spyOn(engine.engine, engine.addMethod).mockImplementation((async (
         record: Incident | Alert,
         episodeId: ObjectID,
-      ): Promise<void> => {
+      ): Promise<boolean> => {
         joined.push({
           record: record.id!.toString(),
           episode: episodeId.toString(),
         });
+        // It joined: the rule put it in the episode (#13596).
+        return true;
       }) as never);
       jest
         .spyOn(
@@ -972,10 +984,17 @@ describe.each(ENGINES)("the $noun grouping engine", (engine: EngineCase) => {
 
       const lockKey: string = `${PROJECT_ID.toString()}-${RULE_ID.toString()}-${RECORD_TITLE_IN_KEY}`;
       /*
-       * The second joins the episode the first opened, holding that
-       * episode's membership lock too (EpisodeMembershipLock, #13294).
+       * The first opens its episode holding the new episode's membership
+       * lock, taken on the id picked for it before it exists (#13596). The
+       * second joins the episode the first opened, holding that episode's
+       * membership lock too (EpisodeMembershipLock, #13294).
        */
-      expect(locks).toEqual([lockKey, lockKey, EPISODE_ID.toString()]);
+      expect(locks).toEqual([
+        lockKey,
+        pickedEpisodeIds[0],
+        lockKey,
+        EPISODE_ID.toString(),
+      ]);
     });
 
     test("a private one and one that is not, arriving together, open one episode between them", async () => {

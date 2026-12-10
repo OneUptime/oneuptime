@@ -26,6 +26,16 @@ import {
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const NOTE_ID: ObjectID = ObjectID.generate();
 
+/*
+ * The reads a hard delete makes, as DatabaseService declares them: private,
+ * and jest.spyOn names public methods only.
+ */
+interface HardDeleteReads {
+  _findBy: DatabaseService<IncidentInternalNote>["_findBy"];
+  readRowsShowingImages: DatabaseService<IncidentInternalNote>["readRowsShowingImages"];
+  readRowsDeletedWith: DatabaseService<IncidentInternalNote>["readRowsDeletedWith"];
+}
+
 class RecordingService extends DatabaseService<IncidentInternalNote> {
   public calls: Array<string> = [];
 
@@ -83,12 +93,14 @@ describe("a hard delete's hooks", () => {
     note.id = NOTE_ID;
     note.projectId = PROJECT_ID;
 
-    jest.spyOn(service as never, "_findBy").mockResolvedValue([note] as never);
     jest
-      .spyOn(service as never, "readRowsShowingImages")
+      .spyOn(service as unknown as HardDeleteReads, "_findBy")
       .mockResolvedValue([note] as never);
     jest
-      .spyOn(service as never, "readRowsDeletedWith")
+      .spyOn(service as unknown as HardDeleteReads, "readRowsShowingImages")
+      .mockResolvedValue([note] as never);
+    jest
+      .spyOn(service as unknown as HardDeleteReads, "readRowsDeletedWith")
       .mockResolvedValue([] as never);
 
     jest.spyOn(service, "getRepository").mockReturnValue({

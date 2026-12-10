@@ -314,6 +314,7 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
   let commitReaderMock: jest.Mocked<CodeHostCommitReader>;
   let fileReaderMock: jest.Mocked<CodeHostReader>;
   let hostMock: Partial<ProductionReviewHost>;
+  let isRepositoryPublic: jest.Mock<() => Promise<boolean | null>>;
   let startRunSpy: SpyInstance<typeof CodeTaskRuns.start>;
 
   beforeEach(() => {
@@ -440,10 +441,11 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
         ),
     } as unknown as jest.Mocked<CodeHostReader>;
 
+    isRepositoryPublic = jest
+      .fn<() => Promise<boolean | null>>()
+      .mockResolvedValue(false);
     hostMock = {
-      isRepositoryPublic: jest
-        .fn<() => Promise<boolean | null>>()
-        .mockResolvedValue(false),
+      isRepositoryPublic: isRepositoryPublic,
     };
 
     jest.spyOn(CodeHostWriters, "open").mockResolvedValue({
@@ -549,7 +551,7 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
   });
 
   test("omits production summary on public repositories (fail-closed privacy)", async () => {
-    (hostMock.isRepositoryPublic as jest.Mock).mockResolvedValue(null);
+    isRepositoryPublic.mockResolvedValue(null);
 
     await GitRevertPullRequest.createRevertPullRequest({
       projectId: PROJECT_ID,

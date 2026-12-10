@@ -113,15 +113,19 @@ describe("Primary keys supplied on a create payload", () => {
      * run; fail loudly instead by making the first thing create() would reach
      * after the check throw.
      */
-    const repoSpy: jest.SpyInstance = jest
+    const repoSpy: jest.Spied<typeof MonitorService.getRepository> = jest
       .spyOn(MonitorService, "getRepository")
       .mockImplementation((() => {
         throw new Error("save() must not be reached for an _id create");
-      }) as never) as unknown as jest.SpyInstance;
-    const hookSpy: jest.SpyInstance = jest.spyOn(
-      MonitorService,
-      "onBeforeCreate" as never,
-    ) as unknown as jest.SpyInstance;
+      }) as never);
+    // onBeforeCreate is protected, and jest.spyOn names public methods only.
+    const hookSpy: jest.Spied<(typeof MonitorService)["onBeforeCreate"]> =
+      jest.spyOn(
+        MonitorService as unknown as {
+          onBeforeCreate: (typeof MonitorService)["onBeforeCreate"];
+        },
+        "onBeforeCreate",
+      );
 
     const incoming: Monitor = new Monitor();
     incoming._id = EXISTING_ROW_ID;

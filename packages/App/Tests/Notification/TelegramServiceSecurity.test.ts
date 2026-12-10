@@ -178,9 +178,8 @@ describe("TelegramService credential containment", () => {
     expect(thrown?.message).toContain("[REDACTED]");
 
     expect(TelegramLogService.create).toHaveBeenCalledTimes(1);
-    const persistedLog: TelegramLog = (
-      TelegramLogService.create as unknown as jest.Mock
-    ).mock.calls[0]![0].data as TelegramLog;
+    const persistedLog: TelegramLog = jest.mocked(TelegramLogService.create)
+      .mock.calls[0]![0].data as TelegramLog;
 
     expect(persistedLog.statusMessage).not.toContain(BOT_TOKEN);
     expect(persistedLog.statusMessage).toContain("[REDACTED]");
@@ -225,9 +224,8 @@ describe("TelegramService credential containment", () => {
     ).toBe(false);
 
     expect(TelegramLogService.create).toHaveBeenCalledTimes(1);
-    const persistedLog: TelegramLog = (
-      TelegramLogService.create as unknown as jest.Mock
-    ).mock.calls[0]![0].data as TelegramLog;
+    const persistedLog: TelegramLog = jest.mocked(TelegramLogService.create)
+      .mock.calls[0]![0].data as TelegramLog;
     expect(persistedLog.status).toBe(TelegramStatus.Error);
     expect(persistedLog.telegramCostInUSDCents).toBe(0);
     expect(persistedLog.statusMessage).toBe(
@@ -320,9 +318,8 @@ describe("TelegramService credential containment", () => {
     });
     expect(ProjectService.updateOneById).not.toHaveBeenCalled();
     expect(TelegramLogService.create).toHaveBeenCalledTimes(1);
-    const persistedLog: TelegramLog = (
-      TelegramLogService.create as unknown as jest.Mock
-    ).mock.calls[0]![0].data as TelegramLog;
+    const persistedLog: TelegramLog = jest.mocked(TelegramLogService.create)
+      .mock.calls[0]![0].data as TelegramLog;
     expect(persistedLog.status).toBe(TelegramStatus.Sent);
     expect(persistedLog.telegramCostInUSDCents).toBe(1);
   });

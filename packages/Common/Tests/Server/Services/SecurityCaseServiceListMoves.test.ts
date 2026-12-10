@@ -279,14 +279,15 @@ describe("Assign to Me and Assign to Someone Else", () => {
         return user;
       },
     );
-    const withheldIn: jest.SpyInstance = getJestSpyOn(
-      PendingInviteeProfiles,
-      "readWithheldProfilesInProject",
-    ).mockResolvedValue(
-      new Map<string, WithheldProfile>([
-        [DIEGO_ID.toString().toLowerCase(), { inviteeName: "Diego (SOC)" }],
-      ]) as never,
-    );
+    const withheldIn: jest.Spied<
+      typeof PendingInviteeProfiles.readWithheldProfilesInProject
+    > = jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [DIEGO_ID.toString().toLowerCase(), { inviteeName: "Diego (SOC)" }],
+        ]) as never,
+      );
 
     await move(caseBefore(), { assignedToUserId: DIEGO_ID.toString() });
 

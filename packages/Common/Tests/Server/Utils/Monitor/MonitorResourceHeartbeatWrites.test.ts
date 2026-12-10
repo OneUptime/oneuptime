@@ -679,16 +679,24 @@ describe("what an evaluation of a heartbeat judged is recorded for the sweeps", 
 
     await MonitorResourceUtil.monitorResource(request);
 
-    expect(
-      await MonitorHeartbeatState.canSkipEvaluation({
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
         kind: HeartbeatKind.IncomingRequest,
-        monitorId: monitor.id!,
-        receivedAt: request.incomingRequestReceivedAt,
-        monitorSteps: monitor.monitorSteps,
-        monitorStatusId: ONLINE,
-        now: new Date(request.incomingRequestReceivedAt.getTime() + 60 * 1000),
-      }),
-    ).toBe(true);
+        evaluations: [
+          {
+            kind: HeartbeatKind.IncomingRequest,
+            monitorId: monitor.id!,
+            receivedAt: request.incomingRequestReceivedAt,
+            monitorSteps: monitor.monitorSteps,
+            monitorStatusId: ONLINE,
+            now: new Date(
+              request.incomingRequestReceivedAt.getTime() + 60 * 1000,
+            ),
+          },
+        ],
+      });
+
+    expect(skippable.has(monitor.id!.toString().toLowerCase())).toBe(true);
   });
 
   test("an email's too", async () => {
@@ -713,16 +721,22 @@ describe("what an evaluation of a heartbeat judged is recorded for the sweeps", 
 
     await MonitorResourceUtil.monitorResource(email);
 
-    expect(
-      await MonitorHeartbeatState.canSkipEvaluation({
+    const skippable: Set<string> =
+      await MonitorHeartbeatState.canSkipEvaluationBatch({
         kind: HeartbeatKind.IncomingEmail,
-        monitorId: monitor.id!,
-        receivedAt: now,
-        monitorSteps: monitor.monitorSteps,
-        monitorStatusId: ONLINE,
-        now: new Date(now.getTime() + 10 * 60 * 1000),
-      }),
-    ).toBe(true);
+        evaluations: [
+          {
+            kind: HeartbeatKind.IncomingEmail,
+            monitorId: monitor.id!,
+            receivedAt: now,
+            monitorSteps: monitor.monitorSteps,
+            monitorStatusId: ONLINE,
+            now: new Date(now.getTime() + 10 * 60 * 1000),
+          },
+        ],
+      });
+
+    expect(skippable.has(monitor.id!.toString().toLowerCase())).toBe(true);
   });
 
   test("an evaluation that fails records nothing", async () => {

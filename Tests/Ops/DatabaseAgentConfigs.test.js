@@ -122,7 +122,8 @@ function collectorEnvironmentFromDotenv() {
  */
 function aiAgentEnvironmentFromDotenv() {
   const compose = yaml.load(read(`${AGENT_DIR}/docker-compose.yml`));
-  return compose.services["oneuptime-database-ai-agent"].environment
+  const service = compose.services["oneuptime-database-ai-agent"];
+  const envVars = service.environment
     .filter((entry) => {
       const [name, value] = entry.split(/=(.*)/s);
       return value.startsWith(`\${${name}`);
@@ -130,6 +131,12 @@ function aiAgentEnvironmentFromDotenv() {
     .map((entry) => {
       return entry.split("=")[0];
     });
+  const imageVars = [
+    ...String(service.image || "").matchAll(/\$\{([A-Z0-9_]+)/g),
+  ].map((match) => {
+    return match[1];
+  });
+  return [...envVars, ...imageVars];
 }
 
 /* The body of a shell function `name() { ... }` in a script. */
@@ -497,7 +504,9 @@ describe("the Database Agent install", () => {
       }),
     );
 
-    expect(service.image).toBe("oneuptime/resource-ai-agent:release");
+    expect(service.image).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     // One agent per database, like the collector: no fixed container name.
     expect(service.container_name).toBeUndefined();
     expect(service.user).toBe("1000:1000");

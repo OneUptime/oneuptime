@@ -905,6 +905,8 @@ Zet tijdsynchronisatie aan op de node waarvan de klok afwijkt.
 
 Een globale sonde bereikte het internet en is die toegang daarna kwijtgeraakt. Bij het starten, en elke tien minuten, vraagt ze bekende sites op via HTTPS, via haar eigen proxy-instellingen, en sinds het tijdstip dat de bevinding noemt, heeft ze er geen enkele bereikt. Tot ze ze weer bereikt, houdt ze de resultaten van haar mislukte controles van openbare adressen vast, zodat hun monitoren hun status houden in plaats van elk een incident te openen, en meldt ze haar controles van privéadressen nog wel. Een run van **Monitor testen** wordt nooit vastgehouden. Herstel de weg van de sonde naar het internet: haar firewallregels, haar proxy (`HTTP_PROXY`, `HTTPS_PROXY`), haar DNS-resolver en haar NAT-gateway. Een sonde die de sites sinds het starten niet heeft bereikt, wordt als air-gapped beschouwd, en meldt haar mislukte controles zoals voorheen. Een sonde die u zelf draait, meldt ze allemaal met `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Het log van de sonde zegt wanneer ze haar toegang verloor, waarom, en wanneer ze het internet weer bereikte:
 
 :::tabs

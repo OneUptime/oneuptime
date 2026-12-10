@@ -4893,6 +4893,16 @@ oneuptime.com/pod-logs: "false"
 
 
 
+{{/*
+oneuptime.service renders an internal Service for a OneUptime workload (app,
+worker, critical-worker, telemetry-writer, ingest, home, probes, global-runner
+and test-server). MetalLB annotations belong only on the gateway Service in
+templates/nginx.yaml (oneuptime.metalLb.pool, in _metallb.tpl), never here.
+
+The define below intentionally preserves the leading newline before
+"apiVersion" (no right-trim on `define`): callers place a comment line right
+above `{{- include "oneuptime.service" ... }}`.
+*/}}
 {{- define "oneuptime.service" }}
 apiVersion: v1
 kind: Service
@@ -4904,10 +4914,6 @@ metadata:
     appname: oneuptime
   name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
   namespace: {{ $.Release.Namespace }}
-  annotations:
-  {{- if $.IsMetalLbEnabled }}
-    metallb.universe.tf/address-pool: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
-  {{- end }}
 spec:
   {{- if $.LoadBalancerIP }}
   loadBalancerIP: {{ $.LoadBalancerIP }}

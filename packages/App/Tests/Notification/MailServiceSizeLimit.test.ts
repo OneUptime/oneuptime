@@ -174,13 +174,20 @@ type SendMail = (mail: CapturedSmtpMail) => Promise<{ messageId: string }>;
 
 const sendMail: ReturnType<typeof jest.fn<SendMail>> = jest.fn<SendMail>();
 
-type GraphSend = (
-  mail: EmailMessage,
-  server: EmailServer,
-  options?: MailProviderSendOptions,
-) => Promise<void>;
+type GraphSend = MicrosoftGraphMailProvider["send"];
 
 const graphSend: ReturnType<typeof jest.fn<GraphSend>> = jest.fn<GraphSend>();
+
+/*
+ * The provider MailService constructs: a real one (the module above is
+ * jest.mock'ed), its send the mock.
+ */
+const RealMicrosoftGraphMailProvider: typeof MicrosoftGraphMailProvider =
+  jest.requireActual<
+    typeof import("../../FeatureSet/Notification/Services/MailProviders/MicrosoftGraphMailProvider")
+  >(
+    "../../FeatureSet/Notification/Services/MailProviders/MicrosoftGraphMailProvider",
+  ).default;
 
 // The on-call email for an incident whose description is `description`.
 async function acknowledgeIncidentEmail(
@@ -260,10 +267,14 @@ beforeEach(() => {
     sendMail,
     close: jest.fn(),
   } as unknown as Transporter);
-  graphSend.mockResolvedValue(undefined);
-  jest.mocked(MicrosoftGraphMailProvider).mockImplementation((() => {
-    return { send: graphSend };
-  }) as unknown as () => MicrosoftGraphMailProvider);
+  graphSend.mockResolvedValue(null);
+  jest
+    .mocked(MicrosoftGraphMailProvider)
+    .mockImplementation((): jest.Mocked<MicrosoftGraphMailProvider> => {
+      return Object.assign(new RealMicrosoftGraphMailProvider(), {
+        send: graphSend,
+      });
+    });
 });
 
 afterEach(async () => {

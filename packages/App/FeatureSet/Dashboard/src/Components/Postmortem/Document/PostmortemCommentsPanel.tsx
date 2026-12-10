@@ -18,13 +18,16 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import { getMoreMenuBareTriggerClassName } from "Common/UI/Components/MoreMenu/MoreMenuTriggerStyle";
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import { MentionCandidate } from "Common/UI/Components/CollaborativeEditor/CollaborativeEditorExtensions";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -45,8 +48,9 @@ import React, {
  * (each quoting them), then those on the whole postmortem; the resolved ones
  * folded under them. A thread is its first comment and its replies; Reply,
  * Resolve and Reopen are on it, and its writer's Edit and Delete on each
- * comment of theirs. Pressing a thread's quote shows its words in the
- * postmortem; pressing the words opens the thread here. Everything follows
+ * comment of theirs. Pressing a thread - its quote, or anywhere on it but
+ * its buttons - shows its words in the postmortem, lit up for a moment
+ * (#13590); pressing the words opens the thread here. Everything follows
  * what everyone else does, live (usePostmortemComments).
  */
 
@@ -73,6 +77,8 @@ export const COMMENT_WAS_NOT_SAVED: string = translationKey(
   "The comment was not saved.",
 );
 export const RESOLVED_BY: string = translationKey("Resolved by {{name}}");
+export const RESOLVE: string = translationKey("Resolve");
+export const REOPEN: string = translationKey("Reopen");
 export const OPEN_THREADS_COUNT: { one: string; other: string } = {
   one: translationKey("{{count}} open thread"),
   other: translationKey("{{count}} open threads"),
@@ -117,6 +123,54 @@ const nameOf: (comment: IncidentPostmortemComment) => string = (
   );
 };
 
+/*
+ * What in a thread does something of its own when pressed - its buttons,
+ * links, menus and boxes - and so is no press to show the thread's words.
+ */
+const THREAD_CONTROL_SELECTOR: string = [
+  "a",
+  "button",
+  "input",
+  "textarea",
+  "select",
+  "label",
+  "[role='button']",
+  "[role='menu']",
+  "[role='menuitem']",
+  "[contenteditable='true']",
+].join(", ");
+
+/*
+ * Whether a press on a thread was on the thread itself: not on a control in
+ * it, not in a menu or a dialog it opened over the page (whose presses
+ * reach it through React), and not the end of selecting its words to copy.
+ */
+const isPressOnThreadItself: (
+  event: React.MouseEvent<HTMLElement>,
+) => boolean = (event: React.MouseEvent<HTMLElement>): boolean => {
+  const thread: HTMLElement = event.currentTarget;
+  const target: EventTarget = event.target;
+
+  if (!(target instanceof Element) || !thread.contains(target)) {
+    return false;
+  }
+
+  const control: Element | null = target.closest(THREAD_CONTROL_SELECTOR);
+
+  if (control && thread.contains(control)) {
+    return false;
+  }
+
+  const selection: Selection | null = window.getSelection();
+
+  return !(
+    selection &&
+    !selection.isCollapsed &&
+    selection.anchorNode &&
+    thread.contains(selection.anchorNode)
+  );
+};
+
 const excerptOf: (note: string) => string = (note: string): string => {
   const flat: string = note.replace(/\s+/g, " ").trim();
   return flat.length > 60 ? `${flat.slice(0, 59).trimEnd()}…` : flat;
@@ -136,12 +190,29 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
   );
   const [actionError, setActionError] = useState<string>("");
   const sectionRef: React.RefObject<HTMLElement> = useRef<HTMLElement>(null);
+  /*
+   * The thread last pressed here to show its words. It is where the reader
+   * is looking already, so it is not scrolled to as well: a second smooth
+   * scroll stopped the one taking the postmortem to the words - full screen,
+   * where both scroll the same view, the postmortem did not move (#13590).
+   */
+  const pressedHereRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+
+  const showWords: (threadId: string) => void = (threadId: string): void => {
+    pressedHereRef.current = threadId;
+    props.onSelectThread(threadId);
+  };
 
   // The thread opened from its words is brought into view beside them.
   useEffect(() => {
     const section: HTMLElement | null = sectionRef.current;
+    const isPressedHere: boolean =
+      pressedHereRef.current === props.activeThreadId;
+    pressedHereRef.current = null;
 
-    if (!section || !props.activeThreadId) {
+    if (!section || !props.activeThreadId || isPressedHere) {
       return;
     }
 
@@ -242,6 +313,9 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
           props.currentUserId.toLowerCase(),
     );
     const name: string = nameOf(comment);
+    const resolveLabel: string | undefined = translator.translateText(
+      thread.isResolved ? REOPEN : RESOLVE,
+    );
 
     if (editing === commentId) {
       return (
@@ -314,29 +388,42 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
                 )}
               </div>
               {isRoot && props.canResolve ? (
-                <Button
-                  icon={thread.isResolved ? IconProp.Refresh : IconProp.Check}
-                  buttonStyle={ButtonStyleType.ICON}
-                  ariaLabel={thread.isResolved ? "Reopen" : "Resolve"}
-                  tooltip={thread.isResolved ? "Reopen" : "Resolve"}
-                  onClick={(): void => {
-                    void updateComment(thread.root, {
-                      isResolved: !thread.isResolved,
-                    });
+                /*
+                 * Drawn as the ⋯ beside it is - a bare icon, washed grey
+                 * under the pointer (MoreMenuTriggerStyle) - so the two read
+                 * as one row of buttons, the same size and grey (#13590).
+                 */
+                <Tooltip text={resolveLabel} isTextTranslated={true}>
+                  <button
+                    type="button"
+                    className={getMoreMenuBareTriggerClassName(false)}
+                    aria-label={resolveLabel}
+                    onClick={(): void => {
+                      void updateComment(thread.root, {
+                        isResolved: !thread.isResolved,
+                      });
 
-                    if (
-                      !thread.isResolved &&
-                      props.activeThreadId === commentId
-                    ) {
-                      props.onSelectThread(null);
+                      if (
+                        !thread.isResolved &&
+                        props.activeThreadId === commentId
+                      ) {
+                        props.onSelectThread(null);
+                      }
+                    }}
+                    data-testid={
+                      thread.isResolved
+                        ? "postmortem-comment-reopen"
+                        : "postmortem-comment-resolve"
                     }
-                  }}
-                  dataTestId={
-                    thread.isResolved
-                      ? "postmortem-comment-reopen"
-                      : "postmortem-comment-resolve"
-                  }
-                />
+                  >
+                    <Icon
+                      icon={
+                        thread.isResolved ? IconProp.Refresh : IconProp.Check
+                      }
+                      className="h-5 w-5 flex-shrink-0"
+                    />
+                  </button>
+                </Tooltip>
               ) : (
                 <></>
               )}
@@ -397,26 +484,60 @@ const PostmortemCommentsPanel: FunctionComponent<ComponentProps> = (
   ): ReactElement => {
     const threadId: string = idOf(thread.root);
     const isActive: boolean = props.activeThreadId === threadId;
+    // Its words are in the postmortem to be shown: none were deleted since.
+    const hasWords: boolean = thread.position !== null;
+    // A reply or an edit being written in it: a press there is the writing's.
+    const isWritingIn: boolean =
+      replyingTo === threadId ||
+      [thread.root, ...thread.replies].some(
+        (comment: IncidentPostmortemComment): boolean => {
+          return idOf(comment) === editing;
+        },
+      );
+    // Pressed anywhere, as its quote - a real button, for the keyboard - is.
+    const isPressable: boolean =
+      hasWords && Boolean(thread.root.quotedText) && !isWritingIn;
 
     return (
       <li
         key={threadId}
-        className={`py-4 first:pt-0 ${isActive ? "-mx-3 rounded-lg bg-amber-50/60 px-3" : ""}`}
+        className={`py-4 first:pt-0 ${isActive ? "-mx-3 rounded-lg bg-amber-50/60 px-3" : ""} ${isPressable ? "group cursor-pointer" : ""}`}
         data-testid="postmortem-comment-thread"
         data-thread-id={threadId}
         data-active={isActive}
+        /*
+         * Pressed anywhere but on a button, a link or a box, a thread shows
+         * its words; its quote is the same press for the keyboard (#13590).
+         */
+        onClick={
+          isPressable
+            ? (event: React.MouseEvent<HTMLLIElement>): void => {
+                if (isPressOnThreadItself(event)) {
+                  showWords(threadId);
+                }
+              }
+            : undefined
+        }
       >
-        {thread.root.quotedText ? (
+        {thread.root.quotedText && hasWords ? (
           <button
             type="button"
             onClick={(): void => {
-              props.onSelectThread(isActive ? null : threadId);
+              showWords(threadId);
             }}
-            className="mb-2 block w-full border-l-4 border-amber-300 pl-2 text-left text-xs italic leading-5 text-gray-600 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="mb-2 block w-full border-l-4 border-amber-300 pl-2 text-left text-xs italic leading-5 text-gray-600 transition-colors duration-150 ease-out hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 group-hover:border-amber-400 group-hover:text-gray-900"
             data-testid="postmortem-comment-quote"
           >
             {thread.root.quotedText}
           </button>
+        ) : thread.root.quotedText ? (
+          // Its words were deleted from the postmortem: quoted, with nowhere to go.
+          <p
+            className="mb-2 border-l-4 border-gray-200 pl-2 text-xs italic leading-5 text-gray-500"
+            data-testid="postmortem-comment-quote"
+          >
+            {thread.root.quotedText}
+          </p>
         ) : (
           <></>
         )}

@@ -9,6 +9,7 @@ import TableEmptyState, {
 } from "Common/UI/Components/Table/TableEmptyState";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import Navigation from "Common/UI/Utils/Navigation";
+import { AppVersion } from "Common/UI/Config";
 import {
   getTemplatePlaceholders,
   translationKey,
@@ -67,6 +68,7 @@ const KubernetesMetricsSetupEmptyState: FunctionComponent<ComponentProps> = (
   const command: string | null = getKubernetesMetricsSetupCommand(
     props.source,
     props.clusterProvider,
+    AppVersion,
   );
 
   /*

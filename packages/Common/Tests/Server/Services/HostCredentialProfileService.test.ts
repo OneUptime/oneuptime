@@ -99,6 +99,8 @@ describe("HostCredentialProfileService", () => {
 
     const deleteBy: DeleteBy<HostCredentialProfile> = {
       query: { _id: profileId.toString() },
+      limit: 1,
+      skip: 0,
       props: { tenantId: projectId },
     };
 

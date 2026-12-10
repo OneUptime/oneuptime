@@ -51,14 +51,17 @@ import {
   RealWorldClientFixture,
 } from "./RealWorldClientFixtures";
 import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
-import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
+import DataSourceEgressGuard, {
+  PinnedAgents,
+  PinnedTarget,
+} from "Common/Server/Utils/DataSource/EgressGuard";
 import logger from "Common/Server/Utils/Logger";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Headers from "Common/Types/API/Headers";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
-import API from "Common/Utils/API";
+import API, { APIRequestOptions } from "Common/Utils/API";
 
 const CLIENT_ID: string = "https://client.example/oauth/metadata.json";
 const OTHER_CLIENT_ID: string = "https://other.example/oauth/metadata.json";
@@ -288,10 +291,12 @@ describe("ClientIdMetadataDocument", () => {
   });
 
   describe("resolve", () => {
-    let guardSpy: jest.SpyInstance;
-    let getSpy: jest.SpyInstance;
-    let cacheSetSpy: jest.SpyInstance;
-    let dateNowSpy: jest.SpyInstance;
+    let guardSpy: jest.Spied<
+      typeof DataSourceEgressGuard.assertUrlAllowedAndPin
+    >;
+    let getSpy: jest.Spied<typeof API.get>;
+    let cacheSetSpy: jest.Spied<typeof InMemoryTTLCache.prototype.set>;
+    let dateNowSpy: jest.Spied<typeof Date.now>;
 
     let now: number = 0;
 
@@ -323,34 +328,32 @@ describe("ClientIdMetadataDocument", () => {
       now = 1_800_000_000_000;
       dateNowSpy = jest.spyOn(Date, "now").mockImplementation((): number => {
         return now;
-      }) as unknown as jest.SpyInstance;
-
-      guardSpy = jest.spyOn(
-        DataSourceEgressGuard,
-        "assertUrlAllowedAndPin",
-      ) as unknown as jest.SpyInstance;
-
-      guardSpy.mockImplementation(async (): Promise<unknown> => {
-        return {
-          url: new URL(VALIDATED_HREF),
-          addresses: [{ address: "93.184.216.34", family: 4 }],
-          httpAgent: pinnedHttpAgent,
-          httpsAgent: pinnedHttpsAgent,
-        };
       });
 
-      getSpy = jest.spyOn(API, "get") as unknown as jest.SpyInstance;
+      guardSpy = jest.spyOn(DataSourceEgressGuard, "assertUrlAllowedAndPin");
+
+      guardSpy.mockImplementation(
+        async (): Promise<PinnedTarget & PinnedAgents> => {
+          return {
+            url: new URL(VALIDATED_HREF),
+            addresses: [{ address: "93.184.216.34", family: 4 }],
+            httpAgent: pinnedHttpAgent,
+            httpsAgent: pinnedHttpsAgent,
+          };
+        },
+      );
+
+      getSpy = jest.spyOn(API, "get");
 
       getSpy.mockImplementation(
-        async (options: RequestOptionsSeen): Promise<unknown> => {
+        async (
+          options: APIRequestOptions,
+        ): Promise<HTTPResponse<JSONObject>> => {
           return okResponse(documentFor(options.url.toString()));
         },
       );
 
-      cacheSetSpy = jest.spyOn(
-        InMemoryTTLCache.prototype,
-        "set",
-      ) as unknown as jest.SpyInstance;
+      cacheSetSpy = jest.spyOn(InMemoryTTLCache.prototype, "set");
     });
 
     afterEach(() => {
@@ -651,7 +654,9 @@ describe("ClientIdMetadataDocument", () => {
 
       it("keeps the two Claude clients apart, though one host serves both", async () => {
         getSpy.mockImplementation(
-          async (options: RequestOptionsSeen): Promise<unknown> => {
+          async (
+            options: APIRequestOptions,
+          ): Promise<HTTPResponse<JSONObject>> => {
             return okResponse(
               options.url.toString() === CLAUDE.clientId
                 ? CLAUDE.document

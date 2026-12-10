@@ -91,8 +91,38 @@ if [ -z "$PODMAN_HOST_NAME" ]; then
     PODMAN_HOST_NAME="${PODMAN_HOST_NAME:-podman-host}"
 fi
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
 IMAGE="${ONEUPTIME_PODMAN_AGENT_IMAGE:-oneuptime/podman-agent:release}"
-AI_IMAGE="${ONEUPTIME_AI_AGENT_IMAGE:-oneuptime/resource-ai-agent:release}"
+AI_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
+if [ -z "${ONEUPTIME_AI_AGENT_IMAGE:-}" ] && [ -z "$AI_IMAGE_TAG" ]; then
+    AI_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+fi
+AI_IMAGE="${ONEUPTIME_AI_AGENT_IMAGE:-oneuptime/resource-ai-agent:${AI_IMAGE_TAG:-release}}"
 # "true" lets OneUptime AI apply fixes; anything else keeps the AI agent
 # read-only. Read the way the agent reads it (case and surrounding blanks
 # ignored), and passed on as exactly true or false, so what this script says

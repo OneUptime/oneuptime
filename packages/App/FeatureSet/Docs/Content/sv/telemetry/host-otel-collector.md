@@ -1539,7 +1539,7 @@ Bakom en proxy använder collectorn standardvariablerna `HTTPS_PROXY`, `HTTP_PRO
 
 ## AI-agent
 
-Collectorn skickar det som en värd rapporterar; **Värd-AI-agenten** låter OneUptime AI fråga värden själv medan den undersöker en incident eller ett larm där. Den kör skrivskyddade kommandon — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven systemd-enhet. Den är en Linux-container (imagen `oneuptime/resource-ai-agent:release`) med ett eget installationsprogram, som behöver Docker (systemmotorn, inte rootless Docker) och insticksprogrammet Docker Compose:
+Collectorn skickar det som en värd rapporterar; **Värd-AI-agenten** låter OneUptime AI fråga värden själv medan den undersöker en incident eller ett larm där. Den kör skrivskyddade kommandon — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven systemd-enhet. Den är en Linux-container (imagen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) med ett eget installationsprogram, som behöver Docker (systemmotorn, inte rootless Docker) och insticksprogrammet Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

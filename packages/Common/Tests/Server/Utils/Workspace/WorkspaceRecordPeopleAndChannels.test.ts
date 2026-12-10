@@ -92,6 +92,11 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// A record's service, as the channel tests stand in its write.
+type RecordWrites = {
+  updateOneById: (...args: Array<never>) => Promise<unknown>;
+};
+
 describe("WorkspaceRecordPeople: the owners of each kind of record", () => {
   test.each([
     ["incidentId", "Incident"],
@@ -103,7 +108,10 @@ describe("WorkspaceRecordPeople: the owners of each kind of record", () => {
   ] as Array<[keyof WorkspaceRecord, string]>)(
     "%s: its service's owners, each once",
     async (field: keyof WorkspaceRecord) => {
-      const services: Record<string, { findOwners: unknown }> = {
+      const services: Record<
+        string,
+        { findOwners: (...args: Array<never>) => Promise<unknown> }
+      > = {
         incidentId: IncidentService,
         alertId: AlertService,
         incidentEpisodeId: IncidentEpisodeService,
@@ -113,12 +121,12 @@ describe("WorkspaceRecordPeople: the owners of each kind of record", () => {
       };
 
       const asked: Array<unknown> = [];
-      jest
-        .spyOn(services[field] as never, "findOwners" as never)
-        .mockImplementation((async (recordId: ObjectID) => {
-          asked.push(recordId);
-          return [user(USER_A), user(USER_B), user(USER_A)];
-        }) as never);
+      jest.spyOn(services[field]!, "findOwners").mockImplementation((async (
+        recordId: ObjectID,
+      ) => {
+        asked.push(recordId);
+        return [user(USER_A), user(USER_B), user(USER_A)];
+      }) as never);
 
       const ids: Array<ObjectID> = await WorkspaceRecordPeople.getUserIds({
         record: { [field]: RECORD_ID },
@@ -557,15 +565,15 @@ describe("WorkspaceRecordChannels.store", () => {
     ["scheduledMaintenanceId", ScheduledMaintenanceService],
     ["monitorId", MonitorService],
     ["onCallDutyPolicyId", OnCallDutyPolicyService],
-  ] as Array<[keyof WorkspaceRecord, unknown]>)(
+  ] as Array<[keyof WorkspaceRecord, RecordWrites]>)(
     "%s: stored on the record, as OneUptime",
-    async (field: keyof WorkspaceRecord, service: unknown) => {
+    async (field: keyof WorkspaceRecord, service: RecordWrites) => {
       const updates: Array<JSONObject> = [];
-      jest
-        .spyOn(service as never, "updateOneById" as never)
-        .mockImplementation((async (data: JSONObject) => {
-          updates.push(data);
-        }) as never);
+      jest.spyOn(service, "updateOneById").mockImplementation((async (
+        data: JSONObject,
+      ) => {
+        updates.push(data);
+      }) as never);
 
       await WorkspaceRecordChannels.store({
         record: { [field]: RECORD_ID },

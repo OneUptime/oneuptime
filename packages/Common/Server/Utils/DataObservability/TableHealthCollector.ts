@@ -23,6 +23,7 @@ import {
 import * as mssql from "mssql";
 import oracledb from "oracledb";
 import { Collection, Db, MongoClient } from "mongodb";
+import os from "os";
 import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
 import DataAssetLineageSource from "../../../Types/DataObservability/DataAssetLineageSource";
 import { DataColumnMapping } from "../../../Types/DataObservability/DataColumnLineage";
@@ -4805,6 +4806,14 @@ class MongoCatalog implements CatalogSession {
       maxPoolSize: MONGO_COLLECTION_CONCURRENCY,
       readPreference: "secondaryPreferred",
       retryWrites: false,
+      /*
+       * Node's own os module, which the driver names the machine with in its
+       * handshake. Left to itself (7.6 and later) the driver loads it with a
+       * dynamic import(), which fails where modules run in a VM context
+       * without --experimental-vm-modules, as Jest's do; it then sends an
+       * empty handshake document, and the server refuses the connection.
+       */
+      runtimeAdapters: { os },
     });
 
     await client.connect();

@@ -42,7 +42,7 @@ Die Kostenüberwachung ist standardmäßig aus. Schalten Sie sie mit einem Upgra
 ### Den Agent aktualisieren
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ Der Kosten-Agent findet Ihre Engine und liest sie anstelle des mitgelieferten Op
 Die Übersicht des Clusters nennt dann Ihre Engine und sagt, dass das mitgelieferte OpenCost nicht gebraucht wird. Schalten Sie es ab:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

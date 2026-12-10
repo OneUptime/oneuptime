@@ -53,10 +53,8 @@ describe("the address", () => {
   });
 
   test("a page asked for it opens on Summary; otherwise on its first tab", () => {
-    const query: jest.SpyInstance = getJestSpyOn(
-      Navigation,
-      "getQueryStringByName",
-    );
+    const query: jest.Spied<typeof Navigation.getQueryStringByName> =
+      jest.spyOn(Navigation, "getQueryStringByName");
 
     query.mockReturnValue("summary");
     expect(getWorkspacePageInitialTabName()).toBe(WORKSPACE_SUMMARY_TAB_NAME);

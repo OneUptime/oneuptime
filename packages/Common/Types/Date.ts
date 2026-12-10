@@ -226,12 +226,14 @@ export type CalendarUnit = "hour" | "day" | "week" | "month" | "year";
 // How secondsToFormattedFriendlyTimeString writes a duration.
 export interface FriendlyTimeOptions {
   /*
-   * At most this many units, the largest first: 2 keeps "29 days 23 hours"
-   * of "29 days 23 hours 52 mins 12 secs". Cut before the duration is
-   * written, so every language keeps each number with its unit - "29 日23
-   * 時間" in Japanese, which writes no space between a unit and the next
-   * number and so cannot be cut by its words. Left out, every unit that is
-   * not zero.
+   * At most this many units, the largest first, each the next unit down
+   * from the one before: 2 keeps "29 days 23 hours" of "29 days 23 hours 52
+   * mins 12 secs", and "20 days" of 20 days and 24 seconds - never "20 days
+   * 24 secs", which gives seconds to someone counting days (#13559). Cut
+   * before the duration is written, so every language keeps each number
+   * with its unit - "29 日23 時間" in Japanese, which writes no space
+   * between a unit and the next number and so cannot be cut by its words.
+   * Left out, every unit that is not zero.
    */
   maxUnits?: number | undefined;
   /*
@@ -243,6 +245,19 @@ export interface FriendlyTimeOptions {
 
 // What a duration of nothing reads in English, with writesZero.
 export const ZERO_FRIENDLY_TIME_TEXT: string = `0${NO_BREAK_SPACE}secs`;
+
+// The units a friendly duration is said in, largest first.
+const FRIENDLY_TIME_UNITS: ReadonlyArray<{
+  unit: DurationTextPart["unit"];
+  moment: moment.unitOfTime.Diff & moment.unitOfTime.DurationConstructor;
+}> = [
+  { unit: "year", moment: "years" },
+  { unit: "month", moment: "months" },
+  { unit: "day", moment: "days" },
+  { unit: "hour", moment: "hours" },
+  { unit: "minute", moment: "minutes" },
+  { unit: "second", moment: "seconds" },
+];
 
 export default class OneUptimeDate {
   // get date time from unix timestamp
@@ -2473,7 +2488,7 @@ export default class OneUptimeDate {
       this.getFriendlyTimeParts(seconds);
     const parts: Array<DurationTextPart> =
       maxUnits !== undefined && maxUnits >= 1
-        ? allParts.slice(0, Math.floor(maxUnits))
+        ? this.getLargestFriendlyTimeParts(allParts, Math.floor(maxUnits))
         : allParts;
 
     if (parts.length === 0 && options?.writesZero) {
@@ -2515,6 +2530,41 @@ export default class OneUptimeDate {
     );
   }
 
+  /*
+   * The first `maxUnits` of a duration's units, each the next unit down from
+   * the one before: a unit that is zero ends them (maxUnits, #13559).
+   */
+  private static getLargestFriendlyTimeParts(
+    parts: Array<DurationTextPart>,
+    maxUnits: number,
+  ): Array<DurationTextPart> {
+    const indexOf: (part: DurationTextPart) => number = (
+      part: DurationTextPart,
+    ): number => {
+      return FRIENDLY_TIME_UNITS.findIndex(
+        (unit: { unit: DurationTextPart["unit"] }): boolean => {
+          return unit.unit === part.unit;
+        },
+      );
+    };
+    const kept: Array<DurationTextPart> = [];
+
+    for (const part of parts) {
+      const previous: DurationTextPart | undefined = kept[kept.length - 1];
+
+      if (
+        kept.length >= maxUnits ||
+        (previous && indexOf(part) !== indexOf(previous) + 1)
+      ) {
+        break;
+      }
+
+      kept.push(part);
+    }
+
+    return kept;
+  }
+
   // The non-zero calendar units in `seconds` from the epoch, largest first.
   private static getFriendlyTimeParts(
     seconds: number,
@@ -2523,19 +2573,7 @@ export default class OneUptimeDate {
     const date: moment.Moment = moment.utc(seconds * 1000);
     const parts: Array<DurationTextPart> = [];
 
-    const units: Array<{
-      unit: DurationTextPart["unit"];
-      moment: moment.unitOfTime.Diff & moment.unitOfTime.DurationConstructor;
-    }> = [
-      { unit: "year", moment: "years" },
-      { unit: "month", moment: "months" },
-      { unit: "day", moment: "days" },
-      { unit: "hour", moment: "hours" },
-      { unit: "minute", moment: "minutes" },
-      { unit: "second", moment: "seconds" },
-    ];
-
-    for (const unit of units) {
+    for (const unit of FRIENDLY_TIME_UNITS) {
       const count: number = date.diff(startDate, unit.moment);
 
       if (count > 0) {

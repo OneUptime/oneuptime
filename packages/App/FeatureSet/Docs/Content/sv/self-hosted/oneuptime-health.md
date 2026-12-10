@@ -905,6 +905,8 @@ Slå på tidssynkronisering på den nod vars klocka går fel.
 
 En global sond nådde internet och förlorade sedan åtkomsten. När den startar, och var tionde minut, frågar den välkända webbplatser över HTTPS, via sina egna proxyinställningar, och sedan den tid som fyndet anger har den inte nått någon av dem. Tills den når dem igen håller den inne resultaten av sina misslyckade kontroller av offentliga adresser, så att deras monitorer behåller sin status i stället för att var och en öppnar en incident, och den rapporterar fortfarande sina kontroller av privata adresser. En körning med **Testa monitor** hålls aldrig inne. Återställ sondens väg ut till internet: dess brandväggsregler, dess proxy (`HTTP_PROXY`, `HTTPS_PROXY`), dess DNS-namnserver och dess NAT-gateway. En sond som inte har nått webbplatserna sedan den startade antas vara air-gapped, och rapporterar sina misslyckade kontroller som förut. En sond som du kör själv rapporterar dem alla med `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Sondens logg säger när den förlorade sin åtkomst, varför, och när den nådde internet igen:
 
 :::tabs

@@ -368,11 +368,14 @@ ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES \
 ONEUPTIME_AI_ALLOW_WRITES ONEUPTIME_AI_WRITE_TARGETS \
 ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_DATABASE_USERNAME \
 ONEUPTIME_AI_DATABASE_PASSWORD ONEUPTIME_AI_DATABASE_NAME \
-ONEUPTIME_AI_DATABASE_CA_FILE ONEUPTIME_AI_AGENT_RESOURCE_NAME LOG_LEVEL \
+ONEUPTIME_AI_DATABASE_CA_FILE ONEUPTIME_AI_AGENT_RESOURCE_NAME \
+ONEUPTIME_AI_AGENT_IMAGE_TAG LOG_LEVEL \
 ONEUPTIME_DATA_OBSERVABILITY ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME \
 ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD ONEUPTIME_DATA_OBSERVABILITY_CHECKS \
 ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD \
 ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL"
+
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
 
 # Re-running the installer (e.g. to pick up a new collector pin) keeps the
 # existing configuration: every value already in .env is reused unless the
@@ -870,6 +873,39 @@ fi
 DATABASE_ENDPOINT_HOST="$ENDPOINT_HOST"
 DATABASE_ENDPOINT_PORT="$ENDPOINT_PORT"
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "$EXPLICIT_AI_AGENT_IMAGE_TAG" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+    if [ -n "$RESOLVED_AI_AGENT_IMAGE_TAG" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="$RESOLVED_AI_AGENT_IMAGE_TAG"
+    fi
+fi
+
 # Create .env file. It holds the database password, so it is created
 # owner-read-only before anything is written to it. Every user-supplied
 # value is quoted for Compose (see compose_env_quote), and the login is
@@ -907,6 +943,7 @@ ONEUPTIME_AI_DATABASE_PASSWORD=$(compose_env_quote "$ONEUPTIME_AI_DATABASE_PASSW
 ONEUPTIME_AI_DATABASE_NAME=$(compose_env_quote "$ONEUPTIME_AI_DATABASE_NAME")
 ONEUPTIME_AI_DATABASE_CA_FILE=$(compose_env_quote "$ONEUPTIME_AI_DATABASE_CA_FILE")
 ONEUPTIME_AI_AGENT_RESOURCE_NAME=$(compose_env_quote "$ONEUPTIME_AI_AGENT_RESOURCE_NAME")
+ONEUPTIME_AI_AGENT_IMAGE_TAG=$(compose_env_quote "$ONEUPTIME_AI_AGENT_IMAGE_TAG")
 LOG_LEVEL=$(compose_env_quote "$LOG_LEVEL")
 ONEUPTIME_DATA_OBSERVABILITY=$(compose_env_quote "$ONEUPTIME_DATA_OBSERVABILITY")
 ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME=$(compose_env_quote "$ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME")

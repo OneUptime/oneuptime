@@ -70,13 +70,14 @@ function membership(
   return member;
 }
 
-let endTimeForUser: jest.SpyInstance;
+let endTimeForUser: jest.Spied<
+  typeof OnCallDutyPolicyTimeLogService.endTimeForUser
+>;
 
 beforeEach(() => {
-  endTimeForUser = getJestSpyOn(
-    OnCallDutyPolicyTimeLogService,
-    "endTimeForUser",
-  ).mockResolvedValue(undefined);
+  endTimeForUser = jest
+    .spyOn(OnCallDutyPolicyTimeLogService, "endTimeForUser")
+    .mockResolvedValue(undefined);
   getJestSpyOn(TeamMemberService, "isSCIMPushGroupsEnabled").mockResolvedValue(
     false,
   );

@@ -218,6 +218,7 @@ export default class HuntressWebhookHandler {
         headers: StandardWebhookSignature.readHeaders(request.headers),
         body: rawBody,
         now,
+        senderName: "Huntress",
       });
 
     if (!verification.verified) {

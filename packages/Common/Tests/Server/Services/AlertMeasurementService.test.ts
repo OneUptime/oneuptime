@@ -281,10 +281,8 @@ describe("AlertMeasurementService", () => {
      * project's list (see DatabaseServiceListOrder.test.ts).
      */
     test("leaves the order of a new definition to the list, which puts it at the end", async () => {
-      const findOneBy: jest.SpyInstance = jest.spyOn(
-        AlertMeasurementService,
-        "findOneBy",
-      ) as unknown as jest.SpyInstance;
+      const findOneBy: jest.Spied<typeof AlertMeasurementService.findOneBy> =
+        jest.spyOn(AlertMeasurementService, "findOneBy");
 
       const createBy: CreateBy<AlertMeasurement> = buildCreateBy({});
 

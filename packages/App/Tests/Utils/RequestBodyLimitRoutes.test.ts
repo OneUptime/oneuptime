@@ -716,6 +716,7 @@ describe("every probe collection route is read after its probe's key is checked"
         .sort(),
     ).toEqual(
       [
+        "/probe/host/collection",
         "/probe/openstack/collection",
         "/probe/storage-array/collection",
         "/probe/vmware/collection",

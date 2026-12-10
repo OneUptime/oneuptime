@@ -369,9 +369,15 @@ interface RecordList {
   type: FormTargetType;
   list: StateListType;
   // The service the list's states are read from.
-  stateService: unknown;
+  stateService:
+    | typeof IncidentStateService
+    | typeof AlertStateService
+    | typeof ScheduledMaintenanceStateService;
   // The service the record's state timeline is read from.
-  timelineService: unknown;
+  timelineService:
+    | typeof IncidentStateTimelineService
+    | typeof AlertStateTimelineService
+    | typeof ScheduledMaintenanceStateTimelineService;
   // The timeline's column of the record, and of the state.
   recordColumn: string;
   stateColumn: string;
@@ -486,7 +492,7 @@ describe.each(RECORD_LISTS)(
   (record: RecordList) => {
     test("is read by its id, in the record's own project, as root - and named as its list's", async () => {
       const find: unknown = jest
-        .spyOn(record.stateService as never, "findOneBy")
+        .spyOn(record.stateService, "findOneBy")
         .mockResolvedValue({
           name: "Resolved",
           color: new Color("#16A34A"),
@@ -513,7 +519,7 @@ describe.each(RECORD_LISTS)(
 
     test("is open in a state its list's rule does not close", async () => {
       jest
-        .spyOn(record.stateService as never, "findOneBy")
+        .spyOn(record.stateService, "findOneBy")
         .mockResolvedValue({ name: "Investigating" } as never);
       record.closeWhen(false);
 
@@ -526,7 +532,7 @@ describe.each(RECORD_LISTS)(
 
     test("is nothing once the state is gone - or of another project - and no rule is asked", async () => {
       jest
-        .spyOn(record.stateService as never, "findOneBy")
+        .spyOn(record.stateService, "findOneBy")
         .mockResolvedValue(null as never);
       const rule: unknown = record.closeWhen(true);
 
@@ -536,7 +542,7 @@ describe.each(RECORD_LISTS)(
 
     test("is nothing for a state with no name", async () => {
       jest
-        .spyOn(record.stateService as never, "findOneBy")
+        .spyOn(record.stateService, "findOneBy")
         .mockResolvedValue({ name: "   " } as never);
       record.closeWhen(false);
 
@@ -584,7 +590,7 @@ describe.each(RECORD_LISTS)(
   (record: RecordList) => {
     test("are every state after the one it was created in, oldest first", async () => {
       // Newest first, as asked.
-      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+      jest.spyOn(record.timelineService, "findBy").mockResolvedValue([
         rowOf({
           stateColumn: record.stateColumn,
           id: ROW_IDS[2],
@@ -628,7 +634,7 @@ describe.each(RECORD_LISTS)(
 
     test("read the record's own timeline as root, newest first, one row past the limit", async () => {
       const find: unknown = jest
-        .spyOn(record.timelineService as never, "findBy")
+        .spyOn(record.timelineService, "findBy")
         .mockResolvedValue([] as never);
 
       await readStateChanges(record.type);
@@ -649,7 +655,7 @@ describe.each(RECORD_LISTS)(
 
     test("are none for a record still in the state it was created in, or with no timeline", async () => {
       const find: unknown = jest
-        .spyOn(record.timelineService as never, "findBy")
+        .spyOn(record.timelineService, "findBy")
         .mockResolvedValueOnce([
           rowOf({
             stateColumn: record.stateColumn,
@@ -666,7 +672,7 @@ describe.each(RECORD_LISTS)(
     });
 
     test("leave out a row whose state is gone, or that has no time or id", async () => {
-      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+      jest.spyOn(record.timelineService, "findBy").mockResolvedValue([
         rowOf({
           stateColumn: record.stateColumn,
           id: ROW_IDS[3],

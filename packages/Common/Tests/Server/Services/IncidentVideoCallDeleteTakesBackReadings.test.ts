@@ -109,7 +109,7 @@ beforeEach(() => {
   service = new IncidentVideoCallServiceType();
   internals = service as unknown as Internals;
   held = jest
-    .spyOn(service as never, "findRowsAndHoldDeleteToThem")
+    .spyOn(service, "findRowsAndHoldDeleteToThem")
     .mockResolvedValue([
       WITH_TRANSCRIPT,
       WITHOUT,

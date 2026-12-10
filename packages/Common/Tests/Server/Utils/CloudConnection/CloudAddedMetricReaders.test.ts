@@ -274,7 +274,7 @@ function serve<T extends { id?: ObjectID | null }>(
     visible?: () => Array<string> | null | Error;
   },
 ): void {
-  jest.spyOn(service as never, "findBy" as never).mockImplementation((async (
+  jest.spyOn(service, "findBy").mockImplementation((async (
     findBy: AnyFindBy,
   ): Promise<Array<T>> => {
     const all: Array<T> | Error = data.all();

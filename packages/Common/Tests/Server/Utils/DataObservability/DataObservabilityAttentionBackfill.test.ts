@@ -73,7 +73,7 @@ function stubQueries(service: {
   });
 
   jest
-    .spyOn(service as never, "getRepository" as never)
+    .spyOn(service, "getRepository")
     .mockReturnValue({ manager: { query } } as never);
 
   return query;

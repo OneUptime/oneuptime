@@ -641,8 +641,8 @@ describe("text that is not translated, on a Persian page", () => {
     for (const slug of ["introduction", "master-admin-apis"]) {
       const names: Array<RenderedElement> = navNamesFor(introductionPage, slug);
 
-      // Once in the desktop rail, once in the drawer.
-      expect(names).toHaveLength(2);
+      // Rendered once in the sidebar; the mobile drawer borrows it while open (#12112).
+      expect(names).toHaveLength(1);
 
       for (const name of names) {
         expect([slug, attributeOf(name, "dir")]).toEqual([slug, null]);

@@ -110,19 +110,35 @@ let told: Array<Promise<void>>;
 beforeEach(() => {
   told = [];
 
-  for (const method of [
-    "refreshTokens",
-    "syncSubscriptionSeatsAfterMembershipChange",
-    "removeProjectAccessIfUserLeftProject",
-    "cleanupOnCallAssignmentsIfUserLeftProject",
-    "cleanupResourceAssignmentsIfUserLeftProject",
-    "removeWorkspaceAccountLinksIfUserLeftProject",
-    "removePersonalNotificationSettingsIfUserLeftProject",
-  ]) {
-    jest
-      .spyOn(TeamMemberService as never, method as never)
-      .mockResolvedValue(undefined as never);
-  }
+  // The rest of a leave, done: the hook awaits each and reads none's answer.
+  jest.spyOn(TeamMemberService, "refreshTokens").mockResolvedValue(undefined);
+  jest
+    .spyOn(
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      TeamMemberService as unknown as {
+        syncSubscriptionSeatsAfterMembershipChange: (typeof TeamMemberService)["syncSubscriptionSeatsAfterMembershipChange"];
+      },
+      "syncSubscriptionSeatsAfterMembershipChange",
+    )
+    .mockResolvedValue(undefined);
+  jest
+    .spyOn(TeamMemberService, "removeProjectAccessIfUserLeftProject")
+    .mockResolvedValue(null);
+  jest
+    .spyOn(TeamMemberService, "cleanupOnCallAssignmentsIfUserLeftProject")
+    .mockResolvedValue(null);
+  jest
+    .spyOn(TeamMemberService, "cleanupResourceAssignmentsIfUserLeftProject")
+    .mockResolvedValue(null);
+  jest
+    .spyOn(TeamMemberService, "removeWorkspaceAccountLinksIfUserLeftProject")
+    .mockResolvedValue(0);
+  jest
+    .spyOn(
+      TeamMemberService,
+      "removePersonalNotificationSettingsIfUserLeftProject",
+    )
+    .mockResolvedValue(null);
 
   jest
     .spyOn(

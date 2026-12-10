@@ -140,6 +140,7 @@ import {
 } from "Common/Utils/AiRemediation/Resource/ResourceCommandPolicyCore";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { toLatinDigits } from "./DocsTranslationChecks";
+import { RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER } from "../../../FeatureSet/Docs/Utils/Placeholders";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -190,7 +191,8 @@ const PAGE_URL: string = `/docs/${PAGE}`;
 const PAGE_TITLE: string = "Infrastructure AI Agents";
 const AI_SRE_PAGE: string = "ai/ai-sre";
 
-const IMAGE: string = `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:release`;
+const IMAGE: string = `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:${RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER}`;
+const COMPOSE_IMAGE: string = `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}`;
 
 const FENCE_LINE: RegExp = /^\s*```/;
 const CODE_SPAN: RegExp = /`([^`\n]+)`/g;
@@ -1124,7 +1126,7 @@ describe("Infrastructure AI Agents docs", (): void => {
       expect(page).toContain(keys.replace(/, (`[^`]+`)$/, " and $1"));
     });
 
-    it("names the image, and only with a published tag", (): void => {
+    it("names the image, and only with the release-tag placeholder", (): void => {
       expect(page).toContain(`\`${IMAGE}\``);
 
       for (const source of [
@@ -1140,7 +1142,15 @@ describe("Infrastructure AI Agents docs", (): void => {
             "g",
           ),
         )) {
-          expect({ source, tag: match[1] }).toEqual({ source, tag: "release" });
+          const tag: string = match[1]!;
+          // Ignore the sed character class in `sed 's|oneuptime/resource-ai-agent:[...]|...|'`.
+          if (tag.startsWith("[")) {
+            continue;
+          }
+          expect({ source, tag }).toEqual({
+            source,
+            tag: RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER,
+          });
         }
       }
     });
@@ -1440,7 +1450,7 @@ describe("Infrastructure AI Agents docs", (): void => {
           type,
           service: true,
         });
-        expect(service).toContain(`image: ${IMAGE}`);
+        expect(service).toContain(`image: ${COMPOSE_IMAGE}`);
         expect(service).toContain(
           `- ${RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV}=${info.agentAlias}\n`,
         );
@@ -1473,7 +1483,7 @@ describe("Infrastructure AI Agents docs", (): void => {
         composeFileOf(AiResourceType.Host),
       ).get(getResourceAiAgentServiceName(AiResourceType.Host));
 
-      expect(service).toContain(`image: ${IMAGE}`);
+      expect(service).toContain(`image: ${COMPOSE_IMAGE}`);
       expect(service).toContain(
         `- ${RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV}=${infoOf(AiResourceType.Host).agentAlias}\n`,
       );
