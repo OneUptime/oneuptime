@@ -116,6 +116,9 @@ import EpisodeCreatedFollowUp, {
   EpisodeCreatedFollowUpContext,
   EpisodeCreatedStep,
 } from "../Utils/Episode/EpisodeCreatedFollowUp";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "../Utils/Episode/EpisodeMembershipLock";
 import GroupingRuleEpisodeAdditionsUtil, {
   GroupingRuleEpisodeAdditions,
 } from "../Utils/Episode/GroupingRuleEpisodeAdditions";
@@ -1689,6 +1692,8 @@ export class Service extends ProjectReferencesService<Model> {
         episodeNumber: true,
         episodeNumberWithPrefix: true,
         isManuallyCreated: true,
+        // Its paging waits for the grouping rule that opened it (#13596).
+        incidentGroupingRuleId: true,
         createdByUserId: true,
         createdAt: true,
         currentIncidentStateId: true,
@@ -1925,22 +1930,55 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     try {
+      const episodeId: ObjectID = createdItem.id;
+
       // Fetch the episode with on-call duty policies since they may not be loaded
-      const episodeWithPolicies: Model | null = await this.findOneById({
-        id: createdItem.id,
-        select: {
-          onCallDutyPolicies: {
-            _id: true,
-            name: true,
-          },
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      const readEpisodeWithPolicies: () => Promise<Model | null> =
+        (): Promise<Model | null> => {
+          return this.findOneById({
+            id: episodeId,
+            select: {
+              onCallDutyPolicies: {
+                _id: true,
+                name: true,
+              },
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+        };
+
+      /*
+       * A grouping rule that opens an episode holds its membership lock
+       * (EpisodeMembershipLock) until the incidents it opens it with are in
+       * it, and takes it out again when none could join it
+       * (IncidentGroupingEngineService, #13596). One a rule opened is read
+       * under that lock, so as its rule left it. One that is gone pages
+       * nobody, nor the observers its on-call rules page.
+       */
+      const episodeWithPolicies: Model | null =
+        createdItem.incidentGroupingRuleId
+          ? await EpisodeMembershipLock.run({
+              kind: EpisodeMembershipLockKind.Incident,
+              episodeId: episodeId,
+              work: readEpisodeWithPolicies,
+            })
+          : await readEpisodeWithPolicies();
+
+      if (!episodeWithPolicies) {
+        logger.debug(
+          `Incident episode ${episodeId.toString()} is gone: its on-call policies page nobody.`,
+          {
+            projectId: createdItem.projectId.toString(),
+            incidentEpisodeId: episodeId.toString(),
+          } as LogAttributes,
+        );
+        return;
+      }
 
       const responderPolicies: Array<OnCallDutyPolicy> =
-        episodeWithPolicies?.onCallDutyPolicies || [];
+        episodeWithPolicies.onCallDutyPolicies || [];
 
       if (
         responderPolicies.length === 0 &&
