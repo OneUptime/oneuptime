@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale`은 모든 파드와 볼륨의 크기를 정합니다. `small`은 각 서비스의 파드를 하나씩 실행하며, 한 팀이나 체험용입니다. `medium`은 각각 두 개씩 자동 확장과 함께 실행하며, 프로덕션용입니다. `scale: auto`이면 차트가 클러스터의 노드를 보고 둘 중 하나를 고릅니다. 각 규모가 텔레메트리를 얼마나 보관하는지는 [사이징](/docs/installation/sizing)에 나와 있습니다. `scale`이 없으면 각 서비스가 적은 CPU와 메모리로 파드를 하나씩 실행하며, 그러면 빠지는 것을 설치 안내가 알려 줍니다.
+`scale`은 모든 파드와 볼륨의 크기를 정합니다. `small`은 각 서비스의 파드를 하나씩 실행하며, 한 팀이나 체험용입니다. `medium`은 각각 두 개씩 자동 확장과 함께 실행하며, 프로덕션용입니다. `scale: auto`이면 차트가 클러스터의 노드를 보고 둘 중 하나를 고릅니다. 각 규모가 텔레메트리를 얼마나 보관하는지는 [사이징](/docs/installation/sizing)에 나와 있습니다. `scale`이 없으면 각 서비스가 적은 CPU와 메모리로 파드를 하나씩 실행하며, 그러면 빠지는 것을 설치 안내가 알려 줍니다. 또는 스크립트가 클러스터를 읽고 `values.yaml`을 대신 작성하도록 할 수 있습니다: [또는 configure.sh가 작성하게 하기](#또는-configuresh가-작성하게-하기)를 참고하세요.
 
 그다음 차트를 설치합니다:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **제대로 되었다면** `kubectl get pods`가 모든 파드를 `Running`으로 보여 주고, 그 주소에서 OneUptime이 열립니다. 그다음은 [자체 호스팅 가이드](/docs/installation/self-hosting-guide)에서 이어집니다: HTTPS, 관리자 계정, 그리고 이메일, SMS, 전화.
 
 클러스터 안에서 확인하려면 `helm test my-oneuptime --logs`를 실행하세요. OneUptime에게 무엇이 잘못되었는지 묻고, 예를 들어 연결할 수 없는 데이터베이스나 실패한 마이그레이션 같은 문제를 각각 해결 방법과 함께 출력합니다. 새 서버에서 아직 남은 설정 단계(이메일과 HTTPS 등)는 목록에 나오지만 테스트를 실패시키지는 않습니다.
+
+### 또는 configure.sh가 작성하게 하기
+
+`configure.sh`는 클러스터를 읽고 Docker Compose 설치 프로그램이 묻는 질문을 그대로 물은 뒤, 차트용 주석이 달린 `values.yaml`을 작성합니다:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+사용자가 열 주소, OneUptime에 도달하는 방법(차트 자체 로드 밸런서, ingress 컨트롤러, Gateway 또는 각 노드의 포트), HTTPS가 끝나는 위치(Let's Encrypt 인증서를 쓰는 차트의 게이트웨이, ingress 컨트롤러·Gateway·프록시 또는 없음), 규모, 자체 데이터베이스 사용 여부, 그리고 GitOps 도구가 차트를 설치하는지 여부를 묻습니다. 각 질문은 읽은 클러스터에 알맞은 답을 기본값으로 제안합니다.
+
+`kubectl`의 현재 컨텍스트에 있는 클러스터를 `kubectl get`으로 읽기만 하며 아무것도 변경하지 않습니다:
+
+- 노드: 어느 클라우드에서 실행 중인지와 `scale: auto`가 그로부터 무엇을 고를지 확인하기 위해;
+- `LoadBalancer` Service가 여기서 주소를 받을 수 있는지: 클라우드의 로드 밸런서, MetalLB 또는 Cilium;
+- ingress 클래스, Gateway 및 cert-manager의 ClusterIssuer;
+- StorageClass: 기본값이 없으면 이를 알리고 존재하는 항목을 제시합니다;
+- 네임스페이스의 Pod Security 수준 및 클러스터가 OpenShift 또는 GKE Autopilot인지 여부;
+- KEDA 또는 CloudNativePG가 이미 실행 중인지 여부;
+- 주소가 어디로 해석되는지.
+
+작성되는 값은 OneUptime에 도달하는 방법과 TLS가 끝나는 위치를 각각 한 단어인 `exposure`와 `tls`로 적고, 각 설정에 주석을 붙입니다. `helm template`으로 차트에 대조해 확인한 다음, 그 값으로 OneUptime을 설치하는 `helm upgrade --install` 명령을 출력합니다. 비밀번호는 전혀 묻지 않으며 어떤 파일에도 쓰지 않습니다. 자체 데이터베이스나 `helm template`으로 차트를 렌더링하는 GitOps 도구에는 Secret이 필요하며, 이를 위해 최초 설치 전에 한 번 실행할 `kubectl create secret` 명령을 담은 `oneuptime-secrets.sh`를 작성합니다.
+
+CI 등에서 질문 없이 실행하려면 `ONEUPTIME_HOST`와 다른 답을 환경 변수로 지정합니다. 전체 목록은 `bash configure.sh --help`에서 볼 수 있습니다:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+`kubectl`과 `helm`, 그리고 macOS의 `/bin/bash`인 bash 3.2 이상이 필요합니다. 도달할 수 있는 클러스터가 없으면 사용자의 답변만으로 값을 작성합니다.
 
 ### 관리자 계정 만들기
 
