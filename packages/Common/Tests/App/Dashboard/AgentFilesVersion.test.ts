@@ -93,6 +93,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * 0.165.5: each log line's level read with less CPU, the readers that
    * search the whole line run once each (#12463).
    * 0.166.0: collector 0.166.0 (#10655), and its version starts again.
+   * 0.166.1: docker_stats off deprecated container_labels_to_metric_labels
+   * onto container_labels_to_resource_attributes (#13272).
    */
   {
     kind: AgentKind.DockerSwarmAgent,
@@ -102,8 +104,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/otel-collector-config.yaml",
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
-    version: "0.166.0",
-    digest: "ec5988c3ce66c3956f7aac773556e7638dcb913cbcc2c78ce9efeebd50bdbc32",
+    version: "0.166.1",
+    digest: "7d1cdc8c21ea8094076aef00d4aec05e21d84fb1b364af2498da1dee097a5218",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -530,16 +532,18 @@ describe("a pinned-collector agent's files report the version they shipped as", 
  * standard library has eight high vulnerabilities Go 1.27.4 fixes), and
  * every pinned-collector agent's version started again at the
  * collector's. Any set of files of the 0.165 line runs that collector, so
- * it must show a sign.
+ * it must show a sign. Then 0.166.1 (#13272): docker_stats moved off the
+ * deprecated container_labels_to_metric_labels onto
+ * container_labels_to_resource_attributes, so 0.166.0 shows a sign too.
  */
 describe("the Docker Swarm agent after #5076's config change, the task labels and the swarm's state", () => {
-  test("its files report 0.166.0 and run collector 0.166.0", () => {
+  test("its files report 0.166.1 and run collector 0.166.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "DockerSwarmAgent", "docker-compose.yml"),
       "utf8",
     );
 
-    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.166.0");
+    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.166.1");
     expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.166.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${DOCKER_SWARM_AGENT_COLLECTOR_VERSION}`,
@@ -549,7 +553,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     );
   });
 
-  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - or of the 0.165 line - 0.165.0 to 0.165.5 - is told to upgrade", () => {
+  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - of the 0.165 line - 0.165.0 to 0.165.5 - or 0.166.0 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -562,6 +566,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.165.3",
       "0.165.4",
       "0.165.5",
+      "0.166.0",
     ]) {
       expect(
         getAgentVersionState({
@@ -571,7 +576,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.166.0",
+        latestVersion: "0.166.1",
       });
     }
   });
@@ -581,7 +586,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       expect(
         getAgentVersionState({
           kind: AgentKind.DockerSwarmAgent,
-          agentVersion: "0.166.0",
+          agentVersion: "0.166.1",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

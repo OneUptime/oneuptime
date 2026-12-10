@@ -1064,16 +1064,44 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     expect(keys).not.toContain("host.name");
     expect(keys).not.toContain("container.runtime");
 
-    const labels: Record<string, string> =
+    expect(
       collectorConfig["receivers"]["docker_stats"][
         "container_labels_to_metric_labels"
+      ],
+    ).toBeUndefined();
+    const copiedLabels: Array<{ strict: string }> =
+      collectorConfig["receivers"]["docker_stats"][
+        "container_labels_to_resource_attributes"
       ];
+    expect(copiedLabels).toEqual([
+      { strict: "com.docker.swarm.service.name" },
+      { strict: "com.docker.swarm.node.id" },
+    ]);
+    const taskLabelStatements: Array<string> =
+      collectorConfig["processors"]["transform/swarm-task-labels"][
+        "metric_statements"
+      ][0]["statements"];
+    const setResourceAttrPattern: RegExp =
+      /^set\(resource\.attributes\["([^"]+)"\]/;
+    const taskLabelAttributes: Array<string> = taskLabelStatements
+      .map((statement: string): string | null => {
+        const match: RegExpExecArray | null =
+          setResourceAttrPattern.exec(statement);
+        return match ? match[1]! : null;
+      })
+      .filter((name: string | null): name is string => {
+        return name !== null;
+      });
+    expect(taskLabelAttributes).toEqual([
+      "docker.swarm.service.name",
+      "docker.swarm.node.id",
+    ]);
     const collects: string = topicTitled(
       guideFor("install-script").advanced,
       "What the agent collects",
     ).markdown;
     for (const attribute of [
-      ...Object.values(labels),
+      ...taskLabelAttributes,
       "docker.swarm.node.name",
       "docker.swarm.cluster.name",
     ]) {

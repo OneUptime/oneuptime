@@ -2315,11 +2315,16 @@ describe("the Docker Swarm agent page, against the agent and its setup guide", (
       DOCKER_SWARM_PAGE,
       "Each task's metrics carry",
     );
+    expect(config).not.toContain("container_labels_to_metric_labels");
+    expect(config).toContain("container_labels_to_resource_attributes:");
     for (const [label, attribute] of [
       ["com.docker.swarm.service.name", "docker.swarm.service.name"],
       ["com.docker.swarm.node.id", "docker.swarm.node.id"],
     ]) {
-      expect(config).toContain(`${label}: ${attribute}`);
+      expect(config).toContain(`- strict: ${label}`);
+      expect(config).toContain(
+        `set(resource.attributes["${attribute}"], resource.attributes["container.label.${label}"])`,
+      );
       expect(line).toContain(`\`${attribute}\``);
     }
     expect(config).toContain('set(attributes["docker.swarm.node.name"]');
