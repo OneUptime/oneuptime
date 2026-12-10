@@ -61,8 +61,10 @@ import ObjectID from "Common/Types/ObjectID";
 
 jest.mock("../Utils/MCPLogger");
 
-// Bare SpyInstance keeps the annotation compatible across @types/jest versions.
-type ApiCallSpy = jest.SpyInstance;
+// The spy jest.spyOn gives the API service's authenticated call.
+type ApiCallSpy = jest.Spied<
+  typeof OneUptimeApiService.makeAuthenticatedApiCall
+>;
 
 const WRITES: Array<string> = [
   "set_up_website_monitoring",
@@ -113,7 +115,7 @@ const SIGNED_IN: McpCredential = oauthCredential([
 function spyOnApi(answer: unknown): ApiCallSpy {
   return jest
     .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-    .mockResolvedValue(answer as never) as unknown as ApiCallSpy;
+    .mockResolvedValue(answer as never);
 }
 
 afterEach(() => {

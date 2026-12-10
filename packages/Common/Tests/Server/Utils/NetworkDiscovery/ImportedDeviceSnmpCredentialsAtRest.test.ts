@@ -382,11 +382,16 @@ describe.each(STORED)(
     });
 
     test("an auto-import rule creates each device with its set's credentials, encrypted", async () => {
-      const engine: Record<string, unknown> =
-        NetworkDeviceAutoImportRuleEngineService as unknown as Record<
-          string,
-          unknown
-        >;
+      // The engine's private steps this pass stands in: spied through this view, each typed as it is.
+      type EngineSteps = {
+        loadEnabledRules: (typeof NetworkDeviceAutoImportRuleEngineService)["loadEnabledRules"];
+        improveDiscoveredDeviceNames: (typeof NetworkDeviceAutoImportRuleEngineService)["improveDiscoveredDeviceNames"];
+        recordDiscoveredDetails: (typeof NetworkDeviceAutoImportRuleEngineService)["recordDiscoveredDetails"];
+        stampScan: (typeof NetworkDeviceAutoImportRuleEngineService)["stampScan"];
+      };
+
+      const engine: EngineSteps =
+        NetworkDeviceAutoImportRuleEngineService as unknown as EngineSteps;
 
       const rule: NetworkDeviceAutoImportRule = Object.assign(
         new NetworkDeviceAutoImportRule(),
@@ -400,18 +405,16 @@ describe.each(STORED)(
         },
       );
 
-      jest
-        .spyOn(engine as never, "loadEnabledRules")
-        .mockResolvedValue([rule] as never);
+      jest.spyOn(engine, "loadEnabledRules").mockResolvedValue([rule] as never);
       // Of the devices already there, which this pass finds none of.
       jest
-        .spyOn(engine as never, "improveDiscoveredDeviceNames")
+        .spyOn(engine, "improveDiscoveredDeviceNames")
         .mockResolvedValue(undefined as never);
       jest
-        .spyOn(engine as never, "recordDiscoveredDetails")
+        .spyOn(engine, "recordDiscoveredDetails")
         .mockResolvedValue(undefined as never);
       const stamp: SpyInstance<() => Promise<void>> = jest
-        .spyOn(engine as never, "stampScan")
+        .spyOn(engine, "stampScan")
         .mockResolvedValue(undefined as never) as never;
 
       const result: { devicesCreated: number; devicesFailed: number } | null =

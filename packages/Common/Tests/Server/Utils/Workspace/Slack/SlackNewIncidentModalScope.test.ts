@@ -947,7 +947,9 @@ describe("the New Scheduled Maintenance form is filled in as the member", (): vo
 describe("Execute On-Call Policy pickers ask first, then offer what the member may read", (): void => {
   interface PickerCase {
     name: string;
-    resourceService: { findOneBy: unknown };
+    resourceService: {
+      findOneBy: (...args: Array<never>) => Promise<unknown>;
+    };
     refusal: string;
     open: (id: string) => Promise<void>;
     // The form's submission, as it always was.
@@ -1027,7 +1029,7 @@ describe("Execute On-Call Policy pickers ask first, then offer what the member m
       const reads: Array<ListRead> = stubLists();
       // The record the picker is for, readable by the member.
       jest
-        .spyOn(picker.resourceService as never, "findOneBy" as never)
+        .spyOn(picker.resourceService, "findOneBy")
         .mockResolvedValue({ _id: ObjectID.generate().toString() } as never);
 
       await picker.open(ObjectID.generate().toString());
@@ -1057,7 +1059,7 @@ describe("Execute On-Call Policy pickers ask first, then offer what the member m
       mockMember([Permission.OnCallMember]);
       stubLists();
       jest
-        .spyOn(picker.resourceService as never, "findOneBy" as never)
+        .spyOn(picker.resourceService, "findOneBy")
         .mockResolvedValue({ _id: ObjectID.generate().toString() } as never);
 
       await picker.open(ObjectID.generate().toString());
@@ -1085,7 +1087,7 @@ describe("Execute On-Call Policy pickers ask first, then offer what the member m
       mockMember([Permission.OnCallMember]);
       stubLists(["onCallPolicies"]);
       jest
-        .spyOn(picker.resourceService as never, "findOneBy" as never)
+        .spyOn(picker.resourceService, "findOneBy")
         .mockResolvedValue({ _id: ObjectID.generate().toString() } as never);
       const ephemeral: SpyInstance<
         typeof SlackUtil.sendEphemeralMessageToChannel

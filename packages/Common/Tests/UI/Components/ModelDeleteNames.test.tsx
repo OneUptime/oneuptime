@@ -88,16 +88,16 @@ const makeModel: MakeModelFunction = <T extends BaseModel>(
 
 type MockGetItemFunction = (
   answer: (data: { id: ObjectID; select: JSONObject }) => unknown,
-) => jest.SpyInstance;
+) => jest.Spied<typeof ModelAPI.getItem>;
 
 const mockGetItem: MockGetItemFunction = (
   answer: (data: { id: ObjectID; select: JSONObject }) => unknown,
-): jest.SpyInstance => {
-  return getJestSpyOn(ModelAPI, "getItem").mockImplementation(
-    (data: any): any => {
+): jest.Spied<typeof ModelAPI.getItem> => {
+  return jest
+    .spyOn(ModelAPI, "getItem")
+    .mockImplementation((data: any): any => {
       return Promise.resolve(answer({ id: data.id, select: data.select }));
-    },
-  );
+    });
 };
 
 type OpenDialogFunction = (buttonName: string) => void;
@@ -123,7 +123,7 @@ afterEach(() => {
 
 describe("ModelDelete names the record", () => {
   it("reads one column of the record: the model's name column", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return makeModel(Workflow, { name: "Notify on-call" });
     });
 
@@ -204,7 +204,7 @@ describe("ModelDelete names the record", () => {
   });
 
   it("names a template by its own name, not the title it gives incidents", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return makeModel(IncidentTemplate, {
         templateName: "Database outage",
         title: "Database is down",
@@ -231,7 +231,7 @@ describe("ModelDelete names the record", () => {
   });
 
   it("reads the column the page goes by when told to", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return makeModel(User, { email: "jane@example.com" });
     });
 
@@ -260,14 +260,16 @@ describe("ModelDelete names the record", () => {
      * The page's API first: spying on an inherited static that is already a
      * spy hands back that same spy.
      */
-    const adminGetItem: jest.SpyInstance = getJestSpyOn(
-      AdminModelAPI,
-      "getItem",
-    ).mockImplementation((): any => {
-      return Promise.resolve(makeModel(Project, { name: "Acme Production" }));
-    });
+    const adminGetItem: jest.Spied<typeof AdminModelAPI.getItem> = jest
+      .spyOn(AdminModelAPI, "getItem")
+      .mockImplementation((): any => {
+        return Promise.resolve(makeModel(Project, { name: "Acme Production" }));
+      });
 
-    const globalGetItem: jest.SpyInstance = getJestSpyOn(ModelAPI, "getItem");
+    const globalGetItem: jest.Spied<typeof ModelAPI.getItem> = jest.spyOn(
+      ModelAPI,
+      "getItem",
+    );
 
     render(
       <ModelDelete
@@ -289,7 +291,7 @@ describe("ModelDelete names the record", () => {
   });
 
   it("reads nothing when the page passes the name in", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return null;
     });
 
@@ -321,7 +323,7 @@ describe("ModelDelete names the record", () => {
   });
 
   it("reads nothing for a passed-in empty name, and asks about the kind", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return null;
     });
 
@@ -344,7 +346,7 @@ describe("ModelDelete names the record", () => {
 
   // A relationship has no name of its own to read.
   it("reads nothing for a model with no name column", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return null;
     });
 
@@ -371,10 +373,9 @@ describe("ModelDelete names the record", () => {
     getJestSpyOn(ModelAPI, "getItem").mockImplementation((): any => {
       return Promise.reject(new Error("You cannot read this column."));
     });
-    const deleteItem: jest.SpyInstance = getJestSpyOn(
-      ModelAPI,
-      "deleteItem",
-    ).mockResolvedValue(undefined as never);
+    const deleteItem: jest.Spied<typeof ModelAPI.deleteItem> = jest
+      .spyOn(ModelAPI, "deleteItem")
+      .mockResolvedValue(undefined as never);
     let deleted: boolean = false;
 
     render(
@@ -624,7 +625,7 @@ describe("ModelDelete names the record", () => {
   });
 
   it("reads again for the record it is now on", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(
       (data: { id: ObjectID }): Workflow => {
         return makeModel(Workflow, {
           name:
@@ -888,7 +889,7 @@ describe("ModelDelete with a typed confirmation", () => {
  */
 describe("ModelDelete names a numbered record by its number first", () => {
   it("reads the number with the title, in the same read", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return makeModel(Incident, {
         title: "Manually declared",
         incidentNumber: 18,
@@ -993,7 +994,7 @@ describe("ModelDelete names a numbered record by its number first", () => {
   });
 
   it("a model without numbers asks for its name alone", async () => {
-    const getItem: jest.SpyInstance = mockGetItem(() => {
+    const getItem: jest.Spied<typeof ModelAPI.getItem> = mockGetItem(() => {
       return makeModel(Workflow, { name: "Notify on-call" });
     });
 

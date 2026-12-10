@@ -117,22 +117,26 @@ const onCreateSuccess: OnCreateSuccess = (
   ).onCreateSuccess(onCreate, item);
 };
 
-let smsFindBy: jest.SpyInstance;
-let callUpdate: jest.SpyInstance;
-let makeCall: jest.SpyInstance;
-let addDefaultRules: jest.SpyInstance;
+let smsFindBy: jest.Spied<typeof UserSmsService.findBy>;
+let callUpdate: jest.Spied<typeof UserCallService.updateOneById>;
+let makeCall: jest.Spied<typeof CallService.makeCall>;
+let addDefaultRules: jest.Spied<
+  typeof UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod
+>;
 
 beforeEach(() => {
-  smsFindBy = getJestSpyOn(UserSmsService, "findBy").mockResolvedValue([]);
-  callUpdate = getJestSpyOn(UserCallService, "updateOneById").mockResolvedValue(
-    1,
-  );
+  smsFindBy = jest.spyOn(UserSmsService, "findBy").mockResolvedValue([]);
+  callUpdate = jest
+    .spyOn(UserCallService, "updateOneById")
+    .mockResolvedValue(1);
   getJestSpyOn(UserCallService, "deleteOneById").mockResolvedValue(1);
-  makeCall = getJestSpyOn(CallService, "makeCall").mockResolvedValue(SENT);
-  addDefaultRules = getJestSpyOn(
-    UserNotificationRuleService,
-    "addDefaultNotificationRulesForVerifiedMethod",
-  ).mockResolvedValue(undefined);
+  makeCall = jest.spyOn(CallService, "makeCall").mockResolvedValue(SENT);
+  addDefaultRules = jest
+    .spyOn(
+      UserNotificationRuleService,
+      "addDefaultNotificationRulesForVerifiedMethod",
+    )
+    .mockResolvedValue(undefined);
   getJestSpyOn(
     ProjectCallSMSConfigService,
     "getProjectDefaultTwilioConfig",
@@ -303,10 +307,10 @@ describe("adding a call number already verified for SMS", () => {
 });
 
 describe("verifying a number for SMS verifies the call numbers added for it", () => {
-  let callFindBy: jest.SpyInstance;
+  let callFindBy: jest.Spied<typeof UserCallService.findBy>;
 
   beforeEach(() => {
-    callFindBy = getJestSpyOn(UserCallService, "findBy").mockResolvedValue([]);
+    callFindBy = jest.spyOn(UserCallService, "findBy").mockResolvedValue([]);
   });
 
   test("the person's own unverified call number for the same number is verified, and counted", async () => {

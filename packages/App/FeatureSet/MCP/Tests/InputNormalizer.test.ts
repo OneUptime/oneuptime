@@ -147,16 +147,12 @@ describe("InputNormalizer", () => {
     it("sends normalized DateTime and Color envelopes to the REST API on create and update", async () => {
       OneUptimeApiService.initialize({ url: "https://oneuptime.example.com" });
 
-      const postSpy: jest.SpyInstance = jest
+      const postSpy: jest.Spied<typeof API.post> = jest
         .spyOn(API, "post")
-        .mockResolvedValue(
-          new HTTPResponse(200, { _id: "1" }, {}),
-        ) as unknown as jest.SpyInstance;
-      const putSpy: jest.SpyInstance = jest
+        .mockResolvedValue(new HTTPResponse(200, { _id: "1" }, {}));
+      const putSpy: jest.Spied<typeof API.put> = jest
         .spyOn(API, "put")
-        .mockResolvedValue(
-          new HTTPResponse(200, {}, {}),
-        ) as unknown as jest.SpyInstance;
+        .mockResolvedValue(new HTTPResponse(200, {}, {}));
 
       try {
         await OneUptimeApiService.executeOperation(

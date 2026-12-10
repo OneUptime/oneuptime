@@ -10,6 +10,7 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
 
 import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import UserService from "../../../Server/Services/UserService";
+import FindOneByID from "../../../Server/Types/Database/FindOneByID";
 import logger from "../../../Server/Utils/Logger";
 import SsoManagedSignIn, {
   SsoManagedSignInState,
@@ -107,39 +108,42 @@ const provider: (name: string, type?: SsoProviderType) => SsoSignInProvider = (
   };
 };
 
-let findOneById: jest.SpyInstance;
-let getRequireSsoForLogin: jest.SpyInstance;
-let getInstanceWideProviders: jest.SpyInstance;
-let getProjectSignInMethods: jest.SpyInstance;
+let findOneById: jest.Spied<typeof UserService.findOneById>;
+let getRequireSsoForLogin: jest.Spied<
+  typeof GlobalConfigService.getRequireSsoForLogin
+>;
+let getInstanceWideProviders: jest.Spied<
+  typeof SsoSignInMethods.getInstanceWideProviders
+>;
+let getProjectSignInMethods: jest.Spied<
+  typeof SsoSignInMethods.getProjectSignInMethods
+>;
 let memberProjects: MemberProjectsStandIn;
 
 // Each project's providers, as getProjectSignInMethods answers them.
 let providersByProject: Map<string, Array<SsoSignInProvider>>;
 
 beforeEach(() => {
-  findOneById = getJestSpyOn(UserService, "findOneById").mockResolvedValue(
-    account({ isMasterAdmin: false }),
-  );
-  getRequireSsoForLogin = getJestSpyOn(
-    GlobalConfigService,
-    "getRequireSsoForLogin",
-  ).mockResolvedValue(true);
-  getInstanceWideProviders = getJestSpyOn(
-    SsoSignInMethods,
-    "getInstanceWideProviders",
-  ).mockResolvedValue([provider("Okta")]);
+  findOneById = jest
+    .spyOn(UserService, "findOneById")
+    .mockResolvedValue(account({ isMasterAdmin: false }));
+  getRequireSsoForLogin = jest
+    .spyOn(GlobalConfigService, "getRequireSsoForLogin")
+    .mockResolvedValue(true);
+  getInstanceWideProviders = jest
+    .spyOn(SsoSignInMethods, "getInstanceWideProviders")
+    .mockResolvedValue([provider("Okta")]);
 
   providersByProject = new Map<string, Array<SsoSignInProvider>>();
-  getProjectSignInMethods = getJestSpyOn(
-    SsoSignInMethods,
-    "getProjectSignInMethods",
-  ).mockImplementation(
-    async (projectId: ObjectID): Promise<ProjectSignInMethods> => {
-      return {
-        ssoProviders: providersByProject.get(projectId.toString()) || [],
-      };
-    },
-  );
+  getProjectSignInMethods = jest
+    .spyOn(SsoSignInMethods, "getProjectSignInMethods")
+    .mockImplementation(
+      async (projectId: ObjectID): Promise<ProjectSignInMethods> => {
+        return {
+          ssoProviders: providersByProject.get(projectId.toString()) || [],
+        };
+      },
+    );
 
   // In no project, unless a test puts them in some.
   memberProjects = standInMemberProjects([]);
@@ -238,11 +242,10 @@ describe("SsoManagedSignIn.isManagedBySso: the server's rule (#9688)", () => {
     await SsoManagedSignIn.isManagedBySso(USER_ID);
 
     expect(findOneById).toHaveBeenCalledTimes(1);
-    const call: Record<string, unknown> = findOneById.mock
-      .calls[0]![0] as Record<string, unknown>;
-    expect((call["id"] as ObjectID).toString()).toBe(USER_ID.toString());
-    expect(call["select"]).toEqual({ _id: true, isMasterAdmin: true });
-    expect(call["props"]).toEqual({ isRoot: true });
+    const call: FindOneByID<User> = findOneById.mock.calls[0]![0];
+    expect(call.id.toString()).toBe(USER_ID.toString());
+    expect(call.select).toEqual({ _id: true, isMasterAdmin: true });
+    expect(call.props).toEqual({ isRoot: true });
   });
 
   test("an account that does not exist is not found, before either rule is read", async () => {

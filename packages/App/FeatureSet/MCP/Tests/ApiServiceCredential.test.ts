@@ -274,10 +274,10 @@ describe("OneUptimeApiService and the credential it is given", () => {
     });
 
     it("is minted afresh for every call, never cached on the credential", async () => {
-      const sign: jest.SpyInstance = jest.spyOn(
+      const sign: jest.Spied<typeof McpDelegationToken.sign> = jest.spyOn(
         McpDelegationToken,
         "sign",
-      ) as unknown as jest.SpyInstance;
+      );
 
       await list(READ_WRITE);
       await list(READ_WRITE);

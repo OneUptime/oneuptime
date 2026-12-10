@@ -7,13 +7,7 @@
     "<rootDir>/FeatureSet/MobileRecorder/"
   ],
   "verbose": true,
-  "globals": {
-    "ts-jest": {
-      "tsconfig": "tsconfig.json",
-      "babelConfig": false,
-      "isolatedModules": true
-    }
-  },
+  "workerIdleMemoryLimit": "2GiB",
   "modulePathIgnorePatterns": ["<rootDir>/build/"],
   "moduleNameMapper": {
     "\\.(css|less|scss|sass)$": "<rootDir>/Tests/__mocks__/styleMock.js",
@@ -25,7 +19,13 @@
   },
   "moduleFileExtensions": ["ts", "tsx", "js", "json"],
   "transform": {
-    ".(ts|tsx)": "ts-jest"
+    ".(ts|tsx)": [
+      "ts-jest",
+      {
+        "tsconfig": { "isolatedModules": true },
+        "babelConfig": false
+      }
+    ]
   },
   "testEnvironment": "node",
   "collectCoverage": false,

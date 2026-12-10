@@ -321,7 +321,8 @@ describe("FixProductionVerifier.verifyAll", () => {
     jest
       .spyOn(AIAgentTaskPullRequestService, "findBy")
       .mockResolvedValue([fix(), second]);
-    (AIRunService.findOneById as jest.Mock)
+    jest
+      .mocked(AIRunService.findOneById)
       .mockRejectedValueOnce(new Error("Postgres is down"))
       .mockResolvedValueOnce({
         triggeredByTelemetryExceptionId: EXCEPTION_ID,

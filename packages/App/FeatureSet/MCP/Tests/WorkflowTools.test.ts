@@ -181,12 +181,14 @@ const WORKFLOW_TOOL_NAMES: string[] = [
 
 describe("WorkflowTools", () => {
   // Bare SpyInstance keeps the annotation compatible across @types/jest versions
-  let apiCallSpy: jest.SpyInstance;
+  let apiCallSpy: jest.Spied<
+    typeof OneUptimeApiService.makeAuthenticatedApiCall
+  >;
 
   beforeEach(() => {
     apiCallSpy = jest
       .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-      .mockResolvedValue({} as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue({} as never);
   });
 
   afterEach(() => {

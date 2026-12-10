@@ -1291,10 +1291,9 @@ describe("AuditLogReadAccess", () => {
           SecurityCaseService,
           [],
         );
-        const readsEvery: jest.SpyInstance = getJestSpyOn(
-          SecurityCaseService,
-          "readsEveryRecordInProject",
-        );
+        const readsEvery: jest.Spied<
+          typeof SecurityCaseService.readsEveryRecordInProject
+        > = jest.spyOn(SecurityCaseService, "readsEveryRecordInProject");
 
         const [held] = await hold([securityCaseUpdate()], props);
 

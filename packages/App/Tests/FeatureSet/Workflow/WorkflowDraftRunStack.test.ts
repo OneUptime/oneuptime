@@ -78,7 +78,7 @@ describe("a graph built from a draft", () => {
 
   test("its trigger is written onto the workflow, so the runner finds it", async () => {
     const write: { mock: { calls: Array<Array<any>> } } = jest
-      .spyOn(WorkflowService as never, "updateOneById")
+      .spyOn(WorkflowService, "updateOneById")
       .mockResolvedValue(undefined as never) as never;
 
     await (

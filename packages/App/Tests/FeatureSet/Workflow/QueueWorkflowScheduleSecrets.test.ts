@@ -94,11 +94,11 @@ const prepareQueue: PrepareFunction = (params: {
   workflowRow.triggerArguments = { schedule: "0 */6 * * *" };
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const findVariablesSpy: RecordedSpy = jest
-    .spyOn(WorkflowVariableService as never, "findBy")
+    .spyOn(WorkflowVariableService, "findBy")
     .mockImplementation(((findParams: {
       query: { workflowId?: unknown };
     }): Promise<Array<WorkflowVariable>> => {
@@ -116,7 +116,7 @@ const prepareQueue: PrepareFunction = (params: {
     }) as never) as unknown as RecordedSpy;
 
   const createLogSpy: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
 
   return { createLogSpy: createLogSpy, findVariablesSpy: findVariablesSpy };
@@ -305,11 +305,11 @@ describe("QueueWorkflow schedule errors do not leak secret variables", () => {
     });
 
     const addJobSpy: RecordedSpy = jest
-      .spyOn(Queue as never, "addJob")
+      .spyOn(Queue, "addJob")
       .mockResolvedValue({} as never) as unknown as RecordedSpy;
 
     jest
-      .spyOn(ProjectService as never, "getCurrentPlan")
+      .spyOn(ProjectService, "getCurrentPlan")
       .mockResolvedValue({ plan: null, isSubscriptionUnpaid: false } as never);
 
     await enqueueScheduled("{{local.variables.schedule}}");

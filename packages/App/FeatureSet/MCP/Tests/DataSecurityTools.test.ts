@@ -52,7 +52,9 @@ jest.mock("../Utils/MCPLogger");
  *   - Their arguments are Ask AI's, property for property.
  */
 
-type ApiCallSpy = jest.SpyInstance;
+type ApiCallSpy = jest.Spied<
+  typeof OneUptimeApiService.makeAuthenticatedApiCall
+>;
 
 const STORE_ID: string = "10378000-0000-4000-8000-0000000000b1";
 
@@ -86,7 +88,7 @@ const SIGNED_IN: McpCredential = oauthCredential([
 function spyOnApi(answer: unknown): ApiCallSpy {
   return jest
     .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
-    .mockResolvedValue(answer as never) as unknown as ApiCallSpy;
+    .mockResolvedValue(answer as never);
 }
 
 function withWritePolicy(policy: {

@@ -302,6 +302,18 @@ jobs:
           working-directory: ee
           command: ci
           args: --ignore-scripts
+      # Three jest 29 workers at 4 GB of heap each (ee's test script:
+      # NODE_OPTIONS=--max-old-space-size=4096 and --maxWorkers=3, the number
+      # jest picks itself on this four-CPU runner). A worker's heap keeps more
+      # than the file it runs - jest's transform cache, finished files'
+      # contexts - and on jest 28, run as this step runs them, each worker
+      # held 3600 to 3750 MB by the suite's end; one ran out of its 4 GB, and
+      # jest 28 never finished the file it was running, so the run hung. Jest
+      # 29 restarts a worker after a test file once its heap is past 2 GiB
+      # (workerIdleMemoryLimit at the top level of ee/jest.config.js), as App
+      # Test's and Common Test's are, and one that runs out all the same fails
+      # its file instead of holding the job to the cap (#13510;
+      # Tests/Ops/JestWorkerHeapLimit.test.js says why 2 GiB).
       - name: Run the ee tests
         if: ${{ !cancelled() && steps.test-setup.outcome == 'success' && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' && steps.install-ee.outcome == 'success' }}
         working-directory: ee

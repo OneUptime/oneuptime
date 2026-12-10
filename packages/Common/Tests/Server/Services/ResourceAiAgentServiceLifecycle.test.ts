@@ -63,7 +63,7 @@ import FeedMarkdown, {
  */
 
 interface SpyCalls {
-  mock: { calls: Array<Array<unknown>> };
+  mock: { calls: Array<Array<unknown>>; invocationCallOrder: Array<number> };
 }
 
 type AnyObject = Record<string, any>;
@@ -1026,12 +1026,8 @@ describe("resetAgent", () => {
     expect(recorded["resetAt"]).toBeInstanceOf(Date);
     expect(recorded["props"]).toEqual(PERSON);
     // After the key is gone: an entry never says a reset that did not happen.
-    expect(
-      (harness.update as unknown as jest.SpyInstance).mock
-        .invocationCallOrder[0],
-    ).toBeLessThan(
-      (harness.recorded as unknown as jest.SpyInstance).mock
-        .invocationCallOrder[0]!,
+    expect(harness.update.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.recorded.mock.invocationCallOrder[0]!,
     );
   });
 

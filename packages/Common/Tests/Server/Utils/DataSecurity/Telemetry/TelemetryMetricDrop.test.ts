@@ -653,27 +653,33 @@ describe("what dropping would do, before it is asked for", () => {
    * refusal.
    */
   function serve<T extends { name?: string | undefined }>(
-    service: unknown,
+    service: {
+      findBy(findBy: {
+        props: DatabaseCommonInteractionProps;
+      }): Promise<Array<T>>;
+    },
     all: () => Array<T>,
     visible: ((record: T) => boolean) | Error = (): boolean => {
       return true;
     },
   ): void {
     jest
-      .spyOn(service as never, "findBy" as never)
-      .mockImplementation((async (findBy: {
-        props: DatabaseCommonInteractionProps;
-      }): Promise<Array<T>> => {
-        if (findBy.props.isRoot) {
-          return all();
-        }
+      .spyOn(service, "findBy")
+      .mockImplementation(
+        async (findBy: {
+          props: DatabaseCommonInteractionProps;
+        }): Promise<Array<T>> => {
+          if (findBy.props.isRoot) {
+            return all();
+          }
 
-        if (visible instanceof Error) {
-          throw visible;
-        }
+          if (visible instanceof Error) {
+            throw visible;
+          }
 
-        return all().filter(visible);
-      }) as never);
+          return all().filter(visible);
+        },
+      );
   }
 
   async function impactOf(

@@ -102,7 +102,7 @@ function answerReads(
 
   for (const table of TABLES) {
     jest
-      .spyOn(table.service as never, "getProjectIdsWithRows" as never)
+      .spyOn(table.service, "getProjectIdsWithRows")
       .mockImplementation((async (data: {
         projectIds: Array<ObjectID>;
         timestampColumnName: string;

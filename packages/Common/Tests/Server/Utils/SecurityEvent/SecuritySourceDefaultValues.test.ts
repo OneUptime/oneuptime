@@ -78,17 +78,18 @@ describe("SecuritySourceDefaultValues", () => {
     getJestSpyOn(SecurityLogSourceService, "findForProject").mockResolvedValue(
       null as never,
     );
-    const createLogSpy: jest.SpyInstance = getJestSpyOn(
-      SecurityLogSourceService,
-      "create",
-    ).mockResolvedValue({} as never);
+    const createLogSpy: jest.Spied<typeof SecurityLogSourceService.create> =
+      jest
+        .spyOn(SecurityLogSourceService, "create")
+        .mockResolvedValue({} as never);
     getJestSpyOn(SecurityTelemetrySourceService, "findBy").mockResolvedValue(
       [] as never,
     );
-    const createTelemetrySpy: jest.SpyInstance = getJestSpyOn(
-      SecurityTelemetrySourceService,
-      "create",
-    ).mockResolvedValue({} as never);
+    const createTelemetrySpy: jest.Spied<
+      typeof SecurityTelemetrySourceService.create
+    > = jest
+      .spyOn(SecurityTelemetrySourceService, "create")
+      .mockResolvedValue({} as never);
 
     await SecuritySourceDefaultValues.addDefaultSecuritySources(PROJECT_ID);
 
@@ -128,10 +129,11 @@ describe("SecuritySourceDefaultValues", () => {
     getJestSpyOn(SecurityTelemetrySourceService, "findBy").mockResolvedValue(
       [] as never,
     );
-    const createTelemetrySpy: jest.SpyInstance = getJestSpyOn(
-      SecurityTelemetrySourceService,
-      "create",
-    ).mockResolvedValue({} as never);
+    const createTelemetrySpy: jest.Spied<
+      typeof SecurityTelemetrySourceService.create
+    > = jest
+      .spyOn(SecurityTelemetrySourceService, "create")
+      .mockResolvedValue({} as never);
 
     await SecuritySourceDefaultValues.addDefaultSecuritySources(PROJECT_ID);
 
@@ -154,10 +156,10 @@ describe("SecuritySourceDefaultValues", () => {
     getJestSpyOn(SecurityLogSourceService, "findForProject").mockResolvedValue(
       existingLog as never,
     );
-    const createLogSpy: jest.SpyInstance = getJestSpyOn(
-      SecurityLogSourceService,
-      "create",
-    ).mockResolvedValue({} as never);
+    const createLogSpy: jest.Spied<typeof SecurityLogSourceService.create> =
+      jest
+        .spyOn(SecurityLogSourceService, "create")
+        .mockResolvedValue({} as never);
 
     const disabledTraces: SecurityTelemetrySource =
       new SecurityTelemetrySource();
@@ -172,10 +174,11 @@ describe("SecuritySourceDefaultValues", () => {
       disabledTraces,
       enabledFlows,
     ] as never);
-    const createTelemetrySpy: jest.SpyInstance = getJestSpyOn(
-      SecurityTelemetrySourceService,
-      "create",
-    ).mockResolvedValue({} as never);
+    const createTelemetrySpy: jest.Spied<
+      typeof SecurityTelemetrySourceService.create
+    > = jest
+      .spyOn(SecurityTelemetrySourceService, "create")
+      .mockResolvedValue({} as never);
 
     await SecuritySourceDefaultValues.addDefaultSecuritySources(PROJECT_ID);
 
@@ -200,10 +203,11 @@ describe("ProjectService.addDefaultSecuritySources", () => {
   });
 
   test("seeds sources for a normal project", async () => {
-    const spy: jest.SpyInstance = getJestSpyOn(
-      SecuritySourceDefaultValues,
-      "addDefaultSecuritySources",
-    ).mockResolvedValue(undefined as never);
+    const spy: jest.Spied<
+      typeof SecuritySourceDefaultValues.addDefaultSecuritySources
+    > = jest
+      .spyOn(SecuritySourceDefaultValues, "addDefaultSecuritySources")
+      .mockResolvedValue(undefined as never);
 
     const project: Project = buildProject();
     const returned: Project =
@@ -215,10 +219,11 @@ describe("ProjectService.addDefaultSecuritySources", () => {
   });
 
   test("skips seeding when the project's reseller disables telemetry features", async () => {
-    const spy: jest.SpyInstance = getJestSpyOn(
-      SecuritySourceDefaultValues,
-      "addDefaultSecuritySources",
-    ).mockResolvedValue(undefined as never);
+    const spy: jest.Spied<
+      typeof SecuritySourceDefaultValues.addDefaultSecuritySources
+    > = jest
+      .spyOn(SecuritySourceDefaultValues, "addDefaultSecuritySources")
+      .mockResolvedValue(undefined as never);
 
     const reseller: Reseller = new Reseller();
     reseller.enableTelemetryFeatures = false;
@@ -230,16 +235,16 @@ describe("ProjectService.addDefaultSecuritySources", () => {
   });
 
   test("skips seeding when resellerId references a reseller without telemetry features", async () => {
-    const spy: jest.SpyInstance = getJestSpyOn(
-      SecuritySourceDefaultValues,
-      "addDefaultSecuritySources",
-    ).mockResolvedValue(undefined as never);
+    const spy: jest.Spied<
+      typeof SecuritySourceDefaultValues.addDefaultSecuritySources
+    > = jest
+      .spyOn(SecuritySourceDefaultValues, "addDefaultSecuritySources")
+      .mockResolvedValue(undefined as never);
     const reseller: Reseller = new Reseller();
     reseller.enableTelemetryFeatures = false;
-    const findResellerSpy: jest.SpyInstance = getJestSpyOn(
-      ResellerService,
-      "findOneById",
-    ).mockResolvedValue(reseller as never);
+    const findResellerSpy: jest.Spied<typeof ResellerService.findOneById> = jest
+      .spyOn(ResellerService, "findOneById")
+      .mockResolvedValue(reseller as never);
 
     const resellerId: ObjectID = new ObjectID(
       "8ba7b811-9dad-41d1-80b4-00c04fd43302",
@@ -253,10 +258,11 @@ describe("ProjectService.addDefaultSecuritySources", () => {
   });
 
   test("seeds sources when resellerId references a reseller with telemetry features enabled", async () => {
-    const spy: jest.SpyInstance = getJestSpyOn(
-      SecuritySourceDefaultValues,
-      "addDefaultSecuritySources",
-    ).mockResolvedValue(undefined as never);
+    const spy: jest.Spied<
+      typeof SecuritySourceDefaultValues.addDefaultSecuritySources
+    > = jest
+      .spyOn(SecuritySourceDefaultValues, "addDefaultSecuritySources")
+      .mockResolvedValue(undefined as never);
     const reseller: Reseller = new Reseller();
     reseller.enableTelemetryFeatures = true;
     getJestSpyOn(ResellerService, "findOneById").mockResolvedValue(

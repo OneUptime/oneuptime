@@ -993,10 +993,9 @@ describe.each([
     });
 
     test("saving one as it is reads none of its attachments: it signs the same people in; turning it on reads them", async () => {
-      const attachmentReads: jest.SpyInstance = getJestSpyOn(
-        GlobalProviderAttachmentRows,
-        "read",
-      );
+      const attachmentReads: jest.Spied<
+        typeof GlobalProviderAttachmentRows.read
+      > = jest.spyOn(GlobalProviderAttachmentRows, "read");
 
       await expect(
         updateProvider(kind, {
@@ -1789,10 +1788,9 @@ describe.each([
       kind.attachmentTable().rows = [
         attachmentRow(kind, ATTACHED_TO_ACME, ACME),
       ];
-      const attachmentReads: jest.SpyInstance = getJestSpyOn(
-        GlobalProviderAttachmentRows,
-        "read",
-      );
+      const attachmentReads: jest.Spied<
+        typeof GlobalProviderAttachmentRows.read
+      > = jest.spyOn(GlobalProviderAttachmentRows, "read");
 
       await expect(
         updateAttachment(kind, ATTACHED_TO_ACME, { isEnabled: true }),

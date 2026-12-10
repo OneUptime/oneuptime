@@ -12,7 +12,6 @@ import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/Database
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import { mockRouter } from "./Helpers";
-import { getJestSpyOn } from "../../Spy";
 import {
   afterEach,
   beforeAll,
@@ -134,10 +133,10 @@ describe("the monitor group's monitoring routes", () => {
   });
 
   it("monitoring-summary answers the group's counts, read as the caller", async () => {
-    const summary: jest.SpyInstance = getJestSpyOn(
-      MonitorGroupService,
-      "getMonitoringSummary",
-    ).mockResolvedValue({ monitorCount: 4, monitoringOffCount: 1 } as never);
+    const summary: jest.Spied<typeof MonitorGroupService.getMonitoringSummary> =
+      jest
+        .spyOn(MonitorGroupService, "getMonitoringSummary")
+        .mockResolvedValue({ monitorCount: 4, monitoringOffCount: 1 } as never);
 
     const answer: Answer = await ask(
       "/monitor-group/monitoring-summary/:monitorGroupId",
@@ -155,14 +154,15 @@ describe("the monitor group's monitoring routes", () => {
   ])(
     "%s turns every monitor of the group, as the caller, and answers what changed",
     async (route: string, isMonitoringOn: boolean) => {
-      const turn: jest.SpyInstance = getJestSpyOn(
-        MonitorGroupService,
-        "setMonitoringForMonitorsInGroup",
-      ).mockResolvedValue({
-        monitorCount: 4,
-        monitoringOffCount: isMonitoringOn ? 0 : 4,
-        changedCount: 3,
-      } as never);
+      const turn: jest.Spied<
+        typeof MonitorGroupService.setMonitoringForMonitorsInGroup
+      > = jest
+        .spyOn(MonitorGroupService, "setMonitoringForMonitorsInGroup")
+        .mockResolvedValue({
+          monitorCount: 4,
+          monitoringOffCount: isMonitoringOn ? 0 : 4,
+          changedCount: 3,
+        } as never);
 
       const answer: Answer = await ask(route, GROUP_ID);
 
@@ -199,10 +199,8 @@ describe("the monitor group's monitoring routes", () => {
   });
 
   it("no group id is a bad request, before anything is read", async () => {
-    const summary: jest.SpyInstance = getJestSpyOn(
-      MonitorGroupService,
-      "getMonitoringSummary",
-    );
+    const summary: jest.Spied<typeof MonitorGroupService.getMonitoringSummary> =
+      jest.spyOn(MonitorGroupService, "getMonitoringSummary");
 
     const answer: Answer = await ask(
       "/monitor-group/monitoring-summary/:monitorGroupId",

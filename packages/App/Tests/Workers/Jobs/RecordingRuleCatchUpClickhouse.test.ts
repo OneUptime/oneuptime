@@ -135,6 +135,7 @@ import SpanService from "Common/Server/Services/SpanService";
 import MetricRecordingRuleService from "Common/Server/Services/MetricRecordingRuleService";
 import TraceRecordingRuleService from "Common/Server/Services/TraceRecordingRuleService";
 import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
+import type DatabaseService from "Common/Server/Services/DatabaseService";
 import logger from "Common/Server/Utils/Logger";
 import "../../../FeatureSet/Workers/Jobs/Metrics/ComputeRecordingRules";
 import "../../../FeatureSet/Workers/Jobs/Traces/ComputeTraceRecordingRules";
@@ -411,9 +412,14 @@ function connectionOf(service: ConnectedService): ServiceConnection {
   };
 }
 
+// A recording rule service of either kind, as the jobs call it.
+type RuleService = DatabaseService<MetricRecordingRule | TraceRecordingRule>;
+
 interface RuleServiceMock {
-  findBy: jest.Mock;
-  compareAndSetColumnsByIdWithoutHooks: jest.Mock;
+  findBy: jest.MockedFunction<RuleService["findBy"]>;
+  compareAndSetColumnsByIdWithoutHooks: jest.MockedFunction<
+    RuleService["compareAndSetColumnsByIdWithoutHooks"]
+  >;
 }
 
 interface Kind {
@@ -658,9 +664,9 @@ integration(
     beforeEach(() => {
       mockedLogger.error.mockClear();
       mockedLogger.warn.mockClear();
-      (
-        TelemetryUtil as unknown as { indexMetricNameServiceNameMap: jest.Mock }
-      ).indexMetricNameServiceNameMap.mockResolvedValue(undefined);
+      jest
+        .mocked(TelemetryUtil.indexMetricNameServiceNameMap)
+        .mockResolvedValue(undefined);
     });
 
     afterAll(async (): Promise<void> => {
