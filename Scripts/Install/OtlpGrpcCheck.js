@@ -49,6 +49,10 @@ const GRPC_STATUS_NAMES = {
 };
 const DOCS_URL =
   "https://oneuptime.com/docs/installation/docker-compose#send-otlp-over-grpc";
+const KUBERNETES_DOCS_SECTION = "Send OTLP over gRPC";
+const KUBERNETES_DOCS_REF = `See "${KUBERNETES_DOCS_SECTION}" in the chart's docs/configuration.md.`;
+const KUBERNETES_PORT_NAME = "otlp-grpc";
+const EXTERNAL_HOST_PATTERN = /^([0-9A-Fa-f:]+|[A-Za-z0-9.-]+)$/;
 
 const isOff = (value) => {
   return ["off", "false", "no", "0"].includes(
@@ -56,6 +60,107 @@ const isOff = (value) => {
       .replace(/\s/g, "")
       .toLowerCase(),
   );
+};
+
+/*
+ * Pure: where the gateway's OTLP over gRPC port is on a Kubernetes
+ * <release>-nginx Service JSON object: { port, externalAddress }, or null
+ * when the Service has no otlp-grpc port (nginx.ports.otlpGrpc: null).
+ * externalAddress is the first LoadBalancer IP/hostname or externalIP, or
+ * null when the Service has none.
+ */
+const kubernetesOtlpGrpcServiceOf = (service) => {
+  if (!service || typeof service !== "object" || !service.spec) {
+    return null;
+  }
+
+  const ports = Array.isArray(service.spec.ports) ? service.spec.ports : [];
+  const entry = ports.find((item) => {
+    return item && item.name === KUBERNETES_PORT_NAME;
+  });
+
+  if (!entry) {
+    return null;
+  }
+
+  const portText = String(entry.port === undefined ? "" : entry.port).trim();
+
+  if (
+    !PORT_NUMBER.test(portText) ||
+    Number(portText) === 0 ||
+    Number(portText) > 65535
+  ) {
+    return null;
+  }
+
+  const ingress =
+    service.status &&
+    service.status.loadBalancer &&
+    Array.isArray(service.status.loadBalancer.ingress)
+      ? service.status.loadBalancer.ingress
+      : [];
+  const externalIps = Array.isArray(service.spec.externalIPs)
+    ? service.spec.externalIPs
+    : [];
+  const candidates = [];
+
+  for (const item of ingress) {
+    if (item && typeof item.ip === "string" && item.ip.trim()) {
+      candidates.push(item.ip.trim());
+    }
+
+    if (item && typeof item.hostname === "string" && item.hostname.trim()) {
+      candidates.push(item.hostname.trim());
+    }
+  }
+
+  for (const ip of externalIps) {
+    if (typeof ip === "string" && ip.trim()) {
+      candidates.push(ip.trim());
+    }
+  }
+
+  const externalAddress =
+    candidates.find((value) => {
+      return EXTERNAL_HOST_PATTERN.test(value);
+    }) || null;
+
+  return {
+    port: Number(portText),
+    externalAddress: externalAddress,
+  };
+};
+
+/*
+ * Pure: NGINX_PROXY_PROTOCOL and NGINX_HTTP2 from a Kubernetes nginx Pod
+ * or Deployment JSON object: { proxyProtocol, http2Off }. Kubernetes keeps
+ * the last entry when an env var appears more than once (extraEnv).
+ */
+const kubernetesOtlpGrpcEnvOf = (workload) => {
+  const containers =
+    workload &&
+    workload.spec &&
+    workload.spec.template &&
+    workload.spec.template.spec &&
+    Array.isArray(workload.spec.template.spec.containers)
+      ? workload.spec.template.spec.containers
+      : workload && workload.spec && Array.isArray(workload.spec.containers)
+        ? workload.spec.containers
+        : [];
+  const values = {};
+
+  for (const container of containers) {
+    for (const variable of (container && container.env) || []) {
+      if (variable && typeof variable.value === "string") {
+        values[variable.name] = variable.value;
+      }
+    }
+  }
+
+  return {
+    proxyProtocol: String(values.NGINX_PROXY_PROTOCOL || "").trim() === "true",
+    http2Off: isOff(values.NGINX_HTTP2),
+  };
 };
 
 /*
@@ -285,11 +390,206 @@ const otlpGrpcFindings = (settings, answer) => {
   ];
 };
 
+/*
+ * Pure: Kubernetes findings for the <release>-nginx Service's otlp-grpc port
+ * (nginx.ports.otlpGrpc, #13104), asked from inside the app pod: the same
+ * ids as Docker Compose (otlpGrpcFindings), none when the port is closed.
+ * given: { service, address, port, namespace, release, kubectl, http2Off,
+ * proxyProtocol }.
+ */
+const kubernetesOtlpGrpcFindings = (given, answer) => {
+  const port = given && Number(given.port);
+
+  if (!given || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return [];
+  }
+
+  const release = given.release || "oneuptime";
+  const namespace = given.namespace || "oneuptime";
+  const service = given.service || `${release}-nginx`;
+  const address = given.address || service;
+  const kubectl = given.kubectl || "kubectl";
+  const http2Off = Boolean(given.http2Off);
+  const proxyProtocol = Boolean(given.proxyProtocol);
+  const where = describeTarget({ address: address, port: port });
+  const nginxPods = `${kubectl} -n ${namespace} get pods -l app=${release}-nginx`;
+  const nginxLogs = `${kubectl} -n ${namespace} logs deploy/${release}-nginx --tail=200`;
+  const appLogs = `${kubectl} -n ${namespace} logs deploy/${release}-app --tail=200`;
+  const closePort = `To close the port instead, set nginx.ports.otlpGrpc: null in your Helm values and run helm upgrade. ${KUBERNETES_DOCS_REF}`;
+
+  if (answer && answer.grpcStatus !== null && answer.grpcStatus !== undefined) {
+    return [
+      {
+        id: "otlp-grpc-answers",
+        component: "nginx",
+        level: "ok",
+        message: `OneUptime takes OTLP over gRPC without TLS at ${where} (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status ${grpcStatusOf(answer.grpcStatus)}.`,
+        fix: null,
+        details: [],
+      },
+    ];
+  }
+
+  if (http2Off) {
+    return [
+      {
+        id: "otlp-grpc-http2-off",
+        component: "nginx",
+        level: "warn",
+        message: `The Service ${service} publishes OTLP over gRPC at ${where} (nginx.ports.otlpGrpc), but nginx.http2: false (NGINX_HTTP2=off) turns HTTP/2 off there, and gRPC runs over HTTP/2 only: exporters that send OTLP over gRPC get nothing through.`,
+        fix: `Remove nginx.http2: false from your Helm values once you have upgraded past the nginx issue it was set for, then run helm upgrade. ${closePort}`,
+        details: [],
+      },
+    ];
+  }
+
+  if (answer && answer.httpStatus) {
+    const ingestDown = [502, 503, 504].includes(answer.httpStatus);
+
+    if (ingestDown) {
+      return [
+        {
+          id: "otlp-grpc-ingest-down",
+          component: "nginx",
+          level: "warn",
+          message: `The gateway answers OTLP over gRPC at ${where} (nginx.ports.otlpGrpc), but the telemetry ingest behind it does not (HTTP ${answer.httpStatus}): telemetry sent over gRPC is lost.`,
+          fix: `Check that the app or ingest pods are running (${kubectl} -n ${namespace} get pods -l appname=oneuptime), and read their logs for the reason: ${appLogs}.`,
+          details: [],
+        },
+      ];
+    }
+
+    return [
+      {
+        id: "otlp-grpc-port-taken",
+        component: "nginx",
+        level: "warn",
+        message: `Something answers at ${where} (nginx.ports.otlpGrpc) with HTTP ${answer.httpStatus} and no grpc-status, so it is not OneUptime's OTLP over gRPC port: exporters that send there get nothing through.`,
+        fix: `Check the gateway pods and image (${nginxPods}; ${nginxLogs}), as an older gateway image does not serve OTLP over gRPC on port 4317. ${closePort}`,
+        details: [],
+      },
+    ];
+  }
+
+  const error = (answer && answer.error) || "no answer";
+  const proxyNote = proxyProtocol
+    ? ` The gateway expects the PROXY protocol (nginx.proxyProtocol.enabled); if nginx was not reloaded after turning it on or off, restart deploy/${release}-nginx.`
+    : "";
+
+  return [
+    {
+      id: "otlp-grpc-unreachable",
+      component: "nginx",
+      level: "warn",
+      message: `Nothing answers OTLP over gRPC at ${where}, which the Service ${service} publishes as nginx.ports.otlpGrpc (${error}): exporters that send OTLP over gRPC get nothing through.`,
+      fix: `Check that the gateway pods are running and on the chart's image (${nginxPods}; ${nginxLogs}), and that no NetworkPolicy blocks the app pod from reaching ${service} on port ${port}.${proxyNote} ${closePort}`,
+      details: [],
+    },
+  ];
+};
+
+/*
+ * Pure: Kubernetes findings for a second request from this computer to the
+ * <release>-nginx Service's external address (#13104), showing whether OTLP
+ * over gRPC exporters outside the cluster get through.
+ * given: { service, address, port, namespace, release, kubectl,
+ * proxyProtocol }.
+ */
+const kubernetesOtlpGrpcFromHereFindings = (given, answer) => {
+  const port = given && Number(given.port);
+  const address = String((given && given.address) || "").trim();
+
+  if (
+    !given ||
+    !address ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  ) {
+    return [];
+  }
+
+  const release = given.release || "oneuptime";
+  const namespace = given.namespace || "oneuptime";
+  const service = given.service || `${release}-nginx`;
+  const kubectl = given.kubectl || "kubectl";
+  const proxyProtocol = Boolean(given.proxyProtocol);
+  const where = describeTarget({ address: address, port: port });
+
+  if (answer && answer.grpcStatus !== null && answer.grpcStatus !== undefined) {
+    return [
+      {
+        id: "otlp-grpc-answers-from-here",
+        component: "nginx",
+        level: "ok",
+        message: `From this computer, OTLP over gRPC without TLS answers at ${where} (${service}): grpc-status ${grpcStatusOf(answer.grpcStatus)}.`,
+        fix: null,
+        details: [],
+      },
+    ];
+  }
+
+  if (answer && answer.httpStatus) {
+    const ingestDown = [502, 503, 504].includes(answer.httpStatus);
+
+    if (ingestDown) {
+      return [
+        {
+          id: "otlp-grpc-ingest-down-from-here",
+          component: "nginx",
+          level: "warn",
+          message: `From this computer, ${where} (${service}) answers OTLP over gRPC, but the telemetry ingest behind it does not (HTTP ${answer.httpStatus}): exporters outside the cluster get nothing through.`,
+          fix: `Check that the app or ingest pods are running (${kubectl} -n ${namespace} get pods -l appname=oneuptime), and read their logs for the reason: ${kubectl} -n ${namespace} logs deploy/${release}-app --tail=200.`,
+          details: [],
+        },
+      ];
+    }
+
+    return [
+      {
+        id: "otlp-grpc-port-taken-from-here",
+        component: "nginx",
+        level: "warn",
+        message: `From this computer, something answers at ${where} (${service}) with HTTP ${answer.httpStatus} and no grpc-status, so it is not OneUptime's OTLP over gRPC port: exporters outside the cluster get nothing through.`,
+        fix: `Check that the load balancer for ${service} passes TCP or HTTP/2 (h2c) on port ${port} straight through to the gateway without downgrading it to HTTP/1.1. ${KUBERNETES_DOCS_REF}`,
+        details: [],
+      },
+    ];
+  }
+
+  const error = (answer && answer.error) || "no answer";
+  const proxyNote = proxyProtocol
+    ? ` With nginx.proxyProtocol.enabled, also check that the load balancer sends the PROXY protocol on port ${port}, or the gateway drops the connection.`
+    : "";
+
+  return [
+    {
+      id: "otlp-grpc-unreachable-from-here",
+      component: "nginx",
+      level: "warn",
+      message: `From this computer, nothing answers OTLP over gRPC at ${where} (${service}, ${error}): exporters outside the cluster get nothing through.`,
+      fix: `Check that the load balancer and firewall for ${service} accept connections on port ${port} from outside the cluster.${proxyNote} If exporters only send from inside the cluster or through an Ingress or Gateway, set nginx.ports.otlpGrpc: null or nginx.service.type: ClusterIP in your Helm values and run helm upgrade.`,
+      details: [],
+    },
+  ];
+};
+
 module.exports = {
+  ASK_TIMEOUT_MS,
   DOCS_URL,
+  KUBERNETES_DOCS_REF,
+  KUBERNETES_PORT_NAME,
+  PROXY_PROTOCOL_HEADER,
   SETTING,
   TRACE_EXPORT_PATH,
   askOtlpGrpc,
+  describeTarget,
+  grpcStatusOf,
+  isOff,
+  kubernetesOtlpGrpcEnvOf,
+  kubernetesOtlpGrpcFindings,
+  kubernetesOtlpGrpcFromHereFindings,
+  kubernetesOtlpGrpcServiceOf,
   otlpGrpcFindings,
   otlpGrpcTargetOf,
 };
