@@ -401,3 +401,143 @@ tests:
       - equal:
           path: spec.template.spec.restartPolicy
           value: Never
+
+  # Under gitops: argocd, the hook also runs the database move-state checks that
+  # database-layout-guard.yaml runs with lookup under helm upgrade (#13035).
+  - it: with CloudNativePG on and no migrateFrom, refuses to finish on a copying or abandoned cluster with the guard's words
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      postgresOperator.cnpg.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state clusters\.postgresql\.cnpg\.io 'ou-postgresql-cnpg'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: >-
+            copying\) fail 'postgresOperator\.cnpg\.migrateFrom is empty, but the copy of this install'"'"'s Postgres data into the CloudNativePG cluster ou-postgresql-cnpg did not finish, so it may miss some of it\. Set postgresOperator\.cnpg\.migrateFrom: standalone and migrateStep: cutover again to finish the copy, then remove them\. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade\.' ;;
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: >-
+            abandoned\) fail 'postgresOperator\.cnpg\.migrateFrom is empty, but OneUptime went back to the built-in PostgreSQL after its data was copied into the CloudNativePG cluster ou-postgresql-cnpg, so that cluster misses what OneUptime wrote since\. Move the data again: delete that cluster once nothing in it is needed \(kubectl delete cluster ou-postgresql-cnpg -n oneuptime\), then set postgresOperator\.cnpg\.migrateFrom: standalone\. Once the data is moved, or to start with an empty database on purpose, set allowDatabaseLayoutChange: true for that one upgrade\.' ;;
+
+  - it: while a CloudNativePG move is on step 1, refuses going back once the cutover finished
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Role
+        contains:
+          path: rules
+          content:
+            apiGroups: ["postgresql.cnpg.io"]
+            resources: ["clusters"]
+            resourceNames:
+              - ou-postgresql-cnpg
+            verbs: ["get"]
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state clusters\.postgresql\.cnpg\.io 'ou-postgresql-cnpg'
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: >-
+            fail 'postgresOperator\.cnpg\.migrateStep is empty, but the cutover already copied this install'"'"'s Postgres data into the CloudNativePG cluster ou-postgresql-cnpg, and OneUptime may have written there since\. This upgrade would point OneUptime back at the built-in PostgreSQL, which misses all of that\. Keep migrateStep: cutover, or remove migrateFrom as well to finish the move\. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade\.'
+
+  - it: during a CloudNativePG cutover, leaves the move-state check to the cutover Job
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: The cutover Job \(templates/postgresql-cnpg-move\.yaml\) checks the cluster's move state before this hook runs\.
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state clusters\.postgresql\.cnpg\.io
+
+  - it: while an Altinity move is on step 1, refuses going back once the cutover finished
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Role
+        contains:
+          path: rules
+          content:
+            apiGroups: ["clickhouse.altinity.com"]
+            resources: ["clickhouseinstallations"]
+            resourceNames:
+              - ou-clickhouse-altinity
+            verbs: ["get"]
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state clickhouseinstallations\.clickhouse\.altinity\.com 'ou-clickhouse-altinity'
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: >-
+            fail 'clickhouseOperator\.altinity\.migrateStep is empty, but the cutover already switched OneUptime to the ClickHouseInstallation ou-clickhouse-altinity, and it has written telemetry there since\. This upgrade would point OneUptime back at the built-in ClickHouse, which misses all of that\. Keep migrateStep: cutover, or remove migrateFrom as well to finish the switch\. To go back anyway, set allowDatabaseLayoutChange: true for that one upgrade\.'
+
+  - it: during an Altinity cutover, leaves the switch to the cutover Job
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      clickhouseOperator.altinity.migrateStep: cutover
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: The cutover Job \(templates/clickhouse-altinity-move\.yaml\) handles the switch before this hook runs\.
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state clickhouseinstallations\.clickhouse\.altinity\.com
+
+  - it: with allowDatabaseLayoutChange on step 1, skips the move-state checks so going back after a cutover is allowed
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.migrateFrom: standalone
+      allowDatabaseLayoutChange: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: move_state|api-resources

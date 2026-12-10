@@ -213,6 +213,33 @@ describe("a finding's fix", () => {
     ).not.toBeInTheDocument();
   });
 
+  test("the fix OneUptime runs itself is on the row, outside How to fix (#13560)", async () => {
+    await renderIn(
+      <FindingRow
+        finding={{
+          ...findingWith(
+            InstallationHealthFindingId.ClickhouseDisk,
+            InstallationHealthActionKind.EnableClickhousePruning,
+          ),
+          fix: "Give the disk more space.",
+        }}
+      />,
+    );
+
+    const action: HTMLElement = screen.getByRole("button", {
+      name: "Turn On Automatic Pruning",
+    });
+    const fold: HTMLElement = screen.getByTestId(
+      "installation-health-finding-fold",
+    );
+
+    // Folded, the one step OneUptime takes itself is still there to press.
+    expect(fold).not.toBeVisible();
+    expect(fold).toHaveTextContent("Give the disk more space.");
+    expect(action).toBeVisible();
+    expect(fold).not.toContainElement(action);
+  });
+
   test("Turn On Automatic Pruning opens the pruning policy at 90% and 80% with its warning, and turns it on only once saved", async () => {
     answerAction({
       kind: "enable-clickhouse-pruning",

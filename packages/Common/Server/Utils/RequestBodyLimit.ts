@@ -320,6 +320,7 @@ export const PROBE_COLLECTION_PATHS: ReadonlyArray<string> = [
   "/probe/openstack/collection",
   "/probe/xcp-ng/collection",
   "/probe/storage-array/collection",
+  "/probe/host/collection",
 ];
 
 export const LARGE_REQUEST_BODY_ROUTES: ReadonlyArray<RequestBodyRoute> = [

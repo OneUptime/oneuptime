@@ -905,6 +905,8 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 एक ग्लोबल प्रोब इंटरनेट तक पहुँचा और फिर उसकी पहुँच टूट गई। शुरू होने पर, और हर दस मिनट में, वह अपनी प्रॉक्सी सेटिंग्स के ज़रिए HTTPS पर जानी-मानी साइटों से संपर्क करता है, और निष्कर्ष में बताए समय से वह उनमें से किसी तक नहीं पहुँचा है। जब तक वह उन तक फिर से नहीं पहुँचता, वह सार्वजनिक पतों की अपनी विफल जाँचों के परिणाम रोके रखता है, ताकि उनके मॉनिटर हर एक के लिए घटना खोलने के बजाय अपनी स्थिति बनाए रखें, और वह निजी पतों की अपनी जाँचें अब भी रिपोर्ट करता है। **मॉनिटर का परीक्षण करें** का रन कभी रोका नहीं जाता। प्रोब का इंटरनेट तक जाने का रास्ता फिर से बहाल करें: उसके फ़ायरवॉल नियम, उसकी प्रॉक्सी (`HTTP_PROXY`, `HTTPS_PROXY`), उसका DNS रिज़ॉल्वर और उसका NAT गेटवे। जो प्रोब शुरू होने के बाद से इन साइटों तक नहीं पहुँचा है, उसे एयर-गैप्ड माना जाता है, और वह अपनी विफल जाँचें पहले की तरह रिपोर्ट करता है। आपका खुद चलाया प्रोब `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` के साथ उन सभी को रिपोर्ट करता है।
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 प्रोब का लॉग बताता है कि उसकी पहुँच कब टूटी, क्यों, और वह फिर से इंटरनेट तक कब पहुँचा:
 
 :::tabs

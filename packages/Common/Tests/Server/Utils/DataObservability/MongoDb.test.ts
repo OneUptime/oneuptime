@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { Decimal128, Long, MongoClient, ObjectId } from "mongodb";
+import os from "os";
 import {
   isMongoSystemDatabase,
   readMongoUri,
@@ -731,6 +732,42 @@ describe("collecting a MongoDB deployment", () => {
       { checkId: "average", values: [], error: null },
     ]);
     expect(closed).toBe(true);
+  });
+
+  test("the client names OneUptime and its driver in the handshake, under Jest too", async () => {
+    /*
+     * The driver (7.6 and later) loads Node's os module with a dynamic
+     * import(), which fails where modules run in a VM context without
+     * --experimental-vm-modules, as Jest's do. It then sends an empty
+     * handshake document, and the server refuses the connection: "Missing
+     * required sub-document 'driver' in the client metadata document". So
+     * the collector hands the driver Node's os itself. This reads the
+     * document the driver would send, from its own (internal) options.
+     */
+    let handshake: JSONObject = {};
+
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockImplementation(async function (this: MongoClient) {
+        handshake = await (
+          this as unknown as { options: { metadata: Promise<JSONObject> } }
+        ).options.metadata;
+
+        throw new Error("no server answered");
+      });
+
+    await expect(
+      collectTableHealth(
+        { engine: "mongodb", connectionString: URI },
+        { maxTables: 10, maxColumns: 10, exclusions: [] },
+      ),
+    ).rejects.toThrow("no server answered");
+
+    expect(handshake).toMatchObject({
+      application: { name: "OneUptime Data Observability" },
+      driver: { name: "nodejs", version: expect.any(String) },
+      os: { type: os.type() },
+    });
   });
 });
 

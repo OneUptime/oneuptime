@@ -8,8 +8,8 @@ import UpdateBy from "../../../../Server/Types/Database/UpdateBy";
 import HostCollectionRules, {
   HostCollectionWriteChange,
 } from "../../../../Server/Utils/HostCollection/HostCollectionRules";
-import ColumnAccessControl from "../../../../Types/Database/AccessControl/ColumnAccessControl";
-import TableColumn from "../../../../Types/Database/TableColumn";
+import { ColumnAccessControl } from "../../../../Types/BaseDatabase/AccessControl";
+import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import HostCollectionMethod from "../../../../Types/HostCollection/HostCollectionMethod";
 import HostCollectionProtocol from "../../../../Types/HostCollection/HostCollectionProtocol";
 import HostCollectionStatus from "../../../../Types/HostCollection/HostCollectionStatus";
@@ -56,7 +56,8 @@ describe("HostCollectionRules and write-only secret metadata", () => {
         expect(acl).not.toBeNull();
         expect(acl?.read).toEqual([]);
 
-        const meta: TableColumn | null = model.getTableColumnMetadata(col);
+        const meta: TableColumnMetadata | null =
+          model.getTableColumnMetadata(col);
         expect(meta).not.toBeNull();
         expect(meta?.encrypted).toBe(true);
       }
@@ -158,6 +159,8 @@ describe("HostCollectionRules and write-only secret metadata", () => {
       data: {
         collectionAddress: "10.0.1.99",
       },
+      limit: 1,
+      skip: 0,
       props: { tenantId: projectId },
     };
 
@@ -199,6 +202,8 @@ describe("HostCollectionRules and write-only secret metadata", () => {
           data: {
             collectionMethod: HostCollectionMethod.Collector,
           },
+          limit: 1,
+          skip: 0,
           props: { tenantId: projectId },
         },
         savedHosts: [

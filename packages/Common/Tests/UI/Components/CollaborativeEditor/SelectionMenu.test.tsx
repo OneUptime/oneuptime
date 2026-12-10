@@ -454,3 +454,107 @@ describe("an Escape that is not the menu's", () => {
     expect(toolbar()).toBeInTheDocument();
   });
 });
+
+/*
+ * The menu is the page's, under whatever stands in front of the page
+ * (#13598): the words can stay selected while a dialog opens - its focus on
+ * a button leaves the selection where it was - and the menu, drawn on the
+ * layer every popup is, was left over the dialog.
+ */
+describe("a dialog or a menu in front of the postmortem", () => {
+  // A dialog opening over the page, its first button taking the focus.
+  async function openDialog(): Promise<HTMLElement> {
+    const dialog: HTMLElement = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    const close: HTMLButtonElement = document.createElement("button");
+    close.textContent = "Close";
+    dialog.appendChild(close);
+    document.body.appendChild(dialog);
+
+    await act(async () => {
+      close.focus();
+      fireEvent.focusIn(close);
+    });
+
+    return dialog;
+  }
+
+  test("hides the menu while it is open, the words still selected, and it comes back as the dialog closes", async () => {
+    const editor: Editor = openEditor();
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+    expect(toolbar()).toBeInTheDocument();
+
+    const dialog: HTMLElement = await openDialog();
+
+    expect(toolbar()).toBeNull();
+    expect(editor.state.selection.empty).toBe(false);
+
+    // Closed, the focus given back to the postmortem.
+    dialog.remove();
+    await act(async () => {
+      fireEvent.focusIn(editor.view.dom);
+    });
+
+    expect(toolbar()).toBeInTheDocument();
+  });
+
+  test("a menu open over the page hides it too", async () => {
+    const editor: Editor = openEditor();
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+
+    const menu: HTMLElement = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+
+    await act(async () => {
+      fireEvent.focusIn(menu);
+    });
+
+    expect(toolbar()).toBeNull();
+  });
+
+  test("the link's address is not drawn over a dialog either", async () => {
+    const editor: Editor = openEditor();
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /link/i }));
+    });
+
+    expect(linkAddress()).toBeInTheDocument();
+
+    await openDialog();
+
+    expect(linkAddress()).toBeNull();
+  });
+
+  test("a postmortem inside the frontmost dialog keeps its menu", async () => {
+    const dialog: HTMLElement = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+
+    const element: HTMLElement = document.createElement("div");
+    dialog.appendChild(element);
+
+    const editor: Editor = new Editor({
+      element: element,
+      extensions: buildCollaborativeEditorExtensions({
+        document: createYDocFromMarkdown(WORDS),
+      }),
+    });
+
+    editors.push(editor);
+    renderMenu(editor);
+
+    await select(editor, 1, 9);
+
+    expect(toolbar()).toBeInTheDocument();
+  });
+});

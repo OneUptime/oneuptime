@@ -1493,6 +1493,9 @@ services:
       # lets monitors from every project on the instance reach private
       # addresses through them. Off by default; see config.example.env.
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
+      # Empty keeps the probe's own default (true): see config.example.env.
+      PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_1_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays
       # public-only. The Helm chart passes billing.enabled the same way.
@@ -1599,6 +1602,9 @@ services:
       # lets monitors from every project on the instance reach private
       # addresses through them. Off by default; see config.example.env.
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
+      # Empty keeps the probe's own default (true): see config.example.env.
+      PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_2_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays
       # public-only. The Helm chart passes billing.enabled the same way.

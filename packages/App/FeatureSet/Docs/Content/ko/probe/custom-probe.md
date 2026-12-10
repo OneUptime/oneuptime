@@ -450,6 +450,8 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false`로 설정하면 프로브가 기록하는 경고와 오류, OneUptime에 연결하지 못한 시각, 시작 설정을 체크인할 때 하나도 보내지 않으며, 이것들은 프로브 자체 로그에만 남습니다. [체크인할 때 프로브가 보내는 것](#체크인할-때-프로브가-보내는-것)을 참조하세요. |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### 네트워크 검색
 
 | 변수 | 기본값 | 하는 일 |
@@ -564,6 +566,8 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 - OneUptime Cloud의 프로브처럼, 사이트에 다시 연결될 때까지 공개 주소에 대한 실패한 검사의 결과를 보류하므로 모니터가 한꺼번에 모두 다운되지 않고 상태를 유지합니다. 실패한 검사는 사이트에 다시 요청하므로 첫 실패부터 보류가 시작됩니다. 사설 주소(RFC 1918, CGNAT, IPv6 고유 로컬 주소, 단일 레이블 이름, `.local`이나 `.internal`로 끝나는 이름, 그런 주소로 확인되는 이름)에 대한 검사는 계속 보고되며, 모든 모니터 테스트 실행도 마찬가지입니다.
 
 모든 실패한 검사를 그대로 보고하려면 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하세요. 에어갭 네트워크의 프로브처럼 시작한 뒤로 이 사이트 중 어디에도 연결된 적이 없는 프로브는 결과를 보류하지 않으며, 늘 그랬듯이 모든 검사를 보고합니다.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 여러 프로브가 같은 모니터를 검사하면, OneUptime은 다른 프로브가 통과시키는 검사에서 실패하는 프로브도 지목합니다. 지난 10분 동안 다른 프로브가 정상으로 본 모니터 10개 이상에 대한 검사 중 80% 넘게 실패하는 경우입니다. OneUptime 상태가 이를 알려 주며, 사용자 지정 프로브의 페이지는 **다른 프로브** 아래에 알려 줍니다.
 

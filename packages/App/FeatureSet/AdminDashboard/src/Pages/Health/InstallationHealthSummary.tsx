@@ -9,6 +9,7 @@ import {
   formatHistoryMoment,
   readFindingsHistory,
 } from "./FindingsHistoryData";
+import HealthVerdictBand, { HealthVerdictTone } from "./HealthVerdictBand";
 import HistoryPeriodRow from "./HistoryPeriodRow";
 import { ChangedShortlyBefore } from "./InstanceChangeWords";
 import { InstallationHealthFindingsState } from "../../Utils/InstallationHealthFindings";
@@ -63,12 +64,12 @@ import { InstallationHealthHostChecksLine } from "Common/Types/InstallationHealt
 import { JSONObject } from "Common/Types/JSON";
 import {
   composedValue,
+  formatList,
   TemplateValues,
   translationKey,
 } from "Common/Types/Translator";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Card from "Common/UI/Components/Card/Card";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ErrorMessageText from "Common/UI/Components/ErrorMessage/ErrorMessageText";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
@@ -84,6 +85,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useState,
 } from "react";
@@ -113,6 +115,12 @@ import React, {
  * days, and what cleared in the last 24 hours, so a finding that came and
  * went overnight is still on the page in the morning.
  *
+ * The verdict opens the card, in a band of its colour (#13559,
+ * HealthVerdictBand): red while something needs fixing, amber while
+ * something is to watch or a check could not run, green when all is
+ * well, grey before the first answer or when none came. The doctor's
+ * command is at the foot of the page (InstallationHealthDoctorLine).
+ *
  * Beside the server's findings, the ones only this browser can make
  * (BrowserHealthFindings): where the page was opened, against HOST and
  * HTTP_PROTOCOL (#12777), and, on the Health page, whether live updates
@@ -131,10 +139,13 @@ export const INSTALLATION_HEALTH_COPY: {
   loadFailed: string;
   readTheGuide: string;
   recheck: string;
+  tryAgain: string;
   checkedAt: string;
   needFixing: { one: string; other: string };
   toWatch: { one: string; other: string };
+  worthKnowing: string;
 } = {
+  // The card's name, said by a screen reader: its band says the verdict (#13559).
   title: translationKey("What needs attention"),
   description: translationKey(
     "Checked every 5 minutes, worst first. On the server, npm run doctor also checks the containers, the address and the certificate.",
@@ -148,16 +159,20 @@ export const INSTALLATION_HEALTH_COPY: {
   loadFailed: translationKey("What needs attention could not be read."),
   readTheGuide: translationKey("Read the guide"),
   recheck: translationKey("Re-check"),
+  // Reads it again, when the answer could not be read.
+  tryAgain: translationKey("Try again"),
   checkedAt: translationKey("Checked {{time}}"),
   /*
-   * The verdict, the card's first line when something is listed (#12795):
-   * "2 need fixing · 1 to watch".
+   * The verdict, the band's headline when something is listed (#12795,
+   * #13559): "2 need fixing · 1 to watch".
    */
   needFixing: {
     one: "{{count}} needs fixing",
     other: "{{count}} need fixing",
   },
   toWatch: { one: "{{count}} to watch", other: "{{count}} to watch" },
+  // What is worth knowing and needs no fixing, apart under the problems (#13560).
+  worthKnowing: translationKey("Worth knowing"),
 };
 
 /*
@@ -211,6 +226,31 @@ export const getInstallationHealthDescription: (
       })
     : INSTALLATION_HEALTH_COPY.description;
 };
+
+/*
+ * How What needs attention is checked, and the command that checks the
+ * server from its shell (#12793): a hint for a day the Admin Dashboard
+ * will not open, so at the foot of the page, under everything that says
+ * how this server is doing (#13559). The command is drawn as one, with a
+ * copy button (#7539), in the reader's language around it.
+ */
+export const InstallationHealthDoctorLine: FunctionComponent =
+  (): ReactElement => {
+    const translator: Translator = useTranslator();
+
+    return (
+      <p
+        className="break-words text-sm text-gray-500"
+        data-testid="installation-health-description"
+      >
+        <WhereToLookWords
+          text={translator.translateTemplate(
+            getInstallationHealthDescription(getPageServerInstallKind()),
+          )}
+        />
+      </p>
+    );
+  };
 
 /*
  * The card's state: still loading, the answer, or a read that failed, with
@@ -364,6 +404,20 @@ export const getFindingRowHistory: (data: {
   };
 };
 
+/*
+ * The words of a finding's fold (#13560). A finding reads as one sentence,
+ * what is wrong; its fix and all else the row knows wait behind one
+ * control. Worth knowing (Info) needs no fixing, so its fold says what to
+ * do instead.
+ */
+export const FINDING_ROW_COPY: {
+  howToFix: string;
+  whatToDo: string;
+} = {
+  howToFix: translationKey("How to fix"),
+  whatToDo: translationKey("What to do"),
+};
+
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
@@ -372,10 +426,16 @@ export const FindingRow: FunctionComponent<{
    * or discarded (#12933), its fix run (#12802) - so the card checks again.
    */
   onActed?: (() => void) | undefined;
+  /*
+   * Its fold open from the start: on the page of the finding's own check
+   * (Network & domains), where the fix is what the row is read for.
+   */
+  isFoldOpen?: boolean | undefined;
 }> = (props: {
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
   onActed?: (() => void) | undefined;
+  isFoldOpen?: boolean | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const finding: InstallationHealthFinding = props.finding;
@@ -387,6 +447,11 @@ export const FindingRow: FunctionComponent<{
   const fix: string | null = finding.fix
     ? translator.translateTemplate(finding.fix, values)
     : null;
+  const [isFoldOpen, setIsFoldOpen] = useState<boolean>(
+    props.isFoldOpen === true,
+  );
+  const titleId: string = useId();
+  const foldId: string = useId();
   /*
    * The page its title links, never one that draws only an upsell for
    * it here (FindingLink, #12785).
@@ -401,193 +466,284 @@ export const FindingRow: FunctionComponent<{
           });
         },
       });
+  // Since when it has been there: on the row's end on hover, and in the fold.
+  const since: string | null = props.history
+    ? translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+        time: formatHistoryMoment(props.history.openedAt),
+        duration: formatHistoryDuration(props.history.seconds),
+      })
+    : null;
+
+  const fixElement: ReactElement | null =
+    fix && isServerSetupFinding(finding) ? (
+      <Link
+        to={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.SERVER_SETUP] as Route,
+        )}
+        className="text-indigo-600 hover:underline"
+      >
+        {fix}
+      </Link>
+    ) : finding.id === InstallationHealthFindingId.SharedVisitorAddresses ? (
+      /*
+       * Its addresses and what to set, as the card that steps aside while
+       * it is listed said them (#12795); its own fix until they are read.
+       */
+      <VisitorAddressesInFinding>
+        {fix ? <p className="text-gray-600">{fix}</p> : <></>}
+      </VisitorAddressesInFinding>
+    ) : fix ? (
+      <p className="text-gray-600">{fix}</p>
+    ) : null;
+  const hasDetails: boolean = Boolean(
+    finding.details && finding.details.length > 0,
+  );
+  const hasGuide: boolean = Boolean(
+    finding.guidePath && !isServerSetupFinding(finding),
+  );
+  const hasLinks: boolean = Boolean(finding.links && finding.links.length > 0);
+  const hasFold: boolean =
+    hasDetails ||
+    fixElement !== null ||
+    hasGuide ||
+    hasLinks ||
+    Boolean(props.history);
 
   /*
-   * The title on a line of its own, then what is wrong, then the fix: run
-   * together, "Email Not set up yet: ..." read as one sentence, in every
-   * language. A word too long for the line - a migration's name, a disk's -
-   * breaks rather than run out of the card on a phone.
+   * What OneUptime does itself, where this server can: one step, so on
+   * the row, outside the fold (#13560). The audit log's entries retried or
+   * discarded on every edition (#12933): they are stored nowhere else. A
+   * finding's own fix asks first, and the card checks again once it ran
+   * (#12802).
+   */
+  const actions: Array<ReactElement> = [];
+
+  if (finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored) {
+    actions.push(
+      <AuditLogEntriesActions
+        key="audit-log-entries"
+        count={finding.plurals?.["entries"]?.count || 0}
+        onDone={props.onActed}
+      />,
+    );
+  }
+
+  if (finding.action) {
+    actions.push(
+      <div key="action" data-testid="installation-health-finding-action">
+        <InstallationHealthActionButton
+          action={finding.action}
+          onActed={props.onActed}
+        />
+      </div>,
+    );
+  }
+
+  /*
+   * The title, how long it has lasted at the line's end, then what is
+   * wrong: run together, "Email Not set up yet: ..." read as one sentence,
+   * in every language. A word too long for the line - a migration's name,
+   * a disk's - breaks rather than run out of the card on a phone.
    */
   return (
     <li
-      className="flex items-start gap-3 px-4 py-3"
+      className="px-4 py-3"
       data-testid={`installation-health-${finding.id}`}
       data-level={finding.level}
     >
-      <Icon
-        icon={
-          isFix
-            ? IconProp.CircleClose
-            : isInfo
-              ? IconProp.InformationCircle
-              : IconProp.ExclaimationCircle
-        }
-        size={SizeProp.Regular}
-        className={`mt-0.5 h-5 w-5 flex-shrink-0 ${
-          isFix ? "text-red-500" : isInfo ? "text-blue-500" : "text-amber-500"
-        }`}
-      />
-      <div className="min-w-0 flex-1 space-y-1 break-words text-sm">
-        <p
-          className="font-semibold text-gray-900"
-          data-testid="installation-health-finding-title"
-        >
-          {linkPath ? (
-            <Link
-              to={new Route(linkPath)}
-              className="text-indigo-600 hover:underline"
+      <div className="flex items-start gap-3">
+        <Icon
+          icon={
+            isFix
+              ? IconProp.CircleClose
+              : isInfo
+                ? IconProp.InformationCircle
+                : IconProp.ExclaimationCircle
+          }
+          size={SizeProp.Regular}
+          className={`mt-0.5 h-5 w-5 flex-shrink-0 ${
+            isFix ? "text-red-500" : isInfo ? "text-blue-500" : "text-amber-500"
+          }`}
+        />
+        <div className="min-w-0 flex-1 break-words text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <p
+              id={titleId}
+              className="min-w-0 font-semibold text-gray-900"
+              data-testid="installation-health-finding-title"
             >
-              {title}
-            </Link>
-          ) : (
-            title
-          )}
-        </p>
-        {props.history ? (
-          <p
-            className="text-xs text-gray-500"
-            data-testid="installation-health-finding-since"
-          >
-            {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
-              time: formatHistoryMoment(props.history.openedAt),
-              duration: formatHistoryDuration(props.history.seconds),
-            })}
-            {props.history.alsoSeenCount > 0 ? (
-              <span data-testid="installation-health-finding-also-seen">
-                <InlineSeparator />
-                {translator.translatePlural(
-                  FINDINGS_HISTORY_COPY.alsoSeen,
-                  props.history.alsoSeenCount,
-                )}
+              {linkPath ? (
+                <Link
+                  to={new Route(linkPath)}
+                  className="text-indigo-600 hover:underline"
+                >
+                  {title}
+                </Link>
+              ) : (
+                title
+              )}
+            </p>
+            {props.history ? (
+              <span
+                className="flex-none text-xs text-gray-500"
+                title={since || undefined}
+                data-testid="installation-health-finding-lasted"
+              >
+                {formatHistoryDuration(props.history.seconds)}
               </span>
             ) : (
               <></>
             )}
-          </p>
-        ) : (
-          <></>
-        )}
-        <p
-          className="text-gray-700"
-          data-testid="installation-health-finding-words"
-        >
-          {translator.translateTemplate(finding.words, values)}
-        </p>
-        {finding.details && finding.details.length > 0 ? (
-          /*
-           * Release notes' own lines (#12885), as written: data, never
-           * translated, each its own item.
-           */
-          <ul
-            className="list-disc space-y-0.5 pl-5 text-gray-700"
-            data-testid="installation-health-finding-details"
-          >
-            {finding.details.map(
-              (detail: string, index: number): ReactElement => {
-                return <li key={`${index}-${detail}`}>{detail}</li>;
-              },
-            )}
-          </ul>
-        ) : (
-          <></>
-        )}
-        {fix && isServerSetupFinding(finding) ? (
-          <Link
-            to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SERVER_SETUP] as Route,
-            )}
-            className="text-indigo-600 hover:underline"
-          >
-            {fix}
-          </Link>
-        ) : finding.id ===
-          InstallationHealthFindingId.SharedVisitorAddresses ? (
-          /*
-           * Its addresses and what to set, as the card that steps aside
-           * while it is listed said them (#12795); its own fix until they
-           * are read.
-           */
-          <VisitorAddressesInFinding>
-            {fix ? <p className="text-gray-600">{fix}</p> : <></>}
-          </VisitorAddressesInFinding>
-        ) : fix ? (
-          <p className="text-gray-600">{fix}</p>
-        ) : (
-          <></>
-        )}
-        {finding.id === InstallationHealthFindingId.AuditLogEntriesNotStored ? (
-          /*
-           * The entries' failed jobs retried or discarded here, on every
-           * edition (#12933): they are stored nowhere else.
-           */
-          <AuditLogEntriesActions
-            count={finding.plurals?.["entries"]?.count || 0}
-            onDone={props.onActed}
-          />
-        ) : (
-          <></>
-        )}
-        {finding.action ? (
-          /*
-           * The fix OneUptime applies itself, where this server can (#12802):
-           * it asks first, and the card checks again once it ran.
-           */
-          <div
-            className="pt-1"
-            data-testid="installation-health-finding-action"
-          >
-            <InstallationHealthActionButton
-              action={finding.action}
-              onActed={props.onActed}
-            />
           </div>
-        ) : (
-          <></>
-        )}
-        {finding.guidePath && !isServerSetupFinding(finding) ? (
-          <Link
-            to={new Route(finding.guidePath)}
-            openInNewTab={true}
-            className="block text-indigo-600 hover:underline"
-          >
-            {translator.translateTemplate(
-              INSTALLATION_HEALTH_COPY.readTheGuide,
-            )}
-          </Link>
-        ) : (
-          <></>
-        )}
-        {/*
-         * Pages of its own, named as written: each setting's row in
-         * Settings > Configuration a finding names (#12880).
-         */}
-        {finding.links && finding.links.length > 0 ? (
           <p
-            className="flex flex-wrap gap-x-3 gap-y-1"
-            data-testid="installation-health-finding-links"
+            className="mt-0.5 text-gray-700"
+            data-testid="installation-health-finding-words"
           >
-            {finding.links.map(
-              (link: InstallationHealthLink, index: number): ReactElement => {
-                return (
-                  <Link
-                    key={`${index}-${link.adminPath}`}
-                    to={new Route(link.adminPath)}
-                    className="text-indigo-600 hover:underline"
-                  >
-                    {link.text}
-                  </Link>
-                );
-              },
-            )}
+            {translator.translateTemplate(finding.words, values)}
           </p>
-        ) : (
-          <></>
-        )}
-        {props.history ? (
-          <ChangedShortlyBefore changes={props.history.changesBefore} />
-        ) : (
-          <></>
-        )}
+          {actions.length > 0 || hasFold ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+              {actions}
+              {hasFold ? (
+                /*
+                 * One control, the same words both ways: its arrow and
+                 * aria-expanded say which way it is. Described by the
+                 * finding's title, for a reader that lists the buttons.
+                 */
+                <button
+                  type="button"
+                  aria-expanded={isFoldOpen}
+                  aria-controls={foldId}
+                  aria-describedby={titleId}
+                  onClick={(): void => {
+                    setIsFoldOpen(!isFoldOpen);
+                  }}
+                  className="inline-flex items-center gap-1 rounded text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  data-testid="installation-health-finding-fold-toggle"
+                >
+                  <Icon
+                    icon={
+                      isFoldOpen ? IconProp.ChevronUp : IconProp.ChevronDown
+                    }
+                    className="h-4 w-4 flex-none"
+                  />
+                  {translator.translateTemplate(
+                    isInfo
+                      ? FINDING_ROW_COPY.whatToDo
+                      : FINDING_ROW_COPY.howToFix,
+                  )}
+                </button>
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+          {hasFold ? (
+            /*
+             * Everything else the finding says, nothing left out (#13560):
+             * still drawn while folded, so its words are the reader's too.
+             * No display class here: it would show what `hidden` folds.
+             */
+            <div
+              id={foldId}
+              hidden={!isFoldOpen}
+              className="mt-2 space-y-1 border-s-2 border-gray-100 ps-3"
+              data-testid="installation-health-finding-fold"
+            >
+              {hasDetails ? (
+                /*
+                 * Release notes' own lines (#12885), as written: data, never
+                 * translated, each its own item.
+                 */
+                <ul
+                  className="list-disc space-y-0.5 pl-5 text-gray-700"
+                  data-testid="installation-health-finding-details"
+                >
+                  {(finding.details || []).map(
+                    (detail: string, index: number): ReactElement => {
+                      return <li key={`${index}-${detail}`}>{detail}</li>;
+                    },
+                  )}
+                </ul>
+              ) : (
+                <></>
+              )}
+              {fixElement || <></>}
+              {hasGuide ? (
+                <Link
+                  to={new Route(finding.guidePath || "")}
+                  openInNewTab={true}
+                  className="block text-indigo-600 hover:underline"
+                >
+                  {translator.translateTemplate(
+                    INSTALLATION_HEALTH_COPY.readTheGuide,
+                  )}
+                </Link>
+              ) : (
+                <></>
+              )}
+              {/*
+               * Pages of its own, named as written: each setting's row in
+               * Settings > Configuration a finding names (#12880).
+               */}
+              {hasLinks ? (
+                <p
+                  className="flex flex-wrap gap-x-3 gap-y-1"
+                  data-testid="installation-health-finding-links"
+                >
+                  {(finding.links || []).map(
+                    (
+                      link: InstallationHealthLink,
+                      index: number,
+                    ): ReactElement => {
+                      return (
+                        <Link
+                          key={`${index}-${link.adminPath}`}
+                          to={new Route(link.adminPath)}
+                          className="text-indigo-600 hover:underline"
+                        >
+                          {link.text}
+                        </Link>
+                      );
+                    },
+                  )}
+                </p>
+              ) : (
+                <></>
+              )}
+              {props.history ? (
+                <p
+                  className="text-xs text-gray-500"
+                  data-testid="installation-health-finding-since"
+                >
+                  {since}
+                  {props.history.alsoSeenCount > 0 ? (
+                    <span data-testid="installation-health-finding-also-seen">
+                      <InlineSeparator />
+                      {translator.translatePlural(
+                        FINDINGS_HISTORY_COPY.alsoSeen,
+                        props.history.alsoSeenCount,
+                      )}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                </p>
+              ) : (
+                <></>
+              )}
+              {props.history ? (
+                <ChangedShortlyBefore changes={props.history.changesBefore} />
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
       </div>
     </li>
   );
@@ -638,17 +794,27 @@ export const FindingList: FunctionComponent<{
   after?: ReactElement | undefined;
   // Once what a finding offers is done (FindingRow's onActed).
   onActed?: (() => void) | undefined;
+  /*
+   * Drawn calmer: what is only worth knowing, under what needs attention
+   * (#13560).
+   */
+  isCalm?: boolean | undefined;
 }> = (props: {
   findings: Array<InstallationHealthFinding>;
   history?: InstallationHealthHistoryAnswer | null | undefined;
   now?: Date | undefined;
   after?: ReactElement | undefined;
   onActed?: (() => void) | undefined;
+  isCalm?: boolean | undefined;
 }): ReactElement => {
   const now: Date = props.now || OneUptimeDate.getCurrentDate();
 
   return (
-    <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+    <ul
+      className={`divide-y divide-gray-100 rounded-md border ${
+        props.isCalm ? "border-gray-100 bg-gray-50" : "border-gray-200"
+      }`}
+    >
       {props.findings.map(
         (finding: InstallationHealthFinding): ReactElement => {
           return (
@@ -667,6 +833,39 @@ export const FindingList: FunctionComponent<{
       )}
       {props.after}
     </ul>
+  );
+};
+
+/*
+ * What is only worth knowing (Info, #12885), apart from what needs
+ * attention and calmer, under its own heading (#13560).
+ */
+const WorthKnowingList: FunctionComponent<{
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}> = (props: {
+  findings: Array<InstallationHealthFinding>;
+  history?: InstallationHealthHistoryAnswer | null | undefined;
+  now?: Date | undefined;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <div
+      className="mt-4 first:mt-0"
+      data-testid="installation-health-worth-knowing"
+    >
+      <h3 className="mb-2 text-sm font-medium text-gray-500">
+        {translator.translateTemplate(INSTALLATION_HEALTH_COPY.worthKnowing)}
+      </h3>
+      <FindingList
+        findings={props.findings}
+        history={props.history}
+        now={props.now}
+        isCalm={true}
+      />
+    </div>
   );
 };
 
@@ -693,6 +892,9 @@ const InstallationHealthSummary: FunctionComponent<
   const [isRechecking, setIsRechecking] = useState<boolean>(false);
   // Bumped by Re-check or Try again: the card checks again, live, in place.
   const [attempt, setAttempt] = useState<number>(0);
+  // What cleared in the last 24 hours: one line, which opens its list (#13560).
+  const [isClearedOpen, setIsClearedOpen] = useState<boolean>(false);
+  const clearedListId: string = useId();
   /*
    * The Workers' record of the last 7 days (#12786): read once, as Re-check
    * records nothing. A record that cannot be read leaves the card as it was.
@@ -768,6 +970,20 @@ const InstallationHealthSummary: FunctionComponent<
     findings: findings,
     lines: hostChecksLines,
   });
+  /*
+   * The card's own findings apart (#13560): what needs attention, worst
+   * first, then what is only worth knowing, calmer, under its own heading.
+   */
+  const ownProblems: Array<InstallationHealthFinding> = listed.own.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return InstallationHealthUtil.needsAttention(finding);
+    },
+  );
+  const ownWorthKnowing: Array<InstallationHealthFinding> = listed.own.filter(
+    (finding: InstallationHealthFinding): boolean => {
+      return !InstallationHealthUtil.needsAttention(finding);
+    },
+  );
 
   const onFindings:
     | ((state: InstallationHealthFindingsState) => void)
@@ -875,307 +1091,393 @@ const InstallationHealthSummary: FunctionComponent<
         )
       : null;
 
-  return (
-    <Card
-      title={INSTALLATION_HEALTH_COPY.title}
-      description={
-        /*
-         * The doctor's command drawn as one, with a copy button (#7539), in
-         * the reader's language around it.
-         */
-        <p data-testid="installation-health-description">
-          <WhereToLookWords
-            text={translator.translateTemplate(
-              getInstallationHealthDescription(getPageServerInstallKind()),
-            )}
-          />
-        </p>
-      }
-      buttons={[
-        {
-          title: INSTALLATION_HEALTH_COPY.recheck,
-          icon: IconProp.Refresh,
-          buttonStyle: ButtonStyleType.OUTLINE,
-          isLoading: isRechecking,
-          disabled: state.kind === "loading" || isRechecking,
-          onClick: handleRecheck,
-        },
-      ]}
-    >
-      <div data-testid="installation-health">
-        {state.kind === "loading" ? (
-          <div data-testid="installation-health-skeleton">
-            <DetailListSkeleton fields={3} columns={1} />
-          </div>
-        ) : state.kind === "failed" ? (
-          /*
-           * What failed, then the server's own answer: why and what to do,
-           * and for a failure nobody explained, its reference and where to
-           * look. Try again reads it again. Below it, what this browser
-           * found itself, which is often why.
-           */
-          <div className="space-y-3">
-            <ErrorMessage
-              message={state.message}
-              whatFailed={translator.translateTemplate(
+  // The verdict's colour: red for what is broken only (#13559).
+  const tone: HealthVerdictTone =
+    state.kind !== "answer"
+      ? HealthVerdictTone.Unknown
+      : fixCount > 0
+        ? HealthVerdictTone.NeedsFixing
+        : isAllRight
+          ? HealthVerdictTone.AllRight
+          : HealthVerdictTone.ToWatch;
+
+  const recheckButton: ReactElement = (
+    <Button
+      title={INSTALLATION_HEALTH_COPY.recheck}
+      icon={IconProp.Refresh}
+      buttonStyle={ButtonStyleType.OUTLINE}
+      isLoading={isRechecking}
+      disabled={state.kind === "loading" || isRechecking}
+      onClick={handleRecheck}
+      dataTestId="installation-health-recheck"
+    />
+  );
+
+  // When the answer was checked, then Re-check: at the verdict's end.
+  const checkedAndRecheck: ReactElement = (
+    <>
+      {checkedAtText ? (
+        <span data-testid="installation-health-checked-at">
+          {translator.translateTemplate(INSTALLATION_HEALTH_COPY.checkedAt, {
+            time: checkedAtText,
+          })}
+        </span>
+      ) : (
+        <></>
+      )}
+      {recheckButton}
+    </>
+  );
+
+  const getVerdictBand: () => ReactElement = (): ReactElement => {
+    if (state.kind === "loading") {
+      /*
+       * The verdict's shape, and Re-check, which waits for the first answer:
+       * the same button as once it came.
+       */
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.Unknown}
+          aside={checkedAndRecheck}
+        />
+      );
+    }
+
+    if (state.kind === "failed") {
+      /*
+       * What failed, then the server's own answer: why and what to do, and
+       * for a failure nobody explained, its reference and where to look.
+       * Try again reads it again. A page that was no answer at all (a
+       * proxy's) is said by the headline alone. Below the band, what this
+       * browser found itself, which is often why.
+       */
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.Unknown}
+          headline={
+            <span data-testid="installation-health-load-failed">
+              {translator.translateTemplate(
                 INSTALLATION_HEALTH_COPY.loadFailed,
               )}
-              onRefreshClick={handleRecheck}
+            </span>
+          }
+        >
+          {state.message === INSTALLATION_HEALTH_COPY.loadError ? (
+            <></>
+          ) : (
+            <ErrorMessageText message={state.message} hideWhatFailed={true} />
+          )}
+          <div className="mt-3">
+            <Button
+              title={INSTALLATION_HEALTH_COPY.tryAgain}
+              icon={IconProp.Refresh}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              onClick={handleRecheck}
+              dataTestId="refresh-button"
             />
-            {findings.length > 0 ? (
-              <FindingList findings={findings} onActed={handleRecheck} />
-            ) : (
-              <></>
-            )}
           </div>
-        ) : isAllRight ? (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                className="flex items-center gap-2 text-sm text-gray-700"
-                data-testid="installation-health-all-right"
-              >
-                <Icon
-                  icon={IconProp.CheckCircle}
-                  size={SizeProp.Regular}
-                  className="h-5 w-5 flex-shrink-0 text-green-500"
-                />
-                {translator.translateTemplate(
-                  INSTALLATION_HEALTH_COPY.allRight,
-                )}
-              </div>
-              {checkedAtText ? (
+        </HealthVerdictBand>
+      );
+    }
+
+    if (isAllRight) {
+      return (
+        <HealthVerdictBand
+          tone={HealthVerdictTone.AllRight}
+          headline={
+            <span data-testid="installation-health-all-right">
+              {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
+            </span>
+          }
+          aside={checkedAndRecheck}
+        />
+      );
+    }
+
+    /*
+     * The verdict (#12795): how many need fixing and how many to watch, and
+     * under it since when something has. Nothing found while some checks
+     * could not run says so instead (#12759).
+     */
+    return (
+      <HealthVerdictBand
+        tone={tone}
+        dataTestId="installation-health-verdict"
+        dataLevel={
+          fixCount > 0
+            ? InstallationHealthLevel.Fix
+            : InstallationHealthLevel.Warn
+        }
+        headline={
+          fixCount + warnCount === 0 ? (
+            <UncheckedSummary answer={state.answer} />
+          ) : (
+            /*
+             * Each count wraps as one piece on a phone, never "3 to" then
+             * "watch". The spaces either side of the mark are read, so a
+             * screen reader says the counts apart; the mark is not.
+             */
+            <>
+              {fixCount > 0 ? (
                 <span
-                  className="text-xs text-gray-500"
-                  data-testid="installation-health-checked-at"
+                  className="inline-block text-red-700"
+                  data-testid="installation-health-fix-count"
                 >
-                  {translator.translateTemplate(
-                    INSTALLATION_HEALTH_COPY.checkedAt,
-                    {
-                      time: checkedAtText,
-                    },
+                  {translator.translatePlural(
+                    INSTALLATION_HEALTH_COPY.needFixing,
+                    fixCount,
                   )}
                 </span>
               ) : (
                 <></>
               )}
+              {fixCount > 0 && warnCount > 0 ? (
+                <>
+                  {" "}
+                  <span
+                    aria-hidden="true"
+                    className="font-normal text-gray-400"
+                  >
+                    <InlineSeparator markOnly={true} />
+                  </span>{" "}
+                </>
+              ) : (
+                <></>
+              )}
+              {warnCount > 0 ? (
+                <span
+                  className="inline-block text-amber-700"
+                  data-testid="installation-health-warn-count"
+                >
+                  {translator.translatePlural(
+                    INSTALLATION_HEALTH_COPY.toWatch,
+                    warnCount,
+                  )}
+                </span>
+              ) : (
+                <></>
+              )}
+            </>
+          )
+        }
+        aside={checkedAndRecheck}
+      >
+        {firstOpenedAt ? (
+          <span data-testid="installation-health-verdict-since">
+            {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
+              time: formatHistoryMoment(firstOpenedAt),
+              duration: formatHistoryDuration(
+                Math.max(
+                  0,
+                  Math.floor(
+                    (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
+                  ),
+                ),
+              ),
+            })}
+          </span>
+        ) : null}
+      </HealthVerdictBand>
+    );
+  };
+
+  /*
+   * What is under the verdict: the findings, worst first, then what the
+   * scheduled doctor found, what cleared in the last 24 hours and the way
+   * to the last 30 days. A failed read with nothing this browser found has
+   * nothing under it.
+   */
+  const hasBody: boolean = state.kind !== "failed" || findings.length > 0;
+
+  return (
+    <section
+      className="mb-5 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
+      aria-label={translator.translateTemplate(INSTALLATION_HEALTH_COPY.title)}
+      aria-busy={state.kind === "loading" || isRechecking}
+      data-testid="installation-health"
+    >
+      {getVerdictBand()}
+      {hasBody ? (
+        <div className="px-5 py-5 md:px-6">
+          {state.kind === "loading" ? (
+            <div data-testid="installation-health-skeleton">
+              <DetailListSkeleton fields={3} columns={1} />
             </div>
-            {infoFindings.length > 0 ? (
-              <FindingList findings={infoFindings} />
+          ) : state.kind === "failed" ? (
+            <FindingList findings={findings} onActed={handleRecheck} />
+          ) : isAllRight ? (
+            infoFindings.length > 0 ? (
+              <WorthKnowingList findings={infoFindings} />
             ) : (
               <></>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            )
+          ) : (
+            /* What only the scheduled doctor found is listed under its views, below. */
+            <>
+              {ownProblems.length > 0 ||
+              (state.answer.unchecked || []).length > 0 ? (
+                <FindingList
+                  findings={ownProblems}
+                  history={record}
+                  now={now}
+                  after={<UncheckedRows answer={state.answer} />}
+                  onActed={handleRecheck}
+                />
+              ) : (
+                <></>
+              )}
+              {ownWorthKnowing.length > 0 ? (
+                <WorthKnowingList
+                  findings={ownWorthKnowing}
+                  history={record}
+                  now={now}
+                />
+              ) : (
+                <></>
+              )}
+            </>
+          )}
+          {state.kind === "answer" && state.answer.selfHeartbeat ? (
+            <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
+          ) : (
+            <></>
+          )}
+          <HostChecksGroups
+            lines={hostChecksLines}
+            bySource={listed.bySource}
+            renderFindings={(
+              viewFindings: Array<InstallationHealthFinding>,
+            ): ReactElement => {
+              return (
+                <FindingList
+                  findings={viewFindings}
+                  history={record}
+                  now={now}
+                  onActed={handleRecheck}
+                />
+              );
+            }}
+          />
+          {clearedRecently.length > 0 ? (
+            <div
+              className="mt-4 border-t border-gray-100 pt-4"
+              data-testid="installation-health-cleared"
+            >
               {/*
-               * The verdict, in one line (#12795): how many need fixing and
-               * how many to watch, red while anything needs fixing, and
-               * since when something has.
+               * One line, which names what cleared and opens their list: its
+               * arrow and aria-expanded say which way it is (#13560).
                */}
-              <div
-                className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"
-                data-testid="installation-health-verdict"
-                data-level={
-                  fixCount > 0
-                    ? InstallationHealthLevel.Fix
-                    : InstallationHealthLevel.Warn
-                }
-              >
-                {/* Nothing found, and some checks could not run (#12759). */}
-                {fixCount + warnCount === 0 ? (
-                  <UncheckedSummary answer={state.answer} />
-                ) : (
+              <h3 className="text-sm font-semibold text-gray-900">
+                <button
+                  type="button"
+                  aria-expanded={isClearedOpen}
+                  aria-controls={clearedListId}
+                  onClick={(): void => {
+                    setIsClearedOpen(!isClearedOpen);
+                  }}
+                  className="inline-flex items-start gap-1 rounded text-start hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  data-testid="installation-health-cleared-toggle"
+                >
                   <Icon
                     icon={
-                      fixCount > 0
-                        ? IconProp.CircleClose
-                        : IconProp.ExclaimationCircle
+                      isClearedOpen ? IconProp.ChevronUp : IconProp.ChevronDown
                     }
-                    size={SizeProp.Regular}
-                    className={`h-5 w-5 flex-shrink-0 ${fixCount > 0 ? "text-red-500" : "text-amber-500"}`}
+                    className="mt-0.5 h-4 w-4 flex-none text-gray-500"
                   />
-                )}
-                {fixCount > 0 ? (
-                  <span
-                    className="font-semibold text-red-700"
-                    data-testid="installation-health-fix-count"
-                  >
-                    {translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.needFixing,
-                      fixCount,
+                  <span>
+                    {translator.translateTemplate(
+                      FINDINGS_HISTORY_COPY.clearedRecently,
                     )}
-                  </span>
-                ) : (
-                  <></>
-                )}
-                {fixCount > 0 && warnCount > 0 ? (
-                  <span aria-hidden="true" className="text-gray-400">
-                    <InlineSeparator markOnly={true} />
-                  </span>
-                ) : (
-                  <></>
-                )}
-                {warnCount > 0 ? (
-                  <span
-                    className="font-semibold text-amber-700"
-                    data-testid="installation-health-warn-count"
-                  >
-                    {translator.translatePlural(
-                      INSTALLATION_HEALTH_COPY.toWatch,
-                      warnCount,
-                    )}
-                  </span>
-                ) : (
-                  <></>
-                )}
-                {firstOpenedAt ? (
-                  <span
-                    className="text-xs text-gray-500"
-                    data-testid="installation-health-verdict-since"
-                  >
-                    {translator.translateTemplate(FINDINGS_HISTORY_COPY.since, {
-                      time: formatHistoryMoment(firstOpenedAt),
-                      duration: formatHistoryDuration(
-                        Math.max(
-                          0,
-                          Math.floor(
-                            (now.getTime() - Date.parse(firstOpenedAt)) / 1000,
-                          ),
+                    <span
+                      className="font-normal text-gray-500"
+                      data-testid="installation-health-cleared-names"
+                    >
+                      <InlineSeparator />
+                      {formatList(
+                        clearedRecently.map(
+                          (period: InstallationHealthHistoryPeriod): string => {
+                            return translator.translateTemplate(
+                              period.worstFinding.title,
+                            );
+                          },
                         ),
-                      ),
-                    })}
+                        translator,
+                      )}
+                    </span>
                   </span>
-                ) : (
-                  <></>
+                </button>
+              </h3>
+              {/* No display class here: it would show what `hidden` folds. */}
+              <ul
+                id={clearedListId}
+                hidden={!isClearedOpen}
+                className="mt-2 divide-y divide-gray-100 rounded-md border border-gray-200"
+              >
+                {clearedRecently.map(
+                  (period: InstallationHealthHistoryPeriod): ReactElement => {
+                    return (
+                      <HistoryPeriodRow
+                        key={`${period.findingKey}-${period.openedAt}`}
+                        period={period}
+                        now={now}
+                        words={translator.translateTemplate(
+                          period.worstFinding.words,
+                          getReaderValues(period.worstFinding),
+                        )}
+                        dataTestId="installation-health-cleared-period"
+                      >
+                        <ChangedShortlyBefore
+                          changes={
+                            record
+                              ? getInstanceChangesShortlyBefore({
+                                  changes: record.changes,
+                                  at: period.openedAt,
+                                })
+                              : []
+                          }
+                        />
+                      </HistoryPeriodRow>
+                    );
+                  },
                 )}
-              </div>
-              {checkedAtText ? (
-                <span
-                  className="text-xs text-gray-500"
-                  data-testid="installation-health-checked-at"
+              </ul>
+            </div>
+          ) : (
+            <></>
+          )}
+          {state.kind === "answer" ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              {notRecordedSince ? (
+                <p
+                  className="text-xs text-amber-700"
+                  data-testid="installation-health-not-recorded"
                 >
                   {translator.translateTemplate(
-                    INSTALLATION_HEALTH_COPY.checkedAt,
-                    {
-                      time: checkedAtText,
-                    },
+                    FINDINGS_HISTORY_COPY.notRecordedSince,
+                    { time: formatHistoryMoment(notRecordedSince) },
                   )}
-                </span>
+                </p>
               ) : (
-                <></>
+                <span />
               )}
-            </div>
-            {/* What only the scheduled doctor found is listed under its views, below. */}
-            {listed.own.length > 0 ||
-            (state.answer.unchecked || []).length > 0 ? (
-              <FindingList
-                findings={listed.own}
-                history={record}
-                now={now}
-                after={<UncheckedRows answer={state.answer} />}
-                onActed={handleRecheck}
-              />
-            ) : (
-              <></>
-            )}
-          </div>
-        )}
-        {state.kind === "answer" && state.answer.selfHeartbeat ? (
-          <SelfHeartbeatLine heartbeat={state.answer.selfHeartbeat} />
-        ) : (
-          <></>
-        )}
-        <HostChecksGroups
-          lines={hostChecksLines}
-          bySource={listed.bySource}
-          renderFindings={(
-            viewFindings: Array<InstallationHealthFinding>,
-          ): ReactElement => {
-            return (
-              <FindingList
-                findings={viewFindings}
-                history={record}
-                now={now}
-                onActed={handleRecheck}
-              />
-            );
-          }}
-        />
-        {clearedRecently.length > 0 ? (
-          <div
-            className="mt-4 space-y-2 border-t border-gray-100 pt-4"
-            data-testid="installation-health-cleared"
-          >
-            <h3 className="text-sm font-semibold text-gray-900">
-              {translator.translateTemplate(
-                FINDINGS_HISTORY_COPY.clearedRecently,
-              )}
-            </h3>
-            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-              {clearedRecently.map(
-                (period: InstallationHealthHistoryPeriod): ReactElement => {
-                  return (
-                    <HistoryPeriodRow
-                      key={`${period.findingKey}-${period.openedAt}`}
-                      period={period}
-                      now={now}
-                      words={translator.translateTemplate(
-                        period.worstFinding.words,
-                        getReaderValues(period.worstFinding),
-                      )}
-                      dataTestId="installation-health-cleared-period"
-                    >
-                      <ChangedShortlyBefore
-                        changes={
-                          record
-                            ? getInstanceChangesShortlyBefore({
-                                changes: record.changes,
-                                at: period.openedAt,
-                              })
-                            : []
-                        }
-                      />
-                    </HistoryPeriodRow>
-                  );
-                },
-              )}
-            </ul>
-          </div>
-        ) : (
-          <></>
-        )}
-        {state.kind === "answer" ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-            {notRecordedSince ? (
-              <p
-                className="text-xs text-amber-700"
-                data-testid="installation-health-not-recorded"
-              >
-                {translator.translateTemplate(
-                  FINDINGS_HISTORY_COPY.notRecordedSince,
-                  { time: formatHistoryMoment(notRecordedSince) },
+              <Link
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.HEALTH_HISTORY] as Route,
                 )}
-              </p>
-            ) : (
-              <span />
-            )}
-            <Link
-              to={RouteUtil.populateRouteParams(
-                RouteMap[PageMap.HEALTH_HISTORY] as Route,
-              )}
-              className="text-sm text-indigo-600 hover:underline"
-              dataTestId="installation-health-see-history"
-            >
-              {translator.translateTemplate(FINDINGS_HISTORY_COPY.seeHistory)}
-            </Link>
-          </div>
-        ) : (
-          <></>
-        )}
-      </div>
-    </Card>
+                className="text-sm text-indigo-600 hover:underline"
+                dataTestId="installation-health-see-history"
+              >
+                {translator.translateTemplate(FINDINGS_HISTORY_COPY.seeHistory)}
+              </Link>
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+    </section>
   );
 };
 

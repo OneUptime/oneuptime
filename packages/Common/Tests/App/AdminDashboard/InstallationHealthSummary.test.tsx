@@ -76,9 +76,11 @@ jest.mock("../../../UI/Config", () => {
 });
 
 import InstallationHealthSummary, {
+  FINDING_ROW_COPY,
   INSTALLATION_HEALTH_API_ROUTE,
   INSTALLATION_HEALTH_COPY,
   INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL,
+  InstallationHealthDoctorLine,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import { UNCHECKED_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/UncheckedChecks";
 import {
@@ -372,6 +374,29 @@ function answerOf(facts: InstallationHealthFacts): JSONObject {
   return JSON.parse(JSON.stringify(answer)) as JSONObject;
 }
 
+// The verdict band's colour (#13559): fix, warn, all-right or unknown.
+const toneOf: () => string | null = (): string | null => {
+  return (
+    screen
+      .getByTestId("installation-health")
+      .querySelector("[data-tone]")
+      ?.getAttribute("data-tone") || null
+  );
+};
+
+// Opens a finding's fold, where its fix and its guide are (#13560).
+const openFold: (row: HTMLElement) => void = (row: HTMLElement): void => {
+  const toggle: HTMLElement = within(row).getByTestId(
+    "installation-health-finding-fold-toggle",
+  );
+
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  act(() => {
+    toggle.click();
+  });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+};
+
 const respond: (data: JSONObject) => void = (data: JSONObject): void => {
   mockGet.mockResolvedValue(new HTTPResponse<JSONObject>(200, data, {}));
 };
@@ -561,10 +586,20 @@ describe("the card", () => {
 
     await renderIn("en");
 
-    expect(screen.getByText(INSTALLATION_HEALTH_COPY.title)).toBeVisible();
+    // The card is named for a screen reader; its band says the verdict (#13559).
+    expect(
+      screen.getByRole("region", { name: INSTALLATION_HEALTH_COPY.title }),
+    ).toBe(screen.getByTestId("installation-health"));
+    expect(toneOf()).toBe("all-right");
     expect(
       screen.getByTestId("installation-health-all-right"),
     ).toHaveTextContent("Everything looks right.");
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: "Everything looks right.",
+      }),
+    ).toBeVisible();
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 
@@ -685,6 +720,11 @@ describe("the card", () => {
     ).toHaveTextContent(
       `Nothing wrong found in ${total - 1} of ${total} checks; 1 could not run.`,
     );
+    // The verdict's headline, amber: something could not be checked (#13559).
+    expect(screen.getByRole("heading", { level: 2 })).toContainElement(
+      screen.getByTestId("installation-health-unchecked-summary"),
+    );
+    expect(toneOf()).toBe("warn");
 
     const rows: Array<HTMLElement> = screen.getAllByRole("listitem");
 
@@ -940,10 +980,8 @@ describe("the card", () => {
     }
   });
 
-  test("its description names npm run doctor as a command, with a copy button", async () => {
-    respond(answerOf(busyFacts()));
-
-    await renderIn("en");
+  test("the doctor's line names npm run doctor as a command, with a copy button", async () => {
+    await renderIn("en", <InstallationHealthDoctorLine />);
 
     const description: HTMLElement = screen.getByTestId(
       "installation-health-description",
@@ -993,9 +1031,7 @@ describe("the card", () => {
       process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;
 
       try {
-        respond(answerOf(busyFacts()));
-
-        await renderIn("en");
+        await renderIn("en", <InstallationHealthDoctorLine />);
 
         const description: HTMLElement = screen.getByTestId(
           "installation-health-description",
@@ -1026,9 +1062,7 @@ describe("the card", () => {
       ServerInstallKind.DockerCompose;
 
     try {
-      respond(answerOf(busyFacts()));
-
-      await renderIn("en");
+      await renderIn("en", <InstallationHealthDoctorLine />);
 
       // "5 minutes" held on one line, as above.
       expect(
@@ -1054,9 +1088,121 @@ describe("the card", () => {
     expect(email).toHaveTextContent(
       String(SERVER_SETUP_STATUS_WORDS.email["not-set-up"]),
     );
+    // Its fix, the way to Server setup, is in the fold (#13560).
+    openFold(email);
     expect(
       within(email).getByRole("link", { name: INSTALLATION_HEALTH_SETUP_FIX }),
     ).toHaveAttribute("href", "/admin/setup");
+  });
+
+  test("a finding is one sentence until How to fix opens the rest, and nothing it says is lost (#13560)", async () => {
+    respond(answerOf(busyFacts()));
+
+    await renderIn("en");
+
+    const row: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.ClickhouseDisk}`,
+    );
+    const fold: HTMLElement = within(row).getByTestId(
+      "installation-health-finding-fold",
+    );
+    const toggle: HTMLElement = within(row).getByRole("button", {
+      name: FINDING_ROW_COPY.howToFix,
+    });
+
+    // What is wrong, in one sentence; the rest folded, and still drawn.
+    expect(
+      within(row).getByTestId("installation-health-finding-words"),
+    ).toBeVisible();
+    expect(fold).not.toBeVisible();
+    expect(fold.textContent).not.toBe("");
+
+    // A button that says which way it is, and which part it opens.
+    expect(toggle).toHaveAttribute("type", "button");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-controls", fold.id);
+    expect(toggle).toHaveAccessibleDescription("ClickHouse disk");
+
+    act(() => {
+      toggle.click();
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(fold).toBeVisible();
+    expect(
+      within(fold).getByRole("link", {
+        name: INSTALLATION_HEALTH_COPY.readTheGuide,
+      }),
+    ).toBeVisible();
+
+    act(() => {
+      toggle.click();
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(fold).not.toBeVisible();
+  });
+
+  test("what is only worth knowing is apart, after what needs attention, under its own heading (#13560)", async () => {
+    const answer: JSONObject = answerOf(busyFacts());
+
+    // Worth knowing, beside the busy server's problems.
+    (answer["findings"] as Array<JSONObject>).push(
+      JSON.parse(
+        JSON.stringify(
+          InstallationHealthUtil.finding({
+            id: InstallationHealthFindingId.DatastoreVersionUntested,
+            level: InstallationHealthLevel.Info,
+            title: "PostgreSQL version",
+            words: "PostgreSQL 19 is newer than any OneUptime is tested on.",
+            fix: "Nothing to do until OneUptime is tested on it.",
+          }),
+        ),
+      ) as JSONObject,
+    );
+    respond(answer);
+
+    await renderIn("en");
+
+    const card: HTMLElement = screen.getByTestId("installation-health");
+    const worthKnowing: HTMLElement = within(card).getByTestId(
+      "installation-health-worth-knowing",
+    );
+    const infoRows: Array<HTMLElement> = Array.from(
+      card.querySelectorAll<HTMLElement>(
+        `li[data-level="${InstallationHealthLevel.Info}"]`,
+      ),
+    );
+    const problems: Array<HTMLElement> = Array.from(
+      card.querySelectorAll<HTMLElement>(
+        `li[data-level="${InstallationHealthLevel.Fix}"], li[data-level="${InstallationHealthLevel.Warn}"]`,
+      ),
+    );
+
+    expect(
+      within(worthKnowing).getByRole("heading", {
+        level: 3,
+        name: INSTALLATION_HEALTH_COPY.worthKnowing,
+      }),
+    ).toBeVisible();
+    expect(infoRows.length).toBeGreaterThan(0);
+    expect(problems.length).toBeGreaterThan(0);
+
+    for (const row of infoRows) {
+      expect(worthKnowing).toContainElement(row);
+      // Nothing to fix: its fold says what to do.
+      expect(
+        within(row).getByTestId("installation-health-finding-fold-toggle"),
+      ).toHaveTextContent(FINDING_ROW_COPY.whatToDo);
+    }
+
+    for (const row of problems) {
+      expect(worthKnowing).not.toContainElement(row);
+      expect(
+        row.compareDocumentPosition(worthKnowing) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
   });
 
   test("a finding with a page of its own links it; one with a guide opens it in a new tab", async () => {
@@ -1072,11 +1218,16 @@ describe("the card", () => {
       ).getByRole("link", { name: "ClickHouse disk" }),
     ).toHaveAttribute("href", "/admin/health/clickhouse");
 
-    const guide: HTMLElement = within(
-      screen.getByTestId(
-        `installation-health-${InstallationHealthFindingId.UpdateAvailable}`,
-      ),
-    ).getByRole("link", { name: "Read the guide" });
+    const update: HTMLElement = screen.getByTestId(
+      `installation-health-${InstallationHealthFindingId.UpdateAvailable}`,
+    );
+
+    // The guide is in the fold, with the fix (#13560).
+    openFold(update);
+
+    const guide: HTMLElement = within(update).getByRole("link", {
+      name: "Read the guide",
+    });
 
     expect(guide).toHaveAttribute("href", "/docs/installation/upgrading");
     expect(guide).toHaveAttribute("target", "_blank");
@@ -1180,9 +1331,17 @@ describe("the card", () => {
 
     const card: HTMLElement = screen.getByTestId("installation-health");
 
-    expect(within(card).getByTestId("error-what-failed")).toHaveTextContent(
-      INSTALLATION_HEALTH_COPY.loadFailed,
+    expect(toneOf()).toBe("unknown");
+    expect(
+      within(card).getByRole("heading", {
+        level: 2,
+        name: INSTALLATION_HEALTH_COPY.loadFailed,
+      }),
+    ).toBe(
+      within(card).getByTestId("installation-health-load-failed").parentElement,
     );
+    // The headline says what failed: the explanation does not say it again.
+    expect(within(card).queryByTestId("error-what-failed")).toBeNull();
     expect(within(card).getByTestId("error-reference")).toHaveTextContent(
       reference,
     );
@@ -1263,14 +1422,26 @@ describe("the card", () => {
     );
   });
 
-  test("an answer that is not one says so too", async () => {
+  test("an answer that is not one says so too, in the headline alone, with Try again", async () => {
     respond({ html: "<p>proxy error</p>" });
 
     await renderIn("en");
 
-    expect(screen.getByTestId("installation-health")).toHaveTextContent(
-      INSTALLATION_HEALTH_COPY.loadError,
-    );
+    const card: HTMLElement = screen.getByTestId("installation-health");
+
+    expect(
+      within(card).getByTestId("installation-health-load-failed"),
+    ).toHaveTextContent(INSTALLATION_HEALTH_COPY.loadFailed);
+    /*
+     * Not said twice: loadError's first sentence is the headline, and Try
+     * again does what its second asks.
+     */
+    expect(card).not.toHaveTextContent(INSTALLATION_HEALTH_COPY.loadError);
+    expect(
+      within(card).getByRole("button", {
+        name: INSTALLATION_HEALTH_COPY.tryAgain,
+      }),
+    ).toBe(within(card).getByTestId("refresh-button"));
   });
 
   test("renders a card-shaped skeleton while loading with Re-check disabled", async () => {
@@ -1292,6 +1463,8 @@ describe("the card", () => {
     );
 
     expect(screen.getByTestId("installation-health")).toBeVisible();
+    expect(toneOf()).toBe("unknown");
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     const skeleton: HTMLElement = screen.getByTestId(
       "installation-health-skeleton",
     );
@@ -1328,6 +1501,10 @@ describe("the card", () => {
     );
 
     expect(verdict).toHaveAttribute("data-level", "fix");
+    expect(verdict).toHaveAttribute("data-tone", "fix");
+    expect(within(verdict).getByRole("heading", { level: 2 })).toContainElement(
+      within(verdict).getByTestId("installation-health-fix-count"),
+    );
     expect(
       within(verdict).getByTestId("installation-health-fix-count"),
     ).toHaveTextContent("2 need fixing");
@@ -1337,13 +1514,28 @@ describe("the card", () => {
     expect(
       within(verdict).getByTestId("installation-health-warn-count"),
     ).toHaveTextContent("2 to watch");
+    /*
+     * A screen reader says the counts apart, without the mark between them:
+     * never "2 need fixing2 to watch".
+     */
+    expect(
+      within(verdict).getByRole("heading", { level: 2 }),
+    ).toHaveAccessibleName("2 need fixing 2 to watch");
     // Nothing comes before it in the card.
     expect(
       screen.getByTestId("installation-health").querySelector("[data-testid]"),
     ).toBe(verdict);
+    // When it was checked, and Re-check, at the band's end.
     expect(
-      screen.getByTestId("installation-health-checked-at"),
+      within(verdict).getByTestId("installation-health-checked-at"),
     ).toHaveTextContent(/Checked /);
+    expect(
+      within(verdict).getByRole("button", {
+        name: INSTALLATION_HEALTH_COPY.recheck,
+      }),
+    ).toBeVisible();
+    // The card has no description: the doctor's line is at the page's foot.
+    expect(screen.queryByTestId("installation-health-description")).toBeNull();
 
     // Clicking Re-check re-fetches /admin/health/doctor in place and updates findings.
     respond({ findings: [], checked: [], version: {}, checkedAt: EARLIER });
@@ -1459,6 +1651,9 @@ describe("the card", () => {
     ).toHaveTextContent(
       "This server runs OneUptime 18.0.0. 18.4.0 is out, with 2 breaking changes in between. Read them before you update.",
     );
+
+    // The notes' lines are in the fold, with the fix (#13560).
+    openFold(row);
 
     const details: HTMLElement = within(row).getByTestId(
       "installation-health-finding-details",
@@ -1586,6 +1781,9 @@ describe("the card", () => {
     const row: HTMLElement = screen.getByTestId(
       `installation-health-${InstallationHealthFindingId.SharedVisitorAddresses}`,
     );
+    // The addresses and what to set are in the fold, the row's fix (#13560).
+    openFold(row);
+
     // Read once the row is there.
     const inRow: HTMLElement = await within(row).findByTestId(
       "visitor-addresses-in-finding",
@@ -1644,6 +1842,28 @@ describe("the card, with the Workers' record (#12786)", () => {
     expect(url.searchParams.get("timezone")).toBeTruthy();
   });
 
+  test("the verdict says since when something has needed attention, in its two largest units (#13559)", async () => {
+    // 20 days and half a minute ago: said as 20 days, never "20 days 30 secs".
+    const openedAt: string = hoursAgo(20 * 24 + 0.5 / 60);
+
+    respondWith({
+      doctor: answerOf(busyFacts()),
+      history: historyOf([
+        periodOf({ findingKey: InstallationHealthFindingId.Valkey, openedAt }),
+      ]),
+    });
+
+    await renderIn("en");
+
+    const since: HTMLElement = within(
+      screen.getByTestId("installation-health-verdict"),
+    ).getByTestId("installation-health-verdict-since");
+
+    expect(readText(since)).toBe(
+      asRead(`Since ${formatHistoryMoment(openedAt)} (20\u00A0days)`),
+    );
+  });
+
   test("each finding says since when it has been there, and how often it was there before", async () => {
     const openedAt: string = hoursAgo(2 + 40 / 60);
 
@@ -1686,6 +1906,27 @@ describe("the card, with the Workers' record (#12786)", () => {
     expect(
       within(valkey).getByTestId("installation-health-finding-also-seen"),
     ).toHaveTextContent("Also seen 4 times in the last 7 days");
+
+    /*
+     * How long it has lasted, at the row's end, and since when on hover:
+     * the sentence above is in the fold (#13560).
+     */
+    const lasted: HTMLElement = within(valkey).getByTestId(
+      "installation-health-finding-lasted",
+    );
+
+    expect(readText(lasted)).toBe(
+      asRead(formatHistoryDuration((2 * 60 + 40) * 60)),
+    );
+    expect(asRead(lasted.getAttribute("title") || "")).toBe(
+      asRead(
+        `Since ${formatHistoryMoment(openedAt)} (${formatHistoryDuration(
+          (2 * 60 + 40) * 60,
+        )})`,
+      ),
+    );
+    expect(lasted).toBeVisible();
+    expect(since).not.toBeVisible();
 
     // A finding the record has no open period for says nothing of when.
     expect(
@@ -1744,6 +1985,27 @@ describe("the card, with the Workers' record (#12786)", () => {
         )} (${formatHistoryDuration(20 * 60)}).`,
       ),
     );
+
+    /*
+     * One line, which names what cleared and opens their list (#13560): it
+     * says which way it is.
+     */
+    const toggle: HTMLElement = within(cleared).getByTestId(
+      "installation-health-cleared-toggle",
+    );
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(cleared).getByTestId("installation-health-cleared-names"),
+    ).toHaveTextContent("Background jobs");
+    expect(rows[0]).not.toBeVisible();
+
+    act(() => {
+      toggle.click();
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(rows[0]).toBeVisible();
   });
 
   test(`a finding that began within 2 hours after a change to the server says what changed, newest first, ${CHANGES_SHOWN_WITH_A_FINDING} at most (#12800)`, async () => {
@@ -1961,6 +2223,7 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_COPY.loadFailed,
   INSTALLATION_HEALTH_COPY.readTheGuide,
   INSTALLATION_HEALTH_COPY.recheck,
+  INSTALLATION_HEALTH_COPY.tryAgain,
   INSTALLATION_HEALTH_COPY.checkedAt,
   INSTALLATION_HEALTH_COPY.needFixing.other,
   INSTALLATION_HEALTH_COPY.toWatch.other,

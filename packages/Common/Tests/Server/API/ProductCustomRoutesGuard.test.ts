@@ -1714,6 +1714,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/XcpNgCollection.ts": 3,
         // The storage array connections it reads and tests (Dell PowerMax, #11004).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/StorageArrayCollection.ts": 3,
+        // Agentless host polling work, collection, and connection test routes (#13570).
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/HostCollection.ts": 3,
         "packages/Probe/API/IncomingRequestIngress.ts": 2,
       },
     ),
