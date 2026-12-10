@@ -93,7 +93,7 @@ Bei einem Cloud-Konto zeigt `cloud whoami` das Konto, in dem der Cloud-KI-Agent 
 
 ## Einen KI-Agenten installieren
 
-Jeder Ressourcen-KI-Agent ist dasselbe Image, `oneuptime/resource-ai-agent:release`. Neben einem Collector oder auf einem Host braucht er nichts im Dashboard: Sobald er läuft, registriert er sich bei OneUptime und erscheint innerhalb einer Minute auf der Seite des KI-Agenten der Ressource. Der Agent eines Cloud-Kontos läuft im Konto selbst, gestartet mit einem einzigen Befehl, den die Seite des Kontos für ihn schreibt (siehe [In einem Cloud-Konto](#in-einem-cloud-konto)).
+Jeder Ressourcen-KI-Agent ist dasselbe Image, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Neben einem Collector oder auf einem Host braucht er nichts im Dashboard: Sobald er läuft, registriert er sich bei OneUptime und erscheint innerhalb einer Minute auf der Seite des KI-Agenten der Ressource. Der Agent eines Cloud-Kontos läuft im Konto selbst, gestartet mit einem einzigen Befehl, den die Seite des Kontos für ihn schreibt (siehe [In einem Cloud-Konto](#in-einem-cloud-konto)).
 
 ### Neben einem Collector
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` muss der Name sein, den der Docker-Agent meldet. Die Installer für Docker und Podman nehmen `--no-ai-agent` (oder `ONEUPTIME_INSTALL_AI_AGENT=false`) an, um den KI-Agenten wegzulassen, ebenso der Docker-Swarm-Installer. Um einen Collector später ohne ihn zu betreiben, löschen Sie seinen KI-Agent-Dienst aus `docker-compose.yml` oder entfernen Sie seinen Container mit `docker rm -f`.

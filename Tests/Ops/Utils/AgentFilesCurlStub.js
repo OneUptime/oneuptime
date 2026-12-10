@@ -64,6 +64,14 @@ case "$url" in
     rel="\${url#*/install/${installName}/}"
     answer_file="$STUB_DIR/oneuptime.answer"
     ;;
+  */api/version)
+    if [ -f "$STUB_DIR/version.answer" ]; then
+      if [ -n "$out" ]; then cp "$STUB_DIR/version.answer" "$out"; else cat "$STUB_DIR/version.answer"; fi
+      exit 0
+    fi
+    echo "curl: (6) Could not resolve host for $url (the stub serves no such address)" >&2
+    exit 6
+    ;;
   *)
     echo "curl: (6) Could not resolve host for $url (the stub serves no such address)" >&2
     exit 6

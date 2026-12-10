@@ -540,9 +540,11 @@ PVE_VERIFY_SSL PVE_CA_FILE COMPOSE_PROFILES \
 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_ALLOW_WRITES \
 ONEUPTIME_AI_PVE_API_TOKEN_ID ONEUPTIME_AI_PVE_API_TOKEN_SECRET \
 ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS \
-ONEUPTIME_AI_AGENT_RESOURCE_NAME LOG_LEVEL \
+ONEUPTIME_AI_AGENT_RESOURCE_NAME ONEUPTIME_AI_AGENT_IMAGE_TAG LOG_LEVEL \
 PROXMOX_AGENT_CONTAINER_NAME PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME \
 PROXMOX_PVE_EXPORTER_CONTAINER_NAME PROXMOX_AI_AGENT_CONTAINER_NAME"
+
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
 
 # The container names the shell gives, and the collector's as .env has it
 # (see "The agent's container names" above), before .env is read back.
@@ -866,6 +868,39 @@ for backup in "${EDITED_FILES[@]}"; do
 done
 EDITED_FILES=("${KEPT_EDITS[@]}")
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "$EXPLICIT_AI_AGENT_IMAGE_TAG" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+    if [ -n "$RESOLVED_AI_AGENT_IMAGE_TAG" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="$RESOLVED_AI_AGENT_IMAGE_TAG"
+    fi
+fi
+
 # Create .env file. It holds the Proxmox API token secrets, so it is created
 # owner-read-only before anything is written to it. Every user-supplied
 # value is quoted for Compose (see compose_env_quote); the write switch is a
@@ -893,6 +928,7 @@ ONEUPTIME_AI_PVE_API_TOKEN_SECRET=$(compose_env_quote "$ONEUPTIME_AI_PVE_API_TOK
 ONEUPTIME_AI_WRITE_TARGETS=$(compose_env_quote "$ONEUPTIME_AI_WRITE_TARGETS")
 ONEUPTIME_AI_PROTECTED_TARGETS=$(compose_env_quote "$ONEUPTIME_AI_PROTECTED_TARGETS")
 ONEUPTIME_AI_AGENT_RESOURCE_NAME=$(compose_env_quote "$ONEUPTIME_AI_AGENT_RESOURCE_NAME")
+ONEUPTIME_AI_AGENT_IMAGE_TAG=$(compose_env_quote "$ONEUPTIME_AI_AGENT_IMAGE_TAG")
 LOG_LEVEL=$(compose_env_quote "$LOG_LEVEL")
 PROXMOX_AGENT_CONTAINER_NAME=$(compose_env_quote "$PROXMOX_AGENT_CONTAINER_NAME")
 PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=$(compose_env_quote "$PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME")

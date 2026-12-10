@@ -42,7 +42,7 @@ OpenCost گره‌ها را بر پایه قیمت‌های فهرست عموم�
 ### عامل را به‌روز کنید
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 آنگاه نمای کلی خوشه نام موتور شما را می‌آورد و می‌گوید OpenCost همراه لازم نیست. اجرای آن را متوقف کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

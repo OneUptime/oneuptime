@@ -776,13 +776,15 @@ describe("the guide matches agents/DockerAgent", () => {
   test("the images and container names are the agent's", () => {
     expect(repoCollector["image"]).toBe(DOCKER_AGENT_IMAGE);
     expect(repoCollector["container_name"]).toBe(DOCKER_AGENT_CONTAINER_NAME);
-    expect(repoAiAgent["image"]).toBe(DOCKER_AI_AGENT_IMAGE);
+    expect(repoAiAgent["image"]).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     expect(repoAiAgent["container_name"]).toBe(DOCKER_AI_AGENT_CONTAINER_NAME);
     expect(installScript).toContain(
       `IMAGE="\${ONEUPTIME_DOCKER_AGENT_IMAGE:-${DOCKER_AGENT_IMAGE}}"`,
     );
     expect(installScript).toContain(
-      `AI_IMAGE="\${ONEUPTIME_AI_AGENT_IMAGE:-${DOCKER_AI_AGENT_IMAGE}}"`,
+      'AI_IMAGE="${ONEUPTIME_AI_AGENT_IMAGE:-oneuptime/resource-ai-agent:${AI_IMAGE_TAG:-release}}"',
     );
     expect(installRun.name).toBe(DOCKER_AGENT_CONTAINER_NAME);
   });
@@ -934,6 +936,13 @@ describe("the guide matches agents/DockerAgent", () => {
 
     for (const key of Object.keys(service)) {
       if (key === "environment") {
+        continue;
+      }
+      if (key === "image") {
+        expect(service[key]).toBe(DOCKER_AI_AGENT_IMAGE);
+        expect(repoAiAgent[key]).toBe(
+          "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+        );
         continue;
       }
       expect({ key: key, value: service[key] }).toEqual({

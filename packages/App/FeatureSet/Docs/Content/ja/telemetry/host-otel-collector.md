@@ -1539,7 +1539,7 @@ exporters:
 
 ## AI エージェント
 
-Collector はホストが報告する内容を送信します。**ホスト AI エージェント** を使うと、OneUptime AI がホスト上のインシデントやアラートを調査する際に、ホスト自体に問い合わせられます。読み取り専用のコマンド (`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`) を実行し、許可した場合にのみ、指定した systemd ユニットの再起動などの修正を適用します。これは独自のインストーラーを持つ Linux コンテナ (イメージ `oneuptime/resource-ai-agent:release`) で、Docker (rootless Docker ではなくシステムのエンジン) と Docker Compose プラグインが必要です:
+Collector はホストが報告する内容を送信します。**ホスト AI エージェント** を使うと、OneUptime AI がホスト上のインシデントやアラートを調査する際に、ホスト自体に問い合わせられます。読み取り専用のコマンド (`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`) を実行し、許可した場合にのみ、指定した systemd ユニットの再起動などの修正を適用します。これは独自のインストーラーを持つ Linux コンテナ (イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) で、Docker (rootless Docker ではなくシステムのエンジン) と Docker Compose プラグインが必要です:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh

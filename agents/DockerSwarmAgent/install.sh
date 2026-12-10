@@ -70,6 +70,11 @@ if [ -z "${ONEUPTIME_AI_FIXES+set}" ]; then
     ONEUPTIME_AI_FIXES="$(env_file_value ONEUPTIME_AI_FIXES)"
 fi
 
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
+if [ -z "${ONEUPTIME_AI_AGENT_IMAGE_TAG+set}" ]; then
+    ONEUPTIME_AI_AGENT_IMAGE_TAG="$(env_file_value ONEUPTIME_AI_AGENT_IMAGE_TAG)"
+fi
+
 # The AI agent's node, service and task commands only work on a manager. On
 # a worker, or an engine outside any swarm, it can run nothing, so it is left
 # out there: a worker's agent would only wait. Only a definite answer counts
@@ -219,6 +224,39 @@ for n in 1 2 3 4 5; do
     fi
 done
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    _url="${1%/}"
+    if [ -z "$_url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    _answer="$(curl -fsS --max-time 20 "${_url}/api/version" 2>/dev/null || true)"
+    _version="$(printf '%s' "$_answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    _version="${_version#v}"
+    if is_oneuptime_release_version "$_version"; then
+        printf '%s' "$_version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "${EXPLICIT_AI_AGENT_IMAGE_TAG}" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "${ONEUPTIME_URL}" || true)"
+    if [ -n "${RESOLVED_AI_AGENT_IMAGE_TAG}" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="${RESOLVED_AI_AGENT_IMAGE_TAG}"
+    fi
+fi
+
 # The .env holds the ingestion key: readable by its owner only. Written new
 # beside the old one, which it replaces once the collector accepts it.
 (
@@ -233,6 +271,7 @@ ONEUPTIME_AI_FIXES=${ONEUPTIME_AI_FIXES}
 ONEUPTIME_AI_ALLOW_WRITES=${ONEUPTIME_AI_ALLOW_WRITES}
 ONEUPTIME_AI_WRITE_TARGETS=${ONEUPTIME_AI_WRITE_TARGETS}
 ONEUPTIME_AI_PROTECTED_TARGETS=${ONEUPTIME_AI_PROTECTED_TARGETS}
+ONEUPTIME_AI_AGENT_IMAGE_TAG=${ONEUPTIME_AI_AGENT_IMAGE_TAG}
 EOF
     printf '%s' "$LOG_OPERATOR_LINES" >> .env.new
 )

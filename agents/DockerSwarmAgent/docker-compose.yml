@@ -150,7 +150,7 @@ services:
   # exactly the cluster the collector reports (DOCKER_SWARM_CLUSTER_NAME).
   # install.sh --no-ai-agent leaves it out; or remove this service.
   oneuptime-docker-swarm-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     container_name: oneuptime-docker-swarm-ai-agent
     # Root, because the Docker socket is root-owned. Neither the account nor
     # the socket's :ro mount limits what can be done through the Docker API

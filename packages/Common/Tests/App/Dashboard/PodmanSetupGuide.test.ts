@@ -810,13 +810,15 @@ describe("the guide matches agents/PodmanAgent", () => {
   test("the images and container names are the agent's", () => {
     expect(repoCollector["image"]).toBe(PODMAN_AGENT_IMAGE);
     expect(repoCollector["container_name"]).toBe(PODMAN_AGENT_CONTAINER_NAME);
-    expect(repoAiAgent["image"]).toBe(PODMAN_AI_AGENT_IMAGE);
+    expect(repoAiAgent["image"]).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     expect(repoAiAgent["container_name"]).toBe(PODMAN_AI_AGENT_CONTAINER_NAME);
     expect(installScript).toContain(
       `IMAGE="\${ONEUPTIME_PODMAN_AGENT_IMAGE:-${PODMAN_AGENT_IMAGE}}"`,
     );
     expect(installScript).toContain(
-      `AI_IMAGE="\${ONEUPTIME_AI_AGENT_IMAGE:-${PODMAN_AI_AGENT_IMAGE}}"`,
+      'AI_IMAGE="${ONEUPTIME_AI_AGENT_IMAGE:-oneuptime/resource-ai-agent:${AI_IMAGE_TAG:-release}}"',
     );
     expect(installRun.name).toBe(PODMAN_AGENT_CONTAINER_NAME);
   });
@@ -1001,6 +1003,13 @@ describe("the guide matches agents/PodmanAgent", () => {
 
     for (const key of Object.keys(service)) {
       if (key === "environment") {
+        continue;
+      }
+      if (key === "image") {
+        expect(service[key]).toBe(PODMAN_AI_AGENT_IMAGE);
+        expect(repoAiAgent[key]).toBe(
+          "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+        );
         continue;
       }
       expect({ key: key, value: service[key] }).toEqual({

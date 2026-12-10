@@ -263,7 +263,7 @@ AI 에이전트의 Ceph 클라이언트를 만들었다면 관리 노드에서 `
 
 ## AI 에이전트
 
-에이전트의 `docker-compose.yml`은 **Ceph AI 에이전트**(`oneuptime-ceph-ai-agent`, 이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `ceph` 명령(`ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls`)을 실행하고, 허용한 경우에만 OSD를 다시 in으로 표시하거나 `noout`을 해제하는 등의 수정을 적용합니다. Collector와 마찬가지로 `CEPH_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI → AI 에이전트** 페이지에 표시됩니다.
+에이전트의 `docker-compose.yml`은 **Ceph AI 에이전트**(`oneuptime-ceph-ai-agent`, 이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `ceph` 명령(`ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls`)을 실행하고, 허용한 경우에만 OSD를 다시 in으로 표시하거나 `noout`을 해제하는 등의 수정을 적용합니다. Collector와 마찬가지로 `CEPH_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI → AI 에이전트** 페이지에 표시됩니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 클러스터의 인시던트와 경고를 조사하며, 클러스터의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - **전용 Ceph 클라이언트가 넘을 수 없는 한계입니다.** `client.oneuptime-ai`로 연결하며, 클러스터의 최소 `ceph.conf`와 그 클라이언트의 키링을 `docker-compose.yml` 옆의 `ceph/` 폴더에 둡니다(`/etc/ceph`에 읽기 전용으로 마운트). 읽기 caps만 있으면 실행하는 어떤 것도 클러스터를 바꿀 수 없습니다. 새로 설치할 때 `install.sh`가 클라이언트를 만들어 주겠다고 제안하며, 다시 실행할 때는 절대 만들지 않습니다. admin 키링은 절대 그 폴더에 두지 마세요.

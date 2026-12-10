@@ -28,13 +28,26 @@ tests/ai-agent_test.yaml renders the older shapes and checks that they do.
 {{- $writeNamespaces := $settings.writeNamespaces | default list -}}
 {{- $image := $aiAgent.image | default dict -}}
 {{- $imageRepository := $image.repository | default "oneuptime/kubernetes-ai-agent" -}}
-{{- $imageTag := $image.tag | default "release" -}}
 {{- /*
-`release` is a moving tag: the release pipeline re-points it at every
-OneUptime version (the chart's other OneUptime images track it the same way).
-With IfNotPresent a node that cached an older `release` would keep running
-that agent, and its policy re-check, after every upgrade, so a moving tag is
-always pulled. A pinned tag keeps IfNotPresent. An explicit pullPolicy wins.
+A published chart carries its release's version in .Chart.AppVersion (the
+release pipeline packages it with --version <release> --app-version <release>
+and pushes oneuptime/kubernetes-ai-agent:<release> first). Running that tag
+keeps the agent at the same release as the chart and its server (#13276). A
+source render carries the development placeholder appVersion "1.0.0" (or a
+pre-release), which has no versioned image, so it falls back to `release`.
+An explicit aiAgent.image.tag always wins.
+*/ -}}
+{{- $chartReleaseTag := "" -}}
+{{- $appVersion := toString (.Chart.AppVersion | default "") | trim | trimPrefix "v" -}}
+{{- if and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $appVersion) (ne $appVersion "1.0.0") -}}
+{{- $chartReleaseTag = $appVersion -}}
+{{- end -}}
+{{- $imageTag := $image.tag | default ($chartReleaseTag | default "release") -}}
+{{- /*
+`release` is a moving tag: with IfNotPresent a node that cached an older
+`release` would keep running that agent, and its policy re-check, after every
+upgrade, so a moving tag is always pulled. A release or pinned tag keeps
+IfNotPresent. An explicit pullPolicy wins.
 */ -}}
 {{- $movingTag := has $imageTag (list "release" "enterprise-release" "latest") -}}
 {{- $imagePullPolicy := $image.pullPolicy | default (ternary "Always" "IfNotPresent" $movingTag) -}}
