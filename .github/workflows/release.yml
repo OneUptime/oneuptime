@@ -3604,6 +3604,12 @@ jobs:
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Keep the mobile app's Gradle home cache isolated from other Gradle
+          # projects in the monorepo (such as agents/AndroidAgent) and let
+          # release runs maintain their own cache on the release branch.
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
 
       - uses: actions/setup-node@v4
         with:
@@ -4609,6 +4615,12 @@ jobs:
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Keep the mobile app's Gradle home cache isolated from other Gradle
+          # projects in the monorepo (such as agents/AndroidAgent) and let
+          # release runs maintain their own cache on the release branch.
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
 
       - uses: actions/setup-node@v4
         with:
