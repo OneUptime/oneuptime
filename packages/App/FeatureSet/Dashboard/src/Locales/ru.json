@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "Окно флаппинга (минуты)",
   "Is Flapping?": "Флаппинг?",
   "Notify On Episode Only": "Уведомлять только об эпизоде",
-  "Reopen Count": "Количество повторных открытий"
+  "Reopen Count": "Количество повторных открытий",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} или более смен статуса за последние {{minutes}} мин."
 }

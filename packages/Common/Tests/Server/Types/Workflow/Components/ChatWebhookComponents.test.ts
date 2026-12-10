@@ -39,15 +39,31 @@ jest.mock("../../../../../Utils/API", () => {
  * module pulls in the workspace stack, so stub it down to the one method the
  * component uses — the pin under test lives in the component and in the
  * (separately tested) util, not in the transport.
+ *
+ * The real pin is read when it is called, never while this factory runs.
+ * Loading the real Slack module reaches UserSlackService, which imports this
+ * mocked path again: jest then runs the factory a second time, inside the
+ * first one's load of the real module, and that run would find the real
+ * module's exports half-built (no `default` yet) and fail the whole file.
+ * Which import reaches the mocked path first decides whether that happens,
+ * and since ChannelVerification imports OnCallReadinessService (#13518) it is
+ * Workspace, before UserSlackService has loaded.
  */
+type SlackPin = (typeof SlackUtil)["isValidSlackIncomingWebhookUrl"];
+
 jest.mock("../../../../../Server/Utils/Workspace/Slack/Slack", () => {
-  const actual: { default: { isValidSlackIncomingWebhookUrl: unknown } } =
-    jest.requireActual("../../../../../Server/Utils/Workspace/Slack/Slack");
   return {
     __esModule: true,
     default: {
-      isValidSlackIncomingWebhookUrl:
-        actual.default.isValidSlackIncomingWebhookUrl,
+      isValidSlackIncomingWebhookUrl: (
+        ...args: Parameters<SlackPin>
+      ): ReturnType<SlackPin> => {
+        return jest
+          .requireActual<{
+            default: { isValidSlackIncomingWebhookUrl: SlackPin };
+          }>("../../../../../Server/Utils/Workspace/Slack/Slack")
+          .default.isValidSlackIncomingWebhookUrl(...args);
+      },
       sendMessageToChannelViaIncomingWebhook: jest.fn(),
     },
   };

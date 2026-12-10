@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "Flappervenster (minuten)",
   "Is Flapping?": "Flapperend?",
   "Notify On Episode Only": "Alleen melden op de episode",
-  "Reopen Count": "Aantal heropeningen"
+  "Reopen Count": "Aantal heropeningen",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} of meer statuswijzigingen in de afgelopen {{minutes}} minuten"
 }

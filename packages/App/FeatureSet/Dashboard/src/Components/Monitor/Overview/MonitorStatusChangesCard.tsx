@@ -6,6 +6,7 @@ import RelativeTime from "../../EpisodeView/RelativeTime";
 import LiveDuration from "../../EventView/LiveDuration";
 import SloOverviewActionLink from "../../Slo/SloOverviewActionLink";
 import { getMonitorPageRoute } from "./MonitorOverviewLinks";
+import { MONITOR_OVERVIEW_STATUS_ROW_LIMIT } from "./MonitorOverviewSelect";
 import MonitorStatusDot from "./MonitorStatusDot";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
 import Route from "Common/Types/API/Route";
@@ -131,7 +132,20 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
     const allChangeRows: Array<MonitorStatusChangeRow> =
       MonitorStatusHistoryUtil.getStatusChangeRows(rows);
     const changeRows: Array<MonitorStatusChangeRow> = allChangeRows.slice(0, 5);
-    const flapping: MonitorFlappingResult = detectMonitorFlapping({ rows });
+    /*
+     * The rows are the monitor's newest MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+     * and n rows hold n - 1 changes at most. When they are all from inside
+     * the window, the notice says how many changes it saw at least - "19 or
+     * more" - and never a number lower than what happened (#13529).
+     */
+    const flapping: MonitorFlappingResult = detectMonitorFlapping({
+      rows,
+      rowLimit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+    });
+    const flappingCount: { count: string; minutes: string } = {
+      count: flapping.transitionCount.toString(),
+      minutes: flapping.windowMinutes.toString(),
+    };
 
     return (
       <div>
@@ -144,13 +158,15 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
             <div className="flex flex-wrap items-center gap-1.5">
               <Pill isMinimal={true} tone={PillTone.Warning} text="Flapping" />
               <span className="font-medium">
-                {translator.translateTemplate(
-                  "{{count}} status changes in the last {{minutes}} minutes",
-                  {
-                    count: flapping.transitionCount.toString(),
-                    minutes: flapping.windowMinutes.toString(),
-                  },
-                )}
+                {flapping.mayHaveMoreTransitions
+                  ? translator.translateTemplate(
+                      "{{count}} or more status changes in the last {{minutes}} minutes",
+                      flappingCount,
+                    )
+                  : translator.translateTemplate(
+                      "{{count}} status changes in the last {{minutes}} minutes",
+                      flappingCount,
+                    )}
               </span>
             </div>
             <div className="mt-1.5">

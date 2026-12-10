@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "फ्लैपिंग विंडो (मिनट)",
   "Is Flapping?": "फ्लैपिंग हो रही है?",
   "Notify On Episode Only": "केवल एपिसोड पर सूचित करें",
-  "Reopen Count": "फिर से खोलने की संख्या"
+  "Reopen Count": "फिर से खोलने की संख्या",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "पिछले {{minutes}} मिनट में {{count}} या अधिक स्थिति परिवर्तन"
 }

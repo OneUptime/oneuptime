@@ -32,6 +32,7 @@ import GitOpsLastingFixTrigger, {
 import RemediationCodeRepositories from "../../../../../Server/Utils/AI/Remediation/RemediationCodeRepositories";
 import RemediationRulePullRequests from "../../../../../Server/Utils/AI/SRE/RemediationRulePullRequests";
 import CommandPlanExecutor from "../../../../../Server/Utils/AutoRemediation/CommandPlanExecutor";
+import { DECLARED_CODE_ROLLED_BACK_MESSAGE } from "../../../../../Server/Utils/AutoRemediation/DeclaredCodeChanges";
 import logger from "../../../../../Server/Utils/Logger";
 import ServerProducts from "../../../../../Server/Utils/ServerProducts/ServerProducts";
 import AIRunStatus from "../../../../../Types/AI/AIRunStatus";
@@ -48,6 +49,7 @@ import {
 } from "../../../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import {
   AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFix,
   AiRemediationGitOpsLastingFixStatus,
   AiRemediationGitOpsLastingFixTriggerReason,
   AiRemediationRevertWatch,
@@ -1908,6 +1910,281 @@ describe("GitOpsLastingFixTrigger", () => {
         kind: GitOpsLastingFixOutcomeKind.Skipped,
         skipReason: GitOpsLastingFixSkipReason.Error,
       });
+    });
+  });
+
+  /*
+   * A lasting pull request proposed while a fix ran, for a fix that was then
+   * rolled back (#13507): the fix's card no longer offers it and the server
+   * refuses it (#13500), but the proposal's note stayed on the feed, asking
+   * for it with one click. Once the rollback settled (triggerAfterVerification),
+   * the proposal is marked withdrawn on the plan, once, and the feed says so
+   * in a note of its own, which reaches the channels the proposal did.
+   */
+  describe("withdraws what it proposed for a fix that was rolled back (#13507)", () => {
+    const PROPOSAL: AiRemediationGitOpsLastingFix = {
+      status: AiRemediationGitOpsLastingFixStatus.Proposed,
+      triggerReason:
+        AiRemediationGitOpsLastingFixTriggerReason.TemporaryMutation,
+      repositoryId: GITOPS_REPO_ID,
+      repositoryFullName: "acme/k8s-gitops",
+      matchedPaths: ["argocd/shop/deployment.yaml"],
+      triggeredAt: "2026-12-07T10:00:00.000Z",
+    };
+    const WITHDRAWN_NOTE: string =
+      "AI withdrew the lasting GitOps pull request it proposed in acme/k8s-gitops: Scale deployment/web in namespace shop to 4 replicas.";
+
+    // The step the pull request was proposed for, which ran and was undone.
+    function proposedStep(
+      overrides: Partial<AiRemediationCommand> = {},
+    ): AiRemediationCommand {
+      return makeCommand({
+        gitOps: ARGO_GITOPS,
+        gitOpsLastingFix: PROPOSAL,
+        rollbackCommand: "kubectl scale deployment/web --replicas=2 -n shop",
+        rollbackExecution: {
+          status: AiRemediationCommandExecutionStatus.Succeeded,
+        },
+        ...overrides,
+      });
+    }
+
+    // The suggestion as stored once its verification failed.
+    function storeFailed(plan: AiRemediationCommandPlan): void {
+      findSuggestion.mockResolvedValue(
+        makeStoredSuggestion({
+          verificationStatus: AutoRemediationVerificationStatus.Failed,
+          plan,
+        }),
+      );
+    }
+
+    // What the trigger said on the incident's feed, in order.
+    function incidentNotes(): Array<string> {
+      return postIncidentFeed.mock.calls.map(
+        (
+          call: Parameters<typeof IncidentFeedService.createIncidentFeedItem>,
+        ) => {
+          return String(call[0].feedInfoInMarkdown);
+        },
+      );
+    }
+
+    test.each([
+      ["rolled back", AiRemediationRollbackStatus.Completed],
+      [
+        "whose rollback failed, its change left to be undone by hand",
+        AiRemediationRollbackStatus.Failed,
+      ],
+    ])(
+      "a fix %s: its proposal is marked withdrawn on the plan, and the feed says so",
+      async (_name: string, rollbackStatus: AiRemediationRollbackStatus) => {
+        storeFailed({ commands: [proposedStep()], rollbackStatus });
+
+        const result: GitOpsLastingFixTriggerResult =
+          await GitOpsLastingFixTrigger.triggerAfterVerification({
+            suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })]),
+          });
+
+        expect(result).toEqual({
+          kind: GitOpsLastingFixOutcomeKind.Withdrawn,
+          repositoryId: GITOPS_REPO_ID,
+          repositoryFullName: "acme/k8s-gitops",
+          sequence: 1,
+        });
+        expect(recordLastingFix).toHaveBeenCalledTimes(1);
+        expect(recordLastingFix).toHaveBeenCalledWith({
+          suggestionId: SUGGESTION_ID,
+          sequence: 1,
+          lastingFix: {
+            ...PROPOSAL,
+            status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+          },
+        });
+
+        // One note, in the words the server refuses the pull request with.
+        expect(incidentNotes()).toHaveLength(1);
+        expect(incidentNotes()[0]).toContain(WITHDRAWN_NOTE);
+        expect(incidentNotes()[0]).toContain(DECLARED_CODE_ROLLED_BACK_MESSAGE);
+        expect(postIncidentFeed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            incidentId: INCIDENT_ID,
+            projectId: PROJECT_ID,
+            workspaceNotification: expect.objectContaining({
+              sendWorkspaceNotification: true,
+            }),
+          }),
+        );
+
+        // Nothing is asked of the code.
+        expect(findRuns).not.toHaveBeenCalled();
+        expect(findGitOpsCandidates).not.toHaveBeenCalled();
+        expect(startTask).not.toHaveBeenCalled();
+      },
+    );
+
+    test("a proposal for a step that never ran is withdrawn too, once another step's change was undone", async () => {
+      storeFailed({
+        commands: [
+          proposedStep({ execution: undefined, rollbackExecution: undefined }),
+          makeCommand({
+            sequence: 2,
+            command: "kubectl rollout restart deployment/api -n shop",
+            gitOps: undefined,
+            rollbackCommand: "kubectl rollout undo deployment/api -n shop",
+            rollbackExecution: {
+              status: AiRemediationCommandExecutionStatus.Succeeded,
+            },
+          }),
+        ],
+        rollbackStatus: AiRemediationRollbackStatus.Completed,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([
+            makeCommand({ gitOps: ARGO_GITOPS, execution: undefined }),
+          ]),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Withdrawn);
+      expect(recordLastingFix).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sequence: 1,
+          lastingFix: expect.objectContaining({
+            status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+          }),
+        }),
+      );
+      expect(incidentNotes()).toHaveLength(1);
+      expect(incidentNotes()[0]).toContain(WITHDRAWN_NOTE);
+    });
+
+    test("a proposal withdrawn already is left as it is: the feed says it once", async () => {
+      storeFailed({
+        commands: [
+          proposedStep({
+            gitOpsLastingFix: {
+              ...PROPOSAL,
+              status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+            },
+          }),
+        ],
+        rollbackStatus: AiRemediationRollbackStatus.Completed,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })]),
+        });
+
+      expect(result).toEqual({
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.RolledBack,
+      });
+      expect(recordLastingFix).not.toHaveBeenCalled();
+      expect(postIncidentFeed).not.toHaveBeenCalled();
+    });
+
+    test("an alert's proposal is withdrawn on the alert's feed", async () => {
+      storeFailed({
+        commands: [proposedStep()],
+        rollbackStatus: AiRemediationRollbackStatus.Completed,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })], {
+            incidentId: undefined,
+            alertId: ALERT_ID,
+          }),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Withdrawn);
+      expect(postIncidentFeed).not.toHaveBeenCalled();
+      expect(postAlertFeed).toHaveBeenCalledTimes(1);
+      expect(postAlertFeed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          alertId: ALERT_ID,
+          projectId: PROJECT_ID,
+          feedInfoInMarkdown: expect.stringContaining(WITHDRAWN_NOTE),
+        }),
+      );
+    });
+
+    /*
+     * A proposal recorded while the fix was being rolled back - by a step
+     * that ran meanwhile - is on the plan only once its trigger lets go of
+     * the suggestion's lock: the plan is read again under it.
+     */
+    test("reads the plan again under the suggestion's lock, so a proposal recorded meanwhile is withdrawn too", async () => {
+      const lock: SpyInstance<typeof Semaphore.lock> = jest.spyOn(
+        Semaphore,
+        "lock",
+      );
+
+      findSuggestion
+        .mockResolvedValueOnce(
+          makeStoredSuggestion({
+            verificationStatus: AutoRemediationVerificationStatus.Failed,
+            plan: {
+              commands: [proposedStep({ gitOpsLastingFix: undefined })],
+              rollbackStatus: AiRemediationRollbackStatus.Completed,
+            },
+          }),
+        )
+        .mockResolvedValueOnce(
+          makeStoredSuggestion({
+            verificationStatus: AutoRemediationVerificationStatus.Failed,
+            plan: {
+              commands: [proposedStep()],
+              rollbackStatus: AiRemediationRollbackStatus.Completed,
+            },
+          }),
+        );
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })]),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Withdrawn);
+      expect(findSuggestion).toHaveBeenCalledTimes(2);
+      expect(lock).toHaveBeenCalledWith(
+        expect.objectContaining({ key: SUGGESTION_ID.toString() }),
+      );
+      expect(lock.mock.invocationCallOrder[0]!).toBeLessThan(
+        findSuggestion.mock.invocationCallOrder[1]!,
+      );
+      expect(incidentNotes()).toHaveLength(1);
+    });
+
+    /*
+     * A fix nothing of which was undone (its owner had put it back, or no
+     * step had an undo) was not rolled back: its proposal stands, and now
+     * that its verification has ended it is opened.
+     */
+    test("a fix nothing of which was undone keeps its proposal: it is opened, never withdrawn", async () => {
+      storeFailed({
+        commands: [proposedStep({ rollbackExecution: undefined })],
+        rollbackStatus: AiRemediationRollbackStatus.NotApplicable,
+      });
+
+      const result: GitOpsLastingFixTriggerResult =
+        await GitOpsLastingFixTrigger.triggerAfterVerification({
+          suggestion: makeSuggestion([makeCommand({ gitOps: ARGO_GITOPS })]),
+        });
+
+      expect(result.kind).toBe(GitOpsLastingFixOutcomeKind.Enqueued);
+      expect(startTask).toHaveBeenCalledTimes(1);
+      expect(recordLastingFix).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          lastingFix: expect.objectContaining({
+            status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+          }),
+        }),
+      );
+      expect(incidentNotes().join("\n")).not.toContain("withdrew");
     });
   });
 });

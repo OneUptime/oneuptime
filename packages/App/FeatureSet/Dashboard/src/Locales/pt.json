@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "Janela de oscilação (minutos)",
   "Is Flapping?": "Está oscilando?",
   "Notify On Episode Only": "Notificar somente no episódio",
-  "Reopen Count": "Número de reaberturas"
+  "Reopen Count": "Número de reaberturas",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} ou mais mudanças de status nos últimos {{minutes}} minutos"
 }

@@ -69980,5 +69980,6 @@
   "Flapping Window (Minutes)": "بازه نوسان (دقیقه)",
   "Is Flapping?": "در حال نوسان است؟",
   "Notify On Episode Only": "اعلان فقط روی اپیزود",
-  "Reopen Count": "تعداد بازگشایی‌ها"
+  "Reopen Count": "تعداد بازگشایی‌ها",
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} تغییر وضعیت یا بیشتر در {{minutes}} دقیقه گذشته"
 }

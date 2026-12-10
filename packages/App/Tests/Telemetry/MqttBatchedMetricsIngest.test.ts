@@ -45,6 +45,7 @@ import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
 import TelemetryFanInWriter, {
   FanInInsertTarget,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import OneUptimeDate from "Common/Types/Date";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
@@ -68,6 +69,14 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const NOW_MS: number = 1_764_000_000_000;
+
+/*
+ * How long the project keeps its metrics, and so how far past its
+ * createdAt every row's retentionDate is. Not the 15 days a project that
+ * sets nothing gets (HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS): a row
+ * kept that long would have missed its project's window.
+ */
+const RETENTION_IN_DAYS: number = 30;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const baseService: Record<string, any> =
@@ -98,11 +107,11 @@ function serviceMetadata(serviceName: string): TelemetryServiceMetadata {
     serviceName: serviceName,
     primaryEntityId: serviceIds.get(serviceName)!,
     primaryEntityType: ServiceType.OpenTelemetry,
-    dataRententionInDays: 15,
+    dataRententionInDays: RETENTION_IN_DAYS,
     serviceRetentionConfig: null,
     serviceRetentionInDays: null,
     projectRetentionConfig: null,
-    projectRetentionInDays: 15,
+    projectRetentionInDays: RETENTION_IN_DAYS,
   } as unknown as TelemetryServiceMetadata;
 }
 
@@ -226,8 +235,18 @@ async function ingestOneBatch(): Promise<{
 
 /*
  * What two ingests of the very same body may write differently: when the
- * row was written, never what it says.
+ * row was written, never what it says. Its own id; the second it was
+ * written in (createdAt); and the second it is kept until (retentionDate),
+ * which is that second plus the project's retention window, so two ingests
+ * written in different seconds differ in it as well. Left out of the
+ * comparisons, never unchecked: daysKept holds retentionDate to the window.
  */
+const WRITE_TIME_KEYS: Set<string> = new Set([
+  "_id",
+  "createdAt",
+  "retentionDate",
+]);
+
 function differingKeys(
   first: Array<JSONObject>,
   second: Array<JSONObject>,
@@ -262,6 +281,33 @@ function withoutKeys(
       return JSON.stringify(kept);
     })
     .sort();
+}
+
+// The seconds the rows were written in.
+function secondsWrittenIn(rows: Array<JSONObject>): Set<string> {
+  return new Set(
+    rows.map((row: JSONObject): string => {
+      return row["createdAt"] as string;
+    }),
+  );
+}
+
+// How many days past the second it was written in each row is kept.
+function daysKept(rows: Array<JSONObject>): Set<number> {
+  return new Set(
+    rows.map((row: JSONObject): number => {
+      const writtenAt: Date = OneUptimeDate.fromString(
+        row["createdAt"] as string,
+      );
+      const keptUntil: Date = OneUptimeDate.fromString(
+        row["retentionDate"] as string,
+      );
+
+      return (
+        (keptUntil.getTime() - writtenAt.getTime()) / (24 * 60 * 60 * 1000)
+      );
+    }),
+  );
 }
 
 beforeEach(() => {
@@ -363,19 +409,63 @@ describe("a batch of publishes, through the real metrics ingest", () => {
     expect(batched.rows).toHaveLength(datapoints);
 
     /*
-     * What differs between two ingests of the very same bodies is the
-     * row's own id, and the second it was written in: nothing a datapoint
-     * says.
+     * What differs between two ingests of the very same bodies is when
+     * each row was written (WRITE_TIME_KEYS): nothing a datapoint says.
+     * These run on the real clock, so they may be written in one second or
+     * across the end of one; the next test writes them a second apart.
      */
-    const written: Set<string> = new Set(["_id", "createdAt"]);
+    const notWriteTime: Array<string> = Array.from(
+      differingKeys(before, again),
+    ).filter((key: string): boolean => {
+      return !WRITE_TIME_KEYS.has(key);
+    });
 
-    for (const key of differingKeys(before, again)) {
-      expect(written.has(key)).toBe(true);
-    }
+    expect(notWriteTime).toEqual([]);
 
-    expect(withoutKeys(batched.rows, written)).toEqual(
-      withoutKeys(before, written),
+    expect(withoutKeys(batched.rows, WRITE_TIME_KEYS)).toEqual(
+      withoutKeys(before, WRITE_TIME_KEYS),
     );
+
+    for (const rows of [before, again, batched.rows]) {
+      expect(daysKept(rows)).toEqual(new Set([RETENTION_IN_DAYS]));
+    }
+  });
+
+  test("written a second later, the rows differ only in when they were written, and each is kept the project's window from then", async () => {
+    /*
+     * Each ingest in a second of its own: the first in the last millisecond
+     * of 16:00:00, the next a millisecond later, and the batch a second on.
+     * Only Date.now, the clock a row's stamp is read from, is held: the
+     * batcher waits on performance.now and setTimeout, which run on.
+     */
+    let nowMs: number = NOW_MS + 999;
+
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return nowMs;
+    });
+
+    const before: Array<JSONObject> = await ingestOneJobEach();
+    nowMs = NOW_MS + 1_000;
+    const again: Array<JSONObject> = await ingestOneJobEach();
+    nowMs = NOW_MS + 2_000;
+    const batched: { rows: Array<JSONObject>; jobs: number } =
+      await ingestOneBatch();
+
+    expect(secondsWrittenIn(before)).toEqual(new Set(["2025-11-24 16:00:00"]));
+    expect(secondsWrittenIn(again)).toEqual(new Set(["2025-11-24 16:00:01"]));
+    expect(secondsWrittenIn(batched.rows)).toEqual(
+      new Set(["2025-11-24 16:00:02"]),
+    );
+
+    // Every one of WRITE_TIME_KEYS differs, and nothing else does.
+    expect(differingKeys(before, again)).toEqual(WRITE_TIME_KEYS);
+    expect(withoutKeys(batched.rows, WRITE_TIME_KEYS)).toEqual(
+      withoutKeys(before, WRITE_TIME_KEYS),
+    );
+
+    for (const rows of [before, again, batched.rows]) {
+      expect(daysKept(rows)).toEqual(new Set([RETENTION_IN_DAYS]));
+    }
   });
 
   test("each fleet's datapoints are its own service's, as before", async () => {

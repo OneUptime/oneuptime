@@ -764,6 +764,73 @@ describe("a question nothing answers (#6816)", () => {
     expect(palette()).toBeNull();
   });
 
+  test("Enter asks it while the docs are still searched, and the search counts as one that found nothing (#13528)", async () => {
+    let answerDocs: () => void = (): void => {};
+    const answer: (data: unknown) => unknown = (data: unknown): unknown => {
+      return {
+        ok: true,
+        status: 200,
+        json: (): Promise<unknown> => {
+          return Promise.resolve(data);
+        },
+      };
+    };
+    // The docs search answers when the test says so, as a slow docs server would.
+    fetchMock.mockImplementation((url: unknown): Promise<unknown> => {
+      if (String(url).includes("/search/")) {
+        return new Promise<unknown>((resolve: (value: unknown) => void) => {
+          answerDocs = (): void => {
+            resolve(answer({ results: [] }));
+          };
+        });
+      }
+
+      return Promise.resolve(answer(GLOSSARY));
+    });
+    const foundNothing: () => Array<Array<unknown>> = (): Array<
+      Array<unknown>
+    > => {
+      return sendEventMock.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return call[0] === ProductEventName.SearchFoundNothing;
+        },
+      );
+    };
+
+    render(<DashboardCommandPalette />);
+    openPalette();
+    await search(QUESTION);
+
+    // Search is still searching the docs, and offers the question meanwhile.
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    expect(option("fallback-ask-ai-question")).toHaveTextContent(
+      `Ask AI: ${QUESTION}`,
+    );
+
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(takePendingAskAiRequest()).toEqual({ prompt: QUESTION });
+    expect(palette()).toBeNull();
+    expect(foundNothing()).toHaveLength(1);
+    expect(foundNothing()[0]![1]).toMatchObject({
+      source: "command_palette",
+      query_length: QUESTION.length,
+    });
+
+    // The docs answering after Search closed change nothing.
+    await act(async () => {
+      answerDocs();
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(1100);
+    });
+
+    expect(foundNothing()).toHaveLength(1);
+  });
+
   test("the search still counts as one that found nothing", async () => {
     render(<DashboardCommandPalette />);
     openPalette();
