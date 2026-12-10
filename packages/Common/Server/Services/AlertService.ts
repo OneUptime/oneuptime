@@ -29,6 +29,7 @@ import AlertStateTimelineService from "./AlertStateTimelineService";
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
 import AlertEpisodeMember from "../../Models/DatabaseModels/AlertEpisodeMember";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import TeamMemberService from "./TeamMemberService";
 import URL from "../../Types/API/URL";
@@ -1928,20 +1929,18 @@ export class Service extends ProjectReferencesService<Model> {
      */
     opensChannels?: boolean | undefined;
     /*
-     * True when the alert's grouping rule suppresses individual alert
-     * notifications (issue #13248): skips workspace channels, chat broadcasts,
-     * video calls, and reminder schedules.
+     * True when a grouping rule set to notify on the episode instead of each
+     * alert grouped it (issue #13248): skips workspace channels, chat
+     * broadcasts, video calls, and reminder schedules, as its pages were
+     * skipped. Not when it joined such a rule's episode another way - by a
+     * person, an API key or a workflow (#13540).
      */
-    suppressNotifications?: boolean | undefined;
+    suppressNotifications: boolean;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
     const isOngoing: boolean = StartingStageUtil.isOngoing(data.startingStage);
     const steps: CreatedFollowUpSteps = data.steps;
-    const suppressNotifications: boolean =
-      data.suppressNotifications ??
-      Boolean(
-        createdItem.alertEpisode?.alertGroupingRule?.suppressAlertNotifications,
-      );
+    const suppressNotifications: boolean = data.suppressNotifications;
 
     /*
      * Who could not be added to the alert's new Slack channels: set by the
@@ -2323,23 +2322,37 @@ export class Service extends ProjectReferencesService<Model> {
         createdNotificationHeldAt: true,
         isCreatedAutomatically: true,
         /*
-         * What grouping kept: its episode, and whether the episode's rule
-         * notifies on the episode instead of each alert - with the rule's
-         * name, which a take-over run after grouping gives in its feed
-         * (takeOverCreated, #13529).
+         * Its episode, if it is in one: grouping groups it into no other,
+         * and the job reads how it joined (runCreatedFollowUpJob, #13540).
          */
         alertEpisodeId: true,
-        alertEpisode: {
-          _id: true,
-          alertGroupingRule: {
-            name: true,
-            suppressAlertNotifications: true,
-          },
-        },
       },
       props: {
         isRoot: true,
       },
+    });
+  }
+
+  /*
+   * The grouping rule that put the alert in its episode and notifies on the
+   * episode instead of each alert, as the alert's follow-up job reads it
+   * (AlertEpisodeMemberService.findSuppressingGroupingRule): the alert's own
+   * pages and notifications are skipped then, and its feed names the rule
+   * (#13248, #13529). Read from how it joined its episode, never from the
+   * episode alone: one a person, an API key or a workflow put in such a
+   * rule's episode was not grouped by the rule, and the server that made it
+   * paged it (#13540). An alert in no episode was put in none.
+   */
+  private async readSuppressingGroupingRule(
+    createdItem: Model,
+  ): Promise<AlertGroupingRule | null> {
+    if (!createdItem.alertEpisodeId) {
+      return null;
+    }
+
+    return await AlertEpisodeMemberService.findSuppressingGroupingRule({
+      projectId: createdItem.projectId!,
+      alertId: createdItem.id!,
     });
   }
 
@@ -2350,8 +2363,8 @@ export class Service extends ProjectReferencesService<Model> {
    * Normally the server that made the alert ran its first steps and handed
    * the rest over: the job runs the rest (followUpCreated). When that server
    * stopped first, the job takes over every step (takeOverCreated). Throws
-   * when the alert cannot be read, so the job runs again later. One that is
-   * gone needs nothing more.
+   * when the alert, or how it joined its episode, cannot be read, so the job
+   * runs again later. One that is gone needs nothing more.
    */
   @CaptureSpan()
   public async runCreatedFollowUpJob(data: {
@@ -2381,12 +2394,23 @@ export class Service extends ProjectReferencesService<Model> {
       alertId: data.alertId,
     }));
 
+    /*
+     * Whether a grouping rule set to notify on the episode instead of each
+     * alert grouped it before this run - where it was made, or in an earlier
+     * run of this job - and skipped its own pages and notifications. Not
+     * when it joined such a rule's episode another way: the server that
+     * made it paged it then, and the job pages it too (#13540).
+     */
+    const suppressingGroupingRule: AlertGroupingRule | null =
+      await this.readSuppressingGroupingRule(createdItem);
+
     if (data.isTakeOver) {
       await this.takeOverCreated({
         createdItem: createdItem,
         context: data.context,
         steps: data.steps,
         opensChannels: opensChannels,
+        suppressingGroupingRule: suppressingGroupingRule,
       });
       return;
     }
@@ -2400,6 +2424,7 @@ export class Service extends ProjectReferencesService<Model> {
       feedStartsAt: context.feedStartsAt,
       steps: data.steps,
       opensChannels: opensChannels,
+      suppressNotifications: Boolean(suppressingGroupingRule),
     });
   }
 
@@ -2423,9 +2448,10 @@ export class Service extends ProjectReferencesService<Model> {
    *     failed paging step is not done: it throws, and the job runs again
    *     from it;
    *   - its incident rules leave an alert linked to an incident alone, and
-   *     grouping one that has an episode. Whether that episode's rule skips
-   *     the alert's own pages, and the rule's name its feed gives then, are
-   *     read with the alert (#13529).
+   *     grouping one that has an episode. Whether the rule that grouped it
+   *     skips the alert's own pages, and the rule's name its feed gives
+   *     then, are read with the alert (#13529) - from how it joined its
+   *     episode, which grouping alone names the rule of (#13540).
    *
    * Then the rest of its steps, as the job always runs them.
    */
@@ -2436,6 +2462,13 @@ export class Service extends ProjectReferencesService<Model> {
     steps: CreatedFollowUpSteps;
     // False when it was resolved by the time the job ran: no channel then.
     opensChannels?: boolean | undefined;
+    /*
+     * The grouping rule that grouped it before this run and notifies on the
+     * episode instead of each alert (readSuppressingGroupingRule): null when
+     * none did, though a person, an API key or a workflow may have put it
+     * in such a rule's episode (#13540).
+     */
+    suppressingGroupingRule: AlertGroupingRule | null;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
     const steps: CreatedFollowUpSteps = data.steps;
@@ -2575,17 +2608,20 @@ export class Service extends ProjectReferencesService<Model> {
      * Grouped before this run - by the server that made it, which stopped
      * before its pages, or by an earlier run of this job - the alert gets no
      * answer from grouping now: the step below is done, or finds it in its
-     * episode. What grouping kept says what it decided: the alert's episode,
-     * and whether the episode's rule notifies on the episode instead of each
-     * alert, with the rule's name for the feed entry that says why the
-     * alert's pages were skipped (#13529).
+     * episode. What grouping kept says what it decided: the membership it
+     * made names the rule it matched, so whether that rule notifies on the
+     * episode instead of each alert, and its name for the feed entry that
+     * says why the alert's pages were skipped, are read from it (#13529).
+     * An alert a person, an API key or a workflow put in such a rule's
+     * episode before grouping got to it was not grouped by the rule: grouping
+     * finds it in its episode and skips nothing, where it was made as here
+     * (#13540).
      */
     let suppressAlertNotifications: boolean = Boolean(
-      createdItem.alertEpisode?.alertGroupingRule?.suppressAlertNotifications,
+      data.suppressingGroupingRule,
     );
-    let suppressedByRuleName: string | undefined = suppressAlertNotifications
-      ? createdItem.alertEpisode?.alertGroupingRule?.name || undefined
-      : undefined;
+    let suppressedByRuleName: string | undefined =
+      data.suppressingGroupingRule?.name || undefined;
 
     await steps.run("grouping", async () => {
       if (isOngoing) {
@@ -2945,7 +2981,11 @@ export class Service extends ProjectReferencesService<Model> {
    * and Mattermost channels as the message that announces it - ahead of the
    * messages its create held back until it (WorkspaceCreatedMessageFirst).
    * Filed at `postedAt` when given - when the alert's feed starts - so it is
-   * the first line of the feed whenever it is written.
+   * the first line of the feed whenever it is written. Posted to none when
+   * `suppressWorkspaceNotification` says a grouping rule set to notify on
+   * the episode instead of each alert grouped it (followUpCreated): not
+   * whenever its episode's rule is set so, as a person, an API key or a
+   * workflow may have put it there (#13540).
    */
   @CaptureSpan()
   private async createAlertFeedAsync(
@@ -2979,12 +3019,6 @@ export class Service extends ProjectReferencesService<Model> {
           },
           labels: {
             name: true,
-          },
-          alertEpisode: {
-            _id: true,
-            alertGroupingRule: {
-              suppressAlertNotifications: true,
-            },
           },
         },
         props: {
@@ -3083,9 +3117,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       }
 
       const shouldSuppressWorkspaceNotification: boolean =
-        suppressWorkspaceNotification === true ||
-        alert.alertEpisode?.alertGroupingRule?.suppressAlertNotifications ===
-          true;
+        suppressWorkspaceNotification === true;
 
       const alertCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
         shouldSuppressWorkspaceNotification
