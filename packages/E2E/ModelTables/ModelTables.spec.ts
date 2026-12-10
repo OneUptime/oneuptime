@@ -5394,11 +5394,18 @@ test.describe("default columns per project", () => {
       .toEqual([
         {
           defaultTableColumns: {
-            "incidents-table": expect.objectContaining({ hidden: ["labels"] }),
+            /*
+             * Labels, switched off here, and Resolved, off until someone
+             * turns it on (#13650): the project keeps both off.
+             */
+            "incidents-table": expect.objectContaining({
+              hidden: ["resolvedAt", "labels"],
+            }),
           },
         },
       ]);
     expect(await headerTitles(page)).not.toContain("Labels");
+    expect(await headerTitles(page)).not.toContain("Resolved");
     // The Owner sees what everyone sees: nothing of their own kept.
     expect(await ownColumns(page)).toBeNull();
 
@@ -5560,6 +5567,406 @@ test.describe("a member who may read none of a list", () => {
     await expectNoSidewaysScroll(page);
 
     await screenshot(page, "no-access-monitors-390-de-dark");
+  });
+});
+
+/*
+ * When each alert or incident was resolved (#13650): "the Alerts page does
+ * not clearly display the time at which an alert was resolved". A Resolved
+ * column, read with Duration's from the same timelines, so it costs no
+ * request of its own. It is off until someone switches it on under Columns,
+ * so the lists are as wide as they were.
+ *
+ * Switched on, it goes where the list has room for it. The alerts list's
+ * card is no wider than about 1435px, on any screen, and its ten columns
+ * fill it: an eleventh folds the list (TableFit), as it is at 1280px, and
+ * the resolved time goes under when the alert was created, named, above how
+ * long it lasted - "Resolved Oct 16, 12:20 AM". With room made for it (some
+ * other columns switched off), it is a column of its own, between Created
+ * (an incident's Declared) and Duration.
+ *
+ * The fixture's resolved alert, HPA Saturated at Max Replicas, was
+ * resolved 40 minutes after it was created; its resolved incidents
+ * (?data=rich) 95 minutes after they were declared. A <time>'s datetime is
+ * the moment itself, whatever the browser's zone.
+ */
+test.describe("a list's Resolved column", () => {
+  const RESOLVED_ALERT: string = "HPA Saturated at Max Replicas";
+  const RESOLVED_ALERT_AT: string = "2026-10-15T23:20:00.000Z";
+  const OPEN_ALERT: string = "Pod Stuck in Pending";
+  const RESOLVED_INCIDENT: string =
+    "Primary database unreachable from the EU West workers";
+  const RESOLVED_INCIDENT_AT: string = "2026-10-13T00:15:00.000Z";
+  const OPEN_INCIDENT: string = "Checkout latency above 2 seconds";
+  const RICH_INCIDENTS: string = `${INCIDENTS}?data=rich`;
+
+  async function titles(page: Page): Promise<Array<string>> {
+    return (await header(page).allInnerTexts()).map((title: string): string => {
+      return title.trim();
+    });
+  }
+
+  // A row's cell under the column of that name.
+  async function cell(
+    page: Page,
+    row: Locator,
+    title: string,
+  ): Promise<Locator> {
+    const index: number = (await titles(page)).indexOf(title);
+
+    expect(index).toBeGreaterThan(-1);
+
+    return row.locator("> td").nth(index);
+  }
+
+  function row(page: Page, tableId: string, title: string): Locator {
+    return bodyRows(page, tableId).filter({ hasText: title });
+  }
+
+  /*
+   * A date kept whole: on one line, never broken between "12:20" and "AM"
+   * where the "Resolved" before it leaves too little of the line.
+   */
+  async function expectDateOnOneLine(date: Locator): Promise<void> {
+    const lineHeight: number = await date.evaluate(
+      (element: Element): number => {
+        return parseFloat(window.getComputedStyle(element).lineHeight);
+      },
+    );
+
+    expect(lineHeight).toBeGreaterThan(0);
+    expect((await box(date)).height).toBeLessThan(lineHeight * 1.5);
+  }
+
+  // The line a cell draws for the Resolved column folded into it.
+  function resolvedLine(page: Page, inCell: Locator): Locator {
+    return inCell.getByTestId("table-folded-value").filter({
+      has: page
+        .getByTestId("table-folded-title")
+        .filter({ hasText: /^Resolved$/ }),
+    });
+  }
+
+  async function openColumns(page: Page): Promise<Locator> {
+    await page.getByRole("button", { name: "More options" }).first().click();
+    await page.getByRole("menuitem", { name: "Columns", exact: true }).click();
+
+    const picker: Locator = page.getByTestId("column-customization-modal");
+
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId("modal")).toHaveCSS("opacity", "1");
+
+    return picker;
+  }
+
+  /*
+   * Under Columns: Resolved switched on (unless it is already), and the
+   * columns named switched off, to make room for it. Then waits for the
+   * list drawn anew: Resolved as a column of its own, or folded into the
+   * row named as its line, and the table settled - its columns, which a
+   * cell's index is read from, as they stay.
+   */
+  async function chooseColumns(
+    page: Page,
+    data: {
+      off?: Array<string> | undefined;
+      drawn:
+        | { asColumn: true }
+        | { asColumn: false; tableId: string; rowTitle: string };
+    },
+  ): Promise<void> {
+    const picker: Locator = await openColumns(page);
+    const resolved: Locator = picker.getByTestId("column-toggle-resolvedAt");
+
+    if (!(await resolved.isChecked())) {
+      await resolved.check();
+    }
+
+    for (const title of data.off || []) {
+      await picker
+        .getByRole("checkbox", { name: title, exact: true })
+        .uncheck();
+    }
+
+    await page.getByTestId("modal-footer-submit-button").click();
+    await expect(picker).toHaveCount(0);
+    await drawnAnew(page, data.drawn);
+  }
+
+  async function drawnAnew(
+    page: Page,
+    drawn:
+      | { asColumn: true }
+      | { asColumn: false; tableId: string; rowTitle: string },
+  ): Promise<void> {
+    if (drawn.asColumn) {
+      await expect(header(page).filter({ hasText: /^Resolved$/ })).toHaveCount(
+        1,
+      );
+    } else {
+      await expect(
+        row(page, drawn.tableId, drawn.rowTitle)
+          .getByTestId("table-folded-title")
+          .filter({ hasText: /^Resolved$/ }),
+      ).toBeVisible();
+    }
+
+    await expect(
+      page.locator('[data-testid="table-content"][data-settling="true"]'),
+    ).toHaveCount(0);
+  }
+
+  test("it is off until switched on under Columns: the lists are as wide as they were", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+
+    const picker: Locator = await openColumns(page);
+
+    await expect(picker.getByTestId("column-toggle-resolvedAt")).toBeVisible();
+    await expect(
+      picker.getByTestId("column-toggle-resolvedAt"),
+    ).not.toBeChecked();
+
+    await open(page, RICH_INCIDENTS, 1600);
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+  });
+
+  test("switched on, a resolved alert's time goes under when it was created, named, above how long it lasted; an alert still open has no such line", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS);
+    await chooseColumns(page, {
+      drawn: {
+        asColumn: false,
+        tableId: "alerts-table",
+        rowTitle: RESOLVED_ALERT,
+      },
+    });
+
+    // The list folds, at 1280px as before: no column of its own.
+    expect(await titles(page)).not.toContain("Resolved");
+
+    const created: Locator = await cell(
+      page,
+      row(page, "alerts-table", RESOLVED_ALERT),
+      "Created",
+    );
+    const line: Locator = resolvedLine(page, created);
+
+    await expect(line).toHaveCount(1);
+    await expect(line).toBeVisible();
+    await expect(line.getByTestId("table-date")).toHaveAttribute(
+      "datetime",
+      RESOLVED_ALERT_AT,
+    );
+    // Short in the cell, whole under the pointer, as Created's is.
+    await expect(line.getByTestId("table-date")).not.toHaveText("");
+    await expect(line.getByTestId("table-date")).toHaveAttribute(
+      "title",
+      /2026/,
+    );
+    await expectDateOnOneLine(line.getByTestId("table-date"));
+
+    // When it was resolved, then how long it lasted: the same 40 minutes.
+    const folded: Locator = created.getByTestId("table-folded-value");
+
+    await expect(folded).toHaveCount(2);
+    await expect(folded.nth(0).getByTestId("table-folded-title")).toHaveText(
+      "Resolved",
+    );
+    await expect(folded.nth(1).getByTestId("live-duration")).toHaveText(
+      "40 minutes",
+    );
+
+    // Still open: no Resolved line, its duration alone.
+    const openCreated: Locator = await cell(
+      page,
+      row(page, "alerts-table", OPEN_ALERT),
+      "Created",
+    );
+
+    await expect(openCreated.getByTestId("table-folded-title")).toHaveCount(0);
+    await expect(openCreated.getByTestId("table-folded-value")).toHaveCount(1);
+    // One line in the whole list: the one resolved alert's.
+    await expect(
+      page.getByTestId("table-folded-title").filter({ hasText: /^Resolved$/ }),
+    ).toHaveCount(1);
+
+    await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "false",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-resolved-1280");
+
+    // A choice of the person's own, kept for the next visit.
+    await open(page, ALERTS);
+    await drawnAnew(page, {
+      asColumn: false,
+      tableId: "alerts-table",
+      rowTitle: RESOLVED_ALERT,
+    });
+    await expect(
+      resolvedLine(
+        page,
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Created"),
+      ).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_ALERT_AT);
+
+    // On the widest screen too: the card is no wider, so the list still folds.
+    await open(page, ALERTS, 1920);
+    await drawnAnew(page, {
+      asColumn: false,
+      tableId: "alerts-table",
+      rowTitle: RESOLVED_ALERT,
+    });
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(
+      resolvedLine(
+        page,
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Created"),
+      ),
+    ).toHaveCount(1);
+  });
+
+  test("with room made for it, it is a column of its own between Created and Duration: a resolved alert's time, the quiet dash for one still open", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1920);
+    await chooseColumns(page, {
+      off: ["Episode", "Labels", "Owners"],
+      drawn: { asColumn: true },
+    });
+
+    const drawn: Array<string> = await titles(page);
+
+    expect(drawn).toContain("Resolved");
+    expect(drawn.indexOf("Resolved")).toBe(drawn.indexOf("Created") + 1);
+    expect(drawn.indexOf("Duration")).toBe(drawn.indexOf("Resolved") + 1);
+    // Every column its own: nothing folds.
+    await expect(page.getByTestId("table-folded-value")).toHaveCount(0);
+
+    const resolved: Locator = (
+      await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Resolved")
+    ).getByTestId("table-date");
+
+    await expect(resolved).toHaveAttribute("datetime", RESOLVED_ALERT_AT);
+    await expect(resolved).toHaveAttribute("title", /2026/);
+    await expect(
+      (
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Duration")
+      ).getByTestId("live-duration"),
+    ).toHaveText("40 minutes");
+
+    const stillOpen: Locator = await cell(
+      page,
+      row(page, "alerts-table", OPEN_ALERT),
+      "Resolved",
+    );
+
+    await expect(stillOpen.getByTestId("table-date")).toHaveCount(0);
+    await expect(stillOpen.getByTestId("table-empty-value")).toHaveCount(1);
+
+    // One date in the column: the one resolved alert's.
+    const resolvedIndex: number = drawn.indexOf("Resolved");
+
+    await expect(
+      bodyRows(page, "alerts-table")
+        .locator(`> td:nth-child(${resolvedIndex + 1})`)
+        .getByTestId("table-date"),
+    ).toHaveCount(1);
+
+    await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "false",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-resolved-column-1920");
+  });
+
+  test("the Incidents list has it too: under Declared where the list folds, and between Declared and Duration with room for it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, RICH_INCIDENTS);
+    await chooseColumns(page, {
+      drawn: {
+        asColumn: false,
+        tableId: "incidents-table",
+        rowTitle: RESOLVED_INCIDENT,
+      },
+    });
+
+    expect(await titles(page)).not.toContain("Resolved");
+
+    const declared: Locator = await cell(
+      page,
+      row(page, "incidents-table", RESOLVED_INCIDENT),
+      "Declared",
+    );
+
+    await expect(
+      resolvedLine(page, declared).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_INCIDENT_AT);
+    await expectDateOnOneLine(
+      resolvedLine(page, declared).getByTestId("table-date"),
+    );
+    await expect(
+      resolvedLine(
+        page,
+        await cell(
+          page,
+          row(page, "incidents-table", OPEN_INCIDENT),
+          "Declared",
+        ),
+      ),
+    ).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "incidents-resolved-1280");
+
+    await open(page, RICH_INCIDENTS, 1920);
+    await chooseColumns(page, {
+      off: ["Labels", "Owners"],
+      drawn: { asColumn: true },
+    });
+
+    const drawn: Array<string> = await titles(page);
+
+    expect(drawn.indexOf("Resolved")).toBe(drawn.indexOf("Declared") + 1);
+    expect(drawn.indexOf("Duration")).toBe(drawn.indexOf("Resolved") + 1);
+
+    await expect(
+      (
+        await cell(
+          page,
+          row(page, "incidents-table", RESOLVED_INCIDENT),
+          "Resolved",
+        )
+      ).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_INCIDENT_AT);
+    await expect(
+      (
+        await cell(
+          page,
+          row(page, "incidents-table", OPEN_INCIDENT),
+          "Resolved",
+        )
+      ).getByTestId("table-empty-value"),
+    ).toHaveCount(1);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "incidents-resolved-column-1920");
   });
 });
 
