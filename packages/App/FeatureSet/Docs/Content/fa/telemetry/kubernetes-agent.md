@@ -64,7 +64,7 @@ helm repo update
 خوشه‌های خودمدیریت، EKS on EC2، GKE Standard، AKS، minikube، kind و k3s:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -344,7 +344,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 - حساب سرویس آن هیچ توکنی سوار نمی‌کند و به هیچ نقشی متصل نیست، و یک NetworkPolicy پادهایش را از شبکه دور نگه می‌دارد. شماره و نتیجهٔ هر بررسی را به‌عنوان پیام خاتمهٔ کانتینرش می‌نویسد، که اسنپ‌شات‌های منابع عامل از پیش آن را می‌فرستند.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -406,7 +406,7 @@ kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
@@ -431,7 +431,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 برای محدود کردن لاگ‌های پاد و کشف eBPF به چند namespace:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -590,7 +590,7 @@ logs:
 فیلترهای بالا یک دسته از تله‌متری را حذف می‌کنند: یک namespace، یک شدت، یک نام متریک. نمونه‌برداری همه دسته‌ها را نگه می‌دارد و به‌جایش جمعیت را کم‌پشت می‌کند. `sampling.traces.percentage` را روی سهم ترِیس‌هایی که نگه داشته شوند بگذارید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -624,7 +624,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 اگر به لاگ‌های پاد نیاز ندارید:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -652,7 +652,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 **صفحه کنترل** خوشه نمودارهای etcd، سرور API، زمان‌بند و مدیر کنترلرها را می‌کشد. `controlPlane.enabled` را روشن کنید تا عامل، سرور API را همان‌جا که درون هر خوشه‌ای پاسخ می‌دهد، یعنی `https://kubernetes.default.svc:443/metrics`، با توکن حساب سرویس خودش بخواند:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -664,7 +664,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 etcd، زمان‌بند و مدیر کنترلرها روی گره‌های صفحه کنترل اجرا می‌شوند، و برداشت در پاد عامل اجرا می‌شود که شبکه میزبان ندارد: `localhost` آنجا خود همان پاد است. پس `controlPlane.etcd.endpoints`، `controlPlane.scheduler.endpoints` و `controlPlane.controllerManager.endpoints` تا وقتی نشانی هر گره را در آن‌ها فهرست نکنید خالی می‌مانند، و مؤلفه‌ای که نقطه پایانی ندارد برداشت نمی‌شود:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -712,7 +712,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 زبانه **CoreDNS** در **صفحه کنترل** نمودارهای پرس‌وجوهای DNS، تأخیر، حافظه نهان و ارسال را می‌کشد. گردآوری آن‌ها به‌طور پیش‌فرض خاموش است:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -725,7 +725,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 صفحه **Service Mesh** خوشه نمودارهای Istio و Linkerd را می‌کشد. عامل یک mesh را برداشت می‌کند، همانی که `serviceMesh.provider` نام می‌برد (`istio` یا `linkerd`):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
@@ -743,7 +743,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 مشاهده‌پذیری هزینه به‌طور پیش‌فرض خاموش است. وقتی روشن باشد، نمای کلی خوشه و صفحه **هزینه‌ها** آن نشان می‌دهند هر namespace، بار کاری و پاد چقدر هزینه دارد، همراه با ظرفیت بیکار و اینکه چه مقدار از هر request مصرف می‌شود، و متریک‌های هزینه را می‌توان در نمودار نشان داد و برایشان هشدار گذاشت. `cost.enabled=auto` و `profile=full` هم آن را روشن می‌کنند، جز روی پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate`، که صورت‌حساب هر پاد را بر پایه آنچه درخواست می‌کند می‌نویسند. آن را با یک ارتقا روشن کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -756,7 +756,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 هر ویژگی منبعی که با `oneuptime.label.` آغاز شود، به یک برچسب پروژه تبدیل می‌شود و به خوشه و به سرویس‌ها و میزبان‌هایی که این عامل گزارش می‌کند وصل می‌شود: `oneuptime.label.<dimension>=<value>` همان برچسب `<dimension>:<value>` است. برچسب‌ها را هنگام نصب با `--set oneuptime.labels.<key>=<value>` بدهید:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -822,7 +822,7 @@ eBPF به‌طور پیش‌فرض خاموش است. آن را با ارتقا�
 - از پیش در هر برنامه از OpenTelemetry SDKها ترِیس می‌فرستید و متریک‌های eBPF را هم نمی‌خواهید. (فقط برای ترِیس‌ها لازم نیست: OBI برای برنامه‌ای که می‌بیند ترِیس‌های خودش را صادر می‌کند، فرستادن ترِیس‌های eBPF را متوقف می‌کند، همان‌طور که بالا آمد.)
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set ebpf.enabled=true
@@ -855,7 +855,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -877,7 +877,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -890,7 +890,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -923,7 +923,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `aiAgent.remediation.namespaces` | `[]` | نقش نوشتن را فقط در این namespaceها می‌بندد، در هر کدام یک RoleBinding؛ نوشتن در جای دیگر هنگام پیشنهاد یا تأیید، و به دست عامل هوش مصنوعی، رد می‌شود. هر کدام باید از پیش وجود داشته باشد، وگرنه به‌روزرسانی شکست می‌خورد. فهرست خالی آن را برای کل خوشه می‌بندد؛ `--set-json 'aiAgent.remediation.namespaces=[]'` فهرست ذخیره‌شده را بازنشانی می‌کند (`--set aiAgent.remediation.namespaces=null` فهرست ذخیره‌شده را زیر `--reuse-values` بازنشانی نمی‌کند). namespace خود عامل را نمی‌توان فهرست کرد. |
 | `aiAgent.remediation.nodeOperations` | `true` | همراه با `remediation.enabled`، cordon/uncordon/taint (patch روی گره‌ها) و drain (بیرون راندن پادها) را هم برای کل خوشه می‌دهد. برای دور نگه داشتن اصلاح‌ها از گره‌ها `false` بگذارید: هیچ RBAC گره‌ای نیست، عملیات گره هنگام پیشنهاد یا تأیید رد می‌شوند، و عامل هوش مصنوعی آن‌ها را رد می‌کند (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
 | `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | ایمیج عامل. اگر گره‌ها نمی‌توانند از Docker Hub بکشند، آن را به آینه خود نشانه بگیرید. |
-| `aiAgent.image.tag` | `release` | `release` با هر انتشار OneUptime جابه‌جا می‌شود؛ برای نگه داشتن یک نسخه آن را ثابت کنید. |
+| `aiAgent.image.tag` | `appVersion` چارت (`release` در بیلدهای توسعه) | به‌طور پیش‌فرض در چارت‌های منتشرشده از نسخه انتشار OneUptime چارت استفاده می‌کند یا در بیلدهای توسعه از `release`؛ برای بازنویسی یک نسخه تعیین کنید. |
 | `aiAgent.image.pullPolicy` | `Always` برای `release`، `IfNotPresent` برای یک برچسب ثابت‌شده | برای همین پیش‌فرض خالی بگذارید تا عامل ذخیره‌شده روی یک گره هرگز پس از یک به‌روزرسانی باقی نماند. |
 | `aiAgent.imagePullSecrets` | `[]` | Secretهای کشیدن ایمیج برای یک رجیستری خصوصی یا آینه، به‌صورت `[{name: <secret>}]`. |
 | `aiAgent.resources` | درخواست‌های `50m` / `64Mi`، محدودیت‌های `500m` / `256Mi` | عامل میان فرمان‌ها بیکار است. |
@@ -949,7 +949,7 @@ kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -959,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -1029,7 +1029,7 @@ kubectl delete namespace oneuptime-agent
 - فقط لاگ‌های چند namespace را می‌خواهید؟ از یک قاعده include برای `podLogs` استفاده کنید. جور شدن در سرچشمه انجام می‌شود، پس namespaceهای پالایش‌شده هرگز خوانده نمی‌شوند و تله‌متری eBPF اثری نمی‌پذیرد:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1038,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - فقط هشدارها و خطاها برایتان مهم‌اند؟ `filters.logs.minSeverity` بقیه را در عامل کنار می‌گذارد. روی یک خوشه پرحرف این اغلب بزرگ‌ترین کاهش تک است، چون INFO و DEBUG بیشتر چیزی‌اند که برنامه‌ها می‌نویسند (برای اینکه شدت چگونه خوانده می‌شود، ببینید [پالایش بر پایه شدت لاگ](#پالایش-بر-پایه-شدت-لاگ)):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1046,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - اصلاً لاگ‌های پاد را در OneUptime لازم ندارید؟ خاموششان کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1060,7 +1060,7 @@ eBPF بدون تغییر کد ترِیس‌ها، متریک‌های RED، نق
 - از پیش از OpenTelemetry SDKها ترِیس می‌فرستید، یا ترِیس خودکار نمی‌خواهید؟ eBPF را خاموش کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1068,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - ترِیس‌ها را نگه دارید و خانواده‌های سنگین متریک را کنار بگذارید. [جدول خانواده‌های سیگنال](#روشن-و-خاموش-کردن-خانوادههای-سیگنال-جداگانه) هر پرچم `ebpf.features.*` را فهرست می‌کند؛ متریک‌های شبکه و اسپن بزرگ‌ترین‌اند، و خاموش کردنشان ترِیس‌ها، متریک‌های RED برای HTTP و نقشه سرویس را نگه می‌دارد:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1079,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - فقط محیط‌های اجرایی را که برایتان مهم‌اند ابزارگذاری کنید. به‌طور پیش‌فرض OBI به هر فرایندی که بشناسد وصل می‌شود (`ebpf.autoTargetExe: "*"`)؛ آن را محدود کنید، یا فایل‌های دودویی را به فهرست رد شدن بیفزایید (`ebpf.excludeExePaths` در مقدارهای چارت)، تا سرویس‌ها و ترِیس‌هایی که عامل می‌سازد کم شوند. `--set` بر پایه ویرگول جدا می‌کند، پس ویرگول میان دو الگو را escape کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1089,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 حجم متریک با بسامد برداشت عامل متناسب است. دو برابر کردن یک بازه نقطه‌های داده آن متریک را تقریباً نصف می‌کند، با همان پوشش و وضوح درشت‌تر. اگر وضوح ۳۰ ثانیه‌ای بیش از نیاز شماست، ۶۰ یا ۱۲۰ ثانیه کاهشی بزرگ و امن است:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1112,7 +1112,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - متریک‌ها را با `filters.metrics.exclude` که همه گیرنده‌ها را دربر می‌گیرد بر پایه نام کنار بگذارید، برای هر چیزی که فهرست‌های مجاز گیرنده‌ها نمی‌توانند بیان کنند (ببینید [گنجاندن یا کنار گذاشتن متریک‌ها بر پایه نام](#گنجاندن-یا-کنار-گذاشتن-متریکها-بر-پایه-نام)):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1121,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - همه متریک‌های یک namespace را با یک قاعده exclude با دامنه `metrics` کنار بگذارید. سری‌های هر پاد و هر کانتینر پالایش می‌شوند، و سری‌های گره و خوشه بدون namespace همیشه نگه داشته می‌شوند:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1146,7 +1146,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 هر تنظیم بالا حجم را با از دست دادن چیزی می‌خرد: namespaceی که دیگر نمی‌پایید، شدتی که دیگر نگه نمی‌دارید، خانواده متریکی که دیگر گردآوری نمی‌کنید. نمونه‌برداری استثناست، و روی یک خوشه پرکار اغلب بزرگ‌ترین کاهش را با کمترین زیان می‌دهد:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1199,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1231,7 +1231,7 @@ curl -fsSL https://oneuptime.com/install/kubernetes-agent/troubleshoot.sh \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1254,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. اگر پاسخ `401` بود، کلید انتشار شما نادرست است یا باطل شده. یک کلید زنده را از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** کپی کنید و آن را مستقر کنید:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

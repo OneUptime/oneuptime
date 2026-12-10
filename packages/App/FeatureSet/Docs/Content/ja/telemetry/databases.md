@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI エージェント
 
-Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
+Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのデータベースのインシデントやアラートを調査し、データベースの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - PostgreSQL、MySQL (と MariaDB、Percona Server)、Redis (と Valkey、KeyDB、Dragonfly)、MongoDB に対応しています。SQL Server、Oracle、Elasticsearch / OpenSearch、Memcached では何も実行せず、そのことをデータベースの **AI → AI エージェント** ページに表示します。

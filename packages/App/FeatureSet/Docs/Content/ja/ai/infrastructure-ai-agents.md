@@ -93,7 +93,7 @@ Docker Swarm のワーカーでは `docker node ls` が失敗します。Docker 
 
 ## AI エージェントのインストール
 
-リソース AI エージェントはすべて同じイメージ `oneuptime/resource-ai-agent:release` です。コレクターの隣やホスト上では、ダッシュボードでの設定は不要で、起動すると OneUptime に登録され、一分以内にリソースの AI エージェントのページに表示されます。クラウド アカウントのエージェントは、アカウントのページが書き出すコマンド一つで、アカウント内で動作します([クラウド アカウント内で](#クラウド-アカウント内で)を参照)。
+リソース AI エージェントはすべて同じイメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` です。コレクターの隣やホスト上では、ダッシュボードでの設定は不要で、起動すると OneUptime に登録され、一分以内にリソースの AI エージェントのページに表示されます。クラウド アカウントのエージェントは、アカウントのページが書き出すコマンド一つで、アカウント内で動作します([クラウド アカウント内で](#クラウド-アカウント内で)を参照)。
 
 ### コレクターの隣で
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` は Docker エージェントが報告する名前と一致させる必要があります。Docker と Podman のインストーラーは、AI エージェントを含めないための `--no-ai-agent`(または `ONEUPTIME_INSTALL_AI_AGENT=false`)を受け付け、Docker Swarm のインストーラーも同様です。後でエージェントなしでコレクターを実行するには、`docker-compose.yml` から AI エージェントのサービスを削除するか、`docker rm -f` でそのコンテナを削除します。

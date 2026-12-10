@@ -397,7 +397,7 @@ docker compose down
 
 ## AI 에이전트
 
-에이전트의 `docker-compose.yml`은 **Proxmox AI 에이전트**인 `oneuptime-proxmox-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `pvesh` 명령(`pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20`)을 실행하고, 허용한 경우에만 게스트 시작이나 재부팅 같은 수정을 적용합니다. 안에 `pvesh` 바이너리는 없습니다. 각 명령은 같은 `.env`의 토큰으로 `PVE_HOST`의 Proxmox VE API를 정확히 한 번 호출하는 것이 됩니다. Collector처럼 `PROXMOX_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI 에이전트** 페이지에 나타납니다.
+에이전트의 `docker-compose.yml`은 **Proxmox AI 에이전트**인 `oneuptime-proxmox-ai-agent`(이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `pvesh` 명령(`pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20`)을 실행하고, 허용한 경우에만 게스트 시작이나 재부팅 같은 수정을 적용합니다. 안에 `pvesh` 바이너리는 없습니다. 각 명령은 같은 `.env`의 토큰으로 `PVE_HOST`의 Proxmox VE API를 정확히 한 번 호출하는 것이 됩니다. Collector처럼 `PROXMOX_CLUSTER_NAME`이라는 이름의 클러스터로 등록되며, OneUptime에서 클러스터의 **AI 에이전트** 페이지에 나타납니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 클러스터의 인시던트와 경고를 조사하며, 클러스터의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - API 토큰이 절대적인 한계입니다. 조사는 읽기만 하고 다른 것은 할 수 없는 Collector의 PVEAuditor 토큰(`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`)을 사용합니다. 자체 익스포터를 실행하고 `.env`에 토큰이 없다면 추가하세요. 수정에는 게스트 전원을 제어할 수 있는 AI 에이전트 전용 토큰(`VM.PowerMgmt`, 예를 들어 `/vms`나 풀 하나에 대한 `PVEVMUser` 역할)이 필요하며, `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`으로 설정합니다.

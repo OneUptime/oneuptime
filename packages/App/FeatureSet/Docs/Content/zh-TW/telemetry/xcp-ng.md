@@ -313,7 +313,7 @@ processors:
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 還包含 **XCP-ng AI 代理程式** `oneuptime-xcp-ng-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`），位於 `xcp-ng-ai-agent` profile 下。當 OneUptime AI 調查某個資源池上的事件或警示時，它會透過該代理程式執行唯讀的 `xo-cli` REST 指令，例如 `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 或 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`，而且只有在你允許時才會套用修正，例如啟動虛擬機器或接上儲存庫的 PBD。其中並沒有 `xo-cli` 二進位檔：每個指令都會變成對 Xen Orchestra REST API 的恰好一次呼叫，使用收集器所用的位址和 `xo-ca.pem`。它會出現在 OneUptime 中該資源池的 **AI 代理程式** 頁面上。
+代理程式的 `docker-compose.yml` 還包含 **XCP-ng AI 代理程式** `oneuptime-xcp-ng-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），位於 `xcp-ng-ai-agent` profile 下。當 OneUptime AI 調查某個資源池上的事件或警示時，它會透過該代理程式執行唯讀的 `xo-cli` REST 指令，例如 `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 或 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`，而且只有在你允許時才會套用修正，例如啟動虛擬機器或接上儲存庫的 PBD。其中並沒有 `xo-cli` 二進位檔：每個指令都會變成對 Xen Orchestra REST API 的恰好一次呼叫，使用收集器所用的位址和 `xo-ca.pem`。它會出現在 OneUptime 中該資源池的 **AI 代理程式** 頁面上。
 
 - **它需要一個自己的唯讀權杖。** OpenMetrics 密鑰只能讀取指標，因此 AI 代理程式使用 `ONEUPTIME_AI_XO_READ_TOKEN` 讀取 Xen Orchestra 的 REST API（Xen Orchestra 6.9 或更新版本），這是一個只持有內建 **Read only** 角色副本的 Xen Orchestra 使用者的權杖。設定好它後執行 `install.sh`，或在首次安裝詢問時輸入它：指令碼會詢問 Xen Orchestra 是否認得該權杖，把它保存在權限為 600 的 `.env` 中，並啟動 AI 代理程式。在代理程式執行任何內容之前，以及每 5 分鐘，它都會檢查該權杖只能讀取：管理員的權杖，或其角色允許變更的權杖，什麼都不會執行。
 - **每個 AI 代理程式對應一個資源池。** `XCP_NG_POOL_ID` 是它所服務的資源池，即資源池的 **設定** 中顯示的 XAPI UUID。留空時，它會服務其權杖能看到的唯一資源池。對於擁有多個資源池的 Xen Orchestra，代理程式的 README 說明了如何為每個資源池再執行一個。由探測器讀取的資源池不需要 XCP-ng 代理程式：README 也說明了如何從同一個 `docker-compose.yml` 為它單獨執行 AI 代理程式。
