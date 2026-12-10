@@ -10,8 +10,8 @@
  * releases' notes. Each release now ships the breaking changes of every
  * release up to it, as their notes list them. `npm run update` reads the
  * list of the release it updates to from git, before the checkout moves,
- * and prints the ones in between (Scripts/Install/BreakingChanges.js); the
- * chart's NOTES.txt prints them on helm upgrade. Neither needs GitHub.
+ * and prints the ones in between (Scripts/Install/BreakingChanges.js),
+ * without needing GitHub.
  *
  * What has to hold, and what each part of this suite pins:
  *
@@ -114,7 +114,7 @@ describe("the list every release ships", () => {
     }
   });
 
-  test("goes into the packaged chart, where NOTES.txt reads it", () => {
+  test("is left out of the packaged chart, since NOTES.txt does not print breaking changes", () => {
     const ignored = fs
       .readFileSync(
         path.join(REPO_ROOT, "HelmChart/Public/oneuptime/.helmignore"),
@@ -131,11 +131,7 @@ describe("the list every release ships", () => {
     expect(LEDGER_PATH.startsWith("HelmChart/Public/oneuptime/files/")).toBe(
       true,
     );
-    expect(
-      ignored.filter((pattern) => {
-        return /^\/?files\/?$|\.json$|^\*$/.test(pattern);
-      }),
-    ).toEqual([]);
+    expect(ignored).toContain("/files/breaking-changes.json");
   });
 });
 

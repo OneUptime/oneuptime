@@ -19,7 +19,7 @@
  * encrypted (#9281)" and so on: each change once, after its area, with the
  * pull request it came in, and none of the Markdown the notes escape it
  * with. Scripts/Install/BreakingChanges.js reads the same section the same
- * way for the list the chart and `npm run update` ship
+ * way for the list `npm run update` ships
  * (HelmChart/Public/oneuptime/files/breaking-changes.json), and a test holds
  * the two readers to one answer.
  *

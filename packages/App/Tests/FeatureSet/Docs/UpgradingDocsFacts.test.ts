@@ -560,8 +560,9 @@ describe("Upgrading: the notes for each version", () => {
 
 /*
  * Breaking changes ship in minor releases too (RELEASING.md). npm run
- * update, helm upgrade and the Admin Dashboard list the ones between the
- * release that runs and the one an update brings (#12885).
+ * update and the Admin Dashboard list the ones between the release that
+ * runs and the one an update brings (#12885); helm deploy does not print
+ * them in NOTES.txt.
  */
 describe("Upgrading: breaking changes between releases, held to what lists them (#12885)", () => {
   const page: string = englishPage();
@@ -643,29 +644,30 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
     );
   });
 
-  it("has helm upgrade print them in its notes, from the list the chart ships and the release the app ran", () => {
+  it("does not print breaking changes in helm NOTES.txt or list helm upgrade in the table", () => {
     expect(ledgerScript.LEDGER_PATH).toBe(
       `${CHART}/files/breaking-changes.json`,
     );
     expect(fs.existsSync(path.join(REPO_DIR, ledgerScript.LEDGER_PATH))).toBe(
       true,
     );
-    expect(source(`${CHART}/templates/NOTES.txt`)).toContain(
-      '{{- with (include "oneuptime.breakingChangesNotes" .) }}',
+    expect(source(`${CHART}/templates/NOTES.txt`)).not.toContain(
+      "oneuptime.breakingChangesNotes",
     );
-
-    const template: string = source(
-      `${CHART}/charts/oneuptime-partials/templates/_breaking-changes.tpl`,
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_DIR,
+          `${CHART}/charts/oneuptime-partials/templates/_breaking-changes.tpl`,
+        ),
+      ),
+    ).toBe(false);
+    expect(source(`${CHART}/.helmignore`)).toContain(
+      "/files/breaking-changes.json",
     );
-
-    expect(template).toContain(
-      '{{- $ledger := .Files.Get "files/breaking-changes.json" | fromJson -}}',
-    );
-    expect(template).toContain(
-      '{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace $deploymentName -}}',
-    );
+    expect(page).not.toContain("| `helm upgrade` |");
     expect(page).toContain(
-      "| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |",
+      "`npm run update` needs no route to GitHub. When you upgrade with Helm, or update from a release that does not print this list, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).",
     );
   });
 

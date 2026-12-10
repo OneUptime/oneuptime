@@ -145,10 +145,9 @@ Varje uppgradering lämnar en rapport i **Administratörspanel → OneUptime-hä
 | Var | När | Läses från |
 | --- | --- | --- |
 | `npm run update` | Innan den säkerhetskopierar något, hämtar en avbildning eller flyttar den här mappens filer. I en terminal frågar den om den ska fortsätta, och `n` stoppar den utan att något har ändrats. Utan någon vid terminalen fortsätter den. | Listan som versionen den uppdaterar till levereras med |
-| `helm upgrade` | I anteckningarna som Helm skriver ut i slutet av uppgraderingen. `helm upgrade --dry-run=server` med samma värden skriver ut dem innan något ändras. | Listan som charten levereras med, från versionen som appen körde |
 | Utgåveetiketten och OneUptime-hälsa, i administratörspanelen | Så länge en nyare version finns ute | Varje versions versionsanteckningar på GitHub, så som den dagliga [uppdateringskontrollen](/docs/self-hosted/update-checks) läser dem |
 
-`npm run update` och `helm upgrade` behöver ingen väg till GitHub. De här listorna är nya: när du uppdaterar från en version som inte skriver ut dem läser du anteckningarna för varje version däremellan på [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` behöver ingen väg till GitHub. När du uppgraderar med Helm, eller uppdaterar från en version som inte skriver ut den här listan, läser du anteckningarna för varje version däremellan på [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Inställningar vars standard ändrades
 
