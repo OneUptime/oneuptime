@@ -43,7 +43,7 @@ Everything else is as the collector sent it.
   is its name, and is absent for the pool XAPI names nothing (Xen Orchestra sends
   `pool_name=""` on `xcp_pool_connected`, and Prometheus reads an empty label as no
   label). Each also carries `xen_orchestra.name` (`xo-behaviour`, the test's
-  `XO_NAME`), `oneuptime.agent.version` (`0.166.0`) and the three attributes the
+  `XO_NAME`), `oneuptime.agent.version` (`0.166.1`) and the three attributes the
   receiver adds (`server.address`, `server.port`, `url.scheme`); no
   `service.name`, no `service.instance.id`, no `pool_id` / `pool_name`.
 - Only `xcp_*` series: no `xo_*`, no `up` / `scrape_*`, and no
