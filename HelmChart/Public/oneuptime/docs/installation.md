@@ -312,16 +312,9 @@ major version are usually safe. Always read the
 documented there, and before each major version
 [what it asks of you](upgrade-notes.md#major-versions).
 
-Breaking changes ship in minor releases too. At the end of its notes,
-`helm upgrade` lists the ones between the release the app ran and the one the
-upgrade brings, newest release first, each with the title its release notes
-give it, which says what to do. The list comes with the chart, so it needs no
-route to GitHub. To read it before anything changes, run the upgrade with
-`--dry-run=server` first:
-
-```console
-helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml --dry-run=server
-```
+Breaking changes ship in minor releases too. Read the release notes for the
+releases in between, or check the edition label and OneUptime Health in the
+Admin Dashboard before upgrading.
 
 ## Uninstalling
 

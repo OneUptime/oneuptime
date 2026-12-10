@@ -40,7 +40,9 @@ import EventName from "../../App/FeatureSet/Dashboard/src/Utils/EventName";
  * ?as=admin (a Project Admin, the default) or ?as=reader (who reads
  * services and nothing else) is who is searching. ?docs=held holds every
  * docs search's answer until the spec gives it
- * (window.__answerHeldDocsSearches), as a slow docs server would, so what
+ * (window.__answerHeldDocsSearches), and ?members=held holds every teammate
+ * search's answer until the spec gives it
+ * (window.__answerHeldMemberSearches), as a slow server would, so what
  * Search does while it still searches is looked at for as long as needed.
  *
  * The header's reads are answered here, with nothing sent: the counts, the
@@ -94,6 +96,9 @@ const searchesAsReader = mountsPalette && query.get("as") === "reader";
 
 // ?docs=held: the docs search answers only when the spec says so.
 const holdsDocsSearches = mountsPalette && query.get("docs") === "held";
+
+// ?members=held: the teammate search answers only when the spec says so.
+const holdsMemberSearches = mountsPalette && query.get("members") === "held";
 
 /*
  * The project's people, as POST /team-member/search-members answers a
@@ -162,6 +167,17 @@ function installPaletteFixture(counted) {
   window.__answerHeldDocsSearches = () => {
     counted.heldDocsSearches = [];
     heldDocsAnswers.splice(0).forEach((answer) => {
+      answer();
+    });
+  };
+
+  // ?members=held: the teammate searches asked and not answered yet, by text.
+  counted.heldMemberSearches = [];
+  const heldMemberAnswers = [];
+
+  window.__answerHeldMemberSearches = () => {
+    counted.heldMemberSearches = [];
+    heldMemberAnswers.splice(0).forEach((answer) => {
       answer();
     });
   };
@@ -244,6 +260,8 @@ function installPaletteFixture(counted) {
   PermissionUtil.getProjectPermissions = () => {
     return null;
   };
+
+  return { heldMemberAnswers };
 }
 
 function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
@@ -263,8 +281,10 @@ export function installHeaderFixture() {
   };
   window.__headerFixture = counted;
 
+  let heldMemberAnswers = [];
+
   if (mountsPalette) {
-    installPaletteFixture(counted);
+    ({ heldMemberAnswers } = installPaletteFixture(counted));
   }
 
   GlobalEvents.addEventListener(EventName.COMMAND_PALETTE_TOGGLE, () => {
@@ -348,7 +368,7 @@ export function installHeaderFixture() {
         .toLowerCase();
       counted.memberSearches.push(text);
 
-      return new HTTPResponse(
+      const response = new HTTPResponse(
         200,
         {
           members: PROJECT_PEOPLE.filter((person) => {
@@ -360,6 +380,18 @@ export function installHeaderFixture() {
         },
         {},
       );
+
+      if (!holdsMemberSearches) {
+        return response;
+      }
+
+      counted.heldMemberSearches.push(text);
+
+      return new Promise((resolve) => {
+        heldMemberAnswers.push(() => {
+          resolve(response);
+        });
+      });
     }
 
     // Product events and anything else: taken, with nothing to say.

@@ -1,0 +1,14 @@
+# CodeQL JavaScript/TypeScript shard: packages/App (FeatureSets, frontends,
+# server entry points and App tests).
+#
+# Split from the single full-repository JS/TS analysis (#13000) so all of
+# packages/App stays in one database well within GitHub-hosted runner limits.
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/App
+
+paths-ignore:
+  - packages/Common/Server/Static/Vendor

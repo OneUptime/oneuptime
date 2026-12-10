@@ -37,3 +37,7 @@
 
 # The chart's guides, read on GitHub and never by a template.
 /docs/
+
+# The breaking-changes ledger kept in git for `npm run update`
+# (Scripts/Install/BreakingChanges.js); no Helm template reads it.
+/files/breaking-changes.json

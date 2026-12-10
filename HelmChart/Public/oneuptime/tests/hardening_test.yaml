@@ -274,18 +274,23 @@ tests:
       - failedTemplate:
           errorMessage: 'letsEncrypt.accountKey and letsEncrypt.existingSecret.name are both set. Set one of them: to read the Let''s Encrypt account key from the Secret letsencrypt-secret, clear accountKey (--set letsEncrypt.accountKey="").'
 
-  - it: warns cleanly in NOTES.txt about GitOps secret regeneration when secrets are auto-generated
+  - it: omits the GitOps note from NOTES.txt even when secrets are auto-generated while keeping the chart finding
     templates:
       - templates/NOTES.txt
+      - templates/chart-findings.yaml
     asserts:
-      - matchRegexRaw:
-          pattern: 'Note for GitOps \(Argo CD / helm template\):'
-      - matchRegexRaw:
-          pattern: 'postgresql\.auth\.postgresPassword'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'Note for GitOps'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'generated-secrets-in-manifest\|.*postgresql\.auth\.postgresPassword'
 
-  - it: omits the GitOps auto-generated secret notice when existingSecrets are supplied
+  - it: omits the GitOps note and chart finding when existingSecrets are supplied
     templates:
       - templates/NOTES.txt
+      - templates/chart-findings.yaml
     set:
       externalSecrets.oneuptimeSecret.existingSecret.name: app-secrets
       externalSecrets.oneuptimeSecret.existingSecret.passwordKey: oneuptime-secret
@@ -305,8 +310,13 @@ tests:
       globalRunner.existingSecret.name: app-secrets
       globalRunner.existingSecret.passwordKey: global-runner-key
     asserts:
-      - notMatchRegexRaw:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
           pattern: 'Note for GitOps'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: 'generated-secrets-in-manifest'
 
   # ---------------------------------------------------------------------------
   # 5. Safe password substitution in ClickHouse and Valkey (no unescaped sed)
