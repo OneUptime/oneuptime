@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -355,6 +356,20 @@ async function boxOf(locator: Locator): Promise<Box> {
   });
 }
 
+/*
+ * Boxes compared with each other, read in one frame: two read apart come
+ * from two moments, and the page may move in between.
+ */
+async function boxesOf(locators: Array<Locator>): Promise<Array<Box>> {
+  return (await boxesInOneFrame(locators)).map((drawn: FrameBox): Box => {
+    return {
+      ...drawn,
+      right: drawn.x + drawn.width,
+      bottom: drawn.y + drawn.height,
+    };
+  });
+}
+
 // Whether an element cuts its own content off (a clamp or a truncation).
 async function cutsItself(locator: Locator): Promise<boolean> {
   return locator.evaluate((element: Element): boolean => {
@@ -400,8 +415,10 @@ async function headingLines(page: Page): Promise<number> {
 
 async function screenshotHeader(page: Page, name: string): Promise<void> {
   await fs.mkdir(SCREENSHOTS, { recursive: true });
-  const top: Box = await boxOf(trail(page));
-  const bottom: Box = await boxOf(heading(page));
+  const [top, bottom] = (await boxesOf([trail(page), heading(page)])) as [
+    Box,
+    Box,
+  ];
   const width: number = page.viewportSize()!.width;
   await page.screenshot({
     path: path.join(SCREENSHOTS, `event-number-${name}-synthetic.png`),
@@ -481,8 +498,10 @@ test.describe("each kind of event is headed by its number, then its title", () =
       await expect(heading(page)).toHaveAttribute("title", named);
 
       // The number is read first, and drawn first.
-      const number: Box = await boxOf(headingNumber(page));
-      const name: Box = await boxOf(headingName(page));
+      const [number, name] = (await boxesOf([
+        headingNumber(page),
+        headingName(page),
+      ])) as [Box, Box];
       expect(number.right, "number before the title").toBeLessThanOrEqual(
         name.x,
       );
@@ -654,14 +673,17 @@ test.describe("a long title gives way; the number never does", () => {
         true,
       );
       // Cut at its end: it still starts right after the number.
-      const number: Box = await boxOf(headingNumber(page));
-      const name: Box = await boxOf(headingName(page));
+      const [number, name, line] = (await boxesOf([
+        headingNumber(page),
+        headingName(page),
+        heading(page),
+      ])) as [Box, Box, Box];
       expect(name.x - number.right, `${at}: one space between`).toBeLessThan(
         10,
       );
       // The title reaches the heading's end, and no further.
       expect(
-        Math.abs(name.right - (await boxOf(heading(page))).right),
+        Math.abs(name.right - line.right),
         `${at}: title to the end of the line`,
       ).toBeLessThanOrEqual(1);
       await expect(heading(page), at).toHaveAttribute(
@@ -723,8 +745,10 @@ test.describe("a long title gives way; the number never does", () => {
       // The title is longer than two lines: it is clamped.
       expect(await cutsItself(heading(page)), `${at}: clamped`).toBe(true);
 
-      const box: Box = await boxOf(heading(page));
-      const number: Box = await boxOf(headingNumber(page));
+      const [box, number] = (await boxesOf([
+        heading(page),
+        headingNumber(page),
+      ])) as [Box, Box];
       // The number on the first line, at its start, whole.
       expect(
         Math.abs(number.x - box.x),
@@ -791,8 +815,10 @@ test.describe("a long title gives way; the number never does", () => {
         const crumb: Locator = page.getByTestId("breadcrumb-record-name");
 
         // Inside the heading's own margins: the trail is as wide as it.
-        const crumbBox: Box = await boxOf(crumb);
-        const headingBox: Box = await boxOf(heading(page));
+        const [crumbBox, headingBox] = (await boxesOf([
+          crumb,
+          heading(page),
+        ])) as [Box, Box];
         expect(
           crumbBox.right,
           `${at}: the crumb inside the page's margin`,
@@ -854,8 +880,10 @@ test.describe("a long title gives way; the number never does", () => {
   }) => {
     await open(page, INCIDENT.path, { width: 320, numbers: "custom" });
 
-    const box: Box = await boxOf(heading(page));
-    const number: Box = await boxOf(headingNumber(page));
+    const [box, number] = (await boxesOf([
+      heading(page),
+      headingNumber(page),
+    ])) as [Box, Box];
 
     expect(await headingLines(page), "two lines").toBe(2);
     expect(Math.abs(number.x - box.x), "number at the start").toBeLessThan(1);
@@ -1003,8 +1031,12 @@ test.describe("in the dark theme and in other languages", () => {
       });
       await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
 
-      const box: Box = await boxOf(heading(page));
-      const number: Box = await boxOf(headingNumber(page));
+      // The title too: at 1280 it is held to the number beside it.
+      const [box, number, name] = (await boxesOf([
+        heading(page),
+        headingNumber(page),
+        headingName(page),
+      ])) as [Box, Box, Box];
 
       // The start of the line is on the right.
       expect(Math.abs(number.right - box.right)).toBeLessThanOrEqual(1);
@@ -1016,7 +1048,6 @@ test.describe("in the dark theme and in other languages", () => {
       if (width === 1280) {
         // One line, the title on the number's left, cut at its own end.
         expect(await headingLines(page)).toBe(1);
-        const name: Box = await boxOf(headingName(page));
         expect(name.right).toBeLessThanOrEqual(number.x + 0.5);
         expect(number.x - name.right).toBeLessThan(10);
         expect(await cutsItself(headingName(page))).toBe(true);

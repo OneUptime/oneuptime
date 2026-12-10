@@ -11,6 +11,7 @@ import {
   FIRST_STRONG_ISOLATE,
   POP_DIRECTIONAL_ISOLATE,
 } from "Common/Types/ReadingDirection";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -222,6 +223,21 @@ interface Box {
   right: number;
   top: number;
   bottom: number;
+}
+
+/*
+ * Boxes compared with each other, read in one frame: two read apart come
+ * from two moments, and the page may move in between.
+ */
+async function boxesOf(locators: Array<Locator>): Promise<Array<Box>> {
+  return (await boxesInOneFrame(locators)).map((drawn: FrameBox): Box => {
+    return {
+      left: drawn.x,
+      right: drawn.x + drawn.width,
+      top: drawn.y,
+      bottom: drawn.y + drawn.height,
+    };
+  });
 }
 
 interface FactRowLayout {
@@ -1197,25 +1213,11 @@ test.describe("a case's Connected Signals", () => {
       );
 
       // The record's icon starts the line on the right, its name to its left.
-      const card: { left: number; right: number } = await connected(
-        page,
-      ).evaluate((element: Element) => {
-        const box: DOMRect = element.getBoundingClientRect();
-        return { left: box.left, right: box.right };
-      });
-      const icon: { left: number; right: number } = await runner
-        .locator("svg")
-        .first()
-        .evaluate((element: Element) => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return { left: box.left, right: box.right };
-        });
-      const nameBox: { left: number; right: number } = await runner
-        .getByTestId("security-connected-record-name")
-        .evaluate((element: Element) => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return { left: box.left, right: box.right };
-        });
+      const [card, icon, nameBox] = (await boxesOf([
+        connected(page),
+        runner.locator("svg").first(),
+        runner.getByTestId("security-connected-record-name"),
+      ])) as [Box, Box, Box];
       expect(icon.right).toBeGreaterThan(nameBox.right);
       expect(card.right - icon.right).toBeLessThan(card.right - card.left);
 
@@ -1928,26 +1930,10 @@ test.describe("In your logs and traces", () => {
     await expect(connected(page).getByTestId("component-loader")).toHaveCount(
       0,
     );
-    const lastRecord: Box = await records(page)
-      .last()
-      .evaluate((element: Element): Box => {
-        const box: DOMRect = element.getBoundingClientRect();
-        return {
-          left: box.left,
-          right: box.right,
-          top: box.top,
-          bottom: box.bottom,
-        };
-      });
-    const line: Box = await searching.evaluate((element: Element): Box => {
-      const box: DOMRect = element.getBoundingClientRect();
-      return {
-        left: box.left,
-        right: box.right,
-        top: box.top,
-        bottom: box.bottom,
-      };
-    });
+    const [lastRecord, line] = (await boxesOf([
+      records(page).last(),
+      searching,
+    ])) as [Box, Box];
     // Under the records, one line high.
     expect(line.top).toBeGreaterThan(lastRecord.bottom);
     expect(line.bottom - line.top).toBeLessThan(28);
@@ -2197,22 +2183,11 @@ test.describe("In your logs and traces", () => {
         connected(page).getByTestId("table-empty-state"),
       ).toHaveCount(0);
 
-      const boxOf: (locator: Locator) => Promise<Box> = async (
-        locator: Locator,
-      ): Promise<Box> => {
-        return locator.evaluate((element: Element): Box => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return {
-            left: box.left,
-            right: box.right,
-            top: box.top,
-            bottom: box.bottom,
-          };
-        });
-      };
-      const entry: Box = await boxOf(empty);
-      const section: Box = await boxOf(telemetry(page));
-      const firstValue: Box = await boxOf(telemetryValues(page).first());
+      const [entry, section, firstValue] = (await boxesOf([
+        empty,
+        telemetry(page),
+        telemetryValues(page).first(),
+      ])) as [Box, Box, Box];
       // An entry's height, and the found value's icon on the same left edge as its own.
       expect(entry.bottom - entry.top).toBeLessThan(
         view.width === 390 ? 220 : 140,

@@ -3,6 +3,7 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
@@ -681,28 +682,22 @@ test.describe("from the host to what it needs", () => {
       height: number;
     }
 
-    const boxOf: (locator: Locator) => Promise<Box> = async (
-      locator: Locator,
-    ): Promise<Box> => {
-      return await locator.evaluate((element: Element): Box => {
-        const box: DOMRect = element.getBoundingClientRect();
-        return {
-          left: box.left,
-          right: box.right,
-          top: box.top,
-          bottom: box.bottom,
-          height: box.height,
-        };
-      });
-    };
-
-    const countBox: Box = await boxOf(count);
-    const clearBox: Box = await boxOf(
-      bar.getByRole("button", { name: "Clear" }),
-    );
-    const createBox: Box = await boxOf(
-      bar.getByRole("button", { name: "Create 4 Selected Monitors" }),
-    );
+    // Read in one frame: two read apart come from two moments.
+    const [countBox, clearBox, createBox] = (
+      await boxesInOneFrame([
+        count,
+        bar.getByRole("button", { name: "Clear" }),
+        bar.getByRole("button", { name: "Create 4 Selected Monitors" }),
+      ])
+    ).map((drawn: FrameBox): Box => {
+      return {
+        left: drawn.x,
+        right: drawn.x + drawn.width,
+        top: drawn.y,
+        bottom: drawn.y + drawn.height,
+        height: drawn.height,
+      };
+    }) as [Box, Box, Box];
 
     expect(countBox.height).toBeLessThanOrEqual(24);
     expect(countBox.right).toBeLessThanOrEqual(clearBox.left);
