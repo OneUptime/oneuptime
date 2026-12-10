@@ -2,6 +2,7 @@ import LayeredPopover, {
   LAYERED_POPOVER_ANCHOR_WIDTH_PROPERTY,
   LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
   LAYERED_POPOVER_CLASS_NAME,
+  LAYERED_POPOVER_ENTERED_ATTRIBUTE,
   LAYERED_POPOVER_MIN_HEIGHT_PX,
   LAYERED_POPOVER_WINDOW_PADDING_PX,
   LayeredPopoverAlignment,
@@ -10,6 +11,7 @@ import LayeredPopover, {
   getLayeredMenuHeight,
   getLayeredPopoverPlacement,
   isReadRightToLeft,
+  isReferenceClippedByAncestor,
 } from "../../../UI/Components/Tooltip/LayeredPopover";
 import Modal from "../../../UI/Components/Modal/Modal";
 import Tooltip from "../../../UI/Components/Tooltip/Tooltip";
@@ -740,6 +742,19 @@ describe("LayeredPopover - placed against the window", () => {
 
     expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
 
+    const hideData: { isReferenceHidden?: boolean } | undefined = (
+      layer as HTMLElement & {
+        _tippy?: {
+          popperInstance?: {
+            state: {
+              modifiersData: Record<string, { isReferenceHidden?: boolean }>;
+            };
+          };
+        };
+      }
+    )._tippy?.popperInstance?.state.modifiersData["hide"];
+    expect(hideData?.isReferenceHidden).toBe(false);
+
     /*
      * Scroll far enough that the entire menu is also above the viewport top:
      * now it is marked hidden.
@@ -749,6 +764,415 @@ describe("LayeredPopover - placed against the window", () => {
     await placed();
 
     expect(layer).toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when page scroll moves the trigger below the viewport while an upward-opening menu remains in view, and hides once the menu leaves the viewport", async () => {
+    menuHeight = 240;
+    const shown: Placed = await openAt(
+      { left: 100, top: WINDOW_HEIGHT - 80, width: 120, height: 32 },
+      { side: "top" },
+    );
+
+    expect(shown.placement).toBe("top-start");
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    /*
+     * Trigger scrolled 60px below the viewport bottom (700..732), while the
+     * 240px menu above it sits at 456..696 inside the 640px viewport.
+     */
+    placeAt(trigger(), {
+      left: 100,
+      top: WINDOW_HEIGHT + 60,
+      width: 120,
+      height: 32,
+    });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+
+    /*
+     * Scroll further so the entire upward menu is also past the viewport foot:
+     * now it is marked hidden.
+     */
+    placeAt(trigger(), {
+      left: 100,
+      top: WINDOW_HEIGHT + 300,
+      width: 120,
+      height: 32,
+    });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when a previously height-constrained menu un-cuts on page scroll so its full height remains in the viewport", async () => {
+    /*
+     * Regression: KEEP_VISIBLE_WHILE_POPPER_IN_VIEWPORT_MODIFIER runs before
+     * APPLY_MAX_HEIGHT_MODIFIER writes the updated maxHeight. When a 360px
+     * menu was previously capped to ~140px and a page scroll moves the trigger
+     * to -180..-148 (uncapping roomBelow to 776px), stale state.rects.popper
+     * height (~140px) would compute popperBottom = -144 + 140 = -4 <= 0 and
+     * falsely hide the menu even though its uncapped height extends to +216px.
+     */
+    defineGetter(document.documentElement, "clientHeight", () => {
+      return 200;
+    });
+    menuHeight = 360;
+
+    const shown: Placed = await openAt({
+      left: 100,
+      top: 16,
+      width: 120,
+      height: 32,
+    });
+
+    const layer: HTMLElement = layerOf(shown.menu);
+    expect(shown.placement).toBe("bottom-start");
+    expect(shown.menu.style.maxHeight).toBe("140px");
+
+    /*
+     * Simulate scrollIntoView({ block: "start" }) pushing the trigger to
+     * -180..-148: roomBelow expands to 336px (from 140px), so the menu spans
+     * -144..+192 inside the 200px viewport even though stale 140px height
+     * would have put popperBottom at -4 <= 0.
+     */
+    placeAt(trigger(), { left: 100, top: -180, width: 120, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(shown.menu.style.maxHeight).toBe("336px");
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+
+    /*
+     * Scroll 40px further (-220..-188): roomBelow (376px) now fits the entire
+     * 360px menu so maxHeight clears completely and -184..+176 stays visible.
+     */
+    placeAt(trigger(), { left: 100, top: -220, width: 120, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(shown.menu.style.maxHeight).toBe("");
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when an upward height-constrained menu un-cuts on page scroll into view", async () => {
+    defineGetter(document.documentElement, "clientHeight", () => {
+      return 200;
+    });
+    menuHeight = 360;
+
+    const shown: Placed = await openAt(
+      { left: 100, top: 152, width: 120, height: 32 },
+      { side: "top" },
+    );
+
+    const layer: HTMLElement = layerOf(shown.menu);
+    expect(shown.placement).toBe("top-start");
+    expect(shown.menu.style.maxHeight).toBe("140px");
+
+    /*
+     * Scroll up so the trigger sits at 380..412 (below the 200px viewport):
+     * stale 140px height would put popperTop at 236 >= 200, while the uncapped
+     * 360px menu extends upward to 16px inside the viewport.
+     */
+    placeAt(trigger(), { left: 100, top: 380, width: 120, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(shown.menu.style.maxHeight).toBe("");
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when horizontal document scroll moves the trigger past the left edge while the menu remains in view", async () => {
+    menuHeight = 200;
+    const shown: Placed = await openAt({
+      left: 40,
+      top: 100,
+      width: 80,
+      height: 32,
+    });
+
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    placeAt(trigger(), { left: -120, top: 100, width: 80, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible on page scroll when an ancestor box with overflow scrolls with the trigger instead of clipping it", async () => {
+    menuHeight = 260;
+    const shown: Placed = await openAt(
+      { left: 100, top: 120, width: 120, height: 32 },
+      { boxStyle: { overflowX: "auto", overflowY: "auto" } },
+    );
+
+    const box: HTMLElement = screen.getByTestId("box");
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    /*
+     * Document scrolls down by 200px: both the table wrapper (-140..260) and
+     * the trigger (-80..-48) move together, so the trigger is still inside its
+     * ancestor box while the menu (-44..216) remains in the viewport.
+     */
+    placeAt(box, { left: 0, top: -140, width: 800, height: 400 });
+    Object.defineProperty(box, "clientWidth", {
+      configurable: true,
+      value: 800,
+    });
+    Object.defineProperty(box, "clientHeight", {
+      configurable: true,
+      value: 400,
+    });
+    placeAt(trigger(), { left: 100, top: -80, width: 120, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("honors custom windowPaddingPx vertically when capping a tall menu", async () => {
+    menuHeight = 900;
+
+    const shown: Placed = await openAt(
+      { left: 400, top: 420 },
+      { windowPaddingPx: 16 },
+    );
+    const roomAbove: number = 420 - 4 - 16;
+
+    expect(shown.placement).toBe("top-start");
+    expect(shown.menu.style.maxHeight).toBe(`${roomAbove}px`);
+    expect(shown.menu.style.overflowY).toBe("auto");
+  });
+
+  test("synchronously repositions without clearing placement when alignment changes while open", () => {
+    function AlignSwitchControl(): ReactElement {
+      const [align, setAlign] = useState<LayeredPopoverAlignment>("start");
+      const triggerRef: RefObject<HTMLButtonElement> =
+        useRef<HTMLButtonElement>(null);
+
+      return (
+        <div>
+          <button ref={triggerRef} type="button">
+            Range
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAlign("end");
+            }}
+          >
+            Flip align
+          </button>
+          <LayeredPopover
+            anchorRef={triggerRef}
+            align={align}
+            onClose={() => {}}
+          >
+            <div data-testid="menu">Options</div>
+          </LayeredPopover>
+        </div>
+      );
+    }
+
+    render(<AlignSwitchControl />);
+    placeAt(screen.getByRole("button", { name: "Range" }), {
+      left: WINDOW_WIDTH - 140,
+      top: 100,
+      width: 120,
+      height: 30,
+    });
+
+    const layer: HTMLElement = layerOf(screen.getByTestId("menu"));
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-start");
+
+    /*
+     * Switch alignment without flushing microtasks: forceUpdate() must run
+     * synchronously inside useLayoutEffect so the popover never flashes at
+     * (0, 0) or drops data-popper-placement.
+     */
+    fireEvent.click(screen.getByRole("button", { name: "Flip align" }));
+
+    expect(layer).toHaveAttribute("data-popper-placement", "bottom-end");
+    expect(layer.style.transform).not.toBe("");
+  });
+
+  test("marks the entrance settled after animationend and ignores unrelated nested animations", async () => {
+    const shown: Placed = await openAt({ left: 400, top: 100 });
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    expect(layer).not.toHaveAttribute(LAYERED_POPOVER_ENTERED_ATTRIBUTE);
+
+    // A nested spinner animation inside the menu must not settle the wrapper.
+    const nestedEvent: Event = new Event("animationend", { bubbles: true });
+    Object.defineProperty(nestedEvent, "animationName", {
+      value: "spin",
+    });
+    screen.getByRole("button", { name: "Time" }).dispatchEvent(nestedEvent);
+    expect(layer).not.toHaveAttribute(LAYERED_POPOVER_ENTERED_ATTRIBUTE);
+
+    // An unrelated animation on the menu itself must not settle it either.
+    const otherMenuEvent: Event = new Event("animationend", { bubbles: true });
+    Object.defineProperty(otherMenuEvent, "animationName", {
+      value: "pulse",
+    });
+    shown.menu.dispatchEvent(otherMenuEvent);
+    expect(layer).not.toHaveAttribute(LAYERED_POPOVER_ENTERED_ATTRIBUTE);
+
+    // The LayeredPopover entrance animation settling marks the layer entered.
+    const entranceEnd: Event = new Event("animationend", { bubbles: true });
+    Object.defineProperty(entranceEnd, "animationName", {
+      value: "ou-popover-enter-down",
+    });
+    shown.menu.dispatchEvent(entranceEnd);
+    expect(layer).toHaveAttribute(LAYERED_POPOVER_ENTERED_ATTRIBUTE, "true");
+  });
+
+  test("isReferenceClippedByAncestor checks overflow per axis, respects position:fixed containing blocks, and stops at fullscreenElement", () => {
+    // 1. Axis-specific clipping: overflow-x: clip does not clip vertically.
+    const xClipBox: HTMLDivElement = document.createElement("div");
+    xClipBox.style.overflowX = "clip";
+    xClipBox.style.overflowY = "visible";
+    const xChild: HTMLButtonElement = document.createElement("button");
+    xClipBox.appendChild(xChild);
+    document.body.appendChild(xClipBox);
+
+    placeAt(xClipBox, { left: 100, top: 100, width: 300, height: 200 });
+    // Vertically outside (above), horizontally inside -> NOT clipped.
+    placeAt(xChild, { left: 150, top: 20, width: 80, height: 30 });
+    expect(isReferenceClippedByAncestor(xChild)).toBe(false);
+    // Horizontally outside (past right edge) -> clipped.
+    placeAt(xChild, { left: 420, top: 150, width: 80, height: 30 });
+    expect(isReferenceClippedByAncestor(xChild)).toBe(true);
+    xClipBox.remove();
+
+    // 2. Axis-specific clipping: overflow-y: clip does not clip horizontally.
+    const yClipBox: HTMLDivElement = document.createElement("div");
+    yClipBox.style.overflowX = "visible";
+    yClipBox.style.overflowY = "clip";
+    const yChild: HTMLButtonElement = document.createElement("button");
+    yClipBox.appendChild(yChild);
+    document.body.appendChild(yClipBox);
+
+    placeAt(yClipBox, { left: 100, top: 100, width: 300, height: 200 });
+    // Horizontally outside, vertically inside -> NOT clipped.
+    placeAt(yChild, { left: 450, top: 150, width: 80, height: 30 });
+    expect(isReferenceClippedByAncestor(yChild)).toBe(false);
+    // Vertically outside -> clipped.
+    placeAt(yChild, { left: 150, top: 320, width: 80, height: 30 });
+    expect(isReferenceClippedByAncestor(yChild)).toBe(true);
+    yClipBox.remove();
+
+    // 3. position: fixed escapes an overflow: hidden ancestor without transform.
+    const plainClipBox: HTMLDivElement = document.createElement("div");
+    plainClipBox.style.overflow = "hidden";
+    const fixedBtn: HTMLButtonElement = document.createElement("button");
+    fixedBtn.style.position = "fixed";
+    plainClipBox.appendChild(fixedBtn);
+    document.body.appendChild(plainClipBox);
+
+    placeAt(plainClipBox, { left: 0, top: 0, width: 300, height: 100 });
+    placeAt(fixedBtn, { left: 50, top: 250, width: 80, height: 30 });
+    expect(isReferenceClippedByAncestor(fixedBtn)).toBe(false);
+
+    // Adding transform creates a fixed containing block, so it now clips.
+    plainClipBox.style.transform = "translateZ(0)";
+    expect(isReferenceClippedByAncestor(fixedBtn)).toBe(true);
+    plainClipBox.remove();
+
+    // 4. Scrollable fullscreenElement acts as viewport root, not clipping ancestor.
+    const fullscreenRoot: HTMLDivElement = document.createElement("div");
+    fullscreenRoot.style.overflow = "auto";
+    const fsChild: HTMLButtonElement = document.createElement("button");
+    fullscreenRoot.appendChild(fsChild);
+    document.body.appendChild(fullscreenRoot);
+
+    placeAt(fullscreenRoot, { left: 0, top: 0, width: 1280, height: 640 });
+    placeAt(fsChild, { left: 100, top: -60, width: 80, height: 30 });
+
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: (): Element | null => {
+        return fullscreenRoot;
+      },
+    });
+
+    try {
+      expect(isReferenceClippedByAncestor(fsChild)).toBe(false);
+    } finally {
+      Reflect.deleteProperty(document, "fullscreenElement");
+      fullscreenRoot.remove();
+    }
+  });
+
+  test("stays visible inside a scrollable fullscreen element while the menu remains in view, and hides once the menu scrolls out", async () => {
+    menuHeight = 240;
+
+    function FullscreenMenu(): ReactElement {
+      const [isOpen, setIsOpen] = useState<boolean>(false);
+      const triggerRef: RefObject<HTMLButtonElement> =
+        useRef<HTMLButtonElement>(null);
+
+      return (
+        <div data-testid="fs-root" style={{ overflow: "auto" }}>
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => {
+              setIsOpen(true);
+            }}
+          >
+            Columns
+          </button>
+          {isOpen ? (
+            <LayeredPopover anchorRef={triggerRef} onClose={() => {}}>
+              <div data-testid="menu">
+                <button type="button">Time</button>
+              </div>
+            </LayeredPopover>
+          ) : null}
+        </div>
+      );
+    }
+
+    render(<FullscreenMenu />);
+    const fsRoot: HTMLElement = screen.getByTestId("fs-root");
+    placeAt(fsRoot, { left: 0, top: 0, width: WINDOW_WIDTH, height: 500 });
+    placeAt(trigger(), { left: 100, top: 80, width: 120, height: 32 });
+
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: (): Element | null => {
+        return fsRoot;
+      },
+    });
+
+    try {
+      fireEvent.click(trigger());
+      await placed();
+
+      const layer: HTMLElement = layerOf(screen.getByTestId("menu"));
+      expect(layer.parentElement).toBe(fsRoot);
+
+      // Scroll trigger above fullscreen root top (-100..-68), menu still in view (-64..+176).
+      placeAt(trigger(), { left: 100, top: -100, width: 120, height: 32 });
+      fireEvent.scroll(fsRoot);
+      await placed();
+
+      expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+
+      // Scroll far enough that menu also leaves fullscreen root (-400..-124).
+      placeAt(trigger(), { left: 100, top: -400, width: 120, height: 32 });
+      fireEvent.scroll(fsRoot);
+      await placed();
+
+      expect(layer).toHaveAttribute("data-popper-reference-hidden");
+    } finally {
+      Reflect.deleteProperty(document, "fullscreenElement");
+    }
   });
 });
 

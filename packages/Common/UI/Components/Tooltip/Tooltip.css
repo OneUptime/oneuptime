@@ -74,6 +74,16 @@
     > [data-ou-own-entrance="true"]:first-child {
     animation: none;
   }
+
+  /*
+   * Once the initial entrance animation has settled, later scroll-driven
+   * placement flips (top <-> bottom) reposition immediately instead of
+   * replaying the entrance from opacity: 0.
+   */
+  .layered-popover[data-popper-placement][data-layered-popover-entered="true"]
+    > :first-child {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
