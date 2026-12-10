@@ -1151,6 +1151,7 @@ const NAMES_A_KIND_AS_IT_IS: Record<string, string> = {
   "EmailLog.onCallDutyPolicySchedule": LOGS_A_NOTIFICATION,
   "GlobalProbeSnmpTrapReport.probe":
     "one project's share of a global probe's SNMP trap report, written by OneUptime alone as the probe reports and read as a project probe's own report is: no member picks or changes the probe it names",
+  "HostConnectionTest.probe": PICKS_A_PROBE,
   "NetworkDeviceDiagnostic.probe": PICKS_A_PROBE,
   "NetworkDeviceDiscoveryScan.probe": PICKS_A_PROBE,
   "DataSecurityScan.probe": PICKS_A_PROBE,
