@@ -20,7 +20,7 @@ import {
   getKubernetesPodStatusBucket,
 } from "../../../Types/Kubernetes/KubernetesHealth";
 import ObjectID from "../../../Types/ObjectID";
-import { DataSource } from "typeorm";
+import { DataSource, QueryRunner } from "typeorm";
 
 /*
  * The Kubernetes inventory's health verdicts and the reads built on them,
@@ -427,10 +427,19 @@ describePostgres("KubernetesResource health on Postgres", () => {
       );
       expect(migrated).toHaveLength(1);
 
-      // With sequential scans off, the read's own predicate uses it.
-      await database.query("SET enable_seqscan = off");
+      /*
+       * With sequential scans off, the read's own predicate uses it.
+       * enable_seqscan is a setting of the session: it is turned off,
+       * planned under and reset on one connection, not on whichever one the
+       * pool hands each statement (#13524).
+       */
+      const queryRunner: QueryRunner = database.createQueryRunner();
+      await queryRunner.connect();
+
       try {
-        const plan: Array<{ "QUERY PLAN": string }> = await database.query(
+        await queryRunner.query("SET enable_seqscan = off");
+
+        const plan: Array<{ "QUERY PLAN": string }> = await queryRunner.query(
           `EXPLAIN SELECT "name" FROM "${schema}"."${TABLE}"
            WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
              AND "deletedAt" IS NULL AND "healthSeverity" IS NOT NULL`,
@@ -444,7 +453,8 @@ describePostgres("KubernetesResource health on Postgres", () => {
         expect(text).toMatch(/Index|Bitmap/);
         expect(text).not.toContain("Seq Scan");
       } finally {
-        await database.query("SET enable_seqscan = on");
+        await queryRunner.query("RESET enable_seqscan");
+        await queryRunner.release();
       }
     });
 

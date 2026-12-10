@@ -129,8 +129,11 @@ describePostgres("AddServerEmailLog against Postgres", () => {
     return id;
   }
 
-  async function planOf(sql: string): Promise<string> {
-    const rows: Array<Record<string, string>> = await database.query(
+  async function planOf(
+    queryRunner: QueryRunner,
+    sql: string,
+  ): Promise<string> {
+    const rows: Array<Record<string, string>> = await queryRunner.query(
       `EXPLAIN ${sql}`,
     );
 
@@ -348,13 +351,23 @@ describePostgres("AddServerEmailLog against Postgres", () => {
   });
 
   test("each of the list's two sorts is served by its index", async () => {
-    await database.query("SET enable_seqscan = off");
+    /*
+     * enable_seqscan is a setting of the session: it is turned off, planned
+     * under and reset on one connection, not on whichever one the pool
+     * hands each statement (#13524).
+     */
+    const queryRunner: QueryRunner = database.createQueryRunner();
+    await queryRunner.connect();
 
     try {
+      await queryRunner.query("SET enable_seqscan = off");
+
       const every: string = await planOf(
+        queryRunner,
         `SELECT "_id" FROM "${schema}"."ServerEmailLog" ORDER BY "createdAt" DESC LIMIT ${SERVER_EMAIL_LOG_PAGE_SIZE + 1}`,
       );
       const failedOnly: string = await planOf(
+        queryRunner,
         `SELECT "_id" FROM "${schema}"."ServerEmailLog" WHERE "status" = 'Error' ORDER BY "createdAt" DESC LIMIT ${SERVER_EMAIL_LOG_PAGE_SIZE + 1}`,
       );
 
@@ -367,7 +380,8 @@ describePostgres("AddServerEmailLog against Postgres", () => {
       expect(every).not.toMatch(/\bSort\b/);
       expect(failedOnly).not.toMatch(/\bSort\b/);
     } finally {
-      await database.query("SET enable_seqscan = on");
+      await queryRunner.query("RESET enable_seqscan");
+      await queryRunner.release();
     }
   });
 
