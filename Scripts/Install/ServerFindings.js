@@ -64,7 +64,7 @@ const composeWordsOf = (given) => {
   return {
     answerSeconds: (given && given.answerSeconds) || 10,
     notAnsweringFix:
-      "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+      "Read the app's log with npm run logs -- app, then run npm run doctor again.",
     tooOldFix:
       "Update OneUptime with npm run update, then run npm run doctor again.",
     keyRefused: keyFile
@@ -80,7 +80,7 @@ const composeWordsOf = (given) => {
     keyFileRefusedFix:
       "Restart the app, so that it reads the file again: sh Scripts/Install/WithConfig.sh docker compose restart app. Then run npm run doctor again.",
     keyFileFix: `Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as (UID 1000), and the same in ONEUPTIME_SECRET in ${configFile}, as npm run doctor presents it. Then run npm start, and ${restartApp}.`,
-    unreadableFix: "Read the app's log with npm run logs --services=app.",
+    unreadableFix: "Read the app's log with npm run logs -- app.",
     uncheckedFix: null,
     productsSetBy: `set by SERVER_PRODUCTS in ${configFile}`,
     productsUnknown: `SERVER_PRODUCTS in ${configFile}`,

@@ -88,8 +88,8 @@ const datastoreWaitFindingOf = (service, lines, level, finding) => {
   const datastoreService = DATASTORE_SERVICES[wait.datastore];
   const check = composeCheckOf(wait.check);
   const fix = check
-    ? `${check} Then run npm start. ${wait.datastore}'s own log: npm run logs --services=${datastoreService}.`
-    : `Wait a minute, then run npm run doctor again. ${wait.datastore}'s own log: npm run logs --services=${datastoreService}.`;
+    ? `${check} Then run npm start. ${wait.datastore}'s own log: npm run logs -- ${datastoreService}.`
+    : `Wait a minute, then run npm run doctor again. ${wait.datastore}'s own log: npm run logs -- ${datastoreService}.`;
 
   return finding(
     { id: "service-waiting-for-datastore", component: service },

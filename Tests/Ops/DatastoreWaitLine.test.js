@@ -110,14 +110,14 @@ describe("the doctor reads the line", () => {
         { id: "service-waiting-for-datastore", component: "app" },
         "fix",
         "The app service is waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Its last lines:",
-        "Check VALKEY_PASSWORD in config.env. Then run npm start. Valkey's own log: npm run logs --services=valkey.",
+        "Check VALKEY_PASSWORD in config.env. Then run npm start. Valkey's own log: npm run logs -- valkey.",
         [WRONG_PASSWORD],
       ),
     );
     expect(
       datastoreWaitFindingOf("app", [POSTGRES_STARTING], "warn", finding).fix,
     ).toBe(
-      "Wait a minute, then run npm run doctor again. PostgreSQL's own log: npm run logs --services=postgres.",
+      "Wait a minute, then run npm run doctor again. PostgreSQL's own log: npm run logs -- postgres.",
     );
     expect(datastoreWaitFindingOf("app", ["fine"], "warn", finding)).toBeNull();
   });

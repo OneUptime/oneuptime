@@ -588,7 +588,7 @@ const upgradePostgres = (given) => {
     runCompose(["start"]);
     log(
       stop(
-        `PostgreSQL ${fromVersion} did not start on its own: npm run logs --services=postgres says why. Nothing changed.`,
+        `PostgreSQL ${fromVersion} did not start on its own: npm run logs -- postgres says why. Nothing changed.`,
       ),
     );
     return 1;
