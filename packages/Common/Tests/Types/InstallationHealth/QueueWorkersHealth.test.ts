@@ -365,9 +365,7 @@ describe("its fix, for the install", () => {
         INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkersOnDockerCompose,
       );
       expect(finding.fixSentence).toContain("COMPOSE_PROFILES");
-      expect(finding.fixSentence).toContain(
-        "npm run logs --services=critical-worker",
-      );
+      expect(finding.fixSentence).toContain("npm run logs -- critical-worker");
       expect(finding.fixSentence).not.toMatch(/kubectl|Helm|criticalWorker\./);
     });
 
