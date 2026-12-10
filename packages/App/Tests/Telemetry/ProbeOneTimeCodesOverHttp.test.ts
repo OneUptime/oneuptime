@@ -537,7 +537,7 @@ describe("a monitor that signs in with a one-time code, over HTTP", () => {
     expect(queue.addProbeIngestJob).not.toHaveBeenCalled();
   });
 
-  test("a global probe is handed the monitor whatever it declares: OneUptime's own probes are never flagged", async () => {
+  test("a global probe from before one-time codes is gated like a custom probe (#13123)", async () => {
     const global: Probe = customProbe();
     global.isGlobalProbe = true;
     probeService.findOneById.mockResolvedValue(global as never);
@@ -546,6 +546,32 @@ describe("a monitor that signs in with a one-time code, over HTTP", () => {
       running!.origin,
       "/probe-ingest/monitor/list",
       PROBE_BEFORE_ONE_TIME_CODES,
+    );
+
+    expect(list).toEqual([]);
+    expect(probeService.findOneById).not.toHaveBeenCalled();
+
+    const written: Array<{
+      jobType: string;
+      result: ProbeMonitorResponse;
+    }> = queuedResults();
+
+    expect(written).toHaveLength(1);
+    expect(written[0]!.jobType).toBe("probe-response");
+    expect(written[0]!.result.failureCause).toBe(
+      ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE,
+    );
+  });
+
+  test("a global probe that declares totpCodes is handed the monitor over HTTP (#13123)", async () => {
+    const global: Probe = customProbe();
+    global.isGlobalProbe = true;
+    probeService.findOneById.mockResolvedValue(global as never);
+
+    const list: JSONArray = await fetchList(
+      running!.origin,
+      "/probe-ingest/monitor/list",
+      CURRENT_PROBE,
     );
 
     expect(list).toHaveLength(1);

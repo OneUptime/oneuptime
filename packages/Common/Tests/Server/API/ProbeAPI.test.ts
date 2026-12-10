@@ -446,6 +446,46 @@ describe("ProbeAPI", () => {
     });
   });
 
+  /*
+   * A global probe's reported release (#13123): monitor forms select it to
+   * warn when a global probe is too old for a feature such as one-time
+   * codes or non-object request bodies; never filterable or sortable.
+   */
+  describe("reportedVersion", () => {
+    it("may be selected explicitly", async () => {
+      await callGlobalProbes({
+        body: { select: { _id: true, name: true, reportedVersion: true } },
+      });
+
+      expect(ProbeService.findBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: { _id: true, name: true, reportedVersion: true },
+        }),
+      );
+    });
+
+    it("cannot be filtered on", async () => {
+      await callGlobalProbes({
+        body: {
+          query: { reportedVersion: "16.0.0" },
+          select: { name: true },
+        },
+      });
+
+      expect(ProbeService.findBy).not.toHaveBeenCalled();
+      expect(nextFunction).toHaveBeenCalledWith(expect.any(BadDataException));
+    });
+
+    it("cannot be sorted on", async () => {
+      await callGlobalProbes({
+        body: { sort: { reportedVersion: SortOrder.Ascending } },
+      });
+
+      expect(ProbeService.findBy).not.toHaveBeenCalled();
+      expect(nextFunction).toHaveBeenCalledWith(expect.any(BadDataException));
+    });
+  });
+
   describe("sort", () => {
     it("should honour the caller's sort", async () => {
       await callGlobalProbes({

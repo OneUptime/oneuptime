@@ -69,14 +69,16 @@ export const PROBE_MISSED_FEATURE_TEST_IDS: Readonly<
 
 /*
  * The release a probe says it runs (OneUptime issue #9759), and - for a
- * custom probe that needs an update - why, with how to update it one click
- * away (#9815).
+ * probe that needs an update - why, with how to update it one click away
+ * (#9815, #13123).
  *
  *   - It says a release: the release.
- *   - It has connected and says none: it is older than the first release
- *     that says one, FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE.
+ *   - A custom probe that has connected and says none: it is older than
+ *     the first release that says one,
+ *     FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE.
  *   - It says a build that is no release ("unknown"): that, as written.
- *   - It never connected: the quiet dash.
+ *   - It never connected, or is a global probe that says no release: the
+ *     quiet dash.
  *
  * On the probe's page, under that, when the probe needs an update: that it
  * is older than the OneUptime it reports to, by that OneUptime's release
@@ -87,12 +89,11 @@ export const PROBE_MISSED_FEATURE_TEST_IDS: Readonly<
  * check on it (getMissedFeatures) - and the docs that say how to update it.
  * A probe on a later release than this OneUptime says so, with the image
  * of OneUptime's release (#12960). A probe that is up to date, or whose
- * release cannot be told, gets no line: nothing is said that is not known.
+ * release cannot be told (including a global probe that reports none),
+ * gets no line: nothing is said that is not known.
  *
  * In Custom Probes, the release and, for a probe older than this
  * OneUptime, "Update available: 17.2.0", linked to the same docs.
- *
- * Global probes are never flagged: OneUptime updates them.
  */
 const ProbeVersionElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,

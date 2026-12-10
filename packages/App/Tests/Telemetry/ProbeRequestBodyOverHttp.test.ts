@@ -527,7 +527,7 @@ describe("an API monitor that posts a JSON array, over HTTP", () => {
     expect(queue.addProbeIngestJob).not.toHaveBeenCalled();
   });
 
-  test("a global probe is handed the monitor whatever it declares: OneUptime's own probes are never flagged", async () => {
+  test("a global probe of 17.2.0 or before is gated like a custom probe (#13123)", async () => {
     const global: Probe = customProbe();
     global.isGlobalProbe = true;
     probeService.findOneById.mockResolvedValue(global as never);
@@ -536,6 +536,31 @@ describe("an API monitor that posts a JSON array, over HTTP", () => {
       running!.origin,
       "/probe-ingest/monitor/list",
       PROBE_OF_17_1,
+    );
+
+    expect(list).toEqual([]);
+    expect(probeService.findOneById).not.toHaveBeenCalled();
+
+    const written: Array<{ jobType: string; result: ProbeMonitorResponse }> =
+      queuedResults();
+
+    expect(written).toHaveLength(1);
+    expect(written[0]!.jobType).toBe("probe-response");
+    expect(written[0]!.result.isOnline).toBe(false);
+    expect(written[0]!.result.failureCause).toBe(
+      REQUEST_BODY_STEP_NOT_RUN_MESSAGE,
+    );
+  });
+
+  test("a global probe that declares anyRequestBody is handed the monitor over HTTP (#13123)", async () => {
+    const global: Probe = customProbe();
+    global.isGlobalProbe = true;
+    probeService.findOneById.mockResolvedValue(global as never);
+
+    const list: JSONArray = await fetchList(
+      running!.origin,
+      "/probe-ingest/monitor/list",
+      CURRENT_PROBE,
     );
 
     expect(list).toHaveLength(1);

@@ -124,8 +124,15 @@ const GLOBAL_PROBE_FIELDS: Array<string> = [
  * its SNMPv3 engine ID, which a device sending it informs needs (#11173);
  * it is handed back as only that (SnmpTrapReceiverUtil.toSharedReport),
  * whatever the row holds, so no project reads another's refused traps.
+ * reportedVersion is the release the probe last said it runs, which
+ * monitor forms read to warn when a global probe is too old for a monitor
+ * feature such as one-time codes or non-object request bodies (#13123);
+ * kept select-only so it is never filtered or sorted on.
  */
-const GLOBAL_PROBE_SELECT_ONLY_FIELDS: Array<string> = ["snmpTrapReceiver"];
+const GLOBAL_PROBE_SELECT_ONLY_FIELDS: Array<string> = [
+  "snmpTrapReceiver",
+  "reportedVersion",
+];
 
 // Where a probe's page asks whether OneUptime hands the probes their work.
 export const PROBE_WORK_STATUS_ROUTE: string = "/work-status";
