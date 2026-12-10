@@ -315,11 +315,12 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   },
   /*
    * An episode's title and description written from its template, as its
-   * count goes up with the alerts added (#12325): kept in step with the
-   * count.
+   * count goes up with the alerts added (#12325) or once a grouping rule
+   * renames a new episode (#13665): kept in step with the count.
    */
   "packages/Common/Server/Services/AlertEpisodeService.ts": {
     "Service.countAlertsAdded AlertEpisode": Why.Derived,
+    "Service.syncTextsToAlertCount AlertEpisode": Why.Derived,
   },
   // Throttled lastUsedAt stamp written on authenticated API key requests.
   "packages/Common/Server/Services/ApiKeyService.ts": {
@@ -425,11 +426,12 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   },
   /*
    * An episode's title and description written from its template, as its
-   * count goes up with the incidents added (#12325): kept in step with the
-   * count.
+   * count goes up with the incidents added (#12325) or once a grouping rule
+   * renames a new episode (#13665): kept in step with the count.
    */
   "packages/Common/Server/Services/IncidentEpisodeService.ts": {
     "Service.countIncidentsAdded IncidentEpisode": Why.Derived,
+    "Service.syncTextsToIncidentCount IncidentEpisode": Why.Derived,
   },
   "packages/Common/Server/Services/IncidentOnCallRuleEngineService.ts": {
     "IncidentOnCallRuleEngineServiceClass.attachPolicies Incident":

@@ -106,6 +106,12 @@ import EpisodeMembershipLock, {
 import EpisodeSeverityRaise, {
   EpisodeSeverityAsRead,
 } from "../Utils/Episode/EpisodeSeverityRaise";
+import EpisodeTextsSync, {
+  EpisodeTemplateGuard,
+  EpisodeTemplatedTexts,
+  EpisodeTextsAsRead,
+  EpisodeTextsToWrite,
+} from "../Utils/Episode/EpisodeTextsSync";
 import GroupingRuleEpisodeAdditionsUtil, {
   GroupingRuleEpisodeAdditions,
 } from "../Utils/Episode/GroupingRuleEpisodeAdditions";
@@ -2615,29 +2621,26 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // Only what the count changes: a title without one stays as it is.
-    const texts: { title?: string; description?: string } = {};
+    const toWrite: EpisodeTextsToWrite | null =
+      EpisodeTextsSync.getChangesToWrite({
+        episode: episode,
+        rendered: this.getTextsForCount(episode, alertCount),
+      });
 
-    for (const [column, text] of Object.entries(
-      this.getTextsForCount(episode, alertCount),
-    ) as Array<["title" | "description", string]>) {
-      if (episode[column] !== text) {
-        texts[column] = text;
-      }
-    }
-
-    if (Object.keys(texts).length === 0) {
+    if (!toWrite) {
       return;
     }
 
     const isWritten: boolean = await this.compareAndSetColumnsByIdWithoutHooks({
       id: data.episodeId,
-      data: texts,
+      data: toWrite.texts,
       expectedData: {
         alertCount: alertCount,
+        ...toWrite.expectedTemplates,
       },
     });
 
-    // Another add moved the count on: its own write carries its title.
+    // Another add moved the count on, or a rename replaced the template.
     if (!isWritten) {
       return;
     }
@@ -2660,6 +2663,89 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Re-renders the episode's templated title and description at whatever
+   * count the episode holds now (EpisodeTextsSync, #13665): used once a
+   * grouping rule has named a new episode after the alerts that joined it
+   * (nameEpisodeAfterAlertsThatJoined), in case an alert joined on its own
+   * between the rename's read and its write. Written only while that count
+   * and the template(s) rendered from still hold (compare-and-set),
+   * retrying if another add moves the count on meanwhile.
+   */
+  @CaptureSpan()
+  public async syncTextsToAlertCount(episodeId: ObjectID): Promise<void> {
+    const isWritten: boolean = await EpisodeTextsSync.sync({
+      episodeId: episodeId,
+      readEpisode: async (): Promise<EpisodeTextsAsRead | null> => {
+        const episode: Model | null = await this.findOneById({
+          id: episodeId,
+          select: {
+            titleTemplate: true,
+            descriptionTemplate: true,
+            title: true,
+            description: true,
+            alertCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (!episode) {
+          return null;
+        }
+
+        return {
+          count: episode.alertCount,
+          title: episode.title,
+          description: episode.description,
+          titleTemplate: episode.titleTemplate,
+          descriptionTemplate: episode.descriptionTemplate,
+        };
+      },
+      renderForCount: (
+        episode: EpisodeTextsAsRead,
+        alertCount: number,
+      ): EpisodeTemplatedTexts => {
+        return this.getTextsForCount(episode, alertCount);
+      },
+      writeIfUnchanged: async (input: {
+        texts: EpisodeTemplatedTexts;
+        expectedCount: number;
+        expectedTemplates: EpisodeTemplateGuard;
+      }): Promise<boolean> => {
+        return await this.compareAndSetColumnsByIdWithoutHooks({
+          id: episodeId,
+          data: input.texts,
+          expectedData: {
+            alertCount: input.expectedCount,
+            ...input.expectedTemplates,
+          },
+        });
+      },
+    });
+
+    if (!isWritten) {
+      return;
+    }
+
+    /*
+     * The episode on-call rules read its title and description, as an
+     * update of them starts its waiting runs (onUpdateSuccess). Starting a
+     * page must not fail the refresh.
+     */
+    try {
+      await WaitingRunsOnRecordChange.startForAlertEpisode(episodeId);
+    } catch (waitingRunsError) {
+      logger.error(
+        `Starting waiting on-call runs failed in AlertEpisodeService.syncTextsToAlertCount: ${waitingRunsError}`,
+        {
+          episodeId: episodeId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
    * The title and description an episode written from a template has at a
    * count of its alerts - the title named as the grouping engine names an
    * episode whose title template comes out empty, and held to the length a
@@ -2668,10 +2754,13 @@ export class Service extends ProjectReferencesService<Model> {
    * those it has a template for.
    */
   private getTextsForCount(
-    episode: Model | null,
+    episode: Pick<
+      EpisodeTextsAsRead,
+      "titleTemplate" | "descriptionTemplate"
+    > | null,
     alertCount: number,
-  ): { title?: string; description?: string } {
-    const texts: { title?: string; description?: string } = {};
+  ): EpisodeTemplatedTexts {
+    const texts: EpisodeTemplatedTexts = {};
 
     if (episode?.titleTemplate) {
       texts.title = fitEpisodeTitle(
