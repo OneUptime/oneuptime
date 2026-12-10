@@ -27,6 +27,7 @@ import {
   InstanceCapacityForecast,
   InstanceCapacityForecastBasis,
 } from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
+import { QueueJobsRunBy } from "Common/Types/InstanceCapacity/QueueWait";
 import ObjectID from "Common/Types/ObjectID";
 import { PostgresVolumeSource } from "Common/Types/InstallationHealth/PostgresDisk";
 import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
@@ -412,7 +413,7 @@ describe("a capacity check as the state machine takes it", () => {
       "Background jobs: near the limit. The oldest job in the Telemetry queue has waited 14 minutes.",
     );
     expect(check!.remediation).toBe(
-      "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+      "Let more workers run: on Docker Compose, start the worker profile of docker-compose.scale.yml and raise WORKER_REPLICAS; on Kubernetes, raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
     );
     expect(check!.observedPercent).toBeUndefined();
     expect(check!.thresholdPercent).toBeUndefined();
@@ -454,8 +455,69 @@ describe("a capacity check as the state machine takes it", () => {
     );
 
     expect(check!.remediation).toBe(
-      "The telemetry writers are turning inserts away: raise telemetryWriter.replicaCount.",
+      "The telemetry writers are turning inserts away: on Docker Compose, raise TELEMETRY_WRITER_REPLICAS in config.env; on Kubernetes, raise telemetryWriter.replicaCount in the Helm values.",
     );
+  });
+
+  test("when the install cannot be told, workers, telemetry writers and PgBouncer name both Docker Compose and Kubernetes (#13030)", () => {
+    const appWorkers: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.App,
+        queues: [{ queue: "Worker", oldestWaitingMs: 14 * MINUTE }],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(appWorkers!.remediation).toBe(
+      "The app runs the background jobs: on Docker Compose, give it more memory and CPU or start the worker profile of docker-compose.scale.yml (COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker in config.env, with DISABLE_QUEUE_WORKERS=true); on Kubernetes, raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn on the worker tier (worker.enabled).",
+    );
+
+    const dedicatedWorkers: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.Workers,
+        queues: [{ queue: "Worker", oldestWaitingMs: 14 * MINUTE }],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(dedicatedWorkers!.remediation).toBe(
+      "Let more workers run: on Docker Compose, raise WORKER_REPLICAS or WORKER_CONCURRENCY in config.env; on Kubernetes, raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+    );
+
+    const criticalWorkers: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.Workers,
+        criticalWorkerQueues: ["WorkerCritical"],
+        queues: [{ queue: "WorkerCritical", oldestWaitingMs: 5 * MINUTE }],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(criticalWorkers!.remediation).toBe(
+      "Let more critical workers run: on Docker Compose, raise CRITICAL_WORKER_REPLICAS in config.env; on Kubernetes, raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount.",
+    );
+
+    // Translated capacity email for an unknown install keeps both installs' settings.
+    const pgResult: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: healthyFacts({
+        installKind: ServerInstallKind.Unknown,
+        postgres: { inUse: 85, max: 100 },
+      }),
+    }).find((candidate: InstanceCapacityResult): boolean => {
+      return candidate.check === InstanceCapacityCheck.PostgresConnections;
+    })!;
+    const german: InstanceHealthEmailWords = getCapacityEmailWords(
+      pgResult,
+      getServerTranslator("de", { readByAPerson: true }),
+    );
+
+    expect(german.remediation).toContain("Docker Compose");
+    expect(german.remediation).toContain("POSTGRES_MAX_CONNECTIONS");
+    expect(german.remediation).toContain("Kubernetes");
+    expect(german.remediation).toContain("pgbouncer.enabled: true");
   });
 
   test("paging behind two minutes is told; telemetry behind five is not (#12931)", () => {
@@ -500,7 +562,7 @@ describe("a capacity check as the state machine takes it", () => {
       "ACTION REQUIRED: PostgreSQL is near its connection limit (82% in use)",
     );
     expect(near!.remediation).toBe(
-      "Turn on PgBouncer (pgbouncer.enabled: true), lower deployment.databaseMaxOpenConnections, or raise PostgreSQL's max_connections.",
+      "Turn on PgBouncer or raise PostgreSQL's connection limit: on Docker Compose, start the pgbouncer profile of docker-compose.scale.yml or raise POSTGRES_MAX_CONNECTIONS in config.env; on Kubernetes, set pgbouncer.enabled: true, lower deployment.databaseMaxOpenConnections, or raise PostgreSQL's max_connections.",
     );
     expect(near!.isCritical).toBe(false);
     expect(critical!.isCritical).toBe(true);

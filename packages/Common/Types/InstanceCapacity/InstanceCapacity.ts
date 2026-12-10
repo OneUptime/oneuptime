@@ -406,8 +406,9 @@ export interface InstanceCapacityFacts {
   installKind?: ServerInstallKind | undefined;
   /*
    * Who runs the background jobs, the app or workers apart from it
-   * (readQueueJobsRunBy, #12931), which the Workers setting is worded for
-   * on an install OneUptime can tell. Left out: both.
+   * (readQueueJobsRunBy, #12931), which the Workers setting is worded for -
+   * in this install's words when known, or in both installs' words otherwise
+   * (#13030). Left out: generic workers advice.
    */
   queueJobsRunBy?: QueueJobsRunBy | undefined;
   /*
@@ -525,7 +526,9 @@ export interface InstanceCapacityResult {
   /*
    * The Workers setting only: who runs the background jobs (#12931), so
    * it names the app's setting or the workers' - the critical workers',
-   * for a queue the install leaves to them (#12914). Left out: both.
+   * for a queue the install leaves to them (#12914) - in this install's
+   * words when known, or in both installs' words otherwise (#13030). Left
+   * out: generic workers advice.
    */
   queueJobsRunBy?: QueueJobsRunBy | undefined;
 }
@@ -859,17 +862,63 @@ export const INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS: Readonly<
 };
 
 /*
+ * What gives the background jobs more room when who runs them is known
+ * (queueJobsRunBy, #12931, #12914), on a server that cannot tell how it
+ * was installed (#13030): both Docker Compose and Kubernetes, each named
+ * with its own settings, for whoever runs the jobs.
+ */
+export const INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH: Readonly<
+  Record<QueueJobsRunBy, InstanceCapacitySettingSentence>
+> = {
+  [QueueJobsRunBy.App]: {
+    template: translationKey(
+      "The app runs the background jobs: on Docker Compose, give it more memory and CPU or start the worker profile of docker-compose.scale.yml ({{composeFile}} and {{composeProfiles}} in config.env, with {{disableQueueWorkers}}); on Kubernetes, raise {{appReplicaCount}} ({{appKedaMaxReplicas}} with KEDA), or turn on the worker tier ({{workerEnabled}}).",
+    ),
+    slots: {
+      composeFile: "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+      composeProfiles: "COMPOSE_PROFILES=worker",
+      disableQueueWorkers: "DISABLE_QUEUE_WORKERS=true",
+      appReplicaCount: "app.replicaCount",
+      appKedaMaxReplicas: "app.keda.maxReplicas",
+      workerEnabled: "worker.enabled",
+    },
+  },
+  [QueueJobsRunBy.Workers]: {
+    template: translationKey(
+      "Let more workers run: on Docker Compose, raise {{workerReplicas}} or {{workerConcurrency}} in config.env; on Kubernetes, raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+    ),
+    slots: {
+      workerReplicas: "WORKER_REPLICAS",
+      workerConcurrency: "WORKER_CONCURRENCY",
+      kedaMaxReplicas: "worker.keda.maxReplicas",
+      replicaCount: "worker.replicaCount",
+    },
+  },
+  [QueueJobsRunBy.CriticalWorkers]: {
+    template: translationKey(
+      "Let more critical workers run: on Docker Compose, raise {{criticalWorkerReplicas}} in config.env; on Kubernetes, raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+    ),
+    slots: {
+      criticalWorkerReplicas: "CRITICAL_WORKER_REPLICAS",
+      kedaMaxReplicas: "criticalWorker.keda.maxReplicas",
+      replicaCount: "criticalWorker.replicaCount",
+    },
+  },
+};
+
+/*
  * The setting that gives each check more room. `template` and `slots`
- * name it in the words of the Helm chart's values
- * (HelmChart/Public/oneuptime/values.yaml) and, where one value does the
- * same, Docker Compose's config.env: what a server that cannot tell how it
- * was installed says. `on` names it for each install only (#12793):
- * Docker Compose's config.env and the profiles of docker-compose.scale.yml,
- * never a Helm value; the Helm values, never config.env; and the
- * standalone quickstart's .env beside compose.quickstart.yml, with
- * docker compose -f compose.quickstart.yml up -d to apply it, never
- * config.env, npm or a Helm value (#13405). The quickstart runs no
- * PgBouncer, worker or telemetry writer of its own, and one global probe.
+ * name it in the words of both Docker Compose's config.env (and the
+ * profiles of docker-compose.scale.yml) and the Helm chart's values
+ * (HelmChart/Public/oneuptime/values.yaml): what a server that cannot tell
+ * how it was installed says (#13030). `on` names it for each install only
+ * (#12793): Docker Compose's config.env and the profiles of
+ * docker-compose.scale.yml, never a Helm value; the Helm values, never
+ * config.env; and the standalone quickstart's .env beside
+ * compose.quickstart.yml, with docker compose -f compose.quickstart.yml
+ * up -d to apply it, never config.env, npm or a Helm value (#13405). The
+ * quickstart runs no PgBouncer, worker or telemetry writer of its own, and
+ * one global probe.
  */
 export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   Record<
@@ -931,9 +980,10 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   },
   [InstanceCapacitySetting.Workers]: {
     template: translationKey(
-      "Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+      "Let more workers run: on Docker Compose, start the worker profile of docker-compose.scale.yml and raise {{workerReplicas}}; on Kubernetes, raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
     ),
     slots: {
+      workerReplicas: "WORKER_REPLICAS",
       kedaMaxReplicas: "worker.keda.maxReplicas",
       replicaCount: "worker.replicaCount",
     },
@@ -984,9 +1034,10 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   },
   [InstanceCapacitySetting.TelemetryWriters]: {
     template: translationKey(
-      "The telemetry writers are turning inserts away: raise {{replicaCount}}.",
+      "The telemetry writers are turning inserts away: on Docker Compose, raise {{composeReplicaCount}} in config.env; on Kubernetes, raise {{replicaCount}} in the Helm values.",
     ),
     slots: {
+      composeReplicaCount: "TELEMETRY_WRITER_REPLICAS",
       replicaCount: "telemetryWriter.replicaCount",
     },
     on: {
@@ -1019,9 +1070,10 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   },
   [InstanceCapacitySetting.PgBouncer]: {
     template: translationKey(
-      "Turn on PgBouncer ({{pgbouncer}}), lower {{maxOpenConnections}}, or raise PostgreSQL's {{maxConnections}}.",
+      "Turn on PgBouncer or raise PostgreSQL's connection limit: on Docker Compose, start the pgbouncer profile of docker-compose.scale.yml or raise {{composeMaxConnections}} in config.env; on Kubernetes, set {{pgbouncer}}, lower {{maxOpenConnections}}, or raise PostgreSQL's {{maxConnections}}.",
     ),
     slots: {
+      composeMaxConnections: "POSTGRES_MAX_CONNECTIONS",
       pgbouncer: "pgbouncer.enabled: true",
       maxOpenConnections: "deployment.databaseMaxOpenConnections",
       maxConnections: "max_connections",
@@ -2897,9 +2949,10 @@ export default class InstanceCapacityUtil {
   /*
    * A setting's sentence for the install named: its own on Docker Compose,
    * on Kubernetes and on the standalone quickstart (#13405), the one that
-   * names both otherwise (#12793). The workers', when who runs the jobs is
-   * known too, names only theirs (getQueueJobsSetting, #12931): the
-   * QueueBacklog finding's own fix.
+   * names both otherwise (#12793, #13030). The workers', when who runs the
+   * jobs is known too, names only theirs (getQueueJobsSetting, #12931) -
+   * in this install's words when known, or in both installs' words
+   * otherwise (#13030).
    */
   public static getSettingSentence(
     setting: InstanceCapacitySetting,
@@ -2908,16 +2961,18 @@ export default class InstanceCapacityUtil {
   ): InstanceCapacitySettingSentence {
     const settings: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting] =
       INSTANCE_CAPACITY_SETTINGS[setting];
-    const queueJobs: QueueJobsSetting | null =
-      setting === InstanceCapacitySetting.Workers
-        ? getQueueJobsSetting({
-            installKind: installKind,
-            runBy: queueJobsRunBy,
-          })
-        : null;
 
-    if (queueJobs) {
-      return queueJobs;
+    if (setting === InstanceCapacitySetting.Workers && queueJobsRunBy) {
+      const queueJobs: QueueJobsSetting | null = getQueueJobsSetting({
+        installKind: installKind,
+        runBy: queueJobsRunBy,
+      });
+
+      if (queueJobs) {
+        return queueJobs;
+      }
+
+      return INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH[queueJobsRunBy];
     }
 
     return installKind === ServerInstallKind.DockerCompose ||
