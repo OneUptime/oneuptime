@@ -23,6 +23,7 @@ import GroupingRuleEpisodeOwners, {
 } from "../Utils/Rules/GroupingRuleEpisodeOwners";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import QueryHelper from "../Types/Database/QueryHelper";
 import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertService from "./AlertService";
@@ -87,6 +88,17 @@ import ConnectedServices, {
 import { EPISODE_REOPENED_BY_NEW_ALERT } from "../../Utils/Monitor/StatusChangeNotes";
 
 export interface GroupingResult {
+  /*
+   * Whether the alert is in the episode named (episodeId) as grouping
+   * leaves it: put there by its rule now, or found in one before the rule
+   * looked for any - an alert that names an episode is not grouped again,
+   * and one an episode holds, in a project that allows an alert in only one
+   * episode, stays there (findHoldingEpisodeId). False when the rule put it
+   * in none: no rule matched it, it waits for more, it may not open an
+   * episode, the episode could not be opened - or its add was refused
+   * (addAlertToEpisode). The episode the rule found is left as it was then
+   * (#13596).
+   */
   grouped: boolean;
   episodeId?: ObjectID;
   isNewEpisode?: boolean;
@@ -123,11 +135,35 @@ interface JoinedEpisode {
 /*
  * A recently resolved episode a rule found for an alert: the state it was
  * read in under its membership lock - still resolved, and reopened for the
- * alert; reopened another way since; or gone, and not joined - and whether
- * the rule put the alert in it.
+ * alert once the rule put it in it; reopened another way since; or gone,
+ * and not joined - and whether the rule put the alert in it.
  */
 interface ReopenedEpisode extends JoinedEpisode {
   state: EpisodeOpenState;
+}
+
+// What a rule's adds put in the episode it opened (#13596).
+interface NewEpisodeAdds {
+  // The alert being grouped is in it by the rule.
+  isAlertAdded: boolean;
+  // Any alert is in it by the rule: that one, or one that waited for it.
+  isAnyAlertAdded: boolean;
+  /*
+   * The alerts the rule put in it, in the order it added them: the ones
+   * that waited, oldest first, then the alert being grouped. The episode
+   * is named after the first of them (nameEpisodeAfterAlertsThatJoined,
+   * #13624).
+   */
+  alertsAdded: Array<Alert>;
+}
+
+/*
+ * The episode a rule opened for an alert, and what its adds left in it: one
+ * no alert joined is taken out again (takeOutEpisodeNoAlertJoined).
+ */
+interface OpenedEpisode extends NewEpisodeAdds {
+  episode: AlertEpisode;
+  isTakenOut: boolean;
 }
 
 /*
@@ -163,6 +199,20 @@ interface EpisodeTemplateValues {
   alertDescription: string | undefined;
   monitorName: string | undefined;
   alertSeverity: string | undefined;
+}
+
+/*
+ * What an episode takes from the alert it is named after (getEpisodeTexts):
+ * its title and description, and the templates it keeps to write them again
+ * as alerts join. A template is undefined where the rule has none, and so
+ * is the description, where the rule has no description template or it
+ * comes out empty.
+ */
+interface EpisodeTexts {
+  title: string;
+  description: string | undefined;
+  titleTemplate: string | undefined;
+  descriptionTemplate: string | undefined;
 }
 
 // What grouping an alert needs of each of the project's grouping rules.
@@ -715,6 +765,9 @@ class AlertGroupingEngineServiceClass {
        * (EpisodeSingleMembership): no rule may put it in another. Read
        * before an episode is found, reopened or opened, so none is reopened
        * or opened - and nobody paged - for an alert that could not join it.
+       * One that another episode takes after this read is refused as it is
+       * added, and the rule changes nothing for it (addAlertToEpisode,
+       * #13596).
        */
       const holdingEpisodeId: ObjectID | null =
         await AlertEpisodeMemberService.findHoldingEpisodeId({
@@ -793,6 +846,16 @@ class AlertGroupingEngineServiceClass {
           : null;
 
       if (existingEpisode && existingEpisode.id && joinedExistingEpisode) {
+        /*
+         * Its add was refused (addAlertToEpisode): the rule grouped it into
+         * none, and the episode is left as it was - not raised to the
+         * alert's severity, nor its flapping looked at, for an alert the
+         * rule did not put in it (#13596).
+         */
+        if (!joinedExistingEpisode.isPlacedByRule) {
+          return { grouped: false };
+        }
+
         // Update episode severity if alert has higher severity
         if (alert.alertSeverityId) {
           await AlertEpisodeService.updateEpisodeSeverity({
@@ -879,12 +942,15 @@ class AlertGroupingEngineServiceClass {
             );
 
           /*
-           * Reopened and joined under the episode's membership lock, as one
+           * Joined and reopened under the episode's membership lock, as one
            * step: AlertEpisode:AutoResolve, which resolves an open episode whose
            * alerts are all resolved, never finds it reopened without this
            * alert in it - so it never resolves it again, and the alert with
            * it, seconds after the alert was created (EpisodeMembershipLock,
-           * #13294).
+           * #13294). The alert goes in first, and the episode is reopened
+           * only once it is in: an add that is refused (addAlertToEpisode)
+           * reopens nothing, so no episode is left open without the alert
+           * that reopened it (#13596).
            */
           const reopenedEpisode: ReopenedEpisode | null =
             recentlyResolvedEpisode && recentlyResolvedEpisode.id
@@ -903,20 +969,35 @@ class AlertGroupingEngineServiceClass {
                     }
 
                     /*
-                     * Still resolved: reopened for it. Reopened another way
-                     * since it was found: just joined. When flapping detection
-                     * is enabled and the episode is already flapping or about
-                     * to enter flapping on this reopen, dampen reopen owner
-                     * notifications so responders are not paged again.
+                     * Still resolved: reopened for it, once it is in it.
+                     * Reopened another way since it was found: just joined.
+                     * When flapping detection is enabled and the episode is
+                     * already flapping or about to enter flapping on this
+                     * reopen, dampen reopen owner notifications so responders
+                     * are not paged again - asked before the alert is in it,
+                     * which the question counts as one more.
                      */
-                    if (episodeState === EpisodeOpenState.Resolved) {
-                      const dampenReopenNotification: boolean =
-                        await this.shouldDampenReopenNotification({
-                          projectId: alert.projectId!,
-                          episode: recentlyResolvedEpisode,
-                          rule: rule,
-                        });
+                    const isStillResolved: boolean =
+                      episodeState === EpisodeOpenState.Resolved;
 
+                    const dampenReopenNotification: boolean =
+                      isStillResolved &&
+                      (await this.shouldDampenReopenNotification({
+                        projectId: alert.projectId!,
+                        episode: recentlyResolvedEpisode,
+                        rule: rule,
+                      }));
+
+                    const isPlacedByRule: boolean =
+                      await this.addAlertToEpisode(
+                        alert,
+                        recentlyResolvedEpisode.id!,
+                        AlertEpisodeMemberAddedBy.Rule,
+                        rule.id!,
+                        postAfterRelease,
+                      );
+
+                    if (isPlacedByRule && isStillResolved) {
                       if (dampenReopenNotification) {
                         await AlertEpisodeService.reopenEpisode(
                           recentlyResolvedEpisode.id!,
@@ -935,13 +1016,7 @@ class AlertGroupingEngineServiceClass {
 
                     return {
                       state: episodeState,
-                      isPlacedByRule: await this.addAlertToEpisode(
-                        alert,
-                        recentlyResolvedEpisode.id!,
-                        AlertEpisodeMemberAddedBy.Rule,
-                        rule.id!,
-                        postAfterRelease,
-                      ),
+                      isPlacedByRule: isPlacedByRule,
                     };
                   },
                 })
@@ -953,6 +1028,15 @@ class AlertGroupingEngineServiceClass {
             reopenedEpisode &&
             reopenedEpisode.state !== EpisodeOpenState.Missing
           ) {
+            /*
+             * Its add was refused: the rule grouped it into none, and the
+             * episode is left as it was - not reopened, raised or looked
+             * at for flapping (#13596).
+             */
+            if (!reopenedEpisode.isPlacedByRule) {
+              return { grouped: false };
+            }
+
             // Update episode severity if alert has higher severity
             if (alert.alertSeverityId) {
               await AlertEpisodeService.updateEpisodeSeverity({
@@ -1019,74 +1103,166 @@ class AlertGroupingEngineServiceClass {
       /*
        * An episode opens with its group's first alert: the oldest one that
        * waited - its title, monitor and severity are the episode's - or this
-       * one, when none did.
+       * one, when none did. In a project that allows an alert in only one
+       * episode, it can be put in another between this read and its add,
+       * which then skips it: the episode is named after, and as severe as,
+       * the alerts that did join it (nameEpisodeAfterAlertsThatJoined,
+       * #13624). It stays open with them, even when fewer joined than the
+       * rule waits for. The rule's count was met when it looked, by alerts
+       * that are all still ongoing - the ones put elsewhere are in another
+       * episode, not over. Taking it out again would delete an episode that
+       * holds alerts, as only one that holds none is taken out (#13596):
+       * its delete runs its workflows and uses up its number, and the
+       * alerts in it would have to leave it and wait again.
        */
       const openingAlert: Alert =
         alertsWaiting[alertsWaiting.length - 1] || alert;
 
-      // Create new episode
-      const newEpisode: AlertEpisode | null = await this.createNewEpisode(
-        openingAlert,
-        rule,
-        groupingKey,
-      );
+      /*
+       * Opened, and the alerts it opens with put in it, holding the
+       * episode's membership lock (EpisodeMembershipLock) from before it
+       * exists: its id is picked first. Its create's paging reads it under
+       * the same lock (AlertEpisodeService), so it never pages before they
+       * are in it; nor do auto-acknowledge and auto-resolve inspect it half
+       * populated - its first waiting alert acknowledged, say. Should none
+       * of them join it - each put in another episode meanwhile, in a
+       * project that allows an alert in only one, or its add failing - it
+       * is taken out again before the lock is given back: no empty episode
+       * is left, and none pages its on-call policies for alerts it does not
+       * hold (#13596).
+       */
+      const newEpisodeId: ObjectID = ObjectID.generate();
 
-      if (newEpisode && newEpisode.id) {
-        // Whether the rule put this alert in the episode it opened.
-        let isPlacedByRule: boolean;
+      const openedEpisode: OpenedEpisode | null =
+        await EpisodeMembershipLock.run({
+          kind: EpisodeMembershipLockKind.Alert,
+          episodeId: newEpisodeId,
+          work: async (): Promise<OpenedEpisode | null> => {
+            // Create new episode
+            const newEpisode: AlertEpisode | null = await this.createNewEpisode(
+              openingAlert,
+              rule,
+              groupingKey,
+              newEpisodeId,
+            );
 
-        if (alertsWaiting.length > 0) {
-          /*
-           * Hold the episode's membership lock while every waiting alert AND
-           * the triggering open alert are inserted, so auto-acknowledge and
-           * auto-resolve never inspect a half-populated episode whose first
-           * inserted waiting alert happened to be acknowledged.
-           */
-          isPlacedByRule = await EpisodeMembershipLock.run({
-            kind: EpisodeMembershipLockKind.Alert,
-            episodeId: newEpisode.id,
-            work: async (): Promise<boolean> => {
-              // Every alert that waited, then this one.
-              return await this.addWaitingAlertsToNewEpisode({
-                alert: alert,
-                alertsWaiting: alertsWaiting,
-                episodeId: newEpisode.id!,
-                rule: rule,
-                postWorkspaceNotificationLater: postAfterRelease,
+            if (!newEpisode || !newEpisode.id) {
+              return null;
+            }
+
+            let added: NewEpisodeAdds;
+
+            try {
+              if (alertsWaiting.length > 0) {
+                // Every alert that waited, then this one.
+                added = await this.addWaitingAlertsToNewEpisode({
+                  alert: alert,
+                  alertsWaiting: alertsWaiting,
+                  episodeId: newEpisode.id,
+                  rule: rule,
+                  postWorkspaceNotificationLater: postAfterRelease,
+                });
+              } else {
+                // Add alert to new episode
+                const isAlertAdded: boolean = await this.addAlertToEpisode(
+                  alert,
+                  newEpisode.id,
+                  AlertEpisodeMemberAddedBy.Rule,
+                  rule.id!,
+                  postAfterRelease,
+                );
+
+                added = {
+                  isAlertAdded: isAlertAdded,
+                  isAnyAlertAdded: isAlertAdded,
+                  alertsAdded: isAlertAdded ? [alert] : [],
+                };
+              }
+            } catch (error) {
+              /*
+               * The add failed, rather than being refused: the database,
+               * say. The episode is taken out again all the same when no
+               * alert is in it, before the lock is given back, so it neither
+               * sits open empty nor pages its on-call policies. Then the
+               * error goes on, and the alert's grouping logs it
+               * (processAlert); a take-out that fails too is logged where
+               * it is tried (takeOutEpisodeNoAlertJoined).
+               */
+              await this.takeOutEpisodeNoAlertJoined({
+                projectId: alert.projectId!,
+                episodeId: newEpisode.id,
               });
-            },
-          });
-        } else {
-          // Add alert to new episode
-          isPlacedByRule = await this.addAlertToEpisode(
-            alert,
-            newEpisode.id,
-            AlertEpisodeMemberAddedBy.Rule,
-            rule.id!,
-            postAfterRelease,
-          );
+
+              throw error;
+            }
+
+            /*
+             * Named after, and as severe as, the alerts that joined it,
+             * before the lock is given back - so before its paging reads
+             * it (#13624).
+             */
+            await this.nameEpisodeAfterAlertsThatJoined({
+              episodeId: newEpisode.id,
+              rule: rule,
+              openingAlert: openingAlert,
+              alertsAdded: added.alertsAdded,
+            });
+
+            return {
+              ...added,
+              episode: newEpisode,
+              isTakenOut:
+                !added.isAnyAlertAdded &&
+                (await this.takeOutEpisodeNoAlertJoined({
+                  projectId: alert.projectId!,
+                  episodeId: newEpisode.id,
+                })),
+            };
+          },
+        });
+
+      if (openedEpisode && openedEpisode.episode.id) {
+        const openedEpisodeId: ObjectID = openedEpisode.episode.id;
+
+        // No alert joined it, and it was taken out again (#13596).
+        if (openedEpisode.isTakenOut) {
+          return { grouped: false };
         }
 
+        /*
+         * Its flapping, once the alerts that waited are in it: an episode
+         * opened for one alert alone is not looked at, nor one no alert of
+         * the rule's joined.
+         */
         const flappingOutcome: {
           isFlapping: boolean;
           enteredFlapping: boolean;
         } =
-          alertsWaiting.length > 0
+          alertsWaiting.length > 0 && openedEpisode.isAnyAlertAdded
             ? await this.evaluateAndUpdateEpisodeFlapping({
                 projectId: alert.projectId!,
-                episodeId: newEpisode.id,
+                episodeId: openedEpisodeId,
                 rule: rule,
                 wasAlreadyFlapping: false,
               })
             : { isFlapping: false, enteredFlapping: false };
 
+        /*
+         * Its add was refused, and the episode was kept: it holds the
+         * alerts that waited, or this one, put in it by hand meanwhile.
+         * This one stays where it is, grouped into none (#13596).
+         */
+        if (!openedEpisode.isAlertAdded) {
+          return { grouped: false };
+        }
+
         return {
           grouped: true,
-          episodeId: newEpisode.id,
+          episodeId: openedEpisodeId,
           isNewEpisode: true,
           ...this.getNotificationsSkipped({
             rule: rule,
-            isPlacedByRule: isPlacedByRule,
+            isPlacedByRule: openedEpisode.isAlertAdded,
           }),
           ...(flappingOutcome.isFlapping
             ? {
@@ -1653,10 +1829,12 @@ class AlertGroupingEngineServiceClass {
    * added together, so the episode is counted, raised to its most severe
    * alert and told what joined it once
    * (AlertEpisodeMemberService.addAlertsGroupedByRule). The ones added wait
-   * no more. True when the alert that arrived last was added: false when it
-   * could not be - in the episode already, or in another one in a project
-   * that allows an alert in only one - and the rule did not group it
-   * (#13554).
+   * no more. Says whether the alert that arrived last was added - not when
+   * it could not be: in the episode already, or in another one in a project
+   * that allows an alert in only one, and the rule did not group it
+   * (#13554) - whether any alert was, so that an episode none joined is
+   * taken out again (#13596), and which were, in the order they were added,
+   * so that it is named after the first of them (#13624).
    */
   @CaptureSpan()
   private async addWaitingAlertsToNewEpisode(data: {
@@ -1666,7 +1844,7 @@ class AlertGroupingEngineServiceClass {
     rule: AlertGroupingRule;
     // The feed entry's post, sent once the group's lock is given back.
     postWorkspaceNotificationLater?: FeedPostLater | undefined;
-  }): Promise<boolean> {
+  }): Promise<NewEpisodeAdds> {
     const alertsWaitingOldestFirst: Array<Alert> = [
       ...data.alertsWaiting,
     ].reverse();
@@ -1706,7 +1884,275 @@ class AlertGroupingEngineServiceClass {
       }
     }
 
-    return added.has(data.alert.id!.toString());
+    return {
+      isAlertAdded: added.has(data.alert.id!.toString()),
+      isAnyAlertAdded: added.size > 0,
+      alertsAdded: [...alertsWaitingOldestFirst, data.alert].filter(
+        (candidate: Alert): boolean => {
+          return Boolean(candidate.id) && added.has(candidate.id!.toString());
+        },
+      ),
+    };
+  }
+
+  /*
+   * AN EPISODE THE RULE OPENED THAT NO ALERT JOINED IS TAKEN OUT AGAIN
+   * (#13596). Each alert it was opened with was refused (addAlertToEpisode)
+   * - put in another episode between grouping's check for one that holds it
+   * and its add, in a project that allows an alert in only one - or its add
+   * failed. Left, the episode would sit open with no alert in it, and its
+   * on-call policies would page for alerts it does not hold. Called holding
+   * its membership lock, which its create's paging reads it under
+   * (AlertEpisodeService), so it is gone before it can page. One that holds
+   * an alert after all - put in it by a person, an API key or a workflow
+   * meanwhile - is kept. True when it was taken out. One that cannot be is
+   * logged, and stays. Never throws.
+   */
+  @CaptureSpan()
+  private async takeOutEpisodeNoAlertJoined(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<boolean> {
+    const logAttributes: LogAttributes = {
+      projectId: data.projectId.toString(),
+      alertEpisodeId: data.episodeId.toString(),
+    };
+
+    try {
+      const member: AlertEpisodeMember | null =
+        await AlertEpisodeMemberService.findOneBy({
+          query: {
+            projectId: data.projectId,
+            alertEpisodeId: data.episodeId,
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (member) {
+        return false;
+      }
+
+      await AlertEpisodeService.deleteOneById({
+        id: data.episodeId,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened for alerts that each went into another episode meanwhile: no alert joined it, so it was taken out again`,
+        logAttributes,
+      );
+
+      return true;
+    } catch (error) {
+      logger.error(
+        `Error taking out episode ${data.episodeId.toString()}, which no alert joined: ${error}`,
+        logAttributes,
+      );
+
+      return false;
+    }
+  }
+
+  /*
+   * AN EPISODE A RULE OPENED IS NAMED AFTER, AND AS SEVERE AS, THE ALERTS
+   * THAT JOINED IT (#13624). It is opened with the oldest alert that waited
+   * for it: its title and description, the templates they are written again
+   * from as alerts join, and its severity are that alert's
+   * (createNewEpisode). In a project that allows an alert in only one
+   * episode, that alert can be put in another between the rule's read of
+   * the alerts that waited and its add, which then skips it
+   * (AlertEpisodeMemberService.addAlertsGroupedByRule). Left so, the episode
+   * would be named after an alert it does not hold, and stay as severe as
+   * it: the adds only ever raise its severity. So it is written again as if
+   * the first alert that joined had opened it - its title and description
+   * at the count its adds left it at, as countAlertsAdded writes them - and
+   * its severity is the most severe of the alerts it holds: those the rule
+   * added, raised to once by their add (addAlertsGroupedByRule), and any
+   * added on its own meanwhile, which its own create raised it to (#13623).
+   * Only what differs is written, so an episode the first
+   * that joined names the same (a rule that groups by title, say) keeps its
+   * name. Called holding its membership lock, which its create's
+   * paging reads it under (AlertEpisodeService), so it never pages as the
+   * alert it does not hold. Nothing changes when the alert it was opened
+   * with joined it, nor when none did (takeOutEpisodeNoAlertJoined). Never
+   * throws: one that cannot be written again is logged, and keeps the name
+   * and severity it was opened with.
+   */
+  @CaptureSpan()
+  private async nameEpisodeAfterAlertsThatJoined(data: {
+    episodeId: ObjectID;
+    rule: AlertGroupingRule;
+    openingAlert: Alert;
+    // As they were added: the first is the oldest that joined.
+    alertsAdded: Array<Alert>;
+  }): Promise<void> {
+    const firstAlertAdded: Alert | undefined = data.alertsAdded[0];
+
+    if (
+      !firstAlertAdded ||
+      firstAlertAdded.id?.toString() === data.openingAlert.id?.toString()
+    ) {
+      return;
+    }
+
+    const logAttributes: LogAttributes = {
+      projectId: firstAlertAdded.projectId?.toString(),
+      alertEpisodeId: data.episodeId.toString(),
+    };
+
+    try {
+      const episode: AlertEpisode | null =
+        await AlertEpisodeService.findOneById({
+          id: data.episodeId,
+          select: {
+            title: true,
+            description: true,
+            titleTemplate: true,
+            descriptionTemplate: true,
+            alertSeverityId: true,
+            alertCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      // Deleted meanwhile: nothing is left to name.
+      if (!episode) {
+        return;
+      }
+
+      /*
+       * At its count as its adds left it - as many as joined, should their
+       * count not have been written.
+       */
+      const texts: EpisodeTexts = this.getEpisodeTexts({
+        alert: firstAlertAdded,
+        rule: data.rule,
+        alertCount: episode.alertCount || data.alertsAdded.length,
+      });
+
+      /*
+       * As severe as the alerts it holds: the ones the rule added, and any
+       * put in it on its own meanwhile - by a person, a workflow, a data
+       * alert's cause - whose own add raised it to theirs (#13623). Not the
+       * alert it was opened with, which is not in it.
+       */
+      const alertSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfAlertsIn({
+          projectId: firstAlertAdded.projectId!,
+          episodeId: data.episodeId,
+        });
+
+      const changes: QueryDeepPartialEntity<AlertEpisode> = {};
+
+      if (episode.title !== texts.title) {
+        changes.title = texts.title;
+      }
+
+      // The rule writes a description only from a template of its own.
+      if (
+        data.rule.episodeDescriptionTemplate &&
+        (episode.description || undefined) !== texts.description
+      ) {
+        changes.description = texts.description || null;
+      }
+
+      if (
+        texts.titleTemplate !== undefined &&
+        episode.titleTemplate !== texts.titleTemplate
+      ) {
+        changes.titleTemplate = texts.titleTemplate;
+      }
+
+      if (
+        texts.descriptionTemplate !== undefined &&
+        episode.descriptionTemplate !== texts.descriptionTemplate
+      ) {
+        changes.descriptionTemplate = texts.descriptionTemplate;
+      }
+
+      if (
+        alertSeverityId &&
+        episode.alertSeverityId?.toString() !== alertSeverityId.toString()
+      ) {
+        changes.alertSeverityId = alertSeverityId;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        return;
+      }
+
+      await AlertEpisodeService.updateOneById({
+        id: data.episodeId,
+        data: changes,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened with alert ${data.openingAlert.id?.toString()}, which went into another episode meanwhile: named after alert ${firstAlertAdded.id?.toString()}, and as severe as the alerts that joined it`,
+        logAttributes,
+      );
+    } catch (error) {
+      logger.error(
+        `Error naming episode ${data.episodeId.toString()} after the alerts that joined it, rather than alert ${data.openingAlert.id?.toString()}, which went into another episode: ${error}`,
+        logAttributes,
+      );
+    }
+  }
+
+  /*
+   * The most severe of the severities of the alerts an episode holds, as its
+   * member rows say: every add raises an episode's severity to its alert's
+   * when that is the more severe - a grouping rule's, Add Alerts', and a
+   * member created on its own (AlertEpisodeMemberService, #13623) - so this
+   * is the severity an episode holding them has. Null when none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfAlertsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const alertIds: Array<ObjectID> =
+      await AlertEpisodeMemberService.getAlertsInEpisode(data.episodeId);
+
+    if (alertIds.length === 0) {
+      return null;
+    }
+
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        _id: QueryHelper.any(alertIds),
+        projectId: data.projectId,
+      },
+      select: {
+        alertSeverityId: true,
+      },
+      limit: alertIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await AlertEpisodeMemberService.getMostSevereSeverityId(
+      alerts
+        .map((alert: Alert): ObjectID | undefined => {
+          return alert.alertSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
   }
 
   /*
@@ -1724,30 +2170,18 @@ class AlertGroupingEngineServiceClass {
     alert: Alert;
     rule: AlertGroupingRule;
   }): AlertEpisode {
-    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
-      data.alert,
-    );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      alert: data.alert,
+      rule: data.rule,
+      alertCount: 1, // Initial alert count
+    });
 
     const episode: AlertEpisode = new AlertEpisode();
     episode.projectId = data.alert.projectId!;
-    // Held to the length a title holds (fitEpisodeTitle).
-    episode.title = fitEpisodeTitle(
-      this.generateEpisodeTitle(
-        data.alert,
-        data.rule,
-        templateValues,
-        1, // Initial alert count
-      ),
-    );
+    episode.title = texts.title;
 
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      data.rule.episodeDescriptionTemplate,
-      1, // Initial alert count
-    );
-
-    if (description) {
-      episode.description = description;
+    if (texts.description) {
+      episode.description = texts.description;
     }
 
     // Its severity is the alert's.
@@ -1763,31 +2197,38 @@ class AlertGroupingEngineServiceClass {
     alert: Alert,
     rule: AlertGroupingRule,
     groupingKey: string,
+    /*
+     * Its id, picked before it exists, so the rule holds its membership
+     * lock as it is opened and filled (groupAlertWithRule, #13596).
+     */
+    episodeId?: ObjectID | undefined,
   ): Promise<AlertEpisode | null> {
-    const templateValues: EpisodeTemplateValues =
-      this.getEpisodeTemplateValues(alert);
-
     // Its title, description and severity, as planNewEpisode works them out.
     const newEpisode: AlertEpisode = this.planNewEpisode({
       alert: alert,
       rule: rule,
     });
 
-    /*
-     * Store preprocessed templates for dynamic variable updates
-     * Static variables are replaced, dynamic ones (like {{alertCount}}) remain as placeholders
-     */
-    if (rule.episodeTitleTemplate) {
-      newEpisode.titleTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeTitleTemplate,
-      );
+    if (episodeId) {
+      newEpisode.id = episodeId;
     }
-    if (rule.episodeDescriptionTemplate) {
-      newEpisode.descriptionTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeDescriptionTemplate,
-      );
+
+    /*
+     * The templates it keeps, to write its title and description again as
+     * alerts join (AlertEpisodeService.countAlertsAdded): the rule's, with
+     * the alert's values filled in and {{alertCount}} left to fill.
+     */
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      alert: alert,
+      rule: rule,
+      alertCount: 1, // Initial alert count
+    });
+
+    if (texts.titleTemplate !== undefined) {
+      newEpisode.titleTemplate = texts.titleTemplate;
+    }
+    if (texts.descriptionTemplate !== undefined) {
+      newEpisode.descriptionTemplate = texts.descriptionTemplate;
     }
     newEpisode.alertGroupingRuleId = rule.id!;
     newEpisode.groupingKey = this.getGroupingKeyToStore(
@@ -2058,6 +2499,48 @@ class AlertGroupingEngineServiceClass {
   }
 
   /*
+   * What an episode of the rule takes from the alert it is named after: its
+   * title - held to the length a title holds (fitEpisodeTitle) - and its
+   * description at a count of its alerts, and the templates it keeps to
+   * write them again as alerts join. The templates are the rule's,
+   * preprocessed: the alert's values filled in, {{alertCount}} left to
+   * fill. Written once as the episode is created, with the count of 1
+   * (createNewEpisode), and again for the alerts that joined it when the one
+   * it was opened with did not (nameEpisodeAfterAlertsThatJoined, #13624).
+   */
+  private getEpisodeTexts(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+    alertCount: number;
+  }): EpisodeTexts {
+    const values: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.alert,
+    );
+
+    return {
+      title: fitEpisodeTitle(
+        this.generateEpisodeTitle(
+          data.alert,
+          data.rule,
+          values,
+          data.alertCount,
+        ),
+      ),
+      description: this.generateEpisodeDescription(
+        values,
+        data.rule.episodeDescriptionTemplate,
+        data.alertCount,
+      ),
+      titleTemplate: data.rule.episodeTitleTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeTitleTemplate)
+        : undefined,
+      descriptionTemplate: data.rule.episodeDescriptionTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeDescriptionTemplate)
+        : undefined,
+    };
+  }
+
+  /*
    * The grouping key as the new episode's feed shows it. A rule that groups
    * by title puts the alert's title in the key
    * (EpisodeGroupingKey.getTitlePart); a private alert's is shown as
@@ -2293,7 +2776,14 @@ class AlertGroupingEngineServiceClass {
    * (RecordInAnotherEpisodeException). It stays where it is then, and the
    * rule grouped it into no episode: a rule that notifies on the episode
    * instead of each alert skips none of its pages (getNotificationsSkipped,
-   * #13554).
+   * #13554), and the episode is left as it was - not raised to the alert's
+   * severity, its flapping not looked at, a resolved one not reopened, and
+   * a new one no alert joined taken out again (groupAlertWithRule, #13596).
+   * One put in the very episode by a person, an API key or a workflow
+   * counts toward it as their add counts it: their add raised the episode's
+   * severity to the alert's - Add Alerts and a member created on its own
+   * alike (AlertEpisodeMemberService, #13623) - and the rule adds nothing to
+   * it.
    */
   @CaptureSpan()
   private async addAlertToEpisode(
@@ -2567,6 +3057,14 @@ class AlertGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * Puts the alert in the episode by hand (DataAlertCause: a consequence in
+   * its cause's episode). Its member is one added on its own: the member's
+   * own create writes the episode's side - its count, its "alert added"
+   * entry, and its severity raised to the alert's when that is the more
+   * severe (AlertEpisodeMemberService.onCreateSuccess, #13623) - so nothing
+   * here raises it a second time.
+   */
   @CaptureSpan()
   public async addAlertToEpisodeManually(
     alert: Alert,
@@ -2589,17 +3087,6 @@ class AlertGroupingEngineServiceClass {
         isRoot: true,
       },
     });
-
-    // Feed entries are created by AlertEpisodeMemberService.onCreateSuccess
-
-    // Update episode severity if needed
-    if (alert.alertSeverityId) {
-      await AlertEpisodeService.updateEpisodeSeverity({
-        episodeId: episodeId,
-        severityId: alert.alertSeverityId,
-        onlyIfHigher: true,
-      });
-    }
   }
 }
 

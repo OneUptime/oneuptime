@@ -28,7 +28,7 @@ import { dropdownIn } from "../SuiteHelpers/Dropdowns";
  */
 
 // The fixture server's port (playwright.event-notes-ui.config.ts).
-const PORT: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4223";
+const PORT: string = process.env["EVENT_NOTES_FIXTURE_PORT"] || "4229";
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const NOW: Date = new Date("2026-09-14T18:20:00.000Z");
 

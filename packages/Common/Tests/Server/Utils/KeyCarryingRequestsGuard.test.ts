@@ -79,6 +79,8 @@ const SHARED_CLIENT_CALLS_TO_OTHER_SERVICES: Record<string, string> = {
 const OTHER_CLIENTS: Record<string, string> = {
   "packages/Probe/Utils/ControlPlaneAgents.ts":
     "the keep-alive agents the shared client sends the probe's requests to OneUptime through; it sends no request itself",
+  "packages/Probe/Utils/Host/HostTlsHelper.ts":
+    "an agentless host's WinRM or Redfish endpoint, with that host's own credentials, its certificate checked or pinned before a byte is sent; it follows no redirect",
   "packages/Probe/Utils/HttpTimingAgents.ts":
     "the agents that time a monitor's own requests",
   "packages/Probe/Utils/Monitors/CertificateRevocation/RevocationHttpClient.ts":

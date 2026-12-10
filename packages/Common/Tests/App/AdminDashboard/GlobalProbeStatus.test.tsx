@@ -14,16 +14,8 @@ import GlobalProbeStatusElement, {
   getGlobalProbeBehindBy,
   getGlobalProbeStatus,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/Probe/GlobalProbeStatus";
-import {
-  GLOBAL_PROBE_VERSION_MARK_TEST_ID,
-  GLOBAL_PROBE_VERSION_TEST_ID,
-  GlobalProbeVersionElement,
-  getGlobalProbeDisplayVersion,
-  getGlobalProbeReleaseStatus,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
+import { toProbe } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Fleet";
 import Probe from "../../../Models/DatabaseModels/Probe";
-import { ComponentRelease } from "../../../Types/InstallationHealth/ComponentVersions";
-import Version from "../../../Types/Version";
 import {
   BEHIND_AFTER_MS,
   ProbeBehindBy,
@@ -226,202 +218,77 @@ describe("a global probe's status", () => {
   });
 });
 
-describe("OneUptime Health > Global Probes and Settings > Global Probes", () => {
-  const pages: Array<string> = [
-    "Pages/Health/Probes.tsx",
-    "Pages/Settings/Probes/Index.tsx",
-  ];
-
-  test.each(pages)(
-    "%s draws the shared status and reads what it needs to say Behind",
-    (page: string) => {
-      const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
-
-      expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
-      expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
-      expect(source).toMatch(
-        /selectMoreFields=\{\{[^}]*checksLastLateAt: true/,
-      );
-      // Connected is no longer worked out on the page itself.
-      expect(source).not.toContain("getNumberOfMinutesBetweenDates");
-    },
-  );
-
-  test("Pages/Health/Probes.tsx displays reportedVersion instead of static probeVersion 1.0.0 (#12026)", () => {
+/*
+ * Settings > Global Probes draws the shared status in its table of the
+ * probes; OneUptime Health > Global Probes, in the fleet's (#13563), from
+ * what each row of it holds.
+ */
+describe("Settings > Global Probes, and the fleet on OneUptime Health > Global Probes", () => {
+  test("Settings > Global Probes draws the shared status and reads what it needs to say Behind", () => {
     const source: string = fs.readFileSync(
-      path.join(ADMIN, "Pages/Health/Probes.tsx"),
+      path.join(ADMIN, "Pages/Settings/Probes/Index.tsx"),
       "utf8",
     );
 
-    expect(source).toMatch(/field:\s*\{\s*reportedVersion:\s*true/);
-    expect(source).toMatch(/selectMoreFields=\{\{[^}]*probeVersion: true/);
-
-    // Reported version wins over default 1.0.0 probeVersion.
-    const reported: Probe = new Probe();
-    reported.probeVersion = new Version("1.0.0");
-    reported.reportedVersion = "v18.2.1";
-    expect(getGlobalProbeDisplayVersion(reported)).toBe("18.2.1");
-
-    // Non-semver reported build (e.g. "unknown") is shown as reported.
-    const devBuild: Probe = new Probe();
-    devBuild.probeVersion = new Version("1.0.0");
-    devBuild.reportedVersion = "unknown";
-    expect(getGlobalProbeDisplayVersion(devBuild)).toBe("unknown");
-
-    // Empty/whitespace reportedVersion falls back to probeVersion.
-    const legacy: Probe = new Probe();
-    legacy.probeVersion = new Version("1.0.0");
-    legacy.reportedVersion = "   ";
-    expect(getGlobalProbeDisplayVersion(legacy)).toBe("1.0.0");
-
-    // Neither set returns null (renders TableEmptyValue).
-    const empty: Probe = new Probe();
-    expect(getGlobalProbeDisplayVersion(empty)).toBeNull();
+    expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLastLateAt: true/);
+    // Connected is no longer worked out on the page itself.
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
   });
 
-  test("Pages/Health/Probes.tsx marks a global probe's release as Older release or Newer release against the server (#13123)", async () => {
+  test("the fleet draws the shared status from its row, which holds every time the status is read from", () => {
     const source: string = fs.readFileSync(
-      path.join(ADMIN, "Pages/Health/Probes.tsx"),
+      path.join(ADMIN, "Pages/Health/Fleet.tsx"),
       "utf8",
     );
 
-    expect(source).toContain("<GlobalProbeVersionElement probe={item} />");
+    expect(source).toContain(
+      "<GlobalProbeStatusElement probe={toProbe(probe)} />",
+    );
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
 
-    const drawVersion: (
-      item: Probe,
-      serverVersion: string,
-      language?: string,
-    ) => Promise<void> = async (
-      item: Probe,
-      serverVersion: string,
-      language: string = "en",
-    ): Promise<void> => {
-      const instance: i18n = createInstance();
-
-      await instance.init({
-        lng: language,
-        fallbackLng: "en",
-        resources: {
-          en: { translation: readLocale("en") },
-          [language]: { translation: readLocale(language) },
-        },
-        interpolation: { escapeValue: false },
-      });
-
-      render(
-        <I18nextProvider i18n={instance}>
-          <GlobalProbeVersionElement
-            probe={item}
-            serverVersion={serverVersion}
-          />
-        </I18nextProvider>,
-      );
-
-      await act(async () => {
-        await Promise.resolve();
-      });
+    // Behind on its monitors and on its devices, each with how far.
+    const times: Record<string, Date> = {
+      lastAlive: new Date(NOW.getTime() - 30 * 1000),
+      checksLateSince: new Date(NOW.getTime() - 20 * MINUTE),
+      checksLastLateAt: new Date(NOW.getTime() - 30 * 1000),
+      checksLastLateDueAt: new Date(NOW.getTime() - 15 * MINUTE),
+      devicePollsLateSince: new Date(NOW.getTime() - 4 * MINUTE),
+      devicePollsLastLateAt: new Date(NOW.getTime() - 20 * 1000),
+      devicePollsLastLateDueAt: new Date(NOW.getTime() - 3 * MINUTE),
     };
+    const drawn: Probe = toProbe({
+      id: "aaaaaaaa-0000-4000-8000-0000000000aa",
+      name: "Frankfurt",
+      lastAlive: times["lastAlive"]!.toISOString(),
+      checksLateSince: times["checksLateSince"]!.toISOString(),
+      checksLastLateAt: times["checksLastLateAt"]!.toISOString(),
+      checksLastLateDueAt: times["checksLastLateDueAt"]!.toISOString(),
+      devicePollsLateSince: times["devicePollsLateSince"]!.toISOString(),
+      devicePollsLastLateAt: times["devicePollsLastLateAt"]!.toISOString(),
+      devicePollsLastLateDueAt:
+        times["devicePollsLastLateDueAt"]!.toISOString(),
+      version: null,
+      replicaCount: 0,
+      unhealthyReplicaCount: 0,
+      load: null,
+      autoscaler: null,
+      maxReplicas: null,
+    });
 
-    // Older release: marked "Older release".
-    const older: Probe = new Probe();
-    older.reportedVersion = "18.3.2";
-    expect(getGlobalProbeReleaseStatus(older, "18.4.0")).toBe(
-      ComponentRelease.Older,
-    );
-    await drawVersion(older, "18.4.0");
-    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveAttribute(
-      "data-release",
-      ComponentRelease.Older,
-    );
-    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveTextContent(
-      "18.3.2",
-    );
-    expect(
-      withoutIsolateMarks(
-        screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent || "",
-      ),
-    ).toBe("Older release");
-    cleanup();
+    for (const [field, time] of Object.entries(times)) {
+      const value: unknown = (drawn as unknown as Record<string, unknown>)[
+        field
+      ];
 
-    // Newer release: marked "Newer release".
-    const newer: Probe = new Probe();
-    newer.reportedVersion = "18.5.0";
-    expect(getGlobalProbeReleaseStatus(newer, "18.4.0")).toBe(
-      ComponentRelease.Newer,
-    );
-    await drawVersion(newer, "18.4.0");
-    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveAttribute(
-      "data-release",
-      ComponentRelease.Newer,
-    );
-    expect(
-      withoutIsolateMarks(
-        screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent || "",
-      ),
-    ).toBe("Newer release");
-    cleanup();
-
-    // Same release (or test build of same release): no mark.
-    for (const reportedVersion of ["18.4.0", "18.4.0-test"]) {
-      const same: Probe = new Probe();
-      same.reportedVersion = reportedVersion;
-      expect(getGlobalProbeReleaseStatus(same, "18.4.0")).toBe(
-        ComponentRelease.Same,
-      );
-      await drawVersion(same, "18.4.0");
-      expect(
-        screen.queryByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID),
-      ).not.toBeInTheDocument();
-      cleanup();
+      expect([field, value instanceof Date ? value.getTime() : value]).toEqual([
+        field,
+        time.getTime(),
+      ]);
     }
 
-    // Fallback static probeVersion "1.0.0" without reportedVersion: NEVER marked Older release.
-    const legacyFallback: Probe = new Probe();
-    legacyFallback.probeVersion = new Version("1.0.0");
-    expect(getGlobalProbeReleaseStatus(legacyFallback, "18.4.0")).toBe(
-      ComponentRelease.Unknown,
-    );
-    await drawVersion(legacyFallback, "18.4.0");
-    expect(screen.getByTestId(GLOBAL_PROBE_VERSION_TEST_ID)).toHaveTextContent(
-      "1.0.0",
-    );
-    expect(
-      screen.queryByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID),
-    ).not.toBeInTheDocument();
-    cleanup();
-
-    // Non-release build ("unknown") or non-release server ("1.0.0", "", "18.5.0-rc.1"): no mark.
-    const devProbe: Probe = new Probe();
-    devProbe.reportedVersion = "unknown";
-    expect(getGlobalProbeReleaseStatus(devProbe, "18.4.0")).toBe(
-      ComponentRelease.Unknown,
-    );
-    for (const serverVersion of ["", "unknown", "1.0.0", "18.5.0-rc.1"]) {
-      expect(getGlobalProbeReleaseStatus(older, serverVersion)).toBe(
-        ComponentRelease.Unknown,
-      );
-    }
-
-    // Translated in non-English locales (reusing Health > Versions' translated keys).
-    for (const language of ["de", "fa", "ja"]) {
-      await drawVersion(older, "18.4.0", language);
-      expect(
-        withoutIsolateMarks(
-          screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent ||
-            "",
-        ),
-      ).toBe(String(readLocale(language)["Older release"]));
-      cleanup();
-
-      await drawVersion(newer, "18.4.0", language);
-      expect(
-        withoutIsolateMarks(
-          screen.getByTestId(GLOBAL_PROBE_VERSION_MARK_TEST_ID).textContent ||
-            "",
-        ),
-      ).toBe(String(readLocale(language)["Newer release"]));
-      cleanup();
-    }
+    expect(getGlobalProbeStatus(drawn, NOW)).toBe(GlobalProbeStatus.Behind);
   });
 });
 
@@ -446,7 +313,7 @@ describe("a global probe behind on its network devices", () => {
     expect(getGlobalProbeStatus(once, NOW)).toBe(GlobalProbeStatus.Connected);
   });
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads what says it is behind on its devices",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
@@ -460,7 +327,7 @@ describe("a global probe behind on its network devices", () => {
     },
   );
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads when the longest-waiting check and device poll were due: how far behind",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");

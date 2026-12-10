@@ -94,7 +94,9 @@ describe("MCP OAuth, end to end", () => {
   let project: TestProject;
 
   const api: FakeOneUptimeApi = new FakeOneUptimeApi();
-  let publicTool: jest.SpyInstance;
+  let publicTool: jest.Spied<
+    typeof PublicStatusPageTools.handlePublicStatusPageTool
+  >;
 
   beforeAll(async () => {
     tools = generateAllTools();
@@ -108,7 +110,7 @@ describe("MCP OAuth, end to end", () => {
       .spyOn(PublicStatusPageTools, "handlePublicStatusPageTool")
       .mockResolvedValue(
         JSON.stringify({ success: true, status: "Operational" }),
-      ) as unknown as jest.SpyInstance;
+      );
   });
 
   afterAll(async () => {

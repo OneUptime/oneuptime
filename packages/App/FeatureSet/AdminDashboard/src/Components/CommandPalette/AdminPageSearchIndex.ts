@@ -142,7 +142,8 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
   {
     id: "admin-health-overview",
     page: PageMap.HEALTH,
-    title: "Instance Overview",
+    // Named as the page and the side menu name it; found by its old name too (#13562).
+    title: "Overview",
     category: "Health",
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Activity,
@@ -150,6 +151,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     keywords: [
       "health",
       "oneuptime health",
+      "instance overview",
       "status",
       "diagnostics",
       "system health",
@@ -367,19 +369,13 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     breadcrumb: ["OneUptime Health"],
     icon: IconProp.Signal,
     iconColor: "emerald",
-    keywords: ["probe health", "global probes", "probes", "monitoring"],
-  },
-  {
-    id: "admin-health-fleet",
-    page: PageMap.HEALTH_FLEET,
-    title: "Fleet",
-    category: "Health",
-    breadcrumb: ["OneUptime Health"],
-    icon: IconProp.ServerStack,
-    iconColor: "emerald",
+    // The fleet of global probes and Runners is on this page (#13563).
     keywords: [
-      "fleet",
+      "probe health",
       "global probes",
+      "probes",
+      "monitoring",
+      "fleet",
       "global runners",
       "replicas",
       "probe load",

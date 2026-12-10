@@ -104,7 +104,8 @@ interface KindCase {
   // Hands the record back in a state: as its own service reads it.
   readRecord: (stateId: string | null) => void;
   readTimeline: (rows: Array<{ stateId: string; userId: ObjectID }>) => void;
-  timelineService: unknown;
+  // Its state timeline's service, as the suite stands in its reads.
+  timelineService: { findBy: (...args: Array<never>) => Promise<unknown> };
   usesAlertStates: boolean;
 }
 
@@ -416,7 +417,7 @@ describe.each(KINDS)(
     test("created: neither, and no timeline is read", async () => {
       kindCase.readRecord(CREATED);
       const findBy: SpyInstance<() => Promise<Array<unknown>>> = jest
-        .spyOn(kindCase.timelineService as never, "findBy" as never)
+        .spyOn(kindCase.timelineService, "findBy")
         .mockImplementation((async () => {
           return [];
         }) as never) as never;
@@ -431,7 +432,7 @@ describe.each(KINDS)(
     test("a timeline that cannot be read: where it stands, with who and when unknown - never a throw", async () => {
       kindCase.readRecord(RESOLVED);
       jest
-        .spyOn(kindCase.timelineService as never, "findBy" as never)
+        .spyOn(kindCase.timelineService, "findBy")
         .mockImplementation((async () => {
           throw new Error("the database is away");
         }) as never);
@@ -455,7 +456,10 @@ describe.each(KINDS)(
     });
 
     test("a record that is gone has no standing", async () => {
-      const services: Record<string, unknown> = {
+      const services: Record<
+        string,
+        { findOneById: (...args: Array<never>) => Promise<unknown> }
+      > = {
         incident: IncidentService,
         alert: AlertService,
         "incident episode": IncidentEpisodeService,
@@ -463,7 +467,7 @@ describe.each(KINDS)(
       };
 
       jest
-        .spyOn(services[kindCase.kind] as never, "findOneById" as never)
+        .spyOn(services[kindCase.kind]!, "findOneById")
         .mockImplementation((async () => {
           return null;
         }) as never);
@@ -526,7 +530,10 @@ describe.each(KINDS)(
     });
 
     test("a record that is gone has no state", async () => {
-      const services: Record<string, unknown> = {
+      const services: Record<
+        string,
+        { findOneById: (...args: Array<never>) => Promise<unknown> }
+      > = {
         incident: IncidentService,
         alert: AlertService,
         "incident episode": IncidentEpisodeService,
@@ -534,7 +541,7 @@ describe.each(KINDS)(
       };
 
       jest
-        .spyOn(services[kindCase.kind] as never, "findOneById" as never)
+        .spyOn(services[kindCase.kind]!, "findOneById")
         .mockImplementation((async () => {
           return null;
         }) as never);

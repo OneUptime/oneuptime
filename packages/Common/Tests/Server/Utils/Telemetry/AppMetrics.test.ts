@@ -1,3 +1,4 @@
+import type TelemetryUtil from "../../../../Server/Utils/Telemetry";
 import { describe, expect, jest, test } from "@jest/globals";
 
 /*
@@ -857,11 +858,20 @@ const CATALOG: Array<Instrument> = [
   },
 ];
 
+// A factory as the module mock above stands it in: the real one's options in, a tagged fake instrument out.
+type InstrumentFactory<Options> = jest.Mock<
+  (data: Options) => { __kind: string; name: string }
+>;
+
 interface LoadedModules {
   Telemetry: {
-    getCounter: jest.Mock;
-    getHistogram: jest.Mock;
-    getGauge: jest.Mock;
+    getCounter: InstrumentFactory<
+      Parameters<typeof TelemetryUtil.getCounter>[0]
+    >;
+    getHistogram: InstrumentFactory<
+      Parameters<typeof TelemetryUtil.getHistogram>[0]
+    >;
+    getGauge: InstrumentFactory<Parameters<typeof TelemetryUtil.getGauge>[0]>;
   };
   // A catalog of no-arg getters returning tagged fake instruments.
   AppMetrics: Record<string, () => { __kind: string; name: string }>;

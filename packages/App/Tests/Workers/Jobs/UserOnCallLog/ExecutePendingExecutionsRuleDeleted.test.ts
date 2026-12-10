@@ -247,8 +247,8 @@ function spy(
   implementation: AnyFunction,
 ): void {
   jest
-    .spyOn(target as never, method as never)
-    .mockImplementation(implementation as never);
+    .spyOn(target as Record<string, AnyFunction>, method)
+    .mockImplementation(implementation);
 }
 
 // A page's one read of each kind of record: those of it that still exist.

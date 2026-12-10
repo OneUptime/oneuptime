@@ -1275,6 +1275,8 @@ enum PageMap {
   // The config OneUptime sends to the hosts it manages
   HOST_COLLECTOR_CONFIGS = "HOST_COLLECTOR_CONFIGS",
   HOST_COLLECTOR_CONFIG_VIEW = "HOST_COLLECTOR_CONFIG_VIEW",
+  // Reusable encrypted credentials for agentless (probe-based) host monitoring
+  HOST_CREDENTIAL_PROFILES = "HOST_CREDENTIAL_PROFILES",
 
   // Serverless Functions
   SERVERLESS_ROOT = "SERVERLESS_ROOT",

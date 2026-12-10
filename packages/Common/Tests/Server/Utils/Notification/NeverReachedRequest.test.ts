@@ -43,8 +43,8 @@ import API, { RequestOutcome } from "../../../../Utils/API";
 import axios, {
   AxiosError,
   AxiosHeaders,
+  AxiosRequestConfig,
   AxiosResponse,
-  AxiosStatic,
   InternalAxiosRequestConfig,
 } from "axios";
 
@@ -71,8 +71,11 @@ jest.mock("axios", () => {
   return Object.assign(jest.fn(), jest.requireActual("axios"));
 });
 
-const mockedAxios: jest.MockedFunction<AxiosStatic> =
-  axios as unknown as jest.MockedFunction<AxiosStatic>;
+// axios's callable, as Common's API calls it with a request: all the stand-ins answer for.
+type AxiosCall = (config: AxiosRequestConfig) => Promise<AxiosResponse>;
+
+const mockedAxios: jest.Mock<AxiosCall> =
+  axios as unknown as jest.Mock<AxiosCall>;
 
 const PROVIDER_URL: URL = new URL(
   Protocol.HTTPS,

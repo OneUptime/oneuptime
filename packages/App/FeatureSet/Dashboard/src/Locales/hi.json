@@ -69986,6 +69986,7 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "{{domain}} के लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त होगा। उससे पहले नवीनीकृत प्रमाणपत्र अपलोड करें, नहीं तो फ़ॉर्म {{form}} उस पर HTTPS से खुलना बंद हो जाएगा।",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} पर डैशबोर्ड {{dashboard}} HTTPS से नहीं खुलता: उसके लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त हो गया। नवीनीकृत प्रमाणपत्र अपलोड करें।",
   "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} पर फ़ॉर्म {{form}} HTTPS से नहीं खुलता: उसके लिए अपलोड किया गया SSL प्रमाणपत्र {{time}} को समाप्त हो गया। नवीनीकृत प्रमाणपत्र अपलोड करें।",
+  "Print or Save as PDF": "प्रिंट करें या PDF के रूप में सहेजें",
   "Android kiosks, POS terminals and handhelds deployed through a device manager.": "डिवाइस मैनेजर के ज़रिए तैनात Android कियोस्क, POS टर्मिनल और हैंडहेल्ड डिवाइस।",
   "It shows up under Hosts and Inventory as soon as the Android agent reports.": "Android एजेंट के रिपोर्ट करते ही यह होस्ट और इन्वेंटरी में दिखाई देता है।",
   "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?": "क्या आप Esper, Intune, Workspace ONE या SOTI से फ़्लीट प्रबंधित करते हैं?",

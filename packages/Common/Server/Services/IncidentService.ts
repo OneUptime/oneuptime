@@ -250,6 +250,10 @@ import RecordCreatedFollowUp, {
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import PagingLeftToJob, {
+  PAGING_STEP,
+} from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
+import OnCallRulesPagingOfCreate from "../Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
 import MonitorCreateAdditionsUtil, {
   MONITOR_ADDITIONS_STEP,
   MonitorCreateAdditions,
@@ -4214,6 +4218,19 @@ export class Service extends ProjectReferencesService<Model> {
         }
 
         /*
+         * What they page, told to the incident's follow-up job at once: a
+         * job that takes its steps over from this server pages with it,
+         * rather than working the rules out again once the policies they
+         * added are on the incident - which would page a held one right
+         * away, and write their entry twice (OnCallRulesPagingOfCreate,
+         * #13626).
+         */
+        OnCallRulesPagingOfCreate.tellJob({
+          followUp: followUp,
+          paging: onCallRulesPaging,
+        });
+
+        /*
          * Many records opening at once look like an outage: people take
          * every page OneUptime AI holds in the project (AiFirstResponder).
          * One created resolved was over before it was recorded.
@@ -4263,12 +4280,25 @@ export class Service extends ProjectReferencesService<Model> {
           );
         } catch (error) {
           logger.error(
-            `On-call policy execution failed in IncidentService.onCreateSuccess: ${error}`,
+            `On-call policy execution failed in IncidentService.onCreateSuccess, and is left to its follow-up job: ${error}`,
             {
               projectId: createdItem.projectId?.toString(),
               incidentId: createdItem.id?.toString(),
               userId: createdItem.createdByUserId?.toString(),
             } as LogAttributes,
+          );
+
+          /*
+           * Pages that fail here - an entry its feed must have that could
+           * not be written, say - are left to the incident's follow-up job,
+           * with what its on-call rules paged (PagingLeftToJob, #13595). The
+           * job runs them again before the rest, paging only what has not
+           * run, and writing only the entries its feed lacks. Only logged
+           * before, they were lost on a server that kept running.
+           */
+          followUp.leaveToJob(
+            PAGING_STEP,
+            PagingLeftToJob.toJSON(onCallRulesPaging),
           );
           return Promise.resolve();
         }
@@ -5026,10 +5056,11 @@ export class Service extends ProjectReferencesService<Model> {
    * create's context.
    *
    * Normally the server that declared the incident ran its first steps and
-   * handed the rest over: the job runs the rest (followUpCreated). When that
-   * server stopped first, the job takes over every step
-   * (takeOverCreated). Throws when the incident cannot be read, so the job
-   * runs again later. One that is gone needs nothing more.
+   * handed the rest over: the job runs the rest (followUpCreated) - first
+   * its pages, when that server left them to the job: they failed there
+   * (PagingLeftToJob, #13595). When that server stopped first, the job takes
+   * over every step (takeOverCreated). Throws when the incident cannot be
+   * read, so the job runs again later. One that is gone needs nothing more.
    */
   @CaptureSpan()
   public async runCreatedFollowUpJob(data: {
@@ -5071,16 +5102,46 @@ export class Service extends ProjectReferencesService<Model> {
 
     const context: IncidentCreatedFollowUpContext =
       this.readCreatedFollowUpContext(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Its pages, when the server that declared it left them to the job: they
+     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
+     * them, with what its on-call rules paged there: only what has not run
+     * is paged, and only the entries its feed lacks are written. A run of
+     * them that fails throws, and the job runs again from them - but on its
+     * last attempt, when the rest goes on without them (runLeft).
+     */
+    const pagingLeft: JSONObject | null = steps.getLeft(PAGING_STEP);
+
+    if (pagingLeft) {
+      const onCallRulesPaging: OnCallRulesPaging =
+        PagingLeftToJob.fromJSON(pagingLeft);
+
+      await steps.runLeft(PAGING_STEP, async () => {
+        await OnCallPageTiming.runAsRecordIsCreated(
+          { recordCreatedAt: createdItem.createdAt },
+          (): Promise<void> => {
+            return this.executeOnCallDutyPoliciesAsync(
+              createdItem,
+              startingStage,
+              onCallRulesPaging,
+            );
+          },
+        );
+      });
+    }
 
     await this.followUpCreated({
       createdItem: createdItem,
       incident:
         (await this.readCreatedIncidentForFeed(data.incidentId, context)) ||
         createdItem,
-      startingStage: context.startingStage,
+      startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
       apiKeyActor: context.apiKeyActor,
-      steps: data.steps,
+      steps: steps,
       opensChannels: opensChannels,
     });
   }
@@ -5100,6 +5161,12 @@ export class Service extends ProjectReferencesService<Model> {
    *     role or notice it has (MonitorCreateAdditions, #12533), and is
    *     skipped when that server told the job it was in;
    *   - runbooks start only when no rule started one for it;
+   *   - its on-call rules page what they paged where it was made, when
+   *     that server told the job (OnCallRulesPagingOfCreate, #13626):
+   *     worked out again, they would find the policies they added on the
+   *     incident already, page one they held right away, and write their
+   *     entry twice. They are worked out only when nothing was kept, and
+   *     what they page is kept for a later run;
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
    *     failed paging step is not done: it throws, and the job runs again
@@ -5282,24 +5349,40 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Its on-call rules first, which say what it pages, then the pages, as
-     * where it was made: one step, so a later run of the job works out the
-     * rules' paging again. Not caught: a paging step that fails throws, and
-     * the job runs again from it, paging only what has not run.
+     * where it was made, in one step. Not caught: a paging step that fails
+     * throws, and the job runs again from it, paging only what has not run.
+     *
+     * What the rules page is what they paged where it was declared, when
+     * that server got as far as them and told the job - or as an earlier run
+     * of this job worked it out. Worked out again, they would find the
+     * policies they added on the incident already: one they held until
+     * working hours, or for OneUptime AI, would page right away, and their
+     * entries would be written twice. So they are worked out only when
+     * nothing was kept, and what they page is kept
+     * (OnCallRulesPagingOfCreate, #13626).
      */
-    await steps.run("paging", async () => {
-      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+    await steps.run(PAGING_STEP, async () => {
+      const onCallRulesPaging: OnCallRulesPaging =
+        await OnCallRulesPagingOfCreate.getForTakeOver({
+          steps: steps,
+          record: createdItem,
+          workOut: async (): Promise<OnCallRulesPaging> => {
+            try {
+              return (
+                (await IncidentOnCallRuleEngineService.applyRulesToIncident(
+                  createdItem,
+                )) || getNoOnCallRulesPaging()
+              );
+            } catch (error) {
+              logger.error(
+                `Apply incident on-call rules failed in IncidentService.takeOverCreated: ${error}`,
+                logAttributes,
+              );
 
-      try {
-        onCallRulesPaging =
-          (await IncidentOnCallRuleEngineService.applyRulesToIncident(
-            createdItem,
-          )) || onCallRulesPaging;
-      } catch (error) {
-        logger.error(
-          `Apply incident on-call rules failed in IncidentService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
-      }
+              return getNoOnCallRulesPaging();
+            }
+          },
+        });
 
       // Many records opening at once look like an outage (AiFirstResponder).
       if (createdItem.projectId && isOngoing) {

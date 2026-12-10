@@ -312,6 +312,11 @@ describePostgres(
         [severityId, projectId, `s${severityId}`],
       );
 
+      /*
+       * At its records' severity, as an episode is created at its first
+       * record's: a record that joins it raises nothing (#13623), so the
+       * episode's entries below are only what joining says.
+       */
       const insertEpisode: (
         title: string,
         isPrivate: boolean,
@@ -321,8 +326,8 @@ describePostgres(
       ): Promise<string> => {
         const episodeId: string = id();
         await database.query(
-          `INSERT INTO "${k}Episode" ("_id","projectId","title","current${k}StateId","isPrivate","version") VALUES ($1,$2,$3,$4,$5,1)`,
-          [episodeId, projectId, title, stateId, isPrivate],
+          `INSERT INTO "${k}Episode" ("_id","projectId","title","current${k}StateId","${lower}SeverityId","isPrivate","version") VALUES ($1,$2,$3,$4,$5,$6,1)`,
+          [episodeId, projectId, title, stateId, severityId, isPrivate],
         );
         return episodeId;
       };

@@ -90,6 +90,9 @@ type MakeApiRequestArgs = [
   JSONObject | undefined,
 ];
 
+// OneUptimeApiService's private makeApiRequest, as the tests see it.
+type MakeApiRequest = (...args: MakeApiRequestArgs) => Promise<unknown>;
+
 interface FieldAnswer {
   type: string;
   filter?: boolean;
@@ -110,7 +113,7 @@ interface ToolAnswer {
 describe("an agent builds a filter from what the server tells it", () => {
   const tools: Array<McpToolInfo> = generateAllTools();
 
-  let makeApiRequest: jest.SpyInstance;
+  let makeApiRequest: jest.Spied<MakeApiRequest>;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -121,12 +124,10 @@ describe("an agent builds a filter from what the server tells it", () => {
   beforeEach(() => {
     makeApiRequest = jest
       .spyOn(
-        OneUptimeApiService as unknown as {
-          makeApiRequest: (...args: MakeApiRequestArgs) => Promise<unknown>;
-        },
+        OneUptimeApiService as unknown as { makeApiRequest: MakeApiRequest },
         "makeApiRequest",
       )
-      .mockResolvedValue({ data: [], count: 0 }) as unknown as jest.SpyInstance;
+      .mockResolvedValue({ data: [], count: 0 });
   });
 
   afterEach(async () => {

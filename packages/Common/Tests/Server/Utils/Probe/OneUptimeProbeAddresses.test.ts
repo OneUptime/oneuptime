@@ -10,7 +10,6 @@ import OneUptimeProbeAddresses, {
 } from "../../../../Server/Utils/Probe/OneUptimeProbeAddresses";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../../Types/ObjectID";
-import { getJestSpyOn } from "../../../Spy";
 
 /*
  * THE ONE LIST OF ONEUPTIME'S OWN PROBE ADDRESSES (#10338, #10429): the
@@ -89,8 +88,8 @@ function matches(filter: unknown, value: string | undefined): boolean {
 }
 
 // A findBy that answers as the database would.
-function stand(rows: Array<Probe>): jest.SpyInstance {
-  return getJestSpyOn(ProbeService, "findBy").mockImplementation((async (
+function stand(rows: Array<Probe>): jest.Spied<typeof ProbeService.findBy> {
+  return jest.spyOn(ProbeService, "findBy").mockImplementation((async (
     input: FindInput,
   ): Promise<Array<Probe>> => {
     return rows
@@ -113,7 +112,9 @@ function stand(rows: Array<Probe>): jest.SpyInstance {
   }) as never);
 }
 
-function inputsOf(spy: jest.SpyInstance): Array<FindInput> {
+function inputsOf(
+  spy: jest.Spied<typeof ProbeService.findBy>,
+): Array<FindInput> {
   return spy.mock.calls.map((call: Array<unknown>): FindInput => {
     return call[0] as FindInput;
   });
@@ -168,7 +169,7 @@ describe("the project's own probes", () => {
   });
 
   test("read by both columns, as the reader, the project's alone", async () => {
-    const spy: jest.SpyInstance = stand([]);
+    const spy: jest.Spied<typeof ProbeService.findBy> = stand([]);
 
     await OneUptimeProbeAddresses.readProjectProbes({
       projectId: PROJECT_ID,
@@ -221,7 +222,7 @@ describe("the project's own probes", () => {
 
   test("when each last checked in, for a reader that asks", async () => {
     const lastAlive: Date = new Date("2026-11-21T10:00:00.000Z");
-    const spy: jest.SpyInstance = stand([
+    const spy: jest.Spied<typeof ProbeService.findBy> = stand([
       probe({ name: "Office probe", egress: "203.0.113.7", lastAlive }),
     ]);
 
@@ -306,7 +307,7 @@ describe("OneUptime's own probes", () => {
       egress: "34.1.2.3",
       isGlobal: true,
     });
-    const spy: jest.SpyInstance = stand([usEast]);
+    const spy: jest.Spied<typeof ProbeService.findBy> = stand([usEast]);
 
     const read: OneUptimeProbeRead =
       await OneUptimeProbeAddresses.readGlobalProbes({

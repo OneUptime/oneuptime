@@ -215,8 +215,11 @@ const stubRead: (service: unknown, method: string) => StubbedRead = (
   method: string,
 ): StubbedRead => {
   return jest
-    .spyOn(service as never, method as never)
-    .mockResolvedValue([] as never) as unknown as StubbedRead;
+    .spyOn(
+      service as Record<string, (...args: Array<unknown>) => Promise<unknown>>,
+      method,
+    )
+    .mockResolvedValue([]);
 };
 
 // The tokens a read's request was handed, if any.

@@ -69986,6 +69986,7 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "SSL-certifikatet som laddats upp för {{domain}} går ut {{time}}. Ladda upp ett förnyat certifikat innan dess, annars slutar formuläret {{form}} att öppnas via HTTPS på den.",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} öppnar inte instrumentpanelen {{dashboard}} via HTTPS: SSL-certifikatet som laddades upp för den gick ut {{time}}. Ladda upp ett förnyat certifikat.",
   "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} öppnar inte formuläret {{form}} via HTTPS: SSL-certifikatet som laddades upp för den gick ut {{time}}. Ladda upp ett förnyat certifikat.",
+  "Print or Save as PDF": "Skriv ut eller spara som PDF",
   "Android kiosks, POS terminals and handhelds deployed through a device manager.": "Android-kiosker, POS-terminaler och handdatorer som distribueras via en enhetshanterare.",
   "It shows up under Hosts and Inventory as soon as the Android agent reports.": "Den visas under Värdar och Inventarie så snart Android-agenten rapporterar.",
   "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?": "Hanterar du en flotta med Esper, Intune, Workspace ONE eller SOTI?",

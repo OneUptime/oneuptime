@@ -158,16 +158,29 @@ jobs:
       # Two jest workers at 4 GB of heap each (App's test script:
       # NODE_OPTIONS=--max-old-space-size=4096 and --maxWorkers=2). The heap
       # flag is a ceiling per process - jest-worker hands it to every worker
-      # it forks - and a worker grows into it: V8 keeps finished test files'
-      # contexts while it has room, so by a shard's middle each worker holds
-      # 3.5 to 4 GB. Jest's default of three workers on this four-CPU, 16 GB
-      # runner made that a 12 GB ceiling beside ClickHouse (about 3 GB),
-      # Postgres and Valkey, and on the 14.3.0 release branch shard 1 of 4
-      # reached it after 433 of its 722 suites, twice: every worker stopped at
-      # once, the job printed nothing more, and the cap cut it off. A smaller
-      # heap for three workers is no way out: at 2560 MB workers of shards 2
-      # and 3 ran out of it ("Ineffective mark-compacts near heap limit"). Two
-      # at 4 GB keep the ceiling at 8 GB, as Common Test's pool is held
+      # it forks. A worker's heap keeps more than the file it runs: jest's
+      # transform cache holds every module the worker has loaded, and a
+      # finished file's whole context can stay alive for many files after
+      # it. By shard 4 of 10's middle each worker held 3400 to 3700 MB after
+      # a full garbage collection, and on the 18.5.0 release branch one ran
+      # out of its 4 GB twice, after which jest 28 waited for it until the
+      # cap (#13510). Jest 29 restarts a worker after a test file once its
+      # heap is past 2 GiB (workerIdleMemoryLimit in App's jest.config.json),
+      # so no worker goes on to a file holding more than that, and one that
+      # runs out all the same fails its file ("Jest worker ran out of memory
+      # and crashed") instead of holding the job to the cap. Run as this step
+      # runs them, shards 1, 4 and 7 of 10 restarted their workers some 40
+      # times each and peaked at 2719, 3406 and 2539 MB a worker; the 3406
+      # was a file that started at 1871 MB
+      # (Tests/Ops/JestWorkerHeapLimit.test.js says why 2 GiB).
+      # Jest's default of three workers on this four-CPU, 16 GB runner made
+      # those 4 GB a 12 GB ceiling beside ClickHouse (about 3 GB), Postgres
+      # and Valkey, and on the 14.3.0 release branch shard 1 of 4 reached it
+      # after 433 of its 722 suites, twice: every worker stopped at once, the
+      # job printed nothing more, and the cap cut it off. A smaller heap for
+      # three workers is no way out: at 2560 MB workers of shards 2 and 3 ran
+      # out of it ("Ineffective mark-compacts near heap limit"). Two at 4 GB
+      # keep the ceiling at 8 GB, as Common Test's pool is held
       # (test.common.yaml).
       - run: cd packages/App && npm run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       # Common's suites that run their SQL against a real ClickHouse

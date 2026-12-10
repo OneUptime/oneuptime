@@ -146,39 +146,38 @@ describe("a BI tool's read state", () => {
     read: BiToolRead | Error,
     projectCatalog: ProjectCatalog = catalog(),
   ): {
-    updateTool: jest.SpyInstance;
-    create: jest.SpyInstance;
-    powerBiRead: jest.SpyInstance;
-    listTables: jest.SpyInstance;
+    updateTool: jest.Spied<typeof DataBiConnectionService.updateOneById>;
+    create: jest.Spied<typeof DataDashboardService.create>;
+    powerBiRead: jest.Spied<typeof PowerBiConnector.read>;
+    listTables: jest.Spied<typeof DataverseApi.prototype.listTables>;
   } {
     jest
       .spyOn(DataBiConnectionService, "findOneById")
       .mockResolvedValue(connection);
-    const updateTool: jest.SpyInstance = jest
-      .spyOn(DataBiConnectionService, "updateOneById")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
-    const powerBiRead: jest.SpyInstance = (read instanceof Error
-      ? jest.spyOn(PowerBiConnector, "read").mockRejectedValue(read)
-      : jest
-          .spyOn(PowerBiConnector, "read")
-          .mockResolvedValue(read)) as unknown as jest.SpyInstance;
+    const updateTool: jest.Spied<typeof DataBiConnectionService.updateOneById> =
+      jest
+        .spyOn(DataBiConnectionService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+    const powerBiRead: jest.Spied<typeof PowerBiConnector.read> =
+      read instanceof Error
+        ? jest.spyOn(PowerBiConnector, "read").mockRejectedValue(read)
+        : jest.spyOn(PowerBiConnector, "read").mockResolvedValue(read);
     jest
       .spyOn(OpenLineageIngest, "readCatalog")
       .mockResolvedValue(projectCatalog);
     jest.spyOn(DataDashboardService, "findBy").mockResolvedValue([]);
-    const create: jest.SpyInstance = jest
+    const create: jest.Spied<typeof DataDashboardService.create> = jest
       .spyOn(DataDashboardService, "create")
-      .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+      .mockResolvedValue(undefined as never);
     jest.spyOn(DataStoreService, "findOneBy").mockResolvedValue(contosoStore());
     jest
       .spyOn(DatabaseConnectionGuard, "assertDatabaseConnectionAllowed")
       .mockResolvedValue(undefined);
-    const listTables: jest.SpyInstance = jest
-      .spyOn(DataverseApi.prototype, "listTables")
-      .mockResolvedValue([
+    const listTables: jest.Spied<typeof DataverseApi.prototype.listTables> =
+      jest.spyOn(DataverseApi.prototype, "listTables").mockResolvedValue([
         { LogicalName: "account", EntitySetName: "accounts" },
         { LogicalName: "contact", EntitySetName: "contacts" },
-      ] as Array<JSONObject>) as unknown as jest.SpyInstance;
+      ] as Array<JSONObject>);
 
     return { updateTool, create, powerBiRead, listTables };
   }
@@ -291,7 +290,7 @@ describe("a BI tool's read state", () => {
     jest
       .spyOn(DataBiConnectionService, "findBy")
       .mockResolvedValue(connections);
-    const sync: jest.SpyInstance = jest
+    const sync: jest.Spied<typeof DataBiSync.syncConnection> = jest
       .spyOn(DataBiSync, "syncConnection")
       .mockImplementation(
         async (
@@ -315,7 +314,7 @@ describe("a BI tool's read state", () => {
 
           return { dashboardCount: 1, matchedTableCount: 0, error: null };
         },
-      ) as unknown as jest.SpyInstance;
+      );
 
     await DataBiSync.syncAll();
 

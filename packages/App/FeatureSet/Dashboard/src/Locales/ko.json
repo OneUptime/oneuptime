@@ -69986,6 +69986,7 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "{{domain}}에 업로드한 SSL 인증서가 {{time}}에 만료됩니다. 그 전에 갱신된 인증서를 업로드하지 않으면 이 도메인에서 양식 {{form}}이(가) HTTPS로 열리지 않습니다.",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}}에서 대시보드 {{dashboard}}이(가) HTTPS로 열리지 않습니다: 이 도메인에 업로드한 SSL 인증서가 {{time}}에 만료되었습니다. 갱신된 인증서를 업로드하세요.",
   "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}}에서 양식 {{form}}이(가) HTTPS로 열리지 않습니다: 이 도메인에 업로드한 SSL 인증서가 {{time}}에 만료되었습니다. 갱신된 인증서를 업로드하세요.",
+  "Print or Save as PDF": "인쇄 또는 PDF로 저장",
   "Android kiosks, POS terminals and handhelds deployed through a device manager.": "디바이스 관리자를 통해 배포되는 Android 키오스크, POS 단말기 및 핸드헬드 디바이스.",
   "It shows up under Hosts and Inventory as soon as the Android agent reports.": "Android 에이전트가 보고를 시작하면 즉시 호스트와 인벤토리에 표시됩니다.",
   "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?": "Esper, Intune, Workspace ONE 또는 SOTI로 디바이스를 관리하시나요?",

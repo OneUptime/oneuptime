@@ -1013,6 +1013,23 @@ test.describe("a honeycomb tile's tooltip", () => {
   };
 
   /*
+   * Boxes compared with each other, read in one frame: two read apart come
+   * from two moments, and the board may move in between.
+   */
+  const boxesOf: (locators: Array<Locator>) => Promise<Array<Box>> = async (
+    locators: Array<Locator>,
+  ): Promise<Array<Box>> => {
+    return (await boxesInOneFrame(locators)).map((drawn: FrameBox): Box => {
+      return {
+        left: drawn.x,
+        top: drawn.y,
+        right: drawn.x + drawn.width,
+        bottom: drawn.y + drawn.height,
+      };
+    });
+  };
+
+  /*
    * The tooltip lets the pointer through (pointer-events: none), so the
    * check of what is drawn on top of it lets it take the pointer for the
    * moment of the check.
@@ -1338,8 +1355,7 @@ test.describe("a honeycomb tile's tooltip", () => {
     const card: Locator = legend.locator(
       "xpath=ancestor::*[starts-with(@id, 'dashboard-component-')][1]",
     );
-    const cardBox: Box = await boxOf(card);
-    const legendBox: Box = await boxOf(legend);
+    const [cardBox, legendBox] = (await boxesOf([card, legend])) as [Box, Box];
 
     expect(legendBox.left).toBeGreaterThanOrEqual(cardBox.left);
     expect(legendBox.right).toBeLessThanOrEqual(cardBox.right);
@@ -1788,23 +1804,21 @@ const leaveDialog: (page: Page) => Locator = (page: Page): Locator => {
   return page.getByRole("dialog", { name: LEAVE_TITLE });
 };
 
-// Where a control is drawn: its left and right edges.
-const edgesOf: (
-  control: Locator,
-) => Promise<{ left: number; right: number }> = async (
-  control: Locator,
-): Promise<{ left: number; right: number }> => {
-  return control.evaluate(
-    (
-      element: Element,
-    ): {
-      left: number;
-      right: number;
-    } => {
-      const rect: DOMRect = element.getBoundingClientRect();
-      return { left: rect.left, right: rect.right };
-    },
-  );
+interface Edges {
+  left: number;
+  right: number;
+}
+
+/*
+ * Where controls are drawn, their left and right edges, read in one frame:
+ * two read apart come from two moments, and a dialog moves as it opens.
+ */
+const edgesOf: (controls: Array<Locator>) => Promise<Array<Edges>> = async (
+  controls: Array<Locator>,
+): Promise<Array<Edges>> => {
+  return (await boxesInOneFrame(controls)).map((drawn: FrameBox): Edges => {
+    return { left: drawn.x, right: drawn.x + drawn.width };
+  });
 };
 
 // The board's own text widget, as Add Widget adds it.
@@ -1997,12 +2011,11 @@ test.describe("leaving a dashboard being edited (#7173)", () => {
     await expect(keepEditing).toBeFocused();
 
     // Discard Changes apart at the footer's start; Keep Editing, then Save Changes.
-    const discardEdges: { left: number; right: number } =
-      await edgesOf(discard);
-    const keepEdges: { left: number; right: number } =
-      await edgesOf(keepEditing);
-    const saveEdges: { left: number; right: number } =
-      await edgesOf(saveChanges);
+    const [discardEdges, keepEdges, saveEdges] = (await edgesOf([
+      discard,
+      keepEditing,
+      saveChanges,
+    ])) as [Edges, Edges, Edges];
 
     expect(discardEdges.right).toBeLessThan(keepEdges.left - 16);
     expect(keepEdges.right).toBeLessThanOrEqual(saveEdges.left);

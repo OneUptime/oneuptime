@@ -170,7 +170,7 @@ beforeEach(() => {
 
   // The hold's one atomic UPDATE ... WHERE status = Executing.
   jest
-    .spyOn(OnCallDutyPolicyExecutionLogService as never, "getRepository")
+    .spyOn(OnCallDutyPolicyExecutionLogService, "getRepository")
     .mockReturnValue({
       update: async (
         criteria: Record<string, unknown>,
@@ -441,7 +441,7 @@ describe("what is held, and what is not", () => {
     world.addLevel({ order: 1, schedules: [{ scheduleId: PRIMARY }] });
 
     jest
-      .spyOn(OnCallDutyPolicyExecutionLogService as never, "getRepository")
+      .spyOn(OnCallDutyPolicyExecutionLogService, "getRepository")
       .mockReturnValue({
         update: async () => {
           // Acknowledged meanwhile: the run is no longer executing.

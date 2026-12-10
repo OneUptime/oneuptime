@@ -5,6 +5,7 @@ import {
 } from "../ArchivableValue/ArchivedValueFacetOptions";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import AffectedResourcesCell from "../AffectedResources/AffectedResourcesCell";
+import { getPreferredAffectedResourceKeys } from "../AffectedResources/AffectedResourceNames";
 import ScheduledMaintenanceStatusPagesCell from "./ScheduledMaintenanceStatusPagesCell";
 import AppLink from "../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
@@ -300,6 +301,9 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...scheduledMaintenanceExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -1021,6 +1025,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                     cloudResources={item.cloudResources || []}
                     networkSites={item.networkSites || []}
                     services={item.services || []}
+                    preferredResourceKeys={preferredAffectedResourceKeys}
                   />
                 );
               },

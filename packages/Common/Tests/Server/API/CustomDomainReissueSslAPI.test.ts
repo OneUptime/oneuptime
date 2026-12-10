@@ -487,7 +487,11 @@ describe("reissue-ssl with custom domains switched off", () => {
       const FreshAPI: new () => unknown = require(
         disabled.apiModulePath,
       ).default;
-      type FreshService = { reissueCert: unknown; findOneBy: unknown };
+      // The fresh service, as the test stands its reads and writes in.
+      type FreshService = {
+        reissueCert: (...args: Array<never>) => Promise<unknown>;
+        findOneBy: (...args: Array<never>) => Promise<unknown>;
+      };
       // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
       const freshService: FreshService = require(
         disabled.serviceModulePath,
@@ -500,11 +504,11 @@ describe("reissue-ssl with custom domains switched off", () => {
       new FreshAPI();
 
       const reissueSpy: MockedFn = jest
-        .spyOn(freshService as never, "reissueCert")
+        .spyOn(freshService, "reissueCert")
         .mockResolvedValue(undefined as never) as unknown as MockedFn;
 
       const findSpy: MockedFn = jest
-        .spyOn(freshService as never, "findOneBy")
+        .spyOn(freshService, "findOneBy")
         .mockResolvedValue({ _id: "row" } as never) as unknown as MockedFn;
 
       freshResponse.sendErrorResponse.mockClear();

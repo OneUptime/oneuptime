@@ -121,7 +121,7 @@ describe("OpenStack control plane map: the services its spans name", () => {
   });
 
   test("no traces, no reads", async () => {
-    const spansRead: jest.SpyInstance = getJestSpyOn(
+    const spansRead: jest.Spied<typeof AnalyticsModelAPI.getList> = jest.spyOn(
       AnalyticsModelAPI,
       "getList",
     );

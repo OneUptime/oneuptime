@@ -124,14 +124,13 @@ function weekly(): Recurring {
   return recurring;
 }
 
-let findBy: jest.SpyInstance<any, any>;
+let findBy: jest.Spied<typeof WorkspaceNotificationSummaryService.findBy>;
 
 beforeEach(() => {
   getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
-  findBy = getJestSpyOn(
-    WorkspaceNotificationSummaryService,
-    "findBy",
-  ).mockResolvedValue([]);
+  findBy = jest
+    .spyOn(WorkspaceNotificationSummaryService, "findBy")
+    .mockResolvedValue([]);
 });
 
 afterEach(() => {

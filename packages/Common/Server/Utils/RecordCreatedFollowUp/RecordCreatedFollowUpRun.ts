@@ -37,7 +37,9 @@ import RecordStateChangeFollowUp, {
  * A run that throws is run again by BullMQ, after a backoff, and starts at
  * the first step not done (CreatedFollowUpSteps). When its last attempt
  * fails, the messages held behind the record's "Created" message go out
- * first, rather than once their hold runs out.
+ * first, rather than once their hold runs out. The first steps that failed
+ * where the record was made, left to the job with the rest (#13595), are
+ * handed to the record's service with its steps, which runs them first.
  *
  * The same queue runs a record's state-change follow-up job
  * (RecordStateChangeFollowUp, #12321): what the record's state changes
@@ -115,6 +117,14 @@ export default class RecordCreatedFollowUpRun {
         await job.updateProgress(progress);
       },
       logAttributes: logAttributes,
+      /*
+       * The first steps that failed where the record was made, left to the
+       * job with the rest (#13595): its service runs each before the rest,
+       * again from it when a run fails - but on the last attempt, when the
+       * rest goes on without it.
+       */
+      left: data["firstStepsLeft"],
+      isFinalAttempt: this.isFinalAttempt(job),
     });
 
     try {

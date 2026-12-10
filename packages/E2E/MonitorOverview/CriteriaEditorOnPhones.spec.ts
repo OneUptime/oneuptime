@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -470,17 +471,19 @@ test.describe("The criteria editor on a phone", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const testButton: DrawnBox = await drawn(
+    const [testButton, target] = (await boxesInOneFrame([
       page.getByTestId("test-monitor-button"),
-    );
-    const target: DrawnBox = await drawn(stepCardFrame(page, "Monitor Target"));
+      stepCardFrame(page, "Monitor Target"),
+    ])) as [FrameBox, FrameBox];
 
     /*
      * Its box took back a margin the button has only from md up: on a phone
      * it pulled the button 12px past the left edge of everything else.
      */
-    expect(Math.abs(testButton.left - target.left)).toBeLessThanOrEqual(1);
-    expect(testButton.right).toBeLessThanOrEqual(target.right + 1);
+    expect(Math.abs(testButton.x - target.x)).toBeLessThanOrEqual(1);
+    expect(testButton.x + testButton.width).toBeLessThanOrEqual(
+      target.x + target.width + 1,
+    );
   });
 
   test("dark mode: the criteria's box is framed in the dark grey, its bar blue, its bands on dark ground", async ({

@@ -146,39 +146,39 @@ afterAll(() => {
 });
 
 describe("OTelIngestService service-resolution cache", () => {
-  let findOneBy: jest.Mock;
-  let create: jest.Mock;
+  let findOneBy: jest.MockedFunction<typeof ServiceService.findOneBy>;
+  let create: jest.MockedFunction<typeof ServiceService.create>;
 
   beforeEach(() => {
     fakeRedis = new Map<string, JSONObject>();
 
-    (GlobalCache.getJSONObject as unknown as jest.Mock).mockImplementation(
-      async (namespace: string, key: string): Promise<JSONObject | null> => {
-        return fakeRedis.get(cacheKey(namespace, key)) ?? null;
-      },
-    );
-    (GlobalCache.setJSON as unknown as jest.Mock).mockImplementation(
-      async (
-        namespace: string,
-        key: string,
-        value: JSONObject,
-      ): Promise<void> => {
-        fakeRedis.set(cacheKey(namespace, key), value);
-      },
-    );
+    jest
+      .mocked(GlobalCache.getJSONObject)
+      .mockImplementation(
+        async (namespace: string, key: string): Promise<JSONObject | null> => {
+          return fakeRedis.get(cacheKey(namespace, key)) ?? null;
+        },
+      );
+    jest
+      .mocked(GlobalCache.setJSON)
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: JSONObject,
+        ): Promise<void> => {
+          fakeRedis.set(cacheKey(namespace, key), value);
+        },
+      );
 
-    findOneBy = ServiceService.findOneBy as unknown as jest.Mock;
-    create = ServiceService.create as unknown as jest.Mock;
+    findOneBy = jest.mocked(ServiceService.findOneBy);
+    create = jest.mocked(ServiceService.create);
 
     findOneBy.mockReset();
     create.mockReset();
 
-    (ServiceService.updateLastSeen as unknown as jest.Mock).mockResolvedValue(
-      undefined,
-    );
-    (ServiceService.attachLabels as unknown as jest.Mock).mockResolvedValue(
-      undefined,
-    );
+    jest.mocked(ServiceService.updateLastSeen).mockResolvedValue(undefined);
+    jest.mocked(ServiceService.attachLabels).mockResolvedValue(undefined);
 
     (ProjectService.findOneById as unknown as jest.Mock).mockImplementation(
       async (): Promise<JSONObject> => {
@@ -545,9 +545,9 @@ describe("OTelIngestService service-resolution cache", () => {
     const projectId: ObjectID = ObjectID.generate();
     const service: Service = buildService();
     findOneBy.mockResolvedValue(service);
-    (GlobalCache.getJSONObject as unknown as jest.Mock).mockRejectedValue(
-      new Error("redis is down"),
-    );
+    jest
+      .mocked(GlobalCache.getJSONObject)
+      .mockRejectedValue(new Error("redis is down"));
 
     const result: { primaryEntityId: ObjectID } =
       await OTelIngestService.telemetryServiceFromName({
@@ -563,9 +563,9 @@ describe("OTelIngestService service-resolution cache", () => {
     const projectId: ObjectID = ObjectID.generate();
     const service: Service = buildService();
     findOneBy.mockResolvedValue(service);
-    (GlobalCache.setJSON as unknown as jest.Mock).mockRejectedValue(
-      new Error("redis is down"),
-    );
+    jest
+      .mocked(GlobalCache.setJSON)
+      .mockRejectedValue(new Error("redis is down"));
 
     const result: { primaryEntityId: ObjectID } =
       await OTelIngestService.telemetryServiceFromName({
@@ -579,12 +579,12 @@ describe("OTelIngestService service-resolution cache", () => {
   test("still serves the L1 memo when Redis is unavailable", async () => {
     const projectId: ObjectID = ObjectID.generate();
     findOneBy.mockResolvedValue(buildService());
-    (GlobalCache.getJSONObject as unknown as jest.Mock).mockRejectedValue(
-      new Error("redis is down"),
-    );
-    (GlobalCache.setJSON as unknown as jest.Mock).mockRejectedValue(
-      new Error("redis is down"),
-    );
+    jest
+      .mocked(GlobalCache.getJSONObject)
+      .mockRejectedValue(new Error("redis is down"));
+    jest
+      .mocked(GlobalCache.setJSON)
+      .mockRejectedValue(new Error("redis is down"));
 
     await OTelIngestService.telemetryServiceFromName({
       serviceName: "l1-only",
@@ -641,11 +641,13 @@ describe("OTelIngestService service-resolution cache", () => {
    */
   describe("a service deleted in this process", () => {
     beforeEach(() => {
-      (GlobalCache.deleteKey as unknown as jest.Mock).mockImplementation(
-        async (namespace: string, key: string): Promise<void> => {
-          fakeRedis.delete(cacheKey(namespace, key));
-        },
-      );
+      jest
+        .mocked(GlobalCache.deleteKey)
+        .mockImplementation(
+          async (namespace: string, key: string): Promise<void> => {
+            fakeRedis.delete(cacheKey(namespace, key));
+          },
+        );
     });
 
     test("is forgotten in both layers: the next batch resolves it from Postgres again", async () => {

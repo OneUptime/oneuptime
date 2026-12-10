@@ -85,7 +85,9 @@ function note(isPublished: boolean | undefined): IncidentPublicNote {
   return created;
 }
 
-function stubRecord(found: boolean): jest.SpyInstance {
+function stubRecord(
+  found: boolean,
+): jest.Spied<typeof WorkspaceMemberActions.findEventForMember> {
   const record: WorkspaceEventRecord = {
     type: WorkspaceEventType.Incident,
     id: INCIDENT_ID,
@@ -95,12 +97,11 @@ function stubRecord(found: boolean): jest.SpyInstance {
     numberWithPrefix: "INC-42",
   };
 
-  return getJestSpyOn(
-    WorkspaceMemberActions,
-    "findEventForMember",
-  ).mockResolvedValue(
-    found ? ({ record: {}, event: record } as never) : (null as never),
-  );
+  return jest
+    .spyOn(WorkspaceMemberActions, "findEventForMember")
+    .mockResolvedValue(
+      found ? ({ record: {}, event: record } as never) : (null as never),
+    );
 }
 
 function stubRecordLink(): void {
@@ -145,10 +146,10 @@ describe("whose approval a record's public notes wait for", () => {
 
 describe("WorkspaceHeldPublicNote.isApprovalRequired, for a form before it is sent", () => {
   test("asks the project's switch for the record's kind", async () => {
-    const isRequired: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "isRequired",
-    ).mockResolvedValue(true);
+    const isRequired: jest.Spied<typeof PublicNoteApprovalPolicy.isRequired> =
+      jest
+        .spyOn(PublicNoteApprovalPolicy, "isRequired")
+        .mockResolvedValue(true);
 
     await expect(
       WorkspaceHeldPublicNote.isApprovalRequired({
@@ -172,10 +173,10 @@ describe("WorkspaceHeldPublicNote.isApprovalRequired, for a form before it is se
   });
 
   test("no project, or a record with no public notes: no, with nothing read", async () => {
-    const isRequired: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalPolicy,
-      "isRequired",
-    ).mockResolvedValue(true);
+    const isRequired: jest.Spied<typeof PublicNoteApprovalPolicy.isRequired> =
+      jest
+        .spyOn(PublicNoteApprovalPolicy, "isRequired")
+        .mockResolvedValue(true);
 
     for (const projectId of [null, undefined]) {
       await expect(
@@ -224,10 +225,10 @@ describe("WorkspaceHeldPublicNote.isHeldForApproval", () => {
 
 describe("WorkspaceHeldPublicNote.getWaitingFor", () => {
   test("reads who the note waits for, as the record's kind of approval", async () => {
-    const read: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "getWaitingForNote",
-    ).mockResolvedValue(WAITING_FOR_SUPPORT);
+    const read: jest.Spied<typeof PublicNoteApprovalEngine.getWaitingForNote> =
+      jest
+        .spyOn(PublicNoteApprovalEngine, "getWaitingForNote")
+        .mockResolvedValue(WAITING_FOR_SUPPORT);
     const held: IncidentPublicNote = note(false);
 
     await expect(
@@ -243,10 +244,8 @@ describe("WorkspaceHeldPublicNote.getWaitingFor", () => {
   });
 
   test("no note, or a record with no public notes: nobody, with nothing read", async () => {
-    const read: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "getWaitingForNote",
-    );
+    const read: jest.Spied<typeof PublicNoteApprovalEngine.getWaitingForNote> =
+      jest.spyOn(PublicNoteApprovalEngine, "getWaitingForNote");
 
     await expect(
       WorkspaceHeldPublicNote.getWaitingFor({
@@ -369,11 +368,11 @@ describe("WorkspaceHeldPublicNote.getAnswer: the Dashboard's words", () => {
 
 describe("WorkspaceHeldPublicNote.getAnswerForAddedNote", () => {
   test("a note published as it was posted gets no answer here, and nothing is read", async () => {
-    const waiting: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "getWaitingForNote",
-    );
-    const record: jest.SpyInstance = stubRecord(true);
+    const waiting: jest.Spied<
+      typeof PublicNoteApprovalEngine.getWaitingForNote
+    > = jest.spyOn(PublicNoteApprovalEngine, "getWaitingForNote");
+    const record: jest.Spied<typeof WorkspaceMemberActions.findEventForMember> =
+      stubRecord(true);
 
     for (const published of [note(true), note(undefined), null]) {
       await expect(
@@ -394,7 +393,8 @@ describe("WorkspaceHeldPublicNote.getAnswerForAddedNote", () => {
       PublicNoteApprovalEngine,
       "getWaitingForNote",
     ).mockResolvedValue(WAITING_FOR_SUPPORT);
-    const record: jest.SpyInstance = stubRecord(true);
+    const record: jest.Spied<typeof WorkspaceMemberActions.findEventForMember> =
+      stubRecord(true);
     stubRecordLink();
 
     const answer: WorkspaceAnswer | null =

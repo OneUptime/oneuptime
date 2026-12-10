@@ -10,9 +10,9 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * ONEUPTIME HEALTH > FLEET (#12966).
+ * THE FLEET (#12966), first on ONEUPTIME HEALTH > GLOBAL PROBES (#13563).
  *
- * Every global probe and global Runner on one page, on every edition: its
+ * Every global probe and global Runner in one table, on every edition: its
  * status as the pages it came from show it, its release against the
  * server's, when it was last seen, how many replicas of a probe report and
  * how busy they are, and the findings of OneUptime Health that name it,
@@ -58,12 +58,19 @@ jest.mock("../../../UI/Config", () => {
   return mockedConfig;
 });
 
-import HealthFleet, {
+import {
+  AdminPageIndexEntry,
+  getAdminPageIndexEntries,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import {
   FLEET_API_ROUTE,
   FleetCard,
   getFleetSummary,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Fleet";
+import { formatHealthDateTime } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/HealthTime";
 import { INSTALLATION_HEALTH_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
+import { PROBE_REPLICAS_API_ROUTE } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ProbeReplicas";
+import HealthProbes from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
@@ -71,28 +78,38 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
-import { InstallationFleet } from "../../../Types/InstallationHealth/InstallationFleet";
+import {
+  FleetGlobalProbe,
+  InstallationFleet,
+} from "../../../Types/InstallationHealth/InstallationFleet";
 import { JSONObject } from "../../../Types/JSON";
 import { ProbeAutoscaler } from "../../../Types/Probe/ProbeDeployment";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
+import { getJestSpyOn } from "../../Spy";
 
-const LOCALES_DIR: string = path.join(
+const ADMIN_SRC: string = path.join(
   __dirname,
-  "../../../../App/FeatureSet/AdminDashboard/src/Locales",
+  "../../../../App/FeatureSet/AdminDashboard/src",
 );
 
-async function englishInstance(): Promise<i18n> {
+const LOCALES_DIR: string = path.join(ADMIN_SRC, "Locales");
+
+function readLocale(language: string): Record<string, unknown> {
+  return JSON.parse(
+    fs.readFileSync(path.join(LOCALES_DIR, `${language}.json`), "utf8"),
+  ) as Record<string, unknown>;
+}
+
+async function languageInstance(language: string = "en"): Promise<i18n> {
   const instance: i18n = createInstance();
 
   await instance.init({
-    lng: "en",
+    lng: language,
     fallbackLng: "en",
     resources: {
-      en: {
-        translation: JSON.parse(
-          fs.readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8"),
-        ) as Record<string, unknown>,
-      },
+      en: { translation: readLocale("en") },
+      [language]: { translation: readLocale(language) },
     },
     interpolation: { escapeValue: false },
   });
@@ -213,10 +230,13 @@ function answerWith(data: {
 }): void {
   mockGet.mockImplementation(async (options: unknown): Promise<unknown> => {
     const url: string = (options as { url: URL }).url.toString();
+    // No replica reported, for the Global Probes page's next card.
     const answer: InstallationFleet | JSONObject | HTTPErrorResponse =
       url.includes(FLEET_API_ROUTE)
         ? data.fleet || fleet()
-        : data.findings || findings();
+        : url.includes(PROBE_REPLICAS_API_ROUTE)
+          ? { checked: true, probes: [] }
+          : data.findings || findings();
 
     return answer instanceof HTTPErrorResponse
       ? answer
@@ -238,8 +258,9 @@ async function flush(): Promise<void> {
 
 async function open(
   element: React.ReactElement = <FleetCard />,
+  language: string = "en",
 ): Promise<void> {
-  const instance: i18n = await englishInstance();
+  const instance: i18n = await languageInstance(language);
 
   render(
     <I18nextProvider i18n={instance}>
@@ -315,6 +336,61 @@ describe("the fleet", () => {
     expect(text(runner)).toContain("Global Runner");
     expect(text(runner)).toContain("Connected");
     expect(within(runner).getByTestId("fleet-last-seen")).toBeVisible();
+  });
+
+  /*
+   * Five columns (#13563): seven did not fit a 1280-pixel screen, and the
+   * last, Needs attention, was off to the right. When each last reported
+   * is under its status; how busy a probe's replicas are, under them.
+   */
+  test("reads in five columns, when each last reported under its status", async () => {
+    const answer: InstallationFleet = fleet();
+
+    answerWith({ fleet: answer });
+
+    await open();
+
+    expect(
+      within(screen.getByTestId("fleet-table"))
+        .getAllByRole("columnheader")
+        .map((header: HTMLElement): string => {
+          return text(header).trim();
+        }),
+    ).toEqual(["Name", "Status", "Release", "Replicas", "Needs attention"]);
+
+    const tokyo: HTMLElement = screen.getByTestId(`fleet-row-${TOKYO}`);
+    const lastSeen: HTMLElement = within(tokyo).getByTestId("fleet-last-seen");
+
+    // An hour ago, as how long ago; the moment itself on hover.
+    expect(text(lastSeen)).toBe("Last reported 1 hour ago");
+    expect(lastSeen).toHaveAttribute(
+      "title",
+      formatHealthDateTime(answer.globalProbes![1]!.lastAlive),
+    );
+
+    // Its replicas and how busy they are share a cell; one dash when it has neither.
+    const frankfurt: HTMLElement = screen.getByTestId(`fleet-row-${FRANKFURT}`);
+    const replicasCell: HTMLElement = within(frankfurt)
+      .getByTestId("fleet-replicas")
+      .closest("td") as HTMLElement;
+
+    expect(within(replicasCell).getByTestId("fleet-load")).toBeVisible();
+    expect(within(tokyo).queryByTestId("fleet-replicas")).toBeNull();
+    expect(within(tokyo).queryByTestId("fleet-load")).toBeNull();
+  });
+
+  test("says nothing of when a probe last reported when it never did: its status says so", async () => {
+    const answer: InstallationFleet = fleet();
+
+    answer.globalProbes![1]!.lastAlive = null;
+    answerWith({ fleet: answer });
+
+    await open();
+
+    const tokyo: HTMLElement = screen.getByTestId(`fleet-row-${TOKYO}`);
+
+    expect(text(tokyo)).toContain("Disconnected");
+    expect(within(tokyo).queryByTestId("fleet-last-seen")).toBeNull();
   });
 
   test("says how many of a probe's replicas report, how many are in trouble, what scales them and how busy they are", async () => {
@@ -504,40 +580,208 @@ describe("the line above the table", () => {
   });
 });
 
-describe("the page", () => {
-  test("is OneUptime Health > Fleet, and the Health menu opens it", async () => {
+/*
+ * A GLOBAL PROBE'S RELEASE, AS HEALTH > GLOBAL PROBES MARKS IT (#12026,
+ * #13123): the release the probe reported, marked Older release or Newer
+ * release against the server's, in the reader's language. Nothing is
+ * marked while the probe reported none, or a build that is no release, or
+ * while the server runs one. The page's table of the probes did this; the
+ * fleet's does now (#13563), from what the route sends (FleetHealthRoute:
+ * never the probe's 1.0.0 label).
+ */
+describe("a global probe's release", () => {
+  const withReleases: (
+    serverVersion: string,
+    versions: Array<string | null>,
+  ) => InstallationFleet = (
+    serverVersion: string,
+    versions: Array<string | null>,
+  ): InstallationFleet => {
+    const base: InstallationFleet = fleet();
+    const first: FleetGlobalProbe = base.globalProbes![0]!;
+
+    return {
+      ...base,
+      serverVersion: serverVersion,
+      globalProbes: versions.map(
+        (version: string | null, index: number): FleetGlobalProbe => {
+          return {
+            ...first,
+            id: `probe-${index}`,
+            name: `Probe ${index}`,
+            version: version,
+          };
+        },
+      ),
+      globalRunners: [],
+    };
+  };
+
+  const releaseOf: (index: number) => {
+    release: string | undefined;
+    version: string;
+    mark: string | null;
+  } = (
+    index: number,
+  ): { release: string | undefined; version: string; mark: string | null } => {
+    const cell: HTMLElement = within(
+      screen.getByTestId(`fleet-row-probe-${index}`),
+    ).getByTestId("fleet-release");
+    const mark: HTMLElement | null = within(cell).queryByTestId("version-mark");
+
+    return {
+      release: cell.dataset["release"],
+      version: text(within(cell).getByTestId("version-text")),
+      mark: mark ? text(mark) : null,
+    };
+  };
+
+  test("is marked Older release or Newer release against the server's, and nothing else is", async () => {
+    answerWith({
+      fleet: withReleases("18.4.0", [
+        "18.3.2",
+        "18.5.0",
+        "18.4.0",
+        // A test build of the server's release.
+        "18.4.0-test",
+        // A build that is no release, as it said it.
+        "unknown",
+        // Never reported one.
+        null,
+      ]),
+    });
+
+    await open();
+
+    expect([0, 1, 2, 3, 4, 5].map(releaseOf)).toEqual([
+      { release: "older", version: "18.3.2", mark: "Older release" },
+      { release: "newer", version: "18.5.0", mark: "Newer release" },
+      { release: "same", version: "18.4.0", mark: null },
+      { release: "same", version: "18.4.0-test", mark: null },
+      { release: "unknown", version: "unknown", mark: null },
+      { release: "unknown", version: "No release reported", mark: null },
+    ]);
+  });
+
+  test.each(["", "unknown", "18.5.0-rc.1"])(
+    "is not marked while the server runs %p, no release",
+    async (serverVersion: string) => {
+      answerWith({ fleet: withReleases(serverVersion, ["18.3.2"]) });
+
+      await open();
+
+      expect(releaseOf(0)).toEqual({
+        release: "unknown",
+        version: "18.3.2",
+        mark: null,
+      });
+    },
+  );
+
+  test.each(["de", "fa", "ja"])(
+    "is marked in the reader's language: %s",
+    async (language: string) => {
+      answerWith({ fleet: withReleases("18.4.0", ["18.3.2", "18.5.0"]) });
+
+      await open(<FleetCard />, language);
+
+      expect([releaseOf(0).mark, releaseOf(1).mark]).toEqual([
+        String(readLocale(language)["Older release"]),
+        String(readLocale(language)["Newer release"]),
+      ]);
+    },
+  );
+});
+
+/*
+ * ONE PAGE, GLOBAL PROBES (#13563): the fleet had a page of its own, beside
+ * a table of the global probes whose name, status and release its rows
+ * already said. The fleet comes first on Global Probes now, then each
+ * probe's replicas, then what went wrong on each in the last 24 hours.
+ */
+describe("the page: OneUptime Health > Global Probes", () => {
+  test("opens on the fleet, then each probe's replicas, with no second table of the probes", async () => {
     answerWith({});
+    // No global probe to read the last 24 hours of: that card draws nothing.
+    getJestSpyOn(ModelAPI, "getList").mockResolvedValue({
+      data: [],
+      count: 0,
+      skip: 0,
+      limit: 100,
+    } as never);
 
-    await open(<HealthFleet />);
+    await open(<HealthProbes />);
 
-    expect(screen.getByTestId("fleet")).toBeVisible();
-    expect((RouteMap[PageMap.HEALTH_FLEET] as Route).toString()).toBe(
-      "/admin/health/fleet",
-    );
+    const fleetCard: HTMLElement = screen.getByTestId("fleet");
+    const replicas: HTMLElement = screen.getByTestId("probe-replicas-none");
 
-    cleanup();
+    expect(fleetCard).toBeVisible();
+    expect(
+      fleetCard.compareDocumentPosition(replicas) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Each global probe is a row of the fleet, and nowhere else on the page.
+    expect(screen.getAllByTestId(`fleet-row-${FRANKFURT}`)).toHaveLength(1);
+    expect(screen.getAllByText("Frankfurt")).toHaveLength(1);
+    expect(screen.queryByText("Global probes")).toBeNull();
+    expect(document.getElementById("admin-health-probes-table")).toBeNull();
+  });
+
+  test("is the Health menu's one entry for the global probes and Runners", async () => {
     await open(<HealthSideMenu />);
 
-    expect(screen.getByText("Fleet").closest("a")).toHaveAttribute(
+    expect(screen.getByText("Global Probes").closest("a")).toHaveAttribute(
       "href",
-      "/admin/health/fleet",
+      "/admin/health/probes",
+    );
+    expect(screen.queryByText("Fleet")).toBeNull();
+  });
+
+  test("/admin/health/fleet, the fleet's old address, opens it, replaced", () => {
+    const app: string = fs.readFileSync(
+      path.join(ADMIN_SRC, "App.tsx"),
+      "utf8",
+    );
+
+    expect((RouteMap[PageMap.HEALTH_PROBES] as Route).toString()).toBe(
+      "/admin/health/probes",
+    );
+    expect(app).not.toContain('import("./Pages/Health/Fleet")');
+
+    const route: string = app.slice(app.indexOf('path="/admin/health/fleet"'));
+
+    // Replaced, so Back skips the redirect.
+    expect(route).toMatch(
+      /^path="\/admin\/health\/fleet"\s*element=\{\s*<Navigate\s*replace=\{true\}\s*to=\{RouteMap\[PageMap\.HEALTH_PROBES\]\?\.toString\(\) \|\| ""\}\s*\/>/,
     );
   });
 
-  // Beside the global probes, in the Overview the menu opens on.
-  test("is in the Health menu, after Global Probes", async () => {
-    await open(<HealthSideMenu />);
+  test("Ctrl+K finds it by the fleet's words, as Global Probes", () => {
+    const entries: Array<AdminPageIndexEntry> = getAdminPageIndexEntries([], {
+      isBillingEnabled: false,
+    });
+    const probes: AdminPageIndexEntry | undefined = entries.find(
+      (entry: AdminPageIndexEntry): boolean => {
+        return entry.page === PageMap.HEALTH_PROBES;
+      },
+    );
 
-    const probes: HTMLElement = screen
-      .getByText("Global Probes")
-      .closest("a") as HTMLElement;
-    const fleetLink: HTMLElement = screen
-      .getByText("Fleet")
-      .closest("a") as HTMLElement;
-
+    expect(probes?.title).toBe("Global Probes");
+    expect(probes?.keywords).toEqual(
+      expect.arrayContaining([
+        "fleet",
+        "global probes",
+        "global runners",
+        "replicas",
+        "probe load",
+        "autoscaler",
+      ]),
+    );
     expect(
-      probes.compareDocumentPosition(fleetLink) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+      entries.filter((entry: AdminPageIndexEntry): boolean => {
+        return entry.title === "Fleet";
+      }),
+    ).toEqual([]);
   });
 });

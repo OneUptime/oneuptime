@@ -553,7 +553,10 @@ describe("TeamPermissionService grant ceiling", () => {
   });
 
   test("a forged projectId different from the request tenant is rejected before lookup", async () => {
-    const lookup: jest.SpyInstance = getJestSpyOn(TeamService, "findOneBy");
+    const lookup: jest.Spied<typeof TeamService.findOneBy> = jest.spyOn(
+      TeamService,
+      "findOneBy",
+    );
     const create: CreateBy<TeamPermission> = makeTeamPermissionCreate(
       Permission.ProjectAdmin,
       propsWith([grant(Permission.ProjectAdmin)]),
@@ -567,10 +570,9 @@ describe("TeamPermissionService grant ceiling", () => {
   });
 
   test("a team ID is resolved together with its project ID", async () => {
-    const lookup: jest.SpyInstance = getJestSpyOn(
-      TeamService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    const lookup: jest.Spied<typeof TeamService.findOneBy> = jest
+      .spyOn(TeamService, "findOneBy")
+      .mockResolvedValue(null);
 
     await expect(
       callHook(
@@ -770,10 +772,9 @@ describe("membership delegation ceiling", () => {
     const row: TeamPermission = makePermission({
       permission: Permission.ProjectAdmin,
     });
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      TeamPermissionService,
-      "findBy",
-    ).mockResolvedValue([row]);
+    const findBy: jest.Spied<typeof TeamPermissionService.findBy> = jest
+      .spyOn(TeamPermissionService, "findBy")
+      .mockResolvedValue([row]);
 
     await expect(
       TeamPermissionService.assertCanGrantTeamPermissions({
@@ -847,14 +848,12 @@ describe("membership delegation ceiling", () => {
   });
 
   test("TeamMember create rejects a cross-project team ID", async () => {
-    const lookup: jest.SpyInstance = getJestSpyOn(
-      TeamService,
-      "findOneBy",
-    ).mockResolvedValue(null);
-    const grantCheck: jest.SpyInstance = getJestSpyOn(
-      TeamPermissionService,
-      "assertCanGrantTeamPermissions",
-    );
+    const lookup: jest.Spied<typeof TeamService.findOneBy> = jest
+      .spyOn(TeamService, "findOneBy")
+      .mockResolvedValue(null);
+    const grantCheck: jest.Spied<
+      typeof TeamPermissionService.assertCanGrantTeamPermissions
+    > = jest.spyOn(TeamPermissionService, "assertCanGrantTeamPermissions");
 
     const member: TeamMember = new TeamMember();
     member.projectId = PROJECT_ID;
@@ -917,12 +916,12 @@ describe("project-scoped permission resolution and access refresh", () => {
     membership.projectId = PROJECT_ID;
     jest.spyOn(TeamMemberService, "findBy").mockResolvedValue([membership]);
 
-    const permissionLookup: jest.SpyInstance = getJestSpyOn(
-      TeamPermissionService,
-      "findBy",
-    ).mockResolvedValue([
-      makePermission({ permission: Permission.ProjectMember }),
-    ]);
+    const permissionLookup: jest.Spied<typeof TeamPermissionService.findBy> =
+      jest
+        .spyOn(TeamPermissionService, "findBy")
+        .mockResolvedValue([
+          makePermission({ permission: Permission.ProjectMember }),
+        ]);
     jest.spyOn(GlobalCache, "setJSON").mockResolvedValue(undefined);
 
     await AccessTokenService.refreshUserTenantAccessPermission(
@@ -946,26 +945,28 @@ describe("project-scoped permission resolution and access refresh", () => {
     member.projectId = PROJECT_ID;
     member.teamId = TEAM_ID;
 
-    const memberLookup: jest.SpyInstance = getJestSpyOn(
-      TeamMemberService,
-      "findBy",
-    ).mockResolvedValue([member]);
-    const refreshGlobal: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "refreshUserGlobalAccessPermission",
-    ).mockResolvedValue({
-      globalPermissions: [],
-      projectIds: [],
-      _type: "UserGlobalAccessPermission",
-    });
-    const refreshTenant: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "refreshUserTenantAccessPermission",
-    ).mockResolvedValue(null);
-    const invalidateTenant: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "invalidateUserTenantAccessPermissions",
-    ).mockResolvedValue(undefined);
+    const memberLookup: jest.Spied<typeof TeamMemberService.findBy> = jest
+      .spyOn(TeamMemberService, "findBy")
+      .mockResolvedValue([member]);
+    const refreshGlobal: jest.Spied<
+      typeof AccessTokenService.refreshUserGlobalAccessPermission
+    > = jest
+      .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
+      .mockResolvedValue({
+        globalPermissions: [],
+        projectIds: [],
+        _type: "UserGlobalAccessPermission",
+      });
+    const refreshTenant: jest.Spied<
+      typeof AccessTokenService.refreshUserTenantAccessPermission
+    > = jest
+      .spyOn(AccessTokenService, "refreshUserTenantAccessPermission")
+      .mockResolvedValue(null);
+    const invalidateTenant: jest.Spied<
+      typeof AccessTokenService.invalidateUserTenantAccessPermissions
+    > = jest
+      .spyOn(AccessTokenService, "invalidateUserTenantAccessPermissions")
+      .mockResolvedValue(undefined);
 
     const createBy: CreateBy<TeamPermission> = {
       data: makePermission(),
@@ -1005,26 +1006,28 @@ describe("project-scoped permission resolution and access refresh", () => {
     member.projectId = PROJECT_ID;
     member.teamId = TEAM_ID;
 
-    const memberLookup: jest.SpyInstance = getJestSpyOn(
-      TeamMemberService,
-      "findBy",
-    ).mockResolvedValue([member]);
-    const refreshGlobal: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "refreshUserGlobalAccessPermission",
-    ).mockResolvedValue({
-      globalPermissions: [],
-      projectIds: [],
-      _type: "UserGlobalAccessPermission",
-    });
-    const refreshTenant: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "refreshUserTenantAccessPermission",
-    ).mockResolvedValue(null);
-    const invalidateTenant: jest.SpyInstance = getJestSpyOn(
-      AccessTokenService,
-      "invalidateUserTenantAccessPermissions",
-    ).mockResolvedValue(undefined);
+    const memberLookup: jest.Spied<typeof TeamMemberService.findBy> = jest
+      .spyOn(TeamMemberService, "findBy")
+      .mockResolvedValue([member]);
+    const refreshGlobal: jest.Spied<
+      typeof AccessTokenService.refreshUserGlobalAccessPermission
+    > = jest
+      .spyOn(AccessTokenService, "refreshUserGlobalAccessPermission")
+      .mockResolvedValue({
+        globalPermissions: [],
+        projectIds: [],
+        _type: "UserGlobalAccessPermission",
+      });
+    const refreshTenant: jest.Spied<
+      typeof AccessTokenService.refreshUserTenantAccessPermission
+    > = jest
+      .spyOn(AccessTokenService, "refreshUserTenantAccessPermission")
+      .mockResolvedValue(null);
+    const invalidateTenant: jest.Spied<
+      typeof AccessTokenService.invalidateUserTenantAccessPermissions
+    > = jest
+      .spyOn(AccessTokenService, "invalidateUserTenantAccessPermissions")
+      .mockResolvedValue(undefined);
 
     const updateBy: UpdateBy<TeamPermission> = {
       query: { _id: ObjectID.generate() },

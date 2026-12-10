@@ -15,7 +15,7 @@ const output = path.join(
   repository,
   "output/playwright/host-collectors-ui/fixture",
 );
-const port = Number(process.env.HOST_COLLECTORS_FIXTURE_PORT || 4371);
+const port = Number(process.env.HOST_COLLECTORS_FIXTURE_PORT || 4372);
 const config = createConfig({
   serviceName: "host-collectors-fixture",
   publicPath: "/dist/",

@@ -39,8 +39,12 @@ const RCA: string =
 const RUN_ERROR: string = "The worker stopped before triage could finish.";
 const POLL_INTERVAL_MS: number = 5000;
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   return {

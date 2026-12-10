@@ -185,8 +185,10 @@ function handlerArgs(
   };
 }
 
-let ephemeralSpy: jest.SpyInstance;
-let doneIfPrivateSpy: jest.SpyInstance;
+let ephemeralSpy: jest.Spied<typeof SlackUtil.sendEphemeralMessageToChannel>;
+let doneIfPrivateSpy: jest.Spied<
+  typeof SlackIncidentMoreActions.answerDoneIfPrivate
+>;
 
 // What the member was told: each message only they see, in the channel.
 function answerTexts(): Array<string> {
@@ -207,12 +209,12 @@ function answerTexts(): Array<string> {
 function stubNoteWritten(
   kind: NoteKind,
   isPublished: boolean,
-): jest.SpyInstance {
+): jest.Spied<typeof kind.service.addNote> {
   const note: IncidentPublicNote = kind.makeNote() as IncidentPublicNote;
   note.projectId = PROJECT_ID;
   note.isPublished = isPublished;
 
-  return getJestSpyOn(kind.service, "addNote").mockResolvedValue(note as never);
+  return jest.spyOn(kind.service, "addNote").mockResolvedValue(note as never);
 }
 
 beforeEach(() => {
@@ -245,17 +247,15 @@ beforeEach(() => {
       numberWithPrefix: "INC-42",
     },
   } as never);
-  ephemeralSpy = getJestSpyOn(
-    SlackUtil,
-    "sendEphemeralMessageToChannel",
-  ).mockResolvedValue(undefined as never);
+  ephemeralSpy = jest
+    .spyOn(SlackUtil, "sendEphemeralMessageToChannel")
+    .mockResolvedValue(undefined as never);
   getJestSpyOn(SlackUtil, "sendDirectMessageToUser").mockResolvedValue(
     undefined as never,
   );
-  doneIfPrivateSpy = getJestSpyOn(
-    SlackIncidentMoreActions,
-    "answerDoneIfPrivate",
-  ).mockResolvedValue(undefined as never);
+  doneIfPrivateSpy = jest
+    .spyOn(SlackIncidentMoreActions, "answerDoneIfPrivate")
+    .mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {
@@ -268,7 +268,10 @@ describe.each(KINDS)("Slack: a public note on an $name", (kind: NoteKind) => {
       label: kind.label,
       link: "https://oneuptime.example/record",
     });
-    const addSpy: jest.SpyInstance = stubNoteWritten(kind, false);
+    const addSpy: jest.Spied<typeof kind.service.addNote> = stubNoteWritten(
+      kind,
+      false,
+    );
 
     await kind.submit(
       handlerArgs(kind.submitType, {
@@ -291,10 +294,9 @@ describe.each(KINDS)("Slack: a public note on an $name", (kind: NoteKind) => {
 
   test("published as it was posted, it is answered as it always was", async () => {
     stubNoteWritten(kind, true);
-    const waitingSpy: jest.SpyInstance = getJestSpyOn(
-      PublicNoteApprovalEngine,
-      "getWaitingForNote",
-    );
+    const waitingSpy: jest.Spied<
+      typeof PublicNoteApprovalEngine.getWaitingForNote
+    > = jest.spyOn(PublicNoteApprovalEngine, "getWaitingForNote");
 
     await kind.submit(
       handlerArgs(kind.submitType, {
@@ -341,14 +343,14 @@ describe.each(KINDS)("Slack: a public note on an $name", (kind: NoteKind) => {
   ])(
     "its form, while approval is %s, offers the public note as '%s'",
     async (isRequired: boolean, label: string) => {
-      const isRequiredSpy: jest.SpyInstance = getJestSpyOn(
-        PublicNoteApprovalPolicy,
-        "isRequired",
-      ).mockResolvedValue(isRequired);
-      const showModalSpy: jest.SpyInstance = getJestSpyOn(
-        SlackActionAnswer,
-        "showModal",
-      ).mockResolvedValue(undefined as never);
+      const isRequiredSpy: jest.Spied<
+        typeof PublicNoteApprovalPolicy.isRequired
+      > = jest
+        .spyOn(PublicNoteApprovalPolicy, "isRequired")
+        .mockResolvedValue(isRequired);
+      const showModalSpy: jest.Spied<typeof SlackActionAnswer.showModal> = jest
+        .spyOn(SlackActionAnswer, "showModal")
+        .mockResolvedValue(undefined as never);
 
       await kind.view(handlerArgs(kind.viewType));
 
@@ -376,10 +378,9 @@ describe("Slack: a private note, or a public one saved privately, is answered as
       noteType: WorkspaceNoteType.Private,
       isPublicAskedOnPrivateRecord: false,
     });
-    const internalNoteSpy: jest.SpyInstance = getJestSpyOn(
-      IncidentPublicNoteService,
-      "addNote",
-    );
+    const internalNoteSpy: jest.Spied<
+      typeof IncidentPublicNoteService.addNote
+    > = jest.spyOn(IncidentPublicNoteService, "addNote");
 
     getJestSpyOn(IncidentInternalNoteService, "addNote").mockResolvedValue(
       undefined as never,

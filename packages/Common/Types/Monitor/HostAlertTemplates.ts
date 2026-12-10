@@ -1352,6 +1352,203 @@ export function getAndroidHostAlertTemplates(): Array<HostAlertTemplate> {
 }
 
 /*
+ * --- Out-of-band bare-metal BMC hardware templates (Redfish, #13574) ---
+ *
+ * Emitted by RedfishHostCollector from Dell iDRAC, HPE iLO, Supermicro, and
+ * Lenovo XCC BMCs. Health gauges follow 0=OK, 1=Warning, 2=Critical;
+ * power_state follows 1=On, 0=Off.
+ */
+const bareMetalPowerSupplyFailedTemplate: HostAlertTemplate = {
+  id: "bmc-power-supply-failed",
+  name: "Power Supply Failed or Degraded",
+  summary: "A server power supply reports Warning or Critical health.",
+  description:
+    "Alert when a bare-metal server power supply reports Warning (1) or Critical (2) health via Redfish BMC telemetry (hw.power_supply.status). One alert per power supply.",
+  category: "Host",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_psu_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.power_supply.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThan,
+        value: 0,
+        incidentTitle: `[BMC] Power Supply Failed or Degraded${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A power supply unit reported Warning or Critical health via Redfish BMC telemetry. Check power cabling, PDU breaker, and PSU seating before redundancy is lost.",
+        criteriaName: "BMC Power Supply - Health Warning or Critical",
+        criteriaDescription:
+          "Triggers when hw.power_supply.status exceeds 0 (OK) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThanOrEqualTo,
+        value: 0,
+      }),
+    });
+  },
+};
+
+const bareMetalDriveDegradedTemplate: HostAlertTemplate = {
+  id: "bmc-drive-degraded",
+  name: "Physical Drive Degraded or Failed",
+  summary: "A physical disk drive reports Warning or Critical health.",
+  description:
+    "Alert when a physical drive reports Warning (1) or Critical (2) health via Redfish Storage telemetry (hw.disk.status). One alert per drive.",
+  category: "Host",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_drive_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.disk.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThan,
+        value: 0,
+        incidentTitle: `[BMC] Physical Drive Degraded or Failed${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A physical disk drive reported Warning or Critical health via Redfish BMC telemetry. Replace the drive before RAID redundancy is lost.",
+        criteriaName: "BMC Physical Drive - Health Warning or Critical",
+        criteriaDescription:
+          "Triggers when hw.disk.status exceeds 0 (OK) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThanOrEqualTo,
+        value: 0,
+      }),
+    });
+  },
+};
+
+const bareMetalThermalCriticalTemplate: HostAlertTemplate = {
+  id: "bmc-thermal-critical",
+  name: "Thermal Sensor Critical",
+  summary: "A chassis temperature sensor reports Critical health.",
+  description:
+    "Alert when a chassis temperature sensor reports Critical (2) health via Redfish Thermal telemetry (hw.temperature.status). One alert per sensor.",
+  category: "Resource",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_thermal_status";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.temperature.status",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: ["hw.id"],
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 2,
+        incidentTitle: `[BMC] Thermal Sensor Critical${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "A chassis temperature sensor reported Critical health via Redfish BMC telemetry. Check rack airflow, fan failures, and ambient cooling immediately.",
+        criteriaName: "BMC Thermal - Critical Health",
+        criteriaDescription:
+          "Triggers when hw.temperature.status is 2 (Critical) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.LessThan,
+        value: 2,
+      }),
+    });
+  },
+};
+
+const bareMetalServerPoweredOffTemplate: HostAlertTemplate = {
+  id: "bmc-server-powered-off",
+  name: "Server Powered Off",
+  summary: "The BMC reports the bare-metal server is powered off.",
+  description:
+    "Alert when the Redfish BMC reports the server power state is Off (hw.host.power_state < 1).",
+  category: "Availability",
+  severity: "Critical",
+  getMonitorStep: (args: HostAlertTemplateArgs): MonitorStep => {
+    const metricAlias: string = "bmc_power_state";
+
+    return buildHostMonitorStep({
+      hostMonitor: buildHostMonitorConfig({
+        hostIdentifier: args.hostIdentifier,
+        metricName: "hw.host.power_state",
+        metricAlias,
+        rollingTime: RollingTime.Past5Minutes,
+        aggregationType: MetricsAggregationType.Min,
+      }),
+      offlineCriteriaInstance: buildHostOfflineCriteriaInstance({
+        offlineMonitorStatusId: args.offlineMonitorStatusId,
+        incidentSeverityId: args.defaultIncidentSeverityId,
+        alertSeverityId: args.defaultAlertSeverityId,
+        monitorName: args.monitorName,
+        metricAlias,
+        filterType: FilterType.LessThan,
+        value: 1,
+        incidentTitle: `[BMC] Server Powered Off${hostTitleSuffix(args)}`,
+        incidentDescription:
+          "The bare-metal server's BMC reports PowerState=Off. Check whether this was planned maintenance or an unexpected power/hardware event.",
+        criteriaName: "BMC Server Power - Off",
+        criteriaDescription:
+          "Triggers when hw.host.power_state is 0 (Off) for every sample in the monitoring window.",
+      }),
+      onlineCriteriaInstance: buildHostOnlineCriteriaInstance({
+        onlineMonitorStatusId: args.onlineMonitorStatusId,
+        metricAlias,
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 1,
+        isBinaryMetric: true,
+      }),
+    });
+  },
+};
+
+/** Hardware alert templates for bare-metal servers monitored out-of-band via Redfish BMC. */
+export function getBareMetalHostAlertTemplates(): Array<HostAlertTemplate> {
+  return [
+    bareMetalPowerSupplyFailedTemplate,
+    bareMetalDriveDegradedTemplate,
+    bareMetalThermalCriticalTemplate,
+    bareMetalServerPoweredOffTemplate,
+  ];
+}
+
+/*
  * The server templates an Android device also answers: it sends the metrics
  * they read. The rest read what a device never sends (swap, inodes, load,
  * processes, systemd units), or are replaced by an Android one that reads
@@ -1371,7 +1568,12 @@ const SERVER_TEMPLATES_FOR_ANDROID: ReadonlyArray<string> = [
 export function getHostAlertTemplatesFor(host: {
   isAndroid?: boolean | null | undefined;
   reportsCpu?: boolean | null | undefined;
+  isBareMetalBmc?: boolean | null | undefined;
 }): Array<HostAlertTemplate> {
+  if (host.isBareMetalBmc) {
+    return [hostStoppedReportingTemplate, ...getBareMetalHostAlertTemplates()];
+  }
+
   if (!host.isAndroid) {
     return getAllHostAlertTemplates();
   }
@@ -1415,6 +1617,7 @@ export function getHostAlertTemplateById(
   return [
     ...getAllHostAlertTemplates(),
     ...getAndroidHostAlertTemplates(),
+    ...getBareMetalHostAlertTemplates(),
   ].find((template: HostAlertTemplate) => {
     return template.id === id;
   });

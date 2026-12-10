@@ -7,6 +7,7 @@ import AlertFeed, {
   AlertFeedEventType,
 } from "../../../Models/DatabaseModels/AlertFeed";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
+import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyExecutionLog from "../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
@@ -29,6 +30,7 @@ import AlertOnCallRuleEngineService from "../../../Server/Services/AlertOnCallRu
 import AlertOwnerRuleEngineService from "../../../Server/Services/AlertOwnerRuleEngineService";
 import AlertPrivacyRuleEngineService from "../../../Server/Services/AlertPrivacyRuleEngineService";
 import AlertService from "../../../Server/Services/AlertService";
+import AlertSeverityService from "../../../Server/Services/AlertSeverityService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
 import AutoRemediationRuleEngineService from "../../../Server/Services/AutoRemediationRuleEngineService";
@@ -41,6 +43,7 @@ import CreateBy from "../../../Server/Types/Database/CreateBy";
 import FindBy from "../../../Server/Types/Database/FindBy";
 import FindOneBy from "../../../Server/Types/Database/FindOneBy";
 import FindOneByID from "../../../Server/Types/Database/FindOneByID";
+import UpdateByID from "../../../Server/Types/Database/UpdateByID";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import AiFirstResponder from "../../../Server/Utils/AI/FirstResponder/AiFirstResponder";
 import AIAlertInvestigationRunner from "../../../Server/Utils/AI/SRE/AlertInvestigationRunner";
@@ -53,6 +56,12 @@ import EpisodeMembersAddedPost from "../../../Server/Utils/Episode/EpisodeMember
 import EpisodeSingleMembershipCheck, {
   RecordInAnotherEpisodeException,
 } from "../../../Server/Utils/Episode/EpisodeSingleMembershipCheck";
+import OnCallPoliciesStart, {
+  OnCallPoliciesStarted,
+  OnCallPoliciesStartRecord,
+} from "../../../Server/Utils/OnCall/OnCallPoliciesStart";
+import WaitingRunsOnRecordChange from "../../../Server/Utils/OnCall/WaitingRunsOnRecordChange";
+import logger from "../../../Server/Utils/Logger";
 import CreatedNotificationHold from "../../../Server/Utils/Notification/CreatedNotificationHold";
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
@@ -72,6 +81,7 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import { StartingStage } from "../../../Utils/StartingStage";
+import InMemoryLocks from "../TestingUtils/InMemoryLocks";
 import {
   afterEach,
   beforeEach,
@@ -80,7 +90,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { SpyInstance } from "jest-mock";
+import { FindOperator } from "typeorm";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -242,9 +252,8 @@ describe("AlertGroupingEngineService: monitorType and groupBySeriesFingerprint (
   });
 
   test("loads monitorType via MonitorService when no cache is supplied", async () => {
-    const findMonitor: SpyInstance<typeof MonitorService.findOneById> = jest
-      .spyOn(MonitorService, "findOneById")
-      .mockResolvedValue({
+    const findMonitor: jest.SpiedFunction<typeof MonitorService.findOneById> =
+      jest.spyOn(MonitorService, "findOneById").mockResolvedValue({
         monitorType: MonitorType.Ping,
       } as unknown as Monitor);
 
@@ -338,11 +347,12 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
     jest
       .spyOn(AlertEpisodeMemberService, "countBy")
       .mockResolvedValue(new PositiveNumber(3));
-    const updateSpy: SpyInstance<typeof AlertEpisodeService.updateOneById> =
-      jest
-        .spyOn(AlertEpisodeService, "updateOneById")
-        .mockResolvedValue(undefined as never);
-    const feedSpy: SpyInstance<
+    const updateSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.updateOneById
+    > = jest
+      .spyOn(AlertEpisodeService, "updateOneById")
+      .mockResolvedValue(undefined as never);
+    const feedSpy: jest.SpiedFunction<
       typeof AlertEpisodeFeedService.createAlertEpisodeFeedItem
     > = jest
       .spyOn(AlertEpisodeFeedService, "createAlertEpisodeFeedItem")
@@ -415,10 +425,11 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
       .mockResolvedValueOnce(new PositiveNumber(2))
       .mockResolvedValueOnce(new PositiveNumber(3));
 
-    const reopenSpy: SpyInstance<typeof AlertEpisodeService.reopenEpisode> =
-      jest
-        .spyOn(AlertEpisodeService, "reopenEpisode")
-        .mockResolvedValue(undefined);
+    const reopenSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.reopenEpisode
+    > = jest
+      .spyOn(AlertEpisodeService, "reopenEpisode")
+      .mockResolvedValue(undefined);
     jest
       .spyOn(AlertEpisodeService, "updateOneById")
       .mockResolvedValue(undefined as never);
@@ -472,15 +483,16 @@ describe("AlertGroupingEngineService: episode flapping detection & dampening (#1
     jest
       .spyOn(AlertStateService, "getCreatedAlertStateId")
       .mockResolvedValue(createdStateId);
-    const changeStateSpy: SpyInstance<
+    const changeStateSpy: jest.SpiedFunction<
       typeof AlertEpisodeService.changeEpisodeState
     > = jest
       .spyOn(AlertEpisodeService, "changeEpisodeState")
       .mockResolvedValue(undefined);
-    const updateSpy: SpyInstance<typeof AlertEpisodeService.updateOneById> =
-      jest
-        .spyOn(AlertEpisodeService, "updateOneById")
-        .mockResolvedValue(undefined as never);
+    const updateSpy: jest.SpiedFunction<
+      typeof AlertEpisodeService.updateOneById
+    > = jest
+      .spyOn(AlertEpisodeService, "updateOneById")
+      .mockResolvedValue(undefined as never);
 
     await AlertEpisodeService.reopenEpisode(EPISODE_ID, undefined, "Flapping", {
       notifyOwners: false,
@@ -617,17 +629,17 @@ describe("AlertService: suppressAlertNotifications when grouped (#13248)", () =>
       )
       .mockResolvedValue(true);
 
-    const casSpy: SpyInstance<
+    const casSpy: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     > = jest
       .spyOn(AlertService, "compareAndSetColumnsByIdWithoutHooks")
       .mockResolvedValue(true);
-    const executePolicySpy: SpyInstance<
+    const executePolicySpy: jest.SpiedFunction<
       typeof OnCallDutyPolicyService.executePolicy
     > = jest
       .spyOn(OnCallDutyPolicyService, "executePolicy")
       .mockResolvedValue(undefined);
-    const workspaceOpsSpy: SpyInstance<
+    const workspaceOpsSpy: jest.SpiedFunction<
       (...a: Array<unknown>) => Promise<unknown>
     > = jest
       .spyOn(
@@ -638,27 +650,29 @@ describe("AlertService: suppressAlertNotifications when grouped (#13248)", () =>
         "handleAlertWorkspaceOperationsAsync",
       )
       .mockResolvedValue([]);
-    const videoCallSpy: SpyInstance<
+    const videoCallSpy: jest.SpiedFunction<
       typeof VideoCallRuleExecutor.startCallsForAlert
     > = jest
       .spyOn(VideoCallRuleExecutor, "startCallsForAlert")
       .mockResolvedValue(undefined);
-    const reminderSpy: SpyInstance<(...a: Array<unknown>) => Promise<unknown>> =
-      jest
-        .spyOn(
-          AlertService as unknown as Record<
-            string,
-            (...a: Array<unknown>) => Promise<unknown>
-          >,
-          "refreshReminderSchedule",
-        )
-        .mockResolvedValue(undefined);
+    const reminderSpy: jest.SpiedFunction<
+      (...a: Array<unknown>) => Promise<unknown>
+    > = jest
+      .spyOn(
+        AlertService as unknown as Record<
+          string,
+          (...a: Array<unknown>) => Promise<unknown>
+        >,
+        "refreshReminderSchedule",
+      )
+      .mockResolvedValue(undefined);
 
     jest.spyOn(AlertService, "findOneById").mockResolvedValue(alert);
-    const feedSpy: SpyInstance<typeof AlertFeedService.createAlertFeedItem> =
-      jest
-        .spyOn(AlertFeedService, "createAlertFeedItem")
-        .mockResolvedValue(undefined as never);
+    const feedSpy: jest.SpiedFunction<
+      typeof AlertFeedService.createAlertFeedItem
+    > = jest
+      .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue(undefined as never);
 
     await (
       AlertService as unknown as {
@@ -899,22 +913,30 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
   }
 
   interface JobSteps {
-    grouping: SpyInstance<typeof AlertGroupingEngineService.processAlert>;
+    grouping: jest.SpiedFunction<
+      typeof AlertGroupingEngineService.processAlert
+    >;
     // The engine putting the alert in an episode: grouping it again.
-    regrouping: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    paging: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    pages: SpyInstance<typeof OnCallDutyPolicyService.executePolicy>;
-    feed: SpyInstance<typeof AlertFeedService.createAlertFeedItem>;
+    regrouping: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    >;
+    paging: jest.SpiedFunction<(...args: Array<unknown>) => Promise<unknown>>;
+    pages: jest.SpiedFunction<typeof OnCallDutyPolicyService.executePolicy>;
+    feed: jest.SpiedFunction<typeof AlertFeedService.createAlertFeedItem>;
     // The alert's own notifications besides its pages.
-    channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
-    videoCalls: SpyInstance<typeof VideoCallRuleExecutor.startCallsForAlert>;
-    reminders: SpyInstance<(...args: Array<unknown>) => Promise<unknown>>;
+    channels: jest.SpiedFunction<(...args: Array<unknown>) => Promise<unknown>>;
+    videoCalls: jest.SpiedFunction<
+      typeof VideoCallRuleExecutor.startCallsForAlert
+    >;
+    reminders: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    >;
     // Lets go of its owners' held "Alert Created" email.
-    ownersEmail: SpyInstance<
+    ownersEmail: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     >;
     // Its memberships read.
-    memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy>;
+    memberships: jest.SpiedFunction<typeof AlertEpisodeMemberService.findBy>;
   }
 
   /*
@@ -936,16 +958,17 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       });
     jest.spyOn(AlertService, "isAlertResolved").mockResolvedValue(false);
 
-    const memberships: SpyInstance<typeof AlertEpisodeMemberService.findBy> =
-      jest
-        .spyOn(AlertEpisodeMemberService, "findBy")
-        .mockImplementation(
-          async (
-            read: FindBy<AlertEpisodeMember>,
-          ): Promise<Array<AlertEpisodeMember>> => {
-            return storedMembershipsAsRead(read);
-          },
-        );
+    const memberships: jest.SpiedFunction<
+      typeof AlertEpisodeMemberService.findBy
+    > = jest
+      .spyOn(AlertEpisodeMemberService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<AlertEpisodeMember>,
+        ): Promise<Array<AlertEpisodeMember>> => {
+          return storedMembershipsAsRead(read);
+        },
+      );
 
     // Its first steps, as the job takes them over.
     jest
@@ -963,7 +986,7 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(RunbookExecutionService, "countBy")
       .mockResolvedValue(new PositiveNumber(1) as never);
-    const ownersEmail: SpyInstance<
+    const ownersEmail: jest.SpiedFunction<
       typeof AlertService.compareAndSetColumnsByIdWithoutHooks
     > = jest
       .spyOn(AlertService, "compareAndSetColumnsByIdWithoutHooks")
@@ -983,10 +1006,11 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
       .mockResolvedValue({ outcome: "NoRuleMatched" } as never);
 
     // The rest of its steps.
-    const channels: SpyInstance<(...args: Array<unknown>) => Promise<unknown>> =
-      jest
-        .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
-        .mockResolvedValue([]);
+    const channels: jest.SpiedFunction<
+      (...args: Array<unknown>) => Promise<unknown>
+    > = jest
+      .spyOn(alertService, "handleAlertWorkspaceOperationsAsync")
+      .mockResolvedValue([]);
     jest
       .spyOn(alertService, "createAlertFeedAsync")
       .mockResolvedValue(undefined);
@@ -996,12 +1020,12 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
     jest
       .spyOn(WorkspaceCreatedMessageFirst, "postHeld")
       .mockResolvedValue(undefined);
-    const videoCalls: SpyInstance<
+    const videoCalls: jest.SpiedFunction<
       typeof VideoCallRuleExecutor.startCallsForAlert
     > = jest
       .spyOn(VideoCallRuleExecutor, "startCallsForAlert")
       .mockResolvedValue(undefined);
-    const reminders: SpyInstance<
+    const reminders: jest.SpiedFunction<
       (...args: Array<unknown>) => Promise<unknown>
     > = jest
       .spyOn(alertService, "refreshReminderSchedule")
@@ -1466,14 +1490,15 @@ describe("AlertService: a follow-up job run after grouping still names the rule 
         return member;
       };
 
-      const read: SpyInstance<typeof AlertEpisodeMemberService.findBy> = jest
-        .spyOn(AlertEpisodeMemberService, "findBy")
-        .mockResolvedValueOnce([
-          groupedBy("Notify on each alert", false),
-          groupedBy(RULE_NAME, true),
-        ])
-        .mockResolvedValueOnce([groupedBy("Notify on each alert", false)])
-        .mockResolvedValueOnce([]);
+      const read: jest.SpiedFunction<typeof AlertEpisodeMemberService.findBy> =
+        jest
+          .spyOn(AlertEpisodeMemberService, "findBy")
+          .mockResolvedValueOnce([
+            groupedBy("Notify on each alert", false),
+            groupedBy(RULE_NAME, true),
+          ])
+          .mockResolvedValueOnce([groupedBy("Notify on each alert", false)])
+          .mockResolvedValueOnce([]);
 
       const rule: AlertGroupingRule | null =
         await AlertEpisodeMemberService.findSuppressingGroupingRule({
@@ -2226,7 +2251,7 @@ describe("AlertFeedService.createAlertFeedItem: an entry its caller writes again
   });
 
   test("once the entry is in, a Slack or Microsoft Teams post that fails throws nothing", async () => {
-    const write: SpyInstance<typeof AlertFeedService.create> = jest
+    const write: jest.SpiedFunction<typeof AlertFeedService.create> = jest
       .spyOn(AlertFeedService, "create")
       .mockImplementation(
         async (createBy: CreateBy<AlertFeed>): Promise<AlertFeed> => {
@@ -2250,23 +2275,45 @@ describe("AlertFeedService.createAlertFeedItem: an entry its caller writes again
 });
 
 /*
- * A RULE THAT NOTIFIES ON THE EPISODE INSTEAD OF EACH ALERT SKIPS AN ALERT'S
- * PAGES ONLY WHEN IT PUT THE ALERT IN THE EPISODE ITSELF (#13554).
+ * A RULE GROUPS AN ALERT, AND SKIPS ITS PAGES, ONLY WHEN IT PUTS THE ALERT
+ * IN THE EPISODE ITSELF (#13554, #13596).
  *
- * Grouping names the rule that skips an alert's own pages only when its own
- * add put the alert in the episode it found - the rule's open episode, its
- * resolved one reopened, or a new one, opened with the alerts that waited
- * for it or alone. An add that is refused skips nothing: the alert is in
- * that episode already, put there by a person, an API key or a workflow, or,
- * in a project that allows an alert in only one episode, in another. The
- * rule grouped it into none, and a run of the alert's follow-up job, which
- * reads the memberships grouping made, pages it (#13540).
+ * Grouping puts an alert in the episode its rule finds for it: the rule's
+ * open episode, its resolved one reopened, or a new one, opened with the
+ * alerts that waited for it or alone. The alert's add can be refused: the
+ * alert is in that episode already, put there by a person, an API key or a
+ * workflow, or, in a project that allows an alert in only one episode, in
+ * another. The rule grouped it into none then, and changes nothing for it:
+ *
+ *   - it skips none of the alert's pages (#13554): a run of the alert's
+ *     follow-up job, which reads the memberships grouping made, pages it
+ *     (#13540);
+ *   - the episode is not raised to the alert's severity, its flapping is
+ *     not looked at for it, and a resolved one is not reopened (#13596);
+ *   - a new episode no alert joined is taken out again before its create's
+ *     paging reads it - which waits for the rule, holding the episode's
+ *     membership lock - so no empty episode is left, and none pages its
+ *     on-call policies (#13596). One that holds an alert pages: the alerts
+ *     that waited for it, or this one, put in it by hand.
  */
-describe("AlertGroupingEngineService: a rule skips an alert's pages only when it put the alert in the episode (#13554)", () => {
+describe("AlertGroupingEngineService: a rule groups an alert, and skips its pages, only when it put the alert in the episode (#13554, #13596)", () => {
   const RULE_NAME: string = "Consolidate flapping alerts";
   const WAITING_ALERT_ID: ObjectID = new ObjectID(
     "13248000-0000-4000-8000-000000000041",
   );
+  // An alert in the rule's episode before this one.
+  const EARLIER_ALERT_ID: ObjectID = new ObjectID(
+    "13248000-0000-4000-8000-000000000042",
+  );
+  // An episode other than the rule's: a person's, or another rule's.
+  const OTHER_EPISODE_ID: ObjectID = new ObjectID(
+    "13248000-0000-4000-8000-000000000043",
+  );
+  const SEVERITY_ID: ObjectID = new ObjectID(
+    "13248000-0000-4000-8000-000000000044",
+  );
+  // Where a stand-in stops an episode's paging, once it was claimed.
+  const STOPPED_AT_ITS_PAGES: string = "Stopped at its pages";
 
   type EpisodeFound =
     | "its open episode"
@@ -2274,20 +2321,127 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
     | "a new episode"
     | "a new episode, with the alerts that waited for one";
 
-  type AddAnswer = "added" | "in that episode already" | "in another episode";
+  /*
+   * What the member's create answers for the alert. "fails" is not a
+   * refusal: the add throws - the database, say (#13596).
+   */
+  type AddAnswer =
+    | "added"
+    | "in that episode already"
+    | "in another episode"
+    | "fails";
+
+  // The error an add that fails throws.
+  const ADD_FAILURE: string = "The database is gone";
+
+  const WAITED: EpisodeFound =
+    "a new episode, with the alerts that waited for one";
+
+  // What grouping did, and what it left behind.
+  interface Outcome {
+    // The rule grouped the alert (GroupingResult.grouped).
+    grouped: boolean;
+    // The episode raised to the alert's severity.
+    severityRaised: boolean;
+    // The episode's flapping looked at, once the rule's adds were made.
+    flappingLookedAt: boolean;
+    // The resolved episode reopened.
+    reopened: boolean;
+    // Episodes left with no alert in them.
+    emptyEpisodesLeft: number;
+    // Episodes grouping opened whose on-call policies paged.
+    episodesPaged: number;
+  }
+
+  // The rule put the alert in the episode it found, which took it as ever.
+  const JOINED: Outcome = {
+    grouped: true,
+    severityRaised: true,
+    flappingLookedAt: true,
+    reopened: false,
+    emptyEpisodesLeft: 0,
+    episodesPaged: 0,
+  };
+
+  // Its add refused: the rule grouped it into none, and changed nothing.
+  const LEFT_AS_IT_WAS: Outcome = {
+    grouped: false,
+    severityRaised: false,
+    flappingLookedAt: false,
+    reopened: false,
+    emptyEpisodesLeft: 0,
+    episodesPaged: 0,
+  };
 
   interface GroupingCase {
     found: EpisodeFound;
     answer: AddAnswer;
     // Whether the rule skips the alert's pages.
     skips: boolean;
+    expected: Outcome;
   }
 
-  const FOUND: Array<EpisodeFound> = [
-    "its open episode",
-    "its resolved episode, reopened",
-    "a new episode",
-    "a new episode, with the alerts that waited for one",
+  function groupingCase(
+    found: EpisodeFound,
+    answer: AddAnswer,
+    expected: Outcome,
+  ): GroupingCase {
+    return {
+      found: found,
+      answer: answer,
+      skips: answer === "added",
+      expected: expected,
+    };
+  }
+
+  const CASES: Array<GroupingCase> = [
+    groupingCase("its open episode", "added", JOINED),
+    groupingCase("its open episode", "in that episode already", LEFT_AS_IT_WAS),
+    groupingCase("its open episode", "in another episode", LEFT_AS_IT_WAS),
+    groupingCase("its resolved episode, reopened", "added", {
+      ...JOINED,
+      reopened: true,
+    }),
+    // Left resolved: the rule did not put the alert in it.
+    groupingCase(
+      "its resolved episode, reopened",
+      "in that episode already",
+      LEFT_AS_IT_WAS,
+    ),
+    groupingCase(
+      "its resolved episode, reopened",
+      "in another episode",
+      LEFT_AS_IT_WAS,
+    ),
+    // Opened for it alone, with its severity: nothing to raise, nor to look at.
+    groupingCase("a new episode", "added", {
+      ...JOINED,
+      severityRaised: false,
+      flappingLookedAt: false,
+      episodesPaged: 1,
+    }),
+    // Put in it by hand the moment it was opened: it holds the alert, and pages.
+    groupingCase("a new episode", "in that episode already", {
+      ...LEFT_AS_IT_WAS,
+      episodesPaged: 1,
+    }),
+    // No alert joined it: taken out again, and it never paged.
+    groupingCase("a new episode", "in another episode", LEFT_AS_IT_WAS),
+    groupingCase(WAITED, "added", { ...JOINED, episodesPaged: 1 }),
+    /*
+     * The alerts that waited are in it: it pages, and its flapping is
+     * looked at for them - not for this one.
+     */
+    groupingCase(WAITED, "in that episode already", {
+      ...LEFT_AS_IT_WAS,
+      flappingLookedAt: true,
+      episodesPaged: 1,
+    }),
+    groupingCase(WAITED, "in another episode", {
+      ...LEFT_AS_IT_WAS,
+      flappingLookedAt: true,
+      episodesPaged: 1,
+    }),
   ];
 
   const ANSWERS: Array<AddAnswer> = [
@@ -2296,33 +2450,119 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
     "in another episode",
   ];
 
-  const CASES: Array<GroupingCase> = FOUND.flatMap(
-    (found: EpisodeFound): Array<GroupingCase> => {
-      return ANSWERS.map((answer: AddAnswer): GroupingCase => {
-        return { found: found, answer: answer, skips: answer === "added" };
-      });
-    },
-  );
+  // An episode as the stand-in database holds it.
+  interface StoredEpisode {
+    alertIds: Set<string>;
+    isResolved: boolean;
+  }
+
+  // The project's episodes, by id.
+  let episodes: Map<string, StoredEpisode> = new Map();
+  // The episodes grouping opened, in the order it opened them.
+  let openedEpisodeIds: Array<string> = [];
+  // The episodes whose on-call policies paged: their start was claimed.
+  let pagedEpisodeIds: Array<string> = [];
+  // The paging of each episode opened, as its create's chain runs it.
+  let pagings: Array<Promise<void>> = [];
+
+  function store(
+    episodeId: ObjectID,
+    data: { alertIds: Array<ObjectID>; isResolved: boolean },
+  ): void {
+    episodes.set(episodeId.toString(), {
+      alertIds: new Set<string>(
+        data.alertIds.map((alertId: ObjectID): string => {
+          return alertId.toString();
+        }),
+      ),
+      isResolved: data.isResolved,
+    });
+  }
+
+  function alertToGroup(): Alert {
+    const alert: Alert = new Alert(ALERT_ID);
+    alert.projectId = PROJECT_ID;
+    alert.alertSeverityId = SEVERITY_ID;
+    return alert;
+  }
+
+  function waitingAlert(): Alert {
+    const alert: Alert = new Alert(WAITING_ALERT_ID);
+    alert.projectId = PROJECT_ID;
+    return alert;
+  }
 
   /*
-   * The engine with its reads and writes stood in: the project's one rule
-   * matches every alert and notifies on the episode instead of each alert,
-   * no episode holds the alert as grouping starts, and the episode it finds
-   * is `found`. The member's create answers for this alert as its hook
-   * would, `answer`; the alerts that waited are added.
+   * A new episode's on-call policies, paged as its create's chain pages
+   * them, beside the rule that opened it: nothing waits for it. Stopped once
+   * their start is claimed (below).
+   */
+  function pageAsItsCreateDoes(episodeId: ObjectID): Promise<void> {
+    const episode: AlertEpisode = new AlertEpisode(episodeId);
+    episode.projectId = PROJECT_ID;
+    episode.alertGroupingRuleId = RULE_ID;
+
+    return (
+      AlertEpisodeService as unknown as {
+        executeEpisodeOnCallDutyPoliciesAsync: (
+          episode: AlertEpisode,
+          stage: StartingStage,
+        ) => Promise<void>;
+      }
+    )
+      .executeEpisodeOnCallDutyPoliciesAsync(episode, StartingStage.Open)
+      .catch((error: Error): void => {
+        expect(error.message).toBe(STOPPED_AT_ITS_PAGES);
+      });
+  }
+
+  /*
+   * The engine, its reads and writes stood in by a database in memory, with
+   * locks that exclude as Valkey's do. The project's one rule matches every
+   * alert, notifies on the episode instead of each alert, reopens episodes
+   * and looks for flapping; no episode holds the alert as grouping starts,
+   * and the episode its rule finds is `found`. The member's create answers
+   * as its hook does - for this alert, `answer` - and a new episode's
+   * on-call policies page, as its create's chain pages them, beside the
+   * rule that opened it.
    */
   function standInEngine(found: EpisodeFound, answer: AddAnswer): void {
-    stubMutex();
+    episodes = new Map();
+    openedEpisodeIds = [];
+    pagedEpisodeIds = [];
+    pagings = [];
+
+    new InMemoryLocks().install();
 
     const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
     rule.name = RULE_NAME;
     rule.suppressAlertNotifications = true;
     rule.enableReopenWindow = true;
     rule.reopenWindowMinutes = 30;
+    rule.enableFlappingDetection = true;
 
-    if (found === "a new episode, with the alerts that waited for one") {
+    if (found === WAITED) {
       rule.enableMinimumAlertCount = true;
       rule.minimumAlertCount = 2;
+    }
+
+    // The rule's own episode, open or resolved a moment ago.
+    if (
+      found === "its open episode" ||
+      found === "its resolved episode, reopened"
+    ) {
+      store(EPISODE_ID, {
+        alertIds:
+          answer === "in that episode already"
+            ? [EARLIER_ALERT_ID, ALERT_ID]
+            : [EARLIER_ALERT_ID],
+        isResolved: found === "its resolved episode, reopened",
+      });
+    }
+
+    // Put in another episode as grouping went on.
+    if (answer === "in another episode") {
+      store(OTHER_EPISODE_ID, { alertIds: [ALERT_ID], isResolved: false });
     }
 
     jest
@@ -2343,65 +2583,248 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
           ? new AlertEpisode(EPISODE_ID)
           : null,
       );
-    jest
-      .spyOn(alertEngine, "readEpisodeOpenState")
-      .mockResolvedValue(
-        found === "its resolved episode, reopened"
-          ? EpisodeOpenState.Resolved
-          : EpisodeOpenState.Open,
+    jest.spyOn(alertEngine, "readEpisodeOpenState").mockImplementation((async (
+      _projectId: ObjectID,
+      episodeId: ObjectID,
+    ): Promise<EpisodeOpenState> => {
+      const episode: StoredEpisode | undefined = episodes.get(
+        episodeId.toString(),
       );
+
+      if (!episode) {
+        return EpisodeOpenState.Missing;
+      }
+
+      return episode.isResolved
+        ? EpisodeOpenState.Resolved
+        : EpisodeOpenState.Open;
+    }) as never);
     jest
       .spyOn(AlertEpisodeService, "reopenEpisode")
+      .mockImplementation(async (episodeId: ObjectID): Promise<void> => {
+        episodes.get(episodeId.toString())!.isResolved = false;
+      });
+    jest
+      .spyOn(alertEngine, "shouldDampenReopenNotification")
+      .mockResolvedValue(false);
+    jest
+      .spyOn(alertEngine, "evaluateAndUpdateEpisodeFlapping")
+      .mockResolvedValue({ isFlapping: false, enteredFlapping: false });
+    jest
+      .spyOn(AlertEpisodeService, "updateEpisodeSeverity")
       .mockResolvedValue(undefined);
-    jest
-      .spyOn(alertEngine, "createNewEpisode")
-      .mockResolvedValue(new AlertEpisode(EPISODE_ID));
-    jest
-      .spyOn(alertEngine, "findAlertsWaitingForEpisode")
-      .mockResolvedValue(
-        found === "a new episode, with the alerts that waited for one"
-          ? [new Alert(WAITING_ALERT_ID)]
-          : [],
-      );
-    jest.spyOn(alertEngine, "waitForEpisode").mockResolvedValue(undefined);
-    jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(true);
     jest
       .spyOn(AlertEpisodeMemberService, "updateEpisodeAfterAddingTogether")
       .mockResolvedValue(undefined);
+    jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(true);
+    jest
+      .spyOn(alertEngine, "findAlertsWaitingForEpisode")
+      .mockResolvedValue(found === WAITED ? [waitingAlert()] : []);
+    jest.spyOn(alertEngine, "waitForEpisode").mockResolvedValue(undefined);
 
+    /*
+     * A new episode: opened with the id the engine picked for it - put in it
+     * by hand the moment it exists, when this alert's add says so - and
+     * paged by its create's chain.
+     */
+    jest.spyOn(alertEngine, "createNewEpisode").mockImplementation((async (
+      ...args: Array<unknown>
+    ): Promise<AlertEpisode> => {
+      const episodeId: ObjectID =
+        (args[3] as ObjectID | undefined) || EPISODE_ID;
+
+      store(episodeId, {
+        alertIds: answer === "in that episode already" ? [ALERT_ID] : [],
+        isResolved: false,
+      });
+      openedEpisodeIds.push(episodeId.toString());
+      pagings.push(pageAsItsCreateDoes(episodeId));
+
+      return new AlertEpisode(episodeId);
+    }) as never);
+
+    /*
+     * A membership created as the member's hook lets one be: not of an
+     * episode the alert is in already, nor - in a project that allows an
+     * alert in only one - of any other episode once it is in one.
+     */
     jest
       .spyOn(AlertEpisodeMemberService, "create")
       .mockImplementation(
         async (
           createBy: CreateBy<AlertEpisodeMember>,
         ): Promise<AlertEpisodeMember> => {
-          if (createBy.data.alertId?.toString() === ALERT_ID.toString()) {
-            if (answer === "in that episode already") {
-              throw new BadDataException(ALERT_ALREADY_IN_EPISODE_MESSAGE);
-            }
+          const alertId: string = createBy.data.alertId!.toString();
+          const episode: StoredEpisode | undefined = episodes.get(
+            createBy.data.alertEpisodeId!.toString(),
+          );
 
-            if (answer === "in another episode") {
+          if (!episode) {
+            throw new Error("The episode is gone.");
+          }
+
+          if (answer === "fails" && alertId === ALERT_ID.toString()) {
+            throw new Error(ADD_FAILURE);
+          }
+
+          if (episode.alertIds.has(alertId)) {
+            throw new BadDataException(ALERT_ALREADY_IN_EPISODE_MESSAGE);
+          }
+
+          for (const other of episodes.values()) {
+            if (other.alertIds.has(alertId)) {
               throw new RecordInAnotherEpisodeException(
                 "This alert is in another episode already.",
               );
             }
           }
 
+          episode.alertIds.add(alertId);
+
           return createBy.data;
         },
       );
+
+    // Whether an episode holds any alert, as one read of its members says.
+    jest
+      .spyOn(AlertEpisodeMemberService, "findOneBy")
+      .mockImplementation(
+        async (
+          read: FindOneBy<AlertEpisodeMember>,
+        ): Promise<AlertEpisodeMember | null> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["alertEpisodeId"]),
+          );
+
+          return episode && episode.alertIds.size > 0
+            ? new AlertEpisodeMember()
+            : null;
+        },
+      );
+
+    jest
+      .spyOn(AlertEpisodeService, "deleteOneById")
+      .mockImplementation(
+        async (deleteBy: { id: ObjectID }): Promise<number> => {
+          return episodes.delete(deleteBy.id.toString()) ? 1 : 0;
+        },
+      );
+
+    // An episode as its paging reads it back: with its rule's policy, or gone.
+    jest
+      .spyOn(AlertEpisodeService, "findOneById")
+      .mockImplementation(
+        async (
+          read: FindOneByID<AlertEpisode>,
+        ): Promise<AlertEpisode | null> => {
+          if (!episodes.has(read.id.toString())) {
+            return null;
+          }
+
+          const episode: AlertEpisode = new AlertEpisode(
+            new ObjectID(read.id.toString()),
+          );
+          episode.onCallDutyPolicies = [new OnCallDutyPolicy(POLICY_ID)];
+          return episode;
+        },
+      );
+
+    // An episode's pages start once their start is claimed: counted there.
+    jest
+      .spyOn(OnCallPoliciesStart, "claim")
+      .mockImplementation(
+        async (data: {
+          record: OnCallPoliciesStartRecord;
+        }): Promise<OnCallPoliciesStarted> => {
+          pagedEpisodeIds.push(
+            String(
+              (data.record as { triggeredByAlertEpisodeId: ObjectID })
+                .triggeredByAlertEpisodeId,
+            ),
+          );
+
+          throw new Error(STOPPED_AT_ITS_PAGES);
+        },
+      );
   }
+
+  // The episode the rule found for the alert, or opened for it.
+  function foundEpisodeId(found: EpisodeFound): string {
+    return found === "its open episode" ||
+      found === "its resolved episode, reopened"
+      ? EPISODE_ID.toString()
+      : openedEpisodeIds[0]!;
+  }
+
+  function outcomeOf(result: GroupingResult): Outcome {
+    const raisedForIt: boolean = jest
+      .mocked(AlertEpisodeService.updateEpisodeSeverity)
+      .mock.calls.some(
+        (
+          call: Parameters<typeof AlertEpisodeService.updateEpisodeSeverity>,
+        ): boolean => {
+          return call[0].severityId.toString() === SEVERITY_ID.toString();
+        },
+      );
+
+    const raisedWithOthers: boolean = jest
+      .mocked(AlertEpisodeMemberService.updateEpisodeAfterAddingTogether)
+      .mock.calls.some(
+        (
+          call: Parameters<
+            typeof AlertEpisodeMemberService.updateEpisodeAfterAddingTogether
+          >,
+        ): boolean => {
+          return (
+            call[0].raiseSeverity &&
+            call[0].addedAlertIds.some((alertId: ObjectID): boolean => {
+              return alertId.toString() === ALERT_ID.toString();
+            })
+          );
+        },
+      );
+
+    return {
+      grouped: result.grouped,
+      severityRaised: raisedForIt || raisedWithOthers,
+      flappingLookedAt:
+        jest.mocked(alertEngine["evaluateAndUpdateEpisodeFlapping"]!).mock.calls
+          .length > 0,
+      reopened:
+        jest.mocked(AlertEpisodeService.reopenEpisode).mock.calls.length > 0,
+      emptyEpisodesLeft: [...episodes.values()].filter(
+        (episode: StoredEpisode): boolean => {
+          return episode.alertIds.size === 0;
+        },
+      ).length,
+      episodesPaged: pagedEpisodeIds.length,
+    };
+  }
+
+  test.each(CASES)(
+    "grouping finds $found, and the alert's add answers $answer: grouped - $expected.grouped, and the episode is left as the rule's adds leave it",
+    async (groupingCase: GroupingCase) => {
+      standInEngine(groupingCase.found, groupingCase.answer);
+
+      const result: GroupingResult =
+        await AlertGroupingEngineService.processAlert(alertToGroup());
+
+      // The pages of the episodes it opened, as far as they went.
+      await Promise.all(pagings);
+
+      expect(outcomeOf(result)).toEqual(groupingCase.expected);
+    },
+  );
 
   test.each(CASES)(
     "grouping finds $found, and the alert's add answers $answer: the rule skips its pages - $skips",
     async (groupingCase: GroupingCase) => {
       standInEngine(groupingCase.found, groupingCase.answer);
 
-      const alert: Alert = new Alert(ALERT_ID);
-      alert.projectId = PROJECT_ID;
-
       const result: GroupingResult =
-        await AlertGroupingEngineService.processAlert(alert);
+        await AlertGroupingEngineService.processAlert(alertToGroup());
+
+      await Promise.all(pagings);
 
       // Its add of the alert was made, to the episode it found.
       expect(
@@ -2412,7 +2835,7 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
               return (
                 call[0].data.alertId?.toString() === ALERT_ID.toString() &&
                 call[0].data.alertEpisodeId?.toString() ===
-                  EPISODE_ID.toString() &&
+                  foundEpisodeId(groupingCase.found) &&
                 call[0].data.matchedRuleId?.toString() === RULE_ID.toString()
               );
             },
@@ -2433,7 +2856,7 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
     },
   );
 
-  test("a rule that notifies on each alert skips nobody's pages, the alert added or not", async () => {
+  test("a rule that notifies on each alert skips nobody's pages, and groups the alert only when it put it in the episode", async () => {
     for (const answer of ANSWERS) {
       standInEngine("its open episode", answer);
       jest
@@ -2445,17 +2868,1033 @@ describe("AlertGroupingEngineService: a rule skips an alert's pages only when it
           return [rule];
         }) as never);
 
-      const alert: Alert = new Alert(ALERT_ID);
-      alert.projectId = PROJECT_ID;
-
       const result: GroupingResult =
-        await AlertGroupingEngineService.processAlert(alert);
+        await AlertGroupingEngineService.processAlert(alertToGroup());
 
-      expect(result.grouped).toBe(true);
+      expect(result.grouped).toBe(answer === "added");
       expect(result.suppressAlertNotifications).toBeUndefined();
       expect(result.matchedRuleName).toBeUndefined();
 
       jest.restoreAllMocks();
     }
+  });
+
+  /*
+   * AN ADD THAT FAILS, RATHER THAN BEING REFUSED (#13596). The member's
+   * create throws - the database, say. The error reaches processAlert,
+   * which logs it and leaves the alert ungrouped, as it always did. The
+   * episode the rule found is left as it was all the same: a new one no
+   * alert is in is taken out again before its paging reads it, and a
+   * resolved one is not reopened.
+   */
+  const TAKE_OUT_FAILURE: string = "The database is still gone";
+
+  // The errors logged while the alert was grouped, in order.
+  function errorsLogged(): Array<string> {
+    return jest
+      .mocked(logger.error)
+      .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+        return String(call[0]);
+      });
+  }
+
+  test("REGRESSION: an add that fails on the new episode the rule opened for it leaves no empty episode, pages nobody, and its error reaches processAlert's log", async () => {
+    standInEngine("a new episode", "fails");
+    jest.mocked(logger.error).mockClear();
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    await Promise.all(pagings);
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(errorsLogged()).toContain(
+      `Error processing alert for grouping: Error: ${ADD_FAILURE}`,
+    );
+  });
+
+  test("REGRESSION: an add that fails on its resolved episode reopens nothing", async () => {
+    standInEngine("its resolved episode, reopened", "fails");
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    expect(outcomeOf(result)).toEqual(LEFT_AS_IT_WAS);
+    expect(episodes.get(EPISODE_ID.toString())!.isResolved).toBe(true);
+  });
+
+  test("REGRESSION: an add that fails on a new episode that cannot be taken out either: both failures are logged, and the episode stays, as one nothing took out", async () => {
+    standInEngine("a new episode", "fails");
+    jest
+      .spyOn(AlertEpisodeService, "deleteOneById")
+      .mockRejectedValue(new Error(TAKE_OUT_FAILURE));
+    jest.mocked(logger.error).mockClear();
+
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(alertToGroup());
+
+    await Promise.all(pagings);
+
+    // It stays, empty, and pages, as every such episode did before #13596.
+    expect(outcomeOf(result)).toEqual({
+      ...LEFT_AS_IT_WAS,
+      emptyEpisodesLeft: 1,
+      episodesPaged: 1,
+    });
+
+    const errors: Array<string> = errorsLogged();
+    const tookOut: number = errors.findIndex((error: string): boolean => {
+      return error.includes(
+        `which no alert joined: Error: ${TAKE_OUT_FAILURE}`,
+      );
+    });
+    const grouped: number = errors.indexOf(
+      `Error processing alert for grouping: Error: ${ADD_FAILURE}`,
+    );
+
+    // The take-out is tried, and logged, before the add's error goes on.
+    expect(tookOut).toBeGreaterThanOrEqual(0);
+    expect(grouped).toBeGreaterThan(tookOut);
+  });
+});
+
+/*
+ * AN EPISODE A RULE OPENS ONCE ENOUGH ALERTS WAITED IS NAMED AFTER, AND AS
+ * SEVERE AS, THE ALERTS THAT JOINED IT (#13624).
+ *
+ * A rule that waits for more alerts opens its episode with the oldest one
+ * that waited: its title, description and severity. In a project that
+ * allows an alert in only one episode, that alert can be put in another
+ * episode - by a person, a workflow, its cause's episode - between the
+ * rule's read of the alerts that waited and its add, which then skips it.
+ * The episode is then named after the oldest alert that did join it, in its
+ * title and description and in the templates they are written again from
+ * as alerts join, and is as severe as the most severe of them - never the
+ * skipped one's, though the adds only raise it. That is done holding its
+ * membership lock, so its paging, which runs beside the rule, reads it so.
+ * An episode fewer alerts joined than the rule waits for stays open with
+ * them. One the oldest waiting alert joined is opened as before.
+ *
+ * The engine runs as written down to the rows of the episode and its
+ * members, which a database in memory holds, with locks that exclude as
+ * Valkey's do.
+ */
+describe("AlertGroupingEngineService: an episode a rule opens once enough alerts waited is named after, and as severe as, the alerts that joined it (#13624)", () => {
+  const RULE_NAME: string = "Checkout alerts";
+  // Another episode: a person's, a workflow's, or the one of an alert's cause.
+  const OTHER_EPISODE_ID: ObjectID = new ObjectID(
+    "13624000-0000-4000-8000-000000000001",
+  );
+  // Where a stand-in stops an episode's paging, once it was claimed.
+  const STOPPED_AT_ITS_PAGES: string = "Stopped at its pages";
+
+  interface Severity {
+    id: ObjectID;
+    name: string;
+    // Lower is more severe, as Alerts > Settings > Alert Severity lists them.
+    order: number;
+  }
+
+  const CRITICAL: Severity = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000a1"),
+    name: "Critical",
+    order: 1,
+  };
+  const MAJOR: Severity = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000a2"),
+    name: "Major",
+    order: 2,
+  };
+  const MINOR: Severity = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000a3"),
+    name: "Minor",
+    order: 3,
+  };
+  const SEVERITIES: Array<Severity> = [CRITICAL, MAJOR, MINOR];
+
+  // An alert of the group, as the rule reads one that waited.
+  interface AlertShape {
+    id: ObjectID;
+    title: string;
+    description: string;
+    monitorName: string;
+    severity: Severity;
+    isPrivate?: boolean | undefined;
+  }
+
+  // The oldest that waited: the alert the episode is opened with.
+  const OLDEST: AlertShape = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000b1"),
+    title: "Checkout is down",
+    description: "Checkout answers 503",
+    monitorName: "checkout-api",
+    severity: CRITICAL,
+  };
+  const OLDER: AlertShape = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000b2"),
+    title: "Checkout is slow",
+    description: "Checkout answers in 9 s",
+    monitorName: "checkout-web",
+    severity: MINOR,
+  };
+  // The alert being grouped: the one that makes the count.
+  const NEWEST: AlertShape = {
+    id: ALERT_ID,
+    title: "Checkout is flaky",
+    description: "Checkout fails one request in ten",
+    monitorName: "checkout-worker",
+    severity: MAJOR,
+  };
+  // One that joins the episode once it is open.
+  const LATER: AlertShape = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000b3"),
+    title: "Checkout is still flaky",
+    description: "Checkout fails one request in twenty",
+    monitorName: "checkout-worker",
+    severity: MINOR,
+  };
+  /*
+   * One put in the new episode on its own as the rule fills it: a data
+   * alert, in its cause's episode (DataAlertCause).
+   */
+  const CONSEQUENCE: AlertShape = {
+    id: new ObjectID("13624000-0000-4000-8000-0000000000b4"),
+    title: "Orders table is stale",
+    description: "No order written for 20 minutes",
+    monitorName: "orders-table",
+    severity: CRITICAL,
+  };
+  const ALERTS: Array<AlertShape> = [OLDEST, OLDER, NEWEST, LATER, CONSEQUENCE];
+
+  const TITLE_TEMPLATE: string =
+    "{{alertTitle}} on {{monitorName}} (alerts: {{alertCount}})";
+  const DESCRIPTION_TEMPLATE: string =
+    "{{alertDescription}} - {{alertSeverity}}";
+
+  // An episode as the stand-in database holds it.
+  interface StoredEpisode {
+    alertIds: Set<string>;
+    title: string;
+    description: string | null;
+    titleTemplate: string | null;
+    descriptionTemplate: string | null;
+    alertSeverityId: string | null;
+    alertCount: number;
+  }
+
+  // What an episode is named, and how severe it is.
+  interface EpisodeName {
+    title: string;
+    description: string | null;
+    titleTemplate: string | null;
+    descriptionTemplate: string | null;
+    severity: string | null;
+  }
+
+  interface PagingRead extends EpisodeName {
+    episodeId: string;
+  }
+
+  // The project's episodes, by id.
+  let episodes: Map<string, StoredEpisode> = new Map();
+  // The episodes grouping opened, in the order it opened them.
+  let openedEpisodeIds: Array<string> = [];
+  // Each episode as its paging read it back, under its membership lock.
+  let pagingReads: Array<PagingRead> = [];
+  // The episodes whose on-call policies paged: their start was claimed.
+  let pagedEpisodeIds: Array<string> = [];
+  // The paging of each episode opened, as its create's chain runs it.
+  let pagings: Array<Promise<void>> = [];
+  // The alerts marked as waiting, or no longer: "<alert>:<its group's key>".
+  let waitMarks: Array<string> = [];
+  // The rule's open episode, as the next alert of its group finds it.
+  let openEpisodeId: ObjectID | null = null;
+
+  function severityById(severityId: string | null): Severity | undefined {
+    return SEVERITIES.find((severity: Severity): boolean => {
+      return severity.id.toString() === severityId;
+    });
+  }
+
+  function asSeverity(severity: Severity): AlertSeverity {
+    const model: AlertSeverity = new AlertSeverity(severity.id);
+    model.name = severity.name;
+    model.order = severity.order;
+    return model;
+  }
+
+  // An alert as the rule reads it: with its monitor's and severity's names.
+  function newAlert(shape: AlertShape): Alert {
+    const alert: Alert = new Alert(shape.id);
+    alert.projectId = PROJECT_ID;
+    alert.title = shape.title;
+    alert.description = shape.description;
+    alert.isPrivate = shape.isPrivate === true;
+    alert.alertSeverityId = shape.severity.id;
+    alert.alertSeverity = asSeverity(shape.severity);
+
+    const monitor: Monitor = new Monitor();
+    monitor.name = shape.monitorName;
+    alert.monitor = monitor;
+
+    return alert;
+  }
+
+  // The rule: it waits for `count` alerts, named as its templates say.
+  function newRule(data: {
+    count: number;
+    hasTemplates: boolean;
+  }): AlertGroupingRule {
+    const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
+    rule.name = RULE_NAME;
+    rule.suppressAlertNotifications = true;
+    rule.enableMinimumAlertCount = true;
+    rule.minimumAlertCount = data.count;
+
+    if (data.hasTemplates) {
+      rule.episodeTitleTemplate = TITLE_TEMPLATE;
+      rule.episodeDescriptionTemplate = DESCRIPTION_TEMPLATE;
+    }
+
+    return rule;
+  }
+
+  // The ids a read asks for (QueryHelper.any).
+  function idsIn(condition: unknown): Set<string> {
+    return new Set<string>(
+      Object.values(
+        (condition as FindOperator<unknown>).objectLiteralParameters || {},
+      )
+        .flat()
+        .map((id: unknown): string => {
+          return String(id);
+        }),
+    );
+  }
+
+  function nameOf(stored: StoredEpisode): EpisodeName {
+    return {
+      title: stored.title,
+      description: stored.description,
+      titleTemplate: stored.titleTemplate,
+      descriptionTemplate: stored.descriptionTemplate,
+      severity: severityById(stored.alertSeverityId)?.name || null,
+    };
+  }
+
+  // The one episode grouping opened.
+  function openedEpisode(): StoredEpisode {
+    expect(openedEpisodeIds).toHaveLength(1);
+    return episodes.get(openedEpisodeIds[0]!)!;
+  }
+
+  function alertIdsOf(...shapes: Array<AlertShape>): Array<string> {
+    return shapes.map((shape: AlertShape): string => {
+      return shape.id.toString();
+    });
+  }
+
+  // An episode as a read gives it: an empty column is null.
+  function asRead(episodeId: string, stored: StoredEpisode): AlertEpisode {
+    const episode: AlertEpisode = new AlertEpisode(new ObjectID(episodeId));
+    episode.projectId = PROJECT_ID;
+    episode.alertGroupingRuleId = RULE_ID;
+    episode.title = stored.title;
+    episode.description = stored.description as string;
+    episode.titleTemplate = stored.titleTemplate as string;
+    episode.descriptionTemplate = stored.descriptionTemplate as string;
+    episode.alertCount = stored.alertCount;
+
+    const severity: Severity | undefined = severityById(stored.alertSeverityId);
+
+    if (severity) {
+      episode.alertSeverityId = severity.id;
+      episode.alertSeverity = asSeverity(severity);
+    }
+
+    episode.onCallDutyPolicies = [new OnCallDutyPolicy(POLICY_ID)];
+
+    return episode;
+  }
+
+  // An empty column, as the database stores one: null.
+  function storedText(value: unknown): string | null {
+    return value === null || value === undefined ? null : String(value);
+  }
+
+  // The columns a write gives an episode, as the database stores them.
+  function write(stored: StoredEpisode, data: Record<string, unknown>): void {
+    for (const [column, value] of Object.entries(data)) {
+      if (column === "title") {
+        stored.title = String(value);
+      } else if (column === "description") {
+        stored.description = storedText(value);
+      } else if (column === "titleTemplate") {
+        stored.titleTemplate = storedText(value);
+      } else if (column === "descriptionTemplate") {
+        stored.descriptionTemplate = storedText(value);
+      } else if (column === "alertSeverityId") {
+        stored.alertSeverityId = storedText(value);
+      }
+    }
+  }
+
+  /*
+   * A new episode's on-call policies, paged as its create's chain pages
+   * them, beside the rule that opened it: nothing waits for it. Stopped once
+   * their start is claimed (below).
+   */
+  function pageAsItsCreateDoes(episodeId: ObjectID): Promise<void> {
+    const episode: AlertEpisode = new AlertEpisode(episodeId);
+    episode.projectId = PROJECT_ID;
+    episode.alertGroupingRuleId = RULE_ID;
+
+    return (
+      AlertEpisodeService as unknown as {
+        executeEpisodeOnCallDutyPoliciesAsync: (
+          episode: AlertEpisode,
+          stage: StartingStage,
+        ) => Promise<void>;
+      }
+    )
+      .executeEpisodeOnCallDutyPoliciesAsync(episode, StartingStage.Open)
+      .catch((error: Error): void => {
+        expect(error.message).toBe(STOPPED_AT_ITS_PAGES);
+      });
+  }
+
+  /*
+   * The engine, its reads and writes of the episode and its members stood
+   * in by a database in memory, with locks that exclude as Valkey's do. The
+   * project's one rule matches every alert and waits for `rule`'s count;
+   * `waiting` waited for it, oldest first, and `takenMeanwhile` were put in
+   * another episode after the rule read them. `addedOnItsOwn` is put in the
+   * new episode on its own as the rule adds the alert being grouped, its
+   * own create counting it and raising the episode's severity to its own
+   * when that is the more severe (#13623). The member's create answers as
+   * its hook does in a project that allows an alert in only one episode,
+   * and a new episode's on-call policies page, as its create's chain pages
+   * them, beside the rule that opened it.
+   */
+  function standInWorld(data: {
+    rule: AlertGroupingRule;
+    waiting: Array<AlertShape>;
+    takenMeanwhile: Array<AlertShape>;
+    addedOnItsOwn?: AlertShape | undefined;
+  }): void {
+    episodes = new Map();
+    openedEpisodeIds = [];
+    pagingReads = [];
+    pagedEpisodeIds = [];
+    pagings = [];
+    waitMarks = [];
+    openEpisodeId = null;
+
+    new InMemoryLocks().install();
+
+    if (data.takenMeanwhile.length > 0) {
+      episodes.set(OTHER_EPISODE_ID.toString(), {
+        alertIds: new Set<string>(alertIdsOf(...data.takenMeanwhile)),
+        title: "Another episode",
+        description: null,
+        titleTemplate: null,
+        descriptionTemplate: null,
+        alertSeverityId: null,
+        alertCount: data.takenMeanwhile.length,
+      });
+    }
+
+    jest
+      .spyOn(RuleSetCache, "findEnabledRules")
+      .mockResolvedValue([data.rule] as never);
+    jest
+      .spyOn(AlertEpisodeMemberService, "findHoldingEpisodeId")
+      .mockResolvedValue(null);
+    jest
+      .spyOn(alertEngine, "findMatchingActiveEpisode")
+      .mockImplementation((async (): Promise<AlertEpisode | null> => {
+        return openEpisodeId ? new AlertEpisode(openEpisodeId) : null;
+      }) as never);
+    jest.spyOn(alertEngine, "readEpisodeOpenState").mockImplementation((async (
+      _projectId: ObjectID,
+      episodeId: ObjectID,
+    ): Promise<EpisodeOpenState> => {
+      return episodes.has(episodeId.toString())
+        ? EpisodeOpenState.Open
+        : EpisodeOpenState.Missing;
+    }) as never);
+    // The ones that waited, newest first, as the rule reads them.
+    jest
+      .spyOn(alertEngine, "findAlertsWaitingForEpisode")
+      .mockImplementation((async (): Promise<Array<Alert>> => {
+        return [...data.waiting].reverse().map(newAlert);
+      }) as never);
+    jest.spyOn(alertEngine, "waitForEpisode").mockImplementation((async (
+      alert: Alert,
+      groupingWaitKey: string | null,
+    ): Promise<void> => {
+      waitMarks.push(`${alert.id?.toString()}:${groupingWaitKey}`);
+    }) as never);
+    jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(true);
+    jest
+      .spyOn(WaitingRunsOnRecordChange, "startForAlertEpisode")
+      .mockResolvedValue(0);
+
+    // A new episode, as its create writes it, paged by its create's chain.
+    jest
+      .spyOn(AlertEpisodeService, "create")
+      .mockImplementation(
+        async (createBy: CreateBy<AlertEpisode>): Promise<AlertEpisode> => {
+          const episode: AlertEpisode = createBy.data;
+          const episodeId: string = episode.id!.toString();
+
+          episodes.set(episodeId, {
+            alertIds: new Set<string>(),
+            title: episode.title!,
+            description: storedText(episode.description),
+            titleTemplate: storedText(episode.titleTemplate),
+            descriptionTemplate: storedText(episode.descriptionTemplate),
+            alertSeverityId: storedText(episode.alertSeverityId),
+            alertCount: 0,
+          });
+          openedEpisodeIds.push(episodeId);
+          pagings.push(pageAsItsCreateDoes(episode.id!));
+
+          return episode;
+        },
+      );
+
+    /*
+     * A membership created as the member's hook lets one be: not of an
+     * episode the alert is in already, nor - in a project that allows an
+     * alert in only one - of any other episode once it is in one.
+     */
+    jest
+      .spyOn(AlertEpisodeMemberService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<AlertEpisodeMember>,
+        ): Promise<AlertEpisodeMember> => {
+          const alertId: string = createBy.data.alertId!.toString();
+          const episode: StoredEpisode | undefined = episodes.get(
+            createBy.data.alertEpisodeId!.toString(),
+          );
+
+          if (!episode) {
+            throw new Error("The episode is gone.");
+          }
+
+          if (episode.alertIds.has(alertId)) {
+            throw new BadDataException(ALERT_ALREADY_IN_EPISODE_MESSAGE);
+          }
+
+          for (const other of episodes.values()) {
+            if (other.alertIds.has(alertId)) {
+              throw new RecordInAnotherEpisodeException(
+                "This alert is in another episode already.",
+              );
+            }
+          }
+
+          episode.alertIds.add(alertId);
+
+          const episodeId: ObjectID = createBy.data.alertEpisodeId!;
+
+          /*
+           * Put in it on its own as the rule adds the alert being grouped:
+           * its own create counts it and raises the episode's severity to
+           * its own, when that is the more severe (#13623).
+           */
+          if (
+            data.addedOnItsOwn &&
+            alertId === NEWEST.id.toString() &&
+            openedEpisodeIds.includes(episodeId.toString())
+          ) {
+            episode.alertIds.add(data.addedOnItsOwn.id.toString());
+
+            await AlertEpisodeService.countAlertsAdded({
+              episodeId: episodeId,
+              added: 1,
+            });
+            await AlertEpisodeService.updateEpisodeSeverity({
+              episodeId: episodeId,
+              severityId: data.addedOnItsOwn.severity.id,
+              onlyIfHigher: true,
+            });
+          }
+
+          return createBy.data;
+        },
+      );
+
+    // Whether an episode holds any alert, as one read of its members says.
+    jest
+      .spyOn(AlertEpisodeMemberService, "findOneBy")
+      .mockImplementation(
+        async (
+          read: FindOneBy<AlertEpisodeMember>,
+        ): Promise<AlertEpisodeMember | null> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["alertEpisodeId"]),
+          );
+
+          return episode && episode.alertIds.size > 0
+            ? new AlertEpisodeMember()
+            : null;
+        },
+      );
+
+    // The alerts an episode holds, as its member rows say.
+    jest
+      .spyOn(AlertEpisodeMemberService, "findBy")
+      .mockImplementation(
+        async (
+          read: FindBy<AlertEpisodeMember>,
+        ): Promise<Array<AlertEpisodeMember>> => {
+          const episode: StoredEpisode | undefined = episodes.get(
+            String((read.query as JSONObject)["alertEpisodeId"]),
+          );
+
+          return [...(episode?.alertIds || [])].map(
+            (alertId: string): AlertEpisodeMember => {
+              const member: AlertEpisodeMember = new AlertEpisodeMember();
+              member.alertId = new ObjectID(alertId);
+              return member;
+            },
+          );
+        },
+      );
+
+    jest
+      .spyOn(AlertEpisodeService, "deleteOneById")
+      .mockImplementation(
+        async (deleteBy: { id: ObjectID }): Promise<number> => {
+          return episodes.delete(deleteBy.id.toString()) ? 1 : 0;
+        },
+      );
+
+    // An episode read: by its paging, under its membership lock, or by a write.
+    jest
+      .spyOn(AlertEpisodeService, "findOneById")
+      .mockImplementation(
+        async (
+          read: FindOneByID<AlertEpisode>,
+        ): Promise<AlertEpisode | null> => {
+          const episodeId: string = read.id.toString();
+          const stored: StoredEpisode | undefined = episodes.get(episodeId);
+
+          if (!stored) {
+            return null;
+          }
+
+          if ((read.select as JSONObject | undefined)?.["onCallDutyPolicies"]) {
+            pagingReads.push({ episodeId: episodeId, ...nameOf(stored) });
+          }
+
+          return asRead(episodeId, stored);
+        },
+      );
+
+    jest
+      .spyOn(AlertEpisodeService, "updateOneById")
+      .mockImplementation(
+        async (update: UpdateByID<AlertEpisode>): Promise<number> => {
+          const stored: StoredEpisode | undefined = episodes.get(
+            update.id.toString(),
+          );
+
+          if (!stored) {
+            return 0;
+          }
+
+          write(stored, update.data as Record<string, unknown>);
+          return 1;
+        },
+      );
+
+    // Its count, up by as many as were added (countAlertsAdded).
+    jest
+      .spyOn(
+        AlertEpisodeService,
+        "atomicAddToColumnsByIdAndGetValuesWithoutHooks",
+      )
+      .mockImplementation((async (input: {
+        id: ObjectID;
+        add: { alertCount?: number };
+      }): Promise<{ alertCount: number } | null> => {
+        const stored: StoredEpisode | undefined = episodes.get(
+          input.id.toString(),
+        );
+
+        if (!stored) {
+          return null;
+        }
+
+        stored.alertCount += input.add.alertCount || 0;
+        return { alertCount: stored.alertCount };
+      }) as never);
+
+    // Its title and description, written again while its count holds.
+    jest
+      .spyOn(AlertEpisodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockImplementation((async (input: {
+        id: ObjectID;
+        data: Record<string, unknown>;
+        expectedData: { alertCount?: number };
+      }): Promise<boolean> => {
+        const stored: StoredEpisode | undefined = episodes.get(
+          input.id.toString(),
+        );
+
+        if (!stored || stored.alertCount !== input.expectedData.alertCount) {
+          return false;
+        }
+
+        write(stored, input.data);
+        return true;
+      }) as never);
+
+    // The alerts added, with their severities, for the most severe of them.
+    jest
+      .spyOn(AlertService, "findBy")
+      .mockImplementation(
+        async (read: FindBy<Alert>): Promise<Array<Alert>> => {
+          const ids: Set<string> = idsIn((read.query as JSONObject)["_id"]);
+
+          return ALERTS.filter((shape: AlertShape): boolean => {
+            return ids.has(shape.id.toString());
+          }).map(newAlert);
+        },
+      );
+    jest
+      .spyOn(AlertSeverityService, "findBy")
+      .mockImplementation(
+        async (read: FindBy<AlertSeverity>): Promise<Array<AlertSeverity>> => {
+          const ids: Set<string> = idsIn((read.query as JSONObject)["_id"]);
+
+          return SEVERITIES.filter((severity: Severity): boolean => {
+            return ids.has(severity.id.toString());
+          }).map(asSeverity);
+        },
+      );
+    jest
+      .spyOn(AlertSeverityService, "findOneById")
+      .mockImplementation(
+        async (
+          read: FindOneByID<AlertSeverity>,
+        ): Promise<AlertSeverity | null> => {
+          const severity: Severity | undefined = severityById(
+            read.id.toString(),
+          );
+
+          return severity ? asSeverity(severity) : null;
+        },
+      );
+
+    // An episode's pages start once their start is claimed: counted there.
+    jest
+      .spyOn(OnCallPoliciesStart, "claim")
+      .mockImplementation(
+        async (claim: {
+          record: OnCallPoliciesStartRecord;
+        }): Promise<OnCallPoliciesStarted> => {
+          pagedEpisodeIds.push(
+            String(
+              (claim.record as { triggeredByAlertEpisodeId: ObjectID })
+                .triggeredByAlertEpisodeId,
+            ),
+          );
+
+          throw new Error(STOPPED_AT_ITS_PAGES);
+        },
+      );
+  }
+
+  // The alert grouped as its create groups it, and the episodes it opened paged.
+  async function group(shape: AlertShape): Promise<GroupingResult> {
+    const result: GroupingResult =
+      await AlertGroupingEngineService.processAlert(newAlert(shape));
+
+    await Promise.all(pagings);
+
+    return result;
+  }
+
+  // The rule waits for 3, and the oldest that waited went into another episode.
+  function standInOldestTaken(
+    older: AlertShape = OLDER,
+    hasTemplates: boolean = true,
+  ): void {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: hasTemplates }),
+      waiting: [OLDEST, older],
+      takenMeanwhile: [OLDEST],
+    });
+  }
+
+  // Named after the alert that waited after the oldest; as severe as NEWEST.
+  const NAMED_AFTER_OLDER: EpisodeName = {
+    title: "Checkout is slow on checkout-web (alerts: 2)",
+    description: "Checkout answers in 9 s - Minor",
+    titleTemplate: "Checkout is slow on checkout-web (alerts: {{alertCount}})",
+    descriptionTemplate: "Checkout answers in 9 s - Minor",
+    severity: "Major",
+  };
+
+  test("REGRESSION: the oldest alert that waited went into another episode meanwhile: the episode is named after the oldest that joined, and is as severe as the most severe of them", async () => {
+    standInOldestTaken();
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({
+      grouped: true,
+      isNewEpisode: true,
+      suppressAlertNotifications: true,
+    });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(alertIdsOf(OLDER, NEWEST));
+    // Neither "Checkout is down on checkout-api" nor Critical: OLDEST is not in it.
+    expect(nameOf(episode)).toEqual(NAMED_AFTER_OLDER);
+  });
+
+  test("REGRESSION: its paging, which runs beside the rule, reads it named after, and as severe as, the alerts that joined it", async () => {
+    standInOldestTaken();
+
+    await group(NEWEST);
+
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...NAMED_AFTER_OLDER },
+    ]);
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  test("REGRESSION: it keeps that name as more alerts join it, and its severity rises only for them", async () => {
+    standInOldestTaken();
+
+    await group(NEWEST);
+
+    openEpisodeId = new ObjectID(openedEpisodeIds[0]!);
+
+    const joined: GroupingResult = await group(LATER);
+
+    expect(joined).toMatchObject({
+      grouped: true,
+      isNewEpisode: false,
+      episodeId: openEpisodeId,
+    });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(alertIdsOf(OLDER, NEWEST, LATER));
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (alerts: 3)",
+    });
+  });
+
+  test("REGRESSION: the first alert that joined is private: the episode reads 'Private alert' where its title and description would be", async () => {
+    standInOldestTaken({ ...OLDER, isPrivate: true });
+
+    await group(NEWEST);
+
+    expect(nameOf(openedEpisode())).toEqual({
+      title: "Private alert on checkout-web (alerts: 2)",
+      description: "Private alert - Minor",
+      titleTemplate: "Private alert on checkout-web (alerts: {{alertCount}})",
+      descriptionTemplate: "Private alert - Minor",
+      severity: "Major",
+    });
+  });
+
+  test("REGRESSION: a rule with no templates: the episode is named after the monitor of the first alert that joined, and has no description", async () => {
+    standInOldestTaken(OLDER, false);
+
+    await group(NEWEST);
+
+    expect(nameOf(openedEpisode())).toEqual({
+      title: "checkout-web",
+      description: null,
+      titleTemplate: null,
+      descriptionTemplate: null,
+      severity: "Major",
+    });
+  });
+
+  /*
+   * FEWER JOINED THAN THE RULE WAITS FOR: IT STAYS OPEN WITH THEM (#13624).
+   * The count was met when the rule looked, by alerts that are all still
+   * ongoing; the ones put elsewhere are in another episode, not over. The
+   * episode is not taken out again - only one that holds no alert is
+   * (#13596) - and the alerts in it do not go back to waiting.
+   */
+  test("REGRESSION: fewer alerts joined than the rule waits for - the others went into another episode meanwhile: the episode stays open with them, named after the first, and as severe as theirs", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST, OLDER],
+    });
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({
+      grouped: true,
+      isNewEpisode: true,
+      suppressAlertNotifications: true,
+    });
+    expect(result.isWaitingForMore).toBeUndefined();
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(alertIdsOf(NEWEST));
+    expect(nameOf(episode)).toEqual({
+      title: "Checkout is flaky on checkout-worker (alerts: 1)",
+      description: "Checkout fails one request in ten - Major",
+      titleTemplate:
+        "Checkout is flaky on checkout-worker (alerts: {{alertCount}})",
+      descriptionTemplate: "Checkout fails one request in ten - Major",
+      severity: "Major",
+    });
+
+    // Nothing goes back to waiting, and it pages, once.
+    expect(waitMarks).toEqual([]);
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+  });
+
+  /*
+   * AN ALERT PUT IN THE NEW EPISODE ON ITS OWN MEANWHILE KEEPS THE SEVERITY
+   * ITS ADD RAISED IT TO (#13623, #13624). A data alert joins its cause's
+   * episode on its own (DataAlertCause) - here, as the rule fills the
+   * episode it opened - and its own create raises the episode to its
+   * severity. The episode is named after the first alert the rule added,
+   * and its severity is the most severe of all the alerts it holds: never
+   * lowered below one in it.
+   */
+  test("REGRESSION: an alert put in the new episode on its own as the rule filled it keeps the severity its add raised it to, and the episode is named after the first alert the rule added", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwn: CONSEQUENCE,
+    });
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.alertIds]).toEqual(
+      alertIdsOf(OLDER, NEWEST, CONSEQUENCE),
+    );
+    // Critical for the data alert in it, though OLDEST - also Critical - is not.
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (alerts: 3)",
+      severity: "Critical",
+    });
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
+  });
+
+  interface OpenedAsBefore {
+    name: string;
+    waiting: Array<AlertShape>;
+    takenMeanwhile: Array<AlertShape>;
+    alertIds: Array<string>;
+    title: string;
+    severity: string;
+  }
+
+  /*
+   * THE OLDEST THAT WAITED JOINED: THE EPISODE IS OPENED AS BEFORE. Named
+   * after it, and as severe as the most severe of those that joined - the
+   * adds raise it when one is more severe - and nothing else writes it.
+   */
+  const OPENED_AS_BEFORE: Array<OpenedAsBefore> = [
+    {
+      name: "every one that waited joined",
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [],
+      alertIds: alertIdsOf(OLDEST, OLDER, NEWEST),
+      title: "Checkout is down on checkout-api (alerts: 3)",
+      severity: "Critical",
+    },
+    {
+      name: "one that waited after it went into another episode",
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDER],
+      alertIds: alertIdsOf(OLDEST, NEWEST),
+      title: "Checkout is down on checkout-api (alerts: 2)",
+      severity: "Critical",
+    },
+    {
+      name: "a more severe alert joined it, and raised it",
+      waiting: [OLDER],
+      takenMeanwhile: [],
+      alertIds: alertIdsOf(OLDER, NEWEST),
+      title: "Checkout is slow on checkout-web (alerts: 2)",
+      severity: "Major",
+    },
+  ];
+
+  test.each(OPENED_AS_BEFORE)(
+    "the oldest alert that waited joined - $name: the episode is opened as before",
+    async (opened: OpenedAsBefore) => {
+      standInWorld({
+        rule: newRule({
+          count: opened.waiting.length + 1,
+          hasTemplates: true,
+        }),
+        waiting: opened.waiting,
+        takenMeanwhile: opened.takenMeanwhile,
+      });
+
+      const result: GroupingResult = await group(NEWEST);
+
+      expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+      const episode: StoredEpisode = openedEpisode();
+
+      expect([...episode.alertIds]).toEqual(opened.alertIds);
+      expect(episode.title).toBe(opened.title);
+      expect(nameOf(episode).severity).toBe(opened.severity);
+      expect(pagingReads).toEqual([
+        { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+      ]);
+
+      // Only a raise writes it again: nothing names it anew.
+      for (const call of jest.mocked(AlertEpisodeService.updateOneById).mock
+        .calls) {
+        expect(Object.keys(call[0].data)).toEqual(["alertSeverityId"]);
+      }
+    },
+  );
+
+  test("a name that cannot be written again is logged, and grouping goes on: the episode keeps the name it was opened with, and pages", async () => {
+    standInOldestTaken();
+    jest
+      .mocked(AlertEpisodeService.updateOneById)
+      .mockRejectedValue(new Error("The database is gone"));
+    jest.mocked(logger.error).mockClear();
+
+    const result: GroupingResult = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+    expect(openedEpisode().title).toBe(
+      "Checkout is down on checkout-api (alerts: 2)",
+    );
+    expect(pagedEpisodeIds).toEqual(openedEpisodeIds);
+    expect(
+      jest
+        .mocked(logger.error)
+        .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+          return String(call[0]);
+        }),
+    ).toContain(
+      `Error naming episode ${openedEpisodeIds[0]} after the alerts that joined it, rather than alert ${OLDEST.id.toString()}, which went into another episode: Error: The database is gone`,
+    );
   });
 });

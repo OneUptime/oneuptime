@@ -124,34 +124,41 @@ function withProject<T extends DatabaseBaseModel>(
   return model;
 }
 
+// A service as isUsableInProject reads it: one record, by id, in a project.
+interface ReadsOneRecord {
+  findOneBy(findBy: {
+    query: { _id?: unknown; projectId?: unknown };
+  }): Promise<DatabaseBaseModel | null>;
+}
+
 /*
  * isUsableInProject reads `{ _id, projectId }` with findOneBy. Answer it the
  * way Postgres would from these rows: a record from another project, or one
  * that is not there, is not found.
  */
 function registerRecords(
-  service: { findOneBy: unknown },
+  service: ReadsOneRecord,
   records: Array<DatabaseBaseModel>,
-): jest.Mock {
-  const findOneBy: jest.Mock = jest.fn(async (findBy: unknown) => {
-    const query: { _id?: unknown; projectId?: unknown } = (
-      findBy as { query: { _id?: unknown; projectId?: unknown } }
-    ).query;
+): jest.Mock<ReadsOneRecord["findOneBy"]> {
+  const findOneBy: jest.Mock<ReadsOneRecord["findOneBy"]> = jest.fn(
+    async (findBy: {
+      query: { _id?: unknown; projectId?: unknown };
+    }): Promise<DatabaseBaseModel | null> => {
+      const query: { _id?: unknown; projectId?: unknown } = findBy.query;
 
-    return (
-      records.find((record: DatabaseBaseModel) => {
-        return (
-          record._id === String(query._id).toLowerCase() &&
-          record.getValue<ObjectID>("projectId")?.toString() ===
-            String(query.projectId)
-        );
-      }) || null
-    );
-  }) as unknown as jest.Mock;
+      return (
+        records.find((record: DatabaseBaseModel) => {
+          return (
+            record._id === String(query._id).toLowerCase() &&
+            record.getValue<ObjectID>("projectId")?.toString() ===
+              String(query.projectId)
+          );
+        }) || null
+      );
+    },
+  );
 
-  jest
-    .spyOn(service as never, "findOneBy" as never)
-    .mockImplementation(findOneBy as never);
+  jest.spyOn(service, "findOneBy").mockImplementation(findOneBy);
 
   return findOneBy;
 }
@@ -177,8 +184,8 @@ async function openIncident(instance: MonitorCriteriaInstance): Promise<void> {
 
 describe("MonitorIncident drops criteria references the project cannot use", () => {
   let createdIncidents: Array<Incident> = [];
-  let policyLookup: jest.Mock;
-  let labelLookup: jest.Mock;
+  let policyLookup: jest.Mock<ReadsOneRecord["findOneBy"]>;
+  let labelLookup: jest.Mock<ReadsOneRecord["findOneBy"]>;
 
   beforeEach(() => {
     /*

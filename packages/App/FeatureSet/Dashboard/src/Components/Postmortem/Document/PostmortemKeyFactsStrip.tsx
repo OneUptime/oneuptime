@@ -7,6 +7,7 @@ import { getEventDurationText } from "../../../Utils/EventDuration";
 import { getNotYetInStateText } from "../../../Utils/EventOverview";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
+import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
@@ -25,7 +26,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  * and how long it lasted - read off its state timeline as its overview reads
  * them, so the two never disagree, and never typed by anyone. Time to
  * acknowledge and to resolve count to the first such state; the duration
- * runs to the incident's resolution, or on while it is open.
+ * runs to the incident's resolution, or on while it is open. The postmortem
+ * printed or saved as a PDF has the same facts at its top (#13585).
  */
 
 export const STARTED: string = translationKey("Started");
@@ -38,23 +40,42 @@ export interface ComponentProps {
   now?: Date | undefined;
 }
 
-const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
-  props: ComponentProps,
-): ReactElement => {
-  const translator: Translator = useTranslator();
-  const incident: PostmortemIncidentFacts["incident"] = props.facts.incident;
+/*
+ * A fact as it is shown: its name, to look up in the reader's words; its
+ * value in words, empty while it is not known; and, for the severity, its
+ * colour.
+ */
+export interface ShownPostmortemKeyFact {
+  id: string;
+  label: string;
+  text: string;
+  color?: Color | undefined;
+}
+
+// The facts shown, in order.
+export const getShownPostmortemKeyFacts: (data: {
+  facts: PostmortemIncidentFacts;
+  translator: Translator;
+  now?: Date | undefined;
+}) => Array<ShownPostmortemKeyFact> = (data: {
+  facts: PostmortemIncidentFacts;
+  translator: Translator;
+  now?: Date | undefined;
+}): Array<ShownPostmortemKeyFact> => {
+  const translator: Translator = data.translator;
+  const incident: PostmortemIncidentFacts["incident"] = data.facts.incident;
 
   const acknowledgedStateIds: Array<string> =
     AcknowledgedStateUtil.getAcknowledgedUnresolvedStateIds({
       list: StateListType.IncidentState,
-      states: props.facts.states,
+      states: data.facts.states,
     }).map((id: ObjectID): string => {
       return id.toString();
     });
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
       list: StateListType.IncidentState,
-      states: props.facts.states,
+      states: data.facts.states,
     },
   ).map((id: ObjectID): string => {
     return id.toString();
@@ -62,7 +83,7 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
 
   const keyFacts: PostmortemKeyFacts = getPostmortemKeyFacts({
     declaredAt: incident?.declaredAt || incident?.createdAt,
-    timelines: props.facts.timelines.map((timeline: IncidentStateTimeline) => {
+    timelines: data.facts.timelines.map((timeline: IncidentStateTimeline) => {
       return {
         stateId: timeline.incidentStateId?.toString(),
         startsAt: timeline.startsAt,
@@ -75,16 +96,16 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
   const acknowledgedState: IncidentState | null =
     AcknowledgedStateUtil.getAcknowledgedState({
       list: StateListType.IncidentState,
-      states: props.facts.states,
+      states: data.facts.states,
     });
   const resolvedState: IncidentState | null =
     ResolvedStateUtil.getResolvedState({
       list: StateListType.IncidentState,
-      states: props.facts.states,
+      states: data.facts.states,
     });
 
   const start: Date | undefined = keyFacts.startedAt;
-  const now: Date = props.now || OneUptimeDate.getCurrentDate();
+  const now: Date = data.now || OneUptimeDate.getCurrentDate();
 
   const timeTo: (until: Date | undefined, stateName: string) => string = (
     until: Date | undefined,
@@ -105,35 +126,24 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
     return getEventDurationText(start, until);
   };
 
-  const facts: Array<{
-    label: string;
-    value: ReactElement | string;
-    id: string;
-  }> = [
+  const facts: Array<ShownPostmortemKeyFact> = [
     {
       id: "severity",
       label: "Severity",
-      value: incident?.incidentSeverity?.name ? (
-        <Pill
-          text={incident.incidentSeverity.name}
-          isUserContent={true}
-          color={incident.incidentSeverity.color}
-        />
-      ) : (
-        ""
-      ),
+      text: incident?.incidentSeverity?.name || "",
+      color: incident?.incidentSeverity?.color,
     },
     {
       id: "started",
       label: STARTED,
-      value: start
+      text: start
         ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(start)
         : "",
     },
     {
       id: "time-to-acknowledge",
       label: "Time to acknowledge",
-      value: timeTo(
+      text: timeTo(
         keyFacts.acknowledgedAt,
         acknowledgedState?.name || "Acknowledged",
       ),
@@ -141,12 +151,12 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
     {
       id: "time-to-resolve",
       label: "Time to resolve",
-      value: timeTo(keyFacts.resolvedAt, resolvedState?.name || "Resolved"),
+      text: timeTo(keyFacts.resolvedAt, resolvedState?.name || "Resolved"),
     },
     {
       id: "duration",
       label: LASTED,
-      value: start
+      text: start
         ? keyFacts.durationEndsAt
           ? getEventDurationText(start, keyFacts.durationEndsAt)
           : translator.translateTemplate(ONGOING, {
@@ -167,15 +177,21 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
       !keyFacts.durationEndsAt ||
       keyFacts.durationEndsAt.getTime() !== keyFacts.resolvedAt.getTime(),
   );
-  const shown: Array<{
-    label: string;
-    value: ReactElement | string;
-    id: string;
-  }> = facts.filter(
-    (fact: { label: string; value: ReactElement | string; id: string }) => {
-      return fact.id !== "duration" || isLastedItsOwn;
-    },
-  );
+
+  return facts.filter((fact: ShownPostmortemKeyFact): boolean => {
+    return fact.id !== "duration" || isLastedItsOwn;
+  });
+};
+
+const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const shown: Array<ShownPostmortemKeyFact> = getShownPostmortemKeyFacts({
+    facts: props.facts,
+    translator: translator,
+    now: props.now,
+  });
 
   /*
    * One quiet line under where the postmortem stands: each fact its name
@@ -186,34 +202,34 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
       className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm"
       data-testid="postmortem-key-facts"
     >
-      {shown.map(
-        (fact: {
-          label: string;
-          value: ReactElement | string;
-          id: string;
-        }): ReactElement => {
-          return (
-            <div
-              key={fact.id}
-              className="flex min-w-0 items-center gap-2"
-              data-testid={`postmortem-fact-${fact.id}`}
-            >
-              <dt className="text-gray-500">
-                {translator.translateText(fact.label)}
-              </dt>
-              <dd className="font-medium text-gray-900">
-                {!props.facts.hasLoaded ? (
-                  <InlineValueSkeleton />
-                ) : fact.value === "" ? (
-                  <EmptyValue />
-                ) : (
-                  fact.value
-                )}
-              </dd>
-            </div>
-          );
-        },
-      )}
+      {shown.map((fact: ShownPostmortemKeyFact): ReactElement => {
+        return (
+          <div
+            key={fact.id}
+            className="flex min-w-0 items-center gap-2"
+            data-testid={`postmortem-fact-${fact.id}`}
+          >
+            <dt className="text-gray-500">
+              {translator.translateText(fact.label)}
+            </dt>
+            <dd className="font-medium text-gray-900">
+              {!props.facts.hasLoaded ? (
+                <InlineValueSkeleton />
+              ) : fact.text === "" ? (
+                <EmptyValue />
+              ) : fact.id === "severity" ? (
+                <Pill
+                  text={fact.text}
+                  isUserContent={true}
+                  color={fact.color}
+                />
+              ) : (
+                fact.text
+              )}
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
 };

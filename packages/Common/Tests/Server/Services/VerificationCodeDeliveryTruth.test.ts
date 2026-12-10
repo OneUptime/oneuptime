@@ -239,9 +239,18 @@ function serverTwilioAccount(isSetUp: boolean): GlobalConfig | null {
   return config;
 }
 
-let senderMock: jest.SpyInstance;
-let updateMock: jest.SpyInstance;
-let deleteMock: jest.SpyInstance;
+/*
+ * A channel's sender and its service's writes, by name, as these cases stand
+ * them in: the sender answers as Twilio or Meta did, a write with its count.
+ */
+type Sender = (
+  ...args: Array<unknown>
+) => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
+type Write = (...args: Array<unknown>) => Promise<number>;
+
+let senderMock: jest.Spied<Sender>;
+let updateMock: jest.Spied<Write>;
+let deleteMock: jest.Spied<Write>;
 
 function stubChannel(
   channel: ChannelUnderTest,
@@ -253,10 +262,12 @@ function stubChannel(
     row?: DatabaseBaseModel | null;
   } = {},
 ): void {
-  senderMock = getJestSpyOn(
-    channel.sender.owner,
-    channel.sender.method,
-  ).mockResolvedValue(options.answer || SENT);
+  senderMock = jest
+    .spyOn(
+      channel.sender.owner as Record<string, Sender>,
+      channel.sender.method,
+    )
+    .mockResolvedValue(options.answer || SENT);
 
   getJestSpyOn(ProjectService, "findOneById").mockResolvedValue(
     projectWith(
@@ -275,12 +286,12 @@ function stubChannel(
     serverTwilioAccount(options.serverTwilio !== false),
   );
 
-  updateMock = getJestSpyOn(channel.service, "updateOneById").mockResolvedValue(
-    1,
-  );
-  deleteMock = getJestSpyOn(channel.service, "deleteOneById").mockResolvedValue(
-    1,
-  );
+  updateMock = jest
+    .spyOn(channel.service as Record<string, Write>, "updateOneById")
+    .mockResolvedValue(1);
+  deleteMock = jest
+    .spyOn(channel.service as Record<string, Write>, "deleteOneById")
+    .mockResolvedValue(1);
 
   getJestSpyOn(channel.service, "findOneById").mockResolvedValue(
     options.row === undefined ? channel.build() : options.row,

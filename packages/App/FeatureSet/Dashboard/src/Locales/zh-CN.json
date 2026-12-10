@@ -69986,6 +69986,7 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "为 {{domain}} 上传的 SSL 证书将于 {{time}} 过期。请在此之前上传续期后的证书，否则表单 {{form}} 将无法再通过 HTTPS 在该域名上打开。",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 无法通过 HTTPS 打开仪表板 {{dashboard}}：为它上传的 SSL 证书已于 {{time}} 过期。请上传续期后的证书。",
   "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} 无法通过 HTTPS 打开表单 {{form}}：为它上传的 SSL 证书已于 {{time}} 过期。请上传续期后的证书。",
+  "Print or Save as PDF": "打印或另存为 PDF",
   "Android kiosks, POS terminals and handhelds deployed through a device manager.": "通过设备管理器部署的 Android 自助终端、POS 机和手持设备。",
   "It shows up under Hosts and Inventory as soon as the Android agent reports.": "Android 代理开始上报后，设备会立即显示在主机和资产清单中。",
   "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?": "正在使用 Esper、Intune、Workspace ONE 或 SOTI 管理设备群？",

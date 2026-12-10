@@ -74,6 +74,16 @@ const member: (
   };
 };
 
+/*
+ * The reads a hard delete makes, as DatabaseService declares them: private,
+ * and jest.spyOn names public methods only.
+ */
+interface HardDeleteReads {
+  _findBy: DatabaseService<IncidentInternalNote>["_findBy"];
+  readRowsShowingImages: DatabaseService<IncidentInternalNote>["readRowsShowingImages"];
+  readRowsDeletedWith: DatabaseService<IncidentInternalNote>["readRowsDeletedWith"];
+}
+
 describe("DatabaseService.hardDeleteBy under the record rule", () => {
   let service: DatabaseService<IncidentInternalNote>;
   let lookups: Array<Query<IncidentInternalNote>>;
@@ -91,18 +101,20 @@ describe("DatabaseService.hardDeleteBy under the record rule", () => {
     note.projectId = PROJECT_ID;
 
     // The rows the narrowed lookup finds: this one note.
-    jest.spyOn(service as never, "_findBy").mockImplementation((async (args: {
-      query: Query<IncidentInternalNote>;
-    }): Promise<Array<IncidentInternalNote>> => {
-      lookups.push(args.query);
-      return [note];
-    }) as never);
+    jest
+      .spyOn(service as unknown as HardDeleteReads, "_findBy")
+      .mockImplementation((async (args: {
+        query: Query<IncidentInternalNote>;
+      }): Promise<Array<IncidentInternalNote>> => {
+        lookups.push(args.query);
+        return [note];
+      }) as never);
 
     jest
-      .spyOn(service as never, "readRowsShowingImages")
+      .spyOn(service as unknown as HardDeleteReads, "readRowsShowingImages")
       .mockResolvedValue([note] as never);
     jest
-      .spyOn(service as never, "readRowsDeletedWith")
+      .spyOn(service as unknown as HardDeleteReads, "readRowsDeletedWith")
       .mockResolvedValue([] as never);
 
     jest.spyOn(service, "getRepository").mockReturnValue({

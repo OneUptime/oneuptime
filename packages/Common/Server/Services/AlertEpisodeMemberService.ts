@@ -821,9 +821,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * One of several alerts added together (EpisodeMembersBatch): the
-     * episode's count, its last-added time and its feed entry are written
-     * once, for all of them, by whoever is adding them. The alert's own side
-     * - its episode, its feed entry - is written here as always.
+     * episode's count, its last-added time, its feed entry and its severity
+     * are written once, for all of them, by whoever is adding them. The
+     * alert's own side - its episode, its feed entry - is written here as
+     * always.
      */
     const isAddedTogether: boolean = EpisodeMembersBatch.isAddedTogether({
       props: onCreate.createBy.props,
@@ -855,7 +856,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    // Get alert details for feed
+    // Get alert details for feed, and its severity for the episode's
     const alert: Alert | null = await AlertService.findOneById({
       id: createdItem.alertId,
       select: {
@@ -863,6 +864,7 @@ export class Service extends ProjectReferencesService<Model> {
         alertNumberWithPrefix: true,
         title: true,
         isPrivate: true,
+        alertSeverityId: true,
       },
       props: {
         isRoot: true,
@@ -903,6 +905,33 @@ export class Service extends ProjectReferencesService<Model> {
           leadWithAuthor: true,
         },
       });
+
+      /*
+       * The episode's severity raised to the alert's, when the alert's is
+       * the more severe (#13623): an alert added on its own - through the
+       * API, a workflow, Terraform, the MCP server - raises it as Add Alerts
+       * and a grouping rule's add do. Alerts added together leave it to
+       * whoever adds them, who raises it once, to the most severe of them
+       * (updateEpisodeAfterAddingTogether). After the entry naming the
+       * alert, so the feed reads what happened, then what that changed.
+       * Raising it must not fail the add.
+       */
+      try {
+        await this.raiseEpisodeSeverity({
+          alertEpisodeId: createdItem.alertEpisodeId,
+          alertSeverityIds: alert?.alertSeverityId
+            ? [alert.alertSeverityId]
+            : [],
+        });
+      } catch (error) {
+        logger.error(
+          `Error raising the episode's severity in AlertEpisodeMemberService.onCreateSuccess: ${error}`,
+          {
+            projectId: createdItem.projectId.toString(),
+            alertEpisodeId: createdItem.alertEpisodeId.toString(),
+          } as LogAttributes,
+        );
+      }
     }
 
     // Create feed item on alert
@@ -2014,24 +2043,16 @@ export class Service extends ProjectReferencesService<Model> {
           },
         });
 
-        const mostSevereAlertSeverityId: ObjectID | null =
-          await this.getMostSevereSeverityId(
-            alerts
-              .map((alert: Alert): ObjectID | undefined => {
-                return alert.alertSeverityId;
-              })
-              .filter((id: ObjectID | undefined): id is ObjectID => {
-                return Boolean(id);
-              }),
-          );
-
-        if (mostSevereAlertSeverityId) {
-          await AlertEpisodeService.updateEpisodeSeverity({
-            episodeId: data.alertEpisodeId,
-            severityId: mostSevereAlertSeverityId,
-            onlyIfHigher: true,
-          });
-        }
+        await this.raiseEpisodeSeverity({
+          alertEpisodeId: data.alertEpisodeId,
+          alertSeverityIds: alerts
+            .map((alert: Alert): ObjectID | undefined => {
+              return alert.alertSeverityId;
+            })
+            .filter((id: ObjectID | undefined): id is ObjectID => {
+              return Boolean(id);
+            }),
+        });
       } catch (error) {
         logger.error(
           `Error raising the episode's severity after alerts were added together: ${error}`,
@@ -2042,10 +2063,41 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The most severe of these severities: the lowest order, as the project's
-   * severity settings list them. Null when none of them is known.
+   * The episode's severity raised to the most severe of these - the
+   * severities of the alerts just added: one alert's, added on its own
+   * (onCreateSuccess), or the most severe of several added together, once
+   * (updateEpisodeAfterAddingTogether) - when that is more severe than its
+   * own (onlyIfHigher). Written as a grouping rule writes its raise
+   * (AlertEpisodeService.updateEpisodeSeverity), so the episode's on-call
+   * rules, which match its severity, see it as they see every raise: its
+   * runs waiting for working hours start at once (onUpdateSuccess). Nothing
+   * when none of them is known. Throws as the write does.
    */
-  private async getMostSevereSeverityId(
+  private async raiseEpisodeSeverity(data: {
+    alertEpisodeId: ObjectID;
+    alertSeverityIds: Array<ObjectID>;
+  }): Promise<void> {
+    const mostSevereAlertSeverityId: ObjectID | null =
+      await this.getMostSevereSeverityId(data.alertSeverityIds);
+
+    if (!mostSevereAlertSeverityId) {
+      return;
+    }
+
+    await AlertEpisodeService.updateEpisodeSeverity({
+      episodeId: data.alertEpisodeId,
+      severityId: mostSevereAlertSeverityId,
+      onlyIfHigher: true,
+    });
+  }
+
+  /*
+   * The most severe of these severities: the lowest order, as the project's
+   * severity settings list them. Null when none of them is known. Also what
+   * a grouping rule's new episode takes when the alert it was opened with
+   * did not join it (AlertGroupingEngineService, #13624).
+   */
+  public async getMostSevereSeverityId(
     severityIds: Array<ObjectID>,
   ): Promise<ObjectID | null> {
     if (severityIds.length === 0) {

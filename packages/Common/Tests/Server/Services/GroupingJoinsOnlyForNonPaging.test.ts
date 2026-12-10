@@ -204,8 +204,10 @@ function stubEngine(
   jest.spyOn(engine.engine, engine.addMethod).mockImplementation((async (
     _record: unknown,
     episodeId: unknown,
-  ) => {
+  ): Promise<boolean> => {
     seen.joined.push(String(episodeId));
+    // It joined: the rule put it in the episode (#13596).
+    return true;
   }) as never);
   jest
     .spyOn(

@@ -157,7 +157,7 @@ function note<T extends DatabaseBaseModel>(
   return row;
 }
 
-let channelRead: jest.SpyInstance;
+let channelRead: jest.Spied<typeof WorkspaceUtil.getChannelMessages>;
 
 beforeEach(() => {
   jest
@@ -173,7 +173,7 @@ beforeEach(() => {
         timestamp: new Date("2026-10-27T10:05:00.000Z"),
         isBot: false,
       },
-    ] as never) as unknown as jest.SpyInstance;
+    ] as never);
 });
 
 afterEach(() => {

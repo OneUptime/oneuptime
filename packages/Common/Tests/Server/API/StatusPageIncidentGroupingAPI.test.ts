@@ -752,71 +752,64 @@ let incidentReads: Array<IncidentRead> = [];
 
 function mockDatabase(): void {
   // The per-request read access check: each page as its fixture says.
-  (
-    jest.spyOn(StatusPageService, "findOneById") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { id } = args as { id: ObjectID };
-    return Promise.resolve(
-      readPage(id.toString(), {
-        isPublicStatusPage: true,
-      }),
-    );
-  });
+  jest
+    .spyOn(StatusPageService, "findOneById")
+    .mockImplementation((args: unknown) => {
+      const { id } = args as { id: ObjectID };
+      return Promise.resolve(
+        readPage(id.toString(), {
+          isPublicStatusPage: true,
+        }),
+      );
+    });
 
   // Nobody here is signed in to a private page.
-  (
-    jest.spyOn(
-      StatusPageService,
-      "findSignedInSession" as never,
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue(null as never);
+  jest
+    .spyOn(
+      StatusPageService as unknown as {
+        findSignedInSession: (typeof StatusPageService)["findSignedInSession"];
+      },
+      "findSignedInSession",
+    )
+    .mockResolvedValue(null);
 
-  (
-    jest.spyOn(StatusPageService, "findOneBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query, select } = args as {
-      query: Dictionary<unknown>;
-      select: Dictionary<unknown>;
-    };
-    return Promise.resolve(readPage(String(query["_id"]), select));
-  });
-
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getStatusPageResources",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { statusPageId } = args as { statusPageId: ObjectID };
-    return Promise.resolve(resourcesOn(statusPageId.toString()));
-  });
-
-  (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorIdsOnStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { statusPageId } = args as { statusPageId: ObjectID };
-    return Promise.resolve({
-      monitorsOnStatusPage: pageFixture(statusPageId.toString())
-        ? PAGE_MONITORS.map((id: string): ObjectID => {
-            return new ObjectID(id);
-          })
-        : [],
-      monitorsInGroup: {},
+  jest
+    .spyOn(StatusPageService, "findOneBy")
+    .mockImplementation((args: unknown) => {
+      const { query, select } = args as {
+        query: Dictionary<unknown>;
+        select: Dictionary<unknown>;
+      };
+      return Promise.resolve(readPage(String(query["_id"]), select));
     });
-  });
 
-  (
-    jest.spyOn(
-      StatusPageResourceService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query } = args as { query: Dictionary<unknown> };
-    return Promise.resolve(resourcesOn(String(query["statusPageId"])));
-  });
+  jest
+    .spyOn(StatusPageService, "getStatusPageResources")
+    .mockImplementation((args: unknown) => {
+      const { statusPageId } = args as { statusPageId: ObjectID };
+      return Promise.resolve(resourcesOn(statusPageId.toString()));
+    });
+
+  jest
+    .spyOn(StatusPageService, "getMonitorIdsOnStatusPage")
+    .mockImplementation((args: unknown) => {
+      const { statusPageId } = args as { statusPageId: ObjectID };
+      return Promise.resolve({
+        monitorsOnStatusPage: pageFixture(statusPageId.toString())
+          ? PAGE_MONITORS.map((id: string): ObjectID => {
+              return new ObjectID(id);
+            })
+          : [],
+        monitorsInGroup: {},
+      });
+    });
+
+  jest
+    .spyOn(StatusPageResourceService, "findBy")
+    .mockImplementation((args: unknown) => {
+      const { query } = args as { query: Dictionary<unknown> };
+      return Promise.resolve(resourcesOn(String(query["statusPageId"])));
+    });
 
   for (const [service, method, value] of [
     [MonitorStatusService, "findBy", []],
@@ -831,24 +824,19 @@ function mockDatabase(): void {
     [IncidentEpisodePublicNoteService, "findBy", []],
     [IncidentEpisodeStateTimelineService, "findBy", []],
   ] as Array<[unknown, string, unknown]>) {
-    (
-      jest.spyOn(
-        service as never,
-        method as never,
-      ) as unknown as jest.SpyInstance
-    ).mockResolvedValue(value as never);
+    jest
+      .spyOn(
+        service as Record<string, (...args: Array<never>) => Promise<unknown>>,
+        method,
+      )
+      .mockResolvedValue(value);
   }
 
-  (
-    jest.spyOn(
-      IncidentStateService,
-      "getUnresolvedIncidentStates",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([makeState()] as never);
+  jest
+    .spyOn(IncidentStateService, "getUnresolvedIncidentStates")
+    .mockResolvedValue([makeState()] as never);
 
-  (
-    jest.spyOn(IncidentService, "findBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
+  jest.spyOn(IncidentService, "findBy").mockImplementation((args: unknown) => {
     const { query, select, sort, limit, skip } = args as {
       query: Dictionary<unknown>;
       select: Dictionary<unknown>;
@@ -874,65 +862,57 @@ function mockDatabase(): void {
   });
 
   // Nothing on a status page may read incidents without the scope helper.
-  for (const method of ["findOneBy", "findAllBy", "countBy"]) {
-    (
-      jest.spyOn(
-        IncidentService,
-        method as never,
-      ) as unknown as jest.SpyInstance
-    ).mockImplementation(() => {
+  for (const method of ["findOneBy", "findAllBy", "countBy"] as const) {
+    jest.spyOn(IncidentService, method).mockImplementation((): never => {
       throw new Error(`IncidentService.${method} is not expected here`);
     });
   }
 
-  (
-    jest.spyOn(
-      IncidentEpisodeMemberService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query } = args as { query: Dictionary<unknown> };
+  jest
+    .spyOn(IncidentEpisodeMemberService, "findBy")
+    .mockImplementation((args: unknown) => {
+      const { query } = args as { query: Dictionary<unknown> };
 
-    return Promise.resolve(
-      members().filter((member: IncidentEpisodeMember): boolean => {
-        if (query["incidentId"] !== undefined) {
+      return Promise.resolve(
+        members().filter((member: IncidentEpisodeMember): boolean => {
+          if (query["incidentId"] !== undefined) {
+            return matchesValue(
+              member.incidentId!.toString(),
+              query["incidentId"],
+            );
+          }
+
           return matchesValue(
-            member.incidentId!.toString(),
-            query["incidentId"],
+            member.incidentEpisodeId!.toString(),
+            query["incidentEpisodeId"],
           );
-        }
+        }),
+      );
+    });
 
-        return matchesValue(
-          member.incidentEpisodeId!.toString(),
-          query["incidentEpisodeId"],
-        );
-      }),
-    );
-  });
+  jest
+    .spyOn(IncidentEpisodeService, "countBy")
+    .mockImplementation((args: unknown) => {
+      const { query } = args as { query: Dictionary<unknown> };
+      return Promise.resolve(
+        new PositiveNumber(
+          EPISODES.filter((episode: EpisodeFixture) => {
+            return episodeMatches(episode, query);
+          }).length,
+        ),
+      );
+    });
 
-  (
-    jest.spyOn(IncidentEpisodeService, "countBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query } = args as { query: Dictionary<unknown> };
-    return Promise.resolve(
-      new PositiveNumber(
+  jest
+    .spyOn(IncidentEpisodeService, "findBy")
+    .mockImplementation((args: unknown) => {
+      const { query } = args as { query: Dictionary<unknown> };
+      return Promise.resolve(
         EPISODES.filter((episode: EpisodeFixture) => {
           return episodeMatches(episode, query);
-        }).length,
-      ),
-    );
-  });
-
-  (
-    jest.spyOn(IncidentEpisodeService, "findBy") as unknown as jest.SpyInstance
-  ).mockImplementation((args: unknown) => {
-    const { query } = args as { query: Dictionary<unknown> };
-    return Promise.resolve(
-      EPISODES.filter((episode: EpisodeFixture) => {
-        return episodeMatches(episode, query);
-      }).map(makeEpisode),
-    );
-  });
+        }).map(makeEpisode),
+      );
+    });
 }
 
 type RouteResult = {

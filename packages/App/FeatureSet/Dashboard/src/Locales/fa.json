@@ -69986,6 +69986,7 @@
   "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "گواهی SSL بارگذاری‌شده برای {{domain}} در {{time}} منقضی می‌شود. پیش از آن یک گواهی تمدیدشده بارگذاری کنید، وگرنه فرم {{form}} دیگر از راه HTTPS روی آن باز نمی‌شود.",
   "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} داشبورد {{dashboard}} را از راه HTTPS باز نمی‌کند: گواهی SSL بارگذاری‌شده برای آن در {{time}} منقضی شد. یک گواهی تمدیدشده بارگذاری کنید.",
   "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "{{domain}} فرم {{form}} را از راه HTTPS باز نمی‌کند: گواهی SSL بارگذاری‌شده برای آن در {{time}} منقضی شد. یک گواهی تمدیدشده بارگذاری کنید.",
+  "Print or Save as PDF": "چاپ یا ذخیره به صورت PDF",
   "Android kiosks, POS terminals and handhelds deployed through a device manager.": "کیوسک‌های Android، پایانه‌های فروش و دستگاه‌های دستی مستقرشده از طریق مدیر دستگاه.",
   "It shows up under Hosts and Inventory as soon as the Android agent reports.": "به‌محض ارسال گزارش از عامل Android، در میزبان‌ها و موجودی نمایش داده می‌شود.",
   "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?": "آیا ناوگانی را با Esper،‏ Intune،‏ Workspace ONE یا SOTI مدیریت می‌کنید؟",

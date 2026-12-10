@@ -4,15 +4,26 @@ import {
   AdminPageIndexEntry,
   getAdminPageIndexEntries,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import { HEALTH_TILES } from "../../../../App/FeatureSet/AdminDashboard/src/Components/HealthTiles/HealthTiles";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import RouteMap, {
+  RouteUtil,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
+import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
+import {
+  INSTALLATION_HEALTH_COMPONENTS,
+  InstallationHealthComponent,
+} from "../../../Types/InstallationHealth/InstallationHealthComponents";
 import {
   getGlyphOfIcon,
   getGlyphOfSvg,
 } from "../../UI/Components/MenuItemIcons";
 import {
   DESKTOP_WIDTH,
+  MenuLink,
   goTo,
+  linksIn,
   renderMenu,
   setViewportWidth,
 } from "../Dashboard/SideMenuHarness";
@@ -28,7 +39,7 @@ import { I18nextProvider } from "react-i18next";
 /*
  * Regression tests for issue #13010 ("Improve Icons"):
  * Admin Dashboard > Health used to show chat bubbles for Instance Overview
- * (IconProp.Activity), identical stacked bars for Background Queues and
+ * (IconProp.Activity; Overview since #13562), identical stacked bars for Background Queues and
  * Instance Logs, four identical Database cylinders for PostgreSQL / ClickHouse
  * / Valkey / Migrations, and a plain File icon for Support Bundle.
  *
@@ -40,6 +51,9 @@ import { I18nextProvider } from "react-i18next";
  * logs icon (#12830); the old Instance Logs page is the Health log, a record
  * of what was notified and pruned. The Community Health page lists no tool
  * cards: the side menu lists every page (#12795).
+ *
+ * Each part under Components is named and drawn as its tile on Overview,
+ * in the tiles' order (#13562).
  */
 
 const ADMIN_ENGLISH: Record<string, unknown> = JSON.parse(
@@ -160,47 +174,73 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
     expect(duplicates).toEqual([]);
   });
 
-  test("assigns semantic, distinct icons to Overview, Datastores, Diagnostics, and Maintenance", async () => {
+  test("assigns semantic, distinct icons to Overview, Components, Diagnostics, and Maintenance", async () => {
     await renderAdminMenu(<AdminHealthSideMenu />);
 
-    // Overview: ECG pulse (not chat bubbles), gauge, distinct queue vs logs
-    expect(glyphOfEntry("Instance Overview")).toBe(
-      getGlyphOfIcon(IconProp.Activity),
-    );
-    expect(glyphOfEntry("Instance Overview")).not.toBe(
+    // Overview: ECG pulse (not chat bubbles)
+    expect(glyphOfEntry("Overview")).toBe(getGlyphOfIcon(IconProp.Activity));
+    expect(glyphOfEntry("Overview")).not.toBe(
       getGlyphOfIcon(IconProp.ChatBubbleLeftRight),
     );
-    expect(glyphOfEntry("Capacity")).toBe(getGlyphOfIcon(IconProp.Gauge));
-    expect(glyphOfEntry("Background Queues")).toBe(
-      getGlyphOfIcon(IconProp.InboxStack),
-    );
-    expect(glyphOfEntry("Diagnostic Logs")).toBe(getGlyphOfIcon(IconProp.Logs));
-    expect(glyphOfEntry("Background Queues")).not.toBe(
-      glyphOfEntry("Diagnostic Logs"),
-    );
-    expect(glyphOfEntry("Health log")).toBe(
-      getGlyphOfIcon(IconProp.ClipboardDocumentList),
-    );
 
-    // Datastores: distinct PostgreSQL, ClickHouse, Valkey, and Query Console
+    // Components: distinct PostgreSQL, ClickHouse and Valkey, queue vs logs
     expect(glyphOfEntry("PostgreSQL")).toBe(getGlyphOfIcon(IconProp.Database));
     expect(glyphOfEntry("ClickHouse")).toBe(
       getGlyphOfIcon(IconProp.ChartBarSquare),
     );
     expect(glyphOfEntry("Valkey")).toBe(getGlyphOfIcon(IconProp.Bolt));
+    expect(glyphOfEntry("Background Queues")).toBe(
+      getGlyphOfIcon(IconProp.InboxStack),
+    );
+    expect(glyphOfEntry("Background Queues")).not.toBe(
+      glyphOfEntry("Diagnostic Logs"),
+    );
+    expect(glyphOfEntry("Global Probes")).toBe(getGlyphOfIcon(IconProp.Signal));
+
+    // Diagnostics: the logs, a gauge and a console
+    expect(glyphOfEntry("Diagnostic Logs")).toBe(getGlyphOfIcon(IconProp.Logs));
+    expect(glyphOfEntry("Health log")).toBe(
+      getGlyphOfIcon(IconProp.ClipboardDocumentList),
+    );
+    expect(glyphOfEntry("Capacity")).toBe(getGlyphOfIcon(IconProp.Gauge));
+    expect(glyphOfEntry("Telemetry")).toBe(getGlyphOfIcon(IconProp.ChartBar));
     expect(glyphOfEntry("Query Console")).toBe(
       getGlyphOfIcon(IconProp.Terminal),
     );
 
-    // Diagnostics & Maintenance
-    expect(glyphOfEntry("Telemetry")).toBe(getGlyphOfIcon(IconProp.ChartBar));
-    expect(glyphOfEntry("Global Probes")).toBe(getGlyphOfIcon(IconProp.Signal));
+    // Maintenance
     expect(glyphOfEntry("Migrations")).toBe(
       getGlyphOfIcon(IconProp.WrenchScrewdriver),
     );
     expect(glyphOfEntry("Support Bundle")).toBe(
       getGlyphOfIcon(IconProp.Archive),
     );
+  });
+
+  test("Components lists each part as its tile on Overview does: in its order, by its name, to its page, with its icon (#13562)", async () => {
+    await renderAdminMenu(<AdminHealthSideMenu />);
+
+    expect(linksIn("Components")).toEqual(
+      INSTALLATION_HEALTH_COMPONENTS.map(
+        (component: InstallationHealthComponent): MenuLink => {
+          return {
+            title: HEALTH_TILES[component].name,
+            href: RouteUtil.populateRouteParams(
+              RouteMap[HEALTH_TILES[component].page] as Route,
+            ).toString(),
+          };
+        },
+      ),
+    );
+
+    for (const component of INSTALLATION_HEALTH_COMPONENTS) {
+      const name: string = HEALTH_TILES[component].name;
+
+      expect({ entry: name, glyph: glyphOfEntry(name) }).toEqual({
+        entry: name,
+        glyph: getGlyphOfIcon(HEALTH_TILES[component].icon),
+      });
+    }
   });
 
   test("AdminPageSearchIndex stays aligned with the Health and Settings side menu icons", () => {

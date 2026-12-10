@@ -691,10 +691,9 @@ describe("reading a connection for its streaming dialog", () => {
     item._id = CONNECTION_ID;
     item.provider = CloudProvider.Azure;
 
-    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getItem",
-    ).mockResolvedValue(item);
+    const getItemSpy: jest.Spied<typeof ModelAPI.getItem> = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockResolvedValue(item);
 
     await expect(
       readCloudConnectionForStream(new ObjectID(CONNECTION_ID)),
@@ -724,10 +723,9 @@ describe("reading a connection for its streaming dialog", () => {
     other._id = CONNECTION_ID;
     other.provider = "oracle" as unknown as CloudProvider;
 
-    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getItem",
-    ).mockResolvedValueOnce(null);
+    const getItemSpy: jest.Spied<typeof ModelAPI.getItem> = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockResolvedValueOnce(null);
     getItemSpy.mockResolvedValueOnce(other);
 
     await expect(

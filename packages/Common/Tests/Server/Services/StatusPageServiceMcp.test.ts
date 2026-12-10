@@ -40,18 +40,16 @@ function statusPageRow(): StatusPage {
   return { _id: VALID_UUID } as unknown as StatusPage;
 }
 
-function spyOnStatusPageFindOneBy(): jest.SpyInstance {
-  return jest.spyOn(
-    StatusPageService,
-    "findOneBy",
-  ) as unknown as jest.SpyInstance;
+function spyOnStatusPageFindOneBy(): jest.Spied<
+  typeof StatusPageService.findOneBy
+> {
+  return jest.spyOn(StatusPageService, "findOneBy");
 }
 
-function spyOnDomainFindOneBy(): jest.SpyInstance {
-  return jest.spyOn(
-    StatusPageDomainService,
-    "findOneBy",
-  ) as unknown as jest.SpyInstance;
+function spyOnDomainFindOneBy(): jest.Spied<
+  typeof StatusPageDomainService.findOneBy
+> {
+  return jest.spyOn(StatusPageDomainService, "findOneBy");
 }
 
 describe("StatusPageService MCP gate", () => {
@@ -70,7 +68,8 @@ describe("StatusPageService MCP gate", () => {
 
   describe("resolveStatusPageIdOrNull", () => {
     test("resolves a UUID without querying the domain table", async () => {
-      const domainSpy: jest.SpyInstance = spyOnDomainFindOneBy();
+      const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
+        spyOnDomainFindOneBy();
 
       const result: ObjectID | null =
         await StatusPageService.resolveStatusPageIdOrNull(VALID_UUID);
@@ -81,7 +80,7 @@ describe("StatusPageService MCP gate", () => {
 
     test("looks a domain up by fullDomain, requiring a verified domain", async () => {
       const statusPageId: ObjectID = new ObjectID(VALID_UUID);
-      const domainSpy: jest.SpyInstance =
+      const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
         spyOnDomainFindOneBy().mockResolvedValue(
           statusPageDomainWith(statusPageId) as never,
         );
@@ -120,7 +119,8 @@ describe("StatusPageService MCP gate", () => {
     });
 
     test("returns null for an empty identifier without querying", async () => {
-      const domainSpy: jest.SpyInstance = spyOnDomainFindOneBy();
+      const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
+        spyOnDomainFindOneBy();
 
       await expect(
         StatusPageService.resolveStatusPageIdOrNull(""),
@@ -168,7 +168,7 @@ describe("StatusPageService MCP gate", () => {
     });
 
     test("folds the flag into the query and reads as root", async () => {
-      const spy: jest.SpyInstance =
+      const spy: jest.Spied<typeof StatusPageService.findOneBy> =
         spyOnStatusPageFindOneBy().mockResolvedValue(statusPageRow() as never);
 
       await StatusPageService.isMcpServerEnabled(VALID_UUID);
@@ -187,7 +187,7 @@ describe("StatusPageService MCP gate", () => {
       spyOnDomainFindOneBy().mockResolvedValue(
         statusPageDomainWith(new ObjectID(VALID_UUID)) as never,
       );
-      const pageSpy: jest.SpyInstance =
+      const pageSpy: jest.Spied<typeof StatusPageService.findOneBy> =
         spyOnStatusPageFindOneBy().mockResolvedValue(statusPageRow() as never);
 
       await expect(StatusPageService.isMcpServerEnabled(DOMAIN)).resolves.toBe(
@@ -198,7 +198,8 @@ describe("StatusPageService MCP gate", () => {
 
     test("is false for an unknown status page, without a second query", async () => {
       spyOnDomainFindOneBy().mockResolvedValue(null as never);
-      const pageSpy: jest.SpyInstance = spyOnStatusPageFindOneBy();
+      const pageSpy: jest.Spied<typeof StatusPageService.findOneBy> =
+        spyOnStatusPageFindOneBy();
 
       await expect(StatusPageService.isMcpServerEnabled(DOMAIN)).resolves.toBe(
         false,

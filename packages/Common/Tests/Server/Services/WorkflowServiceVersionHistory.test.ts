@@ -59,9 +59,11 @@ const hook: (name: string) => Hook = (name: string): Hook => {
   ).bind(WorkflowService);
 };
 
-let recordCreated: jest.SpyInstance;
-let recordEarlier: jest.SpyInstance;
-let recordSave: jest.SpyInstance;
+let recordCreated: jest.Spied<typeof WorkflowVersionService.recordCreated>;
+let recordEarlier: jest.Spied<
+  typeof WorkflowVersionService.recordEarlierVersionIfNone
+>;
+let recordSave: jest.Spied<typeof WorkflowVersionService.recordGraphSave>;
 let heldRows: Array<Workflow> = [];
 let loggedErrors: Array<string> = [];
 
@@ -71,13 +73,13 @@ beforeEach(() => {
 
   recordCreated = jest
     .spyOn(WorkflowVersionService, "recordCreated")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   recordEarlier = jest
     .spyOn(WorkflowVersionService, "recordEarlierVersionIfNone")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
   recordSave = jest
     .spyOn(WorkflowVersionService, "recordGraphSave")
-    .mockResolvedValue(undefined as never) as unknown as jest.SpyInstance;
+    .mockResolvedValue(undefined as never);
 
   jest
     .spyOn(WorkflowService, "findRowsAndHoldUpdateToThem")
@@ -291,9 +293,9 @@ describe("once a graph is saved", () => {
 
   test("is recorded before the workflow service is told: telling it can fail, the save is made either way", async () => {
     heldRows = [row(WORKFLOW_ID)];
-    (API.post as unknown as jest.SpyInstance).mockRejectedValue(
-      new Error("the workflow service is down") as never,
-    );
+    jest
+      .mocked(API.post)
+      .mockRejectedValue(new Error("the workflow service is down"));
     const updateBy: { query: JSONObject; data: JSONObject; props: JSONObject } =
       anUpdate({ graph: GRAPH });
 

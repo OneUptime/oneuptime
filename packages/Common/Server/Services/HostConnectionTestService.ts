@@ -88,10 +88,20 @@ export class Service extends ProjectReferencesService<Model> {
     this.hardDeleteItemsOlderThanInDays("createdAt", 1);
   }
 
+  /*
+   * The probe and the host are checked in onBeforeCreate, in the service's
+   * own words: the probe as a host's collection probe (HostCollectionRules:
+   * the project's own, or a self-hosted instance's global probe, which has
+   * no project), the host read within the test's project. A credential
+   * profile the test names is left to ProjectReferencesService's check,
+   * which runs first and holds it to the test's project on every create -
+   * a profile named beside inline credentials too, which onBeforeCreate
+   * never reads.
+   */
   protected override getRelationsCheckedByService(
     _write?: ProjectReferenceWrite,
   ): Array<string> {
-    return ["probe", "host", "hostCredentialProfile"];
+    return ["probe", "host"];
   }
 
   @CaptureSpan()
@@ -104,6 +114,8 @@ export class Service extends ProjectReferencesService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    await super.onBeforeCreate(createBy);
+
     const data: DataRecord = createBy.data as unknown as DataRecord;
     const projectId: ObjectID | null =
       (createBy.data.projectId instanceof ObjectID

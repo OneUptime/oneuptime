@@ -219,7 +219,7 @@ describe("Get Files From Markdown, run", () => {
   });
 
   test("a Record ID that is not an ID takes Error before anything is read", async () => {
-    const read: jest.SpyInstance<any, any> = getJestSpyOn(
+    const read: jest.Spied<typeof MarkdownFiles.readRecordFiles> = jest.spyOn(
       MarkdownFiles,
       "readRecordFiles",
     );

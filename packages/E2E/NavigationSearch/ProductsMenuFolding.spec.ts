@@ -343,20 +343,33 @@ test.describe("the desktop products menu", () => {
     );
     expect((await boxOf(essentialsLine)).height).toBeLessThanOrEqual(48);
 
-    // The list spans the menu's content box: nothing sits beside it.
-    const content: { x: number; width: number } = await productsMenu(page)
-      .locator("#navbar-menu-listbox")
-      .evaluate((element: HTMLElement): { x: number; width: number } => {
-        const style: CSSStyleDeclaration = getComputedStyle(element);
-        const paddingLeft: number = parseFloat(style.paddingLeft);
-        return {
-          x: element.getBoundingClientRect().left + paddingLeft,
-          width:
-            element.clientWidth - paddingLeft - parseFloat(style.paddingRight),
-        };
-      });
-    const listBox: Box = await boxOf(list);
-    expect(Math.round(listBox.x)).toBe(Math.round(content.x));
+    /*
+     * The list spans the menu's content box: nothing sits beside it. Its
+     * padding and inner width are sizes; where the two start is read in one
+     * frame.
+     */
+    const listbox: Locator = productsMenu(page).locator("#navbar-menu-listbox");
+    const content: { paddingLeft: number; width: number } =
+      await listbox.evaluate(
+        (element: HTMLElement): { paddingLeft: number; width: number } => {
+          const style: CSSStyleDeclaration = getComputedStyle(element);
+          const paddingLeft: number = parseFloat(style.paddingLeft);
+          return {
+            paddingLeft: paddingLeft,
+            width:
+              element.clientWidth -
+              paddingLeft -
+              parseFloat(style.paddingRight),
+          };
+        },
+      );
+    const [listboxBox, listBox] = (await boxesInOneFrame([listbox, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
+    expect(Math.round(listBox.x)).toBe(
+      Math.round(listboxBox.x + content.paddingLeft),
+    );
     expect(Math.round(listBox.width)).toBe(Math.round(content.width));
 
     // A long list of products is cut off with an ellipsis, not wrapped.

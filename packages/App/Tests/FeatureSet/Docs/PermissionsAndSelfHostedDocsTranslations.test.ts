@@ -327,13 +327,10 @@ const ADMIN_PATHS: Record<string, Record<string, Array<string | null>>> = {
       "OneUptime Health",
       "Versions",
     ],
-    // Every global probe and global Runner on one page (#12966).
-    "Admin Dashboard > OneUptime Health > Fleet": [
-      null,
-      "OneUptime Health",
-      "Fleet",
-    ],
-    // Each replica of each global probe, and what it reported (#12956).
+    /*
+     * Every global probe and global Runner (#12966), then each replica of
+     * each global probe and what it reported (#12956): one page (#13563).
+     */
     "Admin Dashboard > OneUptime Health > Global Probes": [
       null,
       "OneUptime Health",

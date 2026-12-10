@@ -9,7 +9,6 @@ import {
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
-import { getJestSpyOn } from "../../Spy";
 import {
   CloudAccountRow,
   CloudAccountsTotals,
@@ -303,18 +302,17 @@ describe("every account as one", () => {
 
 describe("the reads", () => {
   test("the accounts in one list read: every one, or the one of an account's tab", async () => {
-    const list: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockResolvedValue({
-      data: [
-        account({ _id: WEB, name: "Production", provider: "aws" }),
-        account({ name: "Not saved yet" }),
-      ],
-      count: 2,
-      skip: 0,
-      limit: 2000,
-    });
+    const list: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockResolvedValue({
+        data: [
+          account({ _id: WEB, name: "Production", provider: "aws" }),
+          account({ name: "Not saved yet" }),
+        ],
+        count: 2,
+        skip: 0,
+        limit: 2000,
+      });
 
     const rows: Array<CloudAccountRow> = await fetchCloudAccounts();
 
@@ -345,10 +343,9 @@ describe("the reads", () => {
   });
 
   test("the ways to spend less: the project's, largest first, the page's few", async () => {
-    const list: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getList",
-    ).mockResolvedValue({ data: [], count: 0, skip: 0, limit: 3 });
+    const list: jest.Spied<typeof ModelAPI.getList> = jest
+      .spyOn(ModelAPI, "getList")
+      .mockResolvedValue({ data: [], count: 0, skip: 0, limit: 3 });
 
     await fetchCloudSavings({
       projectId: PROJECT,
