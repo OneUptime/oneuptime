@@ -836,17 +836,21 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
       );
     }
 
-    // If we get here, the notification was successful
+    const settledStatus: StatusPageSubscriberNotificationStatus =
+      notificationState.sentToAtLeastOneSubscriber
+        ? StatusPageSubscriberNotificationStatus.Success
+        : StatusPageSubscriberNotificationStatus.Skipped;
+
     await setNotificationStatus({
       announcementId: announcement.id!,
       trigger: trigger,
-      status: StatusPageSubscriberNotificationStatus.Success,
+      status: settledStatus,
       message: notificationState.sentToAtLeastOneSubscriber
         ? copy.successMessage
         : NO_MATCHING_SUBSCRIBERS_MESSAGE,
     });
     logger.debug(
-      `Announcement ${announcement.id} ${trigger} notification marked as Success.`,
+      `Announcement ${announcement.id} ${trigger} notification marked as ${settledStatus}.`,
     );
   } catch (err) {
     // If there was an error, mark as failed

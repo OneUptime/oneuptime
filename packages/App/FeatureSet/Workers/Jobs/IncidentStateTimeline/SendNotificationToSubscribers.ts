@@ -1181,7 +1181,7 @@ RunCron(
                 sendWorkspaceNotification: true,
               },
             });
-          } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+          } else if (deliveryRecord.hasSentAny()) {
             logger.debug(
               "Notification sent to subscribers for incident state change",
               logAttributes,
@@ -1240,13 +1240,14 @@ RunCron(
             });
           }
 
-          // Settle: Success, or Failed with what was sent and failed per page.
+          // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+          const settledStatus: StatusPageSubscriberNotificationStatus =
+            deliveryRecord.getNotificationStatus();
+
           await IncidentStateTimelineService.updateOneById({
             id: incidentStateTimeline.id!,
             data: {
-              subscriberNotificationStatus: sendFellShort
-                ? StatusPageSubscriberNotificationStatus.Failed
-                : StatusPageSubscriberNotificationStatus.Success,
+              subscriberNotificationStatus: settledStatus,
               subscriberNotificationStatusMessage:
                 deliveryRecord.toStatusMessage({
                   sentMessage:
