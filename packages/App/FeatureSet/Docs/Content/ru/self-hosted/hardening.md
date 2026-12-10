@@ -85,7 +85,7 @@ app:
 
 Каждую из этих настроек можно вместо этого брать из файла. Задайте в `NAME_FILE` путь к файлу, например `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, и OneUptime прочитает `NAME` из файла без окружающих пробелов и переводов строк:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` и `REGISTER_PROBE_KEY`
+- `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` и `REGISTER_PROBE_KEY`
 - `CLICKHOUSE_PASSWORD` и пароли Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` и `VALKEY_QUEUE_SENTINEL_PASSWORD`
 - Почтовые секреты сервера: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` и `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` и `LETS_ENCRYPT_ACCOUNT_KEY`
@@ -168,6 +168,8 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 Храните копию ключа вместе с резервными копиями: `npm run backup` сохраняет базу данных, а восстановленной базе данных нужен тот же `ENCRYPTION_SECRET`.
 
+To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` и секреты `GLOBAL_EMAIL_` переносятся так же, но без ingress: их читает только приложение. Оставьте `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` и `VALKEY_PASSWORD` в `config.env`: оттуда их читают также ingress, зонды, а ещё ClickHouse и Valkey, которые запускает Docker Compose.
 
 ### Kubernetes
@@ -194,6 +196,8 @@ extraEnv:
 ```
 
 `extraVolumes`, `extraVolumeMounts` и `extraEnv` верхнего уровня доходят до каждого сервиса, который читает эти секреты, поэтому все они читают один и тот же ключ. Чарт по-прежнему задаёт `ENCRYPTION_SECRET` из своего Secret: побеждает файл, и журнал каждого пода при запуске называет этот файл.
+
+To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
 
 С `ONEUPTIME_SECRET_FILE` `helm test`, CronJob doctor и отчёт о резервных копиях CloudNativePG читают ключ кластера из того же файла, поэтому чарт монтирует том с ним и в их поды. Оба CronJob работают под собственными сервисными аккаунтами, `<release>-doctor` и `<release>-postgresql-cnpg-backup-report`: хранилище, которое пускает сервисные аккаунты по имени, должно пускать и их.
 
