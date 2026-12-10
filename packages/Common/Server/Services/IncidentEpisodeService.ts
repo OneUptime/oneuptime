@@ -128,6 +128,7 @@ import OnCallNotRunOnCreate, {
 import OnCallPoliciesExecutedEntry, {
   OnCallPoliciesExecutedRecord,
 } from "../Utils/OnCall/OnCallPoliciesExecutedEntry";
+import PagingLeftToJob from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
 import StartingStageUtil, {
   StartingStage,
   StartingStageCarryForward,
@@ -1150,21 +1151,29 @@ export class Service extends ProjectReferencesService<Model> {
          * when it starts open. Their pages start at the episode's creation,
          * its trigger (OnCallPageTiming). One step: a job that takes it over
          * works the rules' paging out again.
+         *
+         * A paging step that fails here - an entry its feed must have that
+         * could not be written, say - is not done, and not told done: it is
+         * left to the episode's follow-up job, with what its on-call rules
+         * paged (PagingLeftToJob, #13595). The job runs it again before the
+         * rest, paging only what has not run, and writing only the entries
+         * its feed lacks. Only logged before, it was lost on a server that
+         * kept running.
          */
-        await firstSteps.run(EpisodeCreatedStep.Paging, async () => {
-          try {
-            onCallRulesPaging =
-              (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
-                createdItem,
-              )) || onCallRulesPaging;
-          } catch (error) {
-            logger.error(
-              `Apply incident episode on-call rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
+        try {
+          await firstSteps.run(EpisodeCreatedStep.Paging, async () => {
+            try {
+              onCallRulesPaging =
+                (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+                  createdItem,
+                )) || onCallRulesPaging;
+            } catch (error) {
+              logger.error(
+                `Apply incident episode on-call rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
 
-          try {
             await OnCallPageTiming.runAsRecordIsCreated(
               { recordCreatedAt: createdItem.createdAt },
               (): Promise<void> => {
@@ -1175,13 +1184,18 @@ export class Service extends ProjectReferencesService<Model> {
                 );
               },
             );
-          } catch (error) {
-            logger.error(
-              `On-call policy execution failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+          });
+        } catch (error) {
+          logger.error(
+            `On-call policy execution failed in IncidentEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(
+            EpisodeCreatedStep.Paging,
+            PagingLeftToJob.toJSON(onCallRulesPaging),
+          );
+        }
       })
       .then(async () => {
         /*
@@ -1377,10 +1391,11 @@ export class Service extends ProjectReferencesService<Model> {
    * create's context.
    *
    * Normally the server that made the episode ran its first steps and
-   * handed the rest over: the job runs the rest (followUpCreated). When that
-   * server stopped first, the job takes over every step (takeOverCreated).
-   * Throws when the episode cannot be read, so the job runs again later.
-   * One that is gone needs nothing more.
+   * handed the rest over: the job runs the rest (followUpCreated) - first
+   * its paging step, when that server left it to the job: it failed there
+   * (PagingLeftToJob, #13595). When that server stopped first, the job takes
+   * over every step (takeOverCreated). Throws when the episode cannot be
+   * read, so the job runs again later. One that is gone needs nothing more.
    */
   @CaptureSpan()
   public async runCreatedFollowUpJob(data: {
@@ -1420,12 +1435,44 @@ export class Service extends ProjectReferencesService<Model> {
 
     const context: EpisodeCreatedFollowUpContext =
       EpisodeCreatedFollowUp.fromJSON(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Its paging step, when the server that made it left it to the job: it
+     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
+     * it, with what its on-call rules paged there: only what has not run is
+     * paged, and only the entries its feed lacks are written. One that fails
+     * throws, and the job runs again from it - but on its last attempt,
+     * when the rest goes on without it (runLeft).
+     */
+    const pagingLeft: JSONObject | null = steps.getLeft(
+      EpisodeCreatedStep.Paging,
+    );
+
+    if (pagingLeft) {
+      const onCallRulesPaging: OnCallRulesPaging =
+        PagingLeftToJob.fromJSON(pagingLeft);
+
+      await steps.runLeft(EpisodeCreatedStep.Paging, async () => {
+        await OnCallPageTiming.runAsRecordIsCreated(
+          { recordCreatedAt: createdItem.createdAt },
+          (): Promise<void> => {
+            return this.executeEpisodeOnCallDutyPoliciesAsync(
+              createdItem,
+              startingStage,
+              onCallRulesPaging,
+            );
+          },
+        );
+      });
+    }
 
     await this.followUpCreated({
       createdItem: createdItem,
-      startingStage: context.startingStage,
+      startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
-      steps: data.steps,
+      steps: steps,
       opensChannels: opensChannels,
     });
   }

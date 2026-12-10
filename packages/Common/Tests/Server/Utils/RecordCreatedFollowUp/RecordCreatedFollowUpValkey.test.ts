@@ -44,6 +44,8 @@ import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignm
 import VideoCallRuleExecutor from "../../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
 import ChannelMembersNotAddedNotice from "../../../../Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
 import WorkspaceCreatedMessageFirst from "../../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
+import CreatedFollowUpSteps from "../../../../Server/Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
 import { StartingStage } from "../../../../Utils/StartingStage";
@@ -322,6 +324,55 @@ describe("a new incident's follow-up job on BullMQ", () => {
     ]);
     // At once, not at the end of a lease.
     expect(Date.now() - handedOverAt).toBeLessThan(LEASE_MS);
+  });
+
+  /*
+   * #13595: a first step that failed where the incident was made - its
+   * pages, whose feed entry could not be written - is left to its job with
+   * the rest. Only BullMQ says the job's data keeps it, for every run.
+   */
+  test("REGRESSION: a first step that failed where the incident was made, left to its job, reaches each run of it - a run that fails is run again with it", async () => {
+    const backoffMs: number = RecordCreatedFollowUp.JOB_BACKOFF_MS;
+    RecordCreatedFollowUp.JOB_BACKOFF_MS = 100;
+
+    try {
+      const runs: Array<{ isTakeOver: boolean; left: JSONObject | null }> = [];
+      jest
+        .spyOn(IncidentService, "runCreatedFollowUpJob")
+        .mockImplementation(
+          async (data: {
+            isTakeOver: boolean;
+            steps: CreatedFollowUpSteps;
+          }): Promise<void> => {
+            runs.push({
+              isTakeOver: data.isTakeOver,
+              left: data.steps.getLeft("paging"),
+            });
+
+            if (runs.length === 1) {
+              throw new Error("The database is gone");
+            }
+          },
+        );
+      startWorker(1);
+
+      const { handle } = created({ projectId: project() });
+      expect(await handle.isQueued()).toBe(true);
+
+      handle.leaveToJob("paging", { observerPolicyIds: ["a policy"] });
+      expect(await handle.handOver()).toBe(HandOverResult.Job);
+
+      await waitUntil(() => {
+        return runs.length >= 2;
+      }, 10000);
+
+      expect(runs).toEqual([
+        { isTakeOver: false, left: { observerPolicyIds: ["a policy"] } },
+        { isTakeOver: false, left: { observerPolicyIds: ["a policy"] } },
+      ]);
+    } finally {
+      RecordCreatedFollowUp.JOB_BACKOFF_MS = backoffMs;
+    }
   });
 
   test("REGRESSION (AC1): the server stops right after the incident's create - its job takes every step over once the lease runs out: its owner rules, pages, grouping and SLA", async () => {

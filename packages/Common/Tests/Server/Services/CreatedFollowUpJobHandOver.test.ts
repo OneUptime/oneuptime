@@ -8,6 +8,7 @@ import {
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -38,6 +39,8 @@ import IncidentFollowUpCheck from "../../../Server/Utils/AI/SRE/IncidentFollowUp
 import AIIncidentInvestigationRunner from "../../../Server/Utils/AI/SRE/IncidentInvestigationRunner";
 import AlertOnCallRulesOnOwnerChange from "../../../Server/Utils/Alert/AlertOnCallRulesOnOwnerChange";
 import OnCallPageTiming from "../../../Server/Utils/OnCall/OnCallPageTiming";
+import { OnCallRulesPaging } from "../../../Server/Utils/OnCall/OnCallRulePageAs";
+import { OnCallRulePagingHold } from "../../../Server/Utils/OnCall/OnCallRulePagingHold";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
@@ -93,6 +96,57 @@ const MONITOR_STATUS_ID: ObjectID = new ObjectID(
   "12323000-0000-4000-8000-000000000106",
 );
 const FEED_STARTS_AT: Date = new Date("2026-12-03T09:30:00.000Z");
+
+// A policy an on-call rule holds until working hours, and one it pages as observers.
+const HELD_POLICY: string = "13595000-0000-4000-8000-000000000107";
+const OBSERVER_POLICY: string = "13595000-0000-4000-8000-000000000108";
+const HOLD: OnCallRulePagingHold = {
+  pagingStartsAt: new Date("2026-12-04T09:00:00.000Z"),
+  waitingStatusMessage:
+    "Waiting for working hours. Paging starts Fri 09:00 (Europe/London).",
+};
+
+// What its on-call rules page: the held policy, and the observers.
+function rulesPaging(): OnCallRulesPaging {
+  return {
+    addedPolicyIds: [HELD_POLICY],
+    observerPolicyIds: [OBSERVER_POLICY],
+    holds: new Map<string, OnCallRulePagingHold>([[HELD_POLICY, HOLD]]),
+  };
+}
+
+// The same, as the hand-over carries it to the job (#13595).
+const RULES_PAGING_LEFT: JSONObject = {
+  addedPolicyIds: [HELD_POLICY],
+  observerPolicyIds: [OBSERVER_POLICY],
+  holds: {
+    [HELD_POLICY]: {
+      pagingStartsAt: "2026-12-04T09:00:00.000Z",
+      waitingStatusMessage: HOLD.waitingStatusMessage,
+    },
+  },
+};
+
+/*
+ * The steps of a record's job, handed the paging step the server that made
+ * the record left it when it failed there (#13595).
+ */
+function jobStepsLeft(
+  options: {
+    progress?: CreatedFollowUpProgress | undefined;
+    saved?: Array<CreatedFollowUpProgress>;
+    isFinalAttempt?: boolean;
+  } = {},
+): CreatedFollowUpSteps {
+  return new CreatedFollowUpSteps({
+    progress: options.progress,
+    save: async (next: CreatedFollowUpProgress): Promise<void> => {
+      options.saved?.push(next);
+    },
+    left: { paging: RULES_PAGING_LEFT },
+    isFinalAttempt: options.isFinalAttempt,
+  });
+}
 
 // Every stood-in step, in the order they ran.
 let steps: Array<string> = [];
@@ -159,6 +213,8 @@ async function turns(): Promise<void> {
 
 interface Queued {
   handOver: ReturnType<typeof jest.fn>;
+  // The first steps the create left to the job, with what each needs (#13595).
+  left: JSONObject;
   // The context the create queued its job with, as Valkey hands it back.
   context: () => JSONObject;
   begin: SpyInstance<typeof RecordCreatedFollowUp.begin>;
@@ -166,6 +222,8 @@ interface Queued {
 
 // The create queues its job, which answers the hand-over with `result`.
 function queued(result: HandOverResult, done?: () => void): Queued {
+  const left: JSONObject = {};
+
   const handOver: ReturnType<typeof jest.fn> = jest.fn(
     async (): Promise<HandOverResult> => {
       steps.push(`handed over: ${result}`);
@@ -181,10 +239,15 @@ function queued(result: HandOverResult, done?: () => void): Queued {
       isQueued: () => {
         return result !== HandOverResult.RunHere;
       },
+      leaveToJob: (name: string, values: JSONObject = {}): void => {
+        steps.push(`left to its job: ${name}`);
+        left[name] = JSON.parse(JSON.stringify(values));
+      },
     } as unknown as RecordCreatedFollowUpHandle);
 
   return {
     handOver,
+    left,
     begin,
     context: (): JSONObject => {
       return JSON.parse(
@@ -626,6 +689,174 @@ describe("an incident's steps", () => {
     expect(steps).not.toContain("Incident Created");
     expect(handedOverHolds).toEqual([]);
     expect(WorkspaceCreatedMessageFirst.isHeld(record)).toBe(false);
+  });
+
+  /*
+   * PAGES THAT FAIL WHERE IT WAS DECLARED (#13595): the "No one was paged"
+   * entry its fan-out could not write, say. Only logged before, they were
+   * lost: the job, handed the rest, never ran them again. They are left to
+   * the job now, with what its on-call rules paged, and the job runs them
+   * before the rest.
+   */
+  describe("pages that fail where it was declared (#13595)", () => {
+    function pagingFails(): void {
+      paging.mockImplementation((async (): Promise<never> => {
+        steps.push("paging");
+        throw new Error("The database is gone");
+      }) as never);
+    }
+
+    async function contextOfACreate(): Promise<JSONObject> {
+      standInFirstSteps();
+      standInRest();
+      const { ended, end } = chainEnd();
+      standInMonitorSteps(end);
+      const job: Queued = queued(HandOverResult.Job);
+
+      await create();
+      await waitFor(ended);
+
+      return job.context();
+    }
+
+    test("REGRESSION: they are left to its job, with what its on-call rules paged - and every other step of its create runs here as ever", async () => {
+      standInFirstSteps();
+      standInRest();
+      const { ended, end } = chainEnd();
+      standInMonitorSteps(end);
+      jest
+        .spyOn(IncidentOnCallRuleEngineService, "applyRulesToIncident")
+        .mockImplementation(async (): Promise<OnCallRulesPaging> => {
+          steps.push("on-call rules");
+          return rulesPaging();
+        });
+      pagingFails();
+      const job: Queued = queued(HandOverResult.Job);
+
+      await create();
+      await waitFor(ended);
+      await turns();
+
+      expect(
+        steps.filter((name: string): boolean => {
+          return name !== "alerts linked";
+        }),
+      ).toEqual([
+        "privacy",
+        "declared from",
+        "first state",
+        "alert owners",
+        "owners picked",
+        "owner rules",
+        "label rules",
+        "on-call rules",
+        "first responder",
+        "runbooks",
+        "paging",
+        "left to its job: paging",
+        "grouping",
+        "owners waited for",
+        "handed over: Job",
+        "held messages handed over",
+        "monitor status",
+        "pause monitoring",
+      ]);
+      expect(job.left).toEqual({ paging: RULES_PAGING_LEFT });
+    });
+
+    test("REGRESSION: its job runs them first - with what its on-call rules paged where it was declared, at the stage it was declared at - then the rest", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+
+      await IncidentService.runCreatedFollowUpJob({
+        incidentId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft(),
+      });
+
+      expect(steps).toEqual([
+        "paging",
+        "channels",
+        "Incident Created",
+        "note",
+        "held messages",
+        "video calls",
+        "sla",
+        "reminders",
+        "ai",
+        "remediation",
+      ]);
+
+      const [incident, stage, pagedWith] = paging.mock.calls[
+        paging.mock.calls.length - 1
+      ]! as [Incident, StartingStage, OnCallRulesPaging];
+      expect(incident.id?.toString()).toBe(RECORD_ID.toString());
+      expect(stage).toBe(StartingStage.Open);
+      expect(pagedWith).toEqual(rulesPaging());
+    });
+
+    test("REGRESSION: a run of its job whose pages fail again throws: the next run starts at them, and the rest follows once", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+      const saved: Array<CreatedFollowUpProgress> = [];
+      paging.mockImplementationOnce((async (): Promise<never> => {
+        steps.push("paging");
+        throw new Error("The database is gone");
+      }) as never);
+
+      await expect(
+        IncidentService.runCreatedFollowUpJob({
+          incidentId: RECORD_ID,
+          context: context,
+          isTakeOver: false,
+          steps: jobStepsLeft({ saved: saved, isFinalAttempt: false }),
+        }),
+      ).rejects.toThrow("The database is gone");
+
+      expect(steps).toEqual(["paging"]);
+      steps = [];
+
+      await IncidentService.runCreatedFollowUpJob({
+        incidentId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft({ progress: saved[saved.length - 1] }),
+      });
+
+      expect(steps.slice(0, 3)).toEqual([
+        "paging",
+        "channels",
+        "Incident Created",
+      ]);
+      expect(
+        steps.filter((name: string): boolean => {
+          return name === "Incident Created";
+        }),
+      ).toHaveLength(1);
+    });
+
+    test("REGRESSION: on its job's last attempt, pages that fail again are given up on: the rest goes on without them", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+      pagingFails();
+
+      await IncidentService.runCreatedFollowUpJob({
+        incidentId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft({ isFinalAttempt: true }),
+      });
+
+      expect(steps.slice(0, 3)).toEqual([
+        "paging",
+        "channels",
+        "Incident Created",
+      ]);
+    });
   });
 
   describe("its job", () => {
@@ -1313,5 +1544,225 @@ describe("an alert's steps", () => {
       "follow-up",
     ]);
     expect(paging.mock.calls[0]![1]).toBe(StartingStage.Open);
+  });
+
+  /*
+   * PAGES THAT FAIL WHERE IT WAS MADE (#13595): the "Alert notifications
+   * suppressed" or "No one was paged" entry its fan-out could not write,
+   * say. They are left to the job, with what its on-call rules paged, and
+   * the job runs them before the rest - skipped as grouping decided.
+   */
+  describe("pages that fail where it was made (#13595)", () => {
+    function pagingFails(): void {
+      paging.mockImplementation((async (): Promise<never> => {
+        steps.push("paging");
+        throw new Error("The database is gone");
+      }) as never);
+    }
+
+    async function contextOfACreate(): Promise<JSONObject> {
+      standInFirstSteps();
+      standInRest();
+      const { ended, end } = chainEnd();
+      const job: Queued = queued(HandOverResult.Job, end);
+
+      await create();
+      await waitFor(ended);
+      await turns();
+
+      return job.context();
+    }
+
+    test("REGRESSION: they are left to its job, with what its on-call rules paged - and every other step of its create runs here as ever", async () => {
+      standInFirstSteps();
+      standInRest();
+      jest
+        .spyOn(AlertOnCallRuleEngineService, "applyRulesToAlert")
+        .mockImplementation(async (): Promise<OnCallRulesPaging> => {
+          steps.push("on-call rules");
+          return rulesPaging();
+        });
+      pagingFails();
+      const { ended, end } = chainEnd();
+      const job: Queued = queued(HandOverResult.Job, end);
+
+      await create();
+      await waitFor(ended);
+      await turns();
+
+      expect(steps).toEqual([
+        "privacy",
+        "first state",
+        "owners picked",
+        "owner rules",
+        "label rules",
+        "on-call owners",
+        "on-call rules",
+        "first responder",
+        "runbooks",
+        "grouping",
+        "paging",
+        "left to its job: paging",
+        "incident rules",
+        "owners waited for",
+        "handed over: Job",
+        "held messages handed over",
+      ]);
+      expect(job.left).toEqual({ paging: RULES_PAGING_LEFT });
+    });
+
+    test("REGRESSION: its job runs them first - with what its on-call rules paged where it was made, at the stage it was made at - then the rest", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+
+      await AlertService.runCreatedFollowUpJob({
+        alertId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft(),
+      });
+
+      expect(steps).toEqual([
+        "paging",
+        "channels",
+        "Alert Created",
+        "note",
+        "held messages",
+        "video calls",
+        "reminders",
+        "ai",
+        "remediation",
+        "follow-up",
+      ]);
+
+      const [alert, stage, pagedWith, suppression] = paging.mock.calls[
+        paging.mock.calls.length - 1
+      ]! as [Alert, StartingStage, OnCallRulesPaging, unknown];
+      expect(alert.id?.toString()).toBe(RECORD_ID.toString());
+      expect(stage).toBe(StartingStage.Open);
+      expect(pagedWith).toEqual(rulesPaging());
+      // No grouping rule skipped its pages.
+      expect(suppression).toBeUndefined();
+    });
+
+    test("REGRESSION: grouped by a rule that notifies on the episode instead of each alert, its job's pages are skipped as grouping decided, and say which rule did", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+      const rule: AlertGroupingRule = new AlertGroupingRule();
+      rule.name = "Consolidate flapping alerts";
+      jest
+        .spyOn(
+          AlertService as unknown as {
+            readSuppressingGroupingRule: () => Promise<AlertGroupingRule>;
+          },
+          "readSuppressingGroupingRule",
+        )
+        .mockResolvedValue(rule);
+
+      await AlertService.runCreatedFollowUpJob({
+        alertId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft(),
+      });
+
+      expect(paging.mock.calls[paging.mock.calls.length - 1]![3]).toEqual({
+        suppress: true,
+        ruleName: "Consolidate flapping alerts",
+      });
+      // Its own channels skipped too, as ever.
+      expect(steps).not.toContain("channels");
+    });
+
+    test("REGRESSION: a run of its job whose pages fail again throws: the next run starts at them, and the rest follows once", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+      const saved: Array<CreatedFollowUpProgress> = [];
+      paging.mockImplementationOnce((async (): Promise<never> => {
+        steps.push("paging");
+        throw new Error("The database is gone");
+      }) as never);
+
+      await expect(
+        AlertService.runCreatedFollowUpJob({
+          alertId: RECORD_ID,
+          context: context,
+          isTakeOver: false,
+          steps: jobStepsLeft({ saved: saved, isFinalAttempt: false }),
+        }),
+      ).rejects.toThrow("The database is gone");
+
+      expect(steps).toEqual(["paging"]);
+      steps = [];
+
+      await AlertService.runCreatedFollowUpJob({
+        alertId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft({ progress: saved[saved.length - 1] }),
+      });
+
+      expect(steps.slice(0, 3)).toEqual([
+        "paging",
+        "channels",
+        "Alert Created",
+      ]);
+      expect(
+        steps.filter((name: string): boolean => {
+          return name === "Alert Created";
+        }),
+      ).toHaveLength(1);
+    });
+
+    test("REGRESSION: on its job's last attempt, pages that fail again are given up on: the rest goes on without them", async () => {
+      const context: JSONObject = await contextOfACreate();
+      steps = [];
+      jobReads();
+      pagingFails();
+
+      await AlertService.runCreatedFollowUpJob({
+        alertId: RECORD_ID,
+        context: context,
+        isTakeOver: false,
+        steps: jobStepsLeft({ isFinalAttempt: true }),
+      });
+
+      expect(steps.slice(0, 3)).toEqual([
+        "paging",
+        "channels",
+        "Alert Created",
+      ]);
+    });
+
+    test("without a job, there is nobody to leave them to: every other step runs here, as it always did", async () => {
+      standInFirstSteps();
+      pagingFails();
+      const { ended, end } = chainEnd();
+      standInRest(end);
+      queued(HandOverResult.RunHere);
+
+      await create();
+      await waitFor(ended);
+
+      expect(steps.slice(steps.indexOf("paging"))).toEqual([
+        "paging",
+        "left to its job: paging",
+        "incident rules",
+        "owners waited for",
+        "handed over: RunHere",
+        "channels",
+        "Alert Created",
+        "note",
+        "held messages",
+        "video calls",
+        "reminders",
+        "ai",
+        "remediation",
+        "follow-up",
+      ]);
+    });
   });
 });
