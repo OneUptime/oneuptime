@@ -14,6 +14,7 @@ import RestrictionTimes, {
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import RotationMemory from "../../../Types/OnCallDutyPolicy/RotationMemory";
 import ScheduleResolution from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { rotation, user } from "./CalendarFeedTestFixtures";
 
 /*
@@ -50,20 +51,17 @@ const MINUTE: number = 60 * 1000;
 const HOUR: number = 60 * MINUTE;
 const DAY: number = 24 * HOUR;
 
-// A small, seeded generator (mulberry32): the same seed, the same run.
+// The draws of a run, from the tests' one seeded generator: the same seed, the same run.
 export class FuzzRandom {
-  private state: number;
+  private readonly random: SeededRandom;
 
   public constructor(seed: number) {
-    this.state = seed >>> 0;
+    this.random = seededRandom(seed);
   }
 
+  // A fraction, from 0 up to, not including, 1.
   public next(): number {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t: number = this.state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return this.random();
   }
 
   // A whole number from min to max, both included.
