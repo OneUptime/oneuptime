@@ -17,7 +17,23 @@ import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
-import TableColumnListComponent from "Common/UI/Components/TableColumnList/TableColumnListComponent";
+import { useIsDetailValue } from "Common/UI/Components/Detail/DetailValueContext";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import { showFullValueWhenCutShort } from "Common/UI/Components/Table/FullValueTitle";
+import {
+  useIsTableCard,
+  useIsTableCell,
+} from "Common/UI/Components/Table/TableCellContext";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import {
+  TABLE_CARD_LIST_ITEM_CLASS_NAME,
+  TABLE_LIST_ATTRIBUTE,
+  TABLE_LIST_ITEM_CLASS_NAME,
+} from "Common/UI/Components/Table/TableLayout";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { MORE_RESOURCES_TEMPLATE } from "../TableColumnList/MoreItemsTemplates";
 import React, { FunctionComponent, ReactElement } from "react";
 import CephClusterElement from "../Ceph/CephClusterElement";
@@ -41,12 +57,18 @@ import ServiceElement from "../Service/ServiceElement";
 import SloElement from "../Slo/SloElement";
 
 /*
- * Compact table-cell version of AffectedResourcesDisplay. Flattens
- * monitors/hosts/k8s/docker/services into a single list rendered through
- * TableColumnListComponent (first 3 visible, rest behind a "N more
- * resources" button) so list-page rows stay short. Each row shows the
- * resource's type icon (Server / Globe / Kubernetes / Docker / Service)
- * so the user can still tell types apart at a glance.
+ * Compact single-line table-cell version of AffectedResourcesDisplay.
+ *
+ * Orders concrete affected resources first (hosts, network devices, clusters,
+ * databases, cloud resources, network sites, services, SLOs) and monitors
+ * last, matching AffectedResourceNames and CONFIGURATION_ITEM_PRECEDENCE.
+ *
+ * Shows the primary resource on one line so table rows keep their uniform 24px
+ * scan rhythm (like OwnersCell). When additional resources are attached, a
+ * quiet inline "+N" badge sits beside it on the same line and opens an
+ * interactive popover listing the rest with their resource-type labels —
+ * preserving blast-radius visibility without stacking multiple lines or
+ * expanding rows inline.
  *
  * Each name is a line of its own beside its icon (RecordLinkName; a
  * service's colour takes an icon's room), read the way it is written: on
@@ -55,9 +77,9 @@ import SloElement from "../Slo/SloElement";
  * a phone's card its wrapped lines start on its own side. Every name starts
  * in one place, and every link is as wide as its icon and name.
  *
- * Keep this in sync with AffectedResourcesPicker: if a new resource type is
- * added there, mirror it here so the picker, detail display, and table
- * column all stay aligned.
+ * Keep this in sync with AffectedResourcesPicker and AffectedResourceNames:
+ * if a new resource type is added there, mirror it here so the picker, detail
+ * display, CSV export, and table column all stay aligned.
  *
  * ServiceLevelObjective is the deliberate exception: it is shown here and in
  * the display but never offered by the picker, because burn rate rules write
@@ -65,7 +87,6 @@ import SloElement from "../Slo/SloElement";
  */
 
 type ResourceItem =
-  | { _key: string; type: "Monitor"; model: Monitor }
   | { _key: string; type: "Host"; model: Host }
   | { _key: string; type: "NetworkDevice"; model: NetworkDevice }
   | { _key: string; type: "KubernetesCluster"; model: KubernetesCluster }
@@ -87,7 +108,78 @@ type ResourceItem =
       _key: string;
       type: "ServiceLevelObjective";
       model: ServiceLevelObjective;
-    };
+    }
+  | { _key: string; type: "Monitor"; model: Monitor };
+
+type ResourceItemType = ResourceItem["type"];
+
+/*
+ * Singular labels already translated across all Dashboard locales
+ * (matching AffectedResourcesPicker and SloElement), drawn beside each
+ * resource in the overflow popover so co-linked entities with the same name
+ * (e.g. a Host and a Cloud Resource) are immediately distinguishable.
+ */
+const RESOURCE_TYPE_LABELS: Record<ResourceItemType, string> = {
+  Host: "Host",
+  NetworkDevice: "Network Device",
+  KubernetesCluster: "Kubernetes Cluster",
+  DockerHost: "Docker Host",
+  PodmanHost: "Podman Host",
+  ProxmoxCluster: "Proxmox Cluster",
+  OpenStackCloud: "OpenStack Cloud",
+  VMwareVCenter: "vCenter",
+  XcpNgPool: "XCP-ng Pool",
+  CephCluster: "Ceph Cluster",
+  StorageArray: "Storage Array",
+  DockerSwarmCluster: "Docker Swarm Cluster",
+  IoTFleet: "IoT Fleet",
+  DatabaseServer: "Database",
+  CloudResource: "Cloud Resource",
+  NetworkSite: "Network Site",
+  Service: "Service",
+  ServiceLevelObjective: "SLO",
+  Monitor: "Monitor",
+};
+
+/*
+ * Matches the `${type}:${id}` encoding used by buildAffectedResourcesFacet so
+ * an active Affected Resources filter can promote a matching resource into the
+ * primary visible slot.
+ */
+const RESOURCE_FACET_KEY_PREFIX: Record<ResourceItemType, string> = {
+  Host: "host",
+  NetworkDevice: "networkDevice",
+  KubernetesCluster: "kubernetesCluster",
+  DockerHost: "dockerHost",
+  PodmanHost: "podmanHost",
+  ProxmoxCluster: "proxmoxCluster",
+  OpenStackCloud: "openStackCloud",
+  VMwareVCenter: "vmwareVCenter",
+  XcpNgPool: "xcpNgPool",
+  CephCluster: "cephCluster",
+  StorageArray: "storageArray",
+  DockerSwarmCluster: "dockerSwarmCluster",
+  IoTFleet: "iotFleet",
+  DatabaseServer: "databaseServer",
+  CloudResource: "cloudResource",
+  NetworkSite: "networkSite",
+  Service: "service",
+  ServiceLevelObjective: "serviceLevelObjective",
+  Monitor: "monitor",
+};
+
+/*
+ * Hard cap on rendered rows inside the overflow popover so an event attached
+ * to hundreds of resources never stalls hover/focus rendering.
+ */
+const MAX_POPOVER_ITEMS: number = 25;
+
+export const AFFECTED_RESOURCES_MORE_TEST_ID: string =
+  "affected-resources-more";
+export const AFFECTED_RESOURCES_POPOVER_TEST_ID: string =
+  "affected-resources-popover";
+export const AFFECTED_RESOURCES_POPOVER_ITEM_TEST_ID: string =
+  "affected-resources-popover-item";
 
 export interface ComponentProps {
   monitors?: Array<Monitor> | undefined;
@@ -111,20 +203,37 @@ export interface ComponentProps {
   serviceLevelObjectives?: Array<ServiceLevelObjective> | undefined;
   noItemsMessage?: string | undefined;
   onNavigateComplete?: (() => void) | undefined;
+  /*
+   * Active Affected Resources filter keys (`${facetType}:${id}`). When any
+   * attached resource matches, it is promoted to the primary visible slot so a
+   * filtered list visibly reflects why the row matched.
+   */
+  preferredResourceKeys?: ReadonlyArray<string> | undefined;
+}
+
+function getFacetKeyForItem(item: ResourceItem): string | null {
+  const id: string | undefined = item.model._id
+    ? String(item.model._id)
+    : undefined;
+
+  if (!id) {
+    return null;
+  }
+
+  return `${RESOURCE_FACET_KEY_PREFIX[item.type]}:${id}`;
 }
 
 const AffectedResourcesCell: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
+  const isDetailValue: boolean = useIsDetailValue();
+  const isTableCell: boolean = useIsTableCell();
+  const isTableCard: boolean = useIsTableCard();
+
   const items: Array<ResourceItem> = [];
 
-  for (const monitor of props.monitors || []) {
-    items.push({
-      _key: `Monitor:${monitor._id ? String(monitor._id) : Math.random()}`,
-      type: "Monitor",
-      model: monitor,
-    });
-  }
   for (const host of props.hosts || []) {
     items.push({
       _key: `Host:${host._id ? String(host._id) : Math.random()}`,
@@ -273,202 +382,336 @@ const AffectedResourcesCell: FunctionComponent<ComponentProps> = (
       model: serviceLevelObjective,
     });
   }
+  for (const monitor of props.monitors || []) {
+    items.push({
+      _key: `Monitor:${monitor._id ? String(monitor._id) : Math.random()}`,
+      type: "Monitor",
+      model: monitor,
+    });
+  }
+
+  const noItemsMessage: string = props.noItemsMessage || "No resources.";
+
+  if (items.length === 0) {
+    if (isDetailValue) {
+      return <EmptyValue placeholder={noItemsMessage} />;
+    }
+
+    if (isTableCell) {
+      return <TableEmptyValue screenReaderText={noItemsMessage} />;
+    }
+
+    return <p>{translateString(noItemsMessage)}</p>;
+  }
+
+  const orderedItems: Array<ResourceItem> = [...items];
+
+  if (props.preferredResourceKeys && props.preferredResourceKeys.length > 0) {
+    const preferredSet: Set<string> = new Set<string>(
+      props.preferredResourceKeys,
+    );
+    const matchedIndex: number = orderedItems.findIndex(
+      (item: ResourceItem): boolean => {
+        const facetKey: string | null = getFacetKeyForItem(item);
+        return Boolean(facetKey && preferredSet.has(facetKey));
+      },
+    );
+
+    if (matchedIndex > 0) {
+      const [matchedItem] = orderedItems.splice(matchedIndex, 1);
+      if (matchedItem) {
+        orderedItems.unshift(matchedItem);
+      }
+    }
+  }
+
+  const renderResourceElement: (item: ResourceItem) => ReactElement = (
+    item: ResourceItem,
+  ): ReactElement => {
+    if (item.type === "Monitor") {
+      return (
+        <MonitorElement
+          monitor={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "Host") {
+      return (
+        <HostElement
+          host={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "NetworkDevice") {
+      return (
+        <NetworkDeviceElement
+          networkDevice={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "KubernetesCluster") {
+      return (
+        <KubernetesClusterElement
+          kubernetesCluster={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "DockerHost") {
+      return (
+        <DockerHostElement
+          dockerHost={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "PodmanHost") {
+      return (
+        <PodmanHostElement
+          podmanHost={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "ProxmoxCluster") {
+      return (
+        <ProxmoxClusterElement
+          proxmoxCluster={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "OpenStackCloud") {
+      return (
+        <OpenStackCloudElement
+          openStackCloud={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "VMwareVCenter") {
+      return (
+        <VMwareVCenterElement
+          vmwareVCenter={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "XcpNgPool") {
+      return (
+        <XcpNgPoolElement
+          xcpNgPool={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "CephCluster") {
+      return (
+        <CephClusterElement
+          cephCluster={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "StorageArray") {
+      return (
+        <StorageArrayElement
+          storageArray={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "DockerSwarmCluster") {
+      return (
+        <DockerSwarmClusterElement
+          dockerSwarmCluster={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "IoTFleet") {
+      return (
+        <IoTFleetElement
+          iotFleet={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "DatabaseServer") {
+      return (
+        <DatabaseServerElement
+          databaseServer={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "CloudResource") {
+      return (
+        <CloudResourceElement
+          cloudResource={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "NetworkSite") {
+      return (
+        <NetworkSiteElement
+          networkSite={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    /*
+     * Service is matched explicitly rather than left as the
+     * catch-all it used to be: any type without a branch above fell
+     * through to ServiceElement, so a cluster rendered as if it were
+     * a service. `unhandled: never` turns "added a type to
+     * ResourceItem and forgot a branch here" into a compile error
+     * instead of a mislabelled row.
+     */
+    if (item.type === "Service") {
+      /*
+       * Its colour where the others' icons are, its name beside it as
+       * theirs are: it starts, shrinks and ends in "..." where its
+       * row's other names do.
+       */
+      return (
+        <ServiceElement
+          service={item.model}
+          alignWithIcons={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+    if (item.type === "ServiceLevelObjective") {
+      return (
+        <SloElement
+          serviceLevelObjective={item.model}
+          showIcon={true}
+          onNavigateComplete={props.onNavigateComplete}
+        />
+      );
+    }
+
+    const unhandled: never = item;
+    return <>{String(unhandled)}</>;
+  };
+
+  const primaryItem: ResourceItem = orderedItems[0]!;
+  const remainingItems: Array<ResourceItem> = orderedItems.slice(1);
+
+  const primaryNode: ReactElement = isTableCard ? (
+    <div className={TABLE_CARD_LIST_ITEM_CLASS_NAME}>
+      {renderResourceElement(primaryItem)}
+    </div>
+  ) : isTableCell ? (
+    <div className="min-w-0">
+      <div
+        className={TABLE_LIST_ITEM_CLASS_NAME}
+        onMouseEnter={showFullValueWhenCutShort}
+      >
+        {renderResourceElement(primaryItem)}
+      </div>
+    </div>
+  ) : (
+    <div className="min-w-0">{renderResourceElement(primaryItem)}</div>
+  );
+
+  let overflowBadge: ReactElement | null = null;
+
+  if (remainingItems.length > 0) {
+    const popoverItems: Array<ResourceItem> = remainingItems.slice(
+      0,
+      MAX_POPOVER_ITEMS,
+    );
+    const hiddenOverflowCount: number =
+      remainingItems.length - popoverItems.length;
+    const moreLabel: string = translator.translatePlural(
+      MORE_RESOURCES_TEMPLATE,
+      remainingItems.length,
+    );
+
+    const overflowTooltip: ReactElement = (
+      <div
+        data-testid={AFFECTED_RESOURCES_POPOVER_TEST_ID}
+        className="flex flex-col gap-1.5 p-1.5 min-w-[200px] max-w-[340px] max-h-72 overflow-y-auto"
+      >
+        {popoverItems.map((item: ResourceItem) => {
+          return (
+            <div
+              key={item._key}
+              data-testid={AFFECTED_RESOURCES_POPOVER_ITEM_TEST_ID}
+              className="flex items-start justify-between gap-3 text-sm leading-5 text-gray-700"
+            >
+              <div className="min-w-0 flex-1 whitespace-nowrap">
+                {renderResourceElement(item)}
+              </div>
+              <span className="shrink-0 pt-0.5 text-xs text-gray-500">
+                {translator.translateText(RESOURCE_TYPE_LABELS[item.type])}
+              </span>
+            </div>
+          );
+        })}
+        {hiddenOverflowCount > 0 ? (
+          <div className="border-t border-gray-100 pt-1.5 text-xs text-gray-500">
+            {translator.translatePlural(
+              MORE_RESOURCES_TEMPLATE,
+              hiddenOverflowCount,
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+
+    overflowBadge = (
+      <Tooltip richContent={overflowTooltip} isShownOnPress={true}>
+        <button
+          type="button"
+          data-testid={AFFECTED_RESOURCES_MORE_TEST_ID}
+          aria-label={moreLabel}
+          className="inline-flex h-5 shrink-0 items-center rounded-full border border-gray-200 bg-gray-100 px-1.5 text-xs font-medium tabular-nums text-gray-600 transition-colors duration-150 hover:border-gray-300 hover:bg-gray-200 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          +{translator.formatNumber(remainingItems.length)}
+        </button>
+      </Tooltip>
+    );
+  }
 
   return (
-    <TableColumnListComponent<ResourceItem>
-      items={items}
-      moreTemplate={MORE_RESOURCES_TEMPLATE}
-      noItemsMessage={props.noItemsMessage || "No resources."}
-      getEachElement={(item: ResourceItem): ReactElement => {
-        if (item.type === "Monitor") {
-          return (
-            <MonitorElement
-              monitor={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "Host") {
-          return (
-            <HostElement
-              host={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "NetworkDevice") {
-          return (
-            <NetworkDeviceElement
-              networkDevice={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "KubernetesCluster") {
-          return (
-            <KubernetesClusterElement
-              kubernetesCluster={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "DockerHost") {
-          return (
-            <DockerHostElement
-              dockerHost={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "PodmanHost") {
-          return (
-            <PodmanHostElement
-              podmanHost={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "ProxmoxCluster") {
-          return (
-            <ProxmoxClusterElement
-              proxmoxCluster={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "OpenStackCloud") {
-          return (
-            <OpenStackCloudElement
-              openStackCloud={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "VMwareVCenter") {
-          return (
-            <VMwareVCenterElement
-              vmwareVCenter={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "XcpNgPool") {
-          return (
-            <XcpNgPoolElement
-              xcpNgPool={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "CephCluster") {
-          return (
-            <CephClusterElement
-              cephCluster={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "StorageArray") {
-          return (
-            <StorageArrayElement
-              storageArray={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "DockerSwarmCluster") {
-          return (
-            <DockerSwarmClusterElement
-              dockerSwarmCluster={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "IoTFleet") {
-          return (
-            <IoTFleetElement
-              iotFleet={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "DatabaseServer") {
-          return (
-            <DatabaseServerElement
-              databaseServer={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "CloudResource") {
-          return (
-            <CloudResourceElement
-              cloudResource={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "NetworkSite") {
-          return (
-            <NetworkSiteElement
-              networkSite={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        /*
-         * Service is matched explicitly rather than left as the
-         * catch-all it used to be: any type without a branch above fell
-         * through to ServiceElement, so a cluster rendered as if it were
-         * a service. `unhandled: never` turns "added a type to
-         * ResourceItem and forgot a branch here" into a compile error
-         * instead of a mislabelled row.
-         */
-        if (item.type === "Service") {
-          /*
-           * Its colour where the others' icons are, its name beside it as
-           * theirs are: it starts, shrinks and ends in "..." where its
-           * row's other names do.
-           */
-          return (
-            <ServiceElement
-              service={item.model}
-              alignWithIcons={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-        if (item.type === "ServiceLevelObjective") {
-          return (
-            <SloElement
-              serviceLevelObjective={item.model}
-              showIcon={true}
-              onNavigateComplete={props.onNavigateComplete}
-            />
-          );
-        }
-
-        const unhandled: never = item;
-        return <>{String(unhandled)}</>;
-      }}
-    />
+    <div
+      className={
+        isTableCard
+          ? "flex flex-wrap items-center gap-x-2 gap-y-1"
+          : "flex max-w-full min-w-0 items-center gap-1.5"
+      }
+      data-table-shrinks={isTableCell && !isTableCard ? "true" : undefined}
+      {...(isTableCell && !isTableCard
+        ? { [TABLE_LIST_ATTRIBUTE]: "true" }
+        : {})}
+    >
+      {primaryNode}
+      {overflowBadge}
+    </div>
   );
 };
 
