@@ -3810,13 +3810,21 @@ jobs:
           java-version: 21
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Keep the Android agent's Gradle home cache isolated from other
+          # Gradle projects in the monorepo (such as packages/MobileApp) and
+          # let release runs maintain their own cache on the release branch.
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
 
       - name: Install the Android SDK packages the agent builds with
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
 
       - name: Build the Android agent's release APK
         working-directory: agents/AndroidAgent
-        run: ./gradlew assembleRelease -PagentVersion=${{ needs.read-version.outputs.major_minor }} --no-daemon --stacktrace
+        run: |
+          ./gradlew assembleRelease -PagentVersion=${{ needs.read-version.outputs.major_minor }} --no-daemon --stacktrace \
+            || (sleep 5 && ./gradlew assembleRelease -PagentVersion=${{ needs.read-version.outputs.major_minor }} --refresh-dependencies -PuseMavenCentralMirror=true --no-daemon --stacktrace)
 
       - name: Sign the Android agent's release APK
         env:
@@ -4515,6 +4523,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         if: steps.secrets.outputs.publish == 'true'
+        with:
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
 
       - name: Install the Android SDK packages the agent builds with
         if: steps.secrets.outputs.publish == 'true'
@@ -4525,7 +4536,9 @@ jobs:
         working-directory: agents/AndroidAgent
         env:
           AGENT_VERSION: ${{ needs.read-version.outputs.major_minor }}
-        run: ./gradlew bundleRelease -PagentVersion="$AGENT_VERSION" --no-daemon --stacktrace
+        run: |
+          ./gradlew bundleRelease -PagentVersion="$AGENT_VERSION" --no-daemon --stacktrace \
+            || (sleep 5 && ./gradlew bundleRelease -PagentVersion="$AGENT_VERSION" --refresh-dependencies -PuseMavenCentralMirror=true --no-daemon --stacktrace)
 
       - name: Sign the bundle with the upload key
         if: steps.secrets.outputs.publish == 'true'
