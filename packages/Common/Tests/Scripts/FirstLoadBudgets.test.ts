@@ -1418,7 +1418,9 @@ describe("the pages' ceilings", () => {
     // No other page leaves it out: each loads the permission gate, which names permissions by their titles.
     expect(
       Budgets.PAGES.filter((page: Page): boolean => {
-        return (page.leavesOut || []).length > 0;
+        return (page.leavesOut || []).includes(
+          "Common/Types/PermissionHelper.ts",
+        );
       }).map((page: Page): string => {
         return page.frontend;
       }),
@@ -1663,5 +1665,53 @@ describe("the pages' ceilings", () => {
         expect(ceiling).toBe(twoPercentAbove);
       }
     }
+  });
+
+  /*
+   * The server setup card draws for a master admin of a self-hosted server
+   * alone, and came with Home, in the Dashboard's entry, with the checklist
+   * it reads: Home loads it as a file of its own now, for those readers
+   * alone (src/Components/ServerSetup/LazyServerSetupCard.tsx, #13475).
+   */
+  test("the Dashboard's pages each say beside them what loading the server setup card for a self-hosted server's master admins alone took off them, their ceilings lowered with it, and a project's home leaves the checklist out (#13475)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-10: ([\d,]+) bytes \([\d.]+ KiB\) in [\d,]+ files, the server setup card a file of its own, [^\n]*\(#13475\): ([\d,]+) bytes and [\d,]+ files? less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // Every page of the Dashboard: its entry draws Home, and drew the card with it.
+    expect(notes).toHaveLength(
+      Budgets.PAGES.filter((page: Page): boolean => {
+        return page.frontend === "Dashboard";
+      }).length,
+    );
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      // The card, the checklist's loader and its checks: some 13 KiB of each page as a browser is sent it.
+      expect(bytes(note[2]!)).toBeGreaterThan(10 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
+
+    // Under the ceiling's 2%, the checklist could come back unnoticed: the run fails on it instead.
+    expect(
+      Budgets.PAGES.find((page: Page): boolean => {
+        return page.page === "a project's home (/dashboard/:projectId/home)";
+      })?.leavesOut,
+    ).toEqual(["Common/Types/ServerSetup/ServerSetupChecklist.ts"]);
   });
 });

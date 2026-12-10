@@ -232,7 +232,16 @@ const PAGES = [
     // 2026-12-03: 1,600,152 bytes (1562.6 KiB), OneUptime's wordmark and mark image files of their own, not base64 inside a script (#12421): 10,081 bytes less; plain http's gzip counts 1,860,879, 11,914 less. The header loads the one it draws beside them, the wordmark's 4,893 bytes or the mark's 1,788, which a browser keeps across deploys, and no ceiling counts an image. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,588,384 bytes (1551.2 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 12,015 bytes less; plain http's gzip counts 1,846,797, 14,217 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,550,163 bytes (1513.8 KiB) in 510 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,696 bytes and 2 files less; plain http's gzip counts 1,801,218, 57,054 less. The ceiling lowered to about 2% above it.
-    ceiling: 1545 * KIB,
+    // 2026-12-10: 1,536,263 bytes (1500.3 KiB) in 509 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,900 bytes and 1 file less; plain http's gzip counts 1,784,530, 16,688 less. The ceiling lowered to about 2% above it.
+    ceiling: 1531 * KIB,
+    /*
+     * The server's setup checklist, which only the server setup card
+     * reads, and which Home loads with the card for a master admin of a
+     * self-hosted server alone (src/Components/ServerSetup/
+     * LazyServerSetupCard.tsx): some 13 KiB, under the ceiling's 2%, were a
+     * module of the entry to import it again (#13475).
+     */
+    leavesOut: ["Common/Types/ServerSetup/ServerSetupChecklist.ts"],
   },
   {
     frontend: "Dashboard",
@@ -251,7 +260,8 @@ const PAGES = [
     // 2026-12-03: 1,852,857 bytes (1809.4 KiB) in 604 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 28,417 bytes and 1 file less; plain http's gzip counts 2,142,781, 32,219 less. The ceiling lowered to about 2% above it.
     // 2026-12-04: 1,848,562 bytes (1805.2 KiB) in 597 files, the list loaded by App.tsx as a page of its own, without the monitors' routes, which bring a monitor's frame and every other page's route (#12722): 12,114 bytes and 11 files less; plain http's gzip counts 2,136,774, 13,790 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,785,455 bytes (1743.6 KiB) in 607 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,697 bytes and 2 files less; plain http's gzip counts 2,064,613, 57,069 less. The ceiling lowered to about 2% above it.
-    ceiling: 1779 * KIB,
+    // 2026-12-10: 1,771,505 bytes (1730.0 KiB) in 606 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,950 bytes and 1 file less; plain http's gzip counts 2,047,919, 16,694 less. The ceiling lowered to about 2% above it.
+    ceiling: 1765 * KIB,
   },
   /*
    * A monitor's pages, which the monitors' routes load when one is first
@@ -270,7 +280,8 @@ const PAGES = [
     // 2026-12-04: first held to a ceiling (#12633): 2,677,724 bytes (2615.0 KiB) in 841 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,085,228. The ceiling about 2% above it.
     // 2026-12-04: 2,588,415 bytes (2527.7 KiB) in 797 files, the monitors' routes no longer bringing the list's code (#12722): 91,152 bytes and 44 files less; plain http's gzip counts 2,985,337, 101,823 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,554,081 bytes (2494.2 KiB) in 814 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,541 bytes and 2 files less; plain http's gzip counts 2,946,037, 57,026 less. The ceiling lowered to about 2% above it.
-    ceiling: 2545 * KIB,
+    // 2026-12-10: 2,540,169 bytes (2480.6 KiB) in 813 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,912 bytes and 1 file less; plain http's gzip counts 2,929,379, 16,658 less. The ceiling lowered to about 2% above it.
+    ceiling: 2531 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -282,7 +293,8 @@ const PAGES = [
     // 2026-12-04: first held to a ceiling (#12633): 2,773,002 bytes (2708.0 KiB) in 857 files as a browser is sent them over https, the entry 95,366 of it and its <head>'s Tailwind stylesheet 31,011; plain http's gzip counts 3,202,553. The ceiling about 2% above it.
     // 2026-12-04: 2,678,738 bytes (2616.0 KiB) in 811 files, the monitors' routes no longer bringing the list's code (#12722): 96,144 bytes and 46 files less; plain http's gzip counts 3,097,212, 107,269 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,633,740 bytes (2572.0 KiB) in 830 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,401 bytes and 2 files less; plain http's gzip counts 3,045,546, 57,032 less. The ceiling lowered to about 2% above it.
-    ceiling: 2624 * KIB,
+    // 2026-12-10: 2,619,781 bytes (2558.4 KiB) in 829 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,959 bytes and 1 file less; plain http's gzip counts 3,028,872, 16,674 less. The ceiling lowered to about 2% above it.
+    ceiling: 2610 * KIB,
   },
   {
     frontend: "AdminDashboard",
