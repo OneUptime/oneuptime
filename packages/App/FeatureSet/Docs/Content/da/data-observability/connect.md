@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-Forbindelsesstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime læser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabel er ændret, når dens tællere for insert, update eller delete har flyttet sig, og læst, når dens scanningstællere har gjort det.
+Kræver PostgreSQL 10 eller nyere. Forbindelsesstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime læser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabel er ændret, når dens tællere for insert, update eller delete har flyttet sig, og læst, når dens scanningstællere har gjort det.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` lader OneUptime se skrivninger og læsninger mellem indsamlingerne; uden den viser `information_schema.TABLES` stadig, hvornår hver tabel sidst blev ændret. Angiv en database for kun at overvåge den, eller udelad den (og giv rettigheder på `*.*` i stedet for `orders.*`) for at overvåge alle databaser, som loginet kan læse, undtagen serverens egne.
+Kræver MySQL 5.7 eller nyere, eller MariaDB 10.1 eller nyere. `performance_schema` lader OneUptime se skrivninger og læsninger mellem indsamlingerne; uden den viser `information_schema.TABLES` stadig, hvornår hver tabel sidst blev ændret. Angiv en database for kun at overvåge den, eller udelad den (og giv rettigheder på `*.*` i stedet for `orders.*`) for at overvåge alle databaser, som loginet kan læse, undtagen serverens egne.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle læses over sin egen protokol uden en Oracle-klient at installere: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Brugeren ser de tabeller, den må læse: giv `READ` på hver tabel, der skal overvåges, så den kan forespørge dem og aldrig låse eller ændre dem. `SELECT_CATALOG_ROLE` lader OneUptime læse hver tabels størrelse, og `ALL_TAB_MODIFICATIONS` giver hver tabels inserts, updates og deletes siden dens seneste statistik, og hvornår den sidst ændrede sig.
+Kræver Oracle Database 12.1 eller nyere. Oracle læses over sin egen protokol uden en Oracle-klient at installere: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Brugeren ser de tabeller, den må læse: giv `READ` på hver tabel, der skal overvåges, så den kan forespørge dem og aldrig låse eller ændre dem. `SELECT_CATALOG_ROLE` lader OneUptime læse hver tabels størrelse, og `ALL_TAB_MODIFICATIONS` giver hver tabels inserts, updates og deletes siden dens seneste statistik, og hvornår den sidst ændrede sig.
 @tab Amazon Athena
 Én Glue-database er én database. Dens tabeller og visninger, deres kolonner og statistik og hver Iceberg-tabels seneste commit kommer fra Glue Data Catalogs API, som ikke læser data og ikke koster noget. Tjek kører som Athena-forespørgsler i den workgroup, du angiver. Forbind med nøglerne til en IAM-bruger eller -rolle, der må kalde `glue:GetDatabase` og `glue:GetTables` og til tjek køre Athena-forespørgsler i workgroupen med læseadgang til tabellernes data:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB læses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med et replica sets værter. En database i stien er den eneste, der overvåges; uden en overvåges hver database, brugeren må læse, og `{ role: "read", db: "orders" }` i stedet for `readAnyDatabase` begrænser den til én. Hver samlings dokumenter, størrelse og skrivninger kommer fra `$collStats`, og hvornår den sidst fik et dokument, fra dens nyeste `_id`. Dens felter kommer fra dens validators JSON-skema, ellers fra navnene og typerne på felterne i dens 100 nyeste dokumenter, udregnet i databasen, så ingen værdi forlader den. Dokumenter læses på en sekundær, hvor der er en, og en brugerdefineret kontrol er en aggregeringspipeline som JSON.
+Kræver MongoDB 4.4 eller nyere. MongoDB læses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med et replica sets værter. En database i stien er den eneste, der overvåges; uden en overvåges hver database, brugeren må læse, og `{ role: "read", db: "orders" }` i stedet for `readAnyDatabase` begrænser den til én. Hver samlings dokumenter, størrelse og skrivninger kommer fra `$collStats`, og hvornår den sidst fik et dokument, fra dens nyeste `_id`. Dens felter kommer fra dens validators JSON-skema, ellers fra navnene og typerne på felterne i dens 100 nyeste dokumenter, udregnet i databasen, så ingen værdi forlader den. Dokumenter læses på en sekundær, hvor der er en, og en brugerdefineret kontrol er en aggregeringspipeline som JSON.
 @tab Microsoft Dataverse
 OneUptime logger ind i miljøet som en app. Registrer en i Microsoft Entra ID, og giv den en klienthemmelighed. Tilføj den derefter til miljøet som programbruger: åbn miljøet i Power Platform admin center og derefter **Settings** > **Users + permissions** > **Application users** > **New app user**. Giv den en sikkerhedsrolle, der må læse de tabeller, du overvåger.
 
