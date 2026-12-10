@@ -14,6 +14,11 @@ import {
   AdminProjectInvoice,
   toAdminProjectInvoiceJSON,
 } from "../../Types/Billing/AdminProjectInvoice";
+import {
+  ExtendTrialResult,
+  emptyExtendTrialResult,
+  toExtendTrialResultJSON,
+} from "../../Types/Billing/ExtendTrialResult";
 import ResellerService from "../Services/ResellerService";
 import TeamMemberService from "../Services/TeamMemberService";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
@@ -837,11 +842,12 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
             );
           }
 
-          const projectId: ObjectID = new ObjectID(req.params["id"] as string);
+          const projectId: ObjectID = readProjectIdFromAddress(req);
 
           const body: JSONObject = (req.body as JSONObject) || {};
           const data: JSONObject = (body["data"] as JSONObject) || {};
           const trialEndsAtValue: JSONValue = data["trialEndsAt"];
+          const voidOpenInvoicesValue: JSONValue = data["voidOpenInvoices"];
 
           if (!trialEndsAtValue) {
             throw new BadDataException(
@@ -864,17 +870,34 @@ export default class ProjectAPI extends BaseAPI<Project, ProjectServiceType> {
             throw new BadDataException("Trial end date is not a valid date");
           }
 
+          if (
+            voidOpenInvoicesValue !== undefined &&
+            typeof voidOpenInvoicesValue !== "boolean"
+          ) {
+            throw new BadDataException(
+              "Void open invoices must be true or false.",
+            );
+          }
+
+          const voidOpenInvoices: boolean = voidOpenInvoicesValue === true;
+
           // Who granted the extension is the only audit trail this action has.
           const extendedByUserId: ObjectID | undefined =
             readMasterAdminUserId(req);
 
-          await ProjectService.extendTrial({
-            projectId: projectId,
-            trialEndsAt: trialEndsAt,
-            extendedByUserId: extendedByUserId,
-          });
+          const result: ExtendTrialResult | undefined =
+            await ProjectService.extendTrial({
+              projectId: projectId,
+              trialEndsAt: trialEndsAt,
+              extendedByUserId: extendedByUserId,
+              voidOpenInvoices: voidOpenInvoices,
+            });
 
-          return Response.sendEmptySuccessResponse(req, res);
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toExtendTrialResultJSON(result || emptyExtendTrialResult()),
+          );
         } catch (err) {
           next(err);
         }

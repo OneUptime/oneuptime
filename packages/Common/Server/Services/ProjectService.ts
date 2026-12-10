@@ -43,6 +43,13 @@ import AccessTokenService from "./AccessTokenService";
 import type AuditLogServiceType from "./AuditLogService";
 import PlanDowngradeOwnerNotice from "../Utils/Billing/PlanDowngradeOwnerNotice";
 import BillingService from "./BillingService";
+import BillingInvoiceService, {
+  VoidOpenInvoicesResult,
+} from "./BillingInvoiceService";
+import {
+  ExtendTrialFailedInvoice,
+  ExtendTrialResult,
+} from "../../Types/Billing/ExtendTrialResult";
 import DatabaseService from "./DatabaseService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import DeletedProjectService from "./DeletedProjectService";
@@ -3809,7 +3816,8 @@ export class ProjectService extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     trialEndsAt: Date;
     extendedByUserId?: ObjectID | undefined;
-  }): Promise<void> {
+    voidOpenInvoices?: boolean | undefined;
+  }): Promise<ExtendTrialResult> {
     if (!IsBillingEnabled) {
       throw new BadDataException(ProjectBillingRefusals.billingNotEnabled);
     }
@@ -3819,6 +3827,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
       select: {
         _id: true,
         trialEndsAt: true,
+        paymentProviderCustomerId: true,
         paymentProviderSubscriptionId: true,
         paymentProviderMeteredSubscriptionId: true,
       },
@@ -3846,6 +3855,38 @@ export class ProjectService extends ProjectReferencesService<Model> {
       meteredSubscriptionId: project.paymentProviderMeteredSubscriptionId,
       trialEndsAt: params.trialEndsAt,
     });
+
+    let voidedInvoiceIds: Array<string> = [];
+    let failedToVoidInvoices: Array<ExtendTrialFailedInvoice> = [];
+    let voidOpenInvoicesError: string | undefined = undefined;
+
+    /*
+     * Only void open invoices AFTER the trial extension itself succeeded at
+     * the payment provider: voiding cannot be undone, so a refused extension
+     * must never waive owed invoices. A failure here is returned alongside
+     * the extended trial rather than thrown, so the new trial date and
+     * subscription statuses are still persisted below.
+     */
+    if (params.voidOpenInvoices && project.paymentProviderCustomerId) {
+      try {
+        const voidResult: VoidOpenInvoicesResult =
+          await BillingInvoiceService.voidOpenInvoicesForProject({
+            projectId: project.id!,
+            paymentProviderCustomerId: project.paymentProviderCustomerId,
+            voidedByUserId: params.extendedByUserId,
+          });
+        voidedInvoiceIds = voidResult.voidedInvoiceIds;
+        failedToVoidInvoices = voidResult.failedToVoidInvoices;
+      } catch (err) {
+        logger.error(err, {
+          projectId: project.id?.toString(),
+        } as LogAttributes);
+        voidOpenInvoicesError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not read the project's open invoices to void them.";
+      }
+    }
 
     /*
      * Pushing trial_end out puts the subscriptions back into `trialing`. Read
@@ -3898,8 +3939,18 @@ export class ProjectService extends ProjectReferencesService<Model> {
         project.trialEndsAt?.toISOString() || "none"
       } to ${params.trialEndsAt.toISOString()} by master admin ${
         params.extendedByUserId?.toString() || "unknown"
+      }${
+        params.voidOpenInvoices
+          ? ` (voidOpenInvoices=true, voided=${voidedInvoiceIds.length}, failed=${failedToVoidInvoices.length})`
+          : ""
       }`,
     );
+
+    return {
+      voidedInvoiceIds,
+      failedToVoidInvoices,
+      ...(voidOpenInvoicesError ? { voidOpenInvoicesError } : {}),
+    };
   }
 
   /*
