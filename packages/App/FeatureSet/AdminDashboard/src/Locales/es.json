@@ -5768,6 +5768,8 @@
   "Also seen {{count}} times in the last 7 days": "Visto también {{count}} veces en los últimos 7 días",
   "Also seen {{count}} times in the last 7 days_one": "Visto también una vez en los últimos 7 días",
   "Cleared in the last 24 hours": "Resueltos en las últimas 24 horas",
+  "How to fix": "Cómo corregirlo",
+  "What to do": "Qué hacer",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Necesitó arreglo desde el {{start}} hasta el {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "Una advertencia desde el {{start}} hasta el {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Necesita arreglo desde el {{start}} ({{duration}}).",

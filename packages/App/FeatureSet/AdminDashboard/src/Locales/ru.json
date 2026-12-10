@@ -5768,6 +5768,8 @@
   "Also seen {{count}} times in the last 7 days": "Также встречалось за последние 7 дней (случаев: {{count}})",
   "Also seen {{count}} times in the last 7 days_one": "Также встречалось {{count}} раз за последние 7 дней",
   "Cleared in the last 24 hours": "Устранено за последние 24 часа",
+  "How to fix": "Как исправить",
+  "What to do": "Что делать",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Требовало исправления с {{start}} до {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "Предупреждение с {{start}} до {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Требует исправления с {{start}} ({{duration}}).",

@@ -5768,6 +5768,8 @@
   "Also seen {{count}} times in the last 7 days": "पिछले 7 दिनों में {{count}} बार और दिखा",
   "Also seen {{count}} times in the last 7 days_one": "पिछले 7 दिनों में एक बार और दिखा",
   "Cleared in the last 24 hours": "पिछले 24 घंटों में हटे",
+  "How to fix": "कैसे ठीक करें",
+  "What to do": "क्या करें",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "{{start}} से {{end}} तक ठीक करना ज़रूरी था ({{duration}})।",
   "A warning from {{start}} to {{end}} ({{duration}}).": "{{start}} से {{end}} तक एक चेतावनी ({{duration}})।",
   "Needs fixing since {{start}} ({{duration}}).": "{{start}} से ठीक करना ज़रूरी है ({{duration}})।",

@@ -5768,6 +5768,8 @@
   "Also seen {{count}} times in the last 7 days": "最近 7 天内还出现过 {{count}} 次",
   "Also seen {{count}} times in the last 7 days_one": "最近 7 天内还出现过 1 次",
   "Cleared in the last 24 hours": "最近 24 小时内已消除",
+  "How to fix": "修复方法",
+  "What to do": "怎么做",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "从 {{start}} 到 {{end}} 需要修复（{{duration}}）。",
   "A warning from {{start}} to {{end}} ({{duration}}).": "从 {{start}} 到 {{end}} 为警告（{{duration}}）。",
   "Needs fixing since {{start}} ({{duration}}).": "自 {{start}} 起需要修复（{{duration}}）。",

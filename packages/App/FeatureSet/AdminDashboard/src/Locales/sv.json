@@ -5768,6 +5768,8 @@
   "Also seen {{count}} times in the last 7 days": "Även sett {{count}} gånger under de senaste 7 dagarna",
   "Also seen {{count}} times in the last 7 days_one": "Även sett en gång under de senaste 7 dagarna",
   "Cleared in the last 24 hours": "Upphörde under de senaste 24 timmarna",
+  "How to fix": "Så åtgärdar du det",
+  "What to do": "Vad du ska göra",
   "Needed fixing from {{start}} to {{end}} ({{duration}}).": "Behövde åtgärdas från {{start}} till {{end}} ({{duration}}).",
   "A warning from {{start}} to {{end}} ({{duration}}).": "En varning från {{start}} till {{end}} ({{duration}}).",
   "Needs fixing since {{start}} ({{duration}}).": "Behöver åtgärdas sedan {{start}} ({{duration}}).",
