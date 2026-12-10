@@ -1,4 +1,5 @@
 import StartAndEndTime from "../Time/StartAndEndTime";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import moment from "moment-timezone";
 
 /*
@@ -98,7 +99,7 @@ interface RememberedCheckpoint extends RotationCheckpoint {
 }
 
 // The value of `key`, moved to the most recently used end of `map`.
-function readAndKeep<K, V>(map: Map<K, V>, key: K): V | undefined {
+function readAndKeep<K, V>(map: OldestKeyMap<K, V>, key: K): V | undefined {
   const value: V | undefined = map.get(key);
 
   if (value !== undefined) {
@@ -110,18 +111,23 @@ function readAndKeep<K, V>(map: Map<K, V>, key: K): V | undefined {
 }
 
 // Sets `key`, forgetting the least recently used entries beyond `max`.
-function keepAtMost<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+function keepAtMost<K, V>(
+  map: OldestKeyMap<K, V>,
+  key: K,
+  value: V,
+  max: number,
+): void {
   map.delete(key);
   map.set(key, value);
 
   while (map.size > max) {
-    const oldest: IteratorResult<K> = map.keys().next();
+    const oldest: K | undefined = map.oldestKey();
 
-    if (oldest.done) {
+    if (oldest === undefined) {
       return;
     }
 
-    map.delete(oldest.value);
+    map.delete(oldest);
   }
 }
 
@@ -129,10 +135,8 @@ export default class RotationMemory {
   private static enabled: boolean = true;
 
   // Restriction times in a zone on a clock (their key) -> a number of their own.
-  private static restrictionIds: Map<string, number> = new Map<
-    string,
-    number
-  >();
+  private static restrictionIds: OldestKeyMap<string, number> =
+    new OldestKeyMap<string, number>();
 
   /*
    * Never handed out twice: a number whose restriction times were forgotten
@@ -140,14 +144,14 @@ export default class RotationMemory {
    */
   private static nextRestrictionId: number = 1;
 
-  private static checkpoints: Map<string, Array<RememberedCheckpoint>> =
-    new Map<string, Array<RememberedCheckpoint>>();
+  private static checkpoints: OldestKeyMap<
+    string,
+    Array<RememberedCheckpoint>
+  > = new OldestKeyMap<string, Array<RememberedCheckpoint>>();
 
   // "<restriction id>|<start>|<end>" -> the cut, as [start, end, start, end, ...].
-  private static cuts: Map<string, ReadonlyArray<number>> = new Map<
-    string,
-    ReadonlyArray<number>
-  >();
+  private static cuts: OldestKeyMap<string, ReadonlyArray<number>> =
+    new OldestKeyMap<string, ReadonlyArray<number>>();
 
   private static uses: number = 0;
 
