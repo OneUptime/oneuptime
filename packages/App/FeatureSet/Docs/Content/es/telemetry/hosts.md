@@ -47,7 +47,7 @@ La predeterminada de OneUptime lee CPU, memoria, discos, sistemas de archivos, r
 :::steps
 ### Abre Añadir host
 
-Abre **Productos → Infraestructura → Hosts** y selecciona **Añadir host**. Elige qué ejecuta el host: Linux, Windows o macOS. Los nodos de un clúster de Kubernetes los supervisa el [Kubernetes Agent](/docs/telemetry/kubernetes-agent) en su lugar.
+Abre **Productos → Infraestructura → Hosts** y selecciona **Añadir host**. Elige qué ejecuta el host: Linux, Windows o macOS. Los nodos de un clúster de Kubernetes los supervisa el [Kubernetes Agent](/docs/telemetry/kubernetes-agent) en su lugar. Los quioscos Android, terminales POS y dispositivos portátiles usan el [Agente de Android](/docs/telemetry/android-agent).
 
 ### Elige una clave de ingesta
 
@@ -280,4 +280,5 @@ OneUptime prefiere no mostrar ningún número antes que uno viejo: el host no ha
 - [Monitor de host](/docs/monitor/host-monitor): Recibe alertas sobre lo que informan tus hosts.
 - [Claves de ingesta](/docs/telemetry/ingestion-keys): Crea, limita y rota las claves con las que envían los hosts.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Supervisa los nodos y las cargas de trabajo de un clúster.
+- [Agente de Android](/docs/telemetry/android-agent): Supervisa quioscos Android, terminales POS y dispositivos portátiles desde tu gestor de dispositivos.
 :::

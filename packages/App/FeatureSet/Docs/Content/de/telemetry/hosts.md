@@ -47,7 +47,7 @@ Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger
 :::steps
 ### Host hinzufügen öffnen
 
-Öffnen Sie **Produkte → Infrastruktur → Hosts** und wählen Sie **Host hinzufügen**. Wählen Sie, was auf dem Host läuft: Linux, Windows oder macOS. Die Knoten eines Kubernetes-Clusters überwacht stattdessen der [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Öffnen Sie **Produkte → Infrastruktur → Hosts** und wählen Sie **Host hinzufügen**. Wählen Sie, was auf dem Host läuft: Linux, Windows oder macOS. Die Knoten eines Kubernetes-Clusters überwacht stattdessen der [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-Kiosks, POS-Terminals und Handhelds nutzen den [Android-Agent](/docs/telemetry/android-agent).
 
 ### Einen Ingestion-Schlüssel wählen
 
@@ -280,4 +280,5 @@ OneUptime zeigt lieber keine Zahl als eine alte: Der Host hat seit 15 Minuten ni
 - [Host-Monitor](/docs/monitor/host-monitor): Bei dem alarmieren, was Ihre Hosts melden.
 - [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys): Die Schlüssel erstellen, eingrenzen und rotieren, mit denen Hosts senden.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Die Knoten und Workloads eines Clusters überwachen.
+- [Android-Agent](/docs/telemetry/android-agent): Android-Kiosks, POS-Terminals und Handhelds über Ihren Geräte-Manager überwachen.
 :::

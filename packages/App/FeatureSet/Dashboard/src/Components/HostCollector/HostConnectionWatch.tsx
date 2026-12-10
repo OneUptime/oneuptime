@@ -24,6 +24,7 @@ import {
   HostCollectorOsType,
   getHostCollectorOsType,
 } from "Common/Types/HostCollector/HostCollector";
+import { ANDROID_HOST_OS_TYPE } from "Common/Utils/Host/HostOperatingSystem";
 import {
   getHostCollectorServiceCommands,
   trimHostCollectorUrl,
@@ -38,6 +39,7 @@ import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterv
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
+  HOST_ANDROID_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_STAGE_SENTENCES,
   HOST_FIRST_DATA_HELP_TEXT,
@@ -106,6 +108,7 @@ export const HOST_CONNECTION_SELECT: Select<Host> = {
   name: true,
   hostIdentifier: true,
   osType: true,
+  createdAt: true,
   collectorRegisteredAt: true,
   lastSeenAt: true,
   collectorInstanceUid: true,
@@ -129,6 +132,11 @@ export interface ComponentProps {
    * collector's log, until the host says what it runs.
    */
   osType?: HostCollectorOsType | null | undefined;
+  /*
+   * Watching for a newly reporting Android device (OTLP, no OpAMP collector)
+   * instead of an OpAMP-managed collector registration.
+   */
+  isAndroid?: boolean | undefined;
   // Its collector registered: the host is in the project from now on.
   onHostConnected?: ((host: Host) => void) | undefined;
   // Its first data since it registered arrived.
@@ -187,18 +195,25 @@ const PulsingDot: FunctionComponent<{
  */
 const ConnectionHelp: FunctionComponent<{
   text: ReactNode;
-  command: string;
-}> = (props: { text: ReactNode; command: string }): ReactElement => {
+  command?: string | undefined;
+}> = (props: {
+  text: ReactNode;
+  command?: string | undefined;
+}): ReactElement => {
   return (
     <div
       className="mt-3 space-y-2 border-t border-gray-200 pt-3 sm:pl-[1.375rem]"
       data-testid="host-connection-help"
     >
       <p className="text-gray-600">{props.text}</p>
-      <CopyableCommand
-        command={props.command}
-        dataTestId="host-connection-log-command"
-      />
+      {props.command ? (
+        <CopyableCommand
+          command={props.command}
+          dataTestId="host-connection-log-command"
+        />
+      ) : (
+        <></>
+      )}
     </div>
   );
 };
@@ -251,22 +266,31 @@ const HostConnectionWatch: FunctionComponent<ComponentProps> = (
 
     try {
       const hostId: string | null = followedHostId.current;
+      const watchStart: Date = getHostConnectionWatchStart(props.since);
       const query: Query<Host> = hostId
         ? { _id: new ObjectID(hostId) }
-        : {
-            ...(props.hostId ? { _id: props.hostId } : {}),
-            collectorRegisteredAt: new GreaterThanOrEqual<Date>(
-              getHostConnectionWatchStart(props.since),
-            ),
-          };
+        : props.isAndroid
+          ? {
+              ...(props.hostId ? { _id: props.hostId } : {}),
+              osType: ANDROID_HOST_OS_TYPE,
+              createdAt: new GreaterThanOrEqual<Date>(watchStart),
+            }
+          : {
+              ...(props.hostId ? { _id: props.hostId } : {}),
+              collectorRegisteredAt: new GreaterThanOrEqual<Date>(watchStart),
+            };
 
       const result: ListResult<Host> = await ModelAPI.getList<Host>({
         modelType: Host,
         query: query,
         select: HOST_CONNECTION_SELECT,
-        sort: {
-          collectorRegisteredAt: SortOrder.Descending,
-        },
+        sort: props.isAndroid
+          ? {
+              createdAt: SortOrder.Descending,
+            }
+          : {
+              collectorRegisteredAt: SortOrder.Descending,
+            },
         limit: 1,
         skip: 0,
       });
@@ -315,7 +339,7 @@ const HostConnectionWatch: FunctionComponent<ComponentProps> = (
     return () => {
       checkRun.current += 1;
     };
-  }, [isDone, props.since, props.hostId?.toString()]);
+  }, [isDone, props.since, props.hostId?.toString(), props.isAndroid]);
 
   /*
    * Then a check every HOST_CONNECTION_POLL_INTERVAL_MS until the host's
@@ -364,10 +388,30 @@ const HostConnectionWatch: FunctionComponent<ComponentProps> = (
           </span>
         </div>
         {showHelp ? (
-          <ConnectionHelp
-            text={translator.translateTemplate(HOST_CONNECTION_HELP_TEXT)}
-            command={logCommand}
-          />
+          props.isAndroid ? (
+            <ConnectionHelp
+              text={
+                <TranslatedSentence
+                  template={HOST_ANDROID_CONNECTION_HELP_TEXT}
+                  slots={{
+                    address: (
+                      <code
+                        className="font-mono text-xs text-gray-800 [overflow-wrap:anywhere]"
+                        data-testid="host-connection-otlp-address"
+                      >
+                        {`${oneuptimeUrl}${HOST_COLLECTOR_OTLP_PATH}`}
+                      </code>
+                    ),
+                  }}
+                />
+              }
+            />
+          ) : (
+            <ConnectionHelp
+              text={translator.translateTemplate(HOST_CONNECTION_HELP_TEXT)}
+              command={logCommand}
+            />
+          )
         ) : (
           <></>
         )}

@@ -47,7 +47,7 @@ flowchart TB
 :::steps
 ### Откройте «Добавить хост»
 
-Откройте **Продукты → Инфраструктура → Хосты** и выберите **Добавить хост**. Укажите, что работает на хосте: Linux, Windows или macOS. Узлы кластера Kubernetes отслеживает [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Откройте **Продукты → Инфраструктура → Хосты** и выберите **Добавить хост**. Укажите, что работает на хосте: Linux, Windows или macOS. Узлы кластера Kubernetes отслеживает [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Для киосков Android, POS-терминалов и портативных устройств используется [Агент Android](/docs/telemetry/android-agent).
 
 ### Выберите ключ приёма
 
@@ -280,4 +280,5 @@ OneUptime лучше не покажет число, чем покажет ст�
 - [Монитор хоста](/docs/monitor/host-monitor): Получайте оповещения о том, что сообщают ваши хосты.
 - [Ключи приёма](/docs/telemetry/ingestion-keys): Создавайте, ограничивайте и меняйте ключи, с которыми хосты отправляют данные.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Отслеживайте узлы и рабочие нагрузки кластера.
+- [Агент Android](/docs/telemetry/android-agent): Мониторинг киосков Android, POS-терминалов и портативных устройств через менеджер устройств.
 :::

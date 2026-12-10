@@ -47,7 +47,7 @@ OneUptime's default reads CPU, memory, disks, filesystems, network and processes
 :::steps
 ### Open Add Host
 
-Open **Products → Infrastructure → Hosts** and select **Add Host**. Pick what the host runs: Linux, Windows or macOS. A Kubernetes cluster's nodes are monitored by the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) instead.
+Open **Products → Infrastructure → Hosts** and select **Add Host**. Pick what the host runs: Linux, Windows or macOS. A Kubernetes cluster's nodes are monitored by the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) instead. Android kiosks, POS terminals and handhelds use the [Android Agent](/docs/telemetry/android-agent).
 
 ### Pick an ingestion key
 
@@ -280,4 +280,5 @@ OneUptime shows no number rather than an old one: the host has not reported for 
 - [Host monitor](/docs/monitor/host-monitor): Alert on what your hosts report.
 - [Ingestion keys](/docs/telemetry/ingestion-keys): Create, scope and rotate the keys hosts send with.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Monitor a cluster's nodes and workloads.
+- [Android Agent](/docs/telemetry/android-agent): Monitor Android kiosks, POS terminals and handhelds through your device manager.
 :::
