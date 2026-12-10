@@ -1,9 +1,10 @@
 {
   /*
    * The project every file in this directory belongs to: exactly
-   * ../../tsconfig.tests.types.json, the part of `npm run compile-tests` that
-   * type-checks Tests/Types (#11104). Its "include" is inherited and resolves
-   * against packages/Common, where it is written.
+   * ../../tsconfig.tests.types.json, the whole of Tests/Types (#11104), which
+   * `npm run compile-tests` checks in two parts by name
+   * (tsconfig.tests.types-a-m.json and -n-z.json, #13529). Its "include" is
+   * inherited and resolves against packages/Common, where it is written.
    *
    * It exists because TypeScript picks a file's project by the nearest
    * tsconfig.json - editors, and ESLint's typed linting (projectService in
