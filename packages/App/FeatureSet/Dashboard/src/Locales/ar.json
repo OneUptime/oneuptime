@@ -69981,5 +69981,9 @@
   "Is Flapping?": "هل هي متذبذبة؟",
   "Notify On Episode Only": "الإشعار على الحلقة فقط",
   "Reopen Count": "عدد مرات إعادة الفتح",
-  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} من تغييرات الحالة أو أكثر خلال آخر {{minutes}} دقيقة"
+  "{{count}} or more status changes in the last {{minutes}} minutes": "{{count}} من تغييرات الحالة أو أكثر خلال آخر {{minutes}} دقيقة",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.": "تنتهي صلاحية شهادة SSL المرفوعة لـ {{domain}} في {{time}}. ارفع شهادة مجدَّدة قبل ذلك، وإلا تتوقف لوحة المعلومات {{dashboard}} عن الفتح عبر HTTPS عليه.",
+  "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.": "تنتهي صلاحية شهادة SSL المرفوعة لـ {{domain}} في {{time}}. ارفع شهادة مجدَّدة قبل ذلك، وإلا يتوقف النموذج {{form}} عن الفتح عبر HTTPS عليه.",
+  "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "لا يفتح {{domain}} لوحة المعلومات {{dashboard}} عبر HTTPS: انتهت صلاحية شهادة SSL المرفوعة له في {{time}}. ارفع شهادة مجدَّدة.",
+  "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.": "لا يفتح {{domain}} النموذج {{form}} عبر HTTPS: انتهت صلاحية شهادة SSL المرفوعة له في {{time}}. ارفع شهادة مجدَّدة."
 }
