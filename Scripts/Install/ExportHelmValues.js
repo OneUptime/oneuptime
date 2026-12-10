@@ -1093,7 +1093,14 @@ const SETTINGS = {
     ],
     as: asInteger,
   },
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: { extraEnv: true },
+  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: {
+    path: [
+      "app.telemetryFanInMaxBatchRowsSessionReplay",
+      "worker.telemetryFanInMaxBatchRowsSessionReplay",
+      "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
+    ],
+    as: asInteger,
+  },
   TELEMETRY_FANIN_MAX_WAIT_MS: {
     path: [
       "app.telemetryFanInMaxWaitMs",
@@ -1520,6 +1527,23 @@ const OTHER_SETTINGS = {
       path: "externalValkey.tls.key",
       also: { "externalValkey.tls.enabled": true },
     },
+  },
+  // Fan-in byte caps (not in config.example.env, but carried when set in config.env).
+  TELEMETRY_FANIN_MAX_BATCH_BYTES: {
+    path: [
+      "app.telemetryFanInMaxBatchBytes",
+      "worker.telemetryFanInMaxBatchBytes",
+      "telemetryWriter.telemetryFanInMaxBatchBytes",
+    ],
+    as: asInteger,
+  },
+  TELEMETRY_FANIN_MAX_PENDING_BYTES: {
+    path: [
+      "app.telemetryFanInMaxPendingBytes",
+      "worker.telemetryFanInMaxPendingBytes",
+      "telemetryWriter.telemetryFanInMaxPendingBytes",
+    ],
+    as: asInteger,
   },
   COMPOSE_PROFILES: {
     reason:
