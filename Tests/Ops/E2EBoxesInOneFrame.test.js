@@ -21,8 +21,8 @@
  *   - statements in a row that each declare one box read with `await`;
  *   - one statement that awaits two or more box reads, as
  *     `expect((await boxOf(a)).y).toBeLessThan((await boxOf(b)).y)` does;
- *   - Promise.all over two or more boundingBox() calls: round trips of their
- *     own too, answered when each one is.
+ *   - Promise.all over two or more box reads, boundingBox() calls or the
+ *     others below: round trips of their own too, answered when each one is.
  *
  * A box read is a locator's boundingBox(), or a call of a spec's own
  * function that returns the box it reads (#10880): the boxOf a spec writes to
@@ -33,6 +33,17 @@
  * returns something else - whether it is inside the screen, its top - is not
  * one. A box read alone, or one read after an action (to compare where
  * something was with where it went), is left alone.
+ *
+ * A box read in the page is one too (#13566): an evaluate whose function
+ * returns an element's getBoundingClientRect(), or an object that holds
+ * where it is drawn - its x, y, left, top, right or bottom, alone or in a sum
+ * - such as MonitorOverview's documentBox, which adds the scroll to them, or
+ * an object of nothing but its coordinates, its width and height alone. That
+ * documentBox read the hero's target and its pulse apart while the side menu
+ * eased its width, and failed 49 runs in 100 (#13546). A function run in the
+ * page that returns something else - a number such as its top, a string, a
+ * style that holds the element's height beside its colours - is not one.
+ * Every spec is read, not only those that call boundingBox().
  */
 
 const fs = require("fs");
@@ -120,6 +131,208 @@ function isBoundingBoxCall(node) {
   );
 }
 
+function isRectRead(node) {
+  return (
+    ts.isCallExpression(node) &&
+    node.arguments.length === 0 &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    node.expression.name.text === "getBoundingClientRect"
+  );
+}
+
+// What of a rect says where it is drawn; and all it says, how big too.
+const POSITIONS = new Set(["x", "y", "left", "top", "right", "bottom"]);
+const COORDINATES = new Set([...POSITIONS, "width", "height"]);
+const ARITHMETIC = new Set([
+  ts.SyntaxKind.PlusToken,
+  ts.SyntaxKind.MinusToken,
+  ts.SyntaxKind.AsteriskToken,
+  ts.SyntaxKind.SlashToken,
+]);
+const pageBoxReads = new WeakMap();
+
+/*
+ * Whether a function a spec runs in the page (with evaluate) returns a box it
+ * reads there: a getBoundingClientRect(), or an object that holds one of its
+ * positions (`{ x: rect.left + window.scrollX, ... }`) or nothing but its
+ * coordinates (`{ width: rect.width, height: rect.height }`), through the
+ * names and the functions it declares. A number (`rect.top`), a string or a
+ * style that holds the element's height beside its colours is not one.
+ */
+function returnsBoxReadInThePage(fn) {
+  if (pageBoxReads.has(fn)) {
+    return pageBoxReads.get(fn);
+  }
+
+  // The names it binds, and its own functions.
+  const bound = [];
+  const own = new Map();
+  const declare = (node) => {
+    if (node !== fn && ts.isFunctionDeclaration(node) && node.name) {
+      own.set(node.name.text, node);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer
+    ) {
+      if (
+        ts.isArrowFunction(node.initializer) ||
+        ts.isFunctionExpression(node.initializer)
+      ) {
+        own.set(node.name.text, node.initializer);
+      } else {
+        bound.push([node.name.text, node.initializer]);
+      }
+    }
+    ts.forEachChild(node, declare);
+  };
+  declare(fn);
+
+  const boxes = new Set();
+  // The names bound to a rect's positions, and to any of its coordinates.
+  const named = new Map([
+    [POSITIONS, new Set()],
+    [COORDINATES, new Set()],
+  ]);
+  const boxFunctions = new Set();
+
+  // Of `keys`, `rect.left`, or a sum of it: `rect.top + window.scrollY`.
+  const isCoordinate = (node, keys) => {
+    const value = unwrap(node);
+
+    if (ts.isPropertyAccessExpression(value)) {
+      return keys.has(value.name.text) && isBox(value.expression);
+    }
+    if (ts.isIdentifier(value)) {
+      return named.get(keys).has(value.text);
+    }
+    if (ts.isBinaryExpression(value)) {
+      return (
+        ARITHMETIC.has(value.operatorToken.kind) &&
+        (isCoordinate(value.left, keys) || isCoordinate(value.right, keys))
+      );
+    }
+    if (ts.isPrefixUnaryExpression(value)) {
+      return isCoordinate(value.operand, keys);
+    }
+    if (
+      ts.isCallExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      ts.isIdentifier(value.expression.expression) &&
+      value.expression.expression.text === "Math"
+    ) {
+      return value.arguments.some((argument) => {
+        return isCoordinate(argument, keys);
+      });
+    }
+    return false;
+  };
+  const isBox = (node) => {
+    const value = unwrap(node);
+
+    if (isRectRead(value)) {
+      return true;
+    }
+    if (ts.isIdentifier(value)) {
+      return boxes.has(value.text);
+    }
+    if (ts.isCallExpression(value)) {
+      if (ts.isIdentifier(value.expression)) {
+        return boxFunctions.has(value.expression.text);
+      }
+      // A rect's toJSON() is the rect.
+      return (
+        ts.isPropertyAccessExpression(value.expression) &&
+        value.expression.name.text === "toJSON" &&
+        value.arguments.length === 0 &&
+        isBox(value.expression.expression)
+      );
+    }
+    // A box or null: `element ? element.getBoundingClientRect() : null`.
+    if (ts.isConditionalExpression(value)) {
+      return isBox(value.whenTrue) || isBox(value.whenFalse);
+    }
+    if (
+      ts.isBinaryExpression(value) &&
+      (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        value.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    ) {
+      return isBox(value.left) || isBox(value.right);
+    }
+    /*
+     * An object that holds where it is drawn, or one of nothing but its
+     * coordinates. A style that holds its height beside its colours is not
+     * a box.
+     */
+    if (ts.isObjectLiteralExpression(value)) {
+      const holds = (property, keys) => {
+        if (ts.isPropertyAssignment(property)) {
+          return isCoordinate(property.initializer, keys);
+        }
+        if (ts.isShorthandPropertyAssignment(property)) {
+          return named.get(keys).has(property.name.text);
+        }
+        return ts.isSpreadAssignment(property) && isBox(property.expression);
+      };
+
+      return (
+        value.properties.some((property) => {
+          return holds(property, POSITIONS);
+        }) ||
+        (value.properties.length > 0 &&
+          value.properties.every((property) => {
+            return holds(property, COORDINATES);
+          }))
+      );
+    }
+    return false;
+  };
+  const returnsBox = (declared) => {
+    if (!ts.isBlock(declared.body)) {
+      return isBox(declared.body);
+    }
+
+    let returns = false;
+    eachIn(declared.body, (node) => {
+      if (
+        ts.isReturnStatement(node) &&
+        node.expression &&
+        isBox(node.expression)
+      ) {
+        returns = true;
+      }
+    });
+    return returns;
+  };
+
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [name, initializer] of bound) {
+      if (!boxes.has(name) && isBox(initializer)) {
+        boxes.add(name);
+        grew = true;
+      }
+      for (const [keys, names] of named) {
+        if (!names.has(name) && isCoordinate(initializer, keys)) {
+          names.add(name);
+          grew = true;
+        }
+      }
+    }
+    for (const [name, declared] of own) {
+      if (!boxFunctions.has(name) && declared.body && returnsBox(declared)) {
+        boxFunctions.add(name);
+        grew = true;
+      }
+    }
+  }
+
+  const answer = Boolean(fn.body) && returnsBox(fn);
+  pageBoxReads.set(fn, answer);
+  return answer;
+}
+
 /*
  * The box reads of a source a spec could compare: each found by `kind` -
  * "run" (statements in a row), "statement" or "Promise.all" - with the line
@@ -158,6 +371,26 @@ function boxReadsOf(file, source) {
   };
   collect(sourceFile);
 
+  // `x.evaluate(fn)`, whose function returns a box it reads in the page.
+  const isPageBoxRead = (node) => {
+    if (
+      !ts.isCallExpression(node) ||
+      node.arguments.length === 0 ||
+      !ts.isPropertyAccessExpression(node.expression) ||
+      node.expression.name.text !== "evaluate"
+    ) {
+      return false;
+    }
+    const argument = unwrap(node.arguments[0]);
+    const fn =
+      ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)
+        ? argument
+        : ts.isIdentifier(argument)
+          ? functions.get(argument.text)
+          : undefined;
+    return Boolean(fn) && returnsBoxReadInThePage(fn);
+  };
+
   const helpers = new Set();
   const callsHelper = (node) => {
     return (
@@ -166,17 +399,19 @@ function boxReadsOf(file, source) {
       helpers.has(node.expression.text)
     );
   };
+  const isBoxRead = (call) => {
+    return isBoundingBoxCall(call) || isPageBoxRead(call) || callsHelper(call);
+  };
   const isRead = (node) => {
     if (!ts.isAwaitExpression(node)) {
       return false;
     }
-    const call = unwrap(node.expression);
-    return isBoundingBoxCall(call) || callsHelper(call);
+    return isBoxRead(unwrap(node.expression));
   };
   const returnsBox = (fn) => {
     const isBox = (node) => {
       const value = unwrap(node);
-      return isRead(value) || isBoundingBoxCall(value) || callsHelper(value);
+      return isRead(value) || isBoxRead(value);
     };
 
     if (!ts.isBlock(fn.body)) {
@@ -226,9 +461,13 @@ function boxReadsOf(file, source) {
     return reads;
   };
   const named = (call) => {
-    return isBoundingBoxCall(call)
-      ? `${call.expression.expression.getText(sourceFile)}.boundingBox()`
-      : call.getText(sourceFile);
+    if (isBoundingBoxCall(call)) {
+      return `${call.expression.expression.getText(sourceFile)}.boundingBox()`;
+    }
+    if (isPageBoxRead(call)) {
+      return `${call.expression.expression.getText(sourceFile)}.evaluate(...)`;
+    }
+    return call.getText(sourceFile);
   };
 
   // `const x = await <box read>;`: the box's name.
@@ -303,9 +542,7 @@ function boxReadsOf(file, source) {
       node.arguments.length === 1 &&
       ts.isArrayLiteralExpression(node.arguments[0])
     ) {
-      const boxes = node.arguments[0].elements.map(unwrap).filter((element) => {
-        return isBoundingBoxCall(element) || callsHelper(element);
-      });
+      const boxes = node.arguments[0].elements.map(unwrap).filter(isBoxRead);
       if (boxes.length >= 2) {
         found.push({
           kind: "Promise.all",
@@ -449,6 +686,165 @@ describe("the reader of box reads", () => {
       },
     ]);
   });
+
+  test("takes an evaluate that returns a box it reads in the page for a box read, in a spec's own function too (#13566)", () => {
+    const reads = boxReadsOf(
+      "Sample.spec.ts",
+      [
+        "// MonitorOverview's: the box in the document, the scroll added.",
+        "async function documentBox(locator: Locator): Promise<Box> {",
+        "  return locator.evaluate((element: Element): Box => {",
+        "    const rect: DOMRect = element.getBoundingClientRect();",
+        "    return {",
+        "      x: rect.left + window.scrollX,",
+        "      y: rect.top + window.scrollY,",
+        "      width: rect.width,",
+        "      height: rect.height,",
+        "    };",
+        "  });",
+        "}",
+        "async function edgesOf(locator: Locator): Promise<Edges> {",
+        "  const edges: Edges = await locator.evaluate((element: Element) => {",
+        "    return { bottom: element.getBoundingClientRect().bottom };",
+        "  });",
+        "  return edges;",
+        "}",
+        "const rectOf = (element: Element): DOMRect => {",
+        "  return element.getBoundingClientRect();",
+        "};",
+        "test('x', async ({ page }) => {",
+        "  const hero: Box = await documentBox(target);",
+        "  const row: Edges = await edgesOf(lastRow);",
+        "  await page.setViewportSize({ width: 768, height: 1000 });",
+        "  const narrow: DOMRect = await target.evaluate(rectOf);",
+        "  const pulse = await pulseDot.evaluate((element: Element) => {",
+        "    return element.getBoundingClientRect().toJSON();",
+        "  });",
+        "  await page.click('#open');",
+        "  const [a, b] = await Promise.all([",
+        "    title.evaluate(rectOf),",
+        "    words.evaluate((element) => element.getBoundingClientRect()),",
+        "  ]);",
+        "  expect((await documentBox(menu)).y).toBeGreaterThan(",
+        "    (await card.evaluate(rectOf)).bottom,",
+        "  );",
+        "  // Boxes of its own functions, and a box or null.",
+        "  const header = await card.evaluate((element: Element): Box => {",
+        "    const boxOf = (part: Element): Box => {",
+        "      const rect: DOMRect = part.getBoundingClientRect();",
+        "      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };",
+        "    };",
+        "    return boxOf(element.firstElementChild!);",
+        "  });",
+        "  const main = await page.evaluate((): DOMRect | null => {",
+        "    const found: Element | null = document.querySelector('main');",
+        "    return found ? found.getBoundingClientRect() : null;",
+        "  });",
+        "  const content = await list.evaluate((element: HTMLElement) => {",
+        "    const padding: number = parseFloat(getComputedStyle(element).paddingLeft);",
+        "    return {",
+        "      x: element.getBoundingClientRect().left + padding,",
+        "      width: element.clientWidth - padding,",
+        "    };",
+        "  });",
+        "  // How big it is drawn, and nothing else: a box too.",
+        "  const size = await dialog.evaluate((element: Element) => {",
+        "    const rect: DOMRect = element.getBoundingClientRect();",
+        "    return { width: rect.width, height: Math.round(rect.height) };",
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+
+    expect(reads).toEqual([
+      { kind: "run", line: 23, names: ["hero", "row"] },
+      { kind: "run", line: 26, names: ["narrow", "pulse"] },
+      {
+        kind: "Promise.all",
+        line: 31,
+        names: ["title.evaluate(...)", "words.evaluate(...)"],
+      },
+      {
+        kind: "statement",
+        line: 35,
+        names: ["documentBox(menu)", "card.evaluate(...)"],
+      },
+      {
+        kind: "run",
+        line: 39,
+        names: ["header", "main", "content", "size"],
+      },
+    ]);
+  });
+
+  test("does not take an evaluate that returns a number, a string or a style for a box read", () => {
+    const reads = boxReadsOf(
+      "Sample.spec.ts",
+      [
+        "async function documentBox(locator: Locator): Promise<Box> {",
+        "  return locator.evaluate((element: Element): Box => {",
+        "    const rect: DOMRect = element.getBoundingClientRect();",
+        "    return { x: rect.left + window.scrollX, y: rect.top + window.scrollY };",
+        "  });",
+        "}",
+        "async function textRight(locator: Locator): Promise<number> {",
+        "  return locator.evaluate((element: Element): number => {",
+        "    const range: Range = document.createRange();",
+        "    range.selectNodeContents(element);",
+        "    return range.getBoundingClientRect().right;",
+        "  });",
+        "}",
+        "async function drawnStyleOf(locator: Locator): Promise<DrawnStyle> {",
+        "  return locator.evaluate((element: Element): DrawnStyle => {",
+        "    const style: CSSStyleDeclaration = getComputedStyle(element);",
+        "    return {",
+        "      underline: style.textDecorationLine.includes('underline'),",
+        "      background: style.backgroundColor,",
+        "      height: element.getBoundingClientRect().height,",
+        "    };",
+        "  });",
+        "}",
+        "test('x', async ({ page }) => {",
+        "  // One box beside the end of its text: one box.",
+        "  const rowBox: Box = await documentBox(row);",
+        "  const nameEnds: number = await textRight(row);",
+        "  const quiet: DrawnStyle = await drawnStyleOf(choose);",
+        "  const fix: DrawnStyle = await drawnStyleOf(fixButton);",
+        "  const top: number = await title.evaluate((element: Element) => {",
+        "    return element.getBoundingClientRect().top;",
+        "  });",
+        "  const onScreen: boolean = await title.evaluate((element: Element) => {",
+        "    const rect: DOMRect = element.getBoundingClientRect();",
+        "    return rect.bottom <= window.innerHeight;",
+        "  });",
+        "  const colour: string = await title.evaluate((element: Element) => {",
+        "    return getComputedStyle(element).color;",
+        "  });",
+        "  const offCanvas: Array<string> = await page.evaluate(() => {",
+        "    return Array.from(document.querySelectorAll('.node'))",
+        "      .filter((node: Element): boolean => {",
+        "        return node.getBoundingClientRect().left < 0;",
+        "      })",
+        "      .map((node: Element): string => {",
+        "        return node.id;",
+        "      });",
+        "  });",
+        "  const furthest: number = await root.evaluate((element: Element) => {",
+        "    let end: number = 0;",
+        "    for (const child of Array.from(element.children)) {",
+        "      end = Math.max(end, child.getBoundingClientRect().right);",
+        "    }",
+        "    return end;",
+        "  });",
+        "  await scroller.evaluate((element: Element): void => {",
+        "    element.scrollLeft = element.getBoundingClientRect().width;",
+        "  });",
+        "});",
+      ].join("\n"),
+    );
+
+    expect(reads).toEqual([]);
+  });
 });
 
 describe("browser suites read the boxes they compare in one frame", () => {
@@ -459,15 +855,11 @@ describe("browser suites read the boxes they compare in one frame", () => {
     );
   });
 
-  test("no spec reads two boxes one after the other with boundingBox(), or with its own function that returns one", () => {
+  test("no spec reads two boxes one after the other with boundingBox(), with an evaluate of getBoundingClientRect(), or with its own function that returns one", () => {
     const found = [];
 
     for (const file of specs) {
       const source = fs.readFileSync(file, "utf8");
-
-      if (!source.includes("boundingBox()")) {
-        continue;
-      }
 
       for (const read of boxReadsOf(file, source)) {
         found.push(

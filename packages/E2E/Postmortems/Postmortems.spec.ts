@@ -1212,11 +1212,8 @@ test.describe("an incident's Postmortem page", () => {
       })
       .toBe("rgb(243, 244, 246)");
 
-    // The same box, so the two sit level.
-    const resolveBox: { width: number; height: number } | null =
-      await resolve.boundingBox();
-    const moreBox: { width: number; height: number } | null =
-      await more.boundingBox();
+    // The same box, so the two sit level: read in one frame.
+    const [resolveBox, moreBox] = await boxesInOneFrame([resolve, more]);
 
     expect(resolveBox!.width).toBe(moreBox!.width);
     expect(resolveBox!.height).toBe(moreBox!.height);
