@@ -60,6 +60,28 @@ export default class PagingLeftToJob {
   }
 
   /*
+   * What the hand-over carries with an episode's paging step when it failed
+   * before its on-call rules could run - reading a grouping-rule episode's
+   * rule inputs under its membership lock failed (#13653). The follow-up job
+   * works out its on-call rules once (OnCallRulesPagingOfCreate.getForTakeOver)
+   * before paging.
+   */
+  public static withOnCallRulesToRun(): JSONObject {
+    return {
+      onCallRulesToRun: true,
+    };
+  }
+
+  /*
+   * Whether the paging step left to the job still needs its on-call rules
+   * worked out before paging (#13653). False for every step left once its
+   * on-call rules had already run (#13595).
+   */
+  public static needsOnCallRules(value: JSONObject): boolean {
+    return value["onCallRulesToRun"] === true;
+  }
+
+  /*
    * The paging, as the job reads it back. What cannot be read is left out:
    * a list of ids that is not one is empty, and a hold without a moment or
    * a message is dropped.
