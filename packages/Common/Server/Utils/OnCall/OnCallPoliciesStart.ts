@@ -1,6 +1,7 @@
 import OnCallDutyPolicyExecutionLog from "../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
+import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicyExecutionLogService";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -103,11 +104,26 @@ export default class OnCallPoliciesStart {
         select: {
           _id: true,
           onCallDutyPolicyId: true,
+          status: true,
         },
         skip: 0,
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
       });
+
+    /*
+     * A waiting run whose creating server stopped right after inserting it
+     * never wrote its "is not paging yet" entry, and TimeoutStuckExecutions
+     * does not sweep Waiting runs (#13627). Ensure its waiting entry is in
+     * the record's feed now; never throws so other policies still page.
+     */
+    for (const log of logs) {
+      if (log.id && log.status === OnCallDutyPolicyStatus.Waiting) {
+        await OnCallDutyPolicyExecutionLogService.recoverWaitingFeedEntry(
+          log.id,
+        );
+      }
+    }
 
     return new Set<string>(
       logs

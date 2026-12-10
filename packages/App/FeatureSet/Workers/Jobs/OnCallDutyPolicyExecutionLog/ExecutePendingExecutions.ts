@@ -49,6 +49,9 @@ import OnCallLevelsInFlight, {
 import OnCallMoveOnsInFlight, {
   OnCallMoveOnInFlight,
 } from "Common/Server/Utils/OnCall/OnCallMoveOnsInFlight";
+import OnCallRunStartedFeedPending, {
+  OnCallRunStartedFeedPendingItem,
+} from "Common/Server/Utils/OnCall/OnCallRunStartedFeedPending";
 import OnCallRunFailure, {
   OnCallRunFailureKind,
 } from "Common/Server/Utils/OnCall/OnCallRunFailure";
@@ -243,6 +246,19 @@ export const executePendingPolicyRuns: (
           }),
         );
 
+      /*
+       * And any run whose "started" or "waiting" entry in its record's feed
+       * failed to write or whose start was handed over after a server stop
+       * (OnCallRunStartedFeedPending, #13627): one batched Redis read for
+       * the page, zero database queries on healthy runs.
+       */
+      const pendingStartedFeeds: Map<string, OnCallRunStartedFeedPendingItem> =
+        await OnCallRunStartedFeedPending.read(
+          runs.map((run: OnCallDutyPolicyExecutionLog): ObjectID | null => {
+            return run.id;
+          }),
+        );
+
       await forEachWithConcurrency<OnCallDutyPolicyExecutionLog>({
         items: runs,
         concurrency: POLICY_RUN_CONCURRENCY,
@@ -256,6 +272,7 @@ export const executePendingPolicyRuns: (
             failures.get(executionLog.id?.toString() || "") || null,
             levelsInFlight.get(executionLog.id?.toString() || "") || null,
             moveOnsInFlight.get(executionLog.id?.toString() || "") || null,
+            pendingStartedFeeds.get(executionLog.id?.toString() || "") || null,
           );
         },
       });
@@ -303,6 +320,8 @@ type WorkOnRunFunction = (
   levelInFlight?: OnCallLevelInFlight | null,
   // Its move on in flight, if it has one (OnCallMoveOnsInFlight).
   moveOnInFlight?: OnCallMoveOnInFlight | null,
+  // A missing "started" or "waiting" feed entry pending retry (#13627).
+  pendingStartedFeed?: OnCallRunStartedFeedPendingItem | null,
 ) => Promise<void>;
 
 const workOnRun: WorkOnRunFunction = async (
@@ -311,7 +330,20 @@ const workOnRun: WorkOnRunFunction = async (
   failures: OnCallPolicyRunFailures | null,
   levelInFlight?: OnCallLevelInFlight | null,
   moveOnInFlight?: OnCallMoveOnInFlight | null,
+  pendingStartedFeed?: OnCallRunStartedFeedPendingItem | null,
 ): Promise<void> => {
+  /*
+   * Retry any missing "started" or "waiting" feed entry before advancing or
+   * ending the run (#13627). Never throws: paging goes on even if the feed
+   * write fails again.
+   */
+  if (pendingStartedFeed) {
+    await OnCallDutyPolicyExecutionLogService.recoverPendingInitialFeedEntry({
+      run: executionLog,
+      pending: pendingStartedFeed,
+    });
+  }
+
   const now: Date = OneUptimeDate.getCurrentDate();
 
   if (!isOnCallPolicyRunRetryDue({ failures: failures, now: now })) {
