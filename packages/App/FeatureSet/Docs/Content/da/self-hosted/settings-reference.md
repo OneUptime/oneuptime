@@ -460,6 +460,8 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `GLOBAL_PROBE_1_HTTPS_PROXY_URL` |  | text |  | `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_NO_PROXY` |  | text |  | `probes.one.proxy.noProxy` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl`, `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE` | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` | `probes.one.holdResultsWhenOffline` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SEND_RECENT_LOGS` | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins, for the Admin Dashboard to show. | true or false | `true` | `probes.one.sendRecentLogs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NAME` | A second global probe. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_DESCRIPTION` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_MONITORING_WORKERS` |  | text |  |  | npm start / helm upgrade |
@@ -486,6 +488,8 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `GLOBAL_PROBE_2_HTTPS_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NO_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` | Whether probe-2 holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SEND_RECENT_LOGS` | Whether probe-2 sends its recent warnings, errors, connection failures and startup settings with its check-ins. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_RUNNER_KEY` | The bundled global Runner (the global-runner service). | a secret |  | `globalRunner.key` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_REPLICAS` |  | a whole number |  | `globalRunner.replicaCount` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_CONCURRENCY` |  | a whole number |  | `globalRunner.concurrency` | npm start / helm upgrade |

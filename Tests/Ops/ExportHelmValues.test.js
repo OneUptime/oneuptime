@@ -1220,6 +1220,8 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "134217728",
   GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "536870912",
   GLOBAL_PROBE_1_SHM_SIZE: "768m",
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "false",
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: "false",
   POSTGRES_SHM_SIZE: "2g",
   VALKEY_MAX_MEMORY: "700mb",
   ACME_DIRECTORY_URL: "https://ca.example.com/acme/acme/directory",
@@ -1451,6 +1453,14 @@ const WHERE = {
     workload: "probe-one",
   },
   GLOBAL_PROBE_1_NO_PROXY: { env: "NO_PROXY", workload: "probe-one" },
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: {
+    env: "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
+    env: "PROBE_SEND_RECENT_LOGS",
+    workload: "probe-one",
+  },
   GLOBAL_RUNNER_CONCURRENCY: {
     env: "ONEUPTIME_RUNNER_CONCURRENCY",
     workload: "global-runner",
