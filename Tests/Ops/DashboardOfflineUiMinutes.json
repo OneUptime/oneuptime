@@ -5,6 +5,7 @@
     "Measured again on 2026-12-05 from the eight App Test runs below, 18.1.0 to 18.3.0's gate runs and 18.4.0's (2026-12-01 to 2026-12-04), counting only the runs that ran a suite's tests as they are now: its 'Running <n> tests' as in the newest of them (the postmortems' and the host collectors' tests changed on 2026-12-04, so theirs come from 18.4.0's two runs). The suites took 645 minutes, where the minutes here said 545: suites had grown since 2026-11-17 by tests whose minutes were never added, eleven of the thirteen groups ended past 22 at a median runner's speed (group 2 at 30.4), and group 12 ran out of its run step's 35 minutes on 18.4.0's gate run. Fifteen groups hold them, each 21.3 to 21.8 (fourteen would end at 22.6 to 23.7).",
     "Event Overview's quarters, split on 2026-12-05 when its thirds took 21 to 26 minutes each, come from its thirds' runs below, test by test, until App Test's runs measure them: in each of the six runs where all three thirds passed, a third's minutes are its start (outside its tests: the median of the three, 0.3) and its tests'; each quarter (EVENT_OVERVIEW_SHARD at 1/4 to 4/4, its tests as playwright test --list gives them) takes one start and its tests' share of the run's test minutes, by their seconds there; then the median over the six runs. Reckoned the same way, each third comes to within 0.3 of its measured minutes.",
     "A new suite's minutes come from a local run (CI=1, its bundle built, nothing else running), times 1.26, until App Test's runs measure it.",
+    "The postmortems suite's printing, of 2026-12-10 - Print or Save as PDF and the browser's own Print, every kind of block, its pictures waited for, the reader's language and a phone (#13585: 7 tests, 17 s locally) - is added to its minutes as a new suite's are, times 1.26: 2.4 to 2.8, until App Test's runs measure it.",
     "Tests/Ops/DashboardOfflineUiBudget holds every group of .github/workflows/test.app.yaml's dashboard-offline-ui to ending within 22 minutes on its run step's two lanes, its suites started at these minutes as RunUiSuites.js starts them."
   ],
   "measuredOn": "2026-12-05",
@@ -102,7 +103,7 @@
     "test-pencil-button-ui": 0.3,
     "test-permissions-per-tab-ui": 0.5,
     "test-postmortem-rules-ui": 1.9,
-    "test-postmortems-ui": 2.4,
+    "test-postmortems-ui": 2.8,
     "test-product-analytics-saved-views-ui": 1.4,
     "test-product-onboarding-ui": 2.1,
     "test-profiles-ui": 3.5,

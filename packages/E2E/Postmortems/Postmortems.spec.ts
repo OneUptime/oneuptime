@@ -1397,12 +1397,14 @@ test.describe("an incident's Postmortem page", () => {
     await page.evaluate((): void => {
       const shown: Window & {
         printDialogsOpened?: number;
+        printDialogOpenedAt?: number;
         picturesAtPrint?: Array<PictureAtPrint>;
       } = window;
 
       shown.printDialogsOpened = 0;
       window.print = (): void => {
         shown.printDialogsOpened = (shown.printDialogsOpened || 0) + 1;
+        shown.printDialogOpenedAt = performance.now();
         window.dispatchEvent(new Event("beforeprint"));
         // The printout's pictures as the dialog draws its sheets.
         shown.picturesAtPrint = Array.from(
@@ -1458,6 +1460,25 @@ test.describe("an incident's Postmortem page", () => {
       return (
         (window as Window & { printDialogsOpened?: number })
           .printDialogsOpened || 0
+      );
+    });
+  }
+
+  /*
+   * The page's own clock, and when the dialog opened by it: a wait read on it
+   * leaves out the test's own round trips and polls.
+   */
+  async function pageClock(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return performance.now();
+    });
+  }
+
+  async function printDialogOpenedAt(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return (
+        (window as Window & { printDialogOpenedAt?: number })
+          .printDialogOpenedAt ?? Number.NaN
       );
     });
   }
@@ -1534,11 +1555,11 @@ test.describe("an incident's Postmortem page", () => {
     expect(items.indexOf("Print or Save as PDF")).toBe(
       items.indexOf("Download Markdown") + 1,
     );
-    expect((await item.boundingBox())!.height).toBe(
-      (await page
-        .getByRole("menuitem", { name: "Download Markdown" })
-        .boundingBox())!.height,
-    );
+    const [printBox, downloadBox] = await boxesInOneFrame([
+      item,
+      page.getByRole("menuitem", { name: "Download Markdown" }),
+    ]);
+    expect(printBox!.height).toBe(downloadBox!.height);
     await screenshot(page, "tab-print-menu", false);
 
     // Nothing is printed until it prints.
@@ -1848,7 +1869,7 @@ test.describe("an incident's Postmortem page", () => {
     await catchThePrintDialog(page);
     await page.getByRole("button", { name: "More postmortem options" }).click();
 
-    const pressed: number = Date.now();
+    const pressedAt: number = await pageClock(page);
     await page.getByRole("menuitem", { name: "Print or Save as PDF" }).click();
 
     await expect
@@ -1860,7 +1881,8 @@ test.describe("an incident's Postmortem page", () => {
       )
       .toBe(1);
 
-    const waited: number = Date.now() - pressed;
+    // From the press to the dialog, on the page's clock.
+    const waited: number = (await printDialogOpenedAt(page)) - pressedAt;
     expect(waited).toBeGreaterThanOrEqual(2900);
     expect(waited).toBeLessThan(5500);
     // The rest of the postmortem prints all the same.
