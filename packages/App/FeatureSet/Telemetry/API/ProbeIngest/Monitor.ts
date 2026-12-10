@@ -440,8 +440,9 @@ router.post(
       /*
        * A step that needs a one-time code, or a request body only a newer
        * probe sends, goes only to a probe that declares it can; an older
-       * custom probe's is failed, as its own result, with a sentence saying
-       * to update the probe (ProbeStepGate, #9759, #10737).
+       * probe's (custom or global) is failed, as its own result, with a
+       * sentence saying to update the probe (ProbeStepGate, #9759, #10737,
+       * #13123).
        */
       monitorsWithSecretPopulated =
         await ProbeStepGate.keepStepsFromProbesTooOld({
