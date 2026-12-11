@@ -52,7 +52,7 @@ Screenshots, reports and timelines go on the **Publishing** card, under the post
 
 There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and at least every 20 seconds while it goes on, so the status page, OneUptime AI and the API read what your team wrote. The first words move the postmortem's status from **Not Started** to **Draft**: see [How a postmortem moves](#how-a-postmortem-moves).
 
-An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, with the postmortem as it reads then, and posted to the incident's Slack or Microsoft Teams channel when it has one. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.
+An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, and posted to the incident's Slack or Microsoft Teams channel when it has one. The entry is one line with a link to the postmortem, rather than the postmortem itself. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.
 
 Writing a postmortem takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission. Anyone who can read the incident can read its postmortem. Someone who cannot write it sees **View only** in the card's header, and the postmortem as it is written.
 
