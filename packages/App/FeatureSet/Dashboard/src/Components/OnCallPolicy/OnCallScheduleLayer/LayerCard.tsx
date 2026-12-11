@@ -111,6 +111,13 @@ export interface ComponentProps {
    */
   marksUnsavedChanges?: boolean | undefined;
   /*
+   * The layer is not saved yet: one Add Layer made, or the first layer the
+   * page staged. Nobody in it yet is where it starts, so the card does not
+   * warn about it: the people list asks for them (#13777). A saved layer
+   * with nobody in it is warned about.
+   */
+  isNew?: boolean | undefined;
+  /*
    * "Skip until..." on a person in this layer (SkipLayerUserModal, opened by
    * the page). Left out, the people list does not offer it.
    */
@@ -351,6 +358,8 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       : null;
 
   const userCount: number = props.users.length;
+  // A layer not saved yet that nobody is in yet: it is being set up.
+  const isNewAndEmpty: boolean = Boolean(props.isNew) && userCount === 0;
   const shownUsers: Array<OnCallDutyPolicyScheduleLayerUser> =
     props.users.slice(0, 4);
   const remainingUsers: number = userCount - shownUsers.length;
@@ -542,97 +551,101 @@ const LayerCard: FunctionComponent<ComponentProps> = (
            * Rendered even with no users assigned — that is precisely the case
            * where this layer can never put anybody on call, so suppressing the
            * line there (as this used to) hid the most important state it has.
+           * Except on a layer not saved yet: nobody in it is where it starts,
+           * which its "No users assigned" chip says without alarm (#13777).
            *
            * On a phone the line wraps: the dot stays with the first line of
            * what it marks (it was left on a line of its own), and "Up next"
            * takes a line of its own rather than starting with a dangling "·".
            */}
-          <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-gray-500">
-            <span
-              data-testid="layer-card-live-status"
-              className="inline-flex min-w-0 max-w-full items-start gap-1.5"
-            >
+          {!isNewAndEmpty && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-gray-500">
               <span
-                className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full"
-                style={{
-                  backgroundColor: currentAndNext.current
-                    ? colors.getColor(currentAndNext.current.userId)
-                    : "#d1d5db",
-                }}
-              />
-              {currentAndNext.current ? (
-                <span>
-                  <TranslatedSentence
-                    template="{{name}} on call now"
-                    slots={{
-                      name: (
-                        <span className="font-semibold text-gray-700">
-                          {nameById[currentAndNext.current.userId] ||
-                            translator.translateText("Unknown user")}
-                        </span>
-                      ),
-                    }}
-                  />
-                  {/*
-                   * As the label is written: lowercasing it turned the name it
-                   * holds into "alex kim", and a German noun into a misspelling.
-                   */}
-                  {coveringLabel && (
-                    <span
-                      data-testid="layer-card-covering"
-                      className="ml-1 font-medium text-indigo-600"
-                    >
-                      ({coveringLabel})
-                    </span>
-                  )}
-                </span>
-              ) : (
+                data-testid="layer-card-live-status"
+                className="inline-flex min-w-0 max-w-full items-start gap-1.5"
+              >
                 <span
-                  data-testid={
-                    isEveryoneAway ? "layer-card-everyone-away" : undefined
-                  }
-                  className="text-amber-700"
-                >
-                  {translator.translateText(
-                    userCount === 0
-                      ? "No users assigned - this layer never puts anyone on call"
-                      : isEveryoneAway
-                        ? "Everyone in this layer is away right now"
-                        : "No one on call in this layer right now",
-                  )}
-                </span>
+                  className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: currentAndNext.current
+                      ? colors.getColor(currentAndNext.current.userId)
+                      : "#d1d5db",
+                  }}
+                />
+                {currentAndNext.current ? (
+                  <span>
+                    <TranslatedSentence
+                      template="{{name}} on call now"
+                      slots={{
+                        name: (
+                          <span className="font-semibold text-gray-700">
+                            {nameById[currentAndNext.current.userId] ||
+                              translator.translateText("Unknown user")}
+                          </span>
+                        ),
+                      }}
+                    />
+                    {/*
+                     * As the label is written: lowercasing it turned the name it
+                     * holds into "alex kim", and a German noun into a misspelling.
+                     */}
+                    {coveringLabel && (
+                      <span
+                        data-testid="layer-card-covering"
+                        className="ml-1 font-medium text-indigo-600"
+                      >
+                        ({coveringLabel})
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  <span
+                    data-testid={
+                      isEveryoneAway ? "layer-card-everyone-away" : undefined
+                    }
+                    className="text-amber-700"
+                  >
+                    {translator.translateText(
+                      userCount === 0
+                        ? "No users assigned - this layer never puts anyone on call"
+                        : isEveryoneAway
+                          ? "Everyone in this layer is away right now"
+                          : "No one on call in this layer right now",
+                    )}
+                  </span>
+                )}
+              </span>
+              {currentAndNext.next && (
+                <>
+                  <span className="max-sm:hidden text-gray-300 sm:inline">
+                    <InlineSeparator markOnly />
+                  </span>
+                  <span
+                    data-testid="layer-card-up-next"
+                    className="basis-full sm:basis-auto"
+                  >
+                    <TranslatedSentence
+                      template="Up next {{name}} {{when}}"
+                      values={{
+                        when: formatRelativeStart(
+                          currentAndNext.next.start,
+                          preview.now,
+                        ),
+                      }}
+                      slots={{
+                        name: (
+                          <span className="font-medium text-gray-700">
+                            {nameById[currentAndNext.next.userId] ||
+                              translator.translateText("Unknown user")}
+                          </span>
+                        ),
+                      }}
+                    />
+                  </span>
+                </>
               )}
-            </span>
-            {currentAndNext.next && (
-              <>
-                <span className="max-sm:hidden text-gray-300 sm:inline">
-                  <InlineSeparator markOnly />
-                </span>
-                <span
-                  data-testid="layer-card-up-next"
-                  className="basis-full sm:basis-auto"
-                >
-                  <TranslatedSentence
-                    template="Up next {{name}} {{when}}"
-                    values={{
-                      when: formatRelativeStart(
-                        currentAndNext.next.start,
-                        preview.now,
-                      ),
-                    }}
-                    slots={{
-                      name: (
-                        <span className="font-medium text-gray-700">
-                          {nameById[currentAndNext.next.userId] ||
-                            translator.translateText("Unknown user")}
-                        </span>
-                      ),
-                    }}
-                  />
-                </span>
-              </>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Actions */}
@@ -693,7 +706,13 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       {/* Body */}
       {props.isExpanded && (
         <div className="border-t border-gray-200 px-4 py-5 md:px-5">
-          {userCount > 0 ? (
+          {/*
+           * This layer's own turns, beside the others': with one layer they
+           * are the Final schedule's turns under the layers, so the page
+           * listed the same hand-offs twice (#13777). Nobody in the layer is
+           * said by its people list, under its header's warning when saved.
+           */}
+          {userCount > 0 && props.total > 1 && (
             <div className="mb-6">
               <LayerRotationSummary
                 layer={layer}
@@ -710,21 +729,6 @@ const LayerCard: FunctionComponent<ComponentProps> = (
                 hasLowerPriorityLayer={props.index < props.total - 1}
                 overrideUserInfo={props.overrideUserInfo}
               />
-            </div>
-          ) : (
-            <div className="mb-6 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
-              <Icon
-                icon={IconProp.Alert}
-                className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-500"
-              />
-              <span>
-                <span className="font-semibold">
-                  {translator.translateText("No users assigned.")}
-                </span>{" "}
-                {translator.translateText(
-                  "This layer produces no on-call coverage at all. Add at least one user below, or this layer will never page anyone.",
-                )}
-              </span>
             </div>
           )}
 

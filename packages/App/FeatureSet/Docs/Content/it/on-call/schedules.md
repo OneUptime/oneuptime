@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"di nuovo alla prima"| alice
 ```
 
-**Chi si alterna?** è facoltativo. Se lo lasci vuoto, la pianificazione parte senza livelli: non mette nessuno in reperibilità finché non aggiungi un livello nella sua pagina **Livelli**. La domanda viene posta solo a chi può aggiungere livelli.
+**Chi si alterna?** è facoltativo. Se lo lasci vuoto, la pianificazione parte senza livelli: non mette nessuno in reperibilità finché non aggiungi un livello nella sua pagina **Livelli**. Quella pagina si apre con **Layer 1** pronto da compilare, e nulla viene salvato finché non fai clic su **Salva modifiche**. La domanda viene posta solo a chi può aggiungere livelli.
 
 Tutto il resto si trova in **Altri campi**, chiuso finché non lo apri:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Campo | Che cosa imposta |
 | --- | --- |
 | **Nome del livello** | Che cosa copre il livello, ad esempio «Primario feriale». |
-| **La rotazione inizia il** | La data e l'ora in cui inizia la rotazione del livello. |
-| **Ruota ogni** | Ogni quanto la reperibilità passa alla persona successiva del livello. |
-| **Ora del primo passaggio** | Il primo passaggio alla persona successiva, all'inizio o dopo. I passaggi successivi seguono ogni intervallo di rotazione. |
-| **Restrizioni** | Gli orari in cui il livello è reperibile (**Ore attive**): **Nessuna restrizione**, **Orari specifici del giorno** o **Orari specifici della settimana**, nel fuso orario della pianificazione. Fuori da questi orari subentrano i livelli inferiori. |
+| **Cadenza** | Quanto dura ogni turno: **Giornaliera**, **Settimanale** o **Personalizzato**, impostato in **Ruota ogni**. |
+| **Giorno e ora del cambio turno** | Quando ogni turno passa alla persona successiva: un giorno e un'ora per i turni contati in settimane, altrimenti solo l'**Ora del cambio turno**. |
+| **Ore attive** | Gli orari in cui il livello è reperibile, nel fuso orario della pianificazione: **24/7**, **Orario lavorativo (lun–ven, 9:00–17:00)**, **Sere feriali e fine settimana**, **Solo giorni feriali** o **Personalizzato**, per **Orari specifici del giorno** o **Orari specifici della settimana**. Fuori da questi orari subentrano i livelli inferiori. |
 | **Festività** | Un calendario delle festività, nelle quali il livello non è reperibile, oppure **Nessuno: reperibile anche nelle festività**. Vedi [Festività](#festività). |
+| **Valido dal** | In **Altri campi**: quando la prima persona del livello entra in reperibilità. |
 
 Una fascia di **Orari specifici della settimana** va dal giorno e dall'ora sotto **Da:** al giorno e all'ora sotto **A:**, e i giorni che mostra sono i giorni in cui è reperibile. Una fascia i cui orari cadono in giorni diversi da quelli con cui è stata salvata, come una scritta tramite l'API con gli orari datati in altri giorni, o una salvata prima che cambiasse il fuso orario della sua pianificazione, è contrassegnata con **Ore attive da verificare** sul suo livello e sotto indica con quali giorni è stata salvata. Resta reperibile nei giorni mostrati, e **Salva modifiche** la mantiene lì: scegli i giorni che intendi prima di salvare.
 
