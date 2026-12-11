@@ -1,0 +1,46 @@
+{{!--
+  Automatic metered telemetry spend alert (ee/Server/Billing/
+  TelemetrySpendAlertService.ts). Sent to project owners and the project's
+  finance/accounting email when monthly telemetry spend crosses a milestone or
+  spikes sharply day-over-day. Every dynamic value is plain text, escaped where
+  shown.
+--}}
+{{> Start this}}
+
+{{> Logo this}}
+
+{{> EmailTitle title=title }}
+
+{{> InfoBlock plainInfo=summary }}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Project:" plainText=projectName }}
+{{> DetailBoxField title="Month-to-Date Telemetry Spend:" plainText=monthToDateSpend }}
+{{> DetailBoxField title="Latest Day Spend:" plainText=latestDaySpend }}
+{{#if topSignal}}
+{{> DetailBoxField title="Top Signal:" plainText=topSignal }}
+{{/if}}
+{{> DetailBoxEnd this }}
+
+{{#if topSources}}
+{{> TitleBlock title="Top Sources"}}
+{{> InfoBlock plainInfo=topSources }}
+{{/if}}
+
+{{> InfoBlock info="Telemetry is billed based on ingested volume (GB) and retention days (pro-rated from $0.10 per GB for 15 days of retention, 7-day minimum). You can set daily ingestion caps under Project Settings > Telemetry & APM > Usage > More settings > Signal Budgets, or per key under Ingestion Keys. Note that Auto Recharge only applies to prepaid SMS, call and AI balances, not metered telemetry."}}
+
+{{#if usageLink}}
+{{> ButtonBlock buttonUrl=usageLink buttonText="View Telemetry Usage & Budgets"}}
+
+{{> LinkBlock linkUrl=usageLink linkLabel="Or copy and paste this link:"}}
+{{/if}}
+
+{{#if billingLink}}
+{{> ButtonBlock buttonUrl=billingLink buttonText="View Billing Settings" secondary=true}}
+{{/if}}
+
+{{> InfoBlock info="You received this alert because you are a project owner or listed as a finance/accounting contact for this OneUptime project."}}
+
+{{> Footer this }}
+
+{{> End this}}

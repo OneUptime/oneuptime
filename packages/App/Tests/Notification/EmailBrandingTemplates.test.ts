@@ -93,6 +93,7 @@ const EMAILS_ABOUT_ONEUPTIME_ITSELF: ReadonlyArray<string> = [
   "EnterpriseLicenseUserLimitBreach",
   "Invoice",
   "ProjectSubscriptionOverdue",
+  "TelemetrySpendAlert",
 ];
 
 const WHITESPACE_RUN: RegExp = /\s+/g;

@@ -68,6 +68,8 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "capacityPageLink",
   "healthPageLink",
   "upgradeGuideLink",
+  "usageLink",
+  "billingLink",
 ];
 type DestinationKey = (typeof DESTINATION_KEYS)[number];
 
@@ -884,34 +886,102 @@ describe("the welcome of a server's first account", () => {
 });
 
 describe("invoice actions are independently available", () => {
-  test("keeps PDF, its fallback, and billing navigation distinct when both are present", () => {
+  test("keeps PDF, its fallback, billing, and usage navigation distinct when all are present", () => {
     expectNavigation(
       render("Invoice"),
       [
         action("invoicePdfUrl", "View Invoice PDF"),
         action("dashboardLink", "View Billing Dashboard"),
+        action("usageLink", "View Telemetry Usage & Budgets"),
       ],
       [copyable("invoicePdfUrl")],
     );
   });
 
   test.each([undefined, "", null])(
-    "keeps PDF navigation when the billing destination is %s",
+    "keeps PDF and usage navigation when the billing destination is %s",
     (dashboardLink: unknown) => {
       expectNavigation(
         render("Invoice", { dashboardLink }),
-        [action("invoicePdfUrl", "View Invoice PDF")],
+        [
+          action("invoicePdfUrl", "View Invoice PDF"),
+          action("usageLink", "View Telemetry Usage & Budgets"),
+        ],
         [copyable("invoicePdfUrl")],
       );
     },
   );
 
   test.each([undefined, "", null])(
-    "keeps billing navigation when the PDF destination is %s",
+    "keeps billing and usage navigation when the PDF destination is %s",
     (invoicePdfUrl: unknown) => {
       expectNavigation(
         render("Invoice", { invoicePdfUrl }),
-        [action("dashboardLink", "View Billing Dashboard")],
+        [
+          action("dashboardLink", "View Billing Dashboard"),
+          action("usageLink", "View Telemetry Usage & Budgets"),
+        ],
+        [],
+      );
+    },
+  );
+
+  test.each([undefined, "", null])(
+    "keeps PDF and billing navigation when the usage destination is %s",
+    (usageLink: unknown) => {
+      expectNavigation(
+        render("Invoice", { usageLink }),
+        [
+          action("invoicePdfUrl", "View Invoice PDF"),
+          action("dashboardLink", "View Billing Dashboard"),
+        ],
+        [copyable("invoicePdfUrl")],
+      );
+    },
+  );
+
+  test("omits all controls when no destination is supplied", () => {
+    expectNavigation(
+      render("Invoice", {
+        invoicePdfUrl: undefined,
+        dashboardLink: undefined,
+        usageLink: undefined,
+      }),
+      [],
+      [],
+    );
+  });
+});
+
+describe("telemetry spend alert actions are independently available", () => {
+  test("keeps Usage, its fallback, and Billing navigation distinct when both are present", () => {
+    expectNavigation(
+      render("TelemetrySpendAlert"),
+      [
+        action("usageLink", "View Telemetry Usage & Budgets"),
+        action("billingLink", "View Billing Settings"),
+      ],
+      [copyable("usageLink")],
+    );
+  });
+
+  test.each([undefined, "", null])(
+    "keeps Usage navigation when the billing destination is %s",
+    (billingLink: unknown) => {
+      expectNavigation(
+        render("TelemetrySpendAlert", { billingLink }),
+        [action("usageLink", "View Telemetry Usage & Budgets")],
+        [copyable("usageLink")],
+      );
+    },
+  );
+
+  test.each([undefined, "", null])(
+    "keeps Billing navigation when the usage destination is %s",
+    (usageLink: unknown) => {
+      expectNavigation(
+        render("TelemetrySpendAlert", { usageLink }),
+        [action("billingLink", "View Billing Settings")],
         [],
       );
     },
@@ -919,7 +989,10 @@ describe("invoice actions are independently available", () => {
 
   test("omits both controls when neither destination is supplied", () => {
     expectNavigation(
-      render("Invoice", { invoicePdfUrl: undefined, dashboardLink: undefined }),
+      render("TelemetrySpendAlert", {
+        usageLink: undefined,
+        billingLink: undefined,
+      }),
       [],
       [],
     );

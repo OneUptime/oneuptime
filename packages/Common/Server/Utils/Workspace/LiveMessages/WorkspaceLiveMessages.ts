@@ -2,7 +2,7 @@ import crypto from "crypto";
 import WorkspaceLiveMessage from "../../../../Models/DatabaseModels/WorkspaceLiveMessage";
 import WorkspaceProjectAuthToken from "../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import ObjectID from "../../../../Types/ObjectID";
-import {
+import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageData,
   WorkspaceLiveMessageDestinationType,
 } from "../../../../Types/Workspace/WorkspaceLiveMessageKey";
@@ -28,6 +28,7 @@ import WorkspaceBase, {
   WorkspaceSendMessageResponse,
   WorkspaceThread,
 } from "../WorkspaceBase";
+import WorkspaceRecordThreads from "./WorkspaceRecordThreads";
 
 // What an edit of a kept message came to.
 export enum WorkspaceLiveMessageEdit {
@@ -171,6 +172,12 @@ export default class WorkspaceLiveMessages {
     text?: string | undefined;
     messageData?: WorkspaceLiveMessageData | undefined;
     updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
+    /*
+     * When posted as a reply in an existing channel's thread, mirror to the
+     * channel feed on Slack if the rule broadcasts key updates (e.g., an
+     * on-call policy run whose very first post already carries an alarm).
+     */
+    broadcastInThread?: boolean | undefined;
   }): Promise<Array<WorkspaceLiveMessage>> {
     const kept: Array<WorkspaceLiveMessage> = [];
 
@@ -187,6 +194,7 @@ export default class WorkspaceLiveMessages {
             notificationFor: data.notificationFor,
             workspaceType: workspaceType,
             updateKinds: data.updateKinds,
+            ...(data.broadcastInThread ? { broadcastInThread: true } : {}),
           });
       } catch (err) {
         logger.error(
@@ -267,6 +275,19 @@ export default class WorkspaceLiveMessages {
 
     const thread: WorkspaceThread | undefined = responses[0]?.threads[0];
 
+    if (
+      data.notificationFor &&
+      (data.destination.replyToMessageIdByChannelId !== undefined ||
+        Boolean(data.destination.replyToMessageId))
+    ) {
+      await WorkspaceRecordThreads.recordRootsAfterSend({
+        projectId: data.projectId,
+        notificationFor: data.notificationFor,
+        payloads: [data.destination],
+        responses: responses,
+      });
+    }
+
     if (!thread || !thread.channel?.id) {
       return null;
     }
@@ -310,8 +331,19 @@ export default class WorkspaceLiveMessages {
       data.destination.messageBlocks,
     );
 
-    if (data.messageData) {
-      keptMessage.messageData = data.messageData;
+    const usedParentMessageId: string | undefined =
+      thread.fellBackFromDeletedThread
+        ? undefined
+        : data.destination.replyToMessageIdByChannelId?.[thread.channel.id] ||
+          data.destination.replyToMessageId;
+
+    if (data.messageData || usedParentMessageId) {
+      keptMessage.messageData = {
+        ...(data.messageData || {}),
+        ...(usedParentMessageId
+          ? { parentMessageId: usedParentMessageId }
+          : {}),
+      };
     }
 
     try {
@@ -361,15 +393,29 @@ export default class WorkspaceLiveMessages {
         continue;
       }
 
-      if (
+      const isTooLongToEdit: boolean =
         WorkspaceInlineImages.splitMessageBlocks(payload.messageBlocks).length >
-        WorkspaceLiveMessages.MAX_BLOCKS_IN_ONE_POST
-      ) {
+        WorkspaceLiveMessages.MAX_BLOCKS_IN_ONE_POST;
+
+      /*
+       * A post split across multiple messages cannot be edited in place, so
+       * other live messages skip it. A RecordAnnouncement still keeps the
+       * first chunk's ID without leadBlocks so threaded replies can anchor
+       * under it while WorkspaceRecordAnnouncementCard skips editing it.
+       */
+      const isRecordAnnouncement: boolean =
+        WorkspaceLiveMessageKey.parseRecordAnnouncement(data.messageKey) !==
+        null;
+
+      if (isTooLongToEdit && !isRecordAnnouncement) {
         continue;
       }
 
       for (const thread of response.threads) {
-        if (!thread.channel?.id || !thread.threadId) {
+        const storedMessageId: string | undefined =
+          thread.firstThreadId || thread.threadId;
+
+        if (!thread.channel?.id || !storedMessageId) {
           continue;
         }
 
@@ -378,7 +424,7 @@ export default class WorkspaceLiveMessages {
 
         // A post whose id cannot be kept whole has no place to edit either.
         if (
-          !WorkspaceStoredValue.isStorableId(thread.threadId) ||
+          !WorkspaceStoredValue.isStorableId(storedMessageId) ||
           !this.canKeepPlace({
             projectId: data.projectId,
             channelId: thread.channel.id,
@@ -405,12 +451,16 @@ export default class WorkspaceLiveMessages {
           keptMessage.teamId = teamId;
         }
 
-        keptMessage.messageId = thread.threadId;
-        keptMessage.contentHash = this.getContentHash(payload.messageBlocks);
-        keptMessage.messageData = {
-          leadBlocks:
-            data.leadBlocksByWorkspaceType.get(payload.workspaceType) || [],
-        };
+        keptMessage.messageId = storedMessageId;
+        keptMessage.contentHash = isTooLongToEdit
+          ? ""
+          : this.getContentHash(payload.messageBlocks);
+        keptMessage.messageData = isTooLongToEdit
+          ? {}
+          : {
+              leadBlocks:
+                data.leadBlocksByWorkspaceType.get(payload.workspaceType) || [],
+            };
 
         try {
           kept.push(
@@ -461,15 +511,33 @@ export default class WorkspaceLiveMessages {
       channelId: keptMessage.channelId,
     } as LogAttributes;
 
+    const mergedMessageData: WorkspaceLiveMessageData | undefined =
+      data.messageData !== undefined
+        ? {
+            ...(keptMessage.messageData?.parentMessageId &&
+            data.messageData.parentMessageId === undefined
+              ? { parentMessageId: keptMessage.messageData.parentMessageId }
+              : {}),
+            ...(keptMessage.messageData?.threadRootMessageId &&
+            data.messageData.threadRootMessageId === undefined
+              ? {
+                  threadRootMessageId:
+                    keptMessage.messageData.threadRootMessageId,
+                }
+              : {}),
+            ...data.messageData,
+          }
+        : undefined;
+
     const messageDataChanged: boolean =
-      data.messageData !== undefined &&
-      JSON.stringify(data.messageData) !==
+      mergedMessageData !== undefined &&
+      JSON.stringify(mergedMessageData) !==
         JSON.stringify(keptMessage.messageData || {});
 
     if (contentHash === keptMessage.contentHash || !keptMessage.messageId) {
       if (messageDataChanged) {
         await this.saveKept(keptMessage, {
-          messageData: data.messageData!,
+          messageData: mergedMessageData!,
         });
       }
 
@@ -491,7 +559,7 @@ export default class WorkspaceLiveMessages {
       );
       await this.rememberOnly(
         keptMessage,
-        data.rememberIfNotEdited ? data.messageData : undefined,
+        data.rememberIfNotEdited ? mergedMessageData : undefined,
         messageDataChanged,
       );
       return WorkspaceLiveMessageEdit.Failed;
@@ -512,7 +580,7 @@ export default class WorkspaceLiveMessages {
       );
       await this.rememberOnly(
         keptMessage,
-        data.rememberIfNotEdited ? data.messageData : undefined,
+        data.rememberIfNotEdited ? mergedMessageData : undefined,
         messageDataChanged,
       );
       return WorkspaceLiveMessageEdit.Failed;
@@ -522,6 +590,8 @@ export default class WorkspaceLiveMessages {
       keptMessage.destinationType === WorkspaceLiveMessageDestinationType.Chat;
     // A Microsoft Teams personal chat the bot opened itself: where it is.
     const serviceUrl: string | undefined = keptMessage.messageData?.serviceUrl;
+    const parentMessageId: string | undefined =
+      keptMessage.messageData?.parentMessageId;
 
     const workspaceUtil: typeof WorkspaceBase =
       WorkspaceUtil.getWorkspaceTypeUtil(workspaceType);
@@ -535,6 +605,7 @@ export default class WorkspaceLiveMessages {
           teamId: keptMessage.teamId || undefined,
           isChat: isChat,
           ...(serviceUrl ? { serviceUrl: serviceUrl } : {}),
+          ...(parentMessageId ? { parentMessageId: parentMessageId } : {}),
         },
         messageId: keptMessage.messageId!,
         messageBlocks: data.messageBlocks,
@@ -562,7 +633,7 @@ export default class WorkspaceLiveMessages {
 
         await this.rememberOnly(
           keptMessage,
-          data.rememberIfNotEdited ? data.messageData : undefined,
+          data.rememberIfNotEdited ? mergedMessageData : undefined,
           messageDataChanged,
         );
         return WorkspaceLiveMessageEdit.Failed;
@@ -586,6 +657,9 @@ export default class WorkspaceLiveMessages {
               chatIds: isChat ? [keptMessage.channelId!] : [],
               teamId: keptMessage.teamId || undefined,
               ...(data.text ? { text: data.text } : {}),
+              ...(!isChat && parentMessageId
+                ? { replyToMessageId: parentMessageId }
+                : {}),
             },
           ],
         });
@@ -595,16 +669,27 @@ export default class WorkspaceLiveMessages {
       if (!thread) {
         await this.rememberOnly(
           keptMessage,
-          data.rememberIfNotEdited ? data.messageData : undefined,
+          data.rememberIfNotEdited ? mergedMessageData : undefined,
           messageDataChanged,
         );
         return WorkspaceLiveMessageEdit.Failed;
       }
 
+      const nextMessageData: WorkspaceLiveMessageData | undefined =
+        thread.fellBackFromDeletedThread
+          ? (() => {
+              const cleaned: WorkspaceLiveMessageData = {
+                ...(mergedMessageData || keptMessage.messageData || {}),
+              };
+              delete cleaned.parentMessageId;
+              return cleaned;
+            })()
+          : mergedMessageData;
+
       await this.saveKept(keptMessage, {
         messageId: WorkspaceStoredValue.id(thread.threadId) || "",
         contentHash: contentHash,
-        ...(data.messageData ? { messageData: data.messageData } : {}),
+        ...(nextMessageData ? { messageData: nextMessageData } : {}),
       });
 
       return WorkspaceLiveMessageEdit.Reposted;
@@ -612,7 +697,7 @@ export default class WorkspaceLiveMessages {
 
     await this.saveKept(keptMessage, {
       contentHash: contentHash,
-      ...(data.messageData ? { messageData: data.messageData } : {}),
+      ...(mergedMessageData ? { messageData: mergedMessageData } : {}),
     });
 
     return WorkspaceLiveMessageEdit.Updated;

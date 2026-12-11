@@ -1243,6 +1243,7 @@ const WorkspaceNotificationRuleTable: FunctionComponent<ComponentProps> = (
                           elementProps.onChange?.(value);
                         }}
                         eventType={props.eventType}
+                        workspaceType={props.workspaceType}
                         error={elementProps.error}
                       />
                     ) : (

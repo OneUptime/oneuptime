@@ -1,5 +1,7 @@
 import getJestMockFunction from "Common/Tests/MockType";
-import StripeBillingProvider from "../../../Server/Billing/StripeBillingProvider";
+import StripeBillingProvider, {
+  DEFAULT_STRIPE_INVOICE_FOOTER,
+} from "../../../Server/Billing/StripeBillingProvider";
 import {
   Invoice,
   PaymentMethod,
@@ -78,6 +80,9 @@ describe("StripeBillingProvider", () => {
           email: customer.email.toString(),
           metadata: {
             id: customer.id.toString(),
+          },
+          invoice_settings: {
+            footer: DEFAULT_STRIPE_INVOICE_FOOTER,
           },
         });
         expect(result).toBe(mockCustomer.id);
