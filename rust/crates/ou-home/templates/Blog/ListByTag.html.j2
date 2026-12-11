@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<meta http-equiv="content-type" content="text/html;charset=utf-8" />
+
+<head>
+  {% set pageLabel = (((" - Page " ~ page)) if ((page > 1)) else ("")) %}
+  <title>Latest Posts on {{ tagName }}{{ pageLabel }} - OneUptime Blog</title>
+  <meta name="description" content="Read our latest posts on {{ tagName }}{{ ((((" (page " ~ page) ~ ")")) if ((page > 1)) else ("")) }}.">
+  <meta name="robots" content="noindex, follow">
+  {{ include_partial("head.html.j2", {}) | safe }}  <link rel="alternate" type="application/rss+xml" title="OneUptime Blog - {{ tagName }} RSS Feed" href="{{ tagFeedPath }}">
+
+
+  {{ include_partial("Partials/tailwind-stylesheet.html.j2", {}) | safe }}</head>
+
+
+<body>
+  {{ include_partial("nav.html.j2", {}) | safe }}
+    <div class="relative isolate overflow-hidden bg-white">
+
+      <div class="py-24 sm:py-32">
+
+        <div class="mx-auto max-w-7xl px-6 lg:px-8">
+          {{ include_partial("Blog/Partials/BlogTitleAndDescription.html.j2", {"title": ("Latest posts on " ~ tagName), "smallTitle": "", "description": ("Here are some of the latest posts on " ~ tagName)}) | safe }}
+          <div class="flex justify-center items-center gap-3 mb-6">
+            <a href="{{ tagFeedPath }}" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-500 border border-gray-200 rounded-full hover:text-orange-600 hover:border-orange-300 hover:bg-orange-50 transition-all duration-200">
+              <svg class="w-4 h-4 text-orange-400" viewBox="0 0 24 24" fill="currentColor"><path d="M6.18 15.64a2.18 2.18 0 0 1 2.18 2.18C8.36 19 7.38 20 6.18 20C5 20 4 19 4 17.82a2.18 2.18 0 0 1 2.18-2.18M4 4.44A15.56 15.56 0 0 1 19.56 20h-2.83A12.73 12.73 0 0 0 4 7.27V4.44m0 5.66a9.9 9.9 0 0 1 9.9 9.9h-2.83A7.07 7.07 0 0 0 4 12.93V10.1Z"/></svg>
+              {{ tagName }} RSS
+            </a>
+            <a href="/blog/rss.xml" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-500 border border-gray-200 rounded-full hover:text-orange-600 hover:border-orange-300 hover:bg-orange-50 transition-all duration-200">
+              <svg class="w-4 h-4 text-orange-400" viewBox="0 0 24 24" fill="currentColor"><path d="M6.18 15.64a2.18 2.18 0 0 1 2.18 2.18C8.36 19 7.38 20 6.18 20C5 20 4 19 4 17.82a2.18 2.18 0 0 1 2.18-2.18M4 4.44A15.56 15.56 0 0 1 19.56 20h-2.83A12.73 12.73 0 0 0 4 7.27V4.44m0 5.66a9.9 9.9 0 0 1 9.9 9.9h-2.83A7.07 7.07 0 0 0 4 12.93V10.1Z"/></svg>
+              All Posts RSS
+            </a>
+          </div>
+
+          <div class="mt-16">
+            {% if ((blogPosts | length) > 0) %}
+              <div class="grid grid-cols-1 gap-10 sm:grid-cols-2 xl:grid-cols-3">
+                {% for i in range(0, (blogPosts | length)) %}
+                  {{ include_partial("Blog/Partials/ListItem.html.j2", {"blogPost": blogPosts[i]}) | safe }}                {% endfor %}
+              </div>
+              {{ include_partial("Blog/Partials/Pagination.html.j2", {"page": page, "pageSize": pageSize, "totalPages": totalPages, "totalPosts": totalPosts, "pagePath": pagePath}) | safe }}            {% else %}
+              <div class="text-center text-gray-600 text-lg py-12">No posts found for this tag.</div>
+            {% endif %}
+            <div class="mt-20">
+              {{ include_partial("Blog/Partials/OpenSourceCommitment.html.j2", {"blogPost": none}) | safe }}            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+
+
+
+    {{ include_partial("Blog/Partials/BlogCta.html.j2", {}) | safe }}      {{ include_partial("footer.html.j2", {}) | safe }}  {{ include_partial("Partials/cta-tracking.html.j2", {}) | safe }}</body>
+
+</html>

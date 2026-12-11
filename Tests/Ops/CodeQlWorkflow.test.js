@@ -103,6 +103,7 @@ const LEFT_OUT_LANGUAGES = {
     "Only the example app in Examples/, which GitHub's language detection counts as documentation, so default setup never tried C#.",
   "java-kotlin":
     "The Android modules of the React Native session replay SDK and of the mobile app (its window posture module). Default setup's Java/Kotlin analysis failed on 14 September 2026.",
+  rust: "The clean-rewrite Rust workspace under rust/ (#13706), checked by Rust Test (.github/workflows/rust.yml) with clippy and cargo-deny until CodeQL Rust analysis is added to the workflow.",
   swift:
     "The iOS modules of the same SDK and of the mobile app (its window posture module). Default setup's Swift analysis failed on 14 September 2026.",
 };

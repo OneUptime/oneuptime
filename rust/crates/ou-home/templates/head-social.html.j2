@@ -1,0 +1,43 @@
+{% set pageTitle = ((seo.title) if (((((seo is defined and seo is not none)) and (seo.title)))) else ("OneUptime - One Complete Observability platform.")) %}{% set pageDescription = ((seo.description) if (((((seo is defined and seo is not none)) and (seo.description)))) else ("OneUptime monitors websites, APIs, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.")) %}{% set pageUrl = ((seo.fullCanonicalUrl) if (((((seo is defined and seo is not none)) and (seo.fullCanonicalUrl)))) else ((((homeUrl) if ((homeUrl is defined and homeUrl is not none)) else ("https://oneuptime.com"))))) %}{% set pageImage = ((seo.ogImage) if (((((seo is defined and seo is not none)) and (seo.ogImage)))) else ("/img/og-image.png")) %}{% set pageImageUrl = ((pageImage) if (js_starts_with(pageImage, "http")) else ((js_add((((homeUrl) if ((homeUrl is defined and homeUrl is not none)) else ("https://oneuptime.com"))), pageImage)))) %}{% set twitterCard = ((seo.twitterCard) if (((((seo is defined and seo is not none)) and (seo.twitterCard)))) else ("summary_large_image")) %}{% set ogType = ((seo.ogType) if (((((seo is defined and seo is not none)) and (seo.ogType)))) else ("website")) %}{% set pageType = ((seo.pageType) if (((((seo is defined and seo is not none)) and (seo.pageType)))) else ("other")) %}{% set breadcrumbs = ((seo.breadcrumbs) if (((((seo is defined and seo is not none)) and (seo.breadcrumbs)))) else ([{"name": "Home", "url": "/"}])) %}{% set softwareApp = ((seo.softwareApplication) if (((((seo is defined and seo is not none)) and (seo.softwareApplication)))) else (none)) %}{% set baseUrl = js_replace((((homeUrl) if ((homeUrl is defined and homeUrl is not none)) else ("https://oneuptime.com"))), "/\\/$/", "") %}
+
+<!-- Open Graph / Facebook -->
+<meta property="og:title" content="{{ pageTitle }}">
+<meta property="og:url" content="{{ pageUrl }}">
+<meta property="og:type" content="{{ ogType }}" />
+<meta property="og:description" content="{{ pageDescription }}">
+<meta property="og:image" content="{{ pageImageUrl }}">
+<meta property="og:site_name" content="OneUptime">
+<link rel="image_src" href="{{ pageImageUrl }}">
+
+<!-- Twitter Card -->
+<meta name="twitter:card" content="{{ twitterCard }}">
+<meta name="theme-color" content="#000000">
+<meta name="twitter:image" content="{{ pageImageUrl }}">
+{#
+    One X account everywhere: @OneUptimeHQ, the account the footer's X link
+    and OneUptime's other profiles (YouTube, Reddit) use. Tests/
+    XAccount.test.ts holds every template to it.
+#}<meta name="twitter:site" content="@OneUptimeHQ">
+<meta name="twitter:title" content="{{ pageTitle }}">
+<meta name="twitter:description" content="{{ pageDescription }}">
+
+<!-- Organization Schema (always present) -->
+{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "Organization", "@id": "https://oneuptime.com/#organization", "name": "OneUptime", "legalName": "HackerBay, Inc.", "url": "https://oneuptime.com", "logo": "https://oneuptime.com/img/ou-bb.svg", "sameAs": ["https://www.facebook.com/oneuptimeinc", "https://x.com/oneuptimehq", "https://njump.me/npub1kggtaw83q0mctlwvh854xdu3wjmen8tmq9cx9l030x2ylay6wk8qy2f2e6", "https://www.linkedin.com/company/oneuptime", "https://github.com/oneuptime/oneuptime"], "description": "OneUptime is an open-source complete observability platform. Monitor websites, APIs, and servers. Get alerts, manage incidents, and keep customers informed with status pages.", "foundingDate": "2020", "email": "support@oneuptime.com", "contactPoint": {"@type": "ContactPoint", "email": "support@oneuptime.com", "contactType": "customer service", "url": "https://oneuptime.com/support"}}}) | safe }}
+<!-- BreadcrumbList Schema -->
+{% if ((breadcrumbs) and (((breadcrumbs | length) > 0))) %}
+{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": breadcrumbs}}) | safe }}{% endif %}
+
+<!--
+    SoftwareApplication Schema for Product Pages.
+
+    No aggregateRating: Google's review snippet rules allow a rating only when
+    it comes from real reviews shown on the page, and none of these pages shows
+    one. No shipping details or return policy either: those describe physical
+    goods, and on software they are merchant data that is not true.
+-->
+{% if (((pageType == "product")) and (softwareApp)) %}
+{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": softwareApp.name, "applicationCategory": softwareApp.applicationCategory, "operatingSystem": softwareApp.operatingSystem, "description": softwareApp.description, "url": pageUrl, "image": pageImageUrl, "author": {"@type": "Organization", "@id": "https://oneuptime.com/#organization", "name": "OneUptime", "url": "https://oneuptime.com"}, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD", "description": "Free tier available. Paid plans start at $22/month.", "seller": {"@id": "https://oneuptime.com/#organization"}}, "featureList": softwareApp.features}}) | safe }}{% endif %}
+
+<!-- WebPage Schema for general pages -->
+{% if (pageType != "product") %}
+{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "WebPage", "name": pageTitle, "description": pageDescription, "url": pageUrl, "isPartOf": {"@type": "WebSite", "name": "OneUptime", "url": "https://oneuptime.com"}, "publisher": {"@type": "Organization", "@id": "https://oneuptime.com/#organization", "name": "OneUptime", "logo": {"@type": "ImageObject", "url": "https://oneuptime.com/img/ou-bb.svg"}}}}) | safe }}{% endif %}

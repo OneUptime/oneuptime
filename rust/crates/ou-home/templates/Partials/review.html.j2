@@ -1,0 +1,30 @@
+{% set color = ((glowColor) if ((glowColor is defined and glowColor is not none)) else ("indigo")) %}{% set avatarBgColors = {"emerald": "bg-emerald-50", "blue": "bg-blue-50", "purple": "bg-purple-50", "amber": "bg-amber-50", "rose": "bg-rose-50", "indigo": "bg-indigo-50"} %}{% set avatarTextColors = {"emerald": "text-emerald-600", "blue": "text-blue-600", "purple": "text-purple-600", "amber": "text-amber-600", "rose": "text-rose-600", "indigo": "text-indigo-600"} %}{% set quoteColors = {"emerald": "text-emerald-100", "blue": "text-blue-100", "purple": "text-purple-100", "amber": "text-amber-100", "rose": "text-rose-100", "indigo": "text-indigo-100"} %}{% set ringColors = {"emerald": "ring-emerald-100", "blue": "ring-blue-100", "purple": "ring-purple-100", "amber": "ring-amber-100", "rose": "ring-rose-100", "indigo": "ring-indigo-100"} %}
+<figure class="review-card review-glow-{{ color }} animate-fade-in rounded-2xl bg-white p-6 shadow-md ring-1 ring-gray-200 hover:ring-{{ color }}-200"
+    aria-hidden="false" style="animation-delay: 0.5s;">
+    <blockquote class="text-gray-900">
+        {#
+            Star rating: five copies of one cached file (Static/img/review-star.svg,
+            the amber-400 star these used to draw inline) rather than five inline
+            SVGs - a page shows up to thirty reviews, 150 stars.
+        #}        <div class="flex items-center gap-0.5 mb-4">
+            {% for star in range(0, 5) %}            <img src="/img/review-star.svg" alt="" width="16" height="16" class="h-4 w-4" loading="lazy" decoding="async">
+            {% endfor %}        </div>
+
+        <!-- Review Title -->
+        <p class="text-base font-semibold leading-6 text-gray-900">{{ review.title }}</p>
+
+        <!-- Review Text -->
+        <p class="mt-3 text-sm leading-6 text-gray-600">{{ review.text }}</p>
+    </blockquote>
+
+    <!-- Author Section -->
+    <figcaption class="mt-5 flex items-center gap-3 border-t border-gray-100 pt-5">
+        <div class="flex h-9 w-9 items-center justify-center rounded-full {{ avatarBgColors[color] }} text-xs font-medium {{ avatarTextColors[color] }}">
+            {{ (js_slice(js_split(review.name, " "), 0, 2) | join("")) }}
+        </div>
+        <div class="flex flex-col">
+            <span class="text-sm font-semibold text-gray-900">{{ review.name }}</span>
+            <span class="text-xs text-gray-500">{{ review.role }} at {{ review.company }}</span>
+        </div>
+    </figcaption>
+</figure>

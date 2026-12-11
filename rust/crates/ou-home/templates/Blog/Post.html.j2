@@ -1,0 +1,1047 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<meta http-equiv="content-type" content="text/html;charset=utf-8" />
+
+<head>
+    <title>{{ blogPost.title }}</title>
+    <meta name="description" content="{{ blogPost.description }}">
+    {{ include_partial("head-basic.html.j2", {"preloadScripts": ["/js/blog-post.js"]}) | safe }}        <link rel="alternate" type="text/markdown" title="Markdown version of this post" href="/blog/post/{{ blogPost.fileName }}/markdown">
+        <meta property="og:site_name" content="OneUptime | One Complete Observability platform.">
+        <meta property="og:type" content="article">
+        <meta property="og:title" content="{{ blogPost.title }}">
+        <meta property="og:description" content="{{ blogPost.description }}">
+        <meta property="og:url" content="{{ blogPost.blogUrl }}">
+        <meta property="og:image" content="{{ blogPost.socialMediaImageUrl }}">
+        <meta property="article:published_time" content="{{ blogPost.postDate | safe }}T00:00:00.000Z">
+        <meta property="article:modified_time" content="{{ ((blogPost.updatedDate) or (blogPost.postDate)) | safe }}T00:00:00.000Z">
+        <meta property="article:publisher" content="https://www.facebook.com/OneUptime">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:title" content="{{ blogPost.title }}">
+        <meta name="twitter:description" content="{{ blogPost.description }}">
+        <meta name="twitter:url" content="{{ blogPost.blogUrl }}">
+        <meta name="twitter:image" content="{{ blogPost.socialMediaImageUrl }}">
+        <meta name="twitter:label1" content="Written by">
+        <meta name="twitter:data1" content="{{ blogPost.author.name }}">
+        <meta name="twitter:site" content="@OneUptimeHQ">
+        <meta property="og:image:width" content="1280">
+        <meta property="og:image:height" content="720">
+        {{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "BlogPosting", "keywords": (blogPost.tags | join(", ")), "publisher": {"@type": "Organization", "name": "OneUptime", "url": "https://oneuptime.com/", "logo": {"@type": "ImageObject", "url": "https://oneuptime.com/img/OneUptimePNG/1.png", "width": 60, "height": 60}}, "author": {"@type": "Person", "name": blogPost.author.name, "url": blogPost.author.githubUrl, "sameAs": []}, "headline": blogPost.title, "url": blogPost.blogUrl, "datePublished": (blogPost.postDate ~ "T00:00:00.000Z"), "dateModified": ((((blogPost.updatedDate) or (blogPost.postDate))) ~ "T00:00:00.000Z"), "description": blogPost.description, "mainEntityOfPage": blogPost.blogUrl}}) | safe }}
+        <!-- Breadcrumb schema -->
+        {{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://oneuptime.com/"}, {"@type": "ListItem", "position": 2, "name": "Blog", "item": "https://oneuptime.com/blog"}, {"@type": "ListItem", "position": 3, "name": blogPost.title}]}}) | safe }}
+        <!-- Syntax highlighting with highlight.js - using VS Code dark theme -->
+        <link rel="stylesheet" href="/oneuptime-assets/highlight/styles/vs2015.min.css">
+        <script src="/oneuptime-assets/highlight/highlight.min.js"></script>
+        <script>
+            // Lazy-load only the language packs actually used on this page
+            document.addEventListener('DOMContentLoaded', function(){
+                var langMap = {
+                    'dockerfile':'dockerfile','yaml':'yaml','yml':'yaml','bash':'bash','shell':'bash','sh':'bash',
+                    'typescript':'typescript','ts':'typescript','go':'go','python':'python','py':'python',
+                    'json':'json','ruby':'ruby','rb':'ruby','java':'java','css':'css','sql':'sql',
+                    'rust':'rust','graphql':'graphql','javascript':'javascript','js':'javascript',
+                    'xml':'xml','html':'xml','markup':'xml','cpp':'cpp','csharp':'csharp','php':'php',
+                    'bind':'dns','dns':'dns','zone':'dns',
+                    'conf':'apache','apache':'apache','nginx':'nginx',
+                    'ini':'ini','toml':'ini',
+                    'diff':'diff','http':'http','makefile':'makefile',
+                    'c':'c','swift':'swift','kotlin':'kotlin','scala':'scala','lua':'lua',
+                    'perl':'perl','r':'r','powershell':'powershell','ps':'powershell'
+                };
+                var needed = {};
+                document.querySelectorAll('pre code[class*="language-"]').forEach(function(el){
+                    var m = el.className.match(/language-(\w+)/);
+                    if(m && langMap[m[1]]){ needed[langMap[m[1]]] = true; }
+                    else if(m && m[1]){ el.className = el.className.replace(/language-\w+/, ''); }
+                });
+                var langs = Object.keys(needed);
+                var loaded = 0;
+                if(langs.length === 0){ hljs.highlightAll(); return; }
+                langs.forEach(function(lang){
+                    var s = document.createElement('script');
+                    s.src = '/oneuptime-assets/highlight/languages/' + lang + '.min.js';
+                    s.async = false;
+                    s.onload = s.onerror = function(){
+                        loaded++;
+                        if(loaded >= langs.length){ hljs.highlightAll(); }
+                    };
+                    document.head.appendChild(s);
+                });
+            });
+        </script>
+
+        <style>
+            body {
+                background: #ffffff;
+                color: #111827;
+            }
+
+            .reading-progress {
+                position: fixed;
+                top: 0;
+                left: 0;
+                width: 0;
+                height: 3px;
+                z-index: 60;
+                background: linear-gradient(90deg, #3b82f6, #06b6d4, #10b981);
+                transition: width 120ms ease-out;
+                box-shadow: 0 0 10px rgba(59, 130, 246, 0.4), 0 0 20px rgba(6, 182, 212, 0.3);
+            }
+
+            .floating-share {
+                position: absolute;
+                left: -5rem;
+                top: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 0.75rem;
+            }
+
+            .floating-share a, .floating-share button {
+                width: 2.75rem;
+                height: 2.75rem;
+                border-radius: 9999px;
+                border: 1px solid rgba(148, 163, 184, 0.5);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                background: rgba(255, 255, 255, 0.9);
+                box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+                transition: all 0.2s ease;
+                cursor: pointer;
+                color: inherit;
+            }
+
+            .floating-share a:hover, .floating-share button:hover {
+                border-color: #3b82f6;
+                color: #3b82f6;
+                transform: translateY(-2px);
+            }
+
+            /* Code blocks styling */
+            .blog-body pre {
+                position: relative;
+                font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Consolas', 'Courier New', monospace !important;
+                font-size: 14px !important;
+                line-height: 1.6 !important;
+                font-weight: 400 !important;
+                margin-top: 1.75rem !important;
+                margin-bottom: 1.75rem !important;
+                border: 1px solid rgba(15, 23, 42, 0.1) !important;
+                border-radius: 0.75rem !important;
+                box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06) !important;
+            }
+
+            .blog-body pre code {
+                font-family: inherit !important;
+                font-size: inherit !important;
+                line-height: inherit !important;
+                font-weight: inherit !important;
+            }
+
+            /* Ensure highlight.js doesn't override our font settings */
+            .blog-body .hljs {
+                font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Consolas', 'Courier New', monospace !important;
+                font-size: 14px !important;
+                line-height: 1.6 !important;
+                font-weight: 400 !important;
+                padding: 1.25rem !important;
+                padding-top: 3rem !important;
+                border-radius: 0.75rem !important;
+            }
+
+            /* Language label */
+            .code-block-header {
+                position: absolute;
+                top: 0;
+                left: 0;
+                right: 0;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 0.4rem 0.75rem;
+                background: rgba(255, 255, 255, 0.06);
+                border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 0.75rem 0.75rem 0 0;
+                z-index: 2;
+            }
+
+            .code-lang-label {
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                font-size: 11px;
+                font-weight: 500;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: rgba(255, 255, 255, 0.5);
+                user-select: none;
+            }
+
+            /* Copy button */
+            .code-copy-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.35rem;
+                padding: 0.2rem 0.5rem;
+                border: none;
+                border-radius: 0.375rem;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.5);
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                font-size: 11px;
+                font-weight: 500;
+                cursor: pointer;
+                transition: all 0.15s ease;
+            }
+
+            .code-copy-btn:hover {
+                background: rgba(255, 255, 255, 0.1);
+                color: rgba(255, 255, 255, 0.85);
+            }
+
+            .code-copy-btn.copied {
+                color: #4ade80;
+            }
+
+            .code-copy-btn.copy-failed {
+                color: #fca5a5;
+            }
+
+            .copy-link-btn.copy-failed {
+                color: #dc2626;
+                border-color: #fca5a5;
+            }
+
+            /*
+             * The share bar's link icon draws in a grey of its own (hovered
+             * too), which the button's red would not reach.
+             */
+            .copy-link-btn.copy-failed svg.copy-link-icon {
+                color: #dc2626;
+            }
+
+            .code-copy-btn svg {
+                width: 14px;
+                height: 14px;
+            }
+
+            /* Custom scrollbar for code blocks */
+            .blog-body pre::-webkit-scrollbar,
+            .blog-body pre code::-webkit-scrollbar {
+                height: 6px;
+            }
+
+            .blog-body pre::-webkit-scrollbar-track,
+            .blog-body pre code::-webkit-scrollbar-track {
+                background: transparent;
+            }
+
+            .blog-body pre::-webkit-scrollbar-thumb,
+            .blog-body pre code::-webkit-scrollbar-thumb {
+                background: rgba(255, 255, 255, 0.15);
+                border-radius: 3px;
+            }
+
+            .blog-body pre::-webkit-scrollbar-thumb:hover,
+            .blog-body pre code::-webkit-scrollbar-thumb:hover {
+                background: rgba(255, 255, 255, 0.3);
+            }
+
+            /* Inline code chips */
+            .blog-body :not(pre) > code {
+                font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Consolas', 'Courier New', monospace;
+                font-size: 0.80em;
+                padding: 0.15rem 0.4rem;
+                border-radius: 0.375rem;
+                background: rgba(59, 130, 246, 0.08);
+                border: 1px solid rgba(59, 130, 246, 0.15);
+                color: #2563eb;
+                white-space: nowrap;
+            }
+
+            .blog-body :not(pre) > code strong {
+                font-weight: 600;
+            }
+
+            /* Blockquotes */
+            .blog-body blockquote {
+                border-left: 3px solid #60a5fa;
+                background: rgba(239, 246, 255, 0.6);
+                padding: 1.25rem 1.5rem;
+                border-radius: 0 0.75rem 0.75rem 0;
+                font-style: normal;
+                color: #1f2937;
+            }
+
+            .blog-body img {
+                border-radius: 1rem;
+                box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
+                cursor: zoom-in;
+                transition: transform 0.2s;
+            }
+
+            .blog-body img:hover {
+                transform: scale(1.01);
+            }
+
+            .blog-body h2,
+            .blog-body h3,
+            .blog-body h4 {
+                scroll-margin-top: 7rem;
+            }
+
+            /* Links */
+            .blog-body a:not(.no-underline) {
+                text-decoration-color: rgba(59, 130, 246, 0.3);
+                text-underline-offset: 3px;
+            }
+
+            .blog-body a:not(.no-underline):hover {
+                text-decoration-color: rgba(59, 130, 246, 0.6);
+            }
+
+            @media (max-width: 1279px) {
+                .floating-share {
+                    display: none !important;
+                }
+            }
+
+            /* Back to top button */
+            .back-to-top {
+                position: fixed;
+                bottom: 2rem;
+                left: 2rem;
+                width: 3rem;
+                height: 3rem;
+                border-radius: 9999px;
+                background: rgba(255, 255, 255, 0.95);
+                border: 1px solid rgba(148, 163, 184, 0.3);
+                box-shadow: 0 10px 40px rgba(15, 23, 42, 0.1);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                opacity: 0;
+                visibility: hidden;
+                transform: translateY(10px);
+                transition: all 0.3s ease;
+                z-index: 50;
+            }
+
+            .back-to-top.visible {
+                opacity: 1;
+                visibility: visible;
+                transform: translateY(0);
+            }
+
+            .back-to-top:hover {
+                background: #fff;
+                border-color: #3b82f6;
+                transform: translateY(-3px);
+                box-shadow: 0 15px 50px rgba(59, 130, 246, 0.15);
+            }
+
+            .back-to-top svg {
+                width: 1.25rem;
+                height: 1.25rem;
+                color: #64748b;
+                transition: color 0.2s;
+            }
+
+            .back-to-top:hover svg {
+                color: #3b82f6;
+            }
+
+            /* Floating TOC */
+            .floating-toc {
+                position: absolute;
+                top: 0;
+                left: calc(100% + 2rem);
+                width: 200px;
+                max-height: 60vh;
+                z-index: 40;
+            }
+
+            .floating-toc.is-fixed {
+                position: fixed;
+                top: 50%;
+                left: calc(50% + 28rem);
+                transform: translateY(-50%);
+                width: 200px;
+            }
+
+            .floating-toc.is-bottom {
+                position: absolute;
+                top: auto;
+                bottom: 0;
+                left: calc(100% + 2rem);
+                transform: none;
+                width: 200px;
+            }
+
+            @media (min-width: 1280px) and (max-width: 1439px) {
+                .floating-toc {
+                    width: 180px;
+                }
+                .floating-toc.is-fixed {
+                    left: calc(50% + 24rem);
+                    width: 180px;
+                }
+                .floating-toc.is-bottom {
+                    width: 180px;
+                }
+            }
+
+            @media (min-width: 1440px) and (max-width: 1599px) {
+                .floating-toc {
+                    width: 190px;
+                }
+                .floating-toc.is-fixed {
+                    left: calc(50% + 26rem);
+                    width: 190px;
+                }
+                .floating-toc.is-bottom {
+                    width: 190px;
+                }
+            }
+
+            .floating-toc-inner {
+                background: rgba(255, 255, 255, 0.95);
+                backdrop-filter: blur(10px);
+                border: 1px solid rgba(148, 163, 184, 0.3);
+                border-radius: 1rem;
+                padding: 1rem;
+                box-shadow: 0 10px 40px rgba(15, 23, 42, 0.08);
+            }
+
+            .floating-toc-inner:hover {
+                box-shadow: 0 15px 50px rgba(15, 23, 42, 0.12);
+                border-color: rgba(59, 130, 246, 0.3);
+            }
+
+            /* TOC active state */
+            #toc a.toc-active {
+                color: #2563eb;
+                font-weight: 500;
+            }
+
+            #toc a {
+                position: relative;
+                padding-left: 0.75rem;
+                display: block;
+                padding-top: 0.25rem;
+                padding-bottom: 0.25rem;
+                font-size: 0.8125rem;
+                line-height: 1.4;
+                color: #64748b;
+                text-decoration: none;
+                transition: color 0.2s;
+            }
+
+            #toc a:hover {
+                color: #3b82f6;
+            }
+
+            #toc a::before {
+                content: '';
+                position: absolute;
+                left: 0;
+                top: 0.35rem;
+                bottom: 0.35rem;
+                width: 2px;
+                background: transparent;
+                border-radius: 1px;
+                transition: background 0.2s;
+            }
+
+            #toc a.toc-active::before {
+                background: #3b82f6;
+            }
+
+            #toc a.toc-h3 {
+                padding-left: 1.25rem;
+                font-size: 0.75rem;
+                color: #94a3b8;
+            }
+
+            #toc a.toc-h3::before {
+                left: 0.5rem;
+            }
+
+            /* Smooth scroll behavior */
+            html {
+                scroll-behavior: smooth;
+            }
+
+            /* Heading anchor links */
+            .blog-body h2,
+            .blog-body h3,
+            .blog-body h4 {
+                position: relative;
+            }
+
+            .heading-anchor {
+                position: absolute;
+                left: -1.5rem;
+                top: 50%;
+                transform: translateY(-50%);
+                opacity: 0;
+                color: #94a3b8;
+                text-decoration: none;
+                font-size: 0.9em;
+                font-weight: 400;
+                transition: opacity 0.2s, color 0.2s;
+                line-height: 1;
+            }
+
+            .blog-body h2:hover .heading-anchor,
+            .blog-body h3:hover .heading-anchor,
+            .blog-body h4:hover .heading-anchor,
+            .heading-anchor:focus {
+                opacity: 1;
+            }
+
+            .heading-anchor:hover {
+                color: #3b82f6;
+            }
+
+            /* A diagram that could not be drawn: a short note right above its code. */
+            .blog-body .blog-diagram-note {
+                margin-bottom: 0;
+                font-size: 0.875rem;
+                color: #6b7280;
+            }
+
+            /* !important, like the code block margin it shortens. */
+            .blog-body .blog-diagram-note + pre,
+            .blog-body .blog-diagram-note + .mermaid {
+                margin-top: 0.5rem !important;
+            }
+
+            .blog-body .mermaid[data-diagram="source"] {
+                white-space: pre-wrap;
+                font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Consolas', 'Courier New', monospace;
+                font-size: 14px;
+                line-height: 1.6;
+                text-align: left;
+            }
+
+            /* Collapsible code blocks */
+            .collapsible-code.collapsed {
+                max-height: 400px;
+                overflow: hidden;
+            }
+
+            .collapsible-code.collapsed::after {
+                content: '';
+                position: absolute;
+                bottom: 0;
+                left: 0;
+                right: 0;
+                height: 80px;
+                background: linear-gradient(to bottom, rgba(30, 30, 30, 0), rgba(30, 30, 30, 0.95));
+                border-radius: 0 0 0.75rem 0.75rem;
+                pointer-events: none;
+                z-index: 3;
+            }
+
+            .code-expand-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.35rem;
+                margin-top: -0.5rem;
+                margin-bottom: 1.5rem;
+                padding: 0.35rem 1rem;
+                border: 1px solid rgba(148, 163, 184, 0.3);
+                border-radius: 9999px;
+                background: rgba(248, 250, 252, 1);
+                color: rgba(100, 116, 139, 1);
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                font-size: 12px;
+                font-weight: 500;
+                cursor: pointer;
+                transition: all 0.15s;
+            }
+
+            .code-expand-btn:hover {
+                background: rgba(241, 245, 249, 1);
+                border-color: rgba(148, 163, 184, 0.5);
+                color: #334155;
+            }
+
+            /* Image lightbox */
+            .blog-lightbox-overlay {
+                position: fixed;
+                inset: 0;
+                z-index: 100;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: rgba(0, 0, 0, 0.85);
+                backdrop-filter: blur(8px);
+                opacity: 0;
+                visibility: hidden;
+                transition: opacity 0.25s, visibility 0.25s;
+                cursor: zoom-out;
+            }
+
+            .blog-lightbox-overlay.active {
+                opacity: 1;
+                visibility: visible;
+            }
+
+            .blog-lightbox-overlay img {
+                max-width: 90vw;
+                max-height: 90vh;
+                border-radius: 0.75rem;
+                box-shadow: 0 25px 80px rgba(0, 0, 0, 0.5);
+                transform: scale(0.95);
+                transition: transform 0.25s;
+            }
+
+            .blog-lightbox-overlay.active img {
+                transform: scale(1);
+            }
+
+            .blog-lightbox-close {
+                position: absolute;
+                top: 1.5rem;
+                right: 1.5rem;
+                width: 2.5rem;
+                height: 2.5rem;
+                border-radius: 9999px;
+                background: rgba(255, 255, 255, 0.1);
+                border: 1px solid rgba(255, 255, 255, 0.2);
+                color: #fff;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                transition: all 0.2s;
+            }
+
+            .blog-lightbox-close:hover {
+                background: rgba(255, 255, 255, 0.2);
+            }
+
+            /* Time remaining badge */
+            .time-remaining {
+                position: fixed;
+                bottom: 2rem;
+                right: 2rem;
+                z-index: 50;
+                padding: 0.4rem 0.75rem;
+                border-radius: 9999px;
+                background: rgba(255, 255, 255, 0.95);
+                border: 1px solid rgba(148, 163, 184, 0.3);
+                box-shadow: 0 10px 40px rgba(15, 23, 42, 0.1);
+                font-size: 12px;
+                font-weight: 500;
+                color: #64748b;
+                opacity: 0;
+                visibility: hidden;
+                transform: translateY(10px);
+                transition: all 0.3s ease;
+                backdrop-filter: blur(8px);
+            }
+
+            .time-remaining.visible {
+                opacity: 1;
+                visibility: visible;
+                transform: translateY(0);
+            }
+
+            /* Print styles */
+            @media print {
+                .reading-progress,
+                .back-to-top,
+                .floating-share,
+                .floating-toc,
+                .time-remaining,
+                .code-block-header,
+                .code-expand-btn,
+                .blog-lightbox-overlay,
+                nav,
+                footer,
+                .blog-cta-section {
+                    display: none !important;
+                }
+
+                .blog-body pre {
+                    border: 1px solid #ccc !important;
+                    box-shadow: none !important;
+                    max-height: none !important;
+                    overflow: visible !important;
+                    white-space: pre-wrap !important;
+                    word-wrap: break-word !important;
+                }
+
+                .collapsible-code.collapsed {
+                    max-height: none !important;
+                    overflow: visible !important;
+                }
+
+                .collapsible-code.collapsed::after {
+                    display: none !important;
+                }
+
+                .blog-body {
+                    font-size: 12pt;
+                }
+
+                body {
+                    background: #fff !important;
+                }
+            }
+        </style>
+
+    {{ include_partial("Partials/tailwind-stylesheet.html.j2", {}) | safe }}</head>
+
+
+<body>
+    <div class="reading-progress" id="reading-progress"></div>
+    <!-- Back to top button -->
+    <button class="back-to-top" id="back-to-top" aria-label="Back to top" title="Back to top">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/>
+        </svg>
+    </button>
+
+    {{ include_partial("nav.html.j2", {}) | safe }}
+        <!-- Image lightbox overlay -->
+        <div class="blog-lightbox-overlay" id="lightbox-overlay">
+            <button class="blog-lightbox-close" aria-label="Close lightbox">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+            <img id="lightbox-img" src="" alt="" />
+        </div>
+
+        <!-- Time remaining badge -->
+        <div class="time-remaining" id="time-remaining">
+            <svg class="inline w-3 h-3 mr-1" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span id="time-remaining-text"></span>
+        </div>
+
+        <div class="relative isolate overflow-hidden bg-white">
+
+            <!-- Hero / Title Section -->
+            <div class="pt-20 pb-12 sm:pt-28 sm:pb-20">
+                <div class="mx-auto max-w-4xl px-6 lg:px-8 text-center relative">
+                    <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight text-gray-900 leading-tight">
+                        {{ blogPost.title }}
+                    </h1>
+                    <p class="mt-6 text-xl text-gray-600 leading-relaxed max-w-3xl mx-auto">
+                        {{ blogPost.description }}
+                    </p>
+                    <div class="mt-8 flex flex-wrap items-center justify-center gap-4 text-sm text-gray-500">
+                        {% if ((blogPost.contributors) and (((blogPost.contributors | length) > 0))) %}
+                        {{ include_partial("Blog/Partials/ContributorByline.html.j2", {"contributors": blogPost.contributors, "date": none, "avatarSize": "h-8 w-8", "maxAvatars": 5, "textClass": "text-gray-700"}) | safe }}                        <span class="max-sm:hidden sm:inline select-none">•</span>
+                        <span>{{ blogPost.formattedPostDate | safe }}</span>
+                        <span class="max-sm:hidden sm:inline select-none">•</span>
+                        {% if ((blogPost.updatedDate) and (blogPost.formattedUpdatedDate)) %}
+                        <span>Updated <time datetime="{{ blogPost.updatedDate }}">{{ blogPost.formattedUpdatedDate }}</time></span>
+                        <span class="max-sm:hidden sm:inline select-none">•</span>
+                        {% endif %}
+                        {% endif %}
+                        <span id="reading-time" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-100 text-blue-600">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                            <span class="sr-only">Reading time</span>
+                        </span>
+                    </div>
+                    <div class="mt-8">
+                        {{ include_partial("Blog/Partials/Tags.html.j2", {"blogPost": blogPost}) | safe }}                    </div>
+                </div>
+            </div>
+
+            <!-- Content -->
+            <div class="pb-24">
+                <div class="mx-auto max-w-4xl px-6 lg:px-8">
+                    <div class="relative" id="content-wrapper">
+                        <!-- Floating TOC: only for a post with an h2 heading to list (the page script also drops it when it finds none). -->
+                        {% if js_regex_test("/<h2[\\s>]/i", ((blogPost.htmlBody) or (""))) %}
+                        <div class="floating-toc max-xl:hidden xl:block" id="floating-toc">
+                            <div class="floating-toc-inner">
+                                <h2 class="text-xs font-semibold tracking-wider text-blue-600 uppercase mb-3 flex items-center gap-2">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7"/></svg>
+                                    On this page
+                                </h2>
+                                <nav id="toc" aria-label="Table of contents" class="overflow-y-auto max-h-[50vh] pr-1"></nav>
+                            </div>
+                        </div>
+                        {% endif %}
+
+                        <!-- Main content -->
+                        <article>
+                            <div class="relative">
+                                <div class="floating-share max-xl:hidden xl:flex" aria-label="Share this article">
+                                    <a title="Share on X" target="_blank" rel="noopener" href="https://twitter.com/intent/tweet?text={{ encode_uri_component(blogPost.title) | safe }}&url={{ encode_uri_component(blogPost.blogUrl) | safe }}">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M17.53 3h3.77l-8.26 9.45L23 21h-6.17l-4.8-6.01L6.4 21H2.62l8.63-9.87L1 3h6.32l4.33 5.41L17.53 3Zm-1.33 15.62h2.09L7.94 4.29H5.71l10.49 14.33Z"/></svg>
+                                    </a>
+                                    <a title="Share on LinkedIn" target="_blank" rel="noopener" href="https://www.linkedin.com/sharing/share-offsite/?url={{ encode_uri_component(blogPost.blogUrl) | safe }}">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.049c.476-.9 1.637-1.85 3.37-1.85 3.601 0 4.266 2.37 4.266 5.455v6.286ZM5.337 7.433a2.062 2.062 0 1 1 0-4.124 2.062 2.062 0 0 1 0 4.124ZM7.119 20.452H3.553V9h3.566v11.452ZM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003Z"/></svg>
+                                    </a>
+                                    <a title="Discuss on Hacker News" target="_blank" rel="noopener" href="https://news.ycombinator.com/submitlink?u={{ encode_uri_component(blogPost.blogUrl) | safe }}&t={{ encode_uri_component(blogPost.title) | safe }}">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                                            <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.92"></circle>
+                                            <path d="M7.2 6.2L12 12.8l4.8-6.6M12 13.4V17.8" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
+                                        </svg>
+                                    </a>
+                                    <button title="Copy link" class="copy-link-btn" data-url="{{ blogPost.blogUrl | safe }}">
+                                        <svg class="w-4 h-4 copy-link-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
+                                        <svg class="w-4 h-4 copy-link-check hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                    </button>
+                                </div>
+                                <div class="blog-body prose prose-gray max-w-none prose-headings:scroll-mt-28 prose-headings:font-display prose-headings:font-semibold lg:prose-headings:scroll-mt-[8.5rem] prose-a:font-semibold prose-a:text-gray-600 hover:prose-a:text-gray-500 prose-img:rounded-xl prose-pre:rounded-xl prose-code:text-gray-600">
+                                    {{ blogPost.htmlBody | safe }}                                </div>
+                            </div>
+
+                            <!-- Share -->
+                            <div class="mt-14 border-t border-gray-200/70 pt-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
+                                <div class="text-sm font-medium text-gray-600">Share this article</div>
+                                <div class="flex gap-3">
+                                    <a title="Share on X" target="_blank" rel="noopener" class="group inline-flex items-center justify-center h-9 w-9 rounded-lg border border-gray-200 hover:border-gray-400 hover:bg-gray-100 transition" href="https://twitter.com/intent/tweet?text={{ encode_uri_component(blogPost.title) | safe }}&url={{ encode_uri_component(blogPost.blogUrl) | safe }}">
+                                        <svg class="w-4 h-4 text-gray-500 group-hover:text-gray-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.53 3h3.77l-8.26 9.45L23 21h-6.17l-4.8-6.01L6.4 21H2.62l8.63-9.87L1 3h6.32l4.33 5.41L17.53 3Zm-1.33 15.62h2.09L7.94 4.29H5.71l10.49 14.33Z"/></svg>
+                                    </a>
+                                    <a title="Share on LinkedIn" target="_blank" rel="noopener" class="group inline-flex items-center justify-center h-9 w-9 rounded-lg border border-gray-200 hover:border-gray-400 hover:bg-gray-100 transition" href="https://www.linkedin.com/sharing/share-offsite/?url={{ encode_uri_component(blogPost.blogUrl) | safe }}">
+                                        <svg class="w-4 h-4 text-gray-500 group-hover:text-gray-600" viewBox="0 0 24 24" fill="currentColor"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.049c.476-.9 1.637-1.85 3.37-1.85 3.601 0 4.266 2.37 4.266 5.455v6.286ZM5.337 7.433a2.062 2.062 0 1 1 0-4.124 2.062 2.062 0 0 1 0 4.124ZM7.119 20.452H3.553V9h3.566v11.452ZM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003Z"/></svg>
+                                    </a>
+                                    <a title="Discuss on Hacker News" target="_blank" rel="noopener" class="group inline-flex items-center justify-center h-9 w-9 rounded-lg border border-gray-200 hover:border-gray-400 hover:bg-gray-100 transition" href="https://news.ycombinator.com/submitlink?u={{ encode_uri_component(blogPost.blogUrl) | safe }}&t={{ encode_uri_component(blogPost.title) | safe }}">
+                                        <svg class="w-4 h-4 text-gray-500 group-hover:text-gray-600" viewBox="0 0 24 24" aria-hidden="true">
+                                            <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.92"></circle>
+                                            <path d="M7.2 6.2L12 12.8l4.8-6.6M12 13.4V17.8" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
+                                        </svg>
+                                    </a>
+                                    <button title="Copy link" class="copy-link-btn group inline-flex items-center justify-center h-9 w-9 rounded-lg border border-gray-200 hover:border-gray-400 hover:bg-gray-100 transition" data-url="{{ blogPost.blogUrl | safe }}">
+                                        <svg class="w-4 h-4 text-gray-500 group-hover:text-gray-600 copy-link-icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg>
+                                        <svg class="w-4 h-4 text-green-500 copy-link-check hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Author -->
+                            {% if blogPost.author %}
+                            <div class="mt-16 p-6 sm:p-8 rounded-2xl bg-gradient-to-br from-gray-50 to-blue-50/30 border border-gray-200 shadow-sm hover:shadow-md hover:border-blue-200/60 transition-all duration-300">
+                                <div class="flex flex-col sm:flex-row gap-5 sm:gap-6 items-start">
+                                    <!-- Added explicit width/height + lazy loading for below-the-fold author bio image -->
+                                    <div class="relative">
+                                        <img class="h-16 w-16 sm:h-20 sm:w-20 rounded-full ring-4 ring-white shadow-md" src="{{ blogPost.author.profileImageUrl | safe }}" alt="{{ blogPost.author.name | safe }}" width="80" height="80" loading="lazy" decoding="async">
+                                        <div class="absolute -bottom-1 -right-1 h-6 w-6 bg-emerald-400 rounded-full border-2 border-white flex items-center justify-center">
+                                            <svg class="w-3 h-3 text-white" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+                                        </div>
+                                    </div>
+                                    <div class="flex-1">
+                                        <div class="flex items-center gap-2 mb-1">
+                                            <h3 class="text-lg font-semibold text-gray-900">{{ blogPost.author.name | safe }}</h3>
+                                            <span class="text-xs font-medium text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">Author</span>
+                                        </div>
+                                        <p class="text-sm text-gray-500 mb-3">@{{ blogPost.author.username | safe }} • {{ blogPost.formattedPostDate | safe }} • <span id="reading-time-inline"></span></p>
+                                        <div class="text-sm text-gray-600 leading-relaxed">{{ ((blogPost.author.bio) or ("Building reliable software at OneUptime. Follow along for more on observability & reliability.")) | safe }}</div>
+                                        <div class="mt-4 flex flex-wrap gap-3">
+                                            <a href="{{ blogPost.author.githubUrl | safe }}" target="_blank" class="text-xs font-medium text-gray-600 hover:text-gray-900 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-gray-200 hover:border-gray-300 shadow-sm transition-all duration-200">
+                                                <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
+                                                GitHub
+                                            </a>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            {% endif %}
+
+                            {% set leadShown = (not ((not (blogPost.author)))) %}{% set coContributors = (((blogPost.contributors) or ([]))) %}{% set otherContributors = ((js_slice(coContributors, 1, none)) if (leadShown) else (coContributors)) %}
+                            {% if ((otherContributors | length) > 0) %}
+                            <div class="mt-8 p-6 sm:p-8 rounded-2xl bg-gray-50/70 border border-gray-200 shadow-sm">
+                                <h3 class="text-sm font-semibold text-gray-900 mb-1">{{ (("Also contributed") if (leadShown) else ("Contributors")) | safe }}</h3>
+                                <p class="text-xs text-gray-500 mb-4">People who helped write and improve this post.</p>
+                                <div class="flex flex-wrap gap-3">
+                                    {% for contributor in (otherContributors or []) %}
+                                        {% if contributor.githubUrl %}
+                                        <a href="{{ contributor.githubUrl | safe }}" target="_blank" rel="noopener" class="inline-flex items-center gap-2 pl-1 pr-3 py-1 rounded-full bg-white border border-gray-200 hover:border-gray-300 shadow-sm transition-all duration-200">
+                                            <img loading="lazy" decoding="async" src="{{ contributor.profileImageUrl | safe }}" alt="{{ contributor.name | safe }}" class="h-7 w-7 rounded-full ring-2 ring-white bg-gray-100 object-cover">
+                                            <span class="text-xs font-medium text-gray-700">{{ (((("@" ~ contributor.username))) if (contributor.username) else (contributor.name)) | safe }}</span>
+                                        </a>
+                                        {% else %}
+                                        <span class="inline-flex items-center gap-2 pl-1 pr-3 py-1 rounded-full bg-white border border-gray-200 shadow-sm">
+                                            <img loading="lazy" decoding="async" src="{{ contributor.profileImageUrl | safe }}" alt="{{ contributor.name | safe }}" class="h-7 w-7 rounded-full ring-2 ring-white bg-gray-100 object-cover">
+                                            <span class="text-xs font-medium text-gray-700">{{ contributor.name | safe }}</span>
+                                        </span>
+                                        {% endif %}
+                                    {% endfor %}
+                                </div>
+                            </div>
+                            {% endif %}
+
+                            <!-- Technically validated shield + contribute (merged) -->
+                            {{ include_partial("Blog/Partials/OpenSourceCommitment.html.j2", {"blogPost": blogPost}) | safe }}
+                            {{ include_partial("Blog/Partials/RelatedPosts.html.j2", {"relatedPosts": ((relatedPosts) if ((relatedPosts is defined and relatedPosts is not none)) else ([]))}) | safe }}                        </article>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+
+
+
+        {{ include_partial("Blog/Partials/BlogCta.html.j2", {}) | safe }}            {{ include_partial("footer.html.j2", {}) | safe }}
+            <!-- Validation report modal -->
+            {% if (blogPost.validationStatus == "validated") %}
+            <style>
+                .validation-scroll { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; scrollbar-gutter: stable; }
+                .validation-scroll::-webkit-scrollbar { width: 10px; }
+                .validation-scroll::-webkit-scrollbar-track { background: transparent; }
+                .validation-scroll::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 9999px; border: 3px solid #fff; background-clip: content-box; min-height: 40px; }
+                .validation-scroll::-webkit-scrollbar-thumb:hover { background-color: #94a3b8; }
+            </style>
+            <div id="validation-modal" class="fixed inset-0 z-[100] hidden" role="dialog" aria-modal="true" aria-labelledby="validation-modal-title" data-file="{{ blogPost.fileName | safe }}">
+                <div id="validation-modal-backdrop" class="absolute inset-0 bg-gray-900/60 backdrop-blur-sm opacity-0 transition-opacity duration-200 ease-out"></div>
+                <div class="absolute inset-0 flex items-end sm:items-center justify-center p-0 sm:p-6">
+                    <div id="validation-modal-panel" class="relative w-full sm:max-w-2xl max-h-[92vh] sm:max-h-[85vh] flex flex-col bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl ring-1 ring-gray-900/5 overflow-hidden translate-y-4 opacity-0 transition-all duration-200 ease-out">
+                        <!-- Header -->
+                        <div class="flex items-start gap-4 px-6 py-5 border-b border-gray-100 bg-gradient-to-b from-emerald-50/60 to-white">
+                            <div class="shrink-0 h-10 w-10 rounded-full bg-emerald-500 flex items-center justify-center ring-4 ring-white shadow-sm">
+                                <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+                            </div>
+                            <div class="flex-1 min-w-0">
+                                <h2 id="validation-modal-title" class="text-lg font-semibold text-gray-900">Validation report</h2>
+                                <p class="text-sm text-gray-500">Technically reviewed for accuracy{% if blogPost.validationDate %} <span class="select-none text-gray-300">•</span> <span class="font-medium text-gray-600">{{ blogPost.validationDate | safe }}</span>{% endif %}</p>
+                            </div>
+                            <button type="button" class="validation-close shrink-0 -mr-1 -mt-1 h-9 w-9 inline-flex items-center justify-center rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition" aria-label="Close validation report">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                            </button>
+                        </div>
+                        <!-- Body -->
+                        <div class="relative flex-1 min-h-0 flex flex-col">
+                            <div class="validation-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-6 sm:px-7 sm:py-7">
+                                <div id="validation-modal-content" class="text-gray-600">
+                                    <div id="validation-modal-loading" class="flex items-center gap-3 text-sm text-gray-500 py-8 justify-center">
+                                        <svg class="w-5 h-5 animate-spin text-emerald-500" fill="none" viewBox="0 0 24 24" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                                        Loading validation report…
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pointer-events-none absolute inset-x-0 top-0 h-5 bg-gradient-to-b from-white to-transparent" aria-hidden="true"></div>
+                            <div class="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent" aria-hidden="true"></div>
+                        </div>
+                        <!-- Footer -->
+                        <div class="relative z-10 px-6 py-4 border-t border-gray-100 bg-white flex items-center justify-between gap-3">
+                            <span class="inline-flex items-center gap-1.5 text-xs text-gray-400">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+                                Automated technical review
+                            </span>
+                            <button type="button" class="validation-close px-4 py-2 rounded-full bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 transition">Close</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+            {# The post's features (Static/js/blog-post.js, #12711). #}            <script src="{{ ((home_script_url("/js/blog-post.js")) if (true) else ("/js/blog-post.js")) }}" defer></script>
+            <script type="module">
+                /*
+                 * Mermaid diagrams, fetched only for a post that has one. The
+                 * image builds mermaid from its source, with the dependencies
+                 * npm installed (Common/Scripts/build-mermaid-browser.js).
+                 *
+                 * A module of its own, so it can import that build.
+                 *
+                 * The blocks are collected before the first await. Module
+                 * scripts run before DOMContentLoaded, and the highlight.js
+                 * loader in the head strips the language-mermaid class off
+                 * them then.
+                 *
+                 * A diagram that cannot be drawn is its code block again, under
+                 * a short note saying so, and the others are drawn as usual.
+                 * Without the build, every one is.
+                 */
+                const mermaidCodeBlocks = Array.prototype.slice.call(document.querySelectorAll('.blog-body pre code.language-mermaid, .blog-body pre code.mermaid, .blog-body pre code[class*="language-mermaid"], .blog-body pre code[class*="mermaid"]'));
+                if (mermaidCodeBlocks.length > 0) {
+                    // Above a diagram that could not be drawn, whatever is shown in its place.
+                    const sayNotDrawn = (element) => {
+                        const note = document.createElement('p');
+                        note.className = 'blog-diagram-note';
+                        note.textContent = 'This diagram could not be drawn.';
+                        element.before(note);
+                    };
+                    // A diagram the post writes as HTML, not as a fenced block, shows its source as written.
+                    const showSource = (diagram, source) => {
+                        diagram.textContent = source;
+                        diagram.setAttribute('data-diagram', 'source');
+                        sayNotDrawn(diagram);
+                    };
+                    let mermaid = null;
+                    try {
+                        mermaid = (await import('/oneuptime-assets/mermaid/mermaid.mjs')).default;
+                    } catch (error) {
+                        console.error('Mermaid could not be loaded, so the diagrams in this post are shown as code', error);
+                        mermaidCodeBlocks.forEach((codeEl) => {
+                            const pre = codeEl.closest('pre');
+                            if (pre) { sayNotDrawn(pre); }
+                        });
+                        Array.prototype.slice.call(document.querySelectorAll('.mermaid')).forEach((diagram) => {
+                            if (!diagram.closest('pre')) { showSource(diagram, diagram.textContent); }
+                        });
+                    }
+                    if (mermaid) {
+                        try {
+                            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                            mermaid.initialize({
+                                startOnLoad: false,
+                                /*
+                                 * Strict, like the docs and every frontend: a click
+                                 * cannot call a page function, a link cannot be a
+                                 * javascript: URL, and mermaid sanitizes the SVG it
+                                 * returns. Labels keep their HTML (bold, line breaks,
+                                 * links) either way, and no post's diagram uses a
+                                 * click callback.
+                                 */
+                                securityLevel: 'strict',
+                                // A diagram that does not parse is left empty, not given mermaid's error graphic.
+                                suppressErrorRendering: true,
+                                theme: prefersDark ? 'dark' : 'default'
+                            });
+                            // Each diagram's code block, to put back if it cannot be drawn.
+                            const codeBlockOf = new Map();
+                            mermaidCodeBlocks.forEach((codeEl, i) => {
+                                // Avoid double-processing
+                                if (codeEl.dataset.mermaidProcessed) { return; }
+                                const pre = codeEl.closest('pre');
+                                if (!pre) { return; }
+                                const def = codeEl.textContent.trim(); // Use textContent to ignore highlight.js span wrappers
+                                const container = document.createElement('div');
+                                container.className = 'mermaid my-6';
+                                // Provide a deterministic ID (optional)
+                                container.id = 'mermaid-diagram-' + (i + 1);
+                                container.textContent = def;
+                                pre.replaceWith(container);
+                                codeBlockOf.set(container, pre);
+                                codeEl.dataset.mermaidProcessed = 'true';
+                            });
+                            // Every .mermaid element: the blocks above, and any a post writes as HTML.
+                            const diagrams = Array.prototype.slice.call(document.querySelectorAll('.mermaid'));
+                            const sources = diagrams.map((diagram) => {
+                                return diagram.textContent;
+                            });
+                            try {
+                                await mermaid.run();
+                            } catch (error) {
+                                // run() draws every diagram it can before it throws.
+                                console.error('Mermaid could not render the diagrams in this post', error);
+                            }
+                            diagrams.forEach((diagram, index) => {
+                                if (diagram.querySelector('svg')) {
+                                    return;
+                                }
+                                const codeBlock = codeBlockOf.get(diagram);
+                                if (codeBlock) {
+                                    diagram.replaceWith(codeBlock);
+                                    sayNotDrawn(codeBlock);
+                                } else {
+                                    showSource(diagram, sources[index]);
+                                }
+                            });
+                        } catch (error) {
+                            console.error('Mermaid could not render the diagrams in this post', error);
+                        }
+                    }
+                }
+            </script>
+  {{ include_partial("Partials/cta-tracking.html.j2", {}) | safe }}</body>
+
+</html>

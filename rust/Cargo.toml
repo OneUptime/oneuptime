@@ -1,0 +1,97 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ou-config",
+    "crates/ou-runtime",
+    "crates/ou-wire",
+    "crates/ou-schema-ir",
+    "crates/ou-crypto",
+    "crates/ou-i18n",
+    "crates/ou-geoip",
+    "crates/ou-http-kit",
+    "crates/ou-blob",
+    "crates/ou-cache",
+    "crates/ou-db-pg",
+    "crates/ou-db-ch",
+    "crates/ou-jobs",
+    "crates/ou-harness",
+    "crates/ou-home",
+    "bins/oneuptime",
+    "bins/oneuptime-home",
+    "bins/oneuptime-runner",
+    "bins/oneuptime-agent",
+    "bins/oneuptime-cli",
+]
+
+[workspace.package]
+version = "18.7.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+aes = "0.8"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+crc32fast = "1"
+flate2 = "1"
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+maxminddb = "0.24"
+md-5 = "0.10"
+minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
+moka = { version = "0.12", features = ["future"] }
+object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
+parking_lot = "0.12"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+ou-config = { version = "18.7.0", path = "crates/ou-config" }
+ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
+ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
+ou-home = { version = "18.7.0", path = "crates/ou-home" }
+ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
+ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
+ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = "s"

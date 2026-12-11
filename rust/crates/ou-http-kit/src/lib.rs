@@ -1,0 +1,864 @@
+//! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, and webhook
+//! HMAC signing/verification kit (`ou-http-kit`).
+
+pub mod client;
+pub mod cluster_key;
+pub mod proxy;
+pub mod ssrf;
+pub mod webhook;
+
+pub use client::{
+    backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request, BoundedResponse,
+    HttpClientError, RetryConfig, WEBHOOK_MAX_RESPONSE_BYTES,
+};
+pub use cluster_key::{
+    encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
+    ClusterKeyError, CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
+};
+pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
+pub use ssrf::{
+    classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
+    PinnedDnsResolver, SsrfError, SsrfPolicy,
+};
+pub use webhook::{
+    sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,
+    verify_standard_webhook, verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        http::{header, HeaderMap, Method, StatusCode},
+        response::IntoResponse,
+        routing::get,
+        Router,
+    };
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use bytes::Bytes;
+    use chrono::TimeZone;
+    use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use url::Url;
+
+    #[test]
+    fn ssrf_ipv4_ipv6_transition_and_allowlist_rules() -> Result<(), Box<dyn std::error::Error>> {
+        // IPv4 Forbidden ranges & cloud IMDS
+        for ip in [
+            Ipv4Addr::new(0, 0, 0, 0),
+            Ipv4Addr::new(127, 0, 0, 1),
+            Ipv4Addr::new(169, 254, 169, 254),
+            Ipv4Addr::new(100, 100, 100, 200),
+            Ipv4Addr::new(168, 63, 129, 16),
+            Ipv4Addr::new(192, 0, 0, 192),
+            Ipv4Addr::new(224, 0, 0, 1),
+            Ipv4Addr::new(255, 255, 255, 255),
+        ] {
+            assert_eq!(classify_ipv4(ip), AddressTier::Forbidden, "{ip}");
+        }
+
+        // IPv4 Private ranges
+        for ip in [
+            Ipv4Addr::new(10, 0, 0, 1),
+            Ipv4Addr::new(172, 16, 5, 4),
+            Ipv4Addr::new(192, 168, 1, 1),
+            Ipv4Addr::new(100, 64, 0, 1),
+            Ipv4Addr::new(192, 0, 0, 1),
+            Ipv4Addr::new(198, 18, 0, 1),
+            Ipv4Addr::new(192, 0, 2, 1),
+            Ipv4Addr::new(198, 51, 100, 1),
+            Ipv4Addr::new(203, 0, 113, 1),
+        ] {
+            assert_eq!(classify_ipv4(ip), AddressTier::Private, "{ip}");
+        }
+        assert_eq!(
+            classify_ipv4(Ipv4Addr::new(8, 8, 8, 8)),
+            AddressTier::Public
+        );
+
+        // IPv6 Forbidden, Transition Prefixes, Private & Public
+        for s in [
+            "::",
+            "::1",
+            "::ffff:0:10.0.0.1",
+            "64:ff9b:1::1",
+            "fd00:ec2::254",
+            "fd20:ce::254",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "::127.0.0.1",
+            "2002:7f00:0001::1",
+            // Teredo with server=8.8.8.8, inverted client=127.0.0.1 (~0x7f000001 = 0x80fffffe)
+            "2001:0000:0808:0808:0000:0000:80ff:fffe",
+        ] {
+            let ip: Ipv6Addr = s.parse()?;
+            assert_eq!(classify_ipv6(ip), AddressTier::Forbidden, "{s}");
+        }
+        for s in ["fc00::1", "fec0::1", "2001:db8::1", "::ffff:10.0.0.5"] {
+            let ip: Ipv6Addr = s.parse()?;
+            assert_eq!(classify_ipv6(ip), AddressTier::Private, "{s}");
+        }
+        assert_eq!(
+            classify_ipv6("2606:4700:4700::1111".parse()?),
+            AddressTier::Public
+        );
+
+        // Policy validation, hostnames, protocols, allowlists, opaque errors
+        let strict = SsrfPolicy::default();
+        assert!(strict
+            .validate_url_and_ips("file:///etc/passwd", &[])
+            .is_err());
+        assert!(strict.validate_url_and_ips("not a url", &[]).is_err());
+        assert!(strict
+            .validate_url_and_ips("https://localhost/x", &[])
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips("https://metadata.google.internal/", &[])
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips("https://169.254.169.254/", &[])
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips(
+                "https://example.com/",
+                &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]
+            )
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips("https://example.com/", &[])
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips(
+                "https://example.com/",
+                &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]
+            )
+            .is_ok());
+
+        // Allowlist overrides + private network opt-in + opaque error suppression
+        let mut custom = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: [
+                "169.254.169.254/32",
+                "fd00:ec2::/32",
+                "10.0.0.5",
+                "2001:db8::1",
+                "*.internal.corp",
+                "exact.local",
+                "0.0.0.0/0",
+            ]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect(),
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        assert!(AllowlistEntry::parse("").is_none());
+        assert!(AllowlistEntry::parse("1.2.3.4/99").is_none());
+        assert!(AllowlistEntry::parse("::1/200").is_none());
+        assert!(AllowlistEntry::parse("notip/8").is_none());
+        assert!(AllowlistEntry::parse("*.").is_none());
+
+        assert!(custom
+            .validate_url_and_ips(
+                "https://api.internal.corp/hook",
+                &[IpAddr::V4(Ipv4Addr::LOCALHOST)]
+            )
+            .is_ok());
+        assert!(custom
+            .validate_url_and_ips(
+                "https://exact.local/hook",
+                &[IpAddr::V4(Ipv4Addr::LOCALHOST)]
+            )
+            .is_ok());
+        assert!(custom
+            .validate_url_and_ips("https://[fd00:ec2::254]/", &[])
+            .is_ok());
+
+        custom.allowlist.clear();
+        assert!(custom
+            .validate_url_and_ips(
+                "https://svc.local/",
+                &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]
+            )
+            .is_ok());
+        let opaque_block = custom.validate_url_and_ips("https://localhost/", &[]);
+        assert_eq!(
+            opaque_block.err().map(|e| e.to_string()),
+            Some("Target could not be reached.".to_string())
+        );
+        let opaque_dns = custom.validate_url_and_ips("https://no-dns.example/", &[]);
+        assert_eq!(
+            opaque_dns.err().map(|e| e.to_string()),
+            Some("Target could not be reached.".to_string())
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_routing_no_proxy_and_refusal_formatting() -> Result<(), Box<dyn std::error::Error>> {
+        let mut env = BTreeMap::new();
+        env.insert("http_proxy".to_string(), "http://proxy:8080".to_string());
+        env.insert(
+            "HTTPS_PROXY".to_string(),
+            "http://user:pass@proxy:8443".to_string(),
+        );
+        env.insert(
+            "NO_PROXY".to_string(),
+            ".internal.test,exact.test:8080,10.0.0.0/8".to_string(),
+        );
+        env.insert("DATABASE_HOST".to_string(), "pg-primary".to_string());
+        let cfg = ProxyConfig::from_map(&env);
+
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://api.github.com/repos")?),
+            Some("http://user:pass@proxy:8443")
+        );
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("http://example.com/")?),
+            Some("http://proxy:8080")
+        );
+        // Own service hosts, k8s svc, loopback, NO_PROXY domain/port/CIDR bypass proxy
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://pg-primary:5432/")?),
+            None
+        );
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("http://app.default.svc.cluster.local/")?),
+            None
+        );
+        assert_eq!(cfg.proxy_for(&Url::parse("http://127.0.0.1:8080/")?), None);
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://sub.internal.test/")?),
+            None
+        );
+        assert_eq!(cfg.proxy_for(&Url::parse("http://exact.test:8080/")?), None);
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("http://exact.test:9090/")?),
+            Some("http://proxy:8080")
+        );
+        assert_eq!(cfg.proxy_for(&Url::parse("http://10.1.2.3/")?), None);
+        assert_eq!(cfg.proxy_for(&Url::parse("ftp://example.com/")?), None);
+
+        let mut star_env = BTreeMap::new();
+        star_env.insert("ALL_PROXY".to_string(), "socks5://bad".to_string());
+        star_env.insert("NO_PROXY".to_string(), "*".to_string());
+        let star_cfg = ProxyConfig::from_map(&star_env);
+        assert_eq!(
+            star_cfg.proxy_for(&Url::parse("https://example.com/")?),
+            None
+        );
+        let mut bad_scheme_env = BTreeMap::new();
+        bad_scheme_env.insert("ALL_PROXY".to_string(), "socks5://bad".to_string());
+        assert_eq!(
+            ProxyConfig::from_map(&bad_scheme_env).proxy_for(&Url::parse("https://example.com/")?),
+            None
+        );
+
+        let msg_407 = format_proxy_tunnel_refusal("api.github.com:443", 407);
+        assert!(msg_407.contains("407") && msg_407.contains("HTTPS_PROXY"));
+        let msg_403 = format_proxy_tunnel_refusal("api.github.com:443", 403);
+        assert!(msg_403.contains("403") && msg_403.contains("api.github.com:443"));
+        Ok(())
+    }
+
+    #[test]
+    fn webhook_signing_and_verification_for_all_providers() {
+        let body = br#"{"event":"incident.created"}"#;
+        let now = 1_700_000_000;
+
+        let sig = sign_oneuptime_webhook("sec", body);
+        assert!(verify_sha256_signature("sec", body, &sig));
+        assert!(!verify_sha256_signature("wrong", body, &sig));
+        assert!(!verify_sha256_signature("sec", body, "bad-prefix"));
+        assert!(!verify_sha256_signature("sec", body, "sha256=not-hex!"));
+
+        let timed = sign_timestamped_v1("sec", now, body);
+        assert!(verify_timestamped_v1("sec", body, &timed, now + 60, 300));
+        assert!(!verify_timestamped_v1("sec", body, &timed, now + 400, 300));
+        assert!(!verify_timestamped_v1("sec", body, "v1=abcd", now, 300));
+        assert!(!verify_timestamped_v1(
+            "sec",
+            body,
+            "t=1700000000",
+            now,
+            300
+        ));
+
+        // Slack v0
+        let slack_msg = format!("v0:{now}:{}", std::str::from_utf8(body).unwrap_or(""));
+        let slack_sig =
+            sign_oneuptime_webhook("slack-sec", slack_msg.as_bytes()).replacen("sha256=", "v0=", 1);
+        assert!(verify_slack_signature(
+            "slack-sec",
+            body,
+            &now.to_string(),
+            &slack_sig,
+            now,
+            300
+        ));
+        assert!(!verify_slack_signature(
+            "slack-sec",
+            body,
+            "notanint",
+            &slack_sig,
+            now,
+            300
+        ));
+        assert!(!verify_slack_signature(
+            "slack-sec",
+            body,
+            &now.to_string(),
+            &slack_sig,
+            now + 500,
+            300
+        ));
+        assert!(!verify_slack_signature(
+            "slack-sec",
+            body,
+            &now.to_string(),
+            "bad",
+            now,
+            300
+        ));
+
+        // Standard Webhooks / Svix
+        let raw_key = [7u8; 32];
+        let whsec = format!("whsec_{}", STANDARD.encode(raw_key));
+        let mut msg = format!("msg_123.{now}.").into_bytes();
+        msg.extend_from_slice(body);
+        use hmac::{Hmac, Mac};
+        let mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_key).ok();
+        if let Some(mut m) = mac {
+            m.update(&msg);
+            let b64 = STANDARD.encode(m.finalize().into_bytes());
+            let hdr = format!("v1,badb64 v1,{b64}");
+            assert!(verify_standard_webhook(
+                &whsec,
+                "msg_123",
+                &now.to_string(),
+                &hdr,
+                body,
+                now,
+                300
+            ));
+            assert!(!verify_standard_webhook(
+                &whsec, "msg_123", "badts", &hdr, body, now, 300
+            ));
+            assert!(!verify_standard_webhook(
+                &whsec,
+                "msg_123",
+                &now.to_string(),
+                &hdr,
+                body,
+                now + 500,
+                300
+            ));
+            assert!(!verify_standard_webhook(
+                "!!!",
+                "msg_123",
+                &now.to_string(),
+                &hdr,
+                body,
+                now,
+                300
+            ));
+            assert!(!verify_standard_webhook(
+                &STANDARD.encode([1u8; 4]),
+                "msg_123",
+                &now.to_string(),
+                &hdr,
+                body,
+                now,
+                300
+            ));
+            let many_sigs = "v1,!!!bad-b64 v1,AAAA v1,BBBB v1,CCCC v1,DDDD v1,EEEE v2,ignored";
+            assert!(!verify_standard_webhook(
+                &whsec,
+                "msg_123",
+                &now.to_string(),
+                many_sigs,
+                body,
+                now,
+                300
+            ));
+            // > MAX_DIGESTS_PER_SIGNATURE in verify_timestamped_v1
+            assert!(!verify_timestamped_v1(
+                "sec",
+                body,
+                &format!("t={now},v1=a,v1=b,v1=c,v1=d,v1=e,v1=f,unknown=1"),
+                now,
+                300
+            ));
+            // Exercise >64-byte webhook secret for RFC 2104 key hashing branch
+            let long_secret = "s".repeat(80);
+            let long_sig = sign_oneuptime_webhook(&long_secret, body);
+            assert!(verify_sha256_signature(&long_secret, body, &long_sig));
+        }
+        // Non-matching CIDR + unparseable CIDR entry in NO_PROXY (covers proxy.rs:128)
+        let cidr_proxy = ProxyConfig {
+            http_proxy: Some("http://proxy.internal:3128".to_string()),
+            https_proxy: None,
+            all_proxy: None,
+            no_proxy: vec!["10.0.0.0/8".to_string(), "bad/cidr/entry".to_string()],
+            cluster_domain: String::new(),
+            own_service_hosts: Vec::new(),
+        };
+        if let Ok(u) = Url::parse("http://192.168.1.5/") {
+            assert_eq!(cidr_proxy.proxy_for(&u), Some("http://proxy.internal:3128"));
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_client_retries_blocks_redirects_and_caps_response_size(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Test Retry-After parsing and backoff math
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+            .single()
+            .ok_or("ts")?;
+        assert_eq!(
+            parse_retry_after("3", now, Duration::from_secs(10)),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(
+            parse_retry_after("99", now, Duration::from_secs(10)),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            parse_retry_after(
+                "Thu, 01 Jan 2026 00:00:05 +0000",
+                now,
+                Duration::from_secs(10)
+            ),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            parse_retry_after("invalid-date", now, Duration::from_secs(10)),
+            None
+        );
+        assert_eq!(
+            backoff_delay(Duration::from_millis(10), Duration::from_millis(50), 2),
+            Duration::from_millis(40)
+        );
+        assert!(is_retryable_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(!is_retryable_status(StatusCode::OK));
+
+        // Spin up local Axum server on 127.0.0.1 to test DNS pinning, retries, redirect refusal, size cap
+        let hits = Arc::new(AtomicU32::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let app = Router::new()
+            .route(
+                "/flaky",
+                get(move || {
+                    let c = Arc::clone(&hits_clone);
+                    async move {
+                        if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                [(header::RETRY_AFTER, "0")],
+                                "retry",
+                            )
+                                .into_response()
+                        } else {
+                            (StatusCode::OK, "ok-after-retry").into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (StatusCode::FOUND, [(header::LOCATION, "/flaky")]).into_response()
+                }),
+            )
+            .route("/large", get(|| async { "X".repeat(2048) }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let policy = SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("pinned.test".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let retry = RetryConfig {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_millis(50),
+            request_timeout: Duration::from_secs(5),
+            max_response_bytes: 256,
+        };
+
+        // 1. Pinned DNS resolution to 127.0.0.1 + retry on 503 with Retry-After: 0
+        let resp = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{port}/flaky"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            Some(Bytes::new()),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK);
+        assert_eq!(resp.body, Bytes::from_static(b"ok-after-retry"));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // 2. Redirects are NOT followed
+        let redir = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{port}/redirect"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(redir.status, StatusCode::FOUND);
+
+        // 3. Oversized body is refused
+        let too_big = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{port}/large"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(
+            too_big,
+            Err(HttpClientError::ResponseTooLarge { .. })
+        ));
+
+        // 4. PinnedDnsResolver rejects unexpected hostnames
+        use reqwest::dns::Resolve as _;
+        let resolver =
+            PinnedDnsResolver::new("allowed.test", vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let wrong_name: reqwest::dns::Name = "evil.test".parse()?;
+        assert!(resolver.resolve(wrong_name).await.is_err());
+
+        // 5. Additional edge coverage: RetryConfig::default, 503 without Retry-After (backoff),
+        // chunked body exceeding max_response_bytes, transport error, IPv6 classify_ip,
+        // custom cluster domain proxy, CIDR no_proxy miss, missing-host URL, and >5 webhook digests.
+        let def = RetryConfig::default();
+        assert_eq!(def.max_attempts, 3);
+        assert_eq!(
+            classify_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            AddressTier::Forbidden
+        );
+        assert!(AllowlistEntry::parse("::/0")
+            .is_some_and(|e| e.matches_ip(IpAddr::V6(Ipv6Addr::LOCALHOST))));
+        let data_policy = SsrfPolicy {
+            allowed_protocols: vec!["data".to_string()],
+            ..SsrfPolicy::default()
+        };
+        assert!(data_policy
+            .validate_url_and_ips("data:text/plain,hi", &[])
+            .is_err());
+
+        let proxy_cfg = ProxyConfig::from_map(&std::collections::BTreeMap::from([
+            (
+                "HTTPS_PROXY".to_string(),
+                "http://proxy.corp:8080".to_string(),
+            ),
+            ("NO_PROXY".to_string(), "10.0.0.0/8".to_string()),
+            (
+                "KUBERNETES_CLUSTER_DOMAIN".to_string(),
+                "custom.local".to_string(),
+            ),
+        ]));
+        assert_eq!(
+            proxy_cfg.proxy_for(&Url::parse("https://[2606:4700:4700::1111]/")?),
+            Some("http://proxy.corp:8080")
+        );
+        assert_eq!(
+            proxy_cfg.proxy_for(&Url::parse("https://svc.ns.svc.custom.local/")?),
+            None
+        );
+
+        assert!(!verify_timestamped_v1(
+            "secret",
+            b"body",
+            "t=100,v1=aa,v1=bb,v1=cc,v1=dd,v1=ee,v1=ff",
+            100,
+            300
+        ));
+        assert!(!verify_standard_webhook(
+            "whsec_MDEyMzQ1Njc4OWFiY2RlZg==",
+            "msg",
+            "100",
+            "v1,AAAA",
+            b"body",
+            100,
+            300
+        ));
+
+        let streamed_hits = Arc::new(AtomicU32::new(0));
+        let streamed_hits_c = Arc::clone(&streamed_hits);
+        let extra_app = Router::new().route(
+            "/backoff",
+            get(move || {
+                let c = Arc::clone(&streamed_hits_c);
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (StatusCode::BAD_GATEWAY, "retry-without-header").into_response()
+                    } else {
+                        (StatusCode::OK, "ok").into_response()
+                    }
+                }
+            }),
+        );
+        let extra_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let extra_port = extra_listener.local_addr()?.port();
+        let extra_task = tokio::spawn(async move {
+            let _ = axum::serve(extra_listener, extra_app).await;
+        });
+
+        let backoff_resp = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{extra_port}/backoff"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(backoff_resp.status, StatusCode::OK);
+        extra_task.abort();
+
+        // Raw chunked response without Content-Length exceeding max_response_bytes
+        let raw_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let raw_port = raw_listener.local_addr()?.port();
+        let raw_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            if let Ok((mut sock, _)) = raw_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let chunk1 = "A".repeat(150);
+                let chunk2 = "B".repeat(200);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk1}\r\n{:x}\r\n{chunk2}\r\n0\r\n\r\n",
+                    chunk1.len(),
+                    chunk2.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let chunked_err = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{raw_port}/chunked-big"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(
+            chunked_err,
+            Err(HttpClientError::ResponseTooLarge { .. })
+        ));
+        raw_task.abort();
+        // Transport error against a closed port
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed_listener.local_addr()?.port();
+        drop(closed_listener);
+        let transport_err = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{closed_port}/down"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(transport_err, Err(HttpClientError::Transport(_))));
+
+        // Direct IP literal URL skips DNS resolver pinning (client.rs:125 false branch)
+        let ip_policy = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let ip_resp = send_pinned_request(
+            &ip_policy,
+            &retry,
+            Method::GET,
+            &format!("http://127.0.0.1:{port}/flaky"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(ip_resp.status, StatusCode::OK);
+
+        server_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cluster_key_enforces_shipped_refusal_uri_encoding_and_no_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(is_shipped_secret_value(None));
+        assert!(is_shipped_secret_value(Some("")));
+        assert!(is_shipped_secret_value(Some("   ")));
+        assert!(is_shipped_secret_value(Some("secret")));
+        assert!(is_shipped_secret_value(Some(" secret ")));
+        assert!(is_shipped_secret_value(Some(
+            "please-change-this-to-random-value"
+        )));
+        assert!(!is_shipped_secret_value(Some("prod-key+1/2=3")));
+
+        assert_eq!(
+            encode_cluster_key_header_value("secret"),
+            Err(ClusterKeyError::ShippedOrEmpty)
+        );
+        assert_eq!(
+            encode_cluster_key_header_value("k+1/2=?& -_.!~*'()"),
+            Ok("k%2B1%2F2%3D%3F%26%20-_.!~*'()".to_string())
+        );
+
+        let seen_header: Arc<tokio::sync::Mutex<Option<String>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let seen_c = Arc::clone(&seen_header);
+        let redirect_hits = Arc::new(AtomicU32::new(0));
+        let redirect_hits_c = Arc::clone(&redirect_hits);
+
+        let app = Router::new()
+            .route(
+                "/ok",
+                axum::routing::post(move |headers: HeaderMap| {
+                    let s = Arc::clone(&seen_c);
+                    async move {
+                        let val = headers
+                            .get(CLUSTER_KEY_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        *s.lock().await = val;
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/redir",
+                axum::routing::post(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/stolen")],
+                        "redirect",
+                    )
+                }),
+            )
+            .route(
+                "/stolen",
+                axum::routing::post(move || {
+                    let h = Arc::clone(&redirect_hits_c);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (tx_srv, rx_srv) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_srv.await;
+                })
+                .await;
+        });
+
+        // Prove `/stolen` detector increments on direct call, then reset before redirect test
+        let payload = serde_json::json!({"ok": true});
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/stolen"),
+            None,
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(redirect_hits.swap(0, Ordering::SeqCst), 1);
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/ok"),
+            Some("my+secret/key=1"),
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(
+            seen_header.lock().await.as_deref(),
+            Some("my%2Bsecret%2Fkey%3D1")
+        );
+
+        // None omits the header
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/ok"),
+            None,
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(seen_header.lock().await.as_deref(), None);
+
+        // Shipped secret refused before hitting the wire
+        assert_eq!(
+            post_internal_with_cluster_key(
+                &format!("http://{addr}/ok"),
+                Some("please-change-this-to-random-value"),
+                &payload,
+                Duration::from_secs(5),
+            )
+            .await,
+            Err(ClusterKeyError::ShippedOrEmpty)
+        );
+
+        // 302 redirect is NOT followed (header never leaks)
+        assert_eq!(
+            post_internal_with_cluster_key(
+                &format!("http://{addr}/redir"),
+                Some("prod-random-key"),
+                &payload,
+                Duration::from_secs(5),
+            )
+            .await,
+            Err(ClusterKeyError::UpstreamStatus(302))
+        );
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+
+        // Transport error on closed port
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_addr = closed.local_addr()?;
+        drop(closed);
+        assert!(matches!(
+            post_internal_with_cluster_key(
+                &format!("http://{closed_addr}/ok"),
+                Some("prod-random-key"),
+                &payload,
+                Duration::from_secs(2),
+            )
+            .await,
+            Err(ClusterKeyError::Transport(_))
+        ));
+
+        let _ = tx_srv.send(());
+        let _ = srv.await;
+        Ok(())
+    }
+}

@@ -128,4 +128,8 @@ settings.json
 
 GoSDK/tester/
 
+# Rust workspace build artifacts (keep out of Docker build contexts).
+rust/target
+
+
 

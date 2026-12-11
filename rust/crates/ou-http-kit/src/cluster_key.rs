@@ -1,0 +1,118 @@
+//! Single centralized module for presenting OneUptime's internal cluster key
+//! on service-to-service HTTP POST requests (Rust parity with
+//! `packages/Common/Server/Middleware/ClusterKeyAuthorization.ts` and
+//! `EnvironmentConfig.isShippedSecretValue`).
+//!
+//! Security invariants enforced here (and verified by `ClusterKeyGuard.test.ts`):
+//! 1. Only this module in `rust/` constructs the cluster-key HTTP request header.
+//! 2. Shipped/placeholder secrets (`""`, `"secret"`, `"*please-change-this*"`) are refused.
+//! 3. The key is URI-encoded identically to JS `encodeURIComponent` before transmission.
+//! 4. HTTP redirects are disabled (`reqwest::redirect::Policy::none()`) so a redirect
+//!    can never carry the cluster-key header to another host.
+
+use serde_json::Value;
+use std::time::Duration;
+use thiserror::Error;
+
+/// HTTP header carrying the cluster key between OneUptime's own internal services.
+pub const CLUSTER_KEY_HEADER: &str = "clusterkey";
+
+/// Legacy fallback secret value shipped in older configurations.
+pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
+
+/// Substring present in every placeholder secret shipped in `config.example.env`.
+pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "please-change-this";
+
+/// Errors returned when presenting the cluster key on an internal request.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ClusterKeyError {
+    /// Configured key is empty, `"secret"`, or a `please-change-this` placeholder.
+    #[error(
+        "refused to send shipped or empty cluster key; set ONEUPTIME_SECRET to a unique random value"
+    )]
+    ShippedOrEmpty,
+    /// HTTP client construction or network transport error.
+    #[error("internal cluster-key request failed: {0}")]
+    Transport(String),
+    /// Upstream internal service returned a non-2xx HTTP status (including 3xx redirects).
+    #[error("notification service status {0}")]
+    UpstreamStatus(u16),
+}
+
+/// Returns `true` when `value` is unset, blank, `"secret"`, or contains
+/// `"please-change-this"` (exact parity with `EnvironmentConfig.isShippedSecretValue`).
+pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
+    let Some(raw) = value else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || trimmed == SHIPPED_SECRET_FALLBACK
+        || trimmed.contains(SHIPPED_SECRET_PLACEHOLDER_MARK)
+}
+
+/// URI-encodes `raw_key` with exact ECMAScript `encodeURIComponent` semantics,
+/// refusing shipped or blank values first.
+pub fn encode_cluster_key_header_value(raw_key: &str) -> Result<String, ClusterKeyError> {
+    if is_shipped_secret_value(Some(raw_key)) {
+        return Err(ClusterKeyError::ShippedOrEmpty);
+    }
+    Ok(encode_uri_component(raw_key))
+}
+
+fn encode_uri_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unescaped = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unescaped {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[(byte >> 4) as usize]));
+            out.push(char::from(HEX[(byte & 0x0F) as usize]));
+        }
+    }
+    out
+}
+
+fn map_transport(err: reqwest::Error) -> ClusterKeyError {
+    ClusterKeyError::Transport(err.to_string())
+}
+
+/// Sends a single JSON `POST` to an internal OneUptime service endpoint, attaching
+/// the URI-encoded cluster key when provided and refusing redirects (`Policy::none()`).
+pub async fn post_internal_with_cluster_key(
+    endpoint: &str,
+    cluster_key: Option<&str>,
+    payload: &Value,
+    timeout: Duration,
+) -> Result<(), ClusterKeyError> {
+    let encoded_key = match cluster_key {
+        Some(raw) => Some(encode_cluster_key_header_value(raw)?),
+        None => None,
+    };
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(map_transport)?;
+
+    let mut req = client.post(endpoint).json(payload);
+    if let Some(encoded) = encoded_key {
+        req = req.header(CLUSTER_KEY_HEADER, encoded);
+    }
+
+    let resp = req.send().await.map_err(map_transport)?;
+
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(ClusterKeyError::UpstreamStatus(resp.status().as_u16()))
+    }
+}
