@@ -566,6 +566,7 @@ describe("SlackReactionNoteActions.handleEmojiReaction", () => {
       workspaceType: WorkspaceType.Slack,
       channelId: CHANNEL_ID,
       messageId: MESSAGE_TS,
+      resolveThreadRootMessageId: expect.any(Function),
       resourceTypes: undefined,
     });
 
@@ -1192,5 +1193,38 @@ describe("SlackReactionNoteActions.getReactionDataFromPinEvent", () => {
         postedAt: POSTED_AT,
       },
     });
+  });
+
+  test("resolveThreadRootMessageId reads thread_ts from SlackUtil.getMessage for threaded replies (#12997)", async () => {
+    await SlackReactionNoteActions.handleEmojiReaction(reaction());
+
+    const resolveFn: (() => Promise<string | null>) | undefined =
+      resolveSpy.mock.calls[0]![0].resolveThreadRootMessageId;
+
+    expect(resolveFn).toBeDefined();
+
+    fetchSpy.mockClear();
+    fetchSpy.mockResolvedValueOnce({
+      ts: MESSAGE_TS,
+      thread_ts: "1700000000.000001",
+      text: "Reply inside incident thread",
+    });
+
+    const threadRoot: string | null = await resolveFn!();
+    expect(threadRoot).toBe("1700000000.000001");
+    expect(fetchSpy).toHaveBeenCalledWith({
+      authToken: `xoxb-${projectId.toString()}`,
+      channelId: CHANNEL_ID,
+      messageTs: MESSAGE_TS,
+    });
+
+    // Top-level message with no thread_ts resolves to null.
+    fetchSpy.mockResolvedValueOnce({
+      ts: MESSAGE_TS,
+      text: "Top-level message",
+    });
+
+    const noThreadRoot: string | null = await resolveFn!();
+    expect(noThreadRoot).toBeNull();
   });
 });

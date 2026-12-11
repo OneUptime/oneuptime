@@ -100,6 +100,7 @@ function everyField(): WorkspaceMarkdownNotification {
       alsoWantedUpdateKinds: [NotificationRuleUpdateKind.StateChanges],
       notWantedUpdateKinds: [NotificationRuleUpdateKind.PrivateNotes],
       mentioning: true,
+      broadcastInThread: true,
     },
   };
 }
@@ -153,6 +154,7 @@ describe("every field of a message is decided on", () => {
       alsoWantedUpdateKinds: true,
       notWantedUpdateKinds: true,
       mentioning: true,
+      broadcastInThread: true,
       onPosted: false,
       announcesRecord: false,
     });
@@ -405,6 +407,7 @@ describe("a stored message that is not one is refused, not posted", () => {
     ["alsoWantedUpdateKinds", "StateChanges"],
     ["notWantedUpdateKinds", 1],
     ["mentioning", "true"],
+    ["broadcastInThread", "true"],
   ])(
     "how it is posted, with a %s that is not what it holds: it could post where it should not",
     (field: string, value: unknown) => {
