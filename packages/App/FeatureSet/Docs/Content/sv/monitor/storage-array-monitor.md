@@ -276,7 +276,7 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Capacity Above 80% | Kapacitet | Varning | `powerscale_ifs_used_percent`, Max, senaste 15 minuterna | > 80, inräknat utrymmet som hålls undan för virtuella hot spares; återhämtar vid ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, senaste 5 minuterna | > 90 — klustret är nära att avvisa skrivningar; återhämtar vid ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Varning | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | > 90 av dess hårda gräns, eller av dess mjuka gräns när den saknar en hård. En incident per kvot; återhämtar vid ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 5 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
 | High Protocol Latency | Prestanda | Varning | `powerscale_protocol_latency_microseconds`, Max per `protocol`, senaste 10 minuterna | > 20000 µs (20 ms) på den långsammaste noden. En incident per protokoll; återhämtar vid ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

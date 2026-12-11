@@ -276,7 +276,7 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | Capacity Above 80% | Kapacitet | Advarsel | `powerscale_ifs_used_percent`, Max, seneste 15 minutter | > 80, medregnet den plads, der holdes tilbage til virtuelle hot spares; genopretter ved ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, seneste 5 minutter | > 90 — klyngen er tæt på at afvise skrivninger; genopretter ved ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Advarsel | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | > 90 af dens hårde grænse eller af dens bløde grænse, når den ikke har nogen. Én hændelse pr. kvote; genopretter ved ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 5 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
 | High Protocol Latency | Ydeevne | Advarsel | `powerscale_protocol_latency_microseconds`, Max pr. `protocol`, seneste 10 minutter | > 20000 µs (20 ms) på den langsomste node. Én hændelse pr. protokol; genopretter ved ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

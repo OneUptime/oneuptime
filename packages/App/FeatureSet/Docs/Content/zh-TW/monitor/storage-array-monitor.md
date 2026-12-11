@@ -276,7 +276,7 @@ PowerStore 自己的警示以日誌形式送達，因此其範本是 **日誌** 
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`，Max，過去 15 分鐘 | > 80，包括為虛擬熱備援預留的空間；≤ 72 時復原 |
 | Capacity Above 90% | 容量 | 嚴重 | `powerscale_ifs_used_percent`，Max，過去 5 分鐘 | > 90 — 叢集即將拒絕寫入；≤ 81 時復原 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 15 分鐘 | > 90，相對其硬限制，沒有硬限制時相對其軟限制。每個配額一個事件；≤ 81 時復原 |
-| Quota Full | 容量 | 嚴重 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 5 分鐘 | ≥ 100 — 在硬限制下，配額路徑下的寫入會失敗。每個配額一個事件；< 90 時復原 |
+| Quota Full | 容量 | 嚴重 | `powerscale_quota_used_percent`，依 `quota` 取 Max，過去 15 分鐘 | ≥ 100 — 在硬限制下，配額路徑下的寫入會失敗。每個配額一個事件；< 90 時復原 |
 | High Protocol Latency | 效能 | 警告 | `powerscale_protocol_latency_microseconds`，依 `protocol` 取 Max，過去 10 分鐘 | > 20000 µs (20 ms)，在最慢的節點上。每個通訊協定一個事件；≤ 18000 時復原 |
 
 ### 3PAR / Primera / Alletra

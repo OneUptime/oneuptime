@@ -276,7 +276,7 @@ De egne varslene til en PowerStore kommer som logger, så malene deres er monito
 | Capacity Above 80% | Kapasitet | Advarsel | `powerscale_ifs_used_percent`, Max, siste 15 minutter | > 80, medregnet plassen som holdes av til virtuelle hot spares; gjenoppretter ved ≤ 72 |
 | Capacity Above 90% | Kapasitet | Kritisk | `powerscale_ifs_used_percent`, Max, siste 5 minutter | > 90 — klyngen er nær ved å avvise skrivinger; gjenoppretter ved ≤ 81 |
 | Quota Near Its Limit | Kapasitet | Advarsel | `powerscale_quota_used_percent`, Max per `quota`, siste 15 minutter | > 90 av den harde grensen, eller av den myke grensen når den ikke har noen. Én hendelse per kvote; gjenoppretter ved ≤ 81 |
-| Quota Full | Kapasitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, siste 5 minutter | ≥ 100 — skrivinger under kvotens sti feiler ved en hard grense. Én hendelse per kvote; gjenoppretter ved < 90 |
+| Quota Full | Kapasitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, siste 15 minutter | ≥ 100 — skrivinger under kvotens sti feiler ved en hard grense. Én hendelse per kvote; gjenoppretter ved < 90 |
 | High Protocol Latency | Ytelse | Advarsel | `powerscale_protocol_latency_microseconds`, Max per `protocol`, siste 10 minutter | > 20000 µs (20 ms) på den tregeste noden. Én hendelse per protokoll; gjenoppretter ved ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

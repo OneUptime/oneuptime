@@ -276,7 +276,7 @@ Les propres alertes d'un PowerStore arrivent sous forme de journaux, donc leurs 
 | Capacity Above 80% | Capacité | Avertissement | `powerscale_ifs_used_percent`, Max, 15 dernières minutes | > 80, en comptant l'espace réservé aux disques de secours virtuels ; se rétablit à ≤ 72 |
 | Capacity Above 90% | Capacité | Critique | `powerscale_ifs_used_percent`, Max, 5 dernières minutes | > 90 — le cluster est sur le point de refuser les écritures ; se rétablit à ≤ 81 |
 | Quota Near Its Limit | Capacité | Avertissement | `powerscale_quota_used_percent`, Max par `quota`, 15 dernières minutes | > 90 de sa limite stricte, ou de sa limite souple s'il n'en a pas. Un incident par quota ; se rétablit à ≤ 81 |
-| Quota Full | Capacité | Critique | `powerscale_quota_used_percent`, Max par `quota`, 5 dernières minutes | ≥ 100 — les écritures sous le chemin du quota échouent à une limite stricte. Un incident par quota ; se rétablit à < 90 |
+| Quota Full | Capacité | Critique | `powerscale_quota_used_percent`, Max par `quota`, 15 dernières minutes | ≥ 100 — les écritures sous le chemin du quota échouent à une limite stricte. Un incident par quota ; se rétablit à < 90 |
 | High Protocol Latency | Performances | Avertissement | `powerscale_protocol_latency_microseconds`, Max par `protocol`, 10 dernières minutes | > 20000 µs (20 ms) sur le nœud le plus lent. Un incident par protocole ; se rétablit à ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

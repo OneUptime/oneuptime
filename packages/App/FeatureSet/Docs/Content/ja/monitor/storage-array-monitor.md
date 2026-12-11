@@ -276,7 +276,7 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`、Max、過去 15 分 | > 80 (仮想ホットスペア用に確保された容量を含む)。≤ 72 で回復 |
 | Capacity Above 90% | 容量 | 重大 | `powerscale_ifs_used_percent`、Max、過去 5 分 | > 90 — クラスターが書き込みを拒否する寸前。≤ 81 で回復 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 15 分 | ハード制限 (ない場合はソフト制限) の > 90。クォータごとに一つのインシデント。≤ 81 で回復 |
-| Quota Full | 容量 | 重大 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 5 分 | ≥ 100 — ハード制限では、クォータのパス配下への書き込みが失敗する。クォータごとに一つのインシデント。< 90 で回復 |
+| Quota Full | 容量 | 重大 | `powerscale_quota_used_percent`、`quota` ごとに Max、過去 15 分 | ≥ 100 — ハード制限では、クォータのパス配下への書き込みが失敗する。クォータごとに一つのインシデント。< 90 で回復 |
 | High Protocol Latency | パフォーマンス | 警告 | `powerscale_protocol_latency_microseconds`、`protocol` ごとに Max、過去 10 分 | 最も遅いノードで > 20000 µs (20 ms)。プロトコルごとに一つのインシデント。≤ 18000 で回復 |
 
 ### 3PAR / Primera / Alletra

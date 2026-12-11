@@ -276,7 +276,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | Capacity Above 80% | क्षमता | चेतावनी | `powerscale_ifs_used_percent`, Max, पिछले 15 मिनट | > 80, वर्चुअल हॉट स्पेयर के लिए रखी गई जगह गिनकर; ≤ 72 पर रिकवर |
 | Capacity Above 90% | क्षमता | गंभीर | `powerscale_ifs_used_percent`, Max, पिछले 5 मिनट | > 90 — क्लस्टर राइट अस्वीकार करने के करीब है; ≤ 81 पर रिकवर |
 | Quota Near Its Limit | क्षमता | चेतावनी | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 15 मिनट | उसकी हार्ड सीमा का > 90, या हार्ड सीमा न होने पर उसकी सॉफ़्ट सीमा का। हर कोटा के लिए एक घटना; ≤ 81 पर रिकवर |
-| Quota Full | क्षमता | गंभीर | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 5 मिनट | ≥ 100 — हार्ड सीमा पर कोटा के पाथ के नीचे राइट विफल होती हैं। हर कोटा के लिए एक घटना; < 90 पर रिकवर |
+| Quota Full | क्षमता | गंभीर | `powerscale_quota_used_percent`, `quota` के अनुसार Max, पिछले 15 मिनट | ≥ 100 — हार्ड सीमा पर कोटा के पाथ के नीचे राइट विफल होती हैं। हर कोटा के लिए एक घटना; < 90 पर रिकवर |
 | High Protocol Latency | प्रदर्शन | चेतावनी | `powerscale_protocol_latency_microseconds`, `protocol` के अनुसार Max, पिछले 10 मिनट | सबसे धीमे नोड पर > 20000 µs (20 ms)। हर प्रोटोकॉल के लिए एक घटना; ≤ 18000 पर रिकवर |
 
 ### 3PAR / Primera / Alletra

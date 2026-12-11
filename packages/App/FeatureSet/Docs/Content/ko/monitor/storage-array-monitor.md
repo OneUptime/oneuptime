@@ -276,7 +276,7 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | Capacity Above 80% | 용량 | 경고 | `powerscale_ifs_used_percent`, Max, 최근 15분 | > 80, 가상 핫 스페어용으로 남겨 둔 공간 포함. ≤ 72에서 복구 |
 | Capacity Above 90% | 용량 | 심각 | `powerscale_ifs_used_percent`, Max, 최근 5분 | > 90 — 클러스터가 쓰기를 거부하기 직전. ≤ 81에서 복구 |
 | Quota Near Its Limit | 용량 | 경고 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 15분 | 하드 한도(없으면 소프트 한도)의 > 90. 할당량마다 인시던트 하나. ≤ 81에서 복구 |
-| Quota Full | 용량 | 심각 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 5분 | ≥ 100 — 하드 한도에서는 할당량 경로 아래의 쓰기가 실패함. 할당량마다 인시던트 하나. < 90에서 복구 |
+| Quota Full | 용량 | 심각 | `powerscale_quota_used_percent`, `quota` 별 Max, 최근 15분 | ≥ 100 — 하드 한도에서는 할당량 경로 아래의 쓰기가 실패함. 할당량마다 인시던트 하나. < 90에서 복구 |
 | High Protocol Latency | 성능 | 경고 | `powerscale_protocol_latency_microseconds`, `protocol` 별 Max, 최근 10분 | 가장 느린 노드에서 > 20000 µs (20 ms). 프로토콜마다 인시던트 하나. ≤ 18000에서 복구 |
 
 ### 3PAR / Primera / Alletra
