@@ -119,7 +119,7 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 频道和聊天保持易读：每次更新只发布一次，记录的第一个状态写在宣布该记录的卡片里，而不是单独发一张卡片。值班策略的一次运行就是一张卡片，随着升级推进而被编辑：呼叫了谁、呼叫了几次以及通过什么方式、谁没有被呼叫以及原因、谁确认了。只有在需要有人采取行动时才会发布新卡片：某条升级规则没有呼叫到任何人，或者运行结束时仍没有人确认。记录的所有者或状态页订阅者已收到通知这件事，保留在 OneUptime 中该记录的信息流里。
 
-The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+宣布事件、警报、片段或维护事件的卡片，还会在按钮上方写明由谁负责：谁是所有者；对于事件，还有谁担任哪个事件角色、与它关联的警报，以及声明它的警报事件规则。其中任何一项变化时，这张卡片都会被编辑。记录一开始就有的内容写在这张卡片里，不会再单独发卡片：一个由警报声明、带有所有者规则和 Incident Commander 的事件，在其频道或聊天中只是一张卡片，而不是警报、所有者和角色各一张。之后才加入的角色、所有者或警报会作为更新发布。OneUptime 中该记录的动态会为每一项保留一个条目。
 
 **项目设置** > **工作区** > **Microsoft Teams** 列出 OneUptime 在您的团队中能看到的频道，以及已添加它的聊天，每一项旁边都有 **发送测试**。在 Microsoft Teams 中将 OneUptime 应用添加到聊天后，该聊天就会出现； **Refresh Chats** 会获取新的聊天及其当前名称。
 

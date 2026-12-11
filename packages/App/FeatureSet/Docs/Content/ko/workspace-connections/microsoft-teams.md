@@ -119,7 +119,7 @@ SLO의 규칙은 오류 예산 정책의 변화를 게시합니다. SLO가 단�
 
 채널과 채팅은 읽기 쉽게 유지됩니다. 각 업데이트는 한 번만 게시되고, 레코드의 첫 상태는 레코드를 알리는 카드 안에 들어가며 따로 게시되지 않습니다. 온콜 정책의 실행은 하나의 카드이며, 에스컬레이션이 진행되는 대로 편집됩니다. 누가 호출되었는지, 몇 번 어떤 방법으로 호출되었는지, 누가 호출되지 않았고 왜 그런지, 누가 확인했는지가 담깁니다. 새 카드는 누군가 조치해야 할 때만 게시됩니다. 에스컬레이션 규칙이 아무에게도 닿지 않았거나, 아무도 확인하지 않은 채 실행이 끝났을 때입니다. 레코드의 소유자나 상태 페이지 구독자에게 알렸다는 사실은 OneUptime 의 레코드 피드에 남습니다.
 
-The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+인시던트, 경고, 에피소드, 유지 관리 이벤트를 알리는 카드는 버튼 위에 누가 맡고 있는지도 보여 줍니다. 누가 소유자인지, 인시던트라면 누가 어떤 인시던트 역할을 맡았는지, 연결된 경고, 그리고 그 인시던트를 선언한 경고 인시던트 규칙입니다. 이 중 하나가 바뀌면 카드가 편집됩니다. 레코드가 처음 가진 것은 그 카드에 담기고, 따로 카드로 다시 게시되지 않습니다. 소유자 규칙과 Incident Commander가 있는, 경고에서 선언된 인시던트는 채널이나 채팅에 카드 하나로 게시되며, 경고, 소유자, 역할마다 하나씩 게시되지 않습니다. 나중에 생기는 역할, 소유자, 경고는 업데이트로 게시됩니다. OneUptime의 레코드 피드에는 각각의 항목이 남습니다.
 
 **프로젝트 설정** > **워크스페이스** > **Microsoft Teams** 에는 OneUptime 이 팀에서 볼 수 있는 채널과 OneUptime 이 추가된 채팅이 표시되고, 각각의 옆에 **테스트 보내기** 가 있습니다. 채팅은 Microsoft Teams 에서 OneUptime 앱이 추가되면 나타나며, **Refresh Chats** 는 새 채팅과 현재 이름을 가져옵니다.
 

@@ -119,7 +119,7 @@ SLO のルールは、エラーバジェットポリシーの変化を投稿し�
 
 チャネルとチャットは読みやすいままです。それぞれの更新は一度だけ投稿され、レコードの最初の状態は、そのレコードを知らせるカードの中にあり、別のカードにはなりません。オンコールポリシーの実行はひとつのカードで、エスカレーションが進むにつれて編集されます。誰が呼び出されたか、何回どの方法で呼び出されたか、誰が呼び出されなかったかとその理由、そして誰が確認したかが示されます。新しいカードが投稿されるのは、誰かが対応しなければならないときだけです。つまり、あるエスカレーションルールが誰にも届かなかったときか、誰も確認しないまま実行が終わったときです。レコードの所有者やステータスページの購読者に通知したことは、OneUptime のレコードのフィードに残ります。
 
-The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+インシデント、アラート、エピソード、メンテナンスイベントを知らせるカードは、そのボタンの上に、誰が対応しているかも示します。所有者と、インシデントの場合は誰がどのインシデントロールを担っているか、リンクされたアラート、そしてそのインシデントを宣言したアラートのインシデントルールです。これらのどれかが変わると、カードは編集されます。レコードが最初に持つものはそこで示され、別のカードで繰り返されることはありません。所有者ルールと Incident Commander があり、アラートから宣言されたインシデントは、チャネルまたはチャット内のひとつのカードになり、アラート、所有者、ロールごとに別々のカードにはなりません。後から加わるロール、所有者、アラートは更新として投稿されます。OneUptime のレコードのフィードには、それぞれのエントリーが残ります。
 
 **プロジェクト設定** > **ワークスペース** > **Microsoft Teams** には、OneUptime がチームで見られるチャネルと、追加されたチャットが表示され、それぞれの横に **テストを送信** があります。チャットは、Microsoft Teams でそのチャットに OneUptime アプリが追加されると表示されます。 **チャットを更新** で新しいチャットとその現在の名前を取り込みます。
 
