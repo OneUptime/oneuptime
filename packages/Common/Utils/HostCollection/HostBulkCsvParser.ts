@@ -130,12 +130,16 @@ export default class HostBulkCsvParser {
 
         if (HEADER_NAMES.has(lowerCols[0] || "")) {
           addrCol = 0;
-          const foundName: number = lowerCols.findIndex((c: string): boolean => {
-            return c === "name" || c === "display_name" || c === "label";
-          });
-          const foundPort: number = lowerCols.findIndex((c: string): boolean => {
-            return c === "port";
-          });
+          const foundName: number = lowerCols.findIndex(
+            (c: string): boolean => {
+              return c === "name" || c === "display_name" || c === "label";
+            },
+          );
+          const foundPort: number = lowerCols.findIndex(
+            (c: string): boolean => {
+              return c === "port";
+            },
+          );
           const foundFp: number = lowerCols.findIndex((c: string): boolean => {
             return (
               c === "trusted_fingerprint" ||
@@ -188,7 +192,9 @@ export default class HostBulkCsvParser {
         {
           rawAddress: rawAddrField,
           protocol: params.protocol,
-          port: explicitPort ?? (rawAddrField.includes(":") ? undefined : defaultPort),
+          port:
+            explicitPort ??
+            (rawAddrField.includes(":") ? undefined : defaultPort),
           useTls: params.useTls,
         },
       );
@@ -238,8 +244,9 @@ export default class HostBulkCsvParser {
 
       seenAddresses.add(dedupeKey);
 
-      const displayName: string =
-        (nameCol >= 0 && cols[nameCol] ? cols[nameCol]! : normalizedAddress).trim();
+      const displayName: string = (
+        nameCol >= 0 && cols[nameCol] ? cols[nameCol]! : normalizedAddress
+      ).trim();
       const row: ParsedBulkHostRow = {
         line: lineNum,
         address: normalizedAddress,
