@@ -61,8 +61,11 @@ import {
 import useUserOverrideTeamPeople, {
   UserOverrideTeamPeople,
 } from "../UserOverrides/UseUserOverrideTeamPeople";
-import { ModelAction } from "Common/UI/Utils/PermissionGate";
-import { SCHEDULE_FINAL_SCHEDULE_DESCRIPTION } from "./ScheduleOverviewCopy";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import {
+  SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
+  ScheduleNoLayersCopy,
+} from "./ScheduleOverviewCopy";
 import {
   ScheduleOverrideResolution,
   useScheduleUserOverrides,
@@ -163,8 +166,36 @@ interface LoadedLayers {
   layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
 }
 
+/*
+ * The first layer of a schedule that has none, staged by the page itself so
+ * the reader starts in it, not at an Add Layer button (#13777): its id, and
+ * the layer as it was staged.
+ */
+interface StarterLayer {
+  layerId: string;
+  asStaged: OnCallDutyPolicyScheduleLayer;
+}
+
 // How long "Changes saved" stays up once a save is done.
 export const LAYERS_SAVED_NOTICE_MS: number = 4000;
+
+/*
+ * Whether the reader may add a layer and its people, as the schedules page
+ * asks before it offers "Who takes turns?": only then does the page stage a
+ * schedule's first layer for them, since nobody else could save it.
+ */
+const canAddLayers: () => boolean = (): boolean => {
+  return (
+    PermissionGate.check(
+      new OnCallDutyPolicyScheduleLayer(),
+      ModelAction.Create,
+    ).isAllowed &&
+    PermissionGate.check(
+      new OnCallDutyPolicyScheduleLayerUser(),
+      ModelAction.Create,
+    ).isAllowed
+  );
+};
 
 // A copy of the people of each layer, whose lists the page may change.
 const copyLayerUsers: (
@@ -222,6 +253,18 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [draftLayerUsers, setDraftLayerUsers] = React.useState<
     Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>
   >({});
+
+  /*
+   * A schedule with no layers opens with its first layer staged (#13777),
+   * for a reader who may add it. It is in the draft like a layer Add Layer
+   * made, but while it is as staged - nobody in it, its settings untouched,
+   * the only layer - it is not a change: Save leaves it out, and the page
+   * neither shows the bar nor asks before leaving. Nothing is ever written
+   * because the page was opened.
+   */
+  const [starterLayer, setStarterLayer] = React.useState<StarterLayer | null>(
+    null,
+  );
 
   const [validationErrorsByLayerId, setValidationErrorsByLayerId] =
     React.useState<Dictionary<LayerConfigValidationErrors>>({});
@@ -514,6 +557,82 @@ const Layers: FunctionComponent<ComponentProps> = (
       };
     };
 
+  /*
+   * A new layer for the draft, starting as the server starts a schedule's
+   * first one: on call from now, a week per person, around the clock.
+   */
+  const buildDraftLayer: (data: {
+    order: number;
+    existingNames: Array<string>;
+    timezone: string | undefined;
+  }) => { layerId: string; layer: OnCallDutyPolicyScheduleLayer } = (data: {
+    order: number;
+    existingNames: Array<string>;
+    timezone: string | undefined;
+  }): { layerId: string; layer: OnCallDutyPolicyScheduleLayer } => {
+    const layerId: string = ObjectID.generate().toString();
+
+    const layer: OnCallDutyPolicyScheduleLayer = buildNewScheduleLayer({
+      onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
+      projectId: props.projectId,
+      name: getNewLayerName({
+        order: data.order,
+        existingNames: data.existingNames,
+      }),
+      order: data.order,
+      timezone: data.timezone,
+    });
+
+    layer.id = new ObjectID(layerId);
+    layer._id = layerId;
+
+    return { layerId, layer };
+  };
+
+  /*
+   * The draft as the saved layers are: no changes held. A schedule with no
+   * layers gets its first one staged, open, for a reader who may add it
+   * (starterLayer) - not focused, so the page opens where it starts (#7812).
+   */
+  const resetDraft: (saved: {
+    layers: Array<OnCallDutyPolicyScheduleLayer>;
+    layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+    timezone: string | undefined;
+  }) => void = (saved: {
+    layers: Array<OnCallDutyPolicyScheduleLayer>;
+    layerUsers: Dictionary<Array<OnCallDutyPolicyScheduleLayerUser>>;
+    timezone: string | undefined;
+  }): void => {
+    setDeletedLayerIds(new Set<string>());
+    setValidationErrorsByLayerId({});
+
+    if (saved.layers.length > 0 || !canAddLayers()) {
+      setStarterLayer(null);
+      setLayerOrder(saved.layers.map(getLayerId));
+      setDraftAddedLayerIds(new Set<string>());
+      setDraftLayersById({});
+      setDraftLayerUsers(copyLayerUsers(saved.layerUsers));
+      return;
+    }
+
+    const starter: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
+      buildDraftLayer({
+        order: 1,
+        existingNames: [],
+        timezone: saved.timezone,
+      });
+
+    setStarterLayer({
+      layerId: starter.layerId,
+      asStaged: cloneScheduleLayer(starter.layer),
+    });
+    setLayerOrder([starter.layerId]);
+    setDraftAddedLayerIds(new Set<string>([starter.layerId]));
+    setDraftLayersById({ [starter.layerId]: starter.layer });
+    setDraftLayerUsers({ [starter.layerId]: [] });
+    setExpandedLayerIds(new Set<string>([starter.layerId]));
+  };
+
   // The layers as read, saved and on the page alike: no changes held.
   const applyLoadedLayers: (loaded: LoadedLayers) => void = (
     loaded: LoadedLayers,
@@ -523,12 +642,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     setCoversOnlyActiveHours(loaded.coversOnlyActiveHours);
     setSavedLayers(loaded.layers);
     setSavedLayerUsers(loaded.layerUsers);
-    setLayerOrder(loaded.layers.map(getLayerId));
-    setDeletedLayerIds(new Set<string>());
-    setDraftAddedLayerIds(new Set<string>());
-    setDraftLayersById({});
-    setDraftLayerUsers(copyLayerUsers(loaded.layerUsers));
-    setValidationErrorsByLayerId({});
+    resetDraft(loaded);
   };
 
   useEffect(() => {
@@ -797,11 +911,59 @@ const Layers: FunctionComponent<ComponentProps> = (
     scheduleTimezone,
   ]);
 
+  /*
+   * The staged first layer while it is as the page staged it: nobody in it,
+   * its settings as staged, and the only layer. Null once the reader has
+   * made it theirs - and again if they undo every change to it.
+   */
+  const untouchedStarterLayerId: string | null = useMemo(() => {
+    if (!starterLayer) {
+      return null;
+    }
+
+    const layerId: string = starterLayer.layerId;
+    const draftLayer: OnCallDutyPolicyScheduleLayer | undefined =
+      draftLayersById[layerId];
+
+    if (
+      !draftLayer ||
+      !draftAddedLayerIds.has(layerId) ||
+      keptLayerIds.length !== 1 ||
+      keptLayerIds[0] !== layerId ||
+      (draftLayerUsers[layerId] || []).length > 0 ||
+      hasLayerConfigChanged(starterLayer.asStaged, draftLayer)
+    ) {
+      return null;
+    }
+
+    return layerId;
+  }, [
+    starterLayer,
+    draftLayersById,
+    draftAddedLayerIds,
+    keptLayerIds,
+    draftLayerUsers,
+  ]);
+
+  /*
+   * A schedule with nothing saved whose layers have nobody in them yet -
+   * where everyone starts. The Final schedule waits for people then, rather
+   * than reporting a schedule nobody is on call in.
+   */
+  const isWaitingForFirstPeople: boolean =
+    savedLayers.length === 0 &&
+    keptLayerIds.every((layerId: string): boolean => {
+      return (keptLayerUsers[layerId] || []).length === 0;
+    });
+
+  // The layers Save creates: added ones, but not the untouched starter layer.
   const addedKeptLayerIds: Array<string> = useMemo(() => {
     return keptLayerIds.filter((layerId: string): boolean => {
-      return draftAddedLayerIds.has(layerId);
+      return (
+        draftAddedLayerIds.has(layerId) && layerId !== untouchedStarterLayerId
+      );
     });
-  }, [keptLayerIds, draftAddedLayerIds]);
+  }, [keptLayerIds, draftAddedLayerIds, untouchedStarterLayerId]);
 
   /*
    * Whether the page holds ANY unsaved changes — users, layer order, deleted
@@ -940,26 +1102,18 @@ const Layers: FunctionComponent<ComponentProps> = (
   const addLayer: () => void = (): void => {
     setActionError("");
 
-    const draftLayerId: string = ObjectID.generate().toString();
-    const newOrder: number = keptLayerIds.length + 1;
-
-    const newLayer: OnCallDutyPolicyScheduleLayer = buildNewScheduleLayer({
-      onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
-      projectId: props.projectId,
-      name: getNewLayerName({
-        order: newOrder,
+    const added: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
+      buildDraftLayer({
+        order: keptLayerIds.length + 1,
         existingNames: keptLayers.map(
           (layer: OnCallDutyPolicyScheduleLayer) => {
             return layer.name?.toString() || "";
           },
         ),
-      }),
-      order: newOrder,
-      timezone: scheduleTimezone,
-    });
-
-    newLayer.id = new ObjectID(draftLayerId);
-    newLayer._id = draftLayerId;
+        timezone: scheduleTimezone,
+      });
+    const draftLayerId: string = added.layerId;
+    const newLayer: OnCallDutyPolicyScheduleLayer = added.layer;
 
     setDraftAddedLayerIds((prev: Set<string>) => {
       const next: Set<string> = new Set<string>(prev);
@@ -1004,6 +1158,11 @@ const Layers: FunctionComponent<ComponentProps> = (
       if (keptLayerIds.length <= 1 && savedLayers.length > 0) {
         setShowCannotDeleteOnlyLayerError(true);
         return;
+      }
+
+      // The staged first layer, deleted: the page asks for a layer again.
+      if (layerId === starterLayer?.layerId) {
+        setStarterLayer(null);
       }
 
       setDraftAddedLayerIds((prev: Set<string>) => {
@@ -1184,12 +1343,11 @@ const Layers: FunctionComponent<ComponentProps> = (
   // Discard: every staged edit — layers, settings, users, timezone — goes back to saved.
   const discardChanges: () => void = (): void => {
     setScheduleTimezone(savedScheduleTimezone);
-    setLayerOrder(savedLayers.map(getLayerId));
-    setDeletedLayerIds(new Set<string>());
-    setDraftAddedLayerIds(new Set<string>());
-    setDraftLayersById({});
-    setDraftLayerUsers(copyLayerUsers(savedLayerUsers));
-    setValidationErrorsByLayerId({});
+    resetDraft({
+      layers: savedLayers,
+      layerUsers: savedLayerUsers,
+      timezone: savedScheduleTimezone,
+    });
     setSaveStatus({ kind: "idle" });
     setShowDiscardConfirm(false);
   };
@@ -1211,6 +1369,12 @@ const Layers: FunctionComponent<ComponentProps> = (
 
       for (const layer of keptLayers) {
         const layerId: string = getLayerId(layer);
+
+        // Not saved, so not checked: the untouched starter layer.
+        if (layerId === untouchedStarterLayerId) {
+          continue;
+        }
+
         const layerErrors: LayerConfigValidationErrors = validateLayerConfig(
           layer,
           translator,
@@ -1551,7 +1715,14 @@ const Layers: FunctionComponent<ComponentProps> = (
     saveStatus.kind === "conflict" ||
     isReloading;
 
-  const addLayerButton: GetReactElementFunction = (): ReactElement => {
+  /*
+   * Filled where a layer is the one thing to add (the empty card), an
+   * outline beside the layers: it adds one more to what the page builds,
+   * and Save changes is the page's action (AddRowButtonsNotPrimaryGuard).
+   */
+  const addLayerButton: (buttonStyle: ButtonStyleType) => ReactElement = (
+    buttonStyle: ButtonStyleType,
+  ): ReactElement => {
     return (
       <Button
         title="Add Layer"
@@ -1560,7 +1731,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           addLayer();
         }}
         icon={IconProp.Add}
-        buttonStyle={ButtonStyleType.PRIMARY}
+        buttonStyle={buttonStyle}
       />
     );
   };
@@ -1792,6 +1963,18 @@ const Layers: FunctionComponent<ComponentProps> = (
       return null;
     }
 
+    /*
+     * Nobody in the layers of a schedule that has none saved yet: that is
+     * where everyone starts, not something gone wrong (#13777). The people
+     * list says what to do; the warning waits for layers that are saved.
+     */
+    if (
+      coverage.status === ScheduleCoverageStatus.NoUsers &&
+      savedLayers.length === 0
+    ) {
+      return null;
+    }
+
     const percent: number = Math.round(coverage.coverageRatio * 100);
 
     let message: ReactElement = (
@@ -1893,6 +2076,23 @@ const Layers: FunctionComponent<ComponentProps> = (
         }
 
         return next;
+      });
+
+      /*
+       * The staged first layer as staged moves with it, so the move alone
+       * does not make it the reader's.
+       */
+      setStarterLayer((current: StarterLayer | null) => {
+        return current
+          ? {
+              layerId: current.layerId,
+              asStaged: reprojectLayerToTimezone({
+                layer: current.asStaged,
+                fromTimezone: fromTimezone,
+                toTimezone: timezone,
+              }),
+            }
+          : current;
       });
     }
 
@@ -2087,7 +2287,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           rightElement={layersLearnMore}
         >
           <EmptyState
-            footer={<div>{addLayerButton()}</div>}
+            footer={<div>{addLayerButton(ButtonStyleType.PRIMARY)}</div>}
             id="no-layers"
             title={"Build your on-call rotation"}
             description={"Add a layer to say who is on call, and when."}
@@ -2128,7 +2328,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           header's actions always are; beside the title from sm up.
         */}
         <div className="flex-shrink-0 self-end sm:self-auto">
-          {addLayerButton()}
+          {addLayerButton(ButtonStyleType.OUTLINE)}
         </div>
       </div>
 
@@ -2191,6 +2391,7 @@ const Layers: FunctionComponent<ComponentProps> = (
                 changedLayerIds.has(layerId.toLowerCase())
               }
               marksUnsavedChanges={marksUnsavedChanges}
+              isNew={draftAddedLayerIds.has(layerId)}
               timezone={scheduleTimezone}
               holidayCalendars={holidayCalendars}
               overrides={overrideResolution.records}
@@ -2275,15 +2476,33 @@ const Layers: FunctionComponent<ComponentProps> = (
             ) : undefined
           }
         >
-          <LayersPreview
-            layers={keptLayers}
-            allLayerUsers={keptLayerUsers}
-            timezone={scheduleTimezone}
-            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
-            onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
-            overridesRefreshKey={overrideRefreshKey}
-            coversOnlyActiveHours={coversOnlyActiveHours}
-          />
+          {isWaitingForFirstPeople ? (
+            /*
+             * Nobody added yet to a schedule with nothing saved: what the
+             * Overview says of a schedule without layers, not a red "No one
+             * is on call", a 0% coverage bar and a calendar hatched as a gap
+             * before anything is entered (#13777).
+             */
+            <EmptyState
+              id="final-schedule-nobody-yet"
+              title={ScheduleNoLayersCopy.title}
+              description={
+                "Add people to a layer above to see who is on call, and when."
+              }
+              icon={IconProp.Calendar}
+              size={EmptyStateSize.Inline}
+            />
+          ) : (
+            <LayersPreview
+              layers={keptLayers}
+              allLayerUsers={keptLayerUsers}
+              timezone={scheduleTimezone}
+              holidaysByCalendar={holidayCalendars.holidaysByCalendar}
+              onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+              overridesRefreshKey={overrideRefreshKey}
+              coversOnlyActiveHours={coversOnlyActiveHours}
+            />
+          )}
         </Card>
       </div>
 
