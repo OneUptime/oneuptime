@@ -73,6 +73,7 @@ import SlackUtil from "../../../../../Server/Utils/Workspace/Slack/Slack";
 import URL from "../../../../../Types/API/URL";
 import { PlanType } from "../../../../../Types/Billing/SubscriptionPlan";
 import Dictionary from "../../../../../Types/Dictionary";
+import BadDataException from "../../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
@@ -1344,6 +1345,204 @@ describe.each(SLACK_KINDS)("Slack $name buttons", (kind: SlackKind): void => {
         expect(createSpy).not.toHaveBeenCalled();
         expect(answerTexts()[0]).toContain(
           "the on-call policy was not found. It may have been deleted.",
+        );
+      });
+
+      /*
+       * One policy or several (#13651): the modal's multi-select hands its
+       * picks as a list, and each is started for the record on its own,
+       * as the Dashboard's dialog starts them.
+       */
+      function stubRecordToPage(): void {
+        mockMember([kind.role, Permission.OnCallMember]);
+        kind.stubStates();
+        stubRecord({
+          service: kind.recordService,
+          makeRecord: kind.makeRecord,
+          stateColumn: kind.recordStateColumn,
+          currentStateId: ObjectID.generate(),
+        });
+      }
+
+      // Every policy the member reads, by its id, with its name.
+      function stubNamedPolicies(names: Record<string, string>): void {
+        jest
+          .spyOn(OnCallDutyPolicyService, "findOneBy")
+          .mockImplementation((async (findOneBy: {
+            query: { _id?: unknown };
+          }) => {
+            const id: string = String(findOneBy.query._id);
+            const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+            policy.id = new ObjectID(id);
+            policy.projectId = projectId;
+            policy.name = names[id] || "Primary on-call";
+            return policy;
+          }) as never);
+      }
+
+      // The policy of each run created, in order.
+      function policiesOf(createSpy: AnySpy): Array<string> {
+        return createSpy.mock.calls.map((call: Array<any>): string => {
+          return String(call[0].data["onCallDutyPolicyId"]);
+        });
+      }
+
+      test("several policies picked: each is executed by the member, for this record, in the order picked, and nothing more is said", async (): Promise<void> => {
+        stubRecordToPage();
+        stubNamedPolicies({});
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+        const recordId: ObjectID = ObjectID.generate();
+        const policies: Array<string> = [
+          ObjectID.generate().toString(),
+          ObjectID.generate().toString(),
+          ObjectID.generate().toString(),
+        ];
+
+        await kind.handle(
+          handlerArgs(execute.actionType, recordId.toString(), {
+            onCallPolicy: policies,
+          }),
+        );
+
+        expect(policiesOf(createSpy)).toEqual(policies);
+
+        for (const call of createSpy.mock.calls) {
+          const createBy: {
+            data: Record<string, unknown>;
+            props: { userId?: ObjectID; isRoot?: boolean };
+          } = call[0] as never;
+          // Each made by the member, triggered by this record.
+          expect(createBy.props.userId).toBe(userId);
+          expect(createBy.props.isRoot).toBeUndefined();
+          expect(String(createBy.data[execute.triggerColumn])).toBe(
+            recordId.toString(),
+          );
+          expect(createBy.data["userNotificationEventType"]).toBe(
+            execute.userNotificationEventType,
+          );
+        }
+
+        expectNoAnswer();
+      });
+
+      test("a policy picked twice is started once", async (): Promise<void> => {
+        stubRecordToPage();
+        stubNamedPolicies({});
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+        const payments: string = ObjectID.generate().toString();
+        const database: string = ObjectID.generate().toString();
+
+        await kind.handle(
+          handlerArgs(execute.actionType, ObjectID.generate().toString(), {
+            onCallPolicy: [payments, database, payments],
+          }),
+        );
+
+        expect(policiesOf(createSpy)).toEqual([payments, database]);
+        expectNoAnswer();
+      });
+
+      test("several picked and one refused: the others are started, and the member is told which was not, and why", async (): Promise<void> => {
+        stubRecordToPage();
+        const checkout: string = ObjectID.generate().toString();
+        const payments: string = ObjectID.generate().toString();
+        const database: string = ObjectID.generate().toString();
+        stubNamedPolicies({ [payments]: "Payments on-call" });
+        const createSpy: AnySpy = (
+          jest.spyOn(OnCallDutyPolicyExecutionLogService, "create") as AnySpy
+        ).mockImplementation(async (createBy: unknown): Promise<unknown> => {
+          const data: Record<string, unknown> = (
+            createBy as { data: Record<string, unknown> }
+          ).data;
+
+          if (String(data["onCallDutyPolicyId"]) === payments) {
+            throw new BadDataException(
+              "This on-call policy has no escalation rules, so it pages nobody.",
+            );
+          }
+
+          return data;
+        });
+
+        await kind.handle(
+          handlerArgs(execute.actionType, ObjectID.generate().toString(), {
+            onCallPolicy: [checkout, payments, database],
+          }),
+        );
+
+        // The one refused did not stop the next.
+        expect(policiesOf(createSpy)).toEqual([checkout, payments, database]);
+        expect(answerTexts()).toEqual([
+          [
+            "1 on-call policy was not started:",
+            "",
+            "- **Payments on-call**: This on-call policy has no escalation rules, so it pages nobody.",
+            "",
+            "The other 2 on-call policies were started.",
+          ].join("\n"),
+        ]);
+      });
+
+      test("one policy picked and refused is told as it always was", async (): Promise<void> => {
+        stubRecordToPage();
+        stubPolicy(true);
+        jest
+          .spyOn(OnCallDutyPolicyExecutionLogService, "create")
+          .mockRejectedValue(
+            new BadDataException(
+              "This on-call policy has no escalation rules, so it pages nobody.",
+            ),
+          );
+
+        await kind.handle(
+          handlerArgs(execute.actionType, ObjectID.generate().toString(), {
+            onCallPolicy: [ObjectID.generate().toString()],
+          }),
+        );
+
+        expect(answerTexts()).toEqual([
+          "Could not execute the on-call policy: This on-call policy has no escalation rules, so it pages nobody.",
+        ]);
+      });
+
+      test("several picked, one outside the member's read: nobody is paged, and the member is told why", async (): Promise<void> => {
+        stubRecordToPage();
+        const readable: string = ObjectID.generate().toString();
+        const outside: string = ObjectID.generate().toString();
+        jest
+          .spyOn(OnCallDutyPolicyService, "findOneBy")
+          .mockImplementation((async (findOneBy: {
+            query: { _id?: unknown };
+            props: { isRoot?: boolean };
+          }) => {
+            const id: string = String(findOneBy.query._id);
+
+            if (id === outside && !findOneBy.props.isRoot) {
+              return null;
+            }
+
+            const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+            policy.id = new ObjectID(id);
+            policy.projectId = projectId;
+            return policy;
+          }) as never);
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+
+        await kind.handle(
+          handlerArgs(execute.actionType, ObjectID.generate().toString(), {
+            onCallPolicy: [readable, outside],
+          }),
+        );
+
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(answerTexts()[0]).toContain(
+          "your access in this project does not include this on-call policy. Ask a Project Admin for access to it.",
         );
       });
     });
