@@ -99,7 +99,8 @@ SHELL ["/bin/bash", "-c"]
 # kubectl is only supported within one minor of the API server, and each
 # release is built with the Go of its day, so a stale pin means version-skew
 # warnings on every "Test access" and a block of Go stdlib CVEs in image
-# scans that no rebuild fixes. v1.36.7 (go1.26.11) covers 1.35-1.37 servers.
+# scans that no rebuild fixes. v1.36.8 (go1.26.11, x/net 0.62.0, x/text 0.43.0)
+# covers 1.35-1.37 servers.
 # Bump KUBECTL_VERSION and both digests together, at least once per
 # Kubernetes minor release and whenever a patch release clears findings an
 # image scan reports in it (dl.k8s.io publishes kubectl.sha256 next to each
@@ -110,7 +111,8 @@ SHELL ["/bin/bash", "-c"]
 # with. kubectl's own code has changed since only in `kubectl cp` and in
 # `kubectl proxy`'s default --reject-paths, two commands the policy refuses
 # (v1.36.6 changed nothing but its Go; v1.36.7 changed its Go and added the
-# node proxy's run path to those reject paths); re-check them when a bump
+# node proxy's run path to those reject paths; v1.36.8 changed only go.mod /
+# go.sum for x/net 0.62.0 and x/text 0.43.0); re-check them when a bump
 # changes more than that.
 #
 # kubectl 1.33+ reads a kuberc preferences file (aliases, default flags).
@@ -125,9 +127,9 @@ SHELL ["/bin/bash", "-c"]
 # kubectl, bash and the Debian tools installed above;
 # Tests/Ops/AirGapImagesComplete.test.js holds this image to them.
 ARG TARGETARCH
-ARG KUBECTL_VERSION=v1.36.7
-ARG KUBECTL_SHA256_AMD64=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26
-ARG KUBECTL_SHA256_ARM64=4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf
+ARG KUBECTL_VERSION=v1.36.8
+ARG KUBECTL_SHA256_AMD64=ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d
+ARG KUBECTL_SHA256_ARM64=3ad73beb978d0457a1f5368c79dd8bbc0b2205bce24ed74c7a14c305bb7b7beb
 RUN set -euo pipefail \
   && arch="${TARGETARCH:-amd64}" \
   && case "${arch}" in \
