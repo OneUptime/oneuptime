@@ -28,16 +28,18 @@ import { OwnerNotificationOf } from "./OwnerNotificationDeliveries";
  * the owners' notification each owner a page about that same record has
  * reached already: one with a notification of the page (a row of their
  * on-call timeline, UserOnCallLogTimeline, naming the record) that went out
- * - sending, sent, acknowledged, passed on, or a call that rang
- * (isOnCallPageNotificationOut). Any page counts - a policy's, an
- * observer's, a direct page: each told them of the record.
+ * - its provider took it, they acknowledged or passed the page on from it,
+ * or a call that rang (isOnCallPageNotificationOut). Any page counts - a
+ * policy's, an observer's, a direct page: each told them of the record.
  *
  * Nobody may miss being told because of it. Everyone a page has not reached
  * is told as before: someone whose page is held for working hours or for
  * OneUptime AI (it has sent nothing yet), whose rules skipped it (opted out
- * of the severity, no rules and no fallback), whose page failed, whose first
- * rule waits longer than the job does, or who was not paged at all. And a
- * read that fails leaves nobody out.
+ * of the severity, no rules and no fallback), whose page failed, whose page
+ * is still on its way - handed to its sender with no answer yet, a minute
+ * on, it may yet fail (#13776) -, whose first rule waits longer than the
+ * job does, or who was not paged at all. And a read that fails leaves
+ * nobody out.
  *
  * It is read once per record, for all its owners, right before the job
  * writes down whom it is to tell (OwnerNotificationDeliveries.plan's
@@ -76,7 +78,8 @@ export const PAGED_RECORD_COLUMN_OF: Partial<
 /*
  * The statuses of a notification of a page that went out to its person, as
  * isOnCallPageNotificationOut names them - read from it, so the two never
- * part ways. One held, skipped, failed or not sent yet is not among them.
+ * part ways. One held, skipped, failed, still on its way or not sent yet is
+ * not among them.
  */
 export const ON_CALL_PAGE_STATUSES_OUT: ReadonlyArray<UserNotificationStatus> =
   Object.values(UserNotificationStatus).filter(

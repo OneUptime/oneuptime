@@ -41,6 +41,8 @@ Abra o incidente e clique em **Post-mortem**, em **Investigação** no menu late
 
 Clique no post-mortem, abaixo dos fatos, e digite. Selecione palavras para formatá-las: um menu acima delas, ou abaixo delas em uma tela sensível ao toque, oferece **Negrito**, **Itálico**, **Tachado**, **Código** e **Link**. Títulos, listas, listas de tarefas, tabelas e citações são blocos. Digite `/` para adicionar um bloco: **Linha do tempo do incidente** insere as mudanças de estado e as notas do incidente em uma tabela, da mais antiga para a mais recente, e **Seções do post-mortem**, as seções que um post-mortem responde, do resumo às lições aprendidas, cada uma com uma linha que diz o que vai nela. Enquanto o post-mortem está vazio, **Começar com**, abaixo dele, oferece o mesmo, além de um modelo ou um rascunho do OneUptime AI: veja [Começar com um modelo ou um rascunho da IA](#começar-com-um-modelo-ou-um-rascunho-da-ia).
 
+Para seguir um link, clique nele: um cartão abaixo dele mostra para onde ele leva, e um clique no endereço o abre em uma nova aba. Ao lado do endereço, **Editar link** muda para onde ele leva e **Remover link** deixa suas palavras como texto simples. Ctrl+clique (⌘+clique em um Mac) ou um clique com o botão do meio abre um link na hora, assim como Alt+Enter (⌥↵ em um Mac) com o cursor dentro do link. Quem só pode ler o post-mortem abre um link com um clique.
+
 ### Escrever em conjunto
 
 Todos que estão com o post-mortem aberto podem escrevê-lo ao mesmo tempo: cada edição aparece para os outros enquanto é digitada, com o cursor e o nome de quem escreve. O cabeçalho do cartão mostra quem mais está com ele aberto, e se as suas edições foram guardadas: **Salvando…** e depois **Salvo**.

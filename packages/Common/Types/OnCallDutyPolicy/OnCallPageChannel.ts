@@ -14,13 +14,34 @@ import { CallOutcomeLine } from "./OnCallSentLine";
  * acknowledged, or it is the one they escalated the page from.
  *
  * The record's feed tells this story (OnCallFeedText): "On-call policy
- * Payments paged Nitin Kumar via push notification and email at Level 1 of
- * 3", "... paged Nitin Kumar again via phone call ...", "Nitin Kumar did
- * not answer the phone call ...", "Nitin Kumar acknowledged the page ...
- * via phone call". The run's Slack and Microsoft
- * Teams message says the same in its own short words: "Nitin: paged once ·
- * by SMS and email" (OnCallPolicyRunMessage). This file is the one list of
- * the channels both read, so a new channel is named everywhere at once.
+ * Payments is paging Nitin Kumar via push notification and email at Level 1
+ * of 3", "... could not page Nitin Kumar via email ...", "... is paging
+ * Nitin Kumar again via phone call ...", "Nitin Kumar did not answer the
+ * phone call ...", "Nitin Kumar acknowledged the page ... via phone call".
+ * The run's Slack and Microsoft Teams message says the same in its own
+ * short words: "Nitin: paged once · by SMS and email"
+ * (OnCallPolicyRunMessage). This file is the one list of the channels both
+ * read, so a new channel is named everywhere at once.
+ *
+ * A NOTIFICATION ON ITS WAY IS NOT ONE THAT WENT OUT (#13776). A
+ * notification is written "Sending" as it is handed to its sender, and
+ * only its provider's answer says whether it went out ("Sent") or not
+ * ("Error") - a second later, or minutes later. So what OneUptime knows of
+ * a page decides how it is told:
+ *
+ *   - where it says who a page reached - the step's Notified Via, Who Was
+ *     Told, the run's chat message, the owners a page reached
+ *     (OwnersReachedByAPage) - a notification counts once it went out
+ *     (isOnCallPageNotificationOut);
+ *   - the feed's entries are written as the notifications are handed to
+ *     their senders, before any provider answers, so they say the page is
+ *     under way - "is paging Nitin Kumar via SMS and email" - and name
+ *     every channel on its way too (isOnCallPageNotificationOutOrSending).
+ *     One that fails then says so in an entry of its own, which reads as
+ *     what became of the attempt, not as the feed taking back a page it
+ *     said had reached Nitin by email ("paged Nitin Kumar via SMS and
+ *     email", then "could not page Nitin Kumar via email", in the same
+ *     minute).
  */
 
 export enum OnCallPageChannel {
@@ -70,7 +91,7 @@ export interface OnCallPageChannelInfo {
   // The column of a notification that is set when it went out by it.
   field: keyof OnCallPageNotificationMethods;
   /*
-   * In a sentence of the record's feed, after "via": "paged Nitin via
+   * In a sentence of the record's feed, after "via": "is paging Nitin via
    * phone call", "acknowledged the page via push notification".
    */
   name: string;
@@ -156,26 +177,43 @@ export const ON_CALL_PAGE_CHANNELS: ReadonlyArray<OnCallPageChannelInfo> = [
 
 /*
  * The message a person's page is marked "Notification Sent" with when its
- * first notifications went out (UserOnCallLogService). It says nothing the
- * feed's sentence does not - who was paged, and now via what - so the feed
- * leaves it out (OnCallFeedText).
+ * first notifications were handed to their senders (UserOnCallLogService).
+ * It says nothing the feed's sentence does not - who is being paged, and
+ * via what - so the feed leaves it out (OnCallFeedText).
  */
 export const ON_CALL_PAGE_SENT_STATUS_MESSAGE: string = "Alert Sent";
 
 /*
- * Whether a notification went out - or is going out - to its person:
- * sending, sent, answered, or a call that rang and was not picked up. One
- * that failed or was skipped did not.
+ * Whether a notification went out to its person: its provider took it
+ * (Sent), the person answered it - acknowledged or escalated the page from
+ * it - or it is a call that rang and was not picked up. Not one still on
+ * its way (Sending): handed to its sender with no answer yet, it may still
+ * fail. Nor one that failed or was skipped. What a page reached, wherever
+ * OneUptime says so (see the header).
  */
 export function isOnCallPageNotificationOut(
   status: UserNotificationStatus | string | null | undefined,
 ): boolean {
   return (
-    status === UserNotificationStatus.Sending ||
     status === UserNotificationStatus.Sent ||
     status === UserNotificationStatus.Acknowledged ||
     status === UserNotificationStatus.PassedOn ||
     status === UserNotificationStatus.NotAnswered
+  );
+}
+
+/*
+ * Whether a notification went out, or is on its way to its person: handed
+ * to its sender, with no answer yet (Sending), or out
+ * (isOnCallPageNotificationOut). What the record's feed tells of as a page
+ * under way (see the header). One that failed or was skipped is neither.
+ */
+export function isOnCallPageNotificationOutOrSending(
+  status: UserNotificationStatus | string | null | undefined,
+): boolean {
+  return (
+    status === UserNotificationStatus.Sending ||
+    isOnCallPageNotificationOut(status)
   );
 }
 
@@ -242,8 +280,9 @@ export function sortOnCallPageChannels(
 /*
  * The channels an on-call step keeps of its page (its notificationChannels,
  * as the API hands it over): each channel known here once, in the list's
- * order. Null when it holds no list at all - a step written before steps
- * kept one - for a reader to show nothing, rather than that the page
+ * order: empty while none of the page's notifications has gone out, and
+ * when none did. Null when it holds no list at all - a step written before
+ * steps kept one - for a reader to show nothing, rather than that the page
  * reached nobody.
  */
 export function readOnCallPageChannels(
@@ -256,18 +295,17 @@ export function readOnCallPageChannels(
   return sortOnCallPageChannels(value as Array<OnCallPageChannel>);
 }
 
-/*
- * The channels a page went out to its person by: every notification of it
- * that went out (isOnCallPageNotificationOut), each channel once. One that
- * could not be sent is told of on its own, not counted here.
- */
-export function getOnCallPageChannelsOut(
+// The channels of the notifications whose status passes `isCounted`, each once.
+function getOnCallPageChannelsWhere(
   notifications: Array<OnCallPageNotification>,
+  isCounted: (
+    status: UserNotificationStatus | string | null | undefined,
+  ) => boolean,
 ): Array<OnCallPageChannel> {
   const channels: Array<OnCallPageChannel> = [];
 
   for (const notification of notifications) {
-    if (!isOnCallPageNotificationOut(notification.status)) {
+    if (!isCounted(notification.status)) {
       continue;
     }
 
@@ -275,6 +313,34 @@ export function getOnCallPageChannelsOut(
   }
 
   return sortOnCallPageChannels(channels);
+}
+
+/*
+ * The channels a page went out to its person by: every notification of it
+ * that went out (isOnCallPageNotificationOut), each channel once - the
+ * step's Notified Via. One still on its way joins once its provider takes
+ * it; one that could not be sent never does.
+ */
+export function getOnCallPageChannelsOut(
+  notifications: Array<OnCallPageNotification>,
+): Array<OnCallPageChannel> {
+  return getOnCallPageChannelsWhere(notifications, isOnCallPageNotificationOut);
+}
+
+/*
+ * The channels a page is paging its person by: every notification of it on
+ * its way or out (isOnCallPageNotificationOutOrSending), each channel once -
+ * what the page's own feed entry names, written as its notifications are
+ * handed to their senders ("is paging Nitin via SMS and email"). One that
+ * could not be sent is told of on its own, not counted here.
+ */
+export function getOnCallPageChannelsOutOrSending(
+  notifications: Array<OnCallPageNotification>,
+): Array<OnCallPageChannel> {
+  return getOnCallPageChannelsWhere(
+    notifications,
+    isOnCallPageNotificationOutOrSending,
+  );
 }
 
 // A moment of a notification, as a number to order by; 0 when it has none.
@@ -328,8 +394,10 @@ export function getOnCallPageAnsweredChannels(
  */
 export enum OnCallPageNotificationEvent {
   /*
-   * It went out after the page's own entry was written: a later rule of the
-   * person's own On-Call Rules ("call me after 10 minutes").
+   * It was handed to its sender after the page's own entry was written: a
+   * later rule of the person's own On-Call Rules ("call me after 10
+   * minutes"). Told of as it is handed over, so as a page under way ("is
+   * paging Nitin again via phone call"), as the page's own entry is.
    */
   SentLater = "SentLater",
   /*
@@ -350,9 +418,10 @@ export interface OnCallPageNotificationNews {
   // The channels it is news by: the ones the feed has not told of yet.
   channels: Array<OnCallPageChannel>;
   /*
-   * Sent later: another notification of the page reached the person before
-   * it, so it pages them "again". Not so when it is the first one to: their
-   * rules page later, or the first ones could not be sent.
+   * Sent later: the feed told of another notification of the page before
+   * it, on its way or out, so it pages them "again". Not so when it is the
+   * first one to be: their rules page later, or the first ones could not be
+   * sent.
    */
   isPagedBefore: boolean;
   /*
@@ -400,8 +469,9 @@ function isNotificationBefore(
 
 /*
  * The status a notification before this one had when the feed told of it
- * the way it tells of this one: one that went out, for one sent later; one
- * that failed, for a failure; one not answered, for a call not answered.
+ * the way it tells of this one: one on its way or out, for one sent later -
+ * the feed names a channel as the page is under way; one that failed, for
+ * a failure; one not answered, for a call not answered.
  */
 function isToldAs(
   event: OnCallPageNotificationEvent,
@@ -413,7 +483,7 @@ function isToldAs(
     case OnCallPageNotificationEvent.NotAnswered:
       return status === UserNotificationStatus.NotAnswered;
     default:
-      return isOnCallPageNotificationOut(status);
+      return isOnCallPageNotificationOutOrSending(status);
   }
 }
 
@@ -478,7 +548,7 @@ export function getOnCallPageNotificationNews(data: {
     isPagedBefore:
       isSentLater &&
       before.some((other: OnCallPageNotification) => {
-        return isOnCallPageNotificationOut(other.status);
+        return isOnCallPageNotificationOutOrSending(other.status);
       }),
   };
 }
