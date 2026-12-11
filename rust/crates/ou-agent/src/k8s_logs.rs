@@ -1,0 +1,1479 @@
+//! Native Kubernetes Log Tailer replacing `agents/KubernetesLogTailer`.
+//!
+//! - Config from env (`ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`/`ONEUPTIME_API_KEY`,
+//!   `CLUSTER_NAME`, `ONEUPTIME_LABELS`, `NAMESPACE_INCLUDE`, `NAMESPACE_EXCLUDE`,
+//!   `NODE_OS_INCLUDE`, `AGENT_NAMESPACE`, `AGENT_LABEL_SELECTOR`, `BATCH_MAX_RECORDS`,
+//!   `BATCH_MAX_MS`, `LOG_RECOMBINE_*`, `MIN_SEVERITY`, `SINCE_SECONDS_ON_START`)
+//! - Namespace glob filter (`*` -> `.*`), self-exclusion, `oneuptime.com/pod-logs: "false"`,
+//!   node OS filter, and `service.name` derivation stripping ReplicaSet `-[a-f0-9]{6,10}$`
+//! - RFC3339Nano timestamp splitting, 256 KiB line cap, multiline recombination (`^[^\s})\]]`),
+//!   all 19 ordered severity regex readers + OTel 1..24 + `MIN_SEVERITY` filter
+//! - OTLP-HTTP JSON payload builder under scope `"oneuptime.kubernetes-log-tailer"`
+
+use crate::config::{parse_csv_list, parse_key_value_labels, resolve_ingestion_key, ConfigError};
+use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
+use crate::severity::{
+    derive_severity, parse_min_severity, should_drop_by_min_severity, DerivedSeverity,
+    LogStreamKind, MultilineRecombiner, DEFAULT_RECOMBINE_MAX_BYTES,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
+use regex_automata::meta::Regex;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::sync::LazyLock;
+use std::time::Duration;
+use tokio::sync::watch;
+use tracing::warn;
+
+/// Pod annotation opting a pod out of log collection (`"false"` exact match).
+pub const POD_LOGS_OPT_OUT_ANNOTATION: &str = "oneuptime.com/pod-logs";
+
+/// Minimum hard cap on a single unterminated log line (256 KiB).
+pub const MIN_MAX_LINE_BYTES: usize = 256 * 1024;
+
+/// OTLP instrumentation scope name matching `agents/KubernetesLogTailer/OTLPBatcher.ts`.
+pub const K8S_LOG_TAILER_SCOPE: &str = "oneuptime.kubernetes-log-tailer";
+
+static REPLICASET_SUFFIX_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"-[a-f0-9]{6,10}$").ok());
+
+/// Configuration for the Kubernetes Log Tailer loaded from environment variables.
+#[derive(Debug, Clone)]
+pub struct K8sLogsConfig {
+    /// Root OneUptime URL (without trailing slash).
+    pub oneuptime_url: String,
+    /// Telemetry ingestion key (`ONEUPTIME_INGESTION_KEY` or legacy `ONEUPTIME_API_KEY`).
+    pub ingestion_key: String,
+    /// Kubernetes cluster name (`CLUSTER_NAME`).
+    pub cluster_name: String,
+    /// Project labels promoted to `oneuptime.label.<k>`.
+    pub oneuptime_labels: BTreeMap<String, String>,
+    /// Namespace glob include list (empty = all).
+    pub namespace_include: Vec<String>,
+    /// Namespace glob exclude list (default: `["kube-system"]`).
+    pub namespace_exclude: Vec<String>,
+    /// Lowercased `kubernetes.io/os` allowlist (empty = all).
+    pub node_os_include: Vec<String>,
+    /// Optional agent namespace for self-exclusion.
+    pub agent_namespace: String,
+    /// Agent pod label selector for self-exclusion (default `"app.kubernetes.io/part-of=oneuptime"`).
+    pub agent_label_selector: String,
+    /// Max records per OTLP batch (default 500).
+    pub batch_max_records: usize,
+    /// Max batch flush interval in ms (default 5000).
+    pub batch_max_ms: u64,
+    /// Whether multiline recombination is enabled (default `true`).
+    pub recombine_enabled: bool,
+    /// Multiline silence flush period in ms (default 5000).
+    pub recombine_flush_ms: u64,
+    /// Maximum combined multiline record size in bytes (default 1 MiB).
+    pub recombine_max_bytes: usize,
+    /// Canonical minimum severity number (`0` = keep all).
+    pub min_severity: u8,
+    /// `sinceSeconds` sent on initial container stream open (default 10).
+    pub since_seconds_on_start: u64,
+    /// Optional Kubernetes API base URL override (defaults to in-cluster `KUBERNETES_SERVICE_HOST:PORT`).
+    pub kubernetes_api_url: Option<String>,
+    /// Path to ServiceAccount bearer token.
+    pub kubernetes_token_path: String,
+}
+
+impl K8sLogsConfig {
+    /// Parses `K8sLogsConfig` from `EnvSource`.
+    pub fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
+        let oneuptime_url = env
+            .get_non_empty("ONEUPTIME_URL")
+            .ok_or_else(|| ConfigError::MissingRequired("ONEUPTIME_URL".to_string()))?
+            .trim_end_matches('/')
+            .to_string();
+        let ingestion_key = resolve_ingestion_key(env).ok_or_else(|| {
+            ConfigError::MissingRequired(
+                "ONEUPTIME_INGESTION_KEY (or legacy ONEUPTIME_API_KEY)".to_string(),
+            )
+        })?;
+        let cluster_name = env
+            .get_non_empty("CLUSTER_NAME")
+            .ok_or_else(|| ConfigError::MissingRequired("CLUSTER_NAME".to_string()))?;
+        let oneuptime_labels = env
+            .get_non_empty("ONEUPTIME_LABELS")
+            .map(|s| parse_key_value_labels(&s))
+            .unwrap_or_default();
+        let namespace_include = env
+            .get_non_empty("NAMESPACE_INCLUDE")
+            .map(|s| parse_csv_list(&s))
+            .unwrap_or_default();
+        let namespace_exclude = match env.get("NAMESPACE_EXCLUDE") {
+            Some(raw) => parse_csv_list(raw),
+            None => vec!["kube-system".to_string()],
+        };
+        let node_os_include = env
+            .get_non_empty("NODE_OS_INCLUDE")
+            .map(|s| {
+                parse_csv_list(&s)
+                    .into_iter()
+                    .map(|x| x.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let agent_namespace = env.get_non_empty("AGENT_NAMESPACE").unwrap_or_default();
+        let agent_label_selector = env
+            .get_non_empty("AGENT_LABEL_SELECTOR")
+            .unwrap_or_else(|| "app.kubernetes.io/part-of=oneuptime".to_string());
+        let batch_max_records = parse_usize_env(env, "BATCH_MAX_RECORDS", 500);
+        let batch_max_ms = parse_u64_env(env, "BATCH_MAX_MS", 5000);
+        let recombine_enabled = env
+            .get_non_empty("LOG_RECOMBINE_ENABLED")
+            .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+        let recombine_flush_ms = parse_u64_env(env, "LOG_RECOMBINE_FLUSH_MS", 5000);
+        let recombine_max_bytes =
+            parse_usize_env(env, "LOG_RECOMBINE_MAX_BYTES", DEFAULT_RECOMBINE_MAX_BYTES);
+        let min_severity = env
+            .get_non_empty("MIN_SEVERITY")
+            .map_or(0, |v| parse_min_severity(&v));
+        let since_seconds_on_start = parse_u64_env(env, "SINCE_SECONDS_ON_START", 10);
+        let kubernetes_api_url = env
+            .get_non_empty("KUBERNETES_API_URL")
+            .map(|u| u.trim_end_matches('/').to_string());
+        let kubernetes_token_path = env
+            .get_non_empty("KUBERNETES_TOKEN_PATH")
+            .unwrap_or_else(|| "/var/run/secrets/kubernetes.io/serviceaccount/token".to_string());
+
+        Ok(Self {
+            oneuptime_url,
+            ingestion_key,
+            cluster_name,
+            oneuptime_labels,
+            namespace_include,
+            namespace_exclude,
+            node_os_include,
+            agent_namespace,
+            agent_label_selector,
+            batch_max_records,
+            batch_max_ms,
+            recombine_enabled,
+            recombine_flush_ms,
+            recombine_max_bytes,
+            min_severity,
+            since_seconds_on_start,
+            kubernetes_api_url,
+            kubernetes_token_path,
+        })
+    }
+
+    /// Hard single-line byte cap (`max(recombine_max_bytes, 256 KiB)`).
+    pub fn max_line_bytes(&self) -> usize {
+        self.recombine_max_bytes.max(MIN_MAX_LINE_BYTES)
+    }
+}
+
+fn parse_usize_env(env: &EnvSource, key: &str, default: usize) -> usize {
+    env.get_non_empty(key)
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
+fn parse_u64_env(env: &EnvSource, key: &str, default: u64) -> u64 {
+    env.get_non_empty(key)
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
+// ============================================================================
+// Filters & Pod Metadata Helpers
+// ============================================================================
+
+fn escape_regex_literal(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for ch in segment.chars() {
+        if matches!(
+            ch,
+            '\\' | '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Compiles a namespace glob pattern (`*` -> `.*`, anchored `^(?:...)$`).
+pub fn compile_namespace_glob(pattern: &str) -> Option<Regex> {
+    let source = pattern
+        .split('*')
+        .map(escape_regex_literal)
+        .collect::<Vec<_>>()
+        .join(".*");
+    Regex::new(&format!("^(?:{source})$")).ok()
+}
+
+/// Namespace include/exclude glob filter matching `NamespaceFilter.ts`.
+pub struct NamespaceFilter {
+    include: Vec<Regex>,
+    exclude: Vec<Regex>,
+}
+
+impl std::fmt::Debug for NamespaceFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NamespaceFilter")
+            .field("include_count", &self.include.len())
+            .field("exclude_count", &self.exclude.len())
+            .finish()
+    }
+}
+
+impl NamespaceFilter {
+    /// Creates a new filter from include and exclude glob lists.
+    pub fn new(include_patterns: &[String], exclude_patterns: &[String]) -> Self {
+        Self {
+            include: include_patterns
+                .iter()
+                .filter_map(|p| compile_namespace_glob(p))
+                .collect(),
+            exclude: exclude_patterns
+                .iter()
+                .filter_map(|p| compile_namespace_glob(p))
+                .collect(),
+        }
+    }
+
+    /// Returns `true` when `namespace` passes include (if non-empty) and does not match exclude.
+    pub fn is_allowed(&self, namespace: &str) -> bool {
+        if !self.include.is_empty() && !self.include.iter().any(|re| re.is_match(namespace)) {
+            return false;
+        }
+        !self.exclude.iter().any(|re| re.is_match(namespace))
+    }
+}
+
+/// Minimal Kubernetes Pod metadata model used for filtering & OTLP attribution.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct K8sOwnerReference {
+    /// Owner kind (`ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`).
+    #[serde(default)]
+    pub kind: String,
+    /// Owner name.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Minimal Kubernetes Pod representation parsed from `/api/v1/pods`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct K8sPodSummary {
+    /// Namespace name.
+    pub namespace: String,
+    /// Pod name.
+    pub pod_name: String,
+    /// Pod UID.
+    pub pod_uid: String,
+    /// Scheduled node name (empty if unscheduled).
+    #[serde(default)]
+    pub node_name: String,
+    /// Pod labels.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// Pod annotations.
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+    /// Owner references.
+    #[serde(default)]
+    pub owner_references: Vec<K8sOwnerReference>,
+    /// Started/running/terminated container names ready to tail.
+    #[serde(default)]
+    pub active_containers: Vec<String>,
+}
+
+/// Returns `true` when the pod carries `oneuptime.com/pod-logs: "false"`.
+pub fn is_pod_logs_opted_out(pod: &K8sPodSummary) -> bool {
+    pod.annotations
+        .get(POD_LOGS_OPT_OUT_ANNOTATION)
+        .is_some_and(|v| v == "false")
+}
+
+/// Returns `true` when the pod matches the agent's own namespace & label selector
+/// (excluded so the tailer never ingests its own logs in a feedback loop).
+pub fn matches_agent_selector(pod: &K8sPodSummary, agent_namespace: &str, selector: &str) -> bool {
+    if !agent_namespace.is_empty() && pod.namespace != agent_namespace {
+        return false;
+    }
+    let pairs: Vec<&str> = selector
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if pairs.is_empty() {
+        return false;
+    }
+    for pair in pairs {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k.is_empty() || pod.labels.get(k).map(String::as_str) != Some(v) {
+                return false;
+            }
+        } else if !pod.labels.contains_key(pair) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Derives `service.name` from pod `ownerReferences` (stripping ReplicaSet
+/// `-[a-f0-9]{6,10}$` suffix), falling back to `app.kubernetes.io/name`, `app`,
+/// and finally `pod.pod_name`.
+pub fn derive_service_name(pod: &K8sPodSummary) -> String {
+    for owner in &pod.owner_references {
+        if owner.kind == "ReplicaSet" && !owner.name.is_empty() {
+            if let Some(re) = REPLICASET_SUFFIX_RE.as_ref() {
+                if let Some(m) = re.find(owner.name.as_bytes()) {
+                    return owner.name[..m.start()].to_string();
+                }
+            }
+            return owner.name.clone();
+        }
+        if matches!(
+            owner.kind.as_str(),
+            "StatefulSet" | "DaemonSet" | "Job" | "CronJob"
+        ) {
+            return if owner.name.is_empty() {
+                pod.pod_name.clone()
+            } else {
+                owner.name.clone()
+            };
+        }
+    }
+    pod.labels
+        .get("app.kubernetes.io/name")
+        .or_else(|| pod.labels.get("app"))
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| pod.pod_name.clone())
+}
+
+/// Node OS filter verdict (`allowed`, `denied`, `unknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeOsVerdict {
+    /// Node OS is allowed (or filter inactive).
+    Allowed,
+    /// Node OS is excluded.
+    Denied,
+    /// Node OS not yet cached.
+    Unknown,
+}
+
+/// Caches `nodeName -> kubernetes.io/os` lookups and enforces `NODE_OS_INCLUDE`.
+#[derive(Debug, Default)]
+pub struct NodeOsFilter {
+    allowed: HashSet<String>,
+    cache: HashMap<String, String>,
+}
+
+impl NodeOsFilter {
+    /// Creates a `NodeOsFilter` from lowercased OS names (empty = allow all).
+    pub fn new(include: &[String]) -> Self {
+        Self {
+            allowed: include.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` when at least one OS restriction is configured.
+    pub fn is_active(&self) -> bool {
+        !self.allowed.is_empty()
+    }
+
+    /// Records the `kubernetes.io/os` label for `node_name`.
+    pub fn record_node_os(&mut self, node_name: impl Into<String>, os: &str) {
+        self.cache
+            .insert(node_name.into(), os.trim().to_ascii_lowercase());
+    }
+
+    /// Evaluates whether pods on `node_name` should be tailed.
+    pub fn lookup(&self, node_name: &str) -> NodeOsVerdict {
+        if !self.is_active() {
+            return NodeOsVerdict::Allowed;
+        }
+        match self.cache.get(node_name) {
+            None => NodeOsVerdict::Unknown,
+            Some(os) if self.allowed.contains(os) => NodeOsVerdict::Allowed,
+            Some(_) => NodeOsVerdict::Denied,
+        }
+    }
+}
+
+// ============================================================================
+// Line Splitting (256 KiB cap), RFC3339Nano Timestamp Parsing & OTLP Builder
+// ============================================================================
+
+/// Splits an incoming Kubernetes pod log line (`<RFC3339Nano> <body>`) into
+/// `(timestamp_unix_nanos, body)`, preserving sub-millisecond nanoseconds.
+pub fn split_k8s_timestamp_line(line: &str, fallback_now_nanos: u128) -> (String, String) {
+    if let Some((ts_token, body)) = line.split_once(' ') {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(ts_token) {
+            if let Some(nanos) = dt.timestamp_nanos_opt() {
+                return (nanos.max(0).to_string(), body.to_string());
+            }
+        }
+    }
+    (fallback_now_nanos.to_string(), line.to_string())
+}
+
+/// Bounded streaming chunk-to-line splitter enforcing `max_line_bytes` (min 256 KiB).
+///
+/// Unterminated lines longer than `max_line_bytes` emit their bounded UTF-8 prefix
+/// and discard the remainder until the next `\n`.
+#[derive(Debug)]
+pub struct BoundedLineSplitter {
+    max_line_bytes: usize,
+    carry: String,
+    dropping_until_newline: bool,
+}
+
+impl BoundedLineSplitter {
+    /// Creates a new line splitter with cap `max(max_line_bytes, 256 KiB)`.
+    pub fn new(max_line_bytes: usize) -> Self {
+        Self {
+            max_line_bytes: max_line_bytes.max(MIN_MAX_LINE_BYTES),
+            carry: String::new(),
+            dropping_until_newline: false,
+        }
+    }
+
+    /// Creates a splitter with an explicit exact cap (useful for deterministic tests).
+    pub fn with_exact_cap(max_line_bytes: usize) -> Self {
+        Self {
+            max_line_bytes: max_line_bytes.max(1),
+            carry: String::new(),
+            dropping_until_newline: false,
+        }
+    }
+
+    /// Feeds a UTF-8 chunk and returns all complete (or cap-truncated) lines.
+    pub fn push_chunk(&mut self, chunk: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut remainder = chunk;
+        if self.dropping_until_newline {
+            let Some(idx) = remainder.find('\n') else {
+                return out;
+            };
+            self.dropping_until_newline = false;
+            remainder = &remainder[idx + 1..];
+        }
+        let mut combined = String::with_capacity(self.carry.len() + remainder.len());
+        combined.push_str(&self.carry);
+        combined.push_str(remainder);
+        self.carry.clear();
+
+        let mut parts: Vec<&str> = combined.split('\n').collect();
+        let tail = parts.pop().unwrap_or("");
+        for line in parts {
+            let trimmed = line.strip_suffix('\r').unwrap_or(line);
+            if trimmed.is_empty() {
+                continue;
+            }
+            out.push(truncate_str_bytes(trimmed, self.max_line_bytes).to_string());
+        }
+        if tail.len() > self.max_line_bytes {
+            out.push(truncate_str_bytes(tail, self.max_line_bytes).to_string());
+            self.dropping_until_newline = true;
+        } else {
+            self.carry.push_str(tail);
+        }
+        out
+    }
+
+    /// Flushes any remaining trailing partial line on EOF.
+    pub fn finish(&mut self) -> Option<String> {
+        self.dropping_until_newline = false;
+        if self.carry.is_empty() {
+            return None;
+        }
+        let line = std::mem::take(&mut self.carry);
+        let trimmed = line.strip_suffix('\r').unwrap_or(&line);
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+}
+
+fn truncate_str_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// One Kubernetes pod log record ready for `MIN_SEVERITY` filtering and OTLP batching.
+#[derive(Debug, Clone)]
+pub struct K8sLogEntry {
+    /// Timestamp in Unix nanoseconds string.
+    pub timestamp_nanos: String,
+    /// Log body text (possibly multiline-recombined).
+    pub body: String,
+    /// Stream (`stdout` / `stderr`).
+    pub stream: LogStreamKind,
+    /// Pod namespace.
+    pub namespace: String,
+    /// Pod name.
+    pub pod_name: String,
+    /// Pod UID.
+    pub pod_uid: String,
+    /// Container name.
+    pub container_name: String,
+    /// Node name (omitted if empty).
+    pub node_name: String,
+    /// Derived `service.name`.
+    pub service_name: String,
+    /// Pod labels (`k8s.pod.label.*`).
+    pub labels: BTreeMap<String, String>,
+    /// Cached derived severity.
+    pub severity: Option<DerivedSeverity>,
+}
+
+/// Filters entries against `min_severity` (dropping ONLY `parsed == true && number < min_severity`)
+/// and groups remaining entries into the exact OTLP-HTTP JSON `resourceLogs` payload under
+/// scope `"oneuptime.kubernetes-log-tailer"`.
+pub fn build_k8s_otlp_logs_payload(
+    cluster_name: &str,
+    oneuptime_labels: &BTreeMap<String, String>,
+    min_severity: u8,
+    entries: Vec<K8sLogEntry>,
+) -> (Value, usize) {
+    let mut groups: BTreeMap<String, (Vec<Value>, Vec<Value>)> = BTreeMap::new();
+    let mut kept = 0usize;
+
+    for entry in entries {
+        let severity = entry
+            .severity
+            .unwrap_or_else(|| derive_severity(&entry.body, entry.stream));
+        if should_drop_by_min_severity(&severity, min_severity) {
+            continue;
+        }
+        kept += 1;
+        let key = format!(
+            "{}|{}|{}",
+            entry.namespace, entry.pod_name, entry.container_name
+        );
+        let (_, records) = groups.entry(key).or_insert_with(|| {
+            let mut attrs = vec![
+                kv("k8s.cluster.name", cluster_name),
+                kv("k8s.namespace.name", &entry.namespace),
+                kv("k8s.pod.name", &entry.pod_name),
+                kv("k8s.pod.uid", &entry.pod_uid),
+                kv("k8s.container.name", &entry.container_name),
+                kv("service.name", &entry.service_name),
+            ];
+            if !entry.node_name.is_empty() {
+                attrs.push(kv("k8s.node.name", &entry.node_name));
+            }
+            for (lk, lv) in &entry.labels {
+                attrs.push(kv(&format!("k8s.pod.label.{lk}"), lv));
+            }
+            for (lk, lv) in oneuptime_labels {
+                attrs.push(kv(&format!("oneuptime.label.{lk}"), lv));
+            }
+            (attrs, Vec::new())
+        });
+        records.push(json!({
+            "timeUnixNano": entry.timestamp_nanos,
+            "observedTimeUnixNano": entry.timestamp_nanos,
+            "severityNumber": severity.number,
+            "severityText": severity.text,
+            "body": { "stringValue": entry.body },
+            "attributes": [kv("log.iostream", entry.stream.as_str())],
+        }));
+    }
+
+    let resource_logs: Vec<Value> = groups
+        .into_values()
+        .map(|(attrs, records)| {
+            json!({
+                "resource": { "attributes": attrs },
+                "scopeLogs": [{
+                    "scope": { "name": K8S_LOG_TAILER_SCOPE },
+                    "logRecords": records,
+                }]
+            })
+        })
+        .collect();
+
+    (json!({ "resourceLogs": resource_logs }), kept)
+}
+
+fn kv(key: &str, value: &str) -> Value {
+    json!({ "key": key, "value": { "stringValue": value } })
+}
+
+/// Parses a Kubernetes `/api/v1/pods` JSON list into [`K8sPodSummary`] records.
+pub fn parse_k8s_pod_list(raw: &Value) -> Vec<K8sPodSummary> {
+    let Some(items) = raw.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut pods = Vec::with_capacity(items.len());
+    for item in items {
+        let ns = str_ptr(item, "/metadata/namespace");
+        let name = str_ptr(item, "/metadata/name");
+        let uid = str_ptr(item, "/metadata/uid");
+        if ns.is_empty() || name.is_empty() || uid.is_empty() {
+            continue;
+        }
+        let labels = map_ptr(item, "/metadata/labels");
+        let annotations = map_ptr(item, "/metadata/annotations");
+        let owners: Vec<K8sOwnerReference> = item
+            .pointer("/metadata/ownerReferences")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|o| K8sOwnerReference {
+                        kind: str_ptr(o, "/kind").to_string(),
+                        name: str_ptr(o, "/name").to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut active = Vec::new();
+        for status_path in [
+            "/status/containerStatuses",
+            "/status/initContainerStatuses",
+            "/status/ephemeralContainerStatuses",
+        ] {
+            if let Some(statuses) = item.pointer(status_path).and_then(Value::as_array) {
+                for st in statuses {
+                    let cname = str_ptr(st, "/name");
+                    if cname.is_empty() {
+                        continue;
+                    }
+                    let started = st.get("started").and_then(Value::as_bool) == Some(true);
+                    let running = st.pointer("/state/running").is_some_and(|v| !v.is_null());
+                    let terminated = st
+                        .pointer("/state/terminated")
+                        .is_some_and(|v| !v.is_null());
+                    if started || running || terminated {
+                        active.push(cname.to_string());
+                    }
+                }
+            }
+        }
+        pods.push(K8sPodSummary {
+            namespace: ns.to_string(),
+            pod_name: name.to_string(),
+            pod_uid: uid.to_string(),
+            node_name: str_ptr(item, "/spec/nodeName").to_string(),
+            labels,
+            annotations,
+            owner_references: owners,
+            active_containers: active,
+        });
+    }
+    pods
+}
+
+fn str_ptr<'a>(v: &'a Value, ptr: &str) -> &'a str {
+    v.pointer(ptr).and_then(Value::as_str).unwrap_or("")
+}
+
+fn map_ptr(v: &Value, ptr: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(obj) = v.pointer(ptr).and_then(Value::as_object) {
+        for (k, val) in obj {
+            if let Some(s) = val.as_str() {
+                out.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Native Kubernetes Log Tailer collector (`--collector=k8s-logs`).
+#[derive(Debug)]
+pub struct K8sLogsCollector {
+    poll_interval: Duration,
+}
+
+impl Default for K8sLogsCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl K8sLogsCollector {
+    /// Creates a `K8sLogsCollector` with default 5s poll cadence.
+    pub fn new() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(5),
+        }
+    }
+
+    /// Overrides the polling interval (for tests).
+    pub fn with_interval(mut self, interval: Duration) -> Self {
+        self.poll_interval = interval;
+        self
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn poll_once(
+        &self,
+        k8s_http: &Client,
+        api_base: &str,
+        bearer: Option<&str>,
+        cfg: &K8sLogsConfig,
+        ns_filter: &NamespaceFilter,
+        os_filter: &mut NodeOsFilter,
+        ctx: &CollectorContext,
+    ) -> AgentResult<usize> {
+        let mut req = k8s_http.get(format!("{api_base}/api/v1/pods"));
+        if let Some(tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let pods_val: Value = req
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(format!("k8s list pods failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| AgentError::Http(format!("k8s pods json failed: {e}")))?;
+
+        let pods = parse_k8s_pod_list(&pods_val);
+        let mut entries = Vec::new();
+        let mut streams = 0usize;
+
+        for pod in pods {
+            if !ns_filter.is_allowed(&pod.namespace)
+                || matches_agent_selector(&pod, &cfg.agent_namespace, &cfg.agent_label_selector)
+                || is_pod_logs_opted_out(&pod)
+            {
+                continue;
+            }
+            if os_filter.is_active() {
+                if pod.node_name.is_empty() {
+                    continue;
+                }
+                if os_filter.lookup(&pod.node_name) == NodeOsVerdict::Unknown {
+                    let mut nreq =
+                        k8s_http.get(format!("{api_base}/api/v1/nodes/{}", pod.node_name));
+                    if let Some(tok) = bearer {
+                        nreq = nreq.bearer_auth(tok);
+                    }
+                    if let Ok(resp) = nreq.send().await {
+                        if let Ok(node_val) = resp.json::<Value>().await {
+                            let os = node_val
+                                .pointer("/metadata/labels/kubernetes.io~1os")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            os_filter.record_node_os(pod.node_name.clone(), os);
+                        }
+                    }
+                }
+                if os_filter.lookup(&pod.node_name) != NodeOsVerdict::Allowed {
+                    continue;
+                }
+            }
+
+            let service_name = derive_service_name(&pod);
+            for container in &pod.active_containers {
+                streams += 1;
+                let log_url = format!(
+                    "{api_base}/api/v1/namespaces/{}/pods/{}/log?container={container}&timestamps=true&sinceSeconds={}",
+                    pod.namespace, pod.pod_name, cfg.since_seconds_on_start
+                );
+                let mut lreq = k8s_http.get(&log_url);
+                if let Some(tok) = bearer {
+                    lreq = lreq.bearer_auth(tok);
+                }
+                let Ok(resp) = lreq.send().await else {
+                    continue;
+                };
+                if !resp.status().is_success() {
+                    continue;
+                }
+                let Ok(text) = resp.text().await else {
+                    continue;
+                };
+                let mut splitter = BoundedLineSplitter::new(cfg.max_line_bytes());
+                let mut lines = splitter.push_chunk(&text);
+                if let Some(tail) = splitter.finish() {
+                    lines.push(tail);
+                }
+                let mut rec =
+                    MultilineRecombiner::new(cfg.recombine_enabled, cfg.recombine_max_bytes);
+                let now_nanos =
+                    u128::try_from(Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0))
+                        .unwrap_or(0);
+                for raw_line in lines {
+                    let (ts, body) = split_k8s_timestamp_line(&raw_line, now_nanos);
+                    if let Some((merged_body, merged_ts)) = rec.push(body, ts) {
+                        entries.push(K8sLogEntry {
+                            timestamp_nanos: merged_ts,
+                            body: merged_body,
+                            stream: LogStreamKind::Stdout,
+                            namespace: pod.namespace.clone(),
+                            pod_name: pod.pod_name.clone(),
+                            pod_uid: pod.pod_uid.clone(),
+                            container_name: container.clone(),
+                            node_name: pod.node_name.clone(),
+                            service_name: service_name.clone(),
+                            labels: pod.labels.clone(),
+                            severity: None,
+                        });
+                    }
+                }
+                if let Some((merged_body, merged_ts)) = rec.flush() {
+                    entries.push(K8sLogEntry {
+                        timestamp_nanos: merged_ts,
+                        body: merged_body,
+                        stream: LogStreamKind::Stdout,
+                        namespace: pod.namespace.clone(),
+                        pod_name: pod.pod_name.clone(),
+                        pod_uid: pod.pod_uid.clone(),
+                        container_name: container.clone(),
+                        node_name: pod.node_name.clone(),
+                        service_name: service_name.clone(),
+                        labels: pod.labels.clone(),
+                        severity: None,
+                    });
+                }
+            }
+        }
+
+        ctx.health.set_active_streams(streams);
+        if entries.is_empty() {
+            return Ok(0);
+        }
+
+        let mut total_shipped = 0usize;
+        for chunk in entries.chunks(cfg.batch_max_records.max(1)) {
+            let (payload, kept) = build_k8s_otlp_logs_payload(
+                &cfg.cluster_name,
+                &cfg.oneuptime_labels,
+                cfg.min_severity,
+                chunk.to_vec(),
+            );
+            if kept > 0 {
+                ctx.otlp.export_logs(&payload, kept as u64).await?;
+                total_shipped += kept;
+            }
+        }
+        Ok(total_shipped)
+    }
+}
+
+#[async_trait]
+impl Collector for K8sLogsCollector {
+    fn name(&self) -> &'static str {
+        "k8s-logs"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> AgentResult<()> {
+        let cfg = K8sLogsConfig::from_env(&ctx.env)?;
+        let api_base = cfg.kubernetes_api_url.clone().or_else(|| {
+            let host = ctx.env.get_non_empty("KUBERNETES_SERVICE_HOST")?;
+            let port = ctx.env.get_non_empty("KUBERNETES_SERVICE_PORT")?;
+            let formatted_host = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]")
+            } else {
+                host
+            };
+            Some(format!("https://{formatted_host}:{port}"))
+        });
+        let Some(api_base) = api_base else {
+            return Err(AgentError::Config(ConfigError::MissingRequired(
+                "KUBERNETES_API_URL or KUBERNETES_SERVICE_HOST/PORT".to_string(),
+            )));
+        };
+        let bearer = fs::read_to_string(&cfg.kubernetes_token_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let k8s_http = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .danger_accept_invalid_certs(api_base.starts_with("https://"))
+            .build()
+            .map_err(|e| AgentError::Http(format!("failed to build k8s client: {e}")))?;
+
+        let ns_filter = NamespaceFilter::new(&cfg.namespace_include, &cfg.namespace_exclude);
+        let mut os_filter = NodeOsFilter::new(&cfg.node_os_include);
+        let mut tick = tokio::time::interval(self.poll_interval);
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    if let Err(err) = self.poll_once(
+                        &k8s_http,
+                        &api_base,
+                        bearer.as_deref(),
+                        &cfg,
+                        &ns_filter,
+                        &mut os_filter,
+                        &ctx,
+                    ).await {
+                        ctx.health.set_last_export_error(Some(err.to_string()));
+                        warn!(error = %err, "k8s-logs poll iteration failed");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AgentRuntimeConfig, CollectorKind};
+    use crate::framework::build_http_client;
+    use crate::health::HealthState;
+    use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use flate2::read::GzDecoder;
+    use parking_lot::Mutex;
+    use std::io::Read;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn namespace_glob_opt_out_self_exclusion_and_service_name_work() {
+        let nf = NamespaceFilter::new(
+            &["prod-*".to_string(), "payments".to_string()],
+            &["prod-canary".to_string(), "kube-system".to_string()],
+        );
+        assert!(nf.is_allowed("prod-api"));
+        assert!(nf.is_allowed("payments"));
+        assert!(!nf.is_allowed("prod-canary"));
+        assert!(!nf.is_allowed("staging"));
+        assert!(!nf.is_allowed("kube-system"));
+        assert!(format!("{nf:?}").contains("NamespaceFilter"));
+
+        let mut pod = K8sPodSummary {
+            namespace: "oneuptime".to_string(),
+            pod_name: "checkout-7f9b8c7d6e-abc12".to_string(),
+            pod_uid: "uid-1".to_string(),
+            node_name: "node-win-1".to_string(),
+            labels: BTreeMap::from([
+                (
+                    "app.kubernetes.io/part-of".to_string(),
+                    "oneuptime".to_string(),
+                ),
+                ("app".to_string(), "checkout-lbl".to_string()),
+            ]),
+            annotations: BTreeMap::from([(
+                POD_LOGS_OPT_OUT_ANNOTATION.to_string(),
+                "false".to_string(),
+            )]),
+            owner_references: vec![K8sOwnerReference {
+                kind: "ReplicaSet".to_string(),
+                name: "checkout-7f9b8c7d6e".to_string(),
+            }],
+            active_containers: vec!["web".to_string()],
+        };
+        assert!(is_pod_logs_opted_out(&pod));
+        assert!(matches_agent_selector(
+            &pod,
+            "oneuptime",
+            "app.kubernetes.io/part-of=oneuptime"
+        ));
+        assert!(!matches_agent_selector(
+            &pod,
+            "other-ns",
+            "app.kubernetes.io/part-of=oneuptime"
+        ));
+        assert_eq!(derive_service_name(&pod), "checkout");
+
+        pod.owner_references = vec![K8sOwnerReference {
+            kind: "StatefulSet".to_string(),
+            name: "postgres".to_string(),
+        }];
+        assert_eq!(derive_service_name(&pod), "postgres");
+
+        pod.owner_references.clear();
+        assert_eq!(derive_service_name(&pod), "checkout-lbl");
+
+        let mut os_filter = NodeOsFilter::new(&["windows".to_string()]);
+        assert!(os_filter.is_active());
+        assert_eq!(os_filter.lookup("node-win-1"), NodeOsVerdict::Unknown);
+        os_filter.record_node_os("node-win-1", "Windows");
+        os_filter.record_node_os("node-lin-1", "linux");
+        assert_eq!(os_filter.lookup("node-win-1"), NodeOsVerdict::Allowed);
+        assert_eq!(os_filter.lookup("node-lin-1"), NodeOsVerdict::Denied);
+    }
+
+    #[test]
+    fn timestamp_splitting_line_cap_and_otlp_payload_filtering_work() {
+        let (ts, body) = split_k8s_timestamp_line("2026-04-22T10:12:33.123456789Z Hello world", 99);
+        assert_eq!(body, "Hello world");
+        assert!(ts.ends_with("123456789"));
+
+        let (ts_fb, body_fb) = split_k8s_timestamp_line("no-timestamp-line", 42);
+        assert_eq!(ts_fb, "42");
+        assert_eq!(body_fb, "no-timestamp-line");
+
+        let mut splitter = BoundedLineSplitter::with_exact_cap(8);
+        assert_eq!(splitter.push_chunk("123456789012345"), vec!["12345678"]);
+        assert!(splitter.push_chunk("still-dropped").is_empty());
+        assert_eq!(splitter.push_chunk("discard\nnext\npar"), vec!["next"]);
+        assert_eq!(splitter.finish().as_deref(), Some("par"));
+
+        let labels = BTreeMap::from([("env".to_string(), "prod".to_string())]);
+        let entries = vec![
+            K8sLogEntry {
+                timestamp_nanos: "100".to_string(),
+                body: "[INFO] drop me under WARN".to_string(),
+                stream: LogStreamKind::Stdout,
+                namespace: "default".to_string(),
+                pod_name: "api-1".to_string(),
+                pod_uid: "u1".to_string(),
+                container_name: "api".to_string(),
+                node_name: "n1".to_string(),
+                service_name: "api".to_string(),
+                labels: BTreeMap::from([("tier".to_string(), "backend".to_string())]),
+                severity: None,
+            },
+            K8sLogEntry {
+                timestamp_nanos: "200".to_string(),
+                body: "unparsed prose stays under WARN".to_string(),
+                stream: LogStreamKind::Stdout,
+                namespace: "default".to_string(),
+                pod_name: "api-1".to_string(),
+                pod_uid: "u1".to_string(),
+                container_name: "api".to_string(),
+                node_name: "n1".to_string(),
+                service_name: "api".to_string(),
+                labels: BTreeMap::from([("tier".to_string(), "backend".to_string())]),
+                severity: None,
+            },
+            K8sLogEntry {
+                timestamp_nanos: "300".to_string(),
+                body: "[ERROR] keep me".to_string(),
+                stream: LogStreamKind::Stdout,
+                namespace: "default".to_string(),
+                pod_name: "api-1".to_string(),
+                pod_uid: "u1".to_string(),
+                container_name: "api".to_string(),
+                node_name: "n1".to_string(),
+                service_name: "api".to_string(),
+                labels: BTreeMap::from([("tier".to_string(), "backend".to_string())]),
+                severity: None,
+            },
+        ];
+        let (payload, kept) = build_k8s_otlp_logs_payload("prod-eks", &labels, 13, entries);
+        assert_eq!(kept, 2);
+        let text = payload.to_string();
+        assert!(text.contains(K8S_LOG_TAILER_SCOPE));
+        assert!(text.contains("k8s.cluster.name"));
+        assert!(text.contains("k8s.pod.label.tier"));
+        assert!(text.contains("oneuptime.label.env"));
+        assert!(!text.contains("drop me under WARN"));
+        assert!(text.contains("unparsed prose stays under WARN"));
+        assert!(text.contains("keep me"));
+    }
+
+    #[tokio::test]
+    async fn k8s_logs_collector_polls_mock_k8s_api_and_exports_otlp(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exported = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let exp_clone = exported.clone();
+
+        let app = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async {
+                    axum::Json(json!({
+                        "items": [
+                            {
+                                "metadata": {
+                                    "namespace": "app",
+                                    "name": "web-5f6a7b8c9d-xyz",
+                                    "uid": "pod-uid-1",
+                                    "labels": {"team": "core"},
+                                    "ownerReferences": [{"kind": "ReplicaSet", "name": "web-5f6a7b8c9d"}]
+                                },
+                                "spec": {"nodeName": "node-1"},
+                                "status": {"containerStatuses": [{"name": "nginx", "started": true}]}
+                            },
+                            {
+                                "metadata": {"namespace": "kube-system", "name": "coredns", "uid": "pod-uid-2"},
+                                "spec": {"nodeName": "node-1"},
+                                "status": {"containerStatuses": [{"name": "coredns", "started": true}]}
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/nodes/node-1",
+                get(|| async {
+                    axum::Json(json!({"metadata": {"labels": {"kubernetes.io/os": "linux"}}}))
+                }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/web-5f6a7b8c9d-xyz/log",
+                get(|| async {
+                    "2026-04-22T10:12:33.123456789Z TypeError: bad input\n2026-04-22T10:12:33.124000000Z     at handler.js:12\n"
+                }),
+            )
+            .route(
+                "/otlp/v1/logs",
+                post(move |body: axum::body::Bytes| {
+                    let sink = exp_clone.clone();
+                    async move {
+                        let mut dec = GzDecoder::new(&body[..]);
+                        let mut text = String::new();
+                        let _ = dec.read_to_string(&mut text);
+                        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                            sink.lock().push(v);
+                        }
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        let mut env = EnvSource::new();
+        env.set("ONEUPTIME_URL", &base_url);
+        env.set("ONEUPTIME_INGESTION_KEY", "k8s-ingest-key");
+        env.set("CLUSTER_NAME", "prod-cluster");
+        env.set("ONEUPTIME_LABELS", "env=prod");
+        env.set("NODE_OS_INCLUDE", "linux");
+        env.set("KUBERNETES_API_URL", &base_url);
+        let env = Arc::new(env);
+        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::K8sLogs],
+            &env,
+        )?);
+        let ctx = CollectorContext {
+            config: rt_cfg,
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                &base_url,
+                "k8s-ingest-key",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+
+        let col = K8sLogsCollector::new().with_interval(Duration::from_millis(40));
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(async move { col.run(ctx, rx).await });
+        for _ in 0..40 {
+            if !exported.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = tx.send(true);
+        handle.await??;
+
+        let sent = exported.lock();
+        assert!(!sent.is_empty());
+        let first = &sent[0];
+        let body = first
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0/body/stringValue")
+            .and_then(Value::as_str);
+        assert_eq!(body, Some("TypeError: bad input\n    at handler.js:12"));
+        assert_eq!(
+            first.pointer("/resourceLogs/0/scopeLogs/0/logRecords/0/severityNumber"),
+            Some(&json!(17))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn k8s_logs_config_edge_cases_node_os_filtering_and_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Config error & full override branches
+        assert!(K8sLogsConfig::from_env(&EnvSource::new()).is_err());
+        assert!(
+            K8sLogsConfig::from_env(&EnvSource::from_pairs([("ONEUPTIME_URL", "http://a")]))
+                .is_err()
+        );
+        assert!(K8sLogsConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://a"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+        ]))
+        .is_err());
+
+        let full = K8sLogsConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://a/"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("ONEUPTIME_LABELS", "env=prod,tier=web"),
+            ("NAMESPACE_INCLUDE", "app-*"),
+            ("NAMESPACE_EXCLUDE", "kube-system,temp-*"),
+            ("NODE_OS_INCLUDE", "linux"),
+            ("BATCH_MAX_RECORDS", "250"),
+            ("BATCH_MAX_MS", "2000"),
+            ("LOG_RECOMBINE_ENABLED", "false"),
+            ("LOG_RECOMBINE_FLUSH_MS", "3000"),
+            ("LOG_RECOMBINE_MAX_BYTES", "524288"),
+            ("MIN_SEVERITY", "WARN"),
+            ("SINCE_SECONDS_ON_START", "30"),
+        ]))?;
+        assert_eq!(full.batch_max_records, 250);
+        assert_eq!(full.batch_max_ms, 2000);
+        assert!(!full.recombine_enabled);
+        assert_eq!(full.recombine_flush_ms, 3000);
+        assert_eq!(full.min_severity, 13);
+        assert_eq!(full.since_seconds_on_start, 30);
+        assert_eq!(full.max_line_bytes(), 524_288);
+        assert_eq!(K8sLogsCollector::default().name(), "k8s-logs");
+
+        // Regex literal escaping with metacharacters
+        let re = compile_namespace_glob("prod.ns+(a)*");
+        assert!(re.is_some());
+        if let Some(r) = re {
+            assert!(r.is_match("prod.ns+(a)123"));
+            assert!(!r.is_match("prodXns+(a)123"));
+        }
+
+        // Missing KUBERNETES_API_URL and KUBERNETES_SERVICE_HOST returns Config error
+        let base_env = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+        ]));
+        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::K8sLogs],
+            &base_env,
+        )?);
+        let ctx_missing = CollectorContext {
+            config: rt_cfg,
+            env: base_env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "k",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(2), true)?,
+        };
+        let (_tx, rx) = watch::channel(true);
+        assert!(K8sLogsCollector::new().run(ctx_missing, rx).await.is_err());
+
+        // IPv6 KUBERNETES_SERVICE_HOST + bearer token file + immediate shutdown
+        let tok_dir = tempfile::tempdir()?;
+        let tok_file = tok_dir.path().join("token");
+        fs::write(&tok_file, "sa-bearer-token\n")?;
+        let ipv6_env = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("KUBERNETES_SERVICE_HOST", "fd00::1"),
+            ("KUBERNETES_SERVICE_PORT", "443"),
+            ("KUBERNETES_TOKEN_PATH", tok_file.to_string_lossy().as_ref()),
+        ]));
+        let rt_ipv6 = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::K8sLogs],
+            &ipv6_env,
+        )?);
+        let ctx_ipv6 = CollectorContext {
+            config: rt_ipv6,
+            env: ipv6_env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "k",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(2), true)?,
+        };
+        let (tx_i, rx_i) = watch::channel(false);
+        let _ = tx_i.send(true);
+        K8sLogsCollector::new()
+            .with_interval(Duration::from_secs(60))
+            .run(ctx_ipv6, rx_i)
+            .await?;
+
+        // poll_once with bearer token, windows node skipped, unscheduled pod skipped, 404 container log skipped, and empty entries
+        let app = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async {
+                    axum::Json(json!({
+                        "items": [
+                            {
+                                "metadata": {"name": "win-pod", "namespace": "app", "uid": "u1"},
+                                "spec": {"nodeName": "win-node", "containers": [{"name": "c"}]},
+                                "status": {"containerStatuses": [{"name": "c", "state": {"running": {}}}]}
+                            },
+                            {
+                                "metadata": {"name": "pending-pod", "namespace": "app", "uid": "u2"},
+                                "spec": {"nodeName": "", "containers": [{"name": "c"}]},
+                                "status": {"containerStatuses": [{"name": "c", "state": {"running": {}}}]}
+                            },
+                            {
+                                "metadata": {"name": "gone-pod", "namespace": "app", "uid": "u3"},
+                                "spec": {"nodeName": "lin-node", "containers": [{"name": "c"}]},
+                                "status": {"containerStatuses": [{"name": "c", "state": {"running": {}}}]}
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/nodes/win-node",
+                get(|| async { axum::Json(json!({"metadata": {"labels": {"kubernetes.io/os": "windows"}}})) }),
+            )
+            .route(
+                "/api/v1/nodes/lin-node",
+                get(|| async { axum::Json(json!({"metadata": {"labels": {"kubernetes.io/os": "linux"}}})) }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/gone-pod/log",
+                get(|| async { axum::http::StatusCode::NOT_FOUND }),
+            );
+        let l = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = l.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let ns_filter = NamespaceFilter::new(&[], &["kube-system".to_string()]);
+        let mut os_filter = NodeOsFilter::new(&["linux".to_string()]);
+        let env_p = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", format!("http://{addr}").as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("NODE_OS_INCLUDE", "linux"),
+            ("KUBERNETES_API_URL", format!("http://{addr}").as_str()),
+        ]));
+        let cfg_p = K8sLogsConfig::from_env(&env_p)?;
+        let ctx_p = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sLogs],
+                &env_p,
+            )?),
+            env: env_p,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                format!("http://{addr}"),
+                "k",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: http.clone(),
+        };
+        let shipped = K8sLogsCollector::new()
+            .poll_once(
+                &http,
+                &format!("http://{addr}"),
+                Some("tok"),
+                &cfg_p,
+                &ns_filter,
+                &mut os_filter,
+                &ctx_p,
+            )
+            .await?;
+        assert_eq!(shipped, 0);
+
+        // Additional pure helpers: matches_agent_selector bare key, derive_service_name StatefulSet & fallback,
+        // NodeOsFilter inactive, parse_k8s_pod_list with initContainerStatuses & non-array, and poll_once with multi-record log without trailing newline
+        let mut bare_pod = K8sPodSummary {
+            namespace: "ns".into(),
+            pod_name: "solo-pod".into(),
+            pod_uid: "u".into(),
+            node_name: "n".into(),
+            labels: BTreeMap::from([("agent-flag".into(), "1".into())]),
+            annotations: BTreeMap::new(),
+            owner_references: Vec::new(),
+            active_containers: vec!["c".into()],
+        };
+        assert!(!matches_agent_selector(&bare_pod, "ns", ""));
+        assert!(matches_agent_selector(&bare_pod, "ns", "agent-flag"));
+        assert!(!matches_agent_selector(&bare_pod, "ns", "missing-flag"));
+        assert_eq!(derive_service_name(&bare_pod), "solo-pod");
+        bare_pod.owner_references.push(K8sOwnerReference {
+            kind: "StatefulSet".into(),
+            name: "redis".into(),
+        });
+        assert_eq!(derive_service_name(&bare_pod), "redis");
+        assert_eq!(NodeOsFilter::new(&[]).lookup("any"), NodeOsVerdict::Allowed);
+        assert!(parse_k8s_pod_list(&json!({})).is_empty());
+        let with_init = parse_k8s_pod_list(&json!({
+            "items": [{
+                "metadata": {"name": "p1", "namespace": "app", "uid": "u1"},
+                "spec": {"nodeName": "n1"},
+                "status": {"initContainerStatuses": [{"name": "init", "state": {"running": {}}}]}
+            }]
+        }));
+        assert_eq!(with_init[0].active_containers, vec!["init"]);
+
+        // Two distinct log lines without trailing newline hit both rec.push emit AND splitter.finish()
+        let app2 = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async {
+                    axum::Json(json!({
+                        "items": [{
+                            "metadata": {"name": "web-1", "namespace": "app", "uid": "u9"},
+                            "spec": {"nodeName": "n1"},
+                            "status": {"containerStatuses": [{"name": "app", "state": {"running": {}}}]}
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/web-1/log",
+                get(|| async { "2026-01-01T00:00:00Z INFO first line\n2026-01-01T00:00:01Z ERROR second no newline" }),
+            )
+            .route("/otlp/v1/logs", post(|| async { axum::http::StatusCode::OK }));
+        let l2 = TcpListener::bind("127.0.0.1:0").await?;
+        let a2 = l2.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l2, app2).await;
+        });
+        let env2 = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", format!("http://{a2}").as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("KUBERNETES_API_URL", format!("http://{a2}").as_str()),
+        ]));
+        let cfg2 = K8sLogsConfig::from_env(&env2)?;
+        let ctx2 = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sLogs],
+                &env2,
+            )?),
+            env: env2,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                format!("http://{a2}"),
+                "k",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: http.clone(),
+        };
+        let mut no_os = NodeOsFilter::new(&[]);
+        let shipped2 = K8sLogsCollector::new()
+            .poll_once(
+                &http,
+                &format!("http://{a2}"),
+                None,
+                &cfg2,
+                &ns_filter,
+                &mut no_os,
+                &ctx2,
+            )
+            .await?;
+        assert_eq!(shipped2, 2);
+        Ok(())
+    }
+}

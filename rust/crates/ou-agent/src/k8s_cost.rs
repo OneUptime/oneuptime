@@ -1,0 +1,1710 @@
+//! Native Kubernetes Cost Collector replacing `agents/KubernetesCostAgent`.
+//!
+//! - OpenCost/Kubecost allocation client probing `/model/allocation`,
+//!   `/allocation/compute`, `/allocation`
+//! - Exact singular `ramByte{Request,Usage,Limit}Average` -> plural
+//!   `ramBytes{Request,Usage,Limit}Average` mapping & `*CostAdjustment` summing
+//! - `__idle__` / `__unallocated__` normalization
+//! - Prometheus peak working-set RAM join (`max_over_time(container_memory_working_set_bytes...)`)
+//! - Deterministic SHA-256[:32] `shipmentId` & `correctionFingerprint` (9 cost fields rounded to `1e-9`)
+//! - Batching (default 1000, cap 5000) & gzipped POST to `/telemetry/kubernetes-cost/ingest`
+
+use crate::config::{resolve_ingestion_key, ConfigError};
+use crate::framework::{
+    build_http_client, parse_retry_after, AgentError, AgentResult, Collector, CollectorContext,
+    MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
+};
+use crate::otlp::{compute_retry_delay, gzip_bytes, is_retryable_status};
+use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
+use ou_config::EnvSource;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+use tokio::sync::watch;
+use tracing::{debug, warn};
+use url::Url;
+
+/// Allocation API paths probed in order when `COST_ALLOCATION_PATH` is unset.
+pub const CANDIDATE_ALLOCATION_PATHS: &[&str] =
+    &["/model/allocation", "/allocation/compute", "/allocation"];
+
+/// Kubecost `/model/allocation` container granularity aggregate query parameter.
+pub const CONTAINER_AGGREGATE: &str =
+    "cluster,node,namespace,controllerKind,controller,pod,container";
+
+/// Default batch size per ingest POST.
+pub const DEFAULT_SHIP_BATCH_SIZE: usize = 1000;
+
+/// Hard server per-request cap for cost allocation rows.
+pub const MAX_SHIP_BATCH_SIZE: usize = 5000;
+
+/// Sentinels for non-workload capacity.
+const SENTINEL_NAMES: &[&str] = &["__idle__", "__unallocated__"];
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// Ages after window close at which Kubecost billing-reconciled hours are re-read.
+pub const CORRECTION_READ_AGES_MS: &[i64] = &[36 * HOUR_MS, 47 * HOUR_MS, 96 * HOUR_MS];
+
+/// Default Kubecost hourly retention horizon (49h) for prioritizing urgent re-reads.
+pub const KUBECOST_HOURLY_RETENTION_MS: i64 = 49 * HOUR_MS;
+
+/// Grace window past the last read age (6h).
+pub const CORRECTION_GRACE_MS: i64 = 6 * HOUR_MS;
+
+/// Maximum correction re-reads per poller tick.
+pub const CORRECTION_READS_PER_TICK: usize = 12;
+
+/// Configuration for [`K8sCostCollector`].
+#[derive(Debug, Clone)]
+pub struct K8sCostConfig {
+    /// Root OneUptime URL (without trailing slash).
+    pub oneuptime_url: String,
+    /// Telemetry ingestion key (`ONEUPTIME_INGESTION_KEY` or legacy `ONEUPTIME_API_KEY`).
+    pub ingestion_key: String,
+    /// Cluster name (`CLUSTER_NAME`).
+    pub cluster_name: String,
+    /// Base URL of OpenCost/Kubecost engine (`COST_ENGINE_URL`).
+    pub cost_engine_url: String,
+    /// Optional explicit allocation path override (`COST_ALLOCATION_PATH`).
+    pub cost_allocation_path: Option<String>,
+    /// Optional Prometheus base URL (`COST_PROMETHEUS_URL`).
+    pub prometheus_url: Option<String>,
+    /// Prometheus cAdvisor job label (default `"kubernetes-nodes-cadvisor"`).
+    pub cadvisor_job: String,
+    /// Allocation window length in seconds (default 3600).
+    pub window_seconds: i64,
+    /// Poll interval in seconds (default 300).
+    pub poll_interval_seconds: u64,
+    /// Settle delay after window close in seconds (default 120).
+    pub engine_settle_seconds: i64,
+    /// Closed windows to look back on startup (default 2).
+    pub lookback_windows: i64,
+    /// Include `__idle__` allocation rows (default `true`).
+    pub include_idle: bool,
+    /// Rows per ingest POST (default 1000, clamped `1..=5000`).
+    pub ship_batch_size: usize,
+    /// Max retries per ingest chunk (default 5).
+    pub export_max_retries: u32,
+    /// Currency code (default `"USD"`).
+    pub currency: String,
+}
+
+impl K8sCostConfig {
+    /// Loads `K8sCostConfig` from `EnvSource`.
+    pub fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
+        let oneuptime_url = env
+            .get_non_empty("ONEUPTIME_URL")
+            .ok_or_else(|| ConfigError::MissingRequired("ONEUPTIME_URL".to_string()))?
+            .trim_end_matches('/')
+            .to_string();
+        let ingestion_key = resolve_ingestion_key(env).ok_or_else(|| {
+            ConfigError::MissingRequired(
+                "ONEUPTIME_INGESTION_KEY (or legacy ONEUPTIME_API_KEY)".to_string(),
+            )
+        })?;
+        let cluster_name = env
+            .get_non_empty("CLUSTER_NAME")
+            .ok_or_else(|| ConfigError::MissingRequired("CLUSTER_NAME".to_string()))?;
+        let cost_engine_url = env
+            .get_non_empty("COST_ENGINE_URL")
+            .ok_or_else(|| ConfigError::MissingRequired("COST_ENGINE_URL".to_string()))?
+            .trim_end_matches('/')
+            .to_string();
+        let cost_allocation_path = env.get_non_empty("COST_ALLOCATION_PATH");
+        let prometheus_url = env
+            .get_non_empty("COST_PROMETHEUS_URL")
+            .map(|u| u.trim_end_matches('/').to_string());
+        let cadvisor_job = env
+            .get_non_empty("COST_PROMETHEUS_CADVISOR_JOB")
+            .unwrap_or_else(|| "kubernetes-nodes-cadvisor".to_string());
+        let window_seconds = env
+            .get_non_empty("WINDOW_SECONDS")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(3600);
+        let poll_interval_seconds = env
+            .get_non_empty("POLL_INTERVAL_SECONDS")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(300);
+        let engine_settle_seconds = env
+            .get_non_empty("ENGINE_SETTLE_SECONDS")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&v| v >= 0)
+            .unwrap_or(120);
+        let lookback_windows = env
+            .get_non_empty("LOOKBACK_WINDOWS")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(2);
+        let include_idle = env
+            .get_non_empty("INCLUDE_IDLE")
+            .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+        let ship_batch_size = env
+            .get_non_empty("SHIP_BATCH_SIZE")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_SHIP_BATCH_SIZE)
+            .clamp(1, MAX_SHIP_BATCH_SIZE);
+        let export_max_retries = env
+            .get_non_empty("EXPORT_MAX_RETRIES")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(5);
+        let currency = env
+            .get_non_empty("COST_CURRENCY")
+            .unwrap_or_else(|| "USD".to_string());
+
+        Ok(Self {
+            oneuptime_url,
+            ingestion_key,
+            cluster_name,
+            cost_engine_url,
+            cost_allocation_path,
+            prometheus_url,
+            cadvisor_job,
+            window_seconds,
+            poll_interval_seconds,
+            engine_settle_seconds,
+            lookback_windows,
+            include_idle,
+            ship_batch_size,
+            export_max_retries,
+            currency,
+        })
+    }
+}
+
+// ============================================================================
+// Wire Types (OpenCost/Kubecost Allocation & OneUptime Ingest Payload)
+// ============================================================================
+
+/// Properties sub-object on an OpenCost / Kubecost allocation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EngineAllocationProperties {
+    /// Cluster name.
+    pub cluster: Option<String>,
+    /// Node name.
+    pub node: Option<String>,
+    /// Container name.
+    pub container: Option<String>,
+    /// Controller name.
+    pub controller: Option<String>,
+    /// Controller kind (`Deployment`, `StatefulSet`, ...).
+    #[serde(rename = "controllerKind")]
+    pub controller_kind: Option<String>,
+    /// Namespace.
+    pub namespace: Option<String>,
+    /// Pod name.
+    pub pod: Option<String>,
+    /// Cloud provider ID.
+    #[serde(rename = "providerID")]
+    pub provider_id: Option<String>,
+    /// Kubernetes labels.
+    pub labels: Option<BTreeMap<String, String>>,
+}
+
+/// Time window block inside an engine allocation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EngineWindow {
+    /// Window start timestamp.
+    pub start: Option<String>,
+    /// Window end timestamp.
+    pub end: Option<String>,
+}
+
+/// Raw allocation object returned by OpenCost / Kubecost (with singular `ramByte*` wire names).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineAllocation {
+    /// Allocation name (may be `__idle__` or `__unallocated__`).
+    pub name: Option<String>,
+    /// Workload properties.
+    pub properties: Option<EngineAllocationProperties>,
+    /// Window bounds.
+    pub window: Option<EngineWindow>,
+    /// Alternate top-level start.
+    pub start: Option<String>,
+    /// Alternate top-level end.
+    pub end: Option<String>,
+
+    /// CPU core-hours.
+    pub cpu_core_hours: Option<f64>,
+    /// Average CPU cores requested.
+    pub cpu_core_request_average: Option<f64>,
+    /// Average CPU cores used.
+    pub cpu_core_usage_average: Option<f64>,
+    /// Average CPU core limit.
+    pub cpu_core_limit_average: Option<f64>,
+    /// CPU cost.
+    pub cpu_cost: Option<f64>,
+    /// CPU billing reconciliation adjustment.
+    pub cpu_cost_adjustment: Option<f64>,
+    /// GPU hours.
+    pub gpu_hours: Option<f64>,
+    /// GPU cost.
+    pub gpu_cost: Option<f64>,
+    /// GPU billing adjustment.
+    pub gpu_cost_adjustment: Option<f64>,
+    /// RAM byte-hours.
+    pub ram_byte_hours: Option<f64>,
+    /// Singular `ramByteRequestAverage` wire name on OpenCost/Kubecost.
+    pub ram_byte_request_average: Option<f64>,
+    /// Singular `ramByteUsageAverage` wire name on OpenCost/Kubecost.
+    pub ram_byte_usage_average: Option<f64>,
+    /// Singular `ramByteLimitAverage` wire name on OpenCost/Kubecost.
+    pub ram_byte_limit_average: Option<f64>,
+    /// RAM cost.
+    pub ram_cost: Option<f64>,
+    /// RAM billing adjustment.
+    pub ram_cost_adjustment: Option<f64>,
+    /// Persistent volume byte-hours.
+    pub pv_byte_hours: Option<f64>,
+    /// PV cost.
+    pub pv_cost: Option<f64>,
+    /// PV billing adjustment.
+    pub pv_cost_adjustment: Option<f64>,
+    /// Network cost.
+    pub network_cost: Option<f64>,
+    /// Network billing adjustment.
+    pub network_cost_adjustment: Option<f64>,
+    /// Load balancer cost.
+    pub load_balancer_cost: Option<f64>,
+    /// Load balancer billing adjustment.
+    pub load_balancer_cost_adjustment: Option<f64>,
+    /// Shared cost.
+    pub shared_cost: Option<f64>,
+    /// External cost.
+    pub external_cost: Option<f64>,
+    /// Total cost.
+    pub total_cost: Option<f64>,
+    /// CPU efficiency.
+    pub cpu_efficiency: Option<f64>,
+    /// RAM efficiency.
+    pub ram_efficiency: Option<f64>,
+    /// Total efficiency.
+    pub total_efficiency: Option<f64>,
+}
+
+/// Normalized ingest row sent to OneUptime (`ramBytes*` plural field names).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesCostAllocationIngestRow {
+    /// Window start ISO-8601 timestamp.
+    pub window_start: String,
+    /// Window end ISO-8601 timestamp.
+    pub window_end: String,
+    /// Namespace (or `__idle__` / `__unallocated__`).
+    pub namespace: String,
+    /// Controller kind (blank on sentinels).
+    pub controller_kind: String,
+    /// Controller name (blank on sentinels).
+    pub controller_name: String,
+    /// Pod name (blank on sentinels).
+    pub pod_name: String,
+    /// Container name (blank on sentinels).
+    pub container_name: String,
+    /// Node name (blank on sentinels).
+    pub node_name: String,
+    /// Cloud provider ID.
+    pub provider_id: String,
+    /// Kubernetes labels.
+    pub labels: BTreeMap<String, String>,
+
+    /// CPU core-hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_core_hours: Option<f64>,
+    /// Average CPU requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_core_request_average: Option<f64>,
+    /// Average CPU used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_core_usage_average: Option<f64>,
+    /// Average CPU limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_core_limit_average: Option<f64>,
+    /// GPU hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_hours: Option<f64>,
+    /// RAM byte-hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_byte_hours: Option<f64>,
+    /// Plural `ramBytesRequestAverage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes_request_average: Option<f64>,
+    /// Plural `ramBytesUsageAverage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes_usage_average: Option<f64>,
+    /// Plural `ramBytesLimitAverage`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes_limit_average: Option<f64>,
+    /// Peak working-set memory bytes from Prometheus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_bytes_usage_max: Option<f64>,
+    /// Persistent volume byte-hours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pv_byte_hours: Option<f64>,
+
+    /// CPU cost (with adjustment).
+    pub cpu_cost: f64,
+    /// GPU cost (with adjustment).
+    pub gpu_cost: f64,
+    /// RAM cost (with adjustment).
+    pub ram_cost: f64,
+    /// PV cost (with adjustment).
+    pub pv_cost: f64,
+    /// Network cost (with adjustment).
+    pub network_cost: f64,
+    /// Load balancer cost (with adjustment).
+    pub load_balancer_cost: f64,
+    /// Shared cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_cost: Option<f64>,
+    /// External cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_cost: Option<f64>,
+    /// Total cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<f64>,
+
+    /// CPU efficiency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_efficiency: Option<f64>,
+    /// RAM efficiency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_efficiency: Option<f64>,
+    /// Total efficiency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_efficiency: Option<f64>,
+}
+
+/// Engine metadata attached to each ingest chunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesCostEngineInfo {
+    /// `"Kubecost"` or `"OpenCost"`.
+    pub engine: String,
+    /// `<namespace>/<service>` when discovered, else `""`.
+    pub service: String,
+    /// Whether bundled engine is unused.
+    pub bundled_engine_unused: bool,
+    /// Pricing source label.
+    pub pricing_source: String,
+    /// Cloud pricing provider label.
+    pub pricing_provider: String,
+    /// Memory peaks origin (`"engine"`, `"bundled"`, `"configured"`, or `""`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_peaks_from: Option<String>,
+}
+
+/// Batch payload posted to `/telemetry/kubernetes-cost/ingest`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesCostIngestPayload {
+    /// Cluster name.
+    pub cluster_name: String,
+    /// Currency code (e.g., `"USD"`).
+    pub currency: String,
+    /// Deterministic SHA-256[:32] shipment ID.
+    pub shipment_id: String,
+    /// Zero-based chunk index within the shipment.
+    pub shipment_chunk: usize,
+    /// Optional engine info.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_engine: Option<KubernetesCostEngineInfo>,
+    /// Set to `true` for billing-reconciled correction shipments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correction: Option<bool>,
+    /// Allocation rows in deterministic order.
+    pub allocations: Vec<KubernetesCostAllocationIngestRow>,
+}
+
+// ============================================================================
+// Pure Mapping, Peak Join, Fingerprinting & Shipment Construction
+// ============================================================================
+
+fn identity_field(raw: Option<&str>) -> String {
+    match raw {
+        Some(v) if !v.is_empty() && !SENTINEL_NAMES.contains(&v) => v.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Maps one OpenCost/Kubecost allocation into a normalized [`KubernetesCostAllocationIngestRow`].
+pub fn map_allocation_to_row(
+    allocation: &EngineAllocation,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> KubernetesCostAllocationIngestRow {
+    let props = allocation.properties.as_ref();
+    let mut namespace = props.and_then(|p| p.namespace.clone()).unwrap_or_default();
+    if namespace.is_empty() {
+        if let Some(name) = allocation.name.as_deref() {
+            if let Some(&sentinel) = SENTINEL_NAMES
+                .iter()
+                .find(|&&s| name == s || name.contains(s))
+            {
+                namespace = sentinel.to_string();
+            }
+        }
+    }
+
+    let ws = allocation
+        .window
+        .as_ref()
+        .and_then(|w| w.start.clone())
+        .or_else(|| allocation.start.clone())
+        .unwrap_or_else(|| window_start.to_rfc3339_opts(SecondsFormat::Millis, true));
+    let we = allocation
+        .window
+        .as_ref()
+        .and_then(|w| w.end.clone())
+        .or_else(|| allocation.end.clone())
+        .unwrap_or_else(|| window_end.to_rfc3339_opts(SecondsFormat::Millis, true));
+
+    KubernetesCostAllocationIngestRow {
+        window_start: ws,
+        window_end: we,
+        namespace,
+        controller_kind: identity_field(props.and_then(|p| p.controller_kind.as_deref())),
+        controller_name: identity_field(props.and_then(|p| p.controller.as_deref())),
+        pod_name: identity_field(props.and_then(|p| p.pod.as_deref())),
+        container_name: identity_field(props.and_then(|p| p.container.as_deref())),
+        node_name: identity_field(props.and_then(|p| p.node.as_deref())),
+        provider_id: props
+            .and_then(|p| p.provider_id.clone())
+            .unwrap_or_default(),
+        labels: props.and_then(|p| p.labels.clone()).unwrap_or_default(),
+
+        cpu_core_hours: allocation.cpu_core_hours,
+        cpu_core_request_average: allocation.cpu_core_request_average,
+        cpu_core_usage_average: allocation.cpu_core_usage_average,
+        cpu_core_limit_average: allocation.cpu_core_limit_average,
+        gpu_hours: allocation.gpu_hours,
+        ram_byte_hours: allocation.ram_byte_hours,
+        // Singular wire name -> plural OneUptime ingest name
+        ram_bytes_request_average: allocation.ram_byte_request_average,
+        ram_bytes_usage_average: allocation.ram_byte_usage_average,
+        ram_bytes_limit_average: allocation.ram_byte_limit_average,
+        ram_bytes_usage_max: None,
+        pv_byte_hours: allocation.pv_byte_hours,
+
+        cpu_cost: allocation.cpu_cost.unwrap_or(0.0)
+            + allocation.cpu_cost_adjustment.unwrap_or(0.0),
+        gpu_cost: allocation.gpu_cost.unwrap_or(0.0)
+            + allocation.gpu_cost_adjustment.unwrap_or(0.0),
+        ram_cost: allocation.ram_cost.unwrap_or(0.0)
+            + allocation.ram_cost_adjustment.unwrap_or(0.0),
+        pv_cost: allocation.pv_cost.unwrap_or(0.0) + allocation.pv_cost_adjustment.unwrap_or(0.0),
+        network_cost: allocation.network_cost.unwrap_or(0.0)
+            + allocation.network_cost_adjustment.unwrap_or(0.0),
+        load_balancer_cost: allocation.load_balancer_cost.unwrap_or(0.0)
+            + allocation.load_balancer_cost_adjustment.unwrap_or(0.0),
+        shared_cost: allocation.shared_cost,
+        external_cost: allocation.external_cost,
+        total_cost: allocation.total_cost,
+
+        cpu_efficiency: allocation.cpu_efficiency,
+        ram_efficiency: allocation.ram_efficiency,
+        total_efficiency: allocation.total_efficiency,
+    }
+}
+
+/// Shared NUL-delimited identity key for joining Prometheus peaks onto allocation rows.
+pub fn peak_key(namespace: &str, pod_name: &str, container_name: &str) -> String {
+    format!("{namespace}\0{pod_name}\0{container_name}")
+}
+
+/// Attaches per-container working-set peak RAM bytes onto matching allocation rows.
+pub fn attach_memory_peaks(
+    rows: &mut [KubernetesCostAllocationIngestRow],
+    peaks: &HashMap<String, f64>,
+) {
+    if peaks.is_empty() {
+        return;
+    }
+    for row in rows {
+        if row.namespace.is_empty() || row.pod_name.is_empty() || row.container_name.is_empty() {
+            continue;
+        }
+        let key = peak_key(&row.namespace, &row.pod_name, &row.container_name);
+        if let Some(&peak) = peaks.get(&key) {
+            row.ram_bytes_usage_max = Some(peak);
+        }
+    }
+}
+
+/// Floors epoch milliseconds to the `window_seconds` grid.
+pub fn floor_to_window_ms(now_ms: i64, window_seconds: i64) -> i64 {
+    let window_ms = window_seconds.max(1) * 1000;
+    now_ms.div_euclid(window_ms) * window_ms
+}
+
+/// Builds the exact PromQL query for per-container working-set peak RAM bytes.
+pub fn build_memory_peak_promql(
+    cadvisor_job: &str,
+    cluster_selector: Option<(&str, &str)>,
+    window_seconds: i64,
+) -> String {
+    let mut selectors = vec![
+        format!(
+            "job={}",
+            serde_json::to_string(cadvisor_job).unwrap_or_else(|_| "\"\"".to_string())
+        ),
+        r#"container!="""#.to_string(),
+        r#"container!="POD""#.to_string(),
+    ];
+    if let Some((label, val)) = cluster_selector {
+        let escaped = serde_json::to_string(val).unwrap_or_else(|_| "\"\"".to_string());
+        selectors.push(format!("{label}={escaped}"));
+    }
+    format!(
+        "max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{{{}}}[{}s]))",
+        selectors.join(","),
+        window_seconds.max(1)
+    )
+}
+
+fn row_identity(row: &KubernetesCostAllocationIngestRow) -> String {
+    [
+        row.window_start.as_str(),
+        row.window_end.as_str(),
+        row.namespace.as_str(),
+        row.controller_kind.as_str(),
+        row.controller_name.as_str(),
+        row.pod_name.as_str(),
+        row.container_name.as_str(),
+    ]
+    .join("\0")
+}
+
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+fn write_cost_1e9(value: f64) -> String {
+    let rounded = (finite_or_zero(value) * 1e9).round() / 1e9;
+    // Match JavaScript String(0) vs -0
+    if rounded == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{rounded}")
+    }
+}
+
+/// Collapses rows with duplicate `(window, namespace, controller, pod, container)`
+/// identity by summing the 9 cost fields and 4 resource-hour fields.
+pub fn collapse_by_identity(
+    rows: &[KubernetesCostAllocationIngestRow],
+) -> Vec<KubernetesCostAllocationIngestRow> {
+    let mut map: BTreeMap<String, KubernetesCostAllocationIngestRow> = BTreeMap::new();
+    for row in rows {
+        let key = row_identity(row);
+        if let Some(existing) = map.get_mut(&key) {
+            existing.cpu_cost = finite_or_zero(existing.cpu_cost) + finite_or_zero(row.cpu_cost);
+            existing.gpu_cost = finite_or_zero(existing.gpu_cost) + finite_or_zero(row.gpu_cost);
+            existing.ram_cost = finite_or_zero(existing.ram_cost) + finite_or_zero(row.ram_cost);
+            existing.pv_cost = finite_or_zero(existing.pv_cost) + finite_or_zero(row.pv_cost);
+            existing.network_cost =
+                finite_or_zero(existing.network_cost) + finite_or_zero(row.network_cost);
+            existing.load_balancer_cost = finite_or_zero(existing.load_balancer_cost)
+                + finite_or_zero(row.load_balancer_cost);
+            existing.shared_cost = Some(
+                finite_or_zero(existing.shared_cost.unwrap_or(0.0))
+                    + finite_or_zero(row.shared_cost.unwrap_or(0.0)),
+            );
+            existing.external_cost = Some(
+                finite_or_zero(existing.external_cost.unwrap_or(0.0))
+                    + finite_or_zero(row.external_cost.unwrap_or(0.0)),
+            );
+            existing.total_cost = Some(
+                finite_or_zero(existing.total_cost.unwrap_or(0.0))
+                    + finite_or_zero(row.total_cost.unwrap_or(0.0)),
+            );
+            existing.cpu_core_hours = Some(
+                finite_or_zero(existing.cpu_core_hours.unwrap_or(0.0))
+                    + finite_or_zero(row.cpu_core_hours.unwrap_or(0.0)),
+            );
+            existing.gpu_hours = Some(
+                finite_or_zero(existing.gpu_hours.unwrap_or(0.0))
+                    + finite_or_zero(row.gpu_hours.unwrap_or(0.0)),
+            );
+            existing.ram_byte_hours = Some(
+                finite_or_zero(existing.ram_byte_hours.unwrap_or(0.0))
+                    + finite_or_zero(row.ram_byte_hours.unwrap_or(0.0)),
+            );
+            existing.pv_byte_hours = Some(
+                finite_or_zero(existing.pv_byte_hours.unwrap_or(0.0))
+                    + finite_or_zero(row.pv_byte_hours.unwrap_or(0.0)),
+            );
+        } else {
+            map.insert(key, row.clone());
+        }
+    }
+    map.into_values().collect()
+}
+
+/// Computes the 32-hex-char SHA-256 `correctionFingerprint` over the 9 cost fields
+/// rounded to `1e-9` (order-independent, mirrors `EngineCorrections.ts`).
+pub fn correction_fingerprint(rows: &[KubernetesCostAllocationIngestRow]) -> String {
+    let mut entries: Vec<String> = collapse_by_identity(rows)
+        .into_iter()
+        .map(|row| {
+            [
+                row_identity(&row),
+                write_cost_1e9(row.cpu_cost),
+                write_cost_1e9(row.gpu_cost),
+                write_cost_1e9(row.ram_cost),
+                write_cost_1e9(row.pv_cost),
+                write_cost_1e9(row.network_cost),
+                write_cost_1e9(row.load_balancer_cost),
+                write_cost_1e9(row.shared_cost.unwrap_or(0.0)),
+                write_cost_1e9(row.external_cost.unwrap_or(0.0)),
+                write_cost_1e9(row.total_cost.unwrap_or(0.0)),
+            ]
+            .join("\0")
+        })
+        .collect();
+    entries.sort();
+    let mut hasher = Sha256::new();
+    for entry in entries {
+        hasher.update(entry.as_bytes());
+        hasher.update(b"\n");
+    }
+    let full = hex::encode(hasher.finalize());
+    full[..32].to_string()
+}
+
+/// Deterministic shipment containing a 32-hex-char `id` and codepoint-sorted rows.
+#[derive(Debug, Clone)]
+pub struct CostShipment {
+    /// Content hash (`SHA-256[:32]`) shared across all chunks of the window.
+    pub id: String,
+    /// Rows sorted deterministically by row identity.
+    pub rows: Vec<KubernetesCostAllocationIngestRow>,
+}
+
+/// Builds a deterministic [`CostShipment`] matching `agents/KubernetesCostAgent/Shipment.ts`.
+pub fn build_shipment(
+    rows: Vec<KubernetesCostAllocationIngestRow>,
+    correction: bool,
+) -> CostShipment {
+    let mut identified: Vec<(String, KubernetesCostAllocationIngestRow)> =
+        rows.into_iter().map(|r| (row_identity(&r), r)).collect();
+    identified.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = Sha256::new();
+    if correction {
+        let sorted_rows: Vec<KubernetesCostAllocationIngestRow> =
+            identified.iter().map(|(_, r)| r.clone()).collect();
+        let fp = correction_fingerprint(&sorted_rows);
+        hasher.update(b"correction\n");
+        hasher.update(fp.as_bytes());
+        hasher.update(b"\n");
+    }
+    for (key, _) in &identified {
+        hasher.update(key.as_bytes());
+        hasher.update(b"\n");
+    }
+    let full = hex::encode(hasher.finalize());
+    CostShipment {
+        id: full[..32].to_string(),
+        rows: identified.into_iter().map(|(_, r)| r).collect(),
+    }
+}
+
+// ============================================================================
+// Cost Engine Client, Prometheus Client & Cost Shipper
+// ============================================================================
+
+fn to_engine_timestamp(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[derive(Debug, Deserialize)]
+struct EngineAllocationEnvelope {
+    data: Option<Vec<Option<HashMap<String, EngineAllocation>>>>,
+}
+
+/// OpenCost / Kubecost Allocation API client with automatic path detection.
+#[derive(Debug)]
+pub struct CostEngineClient {
+    base_url: String,
+    detected_path: Option<String>,
+    include_idle: bool,
+    http: Client,
+}
+
+impl CostEngineClient {
+    /// Creates a new `CostEngineClient`.
+    pub fn new(
+        base_url: impl Into<String>,
+        allocation_path: Option<String>,
+        include_idle: bool,
+        http: Client,
+    ) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            detected_path: allocation_path.filter(|s| !s.is_empty()),
+            include_idle,
+            http,
+        }
+    }
+
+    /// Returns `"Kubecost"`, `"OpenCost"`, or `None` before detection.
+    pub fn engine_kind(&self) -> Option<&'static str> {
+        let path = self.detected_path.as_deref()?;
+        if path.starts_with("/model/") {
+            Some("Kubecost")
+        } else {
+            Some("OpenCost")
+        }
+    }
+
+    /// Returns the detected or configured allocation path.
+    pub fn detected_path(&self) -> Option<&str> {
+        self.detected_path.as_deref()
+    }
+
+    /// Fetches container-granularity allocations for one closed window, probing
+    /// `/model/allocation`, `/allocation/compute`, `/allocation` until one answers.
+    pub async fn fetch_allocations(
+        &mut self,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> AgentResult<Vec<EngineAllocation>> {
+        let window_param = format!(
+            "{},{}",
+            to_engine_timestamp(window_start),
+            to_engine_timestamp(window_end)
+        );
+        let paths: Vec<String> = match &self.detected_path {
+            Some(p) => vec![p.clone()],
+            None => CANDIDATE_ALLOCATION_PATHS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        };
+
+        let mut last_err = None;
+        for path in paths {
+            let mut url = Url::parse(&format!("{}{path}", self.base_url))
+                .map_err(|e| AgentError::Http(format!("invalid cost engine URL: {e}")))?;
+            {
+                let mut q = url.query_pairs_mut();
+                q.append_pair("window", &window_param);
+                q.append_pair("accumulate", "true");
+                if self.include_idle {
+                    q.append_pair("includeIdle", "true");
+                }
+                if path.starts_with("/model/") {
+                    q.append_pair("aggregate", CONTAINER_AGGREGATE);
+                }
+            }
+            match self.http.get(url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status == StatusCode::NOT_FOUND && self.detected_path.is_none() {
+                        continue;
+                    }
+                    let body = resp.text().await.unwrap_or_default();
+                    if !status.is_success() {
+                        last_err = Some(AgentError::Http(format!(
+                            "cost engine HTTP {} for {path}: {}",
+                            status.as_u16(),
+                            body.chars().take(200).collect::<String>()
+                        )));
+                        continue;
+                    }
+                    let parsed: EngineAllocationEnvelope = serde_json::from_str(&body)
+                        .map_err(|e| AgentError::Http(format!("cost engine JSON error: {e}")))?;
+                    let Some(sets) = parsed.data else {
+                        last_err = Some(AgentError::Http(format!(
+                            "cost engine response for {path} has no data array"
+                        )));
+                        continue;
+                    };
+                    if self.detected_path.is_none() {
+                        self.detected_path = Some(path);
+                    }
+                    let mut out = Vec::new();
+                    for set in sets.into_iter().flatten() {
+                        out.extend(set.into_values());
+                    }
+                    return Ok(out);
+                }
+                Err(err) => {
+                    last_err = Some(AgentError::Http(format!(
+                        "cost engine request error: {err}"
+                    )));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            AgentError::Http(format!(
+                "cost engine at {} did not answer any known allocation path",
+                self.base_url
+            ))
+        }))
+    }
+}
+
+/// Fetches per-container peak working-set RAM bytes from Prometheus `/api/v1/query`.
+/// Never fails the cost pipeline: returns an empty map on unreachable/erroring Prometheus.
+pub async fn fetch_prometheus_memory_peaks(
+    http: &Client,
+    prometheus_url: &str,
+    cadvisor_job: &str,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> HashMap<String, f64> {
+    let window_secs = (window_end.timestamp() - window_start.timestamp()).max(1);
+    let promql = build_memory_peak_promql(cadvisor_job, None, window_secs);
+    let Ok(mut url) = Url::parse(&format!(
+        "{}/api/v1/query",
+        prometheus_url.trim_end_matches('/')
+    )) else {
+        return HashMap::new();
+    };
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("query", &promql);
+        q.append_pair("time", &window_end.timestamp().to_string());
+    }
+    let Ok(resp) = http.get(url).send().await else {
+        return HashMap::new();
+    };
+    if !resp.status().is_success() {
+        return HashMap::new();
+    }
+    let Ok(parsed) = resp.json::<Value>().await else {
+        return HashMap::new();
+    };
+    if parsed.get("status").and_then(Value::as_str) != Some("success") {
+        return HashMap::new();
+    }
+    let mut peaks = HashMap::new();
+    if let Some(results) = parsed.pointer("/data/result").and_then(Value::as_array) {
+        for sample in results {
+            let val = sample
+                .pointer("/value/1")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<f64>().ok());
+            let Some(v) = val else {
+                continue;
+            };
+            if !v.is_finite() || v < 0.0 {
+                continue;
+            }
+            let ns = sample
+                .pointer("/metric/namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let pod = sample
+                .pointer("/metric/pod")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let container = sample
+                .pointer("/metric/container")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !ns.is_empty() && !pod.is_empty() && !container.is_empty() {
+                peaks.insert(peak_key(ns, pod, container), v);
+            }
+        }
+    }
+    peaks
+}
+
+/// Ships chunked gzipped cost allocation payloads to `POST <url>/telemetry/kubernetes-cost/ingest`.
+#[derive(Debug)]
+pub struct CostShipper {
+    endpoint: String,
+    cluster_name: String,
+    currency: String,
+    token: String,
+    batch_size: usize,
+    max_retries: u32,
+    http: Client,
+    base_retry_delay: Duration,
+}
+
+impl CostShipper {
+    /// Creates a new `CostShipper`.
+    pub fn new(
+        oneuptime_url: impl Into<String>,
+        cluster_name: impl Into<String>,
+        currency: impl Into<String>,
+        token: impl Into<String>,
+        batch_size: usize,
+        max_retries: u32,
+        http: Client,
+    ) -> Self {
+        Self {
+            endpoint: format!(
+                "{}/telemetry/kubernetes-cost/ingest",
+                oneuptime_url.into().trim_end_matches('/')
+            ),
+            cluster_name: cluster_name.into(),
+            currency: currency.into(),
+            token: token.into(),
+            batch_size: batch_size.clamp(1, MAX_SHIP_BATCH_SIZE),
+            max_retries,
+            http,
+            base_retry_delay: Duration::from_millis(500),
+        }
+    }
+
+    /// Overrides the base retry delay (for fast tests).
+    pub fn with_base_retry_delay(mut self, delay: Duration) -> Self {
+        self.base_retry_delay = delay;
+        self
+    }
+
+    /// Builds a deterministic shipment, chunks it into `<= 5000`-row batches,
+    /// and gzip-POSTs each chunk with `x-oneuptime-token`.
+    pub async fn ship(
+        &self,
+        rows: Vec<KubernetesCostAllocationIngestRow>,
+        cost_engine: Option<KubernetesCostEngineInfo>,
+        correction: bool,
+    ) -> AgentResult<String> {
+        let shipment = build_shipment(rows, correction);
+        for (idx, chunk) in shipment.rows.chunks(self.batch_size).enumerate() {
+            let payload = KubernetesCostIngestPayload {
+                cluster_name: self.cluster_name.clone(),
+                currency: self.currency.clone(),
+                shipment_id: shipment.id.clone(),
+                shipment_chunk: idx,
+                cost_engine: cost_engine.clone(),
+                correction: if correction { Some(true) } else { None },
+                allocations: chunk.to_vec(),
+            };
+            self.post_chunk(&payload).await?;
+        }
+        Ok(shipment.id)
+    }
+
+    async fn post_chunk(&self, payload: &KubernetesCostIngestPayload) -> AgentResult<()> {
+        let raw = serde_json::to_vec(payload)?;
+        let gzipped = gzip_bytes(&raw)?;
+        for attempt in 0..=self.max_retries {
+            match self
+                .http
+                .post(&self.endpoint)
+                .header("Content-Type", "application/json")
+                .header("Content-Encoding", "gzip")
+                .header("x-oneuptime-token", &self.token)
+                .body(gzipped.clone())
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        debug!(
+                            rows = payload.allocations.len(),
+                            chunk = payload.shipment_chunk,
+                            "shipped k8s cost batch"
+                        );
+                        return Ok(());
+                    }
+                    let ra = parse_retry_after(
+                        resp.headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok()),
+                        Utc::now(),
+                        MIN_RETRY_AFTER_SECS,
+                        MAX_RETRY_AFTER_SECS,
+                    );
+                    let body = resp.text().await.unwrap_or_default();
+                    let snippet: String = body.chars().take(200).collect();
+                    if !is_retryable_status(status) {
+                        return Err(AgentError::Http(format!(
+                            "cost ingest rejected with permanent HTTP {}: {snippet}",
+                            status.as_u16()
+                        )));
+                    }
+                    if attempt >= self.max_retries {
+                        return Err(AgentError::Http(format!(
+                            "cost ingest failed HTTP {} after retries: {snippet}",
+                            status.as_u16()
+                        )));
+                    }
+                    let delay = compute_retry_delay(
+                        attempt,
+                        ra,
+                        self.base_retry_delay,
+                        Duration::from_secs(30),
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => {
+                    if attempt >= self.max_retries {
+                        return Err(AgentError::Http(format!(
+                            "cost ingest transport error: {err}"
+                        )));
+                    }
+                    let delay = compute_retry_delay(
+                        attempt,
+                        None,
+                        self.base_retry_delay,
+                        Duration::from_secs(30),
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+        Err(AgentError::Http(
+            "cost ingest retries exhausted".to_string(),
+        ))
+    }
+}
+
+/// Native Kubernetes Cost Collector (`--collector=k8s-cost`).
+#[derive(Debug)]
+pub struct K8sCostCollector {
+    poll_interval_override: Option<Duration>,
+}
+
+impl Default for K8sCostCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl K8sCostCollector {
+    /// Creates a `K8sCostCollector`.
+    pub fn new() -> Self {
+        Self {
+            poll_interval_override: None,
+        }
+    }
+
+    /// Overrides the polling interval (for tests).
+    pub fn with_interval(mut self, interval: Duration) -> Self {
+        self.poll_interval_override = Some(interval);
+        self
+    }
+}
+
+#[async_trait]
+impl Collector for K8sCostCollector {
+    fn name(&self) -> &'static str {
+        "k8s-cost"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> AgentResult<()> {
+        let cfg = K8sCostConfig::from_env(&ctx.env)?;
+        let http = build_http_client(
+            ctx.config.proxy_url.as_deref(),
+            Duration::from_secs(30),
+            true,
+        )?;
+        let mut engine = CostEngineClient::new(
+            cfg.cost_engine_url.clone(),
+            cfg.cost_allocation_path.clone(),
+            cfg.include_idle,
+            http.clone(),
+        );
+        let shipper = CostShipper::new(
+            cfg.oneuptime_url.clone(),
+            cfg.cluster_name.clone(),
+            cfg.currency.clone(),
+            cfg.ingestion_key.clone(),
+            cfg.ship_batch_size,
+            cfg.export_max_retries,
+            http.clone(),
+        );
+
+        let interval = self
+            .poll_interval_override
+            .unwrap_or_else(|| Duration::from_secs(cfg.poll_interval_seconds));
+        let mut tick = tokio::time::interval(interval);
+        let mut last_shipped_end_ms: Option<i64> = None;
+        let mut windows_completed = 0u64;
+
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    let now_ms = Utc::now().timestamp_millis();
+                    let latest_closed_end_ms = floor_to_window_ms(
+                        now_ms - cfg.engine_settle_seconds * 1000,
+                        cfg.window_seconds,
+                    );
+                    let window_ms = cfg.window_seconds * 1000;
+                    let mut next_end_ms = match last_shipped_end_ms {
+                        Some(prev) => prev + window_ms,
+                        None => latest_closed_end_ms - (cfg.lookback_windows - 1) * window_ms,
+                    };
+                    while next_end_ms <= latest_closed_end_ms {
+                        let start_ms = next_end_ms - window_ms;
+                        let Some(ws) = Utc.timestamp_millis_opt(start_ms).single() else {
+                            break;
+                        };
+                        let Some(we) = Utc.timestamp_millis_opt(next_end_ms).single() else {
+                            break;
+                        };
+                        match engine.fetch_allocations(ws, we).await {
+                            Ok(allocs) => {
+                                let mut rows: Vec<KubernetesCostAllocationIngestRow> = allocs
+                                    .iter()
+                                    .map(|a| map_allocation_to_row(a, ws, we))
+                                    .collect();
+                                if let Some(prom_url) = &cfg.prometheus_url {
+                                    let peaks = fetch_prometheus_memory_peaks(
+                                        &http,
+                                        prom_url,
+                                        &cfg.cadvisor_job,
+                                        ws,
+                                        we,
+                                    )
+                                    .await;
+                                    attach_memory_peaks(&mut rows, &peaks);
+                                }
+                                let engine_info = engine.engine_kind().map(|kind| {
+                                    KubernetesCostEngineInfo {
+                                        engine: kind.to_string(),
+                                        service: String::new(),
+                                        bundled_engine_unused: false,
+                                        pricing_source: "unknown".to_string(),
+                                        pricing_provider: String::new(),
+                                        memory_peaks_from: Some(if cfg.prometheus_url.is_some() {
+                                            "configured".to_string()
+                                        } else {
+                                            String::new()
+                                        }),
+                                    }
+                                });
+                                if !rows.is_empty() {
+                                    if let Err(err) = shipper.ship(rows, engine_info, false).await {
+                                        ctx.health.set_cost_status(
+                                            None,
+                                            Some(err.to_string()),
+                                            windows_completed,
+                                        );
+                                        warn!(error = %err, "failed to ship k8s cost window");
+                                        break;
+                                    }
+                                }
+                                last_shipped_end_ms = Some(next_end_ms);
+                                windows_completed += 1;
+                                ctx.health.set_cost_status(None, None, windows_completed);
+                                next_end_ms += window_ms;
+                            }
+                            Err(err) => {
+                                ctx.health.set_cost_status(
+                                    Some(err.to_string()),
+                                    None,
+                                    windows_completed,
+                                );
+                                warn!(error = %err, "cost engine poll failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AgentRuntimeConfig, CollectorKind};
+    use crate::health::HealthState;
+    use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use flate2::read::GzDecoder;
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::io::Read;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn allocation_mapping_sentinels_peak_join_and_fingerprints_are_exact(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ws = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")?.with_timezone(&Utc);
+        let we = DateTime::parse_from_rfc3339("2026-06-01T11:00:00Z")?.with_timezone(&Utc);
+
+        let alloc = EngineAllocation {
+            name: Some("prod/api/web".to_string()),
+            properties: Some(EngineAllocationProperties {
+                namespace: Some("prod".to_string()),
+                controller_kind: Some("deployment".to_string()),
+                controller: Some("api".to_string()),
+                pod: Some("api-1".to_string()),
+                container: Some("web".to_string()),
+                node: Some("node-1".to_string()),
+                ..EngineAllocationProperties::default()
+            }),
+            ram_byte_request_average: Some(256_000_000.0),
+            ram_byte_usage_average: Some(128_000_000.0),
+            ram_byte_limit_average: Some(512_000_000.0),
+            cpu_cost: Some(1.5),
+            cpu_cost_adjustment: Some(-0.25),
+            ram_cost: Some(0.5),
+            total_cost: Some(1.75),
+            ..EngineAllocation::default()
+        };
+        let idle = EngineAllocation {
+            name: Some("__idle__".to_string()),
+            properties: Some(EngineAllocationProperties {
+                pod: Some("__idle__".to_string()),
+                container: Some("__idle__".to_string()),
+                ..EngineAllocationProperties::default()
+            }),
+            cpu_cost: Some(0.4),
+            total_cost: Some(0.4),
+            ..EngineAllocation::default()
+        };
+
+        let mut rows = vec![
+            map_allocation_to_row(&alloc, ws, we),
+            map_allocation_to_row(&idle, ws, we),
+        ];
+        assert_eq!(rows[0].ram_bytes_request_average, Some(256_000_000.0));
+        assert_eq!(rows[0].ram_bytes_usage_average, Some(128_000_000.0));
+        assert_eq!(rows[0].ram_bytes_limit_average, Some(512_000_000.0));
+        assert!((rows[0].cpu_cost - 1.25).abs() < 1e-9);
+        assert_eq!(rows[1].namespace, "__idle__");
+        assert_eq!(rows[1].pod_name, "");
+        assert_eq!(rows[1].container_name, "");
+
+        let peaks = HashMap::from([(peak_key("prod", "api-1", "web"), 300_000_000.0)]);
+        attach_memory_peaks(&mut rows, &peaks);
+        assert_eq!(rows[0].ram_bytes_usage_max, Some(300_000_000.0));
+        assert_eq!(rows[1].ram_bytes_usage_max, None);
+
+        // Order-independent shipmentId & correctionFingerprint
+        let mut reversed = rows.clone();
+        reversed.reverse();
+        let s1 = build_shipment(rows.clone(), false);
+        let s2 = build_shipment(reversed.clone(), false);
+        assert_eq!(s1.id.len(), 32);
+        assert_eq!(s1.id, s2.id);
+
+        let fp1 = correction_fingerprint(&rows);
+        let fp2 = correction_fingerprint(&reversed);
+        assert_eq!(fp1.len(), 32);
+        assert_eq!(fp1, fp2);
+
+        // Tiny float noise below 1e-9 yields identical correctionFingerprint
+        let mut noisy = rows.clone();
+        noisy[0].cpu_cost += 1e-12;
+        assert_eq!(correction_fingerprint(&noisy), fp1);
+
+        // Correction shipment has a different ID from the initial shipment
+        let sc = build_shipment(rows, true);
+        assert_ne!(sc.id, s1.id);
+
+        // PromQL query format
+        let q =
+            build_memory_peak_promql("kubernetes-nodes-cadvisor", Some(("cluster", "c1")), 3600);
+        assert!(q.contains("max_over_time(container_memory_working_set_bytes{"));
+        assert!(q.contains(r#"container!="POD""#));
+        assert!(q.contains("[3600s]"));
+        assert_eq!(floor_to_window_ms(3_650_000, 3600), 3_600_000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cost_engine_probing_prometheus_join_and_gzipped_shipper_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = Arc::new(Mutex::new(Vec::<KubernetesCostIngestPayload>::new()));
+        let shipped_clone = shipped.clone();
+
+        let app = Router::new()
+            // /model/allocation returns 404 -> falls through to /allocation/compute (OpenCost)
+            .route("/model/allocation", get(|| async { StatusCode::NOT_FOUND }))
+            .route(
+                "/allocation/compute",
+                get(|| async {
+                    axum::Json(json!({
+                        "code": 200,
+                        "data": [{
+                            "prod/api/web": {
+                                "name": "prod/api/web",
+                                "properties": {"namespace": "prod", "controllerKind": "deployment", "controller": "api", "pod": "api-1", "container": "web", "node": "n1"},
+                                "ramByteRequestAverage": 1000.0,
+                                "ramByteUsageAverage": 500.0,
+                                "ramByteLimitAverage": 2000.0,
+                                "cpuCost": 1.0,
+                                "ramCost": 0.5,
+                                "totalCost": 1.5
+                            },
+                            "__idle__": {
+                                "name": "__idle__",
+                                "cpuCost": 0.2,
+                                "totalCost": 0.2
+                            }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/query",
+                get(|| async {
+                    axum::Json(json!({
+                        "status": "success",
+                        "data": {
+                            "resultType": "vector",
+                            "result": [{
+                                "metric": {"namespace": "prod", "pod": "api-1", "container": "web"},
+                                "value": [1700000000, "999999"]
+                            }]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/telemetry/kubernetes-cost/ingest",
+                post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let sink = shipped_clone.clone();
+                    async move {
+                        if headers.get("x-oneuptime-token").and_then(|v| v.to_str().ok())
+                            != Some("cost-token")
+                        {
+                            return StatusCode::UNAUTHORIZED;
+                        }
+                        let mut dec = GzDecoder::new(&body[..]);
+                        let mut text = String::new();
+                        let _ = dec.read_to_string(&mut text);
+                        if let Ok(p) = serde_json::from_str::<KubernetesCostIngestPayload>(&text) {
+                            sink.lock().push(p);
+                            StatusCode::OK
+                        } else {
+                            StatusCode::BAD_REQUEST
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        let mut env = EnvSource::new();
+        env.set("ONEUPTIME_URL", &base_url);
+        env.set("ONEUPTIME_INGESTION_KEY", "cost-token");
+        env.set("CLUSTER_NAME", "eks-prod");
+        env.set("COST_ENGINE_URL", &base_url);
+        env.set("COST_PROMETHEUS_URL", &base_url);
+        env.set("LOOKBACK_WINDOWS", "1");
+        env.set("SHIP_BATCH_SIZE", "1");
+        let env = Arc::new(env);
+        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::K8sCost],
+            &env,
+        )?);
+        let ctx = CollectorContext {
+            config: rt_cfg,
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                &base_url,
+                "cost-token",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+
+        let col = K8sCostCollector::new().with_interval(Duration::from_millis(40));
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(async move { col.run(ctx, rx).await });
+        for _ in 0..40 {
+            if shipped.lock().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = tx.send(true);
+        handle.await??;
+
+        let payloads = shipped.lock();
+        assert!(payloads.len() >= 2);
+        // SHIP_BATCH_SIZE=1 split the 2 rows across chunk 0 and chunk 1 with the same shipmentId
+        assert_eq!(payloads[0].shipment_id, payloads[1].shipment_id);
+        assert_eq!(payloads[0].shipment_chunk, 0);
+        assert_eq!(payloads[1].shipment_chunk, 1);
+        assert_eq!(
+            payloads[0].cost_engine.as_ref().map(|e| e.engine.as_str()),
+            Some("OpenCost")
+        );
+        let has_peak = payloads.iter().any(|p| {
+            p.allocations
+                .iter()
+                .any(|r| r.ram_bytes_usage_max == Some(999_999.0))
+        });
+        assert!(has_peak);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn config_collapse_engine_errors_prometheus_errors_and_shipper_retries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // K8sCostConfig missing required env vars and full overrides
+        assert!(K8sCostConfig::from_env(&EnvSource::new()).is_err());
+        assert!(
+            K8sCostConfig::from_env(&EnvSource::from_pairs([("ONEUPTIME_URL", "http://a")]))
+                .is_err()
+        );
+        assert!(K8sCostConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://a"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+        ]))
+        .is_err());
+        assert!(K8sCostConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://a"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+        ]))
+        .is_err());
+
+        let full_cfg = K8sCostConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://one/"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c1"),
+            ("COST_ENGINE_URL", "http://oc:9003/"),
+            ("COST_ALLOCATION_PATH", "/model/allocation"),
+            ("COST_PROMETHEUS_URL", "http://prom:9090/"),
+            ("COST_PROMETHEUS_CADVISOR_JOB", "cadvisor"),
+            ("WINDOW_SECONDS", "1800"),
+            ("POLL_INTERVAL_SECONDS", "60"),
+            ("ENGINE_SETTLE_SECONDS", "30"),
+            ("LOOKBACK_WINDOWS", "3"),
+            ("INCLUDE_IDLE", "false"),
+            ("SHIP_BATCH_SIZE", "9999"),
+            ("EXPORT_MAX_RETRIES", "2"),
+            ("COST_CURRENCY", "EUR"),
+        ]))?;
+        assert_eq!(full_cfg.window_seconds, 1800);
+        assert_eq!(full_cfg.poll_interval_seconds, 60);
+        assert_eq!(full_cfg.engine_settle_seconds, 30);
+        assert_eq!(full_cfg.lookback_windows, 3);
+        assert!(!full_cfg.include_idle);
+        assert_eq!(full_cfg.ship_batch_size, MAX_SHIP_BATCH_SIZE);
+        assert_eq!(full_cfg.export_max_retries, 2);
+        assert_eq!(full_cfg.currency, "EUR");
+        assert_eq!(K8sCostCollector::default().name(), "k8s-cost");
+
+        // collapse_by_identity sums duplicate rows including non-finite handling
+        let base_row = KubernetesCostAllocationIngestRow {
+            window_start: "2026-01-01T00:00:00Z".to_string(),
+            window_end: "2026-01-01T01:00:00Z".to_string(),
+            namespace: "prod".to_string(),
+            controller_kind: "Deployment".to_string(),
+            controller_name: "api".to_string(),
+            pod_name: "api-1".to_string(),
+            container_name: "app".to_string(),
+            node_name: "node-1".to_string(),
+            cpu_cost: 1.5,
+            gpu_cost: 0.5,
+            ram_cost: 2.0,
+            pv_cost: 0.25,
+            network_cost: 0.1,
+            load_balancer_cost: 0.2,
+            shared_cost: Some(0.3),
+            external_cost: Some(0.4),
+            total_cost: Some(5.25),
+            cpu_core_hours: Some(1.0),
+            gpu_hours: Some(0.5),
+            ram_byte_hours: Some(1024.0),
+            pv_byte_hours: Some(2048.0),
+            ..KubernetesCostAllocationIngestRow::default()
+        };
+        let mut dup = base_row.clone();
+        dup.cpu_cost = f64::NAN;
+        let collapsed = collapse_by_identity(&[base_row.clone(), dup]);
+        assert_eq!(collapsed.len(), 1);
+        assert!((collapsed[0].cpu_cost - 1.5).abs() < 1e-9);
+        assert!((collapsed[0].ram_cost - 4.0).abs() < 1e-9);
+        assert_eq!(collapsed[0].total_cost, Some(10.5));
+        assert_eq!(write_cost_1e9(-0.0), "0");
+        assert_eq!(write_cost_1e9(f64::INFINITY), "0");
+
+        // Mock server exercising Kubecost path, error statuses, Prometheus errors, and CostShipper retry/fail paths
+        let retry_count = Arc::new(Mutex::new(0u32));
+        let retry_clone = Arc::clone(&retry_count);
+        let app = Router::new()
+            .route(
+                "/model/allocation",
+                get(|| async {
+                    axum::Json(json!({
+                        "code": 200,
+                        "data": [{"a": {"name": "prod/api-1/app", "cpuCost": 1.0, "ramCost": 0.5}}]
+                    }))
+                }),
+            )
+            .route("/bad-500/model/allocation", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+            .route("/bad-500/allocation/compute", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+            .route("/bad-500/allocation", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+            .route("/no-data/allocation", get(|| async { axum::Json(json!({"code": 200})) }))
+            .route("/prom-err/api/v1/query", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+            .route("/prom-fail/api/v1/query", get(|| async { axum::Json(json!({"status": "error"})) }))
+            .route(
+                "/prom-neg/api/v1/query",
+                get(|| async {
+                    axum::Json(json!({
+                        "status": "success",
+                        "data": {
+                            "result": [
+                                {"metric": {"namespace": "p", "pod": "p1", "container": "c1"}, "value": [1, "-5"]},
+                                {"metric": {"namespace": "p", "pod": "p1", "container": "c2"}, "value": [1, "not-num"]}
+                            ]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/perm-400/telemetry/kubernetes-cost/ingest",
+                post(|| async { (StatusCode::BAD_REQUEST, "bad payload") }),
+            )
+            .route(
+                "/always-503/telemetry/kubernetes-cost/ingest",
+                post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "overloaded") }),
+            )
+            .route(
+                "/flaky/telemetry/kubernetes-cost/ingest",
+                post(move || {
+                    let c = Arc::clone(&retry_clone);
+                    async move {
+                        let mut g = c.lock();
+                        *g += 1;
+                        if *g == 1 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "retry me")
+                        } else {
+                            (StatusCode::OK, "ok")
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let ws = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")?.with_timezone(&Utc);
+        let we = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.with_timezone(&Utc);
+
+        // Kubecost detection
+        let mut kc = CostEngineClient::new(&base, None, false, http.clone());
+        assert_eq!(kc.engine_kind(), None);
+        assert_eq!(kc.detected_path(), None);
+        let allocs = kc.fetch_allocations(ws, we).await?;
+        assert_eq!(allocs.len(), 1);
+        assert_eq!(kc.engine_kind(), Some("Kubecost"));
+        assert_eq!(kc.detected_path(), Some("/model/allocation"));
+
+        // CostEngineClient error paths (500, no data, all-404)
+        let mut err500 = CostEngineClient::new(format!("{base}/bad-500"), None, true, http.clone());
+        assert!(err500.fetch_allocations(ws, we).await.is_err());
+        let mut no_data = CostEngineClient::new(
+            format!("{base}/no-data"),
+            Some("/allocation".to_string()),
+            true,
+            http.clone(),
+        );
+        assert!(no_data.fetch_allocations(ws, we).await.is_err());
+        let mut all404 =
+            CostEngineClient::new(format!("{base}/missing-root"), None, true, http.clone());
+        assert!(all404.fetch_allocations(ws, we).await.is_err());
+
+        // Prometheus error/edge paths never panic and return empty maps
+        assert!(
+            fetch_prometheus_memory_peaks(&http, "not a url", "c", ws, we)
+                .await
+                .is_empty()
+        );
+        assert!(
+            fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-err"), "c", ws, we)
+                .await
+                .is_empty()
+        );
+        assert!(
+            fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-fail"), "c", ws, we)
+                .await
+                .is_empty()
+        );
+        assert!(
+            fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-neg"), "c", ws, we)
+                .await
+                .is_empty()
+        );
+        assert!(
+            fetch_prometheus_memory_peaks(&http, "http://127.0.0.1:1", "c", ws, we)
+                .await
+                .is_empty()
+        );
+
+        // CostShipper permanent 400, retry-and-succeed, retries-exhausted 503, transport failure
+        let perm = CostShipper::new(
+            format!("{base}/perm-400"),
+            "c",
+            "USD",
+            "k",
+            10,
+            1,
+            http.clone(),
+        )
+        .with_base_retry_delay(Duration::from_millis(1));
+        assert!(perm.ship(vec![base_row.clone()], None, true).await.is_err());
+
+        let flaky = CostShipper::new(
+            format!("{base}/flaky"),
+            "c",
+            "USD",
+            "k",
+            10,
+            2,
+            http.clone(),
+        )
+        .with_base_retry_delay(Duration::from_millis(1));
+        assert!(flaky.ship(vec![base_row.clone()], None, true).await.is_ok());
+
+        let exhausted = CostShipper::new(
+            format!("{base}/always-503"),
+            "c",
+            "USD",
+            "k",
+            10,
+            1,
+            http.clone(),
+        )
+        .with_base_retry_delay(Duration::from_millis(1));
+        assert!(exhausted
+            .ship(vec![base_row.clone()], None, false)
+            .await
+            .is_err());
+
+        let transport = CostShipper::new("http://127.0.0.1:1", "c", "USD", "k", 10, 1, http)
+            .with_base_retry_delay(Duration::from_millis(1));
+        assert!(transport.ship(vec![base_row], None, false).await.is_err());
+        Ok(())
+    }
+}
