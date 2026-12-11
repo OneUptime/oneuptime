@@ -143,13 +143,18 @@ beforeEach(() => {
 });
 
 describe("stepJudgesFreshness: a step reads its arrivals when a criteria judges fresh data", () => {
-  test("All Values, or a forecast, among any criteria's filters", () => {
+  test("All Values, Average, or a forecast, among any criteria's filters", () => {
     expect(
       stepJudgesFreshness(
         stepWith([
-          metricFilter({}),
+          metricFilter({ aggregation: EvaluateOverTimeType.Sum }),
           metricFilter({ aggregation: EvaluateOverTimeType.AllValues }),
         ]),
+      ),
+    ).toBe(true);
+    expect(
+      stepJudgesFreshness(
+        stepWith([metricFilter({ aggregation: EvaluateOverTimeType.Average })]),
       ),
     ).toBe(true);
     expect(
@@ -159,11 +164,11 @@ describe("stepJudgesFreshness: a step reads its arrivals when a criteria judges 
     ).toBe(true);
   });
 
-  test("not the measures of data that arrived, nor filters on something else", () => {
+  test("not the other measures of data that arrived, nor filters on something else", () => {
     expect(
       stepJudgesFreshness(
         stepWith([
-          metricFilter({ aggregation: EvaluateOverTimeType.Average }),
+          metricFilter({ aggregation: EvaluateOverTimeType.Sum }),
           metricFilter({ aggregation: EvaluateOverTimeType.MaximumValue }),
           metricFilter({ aggregation: EvaluateOverTimeType.AnyValue }),
           metricFilter({ filterType: FilterType.IsEmpty }),

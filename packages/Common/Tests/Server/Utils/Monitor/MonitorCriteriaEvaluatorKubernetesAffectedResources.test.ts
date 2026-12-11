@@ -1076,7 +1076,7 @@ describe("Kubernetes grouped template k8s-crashloopbackoff", () => {
 
     // The window's total for the series the criteria line describes.
     expect(rootCause).toMatch(
-      /- The sum of Container Restarts was [24], above the 0 threshold\./,
+      /- The sum of Container Restarts was [24], above the 1 threshold\./,
     );
     expect(analysis).toContain(
       "Container restart count is elevated, indicating a potential CrashLoopBackOff condition.",
