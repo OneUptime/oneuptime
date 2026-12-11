@@ -11,6 +11,9 @@ members = [
     "crates/ou-http-kit",
     "crates/ou-blob",
     "crates/ou-cache",
+    "crates/ou-db-pg",
+    "crates/ou-db-ch",
+    "crates/ou-jobs",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -42,6 +45,7 @@ bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+crc32fast = "1"
 flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
@@ -61,6 +65,7 @@ scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
