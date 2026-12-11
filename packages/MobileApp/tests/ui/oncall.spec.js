@@ -56,7 +56,9 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
     failures.push(error.message);
   });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Overview", exact: true }),
+  ).toBeVisible();
   await page.getByRole("tab", { name: "On-Call", exact: true }).click();
   await expect(page.getByTestId("oncall-status-card")).toContainText(
     "You're on call",
@@ -64,8 +66,12 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await expect(
     page.getByText("Engineering primary", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByTestId("quick-action-cover")).toContainText("Cover for me");
-  await expect(page.getByTestId("quick-action-roster")).toContainText("Who's on call");
+  await expect(page.getByTestId("quick-action-cover")).toContainText(
+    "Cover for me",
+  );
+  await expect(page.getByTestId("quick-action-roster")).toContainText(
+    "Who's on call",
+  );
   await capture(page, "oncall-overview", testInfo);
   await checkClearance(page, "oncall-overview-scroll", "row-calendar");
   await capture(page, "oncall-bottom-clearance", testInfo);
@@ -93,10 +99,14 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await capture(page, "oncall-arrange-coverage", testInfo);
   await page.getByTestId("open-user-picker").click();
   await expect(page.getByTestId("user-option-responder-2")).toBeVisible();
-  const closePicker = await page.getByRole("button", { name: "Close user picker", exact: true }).boundingBox();
+  const closePicker = await page
+    .getByRole("button", { name: "Close user picker", exact: true })
+    .boundingBox();
   expect(closePicker.width).toBeGreaterThanOrEqual(48);
   expect(closePicker.height).toBeGreaterThanOrEqual(48);
-  expect(closePicker.x + closePicker.width).toBeLessThanOrEqual(page.viewportSize().width - 12);
+  expect(closePicker.x + closePicker.width).toBeLessThanOrEqual(
+    page.viewportSize().width - 12,
+  );
   await capture(page, "oncall-teammate-picker", testInfo);
   await page.getByTestId("user-picker-search").fill("Priya");
   await page.getByTestId("user-option-responder-2").click();
@@ -134,7 +144,9 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await expect(
     page.getByText("Your pages go to Priya Shah", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByTestId("override-card-override-1")).toContainText("In effect");
+  await expect(page.getByTestId("override-card-override-1")).toContainText(
+    "In effect",
+  );
   await capture(page, "oncall-coverage", testInfo);
   await backToOverview(page);
 
@@ -146,14 +158,19 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
     .click();
   await expect(page.getByTestId("page-card-page-2")).toHaveCount(0);
   await page.getByTestId("page-card-page-1").click();
-  await expect(page.getByRole("button", { name: "Acknowledge incident", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Acknowledge incident", exact: true }),
+  ).toBeVisible();
   const incidentBack = page.getByRole("button", { name: /back/i }).first();
   await expect(incidentBack).toBeVisible();
   await incidentBack.click();
   await expect(
     page.getByRole("heading", { name: "Inbox", exact: true }),
   ).toBeVisible();
-  await expect(page.getByTestId("inbox-category-incidents")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("inbox-category-incidents")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await page.getByRole("tab", { name: "On-Call", exact: true }).click();
   await backToOverview(page);
 
@@ -172,12 +189,25 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await page.getByTestId("generate-feed").click();
   await expect(page.getByTestId("feed-link-box")).toBeVisible();
   await expect(page.getByTestId("feed-https-url")).toHaveCount(0);
-  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute("aria-expanded", "false");
-  await page.getByRole("button", { name: "Show private link", exact: true }).click();
+  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await page
+    .getByRole("button", { name: "Show private link", exact: true })
+    .click();
   await expect(page.getByTestId("feed-https-url")).toBeVisible();
-  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute("aria-expanded", "true");
-  await page.getByRole("button", { name: "Hide private link", exact: true }).click();
-  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await page
+    .getByRole("button", { name: "Hide private link", exact: true })
+    .click();
+  await expect(page.getByTestId("toggle-private-link")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
   await expect(page.getByTestId("feed-https-url")).toHaveCount(0);
   await capture(page, "oncall-calendar", testInfo);
   await checkClearance(page, "calendar-feed-scroll", "regenerate-feed");
@@ -198,7 +228,9 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   expect(failures).toEqual([]);
 });
 
-test("coverage recovers from a teammate loading failure and confirms the requested direction", async ({ page }, testInfo) => {
+test("coverage recovers from a teammate loading failure and confirms the requested direction", async ({
+  page,
+}, testInfo) => {
   const { mutations } = await installFixtures(page);
   let teammatesAvailable = false;
   await page.route(/\/api\/team-member\/get-list/, async (route) => {
@@ -206,7 +238,9 @@ test("coverage recovers from a teammate loading failure and confirms the request
       return route.fulfill({
         status: 503,
         contentType: "application/json",
-        body: JSON.stringify({ message: "Team directory is temporarily unavailable" }),
+        body: JSON.stringify({
+          message: "Team directory is temporarily unavailable",
+        }),
       });
     }
     return route.fallback();
@@ -225,7 +259,9 @@ test("coverage recovers from a teammate loading failure and confirms the request
   await page.getByTestId("open-user-picker").click();
   await page.getByTestId("user-option-responder-2").click();
   await page.getByTestId("duration-2").click();
-  await expect(page.getByTestId("override-preview")).toContainText("Priya Shah's on-call pages come to you for the next 2 hours.");
+  await expect(page.getByTestId("override-preview")).toContainText(
+    "Priya Shah's on-call pages come to you for the next 2 hours.",
+  );
   await page.getByTestId("submit-override").click();
   await expect(page.getByTestId("oncall-overview-scroll")).toBeVisible();
   const created = mutations.filter((request) => {
@@ -235,17 +271,26 @@ test("coverage recovers from a teammate loading failure and confirms the request
   expect(created[0].projectId).toBe(projects[0]._id);
   expect(created[0].body.data.overrideUserId).toBe("responder-2");
   expect(created[0].body.data.routeAlertsToUserId).toBe("responder-1");
-  expect(new Date(created[0].body.data.endsAt) - new Date(created[0].body.data.startsAt)).toBe(2 * 60 * 60 * 1000);
+  expect(
+    new Date(created[0].body.data.endsAt) -
+      new Date(created[0].body.data.startsAt),
+  ).toBe(2 * 60 * 60 * 1000);
 });
 
-test("covering a current shift preserves its end time and does not offer a new duration", async ({ page }) => {
+test("covering a current shift preserves its end time and does not offer a new duration", async ({
+  page,
+}) => {
   const { mutations } = await installFixtures(page);
   await page.goto("/");
   await page.getByRole("tab", { name: "On-Call", exact: true }).click();
   await page.getByTestId("get-cover-shift-1").click();
-  await expect(page.getByTestId("prefilled-shift")).toContainText("Engineering primary");
+  await expect(page.getByTestId("prefilled-shift")).toContainText(
+    "Engineering primary",
+  );
   await expect(page.getByTestId("duration-4")).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "I'll take over", exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("tab", { name: "I'll take over", exact: true }),
+  ).toHaveCount(0);
   await page.getByTestId("open-user-picker").click();
   await page.getByTestId("user-option-responder-2").click();
   await page.getByTestId("submit-override").click();
