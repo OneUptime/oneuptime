@@ -329,7 +329,8 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
       const legend: Array<[string, string]> = await chips.evaluateAll(
         (elements: Array<HTMLElement>): Array<[string, string]> => {
           return elements.map((element: HTMLElement): [string, string] => {
-            const dot: HTMLElement | null = element.querySelector("span[style]");
+            const dot: HTMLElement | null =
+              element.querySelector("span[style]");
 
             return [
               element.getAttribute("data-user-id") || "",
@@ -351,14 +352,16 @@ for (const theme of ["light", "dark"] as Array<Theme>) {
       // Each bar edged in its person's legend colour.
       const bars: Array<[string, string]> = await page
         .getByTestId("timeline-shift-bar")
-        .evaluateAll((elements: Array<HTMLElement>): Array<[string, string]> => {
-          return elements.map((element: HTMLElement): [string, string] => {
-            return [
-              element.getAttribute("data-user-id") || "",
-              window.getComputedStyle(element).borderLeftColor,
-            ];
-          });
-        });
+        .evaluateAll(
+          (elements: Array<HTMLElement>): Array<[string, string]> => {
+            return elements.map((element: HTMLElement): [string, string] => {
+              return [
+                element.getAttribute("data-user-id") || "",
+                window.getComputedStyle(element).borderLeftColor,
+              ];
+            });
+          },
+        );
 
       expect(bars.length).toBeGreaterThan(Object.keys(PEOPLE).length);
 
