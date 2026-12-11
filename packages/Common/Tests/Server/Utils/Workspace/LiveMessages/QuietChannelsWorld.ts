@@ -391,6 +391,16 @@ export default class QuietChannelsWorld {
   };
   public away: Record<string, AwayOverride> = {};
   public pagesStillOut: number = 0;
+  /*
+   * Whether a page's notifications are still with their senders when its
+   * step is marked Notification Sent, as they are in production: each is
+   * handed to its sender without waiting for the provider's answer
+   * (UserNotificationRuleService), so the page's own feed entry is written
+   * while they are all Sending (#13776). A provider's answer then comes in
+   * through providerTakes or failNotification. By default each is marked
+   * Sent before the step is.
+   */
+  public sendersAnswerLater: boolean = false;
 
   public constructor(data: {
     workspaces: Array<WorkspaceType>;
@@ -1350,9 +1360,10 @@ export default class QuietChannelsWorld {
 
   /*
    * One page reaching its person: an SMS and an email go out (each a
-   * delivery written, then marked sent), and the page's step is marked
-   * Notification Sent - once as the page goes out, and once more when the
-   * person's notification rules have all run.
+   * delivery written, then marked sent - or, with sendersAnswerLater, left
+   * Sending), and the page's step is marked Notification Sent - once as the
+   * page goes out, and once more when the person's notification rules have
+   * all run.
    */
   private async deliverPage(userId: ObjectID, stepId: ObjectID): Promise<void> {
     for (const method of ["userSmsId", "userEmailId"] as const) {
@@ -1380,6 +1391,10 @@ export default class QuietChannelsWorld {
         },
         delivery,
       );
+
+      if (this.sendersAnswerLater) {
+        continue;
+      }
 
       delivery.status = UserNotificationStatus.Sent;
 
@@ -1591,6 +1606,25 @@ export default class QuietChannelsWorld {
       method: method,
       status: UserNotificationStatus.Error,
       statusMessage: "The provider refused the message.",
+    });
+  }
+
+  /*
+   * The provider took a notification of a person's page that was still with
+   * its sender (sendersAnswerLater): marked Sent through the delivery's real
+   * update hook, as the notification services mark one
+   * (OnCallNotificationStatus.recordSendResult). The latest of the page's
+   * notifications by that method.
+   */
+  public async providerTakes(
+    userId: ObjectID,
+    method: keyof OnCallPageNotificationMethods,
+  ): Promise<void> {
+    await this.markNotification({
+      userId: userId,
+      method: method,
+      status: UserNotificationStatus.Sent,
+      statusMessage: "Message ID: SM0123",
     });
   }
 
@@ -2053,7 +2087,10 @@ export default class QuietChannelsWorld {
           props: { isRoot: true },
         });
 
-      // The person's notification rules go out: an SMS and an email.
+      /*
+       * The person's notification rules go out: an SMS and an email - each
+       * marked sent, or, with sendersAnswerLater, left with its sender.
+       */
       for (const method of ["userSmsId", "userEmailId"] as const) {
         const delivery: UserOnCallLogTimeline = new UserOnCallLogTimeline();
         delivery.id = ObjectID.generate();
@@ -2079,6 +2116,10 @@ export default class QuietChannelsWorld {
           },
           delivery,
         );
+
+        if (this.sendersAnswerLater) {
+          continue;
+        }
 
         delivery.status = UserNotificationStatus.Sent;
 

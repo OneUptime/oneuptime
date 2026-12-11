@@ -14167,13 +14167,13 @@ test.describe("the feed, as a timeline", () => {
     const feed: Locator = card(page, "Incident Feed");
     const head: Locator = feedEntry(feed, "Sam Rivera acknowledged the page");
     const showMore: Locator = feed.getByRole("button", {
-      name: "Show 3 more on-call updates",
+      name: "Show 4 more on-call updates",
     });
 
     // Folded: one entry, its button under it, the rest out of the feed.
     await expect(head).toHaveCount(1);
     await expect(head.getByTestId("feed-burst-toggle")).toHaveText(
-      "Show 3 more on-call updates",
+      "Show 4 more on-call updates",
     );
     await expect(feedEntry(feed, "paged nobody")).toHaveCount(0);
     await expect(feedEntry(feed, "Started Executing")).toHaveCount(0);
@@ -14188,15 +14188,28 @@ test.describe("the feed, as a timeline", () => {
       .all()) {
       run.push(await plainText(entry));
     }
-    expect(run.length).toBe(4);
-    expect(run[0]).toContain("Sam Rivera acknowledged the page");
+    expect(run.length).toBe(5);
+    expect(run[0]).toContain(
+      "Sam Rivera acknowledged the page from on-call policy Checkout primary on-call at First responders (Level 1 of 3, schedule EU days) via SMS.",
+    );
     expect(run[1]).toContain(
       "paged nobody at Platform leads (Level 2 of 3): nobody was on call",
     );
+    /*
+     * #13776: the page's entry says it is under way, and the email that
+     * could not be sent follows it - not "paged Sam Rivera via ... email"
+     * and then "could not page Sam Rivera via email".
+     */
     expect(run[2]).toContain(
-      "paged Sam Rivera at First responders (Level 1 of 3, schedule EU days).",
+      "could not page Sam Rivera via email at First responders (Level 1 of 3, schedule EU days).",
     );
-    expect(run[3]).toContain("Started Executing");
+    expect(run[3]).toContain(
+      "is paging Sam Rivera via SMS, push notification and email at First responders (Level 1 of 3, schedule EU days).",
+    );
+    for (const entry of run) {
+      expect(entry).not.toContain("paged Sam Rivera");
+    }
+    expect(run[4]).toContain("Started Executing");
 
     // Show fewer ends the group, under its last entry, not after its first.
     const showFewer: Locator = feed.getByRole("button", { name: "Show fewer" });
@@ -14221,6 +14234,50 @@ test.describe("the feed, as a timeline", () => {
     await expect(showMore).toBeFocused();
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
+  });
+
+  test("a page whose email could not be sent: the feed says the page is under way, then that the email could not be sent, as Who Was Told does (#13776)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await openReady(page, INCIDENT_PAGE, "feed=oncall-run");
+
+    const feed: Locator = card(page, "Incident Feed");
+    await feed
+      .getByRole("button", { name: "Show 4 more on-call updates" })
+      .click();
+
+    const underWay: Locator = feedEntry(feed, "is paging Sam Rivera");
+    const failed: Locator = feedEntry(feed, "could not page Sam Rivera");
+    await expect(underWay).toHaveCount(1);
+    await expect(failed).toHaveCount(1);
+    await expect(feedEntry(feed, "paged Sam Rivera")).toHaveCount(0);
+
+    await screenshotBetween(
+      page,
+      feedEntry(feed, "Sam Rivera acknowledged the page"),
+      feedEntry(feed, "Started Executing"),
+      "incident-feed-page-under-way",
+    );
+
+    // Who Was Told: the SMS and the push went out, the email failed.
+    const person: Locator = whoWasToldCard(page).getByTestId(
+      "who-was-told-person",
+    );
+    await expect(person).toHaveAttribute("data-status", "Acknowledged");
+    await expect(whoWasToldLines(person)).toHaveText([
+      "Paged by Checkout primary on-call · Level 1 · Schedule EU days",
+      "SMS, Push notification, Email · 1 failed · Sep 14, 6:04 PM",
+    ]);
+    await person.getByTestId("who-was-told-details-toggle").click();
+    expect(await whoWasToldDetails(person)).toEqual([
+      "who-was-told-page: Acknowledged",
+      "who-was-told-notification: Delivered",
+      "who-was-told-notification: Sent",
+      "who-was-told-notification: Failed",
+    ]);
   });
 });
 
