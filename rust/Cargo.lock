@@ -1714,9 +1714,9 @@ dependencies = [
 name = "oneuptime-cli"
 version = "18.7.0"
 dependencies = [
- "clap",
+ "ou-cli",
  "ou-config",
- "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1773,6 +1773,27 @@ dependencies = [
  "parking_lot",
  "thiserror",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ou-cli"
+version = "18.7.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "clap",
+ "flate2",
+ "http",
+ "ou-config",
+ "ou-schema-ir",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
  "uuid",
 ]
 
