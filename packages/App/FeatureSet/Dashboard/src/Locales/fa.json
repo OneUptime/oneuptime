@@ -36737,7 +36737,6 @@
   "People and teams who will own this incident and be notified about it": "افراد و تیم‌هایی که مالک این حادثه می‌شوند و درباره آن مطلع می‌شوند",
   "People and teams who will own this incident when it is created.": "افراد و تیم‌هایی که هنگام ساخت این حادثه مالک آن می‌شوند.",
   "People anywhere": "افراد در هر جا",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "افراد هم‌زمان با پیوستن اضافه می‌شوند، نه فقط هنگام ایجاد کانال. نام کسی که حساب Slack متصل ندارد، به‌جای آن در کانال ذکر می‌شود.",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "ساعت {{time}} به افراد هشدار داده می‌شود، مگر اینکه OneUptime AI این پرونده را زودتر مهار کند.",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "فقط تا زمانی که این ارائه‌دهنده فعال است می‌توان با آن وارد شد. وقتی ارائه‌دهنده هویت شما نشانی‌هایی را که OneUptime پس از ذخیره نشان می‌دهد دریافت کرد، آن را فعال کنید.",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "تا پروژهٔ شما دامنه‌ای را تأیید نکند، کسی نمی‌تواند این ارائه‌دهندگان را با ایمیلش در «ورود با SSO» پیدا کند: {{names}}. یک دامنه را تأیید کنید، سپس آن را در دامنه‌های هر ارائه‌دهنده انتخاب کنید.",
@@ -70245,5 +70244,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "شدت، حالت و عنوان اپیزود را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند.",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "شدت، حالت، فرمانده حادثه و عنوان اپیزود را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند.",
   "Shows the event's state and title, and changes when they do.": "حالت و عنوان رویداد را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "شدت، حالت، فرمانده حادثه و عنوان حادثه را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند."
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "شدت، حالت، فرمانده حادثه و عنوان حادثه را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "افراد هم‌زمان با پیوستن اضافه می‌شوند، نه فقط هنگام ایجاد کانال. نام کسی که OneUptime نتواند او را در Mattermost با حساب متصل یا آدرس ایمیلش پیدا کند، به‌جای آن در کانال ذکر می‌شود.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "افراد هم‌زمان با پیوستن اضافه می‌شوند، نه فقط هنگام ایجاد کانال. نام کسی که OneUptime نتواند او را در Slack با حساب متصل یا آدرس ایمیلش پیدا کند، به‌جای آن در کانال ذکر می‌شود.",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "افراد هم‌زمان با پیوستن دعوت می‌شوند، نه فقط هنگام ایجاد کانال. کسی که حساب Matrix خود را در تنظیمات کاربر متصل نکرده باشد، دعوت نمی‌شود."
 }

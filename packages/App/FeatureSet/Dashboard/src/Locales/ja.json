@@ -36737,7 +36737,6 @@
   "People and teams who will own this incident and be notified about it": "このインシデントを所有し、通知を受け取るユーザーとチーム",
   "People and teams who will own this incident when it is created.": "このインシデントの作成時にインシデントを所有するユーザーとチーム。",
   "People anywhere": "すべての地域の人々",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "メンバーはチャネル作成時だけでなく、加わるたびに追加されます。Slack アカウントを接続していない人は、代わりにチャネル内で名前が示されます。",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "OneUptime AI がこのケースを先に封じ込めない限り、{{time}} に人に通知されます。",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "このプロバイダーでサインインできるのは、有効になっている間だけです。保存後に OneUptime が表示する URL を ID プロバイダーに登録したら、有効にしてください。",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "プロジェクトでドメインを確認するまで、「SSOでログイン」でメールアドレスからこれらのプロバイダーを見つけることはできません：{{names}}。ドメインを確認してから、各プロバイダーの「ドメイン」で選んでください。",
@@ -70245,5 +70244,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "エピソードの重大度、状態、タイトルを表示し、それらが変わると更新されます。",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "エピソードの重大度、状態、インシデントコマンダー、タイトルを表示し、それらが変わると更新されます。",
   "Shows the event's state and title, and changes when they do.": "イベントの状態とタイトルを表示し、それらが変わると更新されます。",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "インシデントの重大度、状態、インシデントコマンダー、タイトルを表示し、それらが変わると更新されます。"
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "インシデントの重大度、状態、インシデントコマンダー、タイトルを表示し、それらが変わると更新されます。",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "メンバーはチャネル作成時だけでなく、加わるたびに追加されます。接続済みのアカウントでもメールアドレスでも OneUptime が Mattermost で見つけられない人は、代わりにチャネル内で名前が示されます。",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "メンバーはチャネル作成時だけでなく、加わるたびに追加されます。接続済みのアカウントでもメールアドレスでも OneUptime が Slack で見つけられない人は、代わりにチャネル内で名前が示されます。",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "メンバーはチャネル作成時だけでなく、加わるたびに招待されます。ユーザー設定で Matrix アカウントを接続していない人は招待されません。"
 }

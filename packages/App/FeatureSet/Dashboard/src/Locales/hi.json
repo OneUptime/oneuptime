@@ -36737,7 +36737,6 @@
   "People and teams who will own this incident and be notified about it": "वे लोग और टीमें जो इस घटना के स्वामी होंगे और इसके बारे में सूचित किए जाएंगे",
   "People and teams who will own this incident when it is created.": "वे लोग और टीमें जो इस घटना के बनने पर इसके स्वामी होंगे।",
   "People anywhere": "कहीं के भी लोग",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "लोग जुड़ते ही जोड़े जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसका Slack खाता कनेक्ट नहीं है, उसका नाम इसके बजाय चैनल में लिखा जाता है।",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "लोगों को {{time}} पर अलर्ट किया जाएगा, जब तक कि OneUptime AI उससे पहले इस केस को नियंत्रित न कर ले।",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "इस प्रदाता से साइन इन तभी किया जा सकता है जब यह चालू हो। सहेजने के बाद OneUptime जो URL दिखाता है, वे आपके पहचान प्रदाता में जुड़ जाने पर इसे चालू करें।",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "जब तक आपका प्रोजेक्ट कोई डोमेन सत्यापित नहीं करता, ‘SSO से लॉगिन’ पर लोग अपने ईमेल से ये प्रदाता नहीं ढूंढ सकते: {{names}}। एक डोमेन सत्यापित करें, फिर हर प्रदाता के डोमेन में उसे चुनें।",
@@ -70245,5 +70244,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
   "Shows the event's state and title, and changes when they do.": "इवेंट की स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "घटना की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।"
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "घटना की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "लोग जुड़ते ही जोड़े जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसे OneUptime Mattermost में न तो कनेक्ट किए गए खाते से ढूँढ पाता है, न ही ईमेल पते से, उसका नाम इसके बजाय चैनल में लिखा जाता है।",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "लोग जुड़ते ही जोड़े जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसे OneUptime Slack में न तो कनेक्ट किए गए खाते से ढूँढ पाता है, न ही ईमेल पते से, उसका नाम इसके बजाय चैनल में लिखा जाता है।",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "लोग जुड़ते ही आमंत्रित किए जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसने उपयोगकर्ता सेटिंग्स में अपना Matrix खाता कनेक्ट नहीं किया है, उसे आमंत्रित नहीं किया जाता।"
 }

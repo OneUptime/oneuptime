@@ -36737,7 +36737,6 @@
   "People and teams who will own this incident and be notified about it": "Personer og teams, der vil eje denne hændelse og få besked om den",
   "People and teams who will own this incident when it is created.": "Personer og teams, der vil eje denne hændelse, når den oprettes.",
   "People anywhere": "Personer overalt",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "Personer tilføjes, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person uden en forbundet Slack-konto nævnes i stedet i kanalen.",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "Folk får besked kl. {{time}}, medmindre OneUptime AI inddæmmer denne sag først.",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "Man kan kun logge ind med denne udbyder, mens den er aktiveret. Aktivér den, når din identitetsudbyder har de URL'er, som OneUptime viser, når du har gemt.",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "Ingen kan finde disse udbydere via deres e-mail i »Log ind med SSO«, før dit projekt har bekræftet et domæne: {{names}}. Bekræft et, og vælg det derefter under Domæner for hver udbyder.",
@@ -70245,5 +70244,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "Viser episodens alvorlighed, tilstand og titel og følger med, når de ændres.",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Viser episodens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres.",
   "Shows the event's state and title, and changes when they do.": "Viser begivenhedens tilstand og titel og følger med, når de ændres.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Viser hændelsens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres."
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Viser hændelsens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "Personer tilføjes, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, som OneUptime ikke kan finde i Mattermost via den forbundne konto eller e-mailadressen, nævnes i stedet i kanalen.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "Personer tilføjes, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, som OneUptime ikke kan finde i Slack via den forbundne konto eller e-mailadressen, nævnes i stedet i kanalen.",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Personer inviteres, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, der ikke har forbundet sin Matrix-konto under Brugerindstillinger, inviteres ikke."
 }

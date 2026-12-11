@@ -36737,7 +36737,6 @@
   "People and teams who will own this incident and be notified about it": "將擁有此事件並收到相關通知的人員和團隊",
   "People and teams who will own this incident when it is created.": "建立此事件時將擁有此事件的人員和團隊。",
   "People anywhere": "任何地區的人員",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "人員會在加入時被新增，而不只是在建立頻道時。沒有連結 Slack 帳戶的人會改為在頻道中被提及姓名。",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "將於 {{time}} 通知相關人員，除非 OneUptime AI 先遏制這個案例。",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "只有在此提供者啟用時，才能透過它登入。請在您的身分提供者設定好 OneUptime 儲存後顯示的 URL 後再啟用它。",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "在專案驗證網域之前，使用者無法在「使用 SSO 登入」中透過電子郵件找到這些提供者：{{names}}。請先驗證一個網域，再在每個提供者的「網域」中選擇它。",
@@ -70245,5 +70244,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "顯示片段的嚴重程度、狀態和標題，並隨之更新。",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "顯示片段的嚴重程度、狀態、事件指揮官和標題，並隨之更新。",
   "Shows the event's state and title, and changes when they do.": "顯示事件的狀態和標題，並隨之更新。",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "顯示事件的嚴重程度、狀態、事件指揮官和標題，並隨之更新。"
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "顯示事件的嚴重程度、狀態、事件指揮官和標題，並隨之更新。",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "人員會在加入時被新增，而不只是在建立頻道時。OneUptime 無法透過已連結的帳戶或電子郵件地址在 Mattermost 中找到的人，會改為在頻道中被提及姓名。",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "人員會在加入時被新增，而不只是在建立頻道時。OneUptime 無法透過已連結的帳戶或電子郵件地址在 Slack 中找到的人，會改為在頻道中被提及姓名。",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "人員會在加入時被邀請，而不只是在建立頻道時。未在使用者設定中連結 Matrix 帳戶的人不會被邀請。"
 }
