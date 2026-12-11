@@ -1,0 +1,285 @@
+{
+  "localeCount": 18,
+  "locales": [
+    "ar",
+    "da",
+    "de",
+    "en",
+    "es",
+    "fa",
+    "fr",
+    "hi",
+    "it",
+    "ja",
+    "ko",
+    "nl",
+    "no",
+    "pt",
+    "ru",
+    "sv",
+    "zh-CN",
+    "zh-TW"
+  ],
+  "localeFixtures": [
+    {
+      "locale": "ar",
+      "normalized": "ar",
+      "sampleWord": "الحالة",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "نُشر إعلان جديد لـ ⁨API Gateway⁩.",
+      "templateWithUrl": "نُشر إعلان جديد لـ https://oneuptime.com.",
+      "plainTemplate": "نُشر إعلان جديد لـ API Gateway.",
+      "emailVars": {
+        "emailLanguage": "ar",
+        "emailDirection": "rtl",
+        "isEmailRightToLeft": "true"
+      }
+    },
+    {
+      "locale": "da",
+      "normalized": "da",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Der er offentliggjort en ny meddelelse for API Gateway.",
+      "templateWithUrl": "Der er offentliggjort en ny meddelelse for https://oneuptime.com.",
+      "plainTemplate": "Der er offentliggjort en ny meddelelse for API Gateway.",
+      "emailVars": {
+        "emailLanguage": "da"
+      }
+    },
+    {
+      "locale": "de",
+      "normalized": "de",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Für API Gateway wurde eine neue Ankündigung veröffentlicht.",
+      "templateWithUrl": "Für https://oneuptime.com wurde eine neue Ankündigung veröffentlicht.",
+      "plainTemplate": "Für API Gateway wurde eine neue Ankündigung veröffentlicht.",
+      "emailVars": {
+        "emailLanguage": "de"
+      }
+    },
+    {
+      "locale": "en",
+      "normalized": "en",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "A new announcement has been posted for API Gateway.",
+      "templateWithUrl": "A new announcement has been posted for https://oneuptime.com.",
+      "plainTemplate": "A new announcement has been posted for API Gateway.",
+      "emailVars": {}
+    },
+    {
+      "locale": "es",
+      "normalized": "es",
+      "sampleWord": "Estado",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Se ha publicado un nuevo anuncio para API Gateway.",
+      "templateWithUrl": "Se ha publicado un nuevo anuncio para https://oneuptime.com.",
+      "plainTemplate": "Se ha publicado un nuevo anuncio para API Gateway.",
+      "emailVars": {
+        "emailLanguage": "es"
+      }
+    },
+    {
+      "locale": "fa",
+      "normalized": "fa",
+      "sampleWord": "وضعیت",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "اطلاعیه جدیدی برای ⁨API Gateway⁩ منتشر شد.",
+      "templateWithUrl": "اطلاعیه جدیدی برای https://oneuptime.com منتشر شد.",
+      "plainTemplate": "اطلاعیه جدیدی برای API Gateway منتشر شد.",
+      "emailVars": {
+        "emailLanguage": "fa",
+        "emailDirection": "rtl",
+        "isEmailRightToLeft": "true"
+      }
+    },
+    {
+      "locale": "fr",
+      "normalized": "fr",
+      "sampleWord": "Statut",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Une nouvelle annonce a été publiée pour API Gateway.",
+      "templateWithUrl": "Une nouvelle annonce a été publiée pour https://oneuptime.com.",
+      "plainTemplate": "Une nouvelle annonce a été publiée pour API Gateway.",
+      "emailVars": {
+        "emailLanguage": "fr"
+      }
+    },
+    {
+      "locale": "hi",
+      "normalized": "hi",
+      "sampleWord": "स्थिति",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "API Gateway के लिए एक नई घोषणा पोस्ट की गई है।",
+      "templateWithUrl": "https://oneuptime.com के लिए एक नई घोषणा पोस्ट की गई है।",
+      "plainTemplate": "API Gateway के लिए एक नई घोषणा पोस्ट की गई है।",
+      "emailVars": {
+        "emailLanguage": "hi"
+      }
+    },
+    {
+      "locale": "it",
+      "normalized": "it",
+      "sampleWord": "Stato",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "È stato pubblicato un nuovo annuncio per API Gateway.",
+      "templateWithUrl": "È stato pubblicato un nuovo annuncio per https://oneuptime.com.",
+      "plainTemplate": "È stato pubblicato un nuovo annuncio per API Gateway.",
+      "emailVars": {
+        "emailLanguage": "it"
+      }
+    },
+    {
+      "locale": "ja",
+      "normalized": "ja",
+      "sampleWord": "状態",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "API Gateway に新しいお知らせが投稿されました。",
+      "templateWithUrl": "https://oneuptime.com に新しいお知らせが投稿されました。",
+      "plainTemplate": "API Gateway に新しいお知らせが投稿されました。",
+      "emailVars": {
+        "emailLanguage": "ja"
+      }
+    },
+    {
+      "locale": "ko",
+      "normalized": "ko",
+      "sampleWord": "상태",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "API Gateway에 새 공지사항이 게시되었습니다.",
+      "templateWithUrl": "https://oneuptime.com에 새 공지사항이 게시되었습니다.",
+      "plainTemplate": "API Gateway에 새 공지사항이 게시되었습니다.",
+      "emailVars": {
+        "emailLanguage": "ko"
+      }
+    },
+    {
+      "locale": "nl",
+      "normalized": "nl",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Er is een nieuwe aankondiging geplaatst voor API Gateway.",
+      "templateWithUrl": "Er is een nieuwe aankondiging geplaatst voor https://oneuptime.com.",
+      "plainTemplate": "Er is een nieuwe aankondiging geplaatst voor API Gateway.",
+      "emailVars": {
+        "emailLanguage": "nl"
+      }
+    },
+    {
+      "locale": "no",
+      "normalized": "no",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "En ny kunngjøring er publisert for API Gateway.",
+      "templateWithUrl": "En ny kunngjøring er publisert for https://oneuptime.com.",
+      "plainTemplate": "En ny kunngjøring er publisert for API Gateway.",
+      "emailVars": {
+        "emailLanguage": "no"
+      }
+    },
+    {
+      "locale": "pt",
+      "normalized": "pt",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Um novo anúncio foi publicado para API Gateway.",
+      "templateWithUrl": "Um novo anúncio foi publicado para https://oneuptime.com.",
+      "plainTemplate": "Um novo anúncio foi publicado para API Gateway.",
+      "emailVars": {
+        "emailLanguage": "pt"
+      }
+    },
+    {
+      "locale": "ru",
+      "normalized": "ru",
+      "sampleWord": "Статус",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Для API Gateway опубликовано новое объявление.",
+      "templateWithUrl": "Для https://oneuptime.com опубликовано новое объявление.",
+      "plainTemplate": "Для API Gateway опубликовано новое объявление.",
+      "emailVars": {
+        "emailLanguage": "ru"
+      }
+    },
+    {
+      "locale": "sv",
+      "normalized": "sv",
+      "sampleWord": "Status",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "Ett nytt meddelande har publicerats för API Gateway.",
+      "templateWithUrl": "Ett nytt meddelande har publicerats för https://oneuptime.com.",
+      "plainTemplate": "Ett nytt meddelande har publicerats för API Gateway.",
+      "emailVars": {
+        "emailLanguage": "sv"
+      }
+    },
+    {
+      "locale": "zh-CN",
+      "normalized": "zh-CN",
+      "sampleWord": "状态",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "API Gateway 发布了一条新公告。",
+      "templateWithUrl": "https://oneuptime.com 发布了一条新公告。",
+      "plainTemplate": "API Gateway 发布了一条新公告。",
+      "emailVars": {
+        "emailLanguage": "zh-CN"
+      }
+    },
+    {
+      "locale": "zh-TW",
+      "normalized": "zh-TW",
+      "sampleWord": "狀態",
+      "fallbackTemplate": "View API Gateway",
+      "templateWithValue": "API Gateway 發布了一則新公告。",
+      "templateWithUrl": "https://oneuptime.com 發布了一則新公告。",
+      "plainTemplate": "API Gateway 發布了一則新公告。",
+      "emailVars": {
+        "emailLanguage": "zh-TW"
+      }
+    }
+  ],
+  "acceptLanguageCases": [
+    {
+      "header": "de-DE,de;q=0.9,en;q=0.8",
+      "resolved": "de"
+    },
+    {
+      "header": "zh-Hant-TW,zh;q=0.8",
+      "resolved": "zh-TW"
+    },
+    {
+      "header": "zh-HK",
+      "resolved": "zh-TW"
+    },
+    {
+      "header": "zh-CN,zh;q=0.9",
+      "resolved": "zh-CN"
+    },
+    {
+      "header": "nb-NO,en;q=0.5",
+      "resolved": "no"
+    },
+    {
+      "header": "nn;q=0.9",
+      "resolved": "no"
+    },
+    {
+      "header": "fa-IR,en;q=0.5",
+      "resolved": "fa"
+    },
+    {
+      "header": "ar-SA,en;q=0.5",
+      "resolved": "ar"
+    },
+    {
+      "header": "*,fr;q=0.7",
+      "resolved": "fr"
+    },
+    {
+      "header": "tlh,xx;q=0.5",
+      "resolved": null
+    }
+  ]
+}

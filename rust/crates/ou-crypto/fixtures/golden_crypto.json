@@ -1,0 +1,43 @@
+{
+  "secretCurrent": "golden-test-encryption-secret-v2-abcdef0123456789",
+  "secretPrevious": "golden-test-encryption-secret-v1-fedcba9876543210",
+  "aes": [
+    {
+      "plaintext": "",
+      "ciphertextCurrent": "",
+      "ciphertextPrevious": ""
+    },
+    {
+      "plaintext": "hello-oneuptime",
+      "ciphertextCurrent": "U2FsdGVkX1/zEM1tQagFDM/ShORO9DJDesFn30pjs7E=",
+      "ciphertextPrevious": "U2FsdGVkX1/D9KT+HqR491ItTCv0SLdyZzoMFpGaTzo="
+    },
+    {
+      "plaintext": "smtp://user:p@ss#123@mail.example.com:587",
+      "ciphertextCurrent": "U2FsdGVkX18+2I/qgu0KPleee92zOA8GjaUjbHkaaHrKtYbz8rzY140huMOGSLasFCX6/dF0nq+QX/pDn7ETtA==",
+      "ciphertextPrevious": "U2FsdGVkX1+OtSMe5at2DV86LBurkfh+76IJMQTnJdSNA+OTHYb5uq2L0AWNm6EIiZ9UF/zjt4B/sjhTiTIsCg=="
+    },
+    {
+      "plaintext": "unicode: 日本語 🚀 العربية فارسی",
+      "ciphertextCurrent": "U2FsdGVkX18gCtaN3LZLLRRE7eDxDpwubHj58+QfNqdi2vnRGHn42M2cWoKwYDtT4RYQThRMN7UV71lNyQo3zFCFtSZRzHKbmNOa8SRy604=",
+      "ciphertextPrevious": "U2FsdGVkX19N9c/wOTG/cMnnyUt+455zOoG9A/mIHk6bOPfzLzi9H7LGo84Qlh0OlpPgUfD16mUJ2EMhsLYFYCqn8QeLNg8E93pDKPat2Nw="
+    },
+    {
+      "plaintext": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "ciphertextCurrent": "U2FsdGVkX18NgqZpFomEdQHDTFmrb/ywdTnTkzS9POHpI9zQrURqPKGcSX4mJh4nA8M8GapZYOuPv0QQ+pznIGL9cLIcShlDivL/cPaOFsgCXqPjQKpWS2jSigUHlQT2ifxKIZhCny/+Pty1ZYlOzjwQwxFdhIzh2jkqAjXxvcCNb/UvRy0sflqHHrEZrwQlUGZmIJrYEy1oDOFmKFz7y+kiqpSN/TztIfkDuK3BAwTpoLq+UBMDseXhWxY2QEcZm0DnsnESq0UoR9kgMzcJPFUiCJ+M2O23/l6+Z/SC47m7dWkBVbM7/kvkh9ac/LcvNMOzxsPb2nL5hS14ptjPKvSY0VmkPK5Y+HvJTghUTULsihEfDoHyNrcR+qV5U+hi",
+      "ciphertextPrevious": "U2FsdGVkX1/yoIPV/GQNavFbDtsbrJbzSxUD5CSwz3UbQdxnYbQLZAtrqVPtQOTzRMo/+R2x2fBXrPPJLLL4wvJ+gs+PAn7qkT7B5+CCIjeDthpX3ajpbfyu6xYDj8FmI+hxoOafbkkF9A7zfkWY6/LU8YSuO6iLI9lI90jSFE0EVawgx75N1smtWkdtTrjpCPPRLtmN0HM0J7ZmEDs9NyHVdajOyQUM94X77wY0bX4ytNLk6xX9VbbdnlapLssVB6NxqY1daI4ZOMilZgoxaA27T/f0s2kF5nbsTFdPLCJce1VheCpBlMTFVNu9V69rTJe3KL3z4Xetz1T6xRz/cLHc6Og84jeACkDTfKDKH/BPk2IY0zINvZDEYFGxmFtM"
+    }
+  ],
+  "password": {
+    "plaintext": "Correct-Horse-Battery-Staple!42",
+    "salt": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "scryptHashCurrent": "scrypt$N=16384,r=8,p=1$d696479b6e0dbcdd330043805b422b7eb624875d63c8aa805f32f155d3163cc6",
+    "scryptHashPrevious": "scrypt$N=16384,r=8,p=1$d696479b6e0dbcdd330043805b422b7eb624875d63c8aa805f32f155d3163cc6",
+    "legacyV2Hash": "643db1bffe3fe399cc56b8483bd167acf1a5b32e87e35f9077bbb0ff714423fe",
+    "legacyBareHash": "89ce18daa321921f06d72d787eb906aec780f6c2e30fba3cd36b72bacfc66860"
+  },
+  "tokenSigning": {
+    "label": "oneuptime-installation-test-label",
+    "derivedKeyHex": "74632e1d84ac88788732a4aa7527e607e2f2a94e503098e78fb1740dd250a500"
+  }
+}

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" id="contact">
+
+<head>
+  <meta charset="utf-8">
+  <title>Unsubscribe</title>
+  <style>
+    .wrapper {
+      height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: #EEEEEE;
+    }
+
+    .card {
+      padding: 2px;
+      padding: 5em;
+      background: #fff;
+      border: 1px solid #CCCCCC;
+      margin-top: 10px;
+      text-align: center;
+      width: 70%;
+    }
+  </style>
+  <meta name="description"
+    content="OneUptime monitors websites, APIs, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.">
+  {{ include_partial("head.html.j2", {"enableGoogleTagManager": ((enableGoogleTagManager) if ((enableGoogleTagManager is defined and enableGoogleTagManager is not none)) else (false)), "withoutNav": true}) | safe }}    <link rel="stylesheet" href="/css/contact.css">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Source+Sans+Pro&display=swap">
+    
+  {{ include_partial("Partials/tailwind-stylesheet.html.j2", {}) | safe }}</head>
+
+<body>
+  <div class="wrapper">
+    <div class="card"">
+        <h2 style=" padding: 8px; margin: 0;">
+      {{ message }}
+        </h2>
+    </div>
+  </div>
+</body>
+
+</html>
