@@ -892,7 +892,7 @@ describe("when a topic is changed", () => {
 
     finishers[1]!();
     await new Promise<void>((resolve: () => void) => {
-      setImmediate(resolve);
+      setTimeout(resolve, 0);
     });
     expect(started).toEqual([0, 1, 2, 3, 4]);
 
@@ -900,7 +900,7 @@ describe("when a topic is changed", () => {
       finishers[index]!();
     }
     await new Promise<void>((resolve: () => void) => {
-      setImmediate(resolve);
+      setTimeout(resolve, 0);
     });
     finishers[5]!();
 
