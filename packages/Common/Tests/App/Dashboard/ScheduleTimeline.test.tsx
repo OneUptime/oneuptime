@@ -1030,6 +1030,30 @@ describe("highlighting a person", () => {
  * is free, and a filter never repaints the people it leaves.
  */
 describe("each person's colour", () => {
+  /*
+   * A colour's red, green and blue as hex, however the browser wrote it: a
+   * bar that runs in from before the window edges in its colour at 60%.
+   */
+  function channels(cssColor: string): string {
+    if (cssColor.startsWith("#")) {
+      return cssColor.toLowerCase();
+    }
+
+    const match: RegExpMatchArray | null = cssColor.match(
+      /rgba?\((\d+),\s*(\d+),\s*(\d+)/,
+    );
+
+    if (!match) {
+      throw new Error(`Not a colour: "${cssColor}"`);
+    }
+
+    return `#${[match[1], match[2], match[3]]
+      .map((channel: string | undefined): string => {
+        return Number(channel).toString(16).padStart(2, "0");
+      })
+      .join("")}`;
+  }
+
   // A person's legend dot, as the browser reads its colour.
   function legendColor(userId: string): string {
     const chip: HTMLElement | undefined = screen
@@ -1042,7 +1066,9 @@ describe("each person's colour", () => {
       throw new Error(`${userId} is not in the legend`);
     }
 
-    return (chip.querySelector("span") as HTMLElement).style.backgroundColor;
+    return channels(
+      (chip.querySelector("span") as HTMLElement).style.backgroundColor,
+    );
   }
 
   // The colour down the leading edge of each of a person's bars.
@@ -1053,7 +1079,7 @@ describe("each person's colour", () => {
         return bar.getAttribute("data-user-id") === userId;
       })
       .map((bar: HTMLElement) => {
-        return bar.style.borderLeftColor;
+        return channels(bar.style.borderLeftColor);
       });
   }
 

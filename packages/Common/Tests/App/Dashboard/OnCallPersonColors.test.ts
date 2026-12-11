@@ -89,6 +89,13 @@ const DARK_SURFACE: RGB = surfaceIn("html.dark {");
 // WCAG 2.1's minimum for a coloured dot, avatar or bar (1.4.11).
 const NON_TEXT_CONTRAST: number = 3;
 
+/*
+ * How far a colour must be from every grey to read as a colour: an OKLCH
+ * chroma of 0.10 (10, in OKLab x100), the least a colour that names a
+ * series or a person may have. The old palette's black and grey had none.
+ */
+const COLORFUL: number = 10;
+
 // WCAG 2.1's minimum for text (1.4.3): a name in a block, an avatar's initials.
 const TEXT_CONTRAST: number = 4.5;
 
@@ -250,11 +257,10 @@ describe("the eight colours people are drawn in", () => {
         );
       }
 
-      expect({ color, closestToGrey }).toEqual({
+      expect({ color, isColorful: closestToGrey >= COLORFUL }).toEqual({
         color,
-        closestToGrey: expect.any(Number),
+        isColorful: true,
       });
-      expect(closestToGrey).toBeGreaterThanOrEqual(DISTINCT_COLOR_DIFFERENCE);
     }
   });
 

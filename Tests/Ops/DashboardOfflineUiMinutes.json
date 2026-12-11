@@ -9,6 +9,7 @@
     "The postmortems suite's menus out of sight, of 2026-12-10 - the '/' and '@' lists and the menu over selected words, scrolled past the window's edge, under the full-screen view's bar and under the app's sticky header, and back (#13602: 6 tests, 20 s locally) - are added to its minutes as a new suite's are, times 1.26: 2.8 to 3.2, until App Test's runs measure it.",
     "The Model Tables suite's Resolved column, of 2026-12-10 - off until switched on under Columns, then folded under when the row began at 1280px and 1920px, or a column of its own with room made for it, on the Alerts and Incidents lists (#13650: 4 tests, 17 s locally) - is added to its second half's minutes as a new suite's are, times 1.26, with the two tests the second half now hands the first (about 5 s each): 6.2 to 6.5 and 6.8 to 7.0, until App Test's runs measure them.",
     "The topology suite's look at the speed each end of a network link negotiated, of 2026-12-10 - in the link's drawer at both ends, none where an end reports none, and after each port in a device's links, the far end's where its own is unknown (#13659: 1 test, 2.3 s locally) - is added to its minutes as a new suite's are, times 1.26: 2.9 s, which rounds away at a tenth of a minute, so they stay 5.1 until App Test's runs measure it.",
+    "The on-call people's colours suite, of 2026-12-11 - a schedule's Layers page, its Overview and the Schedule Timeline, each person in a colour of their own, the same on every card of a page, in the light and the dark theme (#13789: 6 tests, 11.6 s locally with its bundle) - is a new suite's minutes, times 1.26: 0.2, until App Test's runs measure it.",
     "Tests/Ops/DashboardOfflineUiBudget holds every group of .github/workflows/test.app.yaml's dashboard-offline-ui to ending within 22 minutes on its run step's two lanes, its suites started at these minutes as RunUiSuites.js starts them."
   ],
   "measuredOn": "2026-12-05",
@@ -95,6 +96,7 @@
     "test-network-traffic-names-ui": 2.4,
     "test-new-version-ui": 2.6,
     "test-on-call-guided-setup-ui": 4.1,
+    "test-on-call-person-colors-ui": 0.2,
     "test-openshift-pages-ui": 3.1,
     "test-openstack-pages-ui 1/3": 16.4,
     "test-openstack-pages-ui 2/3": 13.8,
