@@ -423,6 +423,7 @@ describe("the Destination half", () => {
     expect(summary()).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged, the Incident Commander and other incident roles as they are assigned and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the incident is resolved.",
       "Posts updates in #ops and #incidents.",
     ]);

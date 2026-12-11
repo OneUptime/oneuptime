@@ -108,7 +108,7 @@ Mattermost 에는 OneUptime 이 안내할 수 있는 로그인 화면이 없으�
 
 규칙이 만드는 채널에는 해당 레코드의 이름이 붙습니다. 인시던트 INC-42는 `inc-42` 가 됩니다. Mattermost 는 영문 소문자, 숫자, `-` 및 `_` 를 최대 64자까지 받으며, 이름은 영문자나 숫자로 시작하고 끝나야 합니다. 규칙 양식은 입력하는 동안 이름을 보여 줍니다. 같은 이름의 채널이 이미 있으면 (보관된 채널 등) OneUptime 이 `-2`, `-3` 처럼 번호를 붙입니다. 비공개 인시던트, 경고, 에피소드에는 비공개 채널이 만들어집니다.
 
-A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **Keep the channel header up to date** under **추가 필드** in the rule's **대상** step.
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **채널 헤더를 최신 상태로 유지** under **추가 필드** in the rule's **대상** step.
 
 기존 채널에 게시하려면 채널 주소에 나오는 이름 (예: `chat.example.com/team/channels/incidents` 의 `incidents`) 이나 표시 이름을 입력합니다. OneUptime 은 공개 채널에 처음 게시할 때 스스로 참여합니다. 비공개 채널에는 규칙이 게시하기 전에 Mattermost 에서 봇을 추가하세요. 봇이 여러 팀에 속해 있으면 규칙에서 채널이 있는 팀도 선택합니다. [여러 팀](#여러-팀) 을 참조하세요.
 

@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "Обновлять шапку канала",
+  "Keep the channel topic up to date": "Обновлять тему канала",
+  "Keeps the channel header up to date.": "Обновляет шапку канала.",
+  "Keeps the channel topic up to date.": "Обновляет тему канала.",
+  "Shows the alert's severity, state and title, and changes when they do.": "Показывает серьёзность, состояние и заголовок оповещения и меняется вместе с ними.",
+  "Shows the episode's severity, state and title, and changes when they do.": "Показывает серьёзность, состояние и заголовок эпизода и меняется вместе с ними.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Показывает серьёзность, состояние, руководителя инцидента и заголовок эпизода и меняется вместе с ними.",
+  "Shows the event's state and title, and changes when they do.": "Показывает состояние и заголовок события и меняется вместе с ними.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Показывает серьёзность, состояние, руководителя инцидента и заголовок инцидента и меняется вместе с ними."
 }

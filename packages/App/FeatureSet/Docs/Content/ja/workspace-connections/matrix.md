@@ -85,7 +85,7 @@ Matrix 通知ルールは **ワークスペース** > **Matrix** 配下の 7 製
 
 - **既存ルーム**: ルーム名、ルームエイリアス（`#ops:matrix.internal.gov`）、または正規のルーム ID（`!roomid:matrix.internal.gov`）をカンマ区切りで指定します。
 - **自動作成インシデントルーム**: OneUptime はインシデント、アラート、エピソード、メンテナンスイベントごとに、プロジェクトの既定のルーム公開範囲（既定は招待制の非公開）で Matrix ルームを作成し、Matrix アカウントを連携済みの担当者を招待して、レコードのページに **Matrix で開く** ボタンと **Matrix ルーム** メンバーカードを追加します。
-- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **その他の項目** in the rule's **送信先** step.
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **チャネルのトピックを最新に保つ** under **その他の項目** in the rule's **送信先** step.
 - **整形メッセージ**: OneUptime はすべての更新を、プレーンテキストの `body` とサニタイズ済みの `org.matrix.custom.html` `formatted_body` の両方で投稿し、引用したインシデントのタイトルや説明に含まれる `@room` を無害化して、信頼できないテキストがルーム全体に通知されることがないようにします。
 
 ## ボットコマンドと Appservice

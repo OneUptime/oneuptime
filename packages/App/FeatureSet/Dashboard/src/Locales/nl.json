@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "Kanaalkoptekst actueel houden",
+  "Keep the channel topic up to date": "Kanaalonderwerp actueel houden",
+  "Keeps the channel header up to date.": "Houdt de kanaalkoptekst actueel.",
+  "Keeps the channel topic up to date.": "Houdt het kanaalonderwerp actueel.",
+  "Shows the alert's severity, state and title, and changes when they do.": "Toont de ernst, status en titel van de waarschuwing, en verandert mee wanneer die veranderen.",
+  "Shows the episode's severity, state and title, and changes when they do.": "Toont de ernst, status en titel van de episode, en verandert mee wanneer die veranderen.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Toont de ernst, status, Incidentcommandant en titel van de episode, en verandert mee wanneer die veranderen.",
+  "Shows the event's state and title, and changes when they do.": "Toont de status en titel van het evenement, en verandert mee wanneer die veranderen.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Toont de ernst, status, Incidentcommandant en titel van het incident, en verandert mee wanneer die veranderen."
 }

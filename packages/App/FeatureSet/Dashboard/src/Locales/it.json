@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "Mantieni aggiornata l'intestazione del canale",
+  "Keep the channel topic up to date": "Mantieni aggiornato l'argomento del canale",
+  "Keeps the channel header up to date.": "Mantiene aggiornata l'intestazione del canale.",
+  "Keeps the channel topic up to date.": "Mantiene aggiornato l'argomento del canale.",
+  "Shows the alert's severity, state and title, and changes when they do.": "Mostra gravità, stato e titolo dell'avviso, e cambia quando cambiano.",
+  "Shows the episode's severity, state and title, and changes when they do.": "Mostra gravità, stato e titolo dell'episodio, e cambia quando cambiano.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Mostra gravità, stato, Comandante dell'incidente e titolo dell'episodio, e cambia quando cambiano.",
+  "Shows the event's state and title, and changes when they do.": "Mostra stato e titolo dell'evento, e cambia quando cambiano.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Mostra gravità, stato, Comandante dell'incidente e titolo dell'incidente, e cambia quando cambiano."
 }

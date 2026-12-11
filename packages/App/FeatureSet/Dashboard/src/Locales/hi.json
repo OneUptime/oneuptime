@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "चैनल हेडर अद्यतन रखें",
+  "Keep the channel topic up to date": "चैनल का विषय अद्यतन रखें",
+  "Keeps the channel header up to date.": "चैनल हेडर अद्यतन रखता है।",
+  "Keeps the channel topic up to date.": "चैनल का विषय अद्यतन रखता है।",
+  "Shows the alert's severity, state and title, and changes when they do.": "अलर्ट की गंभीरता, स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the episode's severity, state and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the event's state and title, and changes when they do.": "इवेंट की स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "घटना की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।"
 }

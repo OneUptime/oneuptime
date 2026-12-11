@@ -642,6 +642,24 @@ describe("a new channel's topic", () => {
 
     await expect(setOnNew({})).resolves.toBe(undefined);
     expect(fake.writes).toEqual([]);
+
+    // Nor when what it is handed is not what it expects.
+    await expect(setOnNew({ rules: undefined as never })).resolves.toBe(
+      undefined,
+    );
+    await expect(
+      setOnNew({ projectAuth: undefined as never }),
+    ).resolves.toBe(undefined);
+  });
+
+  test("is not set again where a refresh got there first", async () => {
+    await WorkspaceChannelTopic.refresh(INCIDENT);
+    expect(fake.writes).toHaveLength(1);
+
+    await setOnNew({});
+
+    expect(fake.writes).toHaveLength(1);
+    expect(table.forKey(KEY)).toHaveLength(1);
   });
 });
 

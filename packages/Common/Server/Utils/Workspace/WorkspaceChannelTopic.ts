@@ -80,8 +80,9 @@ export enum WorkspaceChannelTopicOutcome {
  *     Commander too - and they are said in one change;
  *   - one record's channels are changed one change at a time, across
  *     servers (WorkspaceLiveMessages.withLock), and a server changes a few
- *     records' topics at a time, so a bulk change does not go past what
- *     the workspace takes in a minute;
+ *     records' topics at a time (MAX_REFRESHES_AT_ONCE), so a bulk change of
+ *     many records is spread out, not sent at once; a workspace that says
+ *     it is busy is asked again when it says to (its Retry-After);
  *   - a channel its rule archives when the record is over is not told the
  *     record is over: it is archived.
  *
@@ -279,8 +280,9 @@ export default class WorkspaceChannelTopic {
   /*
    * Gives channels just created for a record their topic, before anybody is
    * invited to them: those its rules keep a topic in. The channels are new,
-   * so no topic of anybody's is there to leave alone. Never throws: a
-   * channel is set up the same without its topic.
+   * so no topic of anybody's is there to leave alone - unless a refresh got
+   * there first, and set this very topic already. Never throws: a channel
+   * is set up the same without its topic.
    */
   @CaptureSpan()
   public static async setOnNewChannels(data: {
@@ -292,45 +294,41 @@ export default class WorkspaceChannelTopic {
     // The rules the channels were created for.
     rules: Array<WorkspaceNotificationRule>;
   }): Promise<void> {
-    const record: WorkspaceChannelTopicRecord | null =
-      WorkspaceChannelTopicFacts.fromWorkspaceRecord(data.notificationFor);
-    const provider: WorkspaceChannelTopicProvider | null =
-      WorkspaceChannelTopic.getProvider(data.workspaceType);
-
-    if (
-      !record ||
-      !provider ||
-      !data.projectAuth.authToken ||
-      data.channels.length === 0
-    ) {
-      return;
-    }
-
-    const rulesById: Map<
-      string,
-      Partial<CreateChannelNotificationRule>
-    > = WorkspaceChannelTopic.getRulesById(data.rules);
-
-    const channels: Array<NotificationRuleWorkspaceChannel> =
-      data.channels.filter(
-        (channel: NotificationRuleWorkspaceChannel): boolean => {
-          return (
-            channel.workspaceType === data.workspaceType &&
-            WorkspaceChannelTopicSetting.isKeptForChannel({
-              channelRuleIds: WorkspaceChannelTopic.getRuleIds(channel),
-              rulesById: rulesById,
-            })
-          );
-        },
-      );
-
-    if (channels.length === 0) {
-      return;
-    }
-
-    const key: string = WorkspaceChannelTopic.getKey(record);
-
     try {
+      const record: WorkspaceChannelTopicRecord | null =
+        WorkspaceChannelTopicFacts.fromWorkspaceRecord(data.notificationFor);
+      const provider: WorkspaceChannelTopicProvider | null =
+        WorkspaceChannelTopic.getProvider(data.workspaceType);
+      const authToken: string | undefined = data.projectAuth?.authToken;
+
+      if (!record || !provider || !authToken || data.channels.length === 0) {
+        return;
+      }
+
+      const rulesById: Map<
+        string,
+        Partial<CreateChannelNotificationRule>
+      > = WorkspaceChannelTopic.getRulesById(data.rules);
+
+      const channels: Array<NotificationRuleWorkspaceChannel> =
+        data.channels.filter(
+          (channel: NotificationRuleWorkspaceChannel): boolean => {
+            return (
+              channel.workspaceType === data.workspaceType &&
+              WorkspaceChannelTopicSetting.isKeptForChannel({
+                channelRuleIds: WorkspaceChannelTopic.getRuleIds(channel),
+                rulesById: rulesById,
+              })
+            );
+          },
+        );
+
+      if (channels.length === 0) {
+        return;
+      }
+
+      const key: string = WorkspaceChannelTopic.getKey(record);
+
       await WorkspaceLiveMessages.withLock(key, async (): Promise<void> => {
         const recordFacts: WorkspaceChannelTopicRecordFacts | null =
           await WorkspaceChannelTopicFacts.read(record);
@@ -348,10 +346,34 @@ export default class WorkspaceChannelTopic {
           return;
         }
 
+        const kept: Array<WorkspaceLiveMessage> =
+          await WorkspaceLiveMessageService.findByMessageKey({
+            projectId: data.projectId,
+            messageKey: key,
+          });
+
         for (const channel of channels) {
+          const row: WorkspaceLiveMessage | undefined = kept.find(
+            (row: WorkspaceLiveMessage): boolean => {
+              return (
+                row.workspaceType === data.workspaceType &&
+                row.channelId === channel.id
+              );
+            },
+          );
+
+          // A refresh that got there first set this very topic.
+          if (
+            row?.messageData?.topic !== undefined &&
+            provider.normalize(row.messageData.topic) ===
+              provider.normalize(topic)
+          ) {
+            continue;
+          }
+
           try {
             await provider.write({
-              authToken: data.projectAuth.authToken!,
+              authToken: authToken,
               channelId: channel.id,
               topic: topic,
             });
@@ -362,7 +384,7 @@ export default class WorkspaceChannelTopic {
               workspaceType: data.workspaceType,
               channel: channel,
               topic: topic,
-              row: undefined,
+              row: row,
             });
           } catch (error) {
             WorkspaceChannelTopic.logFailure({
@@ -375,8 +397,8 @@ export default class WorkspaceChannelTopic {
       });
     } catch (error) {
       logger.error(
-        `WorkspaceChannelTopic: could not give the new channels of ${record.recordType} ${record.recordId.toString()} their topic: ${WorkspaceBase.getSendErrorMessage(error)}`,
-        { projectId: data.projectId.toString() } as LogAttributes,
+        `WorkspaceChannelTopic: could not give the new ${data.workspaceType} channels of a record their topic: ${WorkspaceBase.getSendErrorMessage(error)}`,
+        { projectId: data.projectId?.toString() } as LogAttributes,
       );
     }
   }

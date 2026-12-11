@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "إبقاء ترويسة القناة محدّثة",
+  "Keep the channel topic up to date": "إبقاء موضوع القناة محدّثًا",
+  "Keeps the channel header up to date.": "تُبقي ترويسة القناة محدّثة.",
+  "Keeps the channel topic up to date.": "تُبقي موضوع القناة محدّثًا.",
+  "Shows the alert's severity, state and title, and changes when they do.": "يعرض خطورة التنبيه وحالته وعنوانه، ويتغيّر عندما تتغيّر.",
+  "Shows the episode's severity, state and title, and changes when they do.": "يعرض خطورة الحلقة وحالتها وعنوانها، ويتغيّر عندما تتغيّر.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "يعرض خطورة الحلقة وحالتها وقائد الحادثة وعنوانها، ويتغيّر عندما تتغيّر.",
+  "Shows the event's state and title, and changes when they do.": "يعرض حالة الحدث وعنوانه، ويتغيّر عندما تتغيّر.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "يعرض خطورة الحادثة وحالتها وقائد الحادثة وعنوانها، ويتغيّر عندما تتغيّر."
 }

@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "Hold kanaloverskriften opdateret",
+  "Keep the channel topic up to date": "Hold kanalens emne opdateret",
+  "Keeps the channel header up to date.": "Holder kanaloverskriften opdateret.",
+  "Keeps the channel topic up to date.": "Holder kanalens emne opdateret.",
+  "Shows the alert's severity, state and title, and changes when they do.": "Viser advarslens alvorlighed, tilstand og titel og følger med, når de ændres.",
+  "Shows the episode's severity, state and title, and changes when they do.": "Viser episodens alvorlighed, tilstand og titel og følger med, når de ændres.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Viser episodens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres.",
+  "Shows the event's state and title, and changes when they do.": "Viser begivenhedens tilstand og titel og følger med, når de ændres.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Viser hændelsens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres."
 }

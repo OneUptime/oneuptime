@@ -17,6 +17,7 @@ import path from "path";
  *         - Invites on-call responders as they are paged, the Incident
  *           Commander and other incident roles as they are assigned and
  *           owners as they are added.
+ *         - Keeps the channel topic up to date.
  *         - Archives the channel when the incident is resolved.
  *         - Posts updates in #ops.
  *
@@ -154,6 +155,7 @@ describe("the sentences that say what a rule does", () => {
     ).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged, the Incident Commander and other incident roles as they are assigned and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the incident is resolved.",
       "Posts updates in #ops.",
     ]);
@@ -212,6 +214,7 @@ describe("the sentences that say what a rule does", () => {
     ).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites on-call responders as they are paged and the Incident Commander and other incident roles as they are assigned.",
+      "Keeps the channel topic up to date.",
     ]);
   });
 
@@ -241,6 +244,7 @@ describe("the sentences that say what a rule does", () => {
     ).toEqual([
       "Invites the Incident Commander and other incident roles as they are assigned and owners as they are added.",
       "Also invites Alice and Database when the channel is created.",
+      "Keeps the channel topic up to date.",
     ]);
     // Named alone, they are who the rule invites.
     expect(
@@ -268,6 +272,7 @@ describe("the sentences that say what a rule does", () => {
       "Invites the Incident Commander and other incident roles as they are assigned and owners as they are added.",
       "Also invites Alice when the channel is created.",
       "Also invites whoever is on call in Payments Primary and Payments Secondary when the channel is created.",
+      "Keeps the channel topic up to date.",
     ]);
     // Named alone, they are who the rule invites.
     expect(
@@ -277,6 +282,7 @@ describe("the sentences that say what a rule does", () => {
       }).slice(1),
     ).toEqual([
       "Invites whoever is on call in Payments Primary when the channel is created.",
+      "Keeps the channel topic up to date.",
     ]);
   });
 
@@ -307,6 +313,7 @@ describe("the sentences that say what a rule does", () => {
     ).toEqual([
       "Lädt Personen in Bereitschaft bei ihrer Alarmierung und den Vorfall-Kommandanten und weitere Vorfallsrollen bei ihrer Zuweisung ein.",
       "Lädt außerdem Alice und Database beim Erstellen des Kanals ein.",
+      "Hält das Kanalthema aktuell.",
     ]);
   });
 
@@ -314,6 +321,7 @@ describe("the sentences that say what a rule does", () => {
     expect(sentences({ rule: rule({}) })).toEqual([
       "Creates a channel like #inc-42 for each incident.",
       "Invites nobody to the channel: add people to it yourself.",
+      "Keeps the channel topic up to date.",
     ]);
   });
 
@@ -402,41 +410,52 @@ describe("the sentences that say what a rule does", () => {
     ).not.toContain("On-call leads");
   });
 
+  /*
+   * A monitor's or an on-call policy's channel stands for no incident: its
+   * topic is left to people (WorkspaceChannelTopicSetting), so its rule
+   * does not say it keeps one.
+   */
   test.each([
     [
       NotificationRuleEventType.Alert,
       "Creates a channel like #alt-42 for each alert.",
       "Invites on-call responders as they are paged and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the alert is resolved.",
     ],
     [
       NotificationRuleEventType.IncidentEpisode,
       "Creates a channel like #ie-42 for each incident episode.",
       "Invites on-call responders as they are paged, the Incident Commander and other incident roles as they are assigned and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the incident episode is resolved.",
     ],
     [
       NotificationRuleEventType.AlertEpisode,
       "Creates a channel like #ae-42 for each alert episode.",
       "Invites on-call responders as they are paged and owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the alert episode is resolved.",
     ],
     [
       NotificationRuleEventType.ScheduledMaintenance,
       "Creates a channel like #sm-42 for each maintenance event.",
       "Invites owners as they are added.",
+      "Keeps the channel topic up to date.",
       "Archives the channel when the event is completed.",
     ],
     [
       NotificationRuleEventType.Monitor,
       "Creates a channel like #website for each monitor.",
       "Invites owners as they are added.",
+      null,
       "Archives the channel when the monitor is deleted.",
     ],
     [
       NotificationRuleEventType.OnCallDutyPolicy,
       "Creates a channel like #primary for each on-call policy.",
       "Invites owners as they are added.",
+      null,
       "Archives the channel when the on-call policy is deleted.",
     ],
   ])(
@@ -445,6 +464,7 @@ describe("the sentences that say what a rule does", () => {
       eventType: NotificationRuleEventType,
       creates: string,
       invites: string,
+      keepsTopic: string | null,
       archives: string,
     ) => {
       const exampleNames: Partial<Record<NotificationRuleEventType, string>> = {
@@ -465,9 +485,102 @@ describe("the sentences that say what a rule does", () => {
             archiveChannelAutomatically: true,
           }),
         }),
-      ).toEqual([creates, invites, archives]);
+      ).toEqual([creates, invites, ...(keepsTopic ? [keepsTopic] : []), archives]);
     },
   );
+
+  /*
+   * A channel a rule creates for an incident, alert, episode or maintenance
+   * event says in its topic where the record stands (#13788), unless its
+   * rule leaves the topic to people. A rule saved before that has no say in
+   * it, and keeps it. Microsoft Teams shows a channel no topic, and
+   * Mattermost calls it the channel's header.
+   */
+  test("a rule says it keeps its channel's topic, in its workspace's word, until it is turned off", () => {
+    const keeps: (
+      workspaceType: WorkspaceType,
+      fields?: Record<string, unknown>,
+    ) => Array<string> = (
+      workspaceType: WorkspaceType,
+      fields: Record<string, unknown> = {},
+    ): Array<string> => {
+      return sentences({
+        workspaceType: workspaceType,
+        exampleChannelName: "inc-42",
+        rule: rule(fields),
+      }).filter((sentence: string): boolean => {
+        return sentence.startsWith("Keeps the channel");
+      });
+    };
+
+    expect(keeps(WorkspaceType.Slack)).toEqual([
+      "Keeps the channel topic up to date.",
+    ]);
+    expect(keeps(WorkspaceType.Matrix)).toEqual([
+      "Keeps the channel topic up to date.",
+    ]);
+    expect(keeps(WorkspaceType.Mattermost)).toEqual([
+      "Keeps the channel header up to date.",
+    ]);
+    expect(keeps(WorkspaceType.MicrosoftTeams)).toEqual([]);
+
+    expect(
+      keeps(WorkspaceType.Slack, { keepChannelTopicUpToDate: true }),
+    ).toEqual(["Keeps the channel topic up to date."]);
+    expect(
+      keeps(WorkspaceType.Slack, { keepChannelTopicUpToDate: false }),
+    ).toEqual([]);
+    expect(
+      keeps(WorkspaceType.Mattermost, { keepChannelTopicUpToDate: false }),
+    ).toEqual([]);
+
+    // Only a rule that creates a channel has a topic to keep.
+    expect(
+      keeps(WorkspaceType.Slack, {
+        shouldCreateNewChannel: false,
+        shouldPostToExistingChannel: true,
+        existingChannelNames: "#ops",
+      }),
+    ).toEqual([]);
+  });
+
+  test("the switch and what it does are named in the workspace's word, for each kind of record", () => {
+    expect(Copy.KEEP_TOPIC_TITLES[WorkspaceType.Slack]).toBe(
+      "Keep the channel topic up to date",
+    );
+    expect(Copy.KEEP_TOPIC_TITLES[WorkspaceType.Matrix]).toBe(
+      "Keep the channel topic up to date",
+    );
+    expect(Copy.KEEP_TOPIC_TITLES[WorkspaceType.Mattermost]).toBe(
+      "Keep the channel header up to date",
+    );
+    expect(
+      Copy.KEEP_TOPIC_DESCRIPTIONS[NotificationRuleEventType.Incident],
+    ).toBe(
+      "Shows the incident's severity, state, Incident Commander and title, and changes when they do.",
+    );
+    expect(Copy.KEEP_TOPIC_DESCRIPTIONS[NotificationRuleEventType.Alert]).toBe(
+      "Shows the alert's severity, state and title, and changes when they do.",
+    );
+    expect(
+      Copy.KEEP_TOPIC_DESCRIPTIONS[NotificationRuleEventType.ScheduledMaintenance],
+    ).toBe("Shows the event's state and title, and changes when they do.");
+
+    expect(
+      Copy.isKeepingChannelTopic({
+        rule: rule({}),
+        eventType: NotificationRuleEventType.Monitor,
+        workspaceType: WorkspaceType.Slack,
+      }),
+    ).toBe(false);
+    expect(
+      Copy.isKeepingChannelTopic({
+        rule: rule({}),
+        eventType: NotificationRuleEventType.IncidentEpisode,
+        workspaceType: WorkspaceType.Matrix,
+      }),
+    ).toBe(true);
+  });
 
   /*
    * A security case gets no channel of its own (SecurityCaseNotificationRule):
@@ -1083,6 +1196,7 @@ describe("in every language the Dashboard speaks", () => {
     ).toEqual([
       "Erstellt für jeden Vorfall einen Kanal wie #inc-42.",
       "Lädt Personen in Bereitschaft bei ihrer Alarmierung, den Vorfall-Kommandanten und weitere Vorfallsrollen bei ihrer Zuweisung und Eigentümer beim Hinzufügen ein.",
+      "Hält das Kanalthema aktuell.",
     ]);
   });
 
@@ -1100,6 +1214,7 @@ describe("in every language the Dashboard speaks", () => {
     ).toEqual([
       "インシデントごとに #inc-42 のようなチャネルを作成します。",
       "オンコール対応者 (呼び出され次第)、インシデントコマンダーなどのインシデントロール (割り当てられ次第)、所有者 (追加され次第)を招待します。",
+      "チャネルのトピックを最新に保ちます。",
       "インシデントが解決するとチャネルをアーカイブします。",
     ]);
   });

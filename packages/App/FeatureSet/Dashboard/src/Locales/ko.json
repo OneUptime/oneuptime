@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "채널 헤더를 최신 상태로 유지",
+  "Keep the channel topic up to date": "채널 주제를 최신 상태로 유지",
+  "Keeps the channel header up to date.": "채널 헤더를 최신 상태로 유지합니다.",
+  "Keeps the channel topic up to date.": "채널 주제를 최신 상태로 유지합니다.",
+  "Shows the alert's severity, state and title, and changes when they do.": "경고의 심각도, 상태, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
+  "Shows the episode's severity, state and title, and changes when they do.": "에피소드의 심각도, 상태, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "에피소드의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
+  "Shows the event's state and title, and changes when they do.": "이벤트의 상태와 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "인시던트의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다."
 }

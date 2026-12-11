@@ -70232,13 +70232,13 @@
   "Understanding Metered Line Items": "Understanding Metered Line Items",
   "View Telemetry Usage & Budgets": "View Telemetry Usage & Budgets",
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
-  "Keep the channel header up to date": "Keep the channel header up to date",
-  "Keep the channel topic up to date": "Keep the channel topic up to date",
-  "Keeps the channel header up to date.": "Keeps the channel header up to date.",
-  "Keeps the channel topic up to date.": "Keeps the channel topic up to date.",
-  "Shows the alert's severity, state and title, and changes when they do.": "Shows the alert's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
-  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
-  "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Keep the channel header up to date": "保持頻道標頭為最新",
+  "Keep the channel topic up to date": "保持頻道主題為最新",
+  "Keeps the channel header up to date.": "保持頻道標頭為最新。",
+  "Keeps the channel topic up to date.": "保持頻道主題為最新。",
+  "Shows the alert's severity, state and title, and changes when they do.": "顯示警示的嚴重程度、狀態和標題，並隨之更新。",
+  "Shows the episode's severity, state and title, and changes when they do.": "顯示片段的嚴重程度、狀態和標題，並隨之更新。",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "顯示片段的嚴重程度、狀態、事件指揮官和標題，並隨之更新。",
+  "Shows the event's state and title, and changes when they do.": "顯示事件的狀態和標題，並隨之更新。",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "顯示事件的嚴重程度、狀態、事件指揮官和標題，並隨之更新。"
 }
