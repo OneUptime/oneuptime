@@ -22,12 +22,11 @@ done.
 November 2026 and its four secrets are set, so every release built since
 carries the APK. Before that, the `android-agent-build` job failed with "The
 ANDROID_AGENT_KEYSTORE_BASE64 secret is not set", and the release was
-published without the APK, as it is when a mobile app build fails. **Google
-Play's one-time app, service account, upload key and five secrets were set up
-on 10 December 2026**: once the first release bundle is uploaded by hand on the
-Internal testing track (step 4 below), every subsequent release's
-`publish-android-agent-to-google-play` job publishes automatically as an
-internal testing draft.
+published without the APK, as it is when a mobile app build fails. **Google Play's one-time setup is done**: the app, service account, upload key,
+five secrets, first internal testing release (`18.6.0`), App content
+declarations, and store listing screenshots were set up on 10–11 December 2026.
+Every subsequent release's `publish-android-agent-to-google-play` job publishes
+automatically as an internal testing draft.
 
 ## Release sequence
 
@@ -84,7 +83,7 @@ settings.
 | Google Play developer account | HackerBay Inc, developer ID `5923739376714705080`: the one that publishes the On-Call app. [packages/MobileApp/RELEASING.md](../../packages/MobileApp/RELEASING.md) says how to reach it |
 | Google Play app | `OneUptime Android Agent`, console app ID `4974944502060057971` (Automatic protection turned off so sideloaded APK installs are unaffected) |
 | Public or private on Google Play | Public ([decision 1](#1-a-public-listing-or-a-private-app)) |
-| App signing key on Google Play | Pending decision before first Open Testing / Production rollout ([decision 2](#2-the-app-signing-key)). Record its certificate's SHA-256 here once confirmed |
+| App signing key on Google Play | Google Play App Signing (Google-managed key, [decision 2](#2-the-app-signing-key)). SHA-256 `08:30:16:8F:97:7F:2C:24:78:D8:E3:FB:58:82:FF:FB:91:2E:F8:1B:BA:BB:71:E7:3E:67:0A:CC:12:83:1D:44` |
 | Upload key | RSA 4096, alias `oneuptime-android-agent-upload`, valid 30 years. Made on 10 December 2026. SHA-256 `EE:2A:BF:AC:A0:EB:E3:68:D1:43:90:FE:D2:72:84:83:F8:21:B9:E0:1C:FB:52:95:63:C6:50:E8:22:38:4B:FA` |
 | Google Play service account | `android-agent-publisher@oneuptime-on-call.iam.gserviceaccount.com` (app-scoped to `OneUptime Android Agent`: view info, testing tracks, store presence) |
 | Secrets for Google Play (repository) | `ANDROID_AGENT_UPLOAD_KEYSTORE_BASE64`, `ANDROID_AGENT_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_AGENT_UPLOAD_KEY_ALIAS`, `ANDROID_AGENT_UPLOAD_KEY_PASSWORD`, `ANDROID_AGENT_GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (all set on 10 December 2026) |
@@ -184,7 +183,7 @@ bundleRelease` included, works without it.
 - **Public.** Listed on Google Play: every organization's device manager
   finds the agent in managed Google Play, with nothing for OneUptime to do
   per customer. Google Play publishes it only with a complete store listing
-  (the repository's, and the screenshots [still to add](#graphics-still-to-add))
+  (the repository's text and [graphics](#graphics))
   and the declarations in [step 7](#7-fill-in-app-content).
 - **Private.** Only the organizations whose IDs are added in the Play
   Console see it: Setup > Advanced settings, the Managed Google Play tab, Add
@@ -407,16 +406,15 @@ find OneUptime Android Agent, approve it, check that its managed
 configuration lists every setting in app_restrictions.xml, and install it on
 a test device.
 
-### Graphics still to add
+### Graphics
 
-The repository has the two graphics every listing needs: the icon, 512 × 512,
-and the feature graphic, 1024 × 500. **To do, for a public listing only**: a
-maintainer adds the screenshots Google Play asks for before it publishes one,
-taken on a device or an emulator running the agent:
+The repository has the graphics a public listing needs: the icon (512 × 512),
+the feature graphic (1024 × 500), and phone screenshots (`phone-screenshots/1.png`
+and `2.png`, 1080 × 1920, no alpha channel). Optional additional graphics:
 
-- `app/src/main/play/listings/en-US/graphics/phone-screenshots/1.png` and
-  `2.png`, at least two and up to eight: the agent's screen reporting, and a
-  log session request.
+- Additional phone screenshots in
+  `app/src/main/play/listings/en-US/graphics/phone-screenshots/` (up to eight,
+  e.g. a log session request).
 - `app/src/main/play/listings/en-US/graphics/tablet-screenshots/` (7-inch)
   and `large-tablet-screenshots/` (10-inch), recommended since kiosks and POS
   terminals are tablets: Google asks for at least four for tablets.
