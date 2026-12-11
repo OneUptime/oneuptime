@@ -57,6 +57,7 @@ import { ResourceHeartbeatResult } from "Common/Server/Utils/Telemetry/ResourceH
 import ActiveTelemetryProjects from "Common/Server/Utils/Telemetry/ActiveTelemetryProjects";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import OtelIngestBaseService, {
   DatabaseServerResourceResolution,
 } from "./OtelIngestBaseService";
@@ -1129,6 +1130,8 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
       // Whose telemetry the batch is: null for most projects (#6355, #6386).
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       /*
        * Proxmox VE's built-in OpenTelemetry push speaks its own dialect
@@ -1850,6 +1853,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
               records: countOtlpMetricPoints(resourceMetric),
             }))
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -2049,6 +2053,10 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
               serviceMetadata: serviceMetadata,
             });
             dbMetrics.push(heartbeatRow);
+            budgetMeter?.recordRow({
+              tableName: AnalyticsTableName.Metric,
+              row: heartbeatRow,
+            });
             totalMetricsProcessed++;
           }
 
@@ -2128,6 +2136,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${SESSION_REPLAY_METRIC_NAME_PREFIX}" are reserved for OneUptime's session replay budget metrics.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2141,6 +2150,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${PRODUCT_ANALYTICS_DERIVED_METRIC_PREFIX}" are reserved for OneUptime's product analytics event counts.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2153,6 +2163,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${KUBERNETES_COST_METRIC_NAME_PREFIX}" are reserved for OneUptime's Kubernetes cost metrics.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2166,6 +2177,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${VMWARE_SWAP_RATE_METRIC_NAME_PREFIX}" are reserved for OneUptime's VMware swap rate metrics.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2182,6 +2194,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${TELEMETRY_INGESTION_BUDGET_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry ingestion budget metrics.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2198,6 +2211,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                     logger.debug(
                       `Dropped metric "${metricName}" for project ${projectId.toString()}: names starting with "${TELEMETRY_USAGE_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry usage metrics.`,
                     );
+                    budgetMeter?.recordDroppedRows();
                     continue;
                   }
 
@@ -2648,6 +2662,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           : evaluationRow;
 
                         if (transformed === null) {
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2672,6 +2687,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${SESSION_REPLAY_METRIC_NAME_PREFIX}" are reserved for OneUptime's session replay budget metrics.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2683,6 +2699,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${PRODUCT_ANALYTICS_DERIVED_METRIC_PREFIX}" are reserved for OneUptime's product analytics event counts.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2694,6 +2711,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${KUBERNETES_COST_METRIC_NAME_PREFIX}" are reserved for OneUptime's Kubernetes cost metrics.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2705,6 +2723,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${VMWARE_SWAP_RATE_METRIC_NAME_PREFIX}" are reserved for OneUptime's VMware swap rate metrics.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2718,6 +2737,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${TELEMETRY_INGESTION_BUDGET_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry ingestion budget metrics.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2731,6 +2751,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                           logger.debug(
                             `Dropped a "${metricName}" datapoint for project ${projectId.toString()}: a metric pipeline rule renamed it to "${finalMetricName}", and names starting with "${TELEMETRY_USAGE_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry usage metrics.`,
                           );
+                          budgetMeter?.recordDroppedRows();
                           continue;
                         }
 
@@ -2810,6 +2831,10 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
                         }
 
                         dbMetrics.push(metricRow);
+                        budgetMeter?.recordRow({
+                          tableName: AnalyticsTableName.Metric,
+                          row: metricRow,
+                        });
                         totalMetricsProcessed++;
 
                         if (
