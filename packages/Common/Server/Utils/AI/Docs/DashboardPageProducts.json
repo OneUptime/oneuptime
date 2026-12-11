@@ -1173,6 +1173,9 @@
   "/dashboard/:projectId/host/collector-configs": [
     "hosts"
   ],
+  "/dashboard/:projectId/host/credential-profiles": [
+    "hosts"
+  ],
   "/dashboard/:projectId/host/settings/owner-rules": [
     "hosts"
   ],

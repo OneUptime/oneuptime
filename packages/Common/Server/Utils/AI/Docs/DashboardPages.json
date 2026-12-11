@@ -7084,6 +7084,21 @@
     "kind": "page"
   },
   {
+    "title": "Credential Profiles",
+    "where": [
+      "Hosts",
+      "Configuration"
+    ],
+    "keywords": [
+      "agentless",
+      "ssh key",
+      "winrm",
+      "host credentials"
+    ],
+    "path": "/dashboard/:projectId/host/credential-profiles",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "Hosts",
