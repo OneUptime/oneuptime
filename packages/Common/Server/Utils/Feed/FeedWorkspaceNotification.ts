@@ -77,6 +77,15 @@ export interface FeedWorkspaceNotification {
    * holds back until it (WorkspaceCreatedMessageFirst).
    */
   announcesRecord?: boolean | undefined;
+  /*
+   * What of the record's Created card the entry is about
+   * (WorkspaceCreatedCardFacts): on the Created message, the facts its card
+   * shows - its owners, roles, linked alerts - kept with it where it is
+   * posted; on another entry, the facts it says - "Added team Platform as
+   * the owner" says OwnerTeam:<id> - so, held back until the card was out,
+   * it is not posted when the card showed them all. The feed keeps it.
+   */
+  createdCardFacts?: Array<string> | undefined;
 }
 
 /*
@@ -164,6 +173,7 @@ export default class FeedWorkspaceNotificationUtil {
     updateKinds?: Array<NotificationRuleUpdateKind> | undefined;
     onPosted?: ((messages: Array<WorkspacePostedMessage>) => void) | undefined;
     announcesRecord?: boolean | undefined;
+    createdCardFacts?: Array<string> | undefined;
   } {
     return {
       sendWorkspaceNotification:
@@ -181,6 +191,12 @@ export default class FeedWorkspaceNotificationUtil {
         : {}),
       ...(data.workspaceNotification.announcesRecord
         ? { announcesRecord: true }
+        : {}),
+      // An empty list on a Created card still says it shows them (none yet).
+      ...(data.workspaceNotification.createdCardFacts
+        ? {
+            createdCardFacts: [...data.workspaceNotification.createdCardFacts],
+          }
         : {}),
     };
   }

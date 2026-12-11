@@ -35,6 +35,7 @@ import NotificationRuleCondition, {
   NotificationRuleConditionCheckOn,
   NotificationRuleConditionValues,
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleCondition";
+import WorkspaceCreatedCardFacts from "../../../Server/Utils/Workspace/WorkspaceCreatedCardFacts";
 import { OwnedRecordKey } from "../../../Server/Utils/Workspace/WorkspaceRecordOwners";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import {
@@ -796,9 +797,22 @@ describe("A change of owners checks the rules again", () => {
       ).toEqual(types);
 
       for (const post of posts) {
+        const type: unknown = post["scheduledMaintenanceFeedEventType"];
+
         expect(post["workspaceNotification"]).toEqual({
           sendWorkspaceNotification: true,
           leadWithAuthor: true,
+          // An owner added says what the event's Created card may say already (#13787).
+          ...(type === ScheduledMaintenanceFeedEventType.OwnerUserAdded
+            ? { createdCardFacts: [WorkspaceCreatedCardFacts.ownerUser(JANE)] }
+            : {}),
+          ...(type === ScheduledMaintenanceFeedEventType.OwnerTeamAdded
+            ? {
+                createdCardFacts: [
+                  WorkspaceCreatedCardFacts.ownerTeam(PLATFORM_TEAM),
+                ],
+              }
+            : {}),
         });
         expect(String(post["feedInfoInMarkdown"])).toContain(
           "[Scheduled Maintenance SM-5](",

@@ -12,6 +12,9 @@ import SlackScheduledMaintenanceMessages, {
 } from "../Slack/Messages/ScheduledMaintenance";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceChannelName from "../../../../Utils/Workspace/WorkspaceChannelName";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../WorkspaceCreatedCardLines";
 
 export default class ScheduledMaintenanceWorkspaceMessages {
   @CaptureSpan()
@@ -50,6 +53,11 @@ export default class ScheduledMaintenanceWorkspaceMessages {
     scheduledMaintenanceId: ObjectID;
     projectId: ObjectID;
     state?: WorkspaceScheduledMaintenanceActionState | undefined;
+    /*
+     * Who is on the record (WorkspaceCreatedCardLines, #13787): its lines
+     * go under the divider. None when left out.
+     */
+    card?: WorkspaceCreatedCard | null | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
     const { scheduledMaintenanceId, projectId, state } = data;
 
@@ -80,23 +88,26 @@ export default class ScheduledMaintenanceWorkspaceMessages {
         },
       );
 
-    return [
-      {
-        workspaceType: WorkspaceType.Slack,
-        messageBlocks: slackBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.MicrosoftTeams,
-        messageBlocks: microsoftTeamsBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.Mattermost,
-        messageBlocks: mattermostBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.Matrix,
-        messageBlocks: mattermostBlocks,
-      },
-    ];
+    return WorkspaceCreatedCardLines.withLinesInEach({
+      blocksByWorkspaceType: [
+        {
+          workspaceType: WorkspaceType.Slack,
+          messageBlocks: slackBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.MicrosoftTeams,
+          messageBlocks: microsoftTeamsBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.Mattermost,
+          messageBlocks: mattermostBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.Matrix,
+          messageBlocks: mattermostBlocks,
+        },
+      ],
+      card: data.card,
+    });
   }
 }
