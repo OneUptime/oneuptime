@@ -7,7 +7,8 @@ use crate::assets::{
     find_tailwind_stylesheet, generate_microsoft_identity_association, generate_nostr_well_known,
     generate_robots_txt, is_product_icon_sprite_path, is_tailwind_route_path,
     serve_precompressed_file, serve_product_icon_sprite, serve_tailwind_stylesheet,
-    ProductIconSprite, StaticAssets, TailwindStylesheet, INDEXNOW_KEY, INDEXNOW_KEY_PATH,
+    vendor_not_found, ProductIconSprite, StaticAssets, TailwindStylesheet, VendorAssets,
+    INDEXNOW_KEY, INDEXNOW_KEY_PATH,
 };
 use crate::blog::{
     blog_page_path, blog_page_slice, blog_pagination_redirect_path, blog_tag_feed_path,
@@ -59,6 +60,12 @@ pub struct HomeServerConfig {
     pub compose_quickstart_path: Option<PathBuf>,
     /// Path to `compose.quickstart.seccomp.json` (optional).
     pub compose_seccomp_path: Option<PathBuf>,
+    /// Path to `packages/Common/Server/Static/Vendor` directory (optional).
+    pub vendor_assets_dir: Option<PathBuf>,
+    /// Path to `packages/Common/Server/Static/Brand` directory (optional).
+    pub brand_assets_dir: Option<PathBuf>,
+    /// Path to `packages/Common/build/mermaid-browser` directory (optional).
+    pub mermaid_assets_dir: Option<PathBuf>,
     /// Optional configured `RESELLER_INQUIRY_EMAIL`.
     pub reseller_inquiry_email: Option<String>,
     /// Internal notification service email endpoint.
@@ -81,6 +88,9 @@ impl Default for HomeServerConfig {
             install_script_path: None,
             compose_quickstart_path: None,
             compose_seccomp_path: None,
+            vendor_assets_dir: None,
+            brand_assets_dir: None,
+            mermaid_assets_dir: None,
             reseller_inquiry_email: None,
             notification_email_url: "http://app:3002/api/notification/email/send".to_string(),
             cluster_key: None,
@@ -95,6 +105,7 @@ pub struct HomeState {
     pub catalog: &'static HomeCatalog,
     pub templates: TemplateEngine,
     pub static_assets: Arc<StaticAssets>,
+    pub vendor_assets: VendorAssets,
     pub tailwind: Option<TailwindStylesheet>,
     pub icon_sprite: Option<ProductIconSprite>,
     pub blog: BlogStore,
@@ -123,6 +134,11 @@ impl HomeState {
         reseller: ResellerInquiryService,
     ) -> Result<Arc<Self>, String> {
         let static_assets = Arc::new(StaticAssets::new(config.static_dir.clone()));
+        let vendor_assets = VendorAssets::new(
+            config.vendor_assets_dir.clone(),
+            config.brand_assets_dir.clone(),
+            config.mermaid_assets_dir.clone(),
+        );
         let assets_for_tmpl = static_assets.clone();
         let templates = TemplateEngine::new(
             Arc::new(move |p| assets_for_tmpl.versioned_path(p)),
@@ -145,6 +161,7 @@ impl HomeState {
             catalog: home_catalog(),
             templates,
             static_assets,
+            vendor_assets,
             tailwind,
             icon_sprite,
             blog,
@@ -387,6 +404,9 @@ const LEGAL_SECTIONS: &[&str] = &[
 /// Builds the complete `ou-home` Axum router wrapped with `ou-runtime` health/metrics probes.
 pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> Router {
     let mut r = Router::new()
+        // --- Shared Vendor, Brand & Mermaid Browser Assets (`/oneuptime-assets/*`) ---
+        .route("/oneuptime-assets", get(handle_vendor_assets_missing))
+        .route("/oneuptime-assets/{*rest}", get(handle_vendor_assets))
         // --- Blog API routes (`API/BlogAPI.ts`) ---
         .route("/blog", get(handle_blog_list))
         .route("/blog/rss.xml", get(handle_blog_main_rss))
@@ -532,6 +552,18 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
 // ============================================================================
 // Route Handlers
 // ============================================================================
+
+async fn handle_vendor_assets_missing() -> Response {
+    vendor_not_found()
+}
+
+async fn handle_vendor_assets(
+    State(st): State<Arc<HomeState>>,
+    AxumPath(rest): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    st.vendor_assets.serve(&rest, &headers)
+}
 
 async fn handle_index(State(st): State<Arc<HomeState>>) -> Response {
     let mut extra = Map::new();
@@ -1510,6 +1542,15 @@ mod tests {
         std::fs::write(static_dir.join("js/nav.js"), "console.log('ok');")?;
         let tw_name = crate::assets::tailwind_stylesheet_file_name("body{margin:0}");
         std::fs::write(tailwind_dir.join(&tw_name), "body{margin:0}")?;
+        let vendor_dir = dir.path().join("Vendor");
+        let brand_dir = dir.path().join("Brand");
+        let mermaid_dir = dir.path().join("mermaid-browser");
+        std::fs::create_dir_all(&vendor_dir)?;
+        std::fs::create_dir_all(&brand_dir)?;
+        std::fs::create_dir_all(mermaid_dir.join("chunks"))?;
+        std::fs::write(vendor_dir.join("vendor.css"), "body{}")?;
+        std::fs::write(brand_dir.join("oneuptime-logo.svg"), "<svg/>")?;
+        std::fs::write(mermaid_dir.join("mermaid.mjs"), "export default {};")?;
         let install_sh = dir.path().join("Install.sh");
         let quickstart = dir.path().join("compose.quickstart.yml");
         let seccomp = dir.path().join("compose.quickstart.seccomp.json");
@@ -1556,6 +1597,9 @@ mod tests {
             install_script_path: Some(install_sh),
             compose_quickstart_path: Some(quickstart),
             compose_seccomp_path: Some(seccomp),
+            vendor_assets_dir: Some(vendor_dir),
+            brand_assets_dir: Some(brand_dir),
+            mermaid_assets_dir: Some(mermaid_dir),
             ..HomeServerConfig::default()
         };
         let state = HomeState::with_overrides(cfg, BookStore::new_http(), reseller)?;
@@ -1760,6 +1804,9 @@ mod tests {
 
         for not_found in [
             "/does-not-exist",
+            "/oneuptime-assets",
+            "/oneuptime-assets/missing.js",
+            "/oneuptime-assets/mermaid/forbidden.js",
             "/compare/no-such-tool",
             "/integrations/opentelemetry/no-such-framework",
             "/enterprise/air-gapped/no-such-topic",
@@ -1824,6 +1871,16 @@ mod tests {
         ] {
             let (st, _, _) = get_text(&app, route).await?;
             assert_eq!(st, expected_status, "route {route}");
+        }
+
+        // 13. Shared `/oneuptime-assets/*` vendor, brand, and mermaid routes
+        for asset_route in [
+            "/oneuptime-assets/vendor.css",
+            "/oneuptime-assets/brand/oneuptime-logo.svg",
+            "/oneuptime-assets/mermaid/mermaid.mjs",
+        ] {
+            let (st, _, _) = get_text(&app, asset_route).await?;
+            assert_eq!(st, StatusCode::OK, "vendor asset route {asset_route}");
         }
 
         let err_state = HomeState::new(HomeServerConfig::default())?;
