@@ -77,7 +77,7 @@ import {
   SlowMarkdownLimits,
   holdBackSlowMarkdown,
 } from "../../../../Utils/Markdown/SlowMarkdown";
-import { replacePipeTables } from "../../../../Utils/Markdown/PipeTables";
+import { prepareMarkdownForSlack } from "./SlackMarkdownPreparation";
 
 // What conversations.create answers for a name a channel has already.
 export const SLACK_CHANNEL_NAME_TAKEN_ERROR: string = "name_taken";
@@ -4871,14 +4871,19 @@ export default class SlackUtil extends WorkspaceBase {
    * through as U+FFFD, and should slackify still fail, the message is sent
    * as its text (getSlackifySafeMarkdown).
    *
-   * A hard break is a line break (withoutHardBreakSpaces).
+   * A hard break is a line break (withoutHardBreakSpaces). A pipe table,
+   * underline and bold inside a heading, none of which mrkdwn shows, are
+   * made ready for it first, outside code (prepareMarkdownForSlack).
    */
   public static slackify(givenMarkdown: string): string {
     if (!givenMarkdown) {
       return "";
     }
 
-    const markdown: string = SlackUtil.withoutHardBreakSpaces(givenMarkdown);
+    // What mrkdwn cannot show, made ready for it first (#13704).
+    const markdown: string = prepareMarkdownForSlack(
+      SlackUtil.withoutHardBreakSpaces(givenMarkdown),
+    );
     const held: Array<string> = [];
 
     // Read with indexOf: the text can be long.
@@ -5010,66 +5015,6 @@ export default class SlackUtil extends WorkspaceBase {
       .join("&gt;");
   }
 
-  /**
-   * Converts markdown tables to a Slack-friendly format.
-   * Since Slack's mrkdwn doesn't support tables, we convert them to
-   * a row-by-row format with bold headers. Tables are found in one pass over
-   * the lines (Utils/Markdown/PipeTables).
-   */
-  private static convertMarkdownTablesToSlackFormat(markdown: string): string {
-    return replacePipeTables(markdown, (lines: Array<string>): string => {
-      // Parse header row
-      const headerLine: string = lines[0] || "";
-      const headers: Array<string> = headerLine
-        .split("|")
-        .map((cell: string) => {
-          return cell.trim();
-        })
-        .filter((cell: string) => {
-          return cell.length > 0;
-        });
-
-      /*
-       * Skip separator line (line with dashes)
-       * Find data rows (skip header and separator)
-       */
-      const dataRows: Array<string> = lines.slice(2);
-      const formattedRows: Array<string> = [];
-
-      for (let rowIndex: number = 0; rowIndex < dataRows.length; rowIndex++) {
-        const row: string = dataRows[rowIndex] || "";
-        const cells: Array<string> = row
-          .split("|")
-          .map((cell: string) => {
-            return cell.trim();
-          })
-          .filter((cell: string) => {
-            return cell.length > 0;
-          });
-
-        if (cells.length === 0) {
-          continue;
-        }
-
-        const rowParts: Array<string> = [];
-        for (let cellIndex: number = 0; cellIndex < cells.length; cellIndex++) {
-          const header: string =
-            headers[cellIndex] || `Column ${cellIndex + 1}`;
-          const value: string = cells[cellIndex] || "";
-          rowParts.push(`*${header}:* ${value}`);
-        }
-
-        if (dataRows.length > 1) {
-          formattedRows.push(`_Row ${rowIndex + 1}_\n${rowParts.join("\n")}`);
-        } else {
-          formattedRows.push(rowParts.join("\n"));
-        }
-      }
-
-      return formattedRows.join("\n\n");
-    });
-  }
-
   @CaptureSpan()
   public static convertMarkdownToSlackRichText(markdown: string): string {
     /*
@@ -5080,10 +5025,8 @@ export default class SlackUtil extends WorkspaceBase {
       ChatInlineImages.toText(markdown),
     );
 
-    // First convert tables to Slack-friendly format
-    const markdownWithConvertedTables: string =
-      this.convertMarkdownTablesToSlackFormat(markdownWithoutInlineImages.text);
-    const text: string = this.slackify(markdownWithConvertedTables);
+    // Its tables, underline and headings made ready for Slack there.
+    const text: string = this.slackify(markdownWithoutInlineImages.text);
 
     return markdownWithoutInlineImages.isCutShort
       ? text.trimEnd() + SlackUtil.TRUNCATED_SECTION_NOTE

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "@jest/globals";
 import SlackifyMarkdown from "slackify-markdown";
+import { prepareMarkdownForSlack } from "../../../../../Server/Utils/Workspace/Slack/SlackMarkdownPreparation";
 import SlackUtil, {
   CutMarkdown,
 } from "../../../../../Server/Utils/Workspace/Slack/Slack";
@@ -252,9 +253,7 @@ describe("SlackUtil.convertMarkdownToSlackRichText - text of any size", () => {
       "**Status** changed\n\n| Host | State |\n| --- | --- |\n| web-01 | down |";
 
     expect(SlackUtil.convertMarkdownToSlackRichText(markdown)).toBe(
-      SlackifyMarkdown(
-        SlackUtil["convertMarkdownTablesToSlackFormat"](markdown),
-      ),
+      SlackifyMarkdown(prepareMarkdownForSlack(markdown)),
     );
   });
 
