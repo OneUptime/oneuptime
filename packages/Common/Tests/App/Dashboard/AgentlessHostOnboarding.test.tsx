@@ -127,12 +127,13 @@ function mockProbesAndProfiles(
 ): void {
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
 
+  // A new list on each answer, as the API gives one.
   jest.spyOn(ModelAPI, "getList").mockImplementation((async (
     args: Parameters<typeof ModelAPI.getList>[0],
   ): Promise<unknown> => {
     if (args.modelType === Probe) {
       return {
-        data: probes,
+        data: [...probes],
         count: probes.length,
         skip: 0,
         limit: 100,
@@ -141,7 +142,7 @@ function mockProbesAndProfiles(
 
     if (args.modelType === HostCredentialProfile) {
       return {
-        data: profiles,
+        data: [...profiles],
         count: profiles.length,
         skip: 0,
         limit: 200,
@@ -743,5 +744,114 @@ describe("Agentless Host Onboarding UI (#13575, #13667)", () => {
     expect(
       await within(dialog).findByRole("button", { name: /More fields/i }),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * In a browser getCurrentProjectId() makes a new ObjectID on every call
+ * (TabProject.toProjectId), so an effect that lists it among what it
+ * depends on runs again on every render. Each of these asks for the probes
+ * and credential profiles and draws what it gets - a render - so with the
+ * project's ObjectID there it asked for them again, without end: the host's
+ * Settings page never finished loading (MoreSettingsOneCard), and each form
+ * went back to loading its options as soon as it had them.
+ */
+describe("the agentless host forms and collection card ask for the probes and credential profiles, then stop", () => {
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  // How many times a list was asked for, by the model it lists.
+  function askedFor(modelType: unknown): number {
+    return (
+      ModelAPI.getList as unknown as Mock<typeof ModelAPI.getList>
+    ).mock.calls.filter(
+      (call: Parameters<typeof ModelAPI.getList>): boolean => {
+        return call[0].modelType === modelType;
+      },
+    ).length;
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 250);
+      });
+    });
+  }
+
+  function aNewProjectIdOnEveryCall(): void {
+    mockProbesAndProfiles([makeProbe(PROBE_1_ID, "US East Probe")], []);
+    jest
+      .spyOn(ProjectUtil, "getCurrentProjectId")
+      .mockImplementation((): ObjectID => {
+        return new ObjectID(PROJECT_ID.toString());
+      });
+  }
+
+  test("AddAgentlessHostForm asks once for each", async () => {
+    aNewProjectIdOnEveryCall();
+
+    render(
+      <MemoryRouter>
+        <AddAgentlessHostForm onHostCreated={jest.fn()} />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText("US East Probe");
+    await settle();
+
+    expect(askedFor(Probe)).toBe(1);
+    expect(askedFor(HostCredentialProfile)).toBe(1);
+  });
+
+  test("BulkAddAgentlessHostsForm asks once for each", async () => {
+    aNewProjectIdOnEveryCall();
+
+    render(
+      <MemoryRouter>
+        <BulkAddAgentlessHostsForm onImportComplete={jest.fn()} />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText("US East Probe");
+    await settle();
+
+    expect(askedFor(Probe)).toBe(1);
+    expect(askedFor(HostCredentialProfile)).toBe(1);
+  });
+
+  test("HostProbeCollectionCard, on a host its collector reports, stops asking once it has them", async () => {
+    aNewProjectIdOnEveryCall();
+
+    const collectorHost: Host = new Host();
+    collectorHost._id = HOST_ID.toString();
+    collectorHost.collectionMethod = HostCollectionMethod.Collector;
+    collectorHost.hostIpAddresses = "10.0.1.25";
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue(collectorHost);
+
+    render(
+      <MemoryRouter>
+        <HostProbeCollectionCard hostId={HOST_ID} />
+      </MemoryRouter>,
+    );
+
+    // It offers to switch the host to a probe, with the probes to pick from.
+    await screen.findByText("Switch to Agentless (Probe) Monitoring");
+    await waitFor(() => {
+      expect(askedFor(Probe)).toBeGreaterThan(0);
+    });
+    await settle();
+
+    const probesAskedFor: number = askedFor(Probe);
+    const profilesAskedFor: number = askedFor(HostCredentialProfile);
+
+    await settle();
+
+    expect(askedFor(Probe)).toBe(probesAskedFor);
+    expect(askedFor(HostCredentialProfile)).toBe(profilesAskedFor);
+    // Once, and once more when the first probe is picked for the switch.
+    expect(probesAskedFor).toBeLessThanOrEqual(2);
   });
 });
