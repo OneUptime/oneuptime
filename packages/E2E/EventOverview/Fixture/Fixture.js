@@ -107,6 +107,10 @@
  *            Failed, so the details cards offer a retry that is refused.
  *            "who-was-told" refuses the Who Was Told card's read (GET
  *            /who-was-told/<incident|alert>/<id>, see "Who was told").
+ *            "execute-policy" fails the first run of Database on-call that
+ *            Execute On-Call Policy starts, as a server failure nothing
+ *            explained, with its reference; the next one starts (see
+ *            "Execute On-Call Policy from a feed").
  *   ?resources= default | many | none
  *            What Incident #1042 is attached to, for its Affected Resources
  *            card. "many" adds more monitors and services, two hosts, a
@@ -560,6 +564,7 @@ import Color from "Common/Types/Color";
 import Email from "Common/Types/Email";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
+import { getUnexplainedServerErrorMessage } from "Common/Types/Exception/UnexplainedError";
 import MeasurementAnchorKind from "Common/Types/Measurement/MeasurementAnchorKind";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import Name from "Common/Types/Name";
@@ -1538,14 +1543,31 @@ function incidentResources() {
   };
 }
 
+/*
+ * The project's on-call policies. Execute On-Call Policy in a feed's Actions
+ * (#13651) offers the three that are not archived; the 2025 one is, so it is
+ * not offered.
+ */
 const policies = {
   checkout: insert(OnCallDutyPolicy, {
     _id: ID.onCallPolicy(1),
     name: "Checkout primary on-call",
+    isArchived: false,
   }),
   payments: insert(OnCallDutyPolicy, {
     _id: ID.onCallPolicy(2),
     name: "Payments on-call",
+    isArchived: false,
+  }),
+  database: insert(OnCallDutyPolicy, {
+    _id: ID.onCallPolicy(3),
+    name: "Database on-call",
+    isArchived: false,
+  }),
+  archived: insert(OnCallDutyPolicy, {
+    _id: ID.onCallPolicy(4),
+    name: "Checkout on-call (2025)",
+    isArchived: true,
   }),
 };
 
@@ -8023,6 +8045,96 @@ function recomputeAfterStateChange(modelName, record) {
   );
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Execute On-Call Policy from a feed (#13651)
+ * ---------------------------------------------------------------------------
+ * The dialog creates one run (OnCallDutyPolicyExecutionLog) per policy
+ * picked, one after the other. Each is stored as the server stores it -
+ * scheduled, started by the signed-in person - and its record's feed says
+ * who started which policy, in the server's words
+ * (OnCallFeedText.getRunStartedMarkdown), so the feed's next read shows
+ * every run that started. ?fail=execute-policy: the first run of Database
+ * on-call is answered as the server answers a failure nothing explained,
+ * with the reference of its log lines (UnexplainedServerError); the next
+ * one starts.
+ */
+const EXECUTE_POLICY_FAILURE_REFERENCE = "4f1c9a2e";
+let executePolicyFailed = false;
+
+function executePolicyFailure(run) {
+  if (
+    !failures.has("execute-policy") ||
+    executePolicyFailed ||
+    String(run.onCallDutyPolicyId) !== String(policies.database._id)
+  ) {
+    return null;
+  }
+  executePolicyFailed = true;
+  return new HTTPErrorResponse(
+    500,
+    {
+      message: getUnexplainedServerErrorMessage(
+        EXECUTE_POLICY_FAILURE_REFERENCE,
+      ),
+      reference: EXECUTE_POLICY_FAILURE_REFERENCE,
+    },
+    {},
+  );
+}
+
+let runsStartedFromFeeds = 0;
+
+function startRunFromFeed(run) {
+  const policy = table(OnCallDutyPolicy).find((candidate) => {
+    return String(candidate._id) === String(run.onCallDutyPolicyId);
+  });
+  if (!policy) {
+    return;
+  }
+  run.onCallDutyPolicy = make(OnCallDutyPolicy, policy);
+  run.status = OnCallDutyPolicyStatus.Scheduled;
+  run.triggeredByUser = people.maya;
+  run.triggeredByUserId = people.maya.id;
+  // A moment apart, as one request after another, so they read in order.
+  runsStartedFromFeeds += 1;
+  const startedAt = new Date(NOW.getTime() + runsStartedFromFeeds);
+  const policyLink = `[${policy.name}](${dashboard}/on-call-duty/policies/${policy._id})`;
+  const entry = {
+    feedInfoInMarkdown: `started on-call policy **${policyLink}**${run.isObserverPage ? " as observers" : ""}.`,
+    displayColor: new Color("#eab308"),
+    postedAt: startedAt,
+    createdAt: startedAt,
+    user: people.maya,
+    userId: people.maya.id,
+  };
+  if (run.triggeredByIncidentId) {
+    insert(IncidentFeed, {
+      ...entry,
+      incidentId: run.triggeredByIncidentId,
+      incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByAlertId) {
+    insert(AlertFeed, {
+      ...entry,
+      alertId: run.triggeredByAlertId,
+      alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByIncidentEpisodeId) {
+    insert(IncidentEpisodeFeed, {
+      ...entry,
+      incidentEpisodeId: run.triggeredByIncidentEpisodeId,
+      incidentEpisodeFeedEventType: IncidentEpisodeFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByAlertEpisodeId) {
+    insert(AlertEpisodeFeed, {
+      ...entry,
+      alertEpisodeId: run.triggeredByAlertEpisodeId,
+      alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
+    });
+  }
+}
+
 ModelAPI.createOrUpdate = async (options) => {
   const modelName = tableName(options.modelType);
   const data = BaseModel.toJSON(options.model, options.modelType);
@@ -8032,6 +8144,12 @@ ModelAPI.createOrUpdate = async (options) => {
     data: serialize(data),
     miscDataProps: serialize(options.miscDataProps),
   });
+  const isPolicyRun = modelName === tableName(OnCallDutyPolicyExecutionLog);
+  // ?fail=execute-policy: Database on-call's first run fails on the server.
+  const runFailure = isPolicyRun ? executePolicyFailure(options.model) : null;
+  if (runFailure) {
+    throw runFailure;
+  }
   // ?fail=owner-add / role-assign: refused as the server refuses them.
   if (failures.has("owner-add") && OWNER_ADD_REFUSALS[modelName]) {
     throw fail(400, OWNER_ADD_REFUSALS[modelName]);
@@ -8090,6 +8208,9 @@ ModelAPI.createOrUpdate = async (options) => {
   }
   record.createdAt = record.createdAt || NOW;
   applyStateChange(modelName, record);
+  if (isPolicyRun) {
+    startRunFromFeed(record);
+  }
   if (tables.has(modelName)) {
     tables.get(modelName).records.push(record);
   }

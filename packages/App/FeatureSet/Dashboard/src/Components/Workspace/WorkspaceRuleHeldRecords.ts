@@ -9,21 +9,17 @@ import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import Team from "Common/Models/DatabaseModels/Team";
-import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import NotificationRuleCondition, {
   NotificationRuleConditionCheckOn,
   NotificationRuleConditionUtil,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import RecordsById from "Common/UI/Utils/RecordsById";
+import ProjectUser from "../../Utils/ProjectUser";
 import { MutableRefObject, useEffect, useRef, useState } from "react";
 
 /*
@@ -252,68 +248,6 @@ const idOf: (record: BaseModel) => string = (record: BaseModel): string => {
   return record._id?.toString().toLowerCase() || "";
 };
 
-/*
- * A user is a member of the project through its teams: read through them,
- * a page of users at a time, so the memberships of one page always fit in
- * a read however many teams each is in.
- */
-const USERS_BY_ID_PAGE_SIZE: number = 100;
-
-// The project's users of these ids, read through their team memberships.
-export const readProjectUsersByIds: (data: {
-  projectId: ObjectID;
-  userIds: Array<string>;
-}) => Promise<Array<User>> = async (data: {
-  projectId: ObjectID;
-  userIds: Array<string>;
-}): Promise<Array<User>> => {
-  const users: Map<string, User> = new Map<string, User>();
-  const ids: Array<string> = RecordsById.getValuesToRead({ ids: data.userIds });
-
-  for (
-    let start: number = 0;
-    start < ids.length;
-    start += USERS_BY_ID_PAGE_SIZE
-  ) {
-    const page: Array<string> = ids.slice(start, start + USERS_BY_ID_PAGE_SIZE);
-
-    const result: ListResult<TeamMember> = await ModelAPI.getList<TeamMember>({
-      modelType: TeamMember,
-      query: {
-        projectId: data.projectId,
-        userId: new Includes(
-          page.map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-        ),
-      } as Query<TeamMember>,
-      select: {
-        _id: true,
-        user: {
-          _id: true,
-          name: true,
-          email: true,
-          profilePictureId: true,
-        },
-      },
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
-      sort: {},
-    });
-
-    for (const member of result.data) {
-      const user: User | undefined = member.user;
-      const id: string = user ? idOf(user) : "";
-
-      if (user && id && !users.has(id)) {
-        users.set(id, user);
-      }
-    }
-  }
-
-  return Array.from(users.values());
-};
-
 // Each one found under its id, and each one not found as null.
 const remember: (data: {
   cache: Map<string, BaseModel | null>;
@@ -401,7 +335,8 @@ export const readHeldRuleRecords: (data: {
         const others: Array<string> = people.filter((id: string): boolean => {
           return !teamIds.has(id);
         });
-        const users: Array<User> = await readProjectUsersByIds({
+        // A person, through their memberships of the project.
+        const users: Array<User> = await ProjectUser.readProjectUsersByIds({
           projectId: data.projectId,
           userIds: others,
         });
