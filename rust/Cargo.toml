@@ -18,6 +18,7 @@ members = [
     "crates/ou-home",
     "crates/ou-agent",
     "crates/ou-cli",
+    "crates/ou-probe",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -50,6 +51,7 @@ cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
+data-encoding = "2"
 flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
@@ -57,6 +59,8 @@ hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 maxminddb = "0.24"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
@@ -65,24 +69,30 @@ object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+quick-xml = "0.37"
 rand = "0.8"
 regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = "1"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha1 = "0.10"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+webpki-roots = "0.26"
 
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
 ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
@@ -91,6 +101,7 @@ ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
+ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }

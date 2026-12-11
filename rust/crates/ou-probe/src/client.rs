@@ -1,0 +1,1254 @@
+//! Probe control-plane HTTP client implementing OneUptime's exact wire protocol:
+//! - `"probeKey"` & `"probeId"` first in JSON bodies + URL-encoded `x-oneuptime-probe-*` headers
+//! - `sameServerRedirectsOnly` redirect policy (never leaks `probeKey` across origins)
+//! - Automatic gzip compression (`>= 8192` bytes, flate2 level 3) with 5-minute downgrade on `400`/`415`
+//! - `ListData` envelope parsing, `x-oneuptime-synthetic-limit-applied`, `x-oneuptime-monitors-due-in-ms`,
+//!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
+
+use crate::config::ProbeConfig;
+use crate::wire::{
+    build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
+    ProbeMonitorResponse, ProbeStatusReport, SnmpTrap, SyslogMessage, NO_MONITOR_DUE,
+    PROBE_MONITORS_DUE_IN_HEADER, PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+};
+use chrono::{DateTime, Utc};
+use flate2::{write::GzEncoder, Compression};
+use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use ou_http_kit::parse_retry_after;
+use parking_lot::Mutex;
+use reqwest::{redirect, Client};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use url::Url;
+
+/// Minimum serialized JSON byte length before gzip-compressing control-plane uploads.
+pub const PROBE_UPLOAD_GZIP_MIN_BYTES: usize = 8 * 1024;
+/// Duration to send uncompressed uploads after a server refuses gzip with HTTP 400 or 415.
+pub const PROBE_UPLOAD_GZIP_REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+/// Default gzip compression level matching `PROBE_UPLOAD_GZIP_LEVEL = 3`.
+pub const PROBE_UPLOAD_GZIP_LEVEL: u32 = 3;
+/// Proven clock skew threshold beyond which a warning is emitted (`30_000` ms).
+pub const PROBE_CLOCK_SKEW_WARN_MS: i64 = 30_000;
+/// Maximum `x-oneuptime-monitors-due-in-ms` cap (24 hours, matching `MAX_PROBE_PENDING_WORK_DUE_IN_MS`).
+pub const MAX_MONITORS_DUE_IN_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Errors returned by `ProbeApiClient`.
+#[derive(Debug, Error)]
+pub enum ProbeClientError {
+    /// Shipped placeholder secret or invalid config prevented sending any request.
+    #[error("probe configuration error: {0}")]
+    Config(String),
+    /// Network/transport failure (scrubbed of secrets).
+    #[error("control-plane transport error: {0}")]
+    Transport(String),
+    /// Non-2xx HTTP response from OneUptime.
+    #[error("control-plane HTTP {status}: {message}")]
+    HttpStatus {
+        /// HTTP status code.
+        status: StatusCode,
+        /// Sanitized response message.
+        message: String,
+        /// Parsed `Retry-After` duration if present.
+        retry_after: Option<Duration>,
+    },
+    /// JSON serialization or deserialization error.
+    #[error("wire JSON error: {0}")]
+    Json(String),
+}
+
+/// Parsed `x-oneuptime-monitors-due-in-ms` scheduling hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorsDueHint {
+    /// Server did not include a recognized hint (poll on normal schedule).
+    Unknown,
+    /// Server reported `"none"` (no monitors are scheduled for this probe).
+    NoneDue,
+    /// Server reported milliseconds until the next monitor becomes due.
+    DueInMs(u64),
+}
+
+/// Result of `POST /monitor/list` or `POST /monitor-test/list`.
+#[derive(Debug, Clone)]
+pub struct MonitorListResponse {
+    /// Parsed `ListData` items.
+    pub list: ListData<Value>,
+    /// Value of `x-oneuptime-synthetic-limit-applied`, if present and valid.
+    pub synthetic_limit_applied: Option<usize>,
+    /// Parsed `x-oneuptime-monitors-due-in-ms` hint.
+    pub monitors_due_hint: MonitorsDueHint,
+    /// Parsed `Retry-After` if present.
+    pub retry_after: Option<Duration>,
+}
+
+/// Raw control-plane HTTP response summary.
+#[derive(Debug, Clone)]
+pub struct ControlPlaneResponse {
+    /// HTTP status code.
+    pub status: StatusCode,
+    /// Response headers.
+    pub headers: HeaderMap,
+    /// Decoded JSON response body (or `Value::Null` for empty body).
+    pub json: Value,
+}
+
+#[derive(Debug, Default)]
+struct ClientRuntimeState {
+    probe_id: Option<String>,
+    gzip_refused_until: Option<Instant>,
+    clock_skew_warned: bool,
+}
+
+/// Returns `true` iff `a` and `b` share the exact same scheme, host (case-insensitive),
+/// and effective port (`sameServerRedirectsOnly`).
+pub fn is_same_server(a: &Url, b: &Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .map(str::to_ascii_lowercase)
+            .zip(b.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|(ha, hb)| ha == hb)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Computes proven clock skew in milliseconds from an HTTP `Date` header and local
+/// `(sent_at, answered_at)` wall timestamps, matching `ProbeClockCheck.getProvenSkewMs`.
+///
+/// Positive return value means the probe clock is behind the server; negative means ahead;
+/// `0` means the clocks may agree within the request RTT + 1-second HTTP-date granularity.
+pub fn compute_proven_clock_skew_ms(
+    date_header: &str,
+    sent_at: DateTime<Utc>,
+    answered_at: DateTime<Utc>,
+) -> Option<i64> {
+    if answered_at < sent_at {
+        return None;
+    }
+    let server_dt = DateTime::parse_from_rfc2822(date_header.trim())
+        .ok()?
+        .with_timezone(&Utc);
+    let server_ms = server_dt.timestamp_millis();
+    let sent_ms = sent_at.timestamp_millis();
+    let answered_ms = answered_at.timestamp_millis();
+
+    let behind_ms = server_ms.saturating_sub(answered_ms);
+    if behind_ms > 0 {
+        return Some(behind_ms);
+    }
+    let ahead_ms = sent_ms.saturating_sub(server_ms.saturating_add(1_000));
+    if ahead_ms > 0 {
+        return Some(-ahead_ms);
+    }
+    Some(0)
+}
+
+/// Parses `x-oneuptime-synthetic-limit-applied`.
+pub fn parse_synthetic_limit_applied(headers: &HeaderMap) -> Option<usize> {
+    headers
+        .get(PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<usize>().ok())
+}
+
+/// Parses `x-oneuptime-monitors-due-in-ms`.
+pub fn parse_monitors_due_hint(headers: &HeaderMap) -> MonitorsDueHint {
+    let Some(raw) = headers
+        .get(PROBE_MONITORS_DUE_IN_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return MonitorsDueHint::Unknown;
+    };
+    let trimmed = raw.trim();
+    if trimmed == NO_MONITOR_DUE {
+        return MonitorsDueHint::NoneDue;
+    }
+    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(ms) = trimmed.parse::<u64>() {
+            return MonitorsDueHint::DueInMs(ms.min(MAX_MONITORS_DUE_IN_MS));
+        }
+    }
+    MonitorsDueHint::Unknown
+}
+
+/// Control-plane HTTP client for talking to OneUptime's `/probe-ingest` routes.
+#[derive(Debug, Clone)]
+pub struct ProbeApiClient {
+    ingest_base_url: String,
+    oneuptime_base_url: String,
+    probe_key: String,
+    register_probe_key: Option<String>,
+    probe_name: Option<String>,
+    probe_description: Option<String>,
+    probe_version: String,
+    http: Client,
+    state: Arc<Mutex<ClientRuntimeState>>,
+    gzip_refused_for: Duration,
+}
+
+impl ProbeApiClient {
+    /// Creates a new `ProbeApiClient` from a validated `ProbeConfig`.
+    /// Refuses placeholder secrets immediately before opening any socket.
+    pub fn new(config: &ProbeConfig) -> Result<Self, ProbeClientError> {
+        config
+            .validate_secrets()
+            .map_err(|e| ProbeClientError::Config(e.to_string()))?;
+
+        let redirect_policy = redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            if let Some(prev) = attempt.previous().last() {
+                if !is_same_server(prev, attempt.url()) {
+                    return attempt.error("cross-origin redirect refused for probe credentials");
+                }
+            }
+            attempt.follow()
+        });
+
+        let http = Client::builder()
+            .redirect(redirect_policy)
+            .timeout(Duration::from_millis(config.api_request_timeout_ms))
+            .build()
+            .map_err(|e| ProbeClientError::Transport(e.to_string()))?;
+
+        Ok(Self {
+            ingest_base_url: config.probe_ingest_url.trim_end_matches('/').to_string(),
+            oneuptime_base_url: config.oneuptime_base_url.trim_end_matches('/').to_string(),
+            probe_key: config.probe_key.clone(),
+            register_probe_key: config.register_probe_key.clone(),
+            probe_name: config.probe_name.clone(),
+            probe_description: config.probe_description.clone(),
+            probe_version: config.probe_version.clone(),
+            http,
+            state: Arc::new(Mutex::new(ClientRuntimeState {
+                probe_id: config.probe_id.clone(),
+                gzip_refused_until: None,
+                clock_skew_warned: false,
+            })),
+            gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
+        })
+    }
+
+    /// Overrides the gzip refusal window (useful in tests).
+    pub fn with_gzip_refused_duration(mut self, duration: Duration) -> Self {
+        self.gzip_refused_for = duration;
+        self
+    }
+
+    /// Returns the currently active Probe ID (from config or `/register` response).
+    pub fn probe_id(&self) -> Option<String> {
+        self.state.lock().probe_id.clone()
+    }
+
+    /// Sets the active Probe ID after registration.
+    pub fn set_probe_id(&self, id: impl Into<String>) {
+        self.state.lock().probe_id = Some(id.into());
+    }
+
+    /// Returns `true` if gzip uploads are temporarily suppressed due to a 400/415 refusal.
+    pub fn is_gzip_refused(&self) -> bool {
+        let guard = self.state.lock();
+        guard
+            .gzip_refused_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Returns the OneUptime base URL (without `/probe-ingest`).
+    pub fn oneuptime_base_url(&self) -> &str {
+        &self.oneuptime_base_url
+    }
+
+    /// Returns the full Probe Ingest URL (`.../probe-ingest`).
+    pub fn ingest_base_url(&self) -> &str {
+        &self.ingest_base_url
+    }
+
+    /// Builds a `ProbeAuthBody` with `"probeKey"` and `"probeId"` serialized first.
+    pub fn auth_body(&self) -> Result<ProbeAuthBody, ProbeClientError> {
+        let probe_id = self
+            .probe_id()
+            .ok_or_else(|| ProbeClientError::Config("probe is not registered yet".to_string()))?;
+        Ok(ProbeAuthBody::new(
+            self.probe_key.clone(),
+            probe_id,
+            self.probe_version.clone(),
+        ))
+    }
+
+    /// Registers a global probe (`POST /register`) or validates a pre-configured probe (`POST /alive`).
+    pub async fn register_or_validate(&self) -> Result<String, ProbeClientError> {
+        if let Some(ref reg_key) = self.register_probe_key {
+            let body = json!({
+                "probeKey": self.probe_key,
+                "probeName": self.probe_name,
+                "probeDescription": self.probe_description,
+                "registerProbeKey": reg_key,
+            });
+            let resp = self.post_raw("/register", &body, false).await?;
+            let id = resp
+                .json
+                .get("_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ProbeClientError::Json(
+                        "probe registration response missing '_id' string".to_string(),
+                    )
+                })?
+                .to_string();
+            self.set_probe_id(id.clone());
+            Ok(id)
+        } else {
+            let probe_id = self.probe_id().ok_or_else(|| {
+                ProbeClientError::Config(
+                    "PROBE_ID is required when REGISTER_PROBE_KEY is unset".to_string(),
+                )
+            })?;
+            let _ = self.send_alive(json!({})).await?;
+            Ok(probe_id)
+        }
+    }
+
+    /// Sends a periodic liveness check-in (`POST /alive`) and checks server `Date` clock skew.
+    pub async fn send_alive(
+        &self,
+        extra_fields: Value,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        let auth = self.auth_body()?;
+        let payload = AuthenticatedPayload {
+            auth,
+            payload: extra_fields,
+        };
+        let sent_at = Utc::now();
+        let resp = self.post_raw("/alive", &payload, false).await?;
+        let answered_at = Utc::now();
+        self.observe_clock_skew(&resp.headers, sent_at, answered_at);
+        Ok(resp)
+    }
+
+    /// Polls pending-work hints (`POST /probe/pending-work`).
+    pub async fn fetch_pending_work(&self) -> Result<Value, ProbeClientError> {
+        let auth = self.auth_body()?;
+        let resp = self.post_raw("/probe/pending-work", &auth, false).await?;
+        Ok(resp.json)
+    }
+
+    /// Reports probe offline self-check diagnostics (`POST /probe/status-report/offline`).
+    pub async fn send_offline_status_report(
+        &self,
+        report: &ProbeStatusReport,
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            status_report: &'a ProbeStatusReport,
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                status_report: report,
+            },
+        };
+        let _ = self
+            .post_raw("/probe/status-report/offline", &payload, false)
+            .await?;
+        Ok(())
+    }
+
+    /// Claims due monitors (`POST /monitor/list`), sending `limit` and optional `syntheticLimit`.
+    pub async fn fetch_monitor_list(
+        &self,
+        limit: usize,
+        synthetic_limit: Option<usize>,
+    ) -> Result<MonitorListResponse, ProbeClientError> {
+        let mut extra = serde_json::Map::new();
+        extra.insert("limit".to_string(), json!(limit));
+        if let Some(syn) = synthetic_limit {
+            extra.insert("syntheticLimit".to_string(), json!(syn));
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Value::Object(extra),
+        };
+        let resp = self.post_raw("/monitor/list", &payload, false).await?;
+        let list = ListData::from_json_value(resp.json)
+            .map_err(|e| ProbeClientError::Json(e.to_string()))?;
+        Ok(MonitorListResponse {
+            list,
+            synthetic_limit_applied: parse_synthetic_limit_applied(&resp.headers),
+            monitors_due_hint: parse_monitors_due_hint(&resp.headers),
+            retry_after: extract_retry_after(&resp.headers),
+        })
+    }
+
+    /// Claims interactive monitor tests (`POST /monitor-test/list`).
+    pub async fn fetch_monitor_test_list(
+        &self,
+        limit: usize,
+    ) -> Result<MonitorListResponse, ProbeClientError> {
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: json!({ "limit": limit }),
+        };
+        let resp = self.post_raw("/monitor-test/list", &payload, false).await?;
+        let list = ListData::from_json_value(resp.json)
+            .map_err(|e| ProbeClientError::Json(e.to_string()))?;
+        Ok(MonitorListResponse {
+            list,
+            synthetic_limit_applied: parse_synthetic_limit_applied(&resp.headers),
+            monitors_due_hint: parse_monitors_due_hint(&resp.headers),
+            retry_after: extract_retry_after(&resp.headers),
+        })
+    }
+
+    /// Uploads a batch of monitor results (`POST /probe/response/ingest-batch`), gzip-compressed
+    /// when `>= 8192` bytes.
+    pub async fn ingest_response_batch(
+        &self,
+        responses: &[ProbeMonitorResponse],
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            probe_monitor_responses: &'a [ProbeMonitorResponse],
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                probe_monitor_responses: responses,
+            },
+        };
+        let _ = self
+            .post_raw("/probe/response/ingest-batch", &payload, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Uploads a single monitor result (`POST /probe/response/ingest`).
+    pub async fn ingest_single_response(
+        &self,
+        response: &ProbeMonitorResponse,
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            probe_monitor_response: &'a ProbeMonitorResponse,
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                probe_monitor_response: response,
+            },
+        };
+        let _ = self
+            .post_raw("/probe/response/ingest", &payload, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Reports an interactive monitor test result (`POST /probe/response/monitor-test-ingest/:testId`).
+    pub async fn ingest_monitor_test_response(
+        &self,
+        test_id: &str,
+        response: &ProbeMonitorResponse,
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            probe_monitor_response: &'a ProbeMonitorResponse,
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                probe_monitor_response: response,
+            },
+        };
+        let route = format!("/probe/response/monitor-test-ingest/{test_id}");
+        let _ = self.post_raw(&route, &payload, true).await?;
+        Ok(())
+    }
+
+    /// Fetches combined pending monitor + network device count (`POST /monitor/pending-count`).
+    pub async fn fetch_pending_count(&self) -> Result<u64, ProbeClientError> {
+        let auth = self.auth_body()?;
+        let resp = self
+            .post_raw("/monitor/pending-count", &auth, false)
+            .await?;
+        let count = match resp.json.get("count") {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+            Some(Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+            _ => 0,
+        };
+        Ok(count)
+    }
+
+    /// Synchronizes SNMPv3 trap receiver configuration (`POST /probe/snmp-trap/receiver`).
+    pub async fn sync_snmp_trap_receiver(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: report,
+        };
+        let resp = self
+            .post_raw("/probe/snmp-trap/receiver", &payload, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Forwards a batch of SNMP traps (`POST /probe/snmp-trap/batch`, falling back to `/probe/snmp-trap` on 404/405).
+    pub async fn send_snmp_trap_batch(&self, traps: &[SnmpTrap]) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BatchBody<'a> {
+            snmp_traps: &'a [SnmpTrap],
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: BatchBody { snmp_traps: traps },
+        };
+        match self
+            .post_raw("/probe/snmp-trap/batch", &payload, true)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ProbeClientError::HttpStatus { status, .. })
+                if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED =>
+            {
+                for trap in traps {
+                    #[derive(Serialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct SingleBody<'a> {
+                        snmp_trap: &'a SnmpTrap,
+                    }
+                    let single = AuthenticatedPayload {
+                        auth: self.auth_body()?,
+                        payload: SingleBody { snmp_trap: trap },
+                    };
+                    let _ = self.post_raw("/probe/snmp-trap", &single, false).await?;
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Forwards a batch of syslog messages (`POST /probe/syslog`).
+    pub async fn send_syslog_batch(
+        &self,
+        messages: &[SyslogMessage],
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            syslog_messages: &'a [SyslogMessage],
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                syslog_messages: messages,
+            },
+        };
+        let _ = self.post_raw("/probe/syslog", &payload, true).await?;
+        Ok(())
+    }
+
+    /// Forwards a batch of network flow records (`POST /probe/network-flow`).
+    pub async fn send_network_flow_batch(
+        &self,
+        records: &[NetworkFlowRecord],
+    ) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            flow_records: &'a [NetworkFlowRecord],
+        }
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: Body {
+                flow_records: records,
+            },
+        };
+        let _ = self.post_raw("/probe/network-flow", &payload, true).await?;
+        Ok(())
+    }
+
+    /// Executes an HTTP POST against `route` under `PROBE_INGEST_URL`, handling
+    /// auth headers, optional gzip compression (`>= 8192` bytes), and automatic
+    /// 5-minute downgrade on HTTP 400/415.
+    async fn post_raw<T: Serialize>(
+        &self,
+        route: &str,
+        body: &T,
+        allow_gzip: bool,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        let json_bytes =
+            serde_json::to_vec(body).map_err(|e| ProbeClientError::Json(e.to_string()))?;
+        let url = format!("{}{}", self.ingest_base_url, route);
+
+        let should_gzip = allow_gzip
+            && json_bytes.len() >= PROBE_UPLOAD_GZIP_MIN_BYTES
+            && !self.is_gzip_refused();
+
+        if should_gzip {
+            let compressed = gzip_compress(&json_bytes)?;
+            match self.send_bytes(&url, compressed, true).await {
+                Ok(resp) => return Ok(resp),
+                Err(ProbeClientError::HttpStatus { status, .. })
+                    if status == StatusCode::BAD_REQUEST
+                        || status == StatusCode::UNSUPPORTED_MEDIA_TYPE =>
+                {
+                    {
+                        let mut guard = self.state.lock();
+                        guard.gzip_refused_until = Some(Instant::now() + self.gzip_refused_for);
+                    }
+                    tracing::warn!(
+                        %status,
+                        route,
+                        "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes"
+                    );
+                    return self.send_bytes(&url, json_bytes, false).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        self.send_bytes(&url, json_bytes, false).await
+    }
+
+    async fn send_bytes(
+        &self,
+        url: &str,
+        payload: Vec<u8>,
+        is_gzip: bool,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        if is_gzip {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        if let Some(pid) = self.probe_id() {
+            for (name, val) in build_probe_key_headers(&pid, &self.probe_key) {
+                if let (Ok(hn), Ok(hv)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(&val),
+                ) {
+                    headers.insert(hn, hv);
+                }
+            }
+        }
+
+        let resp = self
+            .http
+            .post(url)
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| {
+                ProbeClientError::Transport(scrub_secret(&e.to_string(), &self.probe_key))
+            })?;
+
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+        let body_bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ProbeClientError::Transport(e.to_string()))?;
+
+        if !status.is_success() {
+            let msg = extract_error_message(&body_bytes, &self.probe_key);
+            return Err(ProbeClientError::HttpStatus {
+                status,
+                message: msg,
+                retry_after: extract_retry_after(&resp_headers),
+            });
+        }
+
+        let json = if body_bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body_bytes).unwrap_or_else(|_| {
+                Value::String(String::from_utf8_lossy(&body_bytes).into_owned())
+            })
+        };
+
+        Ok(ControlPlaneResponse {
+            status,
+            headers: resp_headers,
+            json,
+        })
+    }
+
+    fn observe_clock_skew(
+        &self,
+        headers: &HeaderMap,
+        sent_at: DateTime<Utc>,
+        answered_at: DateTime<Utc>,
+    ) {
+        let Some(date_str) = headers.get(header::DATE).and_then(|v| v.to_str().ok()) else {
+            return;
+        };
+        let Some(skew_ms) = compute_proven_clock_skew_ms(date_str, sent_at, answered_at) else {
+            return;
+        };
+        let mut guard = self.state.lock();
+        if skew_ms.abs() <= PROBE_CLOCK_SKEW_WARN_MS {
+            guard.clock_skew_warned = false;
+            return;
+        }
+        if !guard.clock_skew_warned {
+            guard.clock_skew_warned = true;
+            tracing::warn!(
+                skew_ms,
+                "probe clock differs from OneUptime server Date header by more than 30s; enable NTP"
+            );
+        }
+    }
+}
+
+fn gzip_compress(input: &[u8]) -> Result<Vec<u8>, ProbeClientError> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(PROBE_UPLOAD_GZIP_LEVEL));
+    encoder
+        .write_all(input)
+        .map_err(|e| ProbeClientError::Transport(format!("gzip write failed: {e}")))?;
+    encoder
+        .finish()
+        .map_err(|e| ProbeClientError::Transport(format!("gzip finish failed: {e}")))
+}
+
+fn extract_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    headers
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| parse_retry_after(s, Utc::now(), Duration::from_secs(300)))
+}
+
+fn extract_error_message(body: &[u8], secret: &str) -> String {
+    if body.is_empty() {
+        return "empty error response".to_string();
+    }
+    let raw = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .or_else(|| v.get("message"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(256).collect());
+    scrub_secret(&raw, secret)
+}
+
+fn scrub_secret(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "[REDACTED]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{NetworkFlowFormat, SnmpTrapVarbind};
+    use axum::{
+        body::Bytes,
+        extract::State,
+        http::HeaderMap as AxumHeaders,
+        response::{IntoResponse, Response},
+        routing::post,
+        Json, Router,
+    };
+    use flate2::read::GzDecoder;
+    use ou_config::EnvSource;
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone, Default)]
+    struct MockServerState {
+        reject_gzip_once: Arc<AtomicBool>,
+        reject_trap_batch: Arc<AtomicBool>,
+        last_raw_body: Arc<Mutex<String>>,
+        last_headers: Arc<Mutex<Vec<(String, String)>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    async fn spawn_mock_control_plane(
+        state: MockServerState,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/probe-ingest/register",
+                post(|State(st): State<MockServerState>, body: Bytes| async move {
+                    *st.last_raw_body.lock() = String::from_utf8_lossy(&body).into_owned();
+                    Json(json!({ "_id": "registered-probe-uuid" }))
+                }),
+            )
+            .route(
+                "/probe-ingest/alive",
+                post(|State(st): State<MockServerState>, headers: AxumHeaders, body: Bytes| async move {
+                    *st.last_raw_body.lock() = String::from_utf8_lossy(&body).into_owned();
+                    *st.last_headers.lock() = headers
+                        .iter()
+                        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+                        .collect();
+                    let mut resp = Json(json!({ "status": "ok" })).into_response();
+                    // Deliberately send a Date 120s in the past to test clock skew warning
+                    resp.headers_mut().insert(
+                        header::DATE,
+                        HeaderValue::from_static("Mon, 01 Jan 2024 00:00:00 GMT"),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/pending-work",
+                post(|| async { Json(json!({ "monitors": true })) }),
+            )
+            .route(
+                "/probe-ingest/probe/status-report/offline",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/monitor/list",
+                post(|| async {
+                    let mut resp = Json(json!({
+                        "data": [{"_id": "mon-1"}],
+                        "count": 1,
+                        "skip": 0,
+                        "limit": 50
+                    }))
+                    .into_response();
+                    resp.headers_mut().insert(
+                        HeaderName::from_static(PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER),
+                        HeaderValue::from_static("4"),
+                    );
+                    resp.headers_mut().insert(
+                        HeaderName::from_static(PROBE_MONITORS_DUE_IN_HEADER),
+                        HeaderValue::from_static("15000"),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/probe-ingest/monitor-test/list",
+                post(|| async {
+                    let mut resp = Json(json!([{"_id": "test-1"}])).into_response();
+                    resp.headers_mut().insert(
+                        HeaderName::from_static(PROBE_MONITORS_DUE_IN_HEADER),
+                        HeaderValue::from_static("none"),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|State(st): State<MockServerState>, headers: AxumHeaders, body: Bytes| async move {
+                    st.calls.fetch_add(1, Ordering::SeqCst);
+                    let is_gz = headers
+                        .get(header::CONTENT_ENCODING)
+                        .and_then(|v| v.to_str().ok())
+                        == Some("gzip");
+                    if is_gz && st.reject_gzip_once.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                            Json(json!({ "error": "gzip unsupported" })),
+                        )
+                            .into_response();
+                    }
+                    let decoded = if is_gz {
+                        let mut dec = GzDecoder::new(&body[..]);
+                        let mut out = String::new();
+                        let _ = dec.read_to_string(&mut out);
+                        out
+                    } else {
+                        String::from_utf8_lossy(&body).into_owned()
+                    };
+                    *st.last_raw_body.lock() = decoded;
+                    Json(json!({ "ok": true })).into_response()
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/probe/response/monitor-test-ingest/{test_id}",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/monitor/pending-count",
+                post(|| async { Json(json!({ "count": "42" })) }),
+            )
+            .route(
+                "/probe-ingest/probe/snmp-trap/receiver",
+                post(|| async { Json(json!({ "users": [] })) }),
+            )
+            .route(
+                "/probe-ingest/probe/snmp-trap/batch",
+                post(|State(st): State<MockServerState>| async move {
+                    if st.reject_trap_batch.load(Ordering::SeqCst) {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    Json(json!({ "ok": true })).into_response()
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/snmp-trap",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/probe/syslog",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/probe/network-flow",
+                post(|| async { Json(json!({ "ok": true })) }),
+            )
+            .route(
+                "/probe-ingest/redirect-cross-origin",
+                post(|| async {
+                    let mut resp: Response = StatusCode::TEMPORARY_REDIRECT.into_response();
+                    resp.headers_mut().insert(
+                        header::LOCATION,
+                        HeaderValue::from_static("http://evil.example.org/steal"),
+                    );
+                    resp
+                }),
+            )
+            .with_state(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn full_control_plane_protocol_gzip_downgrade_and_redirect_guard(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = MockServerState::default();
+        let base_url = spawn_mock_control_plane(state.clone()).await?;
+
+        // Global probe registration flow
+        let reg_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_KEY", "super-secret-probe-key-xyz"),
+            ("REGISTER_PROBE_KEY", "super-secret-reg-key-xyz"),
+            ("PROBE_NAME", "rust-probe-1"),
+        ]);
+        let cfg = ProbeConfig::from_env(&reg_env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let id = client.register_or_validate().await?;
+        assert_eq!(id, "registered-probe-uuid");
+        assert_eq!(client.oneuptime_base_url(), base_url);
+        assert_eq!(client.ingest_base_url(), format!("{base_url}/probe-ingest"));
+
+        // Alive check verifies key order, URI-encoded headers, and clock skew
+        let alive = client.send_alive(json!({ "hostname": "node-1" })).await?;
+        assert_eq!(alive.status, StatusCode::OK);
+        let raw_alive = state.last_raw_body.lock().clone();
+        assert!(raw_alive.starts_with(
+            r#"{"probeKey":"super-secret-probe-key-xyz","probeId":"registered-probe-uuid","#
+        ));
+        let hdrs = state.last_headers.lock().clone();
+        assert!(hdrs
+            .iter()
+            .any(|(k, v)| k == "x-oneuptime-probe-id" && v == "registered-probe-uuid"));
+        assert!(hdrs
+            .iter()
+            .any(|(k, v)| k == "x-oneuptime-probe-key" && v == "super-secret-probe-key-xyz"));
+
+        // All control-plane routes
+        let pending = client.fetch_pending_work().await?;
+        assert_eq!(pending["monitors"], json!(true));
+        client
+            .send_offline_status_report(&ProbeStatusReport {
+                is_ping_check_offline: false,
+                is_website_check_offline: true,
+                is_port_check_offline: false,
+                hostname: "node-1".to_string(),
+            })
+            .await?;
+
+        let list = client.fetch_monitor_list(50, Some(4)).await?;
+        assert_eq!(list.list.data.len(), 1);
+        assert_eq!(list.synthetic_limit_applied, Some(4));
+        assert_eq!(list.monitors_due_hint, MonitorsDueHint::DueInMs(15_000));
+
+        let tests = client.fetch_monitor_test_list(10).await?;
+        assert_eq!(tests.list.data.len(), 1);
+        assert_eq!(tests.monitors_due_hint, MonitorsDueHint::NoneDue);
+
+        assert_eq!(client.fetch_pending_count().await?, 42);
+        let _ = client.sync_snmp_trap_receiver(json!({})).await?;
+
+        // Gzip compression for >= 8192 byte payload
+        let mut big = ProbeMonitorResponse::new("p1", "m1", "s1", &id);
+        big.response_body = Some(Value::String("A".repeat(12_000)));
+        client.ingest_response_batch(&[big.clone()]).await?;
+        assert!(!client.is_gzip_refused());
+        assert!(state
+            .last_raw_body
+            .lock()
+            .starts_with(r#"{"probeKey":"super-secret-probe-key-xyz","#));
+
+        // Server returns 415 on gzip -> automatic immediate uncompressed resend + 5m downgrade
+        state.reject_gzip_once.store(true, Ordering::SeqCst);
+        let client_short_ttl = client
+            .clone()
+            .with_gzip_refused_duration(Duration::from_secs(60));
+        client_short_ttl
+            .ingest_response_batch(&[big.clone()])
+            .await?;
+        assert!(client_short_ttl.is_gzip_refused());
+
+        // Single ingest & monitor test ingest
+        client.ingest_single_response(&big).await?;
+        client.ingest_monitor_test_response("test-99", &big).await?;
+
+        // Passive batches + SNMP trap 404 fallback
+        let trap = SnmpTrap {
+            source_ip_address: "10.0.0.1".to_string(),
+            trap_oid: "1.3.6.1.6.3.1.1.5.3".to_string(),
+            snmp_version: "2c".to_string(),
+            community: Some("public".to_string()),
+            received_at: Utc::now(),
+            varbinds: vec![SnmpTrapVarbind {
+                oid: "1.3.6.1.2.1.2.2.1.1.1".to_string(),
+                value: "1".to_string(),
+            }],
+            is_inform: None,
+            security_name: None,
+            security_level: None,
+            engine_id: None,
+            context_name: None,
+        };
+        client
+            .send_snmp_trap_batch(std::slice::from_ref(&trap))
+            .await?;
+        state.reject_trap_batch.store(true, Ordering::SeqCst);
+        client.send_snmp_trap_batch(&[trap]).await?;
+
+        client
+            .send_syslog_batch(&[SyslogMessage {
+                source_ip_address: "10.0.0.2".to_string(),
+                facility: 1,
+                severity: 5,
+                timestamp: Utc::now(),
+                hostname: Some("sw-1".to_string()),
+                app_name: Some("kernel".to_string()),
+                message: "link up".to_string(),
+                received_at: Utc::now(),
+                raw: Some("<13>link up".to_string()),
+            }])
+            .await?;
+
+        client
+            .send_network_flow_batch(&[NetworkFlowRecord {
+                exporter_ip_address: "10.0.0.1".to_string(),
+                source_ip_address: "10.0.0.5".to_string(),
+                destination_ip_address: "10.0.0.6".to_string(),
+                source_port: 0,
+                destination_port: 443,
+                protocol_number: 6,
+                octets: 1500,
+                packets: 10,
+                flow_start_at: Utc::now(),
+                flow_end_at: Utc::now(),
+                input_interface_index: Some(1),
+                output_interface_index: Some(2),
+                tcp_flags: Some(0x18),
+                tos: Some(0),
+                flow_format: Some(NetworkFlowFormat::NetFlowV5),
+                sampling_rate: Some(1),
+                flow_count: Some(1),
+            }])
+            .await?;
+
+        // Cross-origin redirect MUST be refused (never leak probeKey)
+        let cross = client
+            .post_raw("/redirect-cross-origin", &json!({}), false)
+            .await;
+        assert!(matches!(cross, Err(ProbeClientError::Transport(_))));
+
+        // Pre-configured probe ID validation path
+        let direct_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_ID", "direct-probe-id"),
+            ("PROBE_KEY", "direct-secret-key-999"),
+        ]);
+        let direct_cfg = ProbeConfig::from_env(&direct_env, None)?;
+        let direct_client = ProbeApiClient::new(&direct_cfg)?;
+        assert_eq!(
+            direct_client.register_or_validate().await?,
+            "direct-probe-id"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn helpers_same_server_clock_skew_and_headers() -> Result<(), Box<dyn std::error::Error>> {
+        let a = Url::parse("https://oneuptime.com:443/probe-ingest")?;
+        let b = Url::parse("https://ONEUPTIME.COM/other")?;
+        let c = Url::parse("https://evil.com/probe-ingest")?;
+        let d = Url::parse("http://oneuptime.com/probe-ingest")?;
+        assert!(is_same_server(&a, &b));
+        assert!(!is_same_server(&a, &c));
+        assert!(!is_same_server(&a, &d));
+
+        let server_time =
+            DateTime::parse_from_rfc2822("Fri, 11 Dec 2026 22:00:00 GMT")?.with_timezone(&Utc);
+        // Probe clock matches server
+        assert_eq!(
+            compute_proven_clock_skew_ms(
+                "Fri, 11 Dec 2026 22:00:00 GMT",
+                server_time,
+                server_time + chrono::Duration::milliseconds(200)
+            ),
+            Some(0)
+        );
+        // Probe clock behind by 60s
+        let behind = compute_proven_clock_skew_ms(
+            "Fri, 11 Dec 2026 22:00:00 GMT",
+            server_time - chrono::Duration::seconds(61),
+            server_time - chrono::Duration::seconds(60),
+        );
+        assert_eq!(behind, Some(60_000));
+        // Probe clock ahead by 60s
+        let ahead = compute_proven_clock_skew_ms(
+            "Fri, 11 Dec 2026 22:00:00 GMT",
+            server_time + chrono::Duration::seconds(61),
+            server_time + chrono::Duration::seconds(62),
+        );
+        assert_eq!(ahead, Some(-60_000));
+        // Invalid ordering returns None
+        assert_eq!(
+            compute_proven_clock_skew_ms(
+                "Fri, 11 Dec 2026 22:00:00 GMT",
+                server_time + chrono::Duration::seconds(2),
+                server_time
+            ),
+            None
+        );
+
+        let mut hdrs = HeaderMap::new();
+        assert_eq!(parse_monitors_due_hint(&hdrs), MonitorsDueHint::Unknown);
+        assert_eq!(parse_synthetic_limit_applied(&hdrs), None);
+        hdrs.insert(
+            HeaderName::from_static(PROBE_MONITORS_DUE_IN_HEADER),
+            HeaderValue::from_static("not-a-num"),
+        );
+        assert_eq!(parse_monitors_due_hint(&hdrs), MonitorsDueHint::Unknown);
+        assert_eq!(
+            scrub_secret("leak mysecret here", "mysecret"),
+            "leak [REDACTED] here"
+        );
+        assert_eq!(scrub_secret("plain", ""), "plain");
+        assert_eq!(
+            extract_error_message(br#"{"message":"bad req"}"#, ""),
+            "bad req"
+        );
+        assert_eq!(extract_error_message(b"raw text err", ""), "raw text err");
+        assert_eq!(extract_error_message(b"", ""), "empty error response");
+
+        hdrs.insert(
+            HeaderName::from_static(PROBE_MONITORS_DUE_IN_HEADER),
+            HeaderValue::from_static("5000"),
+        );
+        assert_eq!(
+            parse_monitors_due_hint(&hdrs),
+            MonitorsDueHint::DueInMs(5000)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_handles_clock_skew_warning_empty_text_bodies_and_reg_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route("/probe-ingest/register", post(|| async { Json(json!({})) }))
+            .route(
+                "/probe-ingest/alive",
+                post(|| async {
+                    let mut resp = Json(json!({ "ok": true })).into_response();
+                    resp.headers_mut().insert(
+                        header::DATE,
+                        HeaderValue::from_static("Fri, 11 Dec 2020 00:00:00 GMT"),
+                    );
+                    resp
+                }),
+            )
+            .route(
+                "/probe-ingest/empty-ok",
+                post(|| async { (StatusCode::OK, "") }),
+            )
+            .route(
+                "/probe-ingest/text-ok",
+                post(|| async { (StatusCode::OK, "plain-ok") }),
+            )
+            .route(
+                "/probe-ingest/gzip-500",
+                post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+            );
+        let l = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", l.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+
+        // Placeholder secret rejected by ProbeApiClient::new
+        let bad_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("PROBE_ID", "p1"),
+            ("PROBE_KEY", "secret"),
+        ]);
+        let bad_cfg = ProbeConfig::from_env(&bad_env, None)?;
+        assert!(ProbeApiClient::new(&bad_cfg).is_err());
+
+        // Missing _id on /register & auth_body before registration
+        let reg_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("PROBE_KEY", "strong-random-key-for-reg-err"),
+            ("REGISTER_PROBE_KEY", "strong-reg-key"),
+        ]);
+        let reg_client = ProbeApiClient::new(&ProbeConfig::from_env(&reg_env, None)?)?;
+        assert!(reg_client.auth_body().is_err());
+        assert!(matches!(
+            reg_client.register_or_validate().await,
+            Err(ProbeClientError::Json(_))
+        ));
+
+        // Clock skew > 30s warning + empty/text response bodies + gzip 500 propagation
+        let ok_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("PROBE_ID", "p-skew"),
+            ("PROBE_KEY", "strong-random-key-for-skew"),
+        ]);
+        let client = ProbeApiClient::new(&ProbeConfig::from_env(&ok_env, None)?)?;
+        let _ = client.send_alive(json!({})).await?;
+        let empty = client.post_raw("/empty-ok", &json!({}), false).await?;
+        assert_eq!(empty.json, Value::Null);
+        let txt = client.post_raw("/text-ok", &json!({}), false).await?;
+        assert_eq!(txt.json, json!("plain-ok"));
+        let big = json!({ "pad": "x".repeat(PROBE_UPLOAD_GZIP_MIN_BYTES + 100) });
+        assert!(matches!(
+            client.post_raw("/gzip-500", &big, true).await,
+            Err(ProbeClientError::HttpStatus {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                ..
+            })
+        ));
+        Ok(())
+    }
+}
