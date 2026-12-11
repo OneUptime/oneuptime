@@ -7,8 +7,11 @@ import HostCredentialProfileService from "../../../Server/Services/HostCredentia
 import HostService from "../../../Server/Services/HostService";
 import ProbeService from "../../../Server/Services/ProbeService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import { OnCreate } from "../../../Server/Types/Database/Hooks";
+import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
 import { ProjectScopedReferenceException } from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import HostCollectionErrorCode from "../../../Types/HostCollection/HostCollectionErrorCode";
 import HostCollectionProtocol from "../../../Types/HostCollection/HostCollectionProtocol";
@@ -17,7 +20,10 @@ import HostConnectionTestStatus, {
 } from "../../../Types/HostCollection/HostConnectionTestStatus";
 import HostCredentialAuthMethod from "../../../Types/HostCollection/HostCredentialAuthMethod";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import PositiveNumber from "../../../Types/PositiveNumber";
+import UserType from "../../../Types/UserType";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   afterEach,
@@ -70,7 +76,7 @@ describe("HostConnectionTestService", () => {
     ).rejects.toThrow("may run at once per project");
   });
 
-  test("onBeforeCreate validates saved credential profile, normalizes address, and sets Pending status", async () => {
+  test("onBeforeCreate validates saved credential profile and normalizes address, and the test starts Pending once its project owner's create is permitted", async () => {
     jest
       .spyOn(HostConnectionTestService, "countBy")
       .mockResolvedValue(new PositiveNumber(0));
@@ -97,19 +103,69 @@ describe("HostConnectionTestService", () => {
     row.protocol = HostCollectionProtocol.WinRM;
     row.address = "WIN-DC01.CORP.LOCAL";
 
-    await (
-      HostConnectionTestService as unknown as {
-        onBeforeCreate: (cb: CreateBy<HostConnectionTest>) => Promise<unknown>;
-      }
-    ).onBeforeCreate({
-      data: row,
-      props: { tenantId: projectId },
-    });
+    // A signed-in member of the project, holding Project Owner there.
+    const owner: DatabaseCommonInteractionProps = {
+      tenantId: projectId,
+      userId: ObjectID.generate(),
+      userType: UserType.User,
+      userTenantAccessPermission: {
+        [projectId.toString()]: {
+          _type: "UserTenantAccessPermission",
+          projectId: projectId,
+          permissions: [
+            {
+              _type: "UserPermission",
+              permission: Permission.ProjectOwner,
+              labelIds: [],
+              isBlockPermission: false,
+            },
+          ],
+        },
+      },
+    };
+    const service: {
+      onBeforeCreate: (
+        cb: CreateBy<HostConnectionTest>,
+      ) => Promise<OnCreate<HostConnectionTest>>;
+      onCreatePermitted: (
+        onCreate: OnCreate<HostConnectionTest>,
+      ) => Promise<void>;
+    } = HostConnectionTestService as unknown as {
+      onBeforeCreate: (
+        cb: CreateBy<HostConnectionTest>,
+      ) => Promise<OnCreate<HostConnectionTest>>;
+      onCreatePermitted: (
+        onCreate: OnCreate<HostConnectionTest>,
+      ) => Promise<void>;
+    };
+
+    const onCreate: OnCreate<HostConnectionTest> = await service.onBeforeCreate(
+      { data: row, props: owner },
+    );
 
     expect(row.address).toBe("win-dc01.corp.local");
     expect(row.port).toBe(5986);
     expect(row.useTls).toBe(true);
     expect(row.authMethod).toBe(HostCredentialAuthMethod.WinRmNtlm);
+
+    /*
+     * DatabaseService checks the record against the caller's column
+     * permissions after onBeforeCreate: it holds nothing the project owner
+     * may not create. Status, which no caller may, was stamped here once,
+     * and every test the dashboard started was refused on it.
+     */
+    expect(row.status).toBeUndefined();
+    expect(() => {
+      ModelPermission.checkCreatePermissions(
+        HostConnectionTest,
+        onCreate.createBy.data,
+        owner,
+        columnsTheCreateWrote(onCreate.createBy.data),
+      );
+    }).not.toThrow();
+
+    await service.onCreatePermitted(onCreate);
+
     expect(row.status).toBe(HostConnectionTestStatus.Pending);
   });
 
@@ -377,7 +433,6 @@ describe("HostConnectionTestService: the records a test names are its project's"
 
     expect(createBy.data.authMethod).toBe(HostCredentialAuthMethod.SshPassword);
     expect(createBy.data.password).toBe("typed-password");
-    expect(createBy.data.status).toBe(HostConnectionTestStatus.Pending);
     expect(profile.mock.calls).toHaveLength(0);
   });
 

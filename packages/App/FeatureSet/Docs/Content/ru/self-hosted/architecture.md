@@ -83,7 +83,7 @@ flowchart TB
 
 Чтобы сервер снова обрабатывал очереди:
 
-- **Docker Compose:** задайте `DISABLE_QUEUE_WORKERS=false` в `config.env`, чтобы их обрабатывал контейнер `app`. Или оставьте контейнеры `worker`: укажите `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` и `COMPOSE_PROFILES=worker` в `config.env`, чтобы `npm start` и `npm run update` их сохраняли. Затем выполните `npm start`. Если контейнеры `worker` работают, прочитайте их журнал с помощью `npm run logs --services=worker`.
+- **Docker Compose:** задайте `DISABLE_QUEUE_WORKERS=false` в `config.env`, чтобы их обрабатывал контейнер `app`. Или оставьте контейнеры `worker`: укажите `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` и `COMPOSE_PROFILES=worker` в `config.env`, чтобы `npm start` и `npm run update` их сохраняли. Затем выполните `npm start`. Если контейнеры `worker` работают, прочитайте их журнал с помощью `npm run logs -- worker`.
 - **Kubernetes:** выясните, почему поды воркеров не берут задания:
 
   ```bash
@@ -93,7 +93,7 @@ flowchart TB
 
   Поды, которые постоянно перезапускаются, часто испытывают нехватку памяти: увеличьте `worker.resources`, затем выполните `helm upgrade`.
 
-Когда это очереди, которые `WORKER_QUEUES=-critical` оставляет критическим воркерам (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` и `RecordCreatedFollowUp`), исправление называет вместо этого критические воркеры. В Docker Compose проверьте, что `COMPOSE_PROFILES` называет `critical-worker`, выполните `npm start` и прочитайте их журнал с помощью `npm run logs --services=critical-worker`: задания этих очередей пишут там, почему они завершаются ошибкой. В Kubernetes так же выясните, почему поды `<release>-critical-worker` не берут задания, а в их журнале — почему задания этих очередей завершаются ошибкой; для подов, которые постоянно перезапускаются, увеличьте `criticalWorker.resources`. Когда критические воркеры отстают, «Состояние OneUptime» называет `CRITICAL_WORKER_REPLICAS` в Docker Compose и `criticalWorker.keda.maxReplicas` или `criticalWorker.replicaCount` в Kubernetes.
+Когда это очереди, которые `WORKER_QUEUES=-critical` оставляет критическим воркерам (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` и `RecordCreatedFollowUp`), исправление называет вместо этого критические воркеры. В Docker Compose проверьте, что `COMPOSE_PROFILES` называет `critical-worker`, выполните `npm start` и прочитайте их журнал с помощью `npm run logs -- critical-worker`: задания этих очередей пишут там, почему они завершаются ошибкой. В Kubernetes так же выясните, почему поды `<release>-critical-worker` не берут задания, а в их журнале — почему задания этих очередей завершаются ошибкой; для подов, которые постоянно перезапускаются, увеличьте `criticalWorker.resources`. Когда критические воркеры отстают, «Состояние OneUptime» называет `CRITICAL_WORKER_REPLICAS` в Docker Compose и `criticalWorker.keda.maxReplicas` или `criticalWorker.replicaCount` в Kubernetes.
 
 Некоторые управляемые сервисы Valkey и Redis не отвечают на `CLIENT LIST`. Там OneUptime не может подсчитать воркеры и сообщает об этом, а не называет очереди исправными: верх страницы **Состояние OneUptime**, `npm run doctor` и `HelmChart/Public/diagnose.sh` называют **Воркеры очередей** проверкой, которую не удалось выполнить, а страница «Фоновые очереди» показывает их воркеры как неизвестные. Очередь, запланированные задания которой опаздывают, всё равно называется.
 
@@ -111,7 +111,7 @@ OneUptime выполняет в этих очередях около 280 зап�
 
 Остановившееся задание снова выполняется, как только возвращается его расписание: каждый сервер, обрабатывающий очереди, возвращает свои расписания при запуске, при восстановлении подключения к Valkey и в течение двух минут после того, как Valkey во время работы потерял одно из них — из-за `FLUSHALL`, из-за вытеснения, когда его `maxmemory-policy` не `noeviction`, или из-за удаления в панели очередей. Каждое возвращённое расписание он записывает в журнал как ошибку с текстом `was missing from Valkey and was added again`. Чтобы узнать, почему задание завершается ошибкой, найдите имя задания в журнале этих серверов:
 
-- **Docker Compose:** `npm run logs --services=app` или `npm run logs --services=worker`, когда очереди обрабатывают контейнеры `worker`.
+- **Docker Compose:** `npm run logs -- app` или `npm run logs -- worker`, когда очереди обрабатывают контейнеры `worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app` или `kubectl logs deploy/<release>-worker`, когда задан `worker.enabled`.
 
 ### Когда фоновые задания постоянно завершаются ошибкой

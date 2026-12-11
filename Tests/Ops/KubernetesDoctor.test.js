@@ -7,11 +7,15 @@
  */
 
 const fs = require("fs");
+const http = require("http");
+const http2 = require("http2");
+const net = require("net");
 const os = require("os");
 const path = require("path");
-const { spawnSync } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const {
   DOCTOR_COMMAND,
+  OTLP_GRPC_ANSWER_MARK,
   addressFromHereFindings,
   appExecFailureOf,
   autoscalingFindings,
@@ -25,9 +29,15 @@ const {
   migrateJobFindings,
   nodeFindings,
   optionsOf,
+  otlpGrpcAnswerOf,
+  otlpGrpcProbeScript,
   podSignalFindings,
   run,
 } = require("../../Scripts/Install/KubernetesDoctor");
+const {
+  askOtlpGrpc,
+  TRACE_EXPORT_PATH,
+} = require("../../Scripts/Install/OtlpGrpcCheck");
 const {
   serverFindings: composeServerFindings,
 } = require("../../Scripts/Install/Doctor");
@@ -167,9 +177,13 @@ const clusterOf = (changes) => {
       classes: [],
       hpas: [],
       chartFindings: "",
+      nginxService: null,
+      nginxServiceError: null,
+      nginxDeployment: null,
       exec: () => {
         return answered({ status: 200, body: JSON.stringify(HEALTHY_ANSWER) });
       },
+      otlpExec: null,
       logs: {},
     },
     changes || {},
@@ -250,7 +264,42 @@ const clusterOf = (changes) => {
         : ok({ data: { "findings.txt": state.chartFindings } });
     }
 
+    if (
+      said.indexOf("get service ") === 0 &&
+      said.indexOf("-nginx -o json") !== -1
+    ) {
+      if (state.nginxServiceError) {
+        return failed(state.nginxServiceError);
+      }
+
+      return state.nginxService
+        ? ok(state.nginxService)
+        : failed(
+            `Error from server (NotFound): services "${rest[2]}" not found`,
+          );
+    }
+
+    if (
+      said.indexOf("get deployment ") === 0 &&
+      said.indexOf("-nginx -o json") !== -1
+    ) {
+      return state.nginxDeployment
+        ? ok(state.nginxDeployment)
+        : failed(
+            `Error from server (NotFound): deployments.apps "${rest[2]}" not found`,
+          );
+    }
+
     if (rest[0] === "exec") {
+      if (
+        state.otlpExec &&
+        rest.some((part) => {
+          return String(part).indexOf(OTLP_GRPC_ANSWER_MARK) !== -1;
+        })
+      ) {
+        return state.otlpExec(rest);
+      }
+
       return state.exec(rest);
     }
 
@@ -1529,5 +1578,464 @@ describe("on any computer: kubectl and Node.js are all it runs (#12819)", () => 
     expect(text).toContain('spawnSync("kubectl", args, {');
     expect(text).not.toMatch(/spawnSync\("(bash|sh|jq|curl)"/);
     expect(text).not.toMatch(/shell:\s*true/);
+  });
+});
+
+describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
+  const otlpAnswered = (answer) => {
+    return {
+      status: 0,
+      stdout: `${OTLP_GRPC_ANSWER_MARK}${JSON.stringify(answer)}\n`,
+      stderr: "",
+    };
+  };
+  const nginxServiceOf = (options) => {
+    const given = options || {};
+
+    return {
+      metadata: { name: "oneuptime-nginx", namespace: "oneuptime" },
+      spec: {
+        type: given.type || "ClusterIP",
+        ports: given.closePort
+          ? [{ name: "oneuptime-http", port: 80 }]
+          : [
+              { name: "oneuptime-http", port: 80 },
+              { name: "otlp-grpc", port: given.port || 4317 },
+            ],
+        externalIPs: given.externalIPs || undefined,
+      },
+      status: given.externalIp
+        ? { loadBalancer: { ingress: [{ ip: given.externalIp }] } }
+        : given.externalHostname
+          ? {
+              loadBalancer: {
+                ingress: [{ hostname: given.externalHostname }],
+              },
+            }
+          : {},
+    };
+  };
+  const listen = (server) => {
+    return new Promise((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        resolve({ address: "127.0.0.1", port: server.address().port });
+      });
+    });
+  };
+  const close = (server) => {
+    return new Promise((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+  };
+  const runProbe = (target, proxyProtocol) => {
+    return new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          otlpGrpcProbeScript(),
+          target.address,
+          String(target.port),
+          proxyProtocol ? "true" : "false",
+        ],
+        { env: { PATH: process.env.PATH } },
+      );
+      let stdout = "";
+      let stderr = "";
+
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      child.on("error", reject);
+      child.on("close", (status) => {
+        resolve({ status: status, stdout: stdout, stderr: stderr });
+      });
+    });
+  };
+
+  describe("the in-pod probe script (otlpGrpcProbeScript & otlpGrpcAnswerOf)", () => {
+    test("matches askOtlpGrpc against a real HTTP/2 gRPC server, with and without PROXY protocol", async () => {
+      const asked = [];
+      const grpc = http2.createServer();
+
+      grpc.on("stream", (stream, headers) => {
+        asked.push({ method: headers[":method"], path: headers[":path"] });
+        stream.on("data", () => {});
+        stream.on("end", () => {
+          stream.respond(
+            { ":status": 200, "content-type": "application/grpc" },
+            { waitForTrailers: true },
+          );
+          stream.on("wantTrailers", () => {
+            stream.sendTrailers({ "grpc-status": "16" });
+          });
+          stream.end();
+        });
+      });
+
+      const directTarget = await listen(grpc);
+
+      try {
+        const probeResult = await runProbe(directTarget, false);
+
+        expect(probeResult.status).toBe(0);
+        expect(otlpGrpcAnswerOf(probeResult)).toEqual(
+          await askOtlpGrpc(directTarget),
+        );
+        expect(asked[0]).toEqual({ method: "POST", path: TRACE_EXPORT_PATH });
+      } finally {
+        await close(grpc);
+      }
+
+      // With PROXY protocol: opens with PROXY UNKNOWN\r\n before HTTP/2 preface.
+      const proxyHeaders = [];
+      const innerGrpc = http2.createServer();
+
+      innerGrpc.on("stream", (stream) => {
+        stream.respond(
+          {
+            ":status": 200,
+            "content-type": "application/grpc",
+            "grpc-status": "12",
+          },
+          { endStream: true },
+        );
+      });
+
+      const proxyServer = net.createServer((socket) => {
+        let buffered = Buffer.alloc(0);
+        const onData = (chunk) => {
+          buffered = Buffer.concat([buffered, chunk]);
+
+          const end = buffered.indexOf("\r\n");
+
+          if (end === -1) {
+            return;
+          }
+
+          socket.removeListener("data", onData);
+          socket.pause();
+          proxyHeaders.push(buffered.subarray(0, end + 2).toString());
+          socket.unshift(buffered.subarray(end + 2));
+          innerGrpc.emit("connection", socket);
+        };
+
+        socket.on("data", onData);
+      });
+      const proxyTarget = await listen(proxyServer);
+
+      try {
+        const probeResult = await runProbe(proxyTarget, true);
+
+        expect(probeResult.status).toBe(0);
+        expect(otlpGrpcAnswerOf(probeResult)).toEqual({
+          httpStatus: 200,
+          grpcStatus: "12",
+        });
+        expect(proxyHeaders).toEqual(["PROXY UNKNOWN\r\n"]);
+      } finally {
+        innerGrpc.close();
+        await close(proxyServer);
+      }
+    });
+
+    test("reports ECONNREFUSED on a closed port and an error on HTTP/1.1 only", async () => {
+      const closed = net.createServer();
+      const closedTarget = await listen(closed);
+
+      await close(closed);
+
+      expect(otlpGrpcAnswerOf(await runProbe(closedTarget, false))).toEqual({
+        error: "ECONNREFUSED",
+      });
+
+      const http1 = http.createServer((_req, res) => {
+        res.writeHead(400);
+        res.end();
+      });
+      const http1Target = await listen(http1);
+
+      try {
+        const answer = otlpGrpcAnswerOf(await runProbe(http1Target, false));
+
+        expect(typeof answer.error).toBe("string");
+      } finally {
+        await close(http1);
+      }
+    });
+
+    test("otlpGrpcAnswerOf returns null when no valid marked answer is present", () => {
+      expect(otlpGrpcAnswerOf(null)).toBeNull();
+      expect(
+        otlpGrpcAnswerOf({ error: new Error("boom"), stdout: "" }),
+      ).toBeNull();
+      expect(otlpGrpcAnswerOf({ stdout: "no mark here\n" })).toBeNull();
+      expect(
+        otlpGrpcAnswerOf({ stdout: `${OTLP_GRPC_ANSWER_MARK}not-json\n` }),
+      ).toBeNull();
+    });
+  });
+
+  test("healthy otlp-grpc port answers ok in cluster and from this computer, with valid JSON report", async () => {
+    const externalAsked = [];
+    const cluster = clusterOf({
+      nginxService: nginxServiceOf({
+        type: "LoadBalancer",
+        externalIp: "203.0.113.7",
+      }),
+      otlpExec: (rest) => {
+        expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "4317", "false"]);
+        return otlpAnswered({ httpStatus: 200, grpcStatus: "16" });
+      },
+    });
+    const { code, report } = await reportOf(cluster, [], {
+      askOtlpGrpc: (target, options) => {
+        externalAsked.push({ target: target, options: options });
+        return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(externalAsked).toEqual([
+      { target: { address: "203.0.113.7", port: 4317 }, options: undefined },
+    ]);
+    expect(
+      report.findings.filter((entry) => {
+        return entry.id.indexOf("otlp-grpc-") === 0;
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        id: "otlp-grpc-answers",
+        level: "ok",
+        component: "nginx",
+        title:
+          "OneUptime takes OTLP over gRPC without TLS at oneuptime-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+      }),
+      expect.objectContaining({
+        id: "otlp-grpc-answers-from-here",
+        level: "ok",
+        component: "nginx",
+        title:
+          "From this computer, OTLP over gRPC without TLS answers at 203.0.113.7:4317 (oneuptime-nginx): grpc-status 16 UNAUTHENTICATED.",
+      }),
+    ]);
+  });
+
+  test("unreachable and ingest-down otlp-grpc ports produce diagnose.sh's stable warning ids", async () => {
+    const cluster = clusterOf({
+      nginxService: nginxServiceOf({
+        type: "LoadBalancer",
+        port: 14317,
+        externalHostname: "a1b2c3.elb.us-east-1.amazonaws.com",
+      }),
+      otlpExec: (rest) => {
+        expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "14317", "false"]);
+        return otlpAnswered({ httpStatus: 502, grpcStatus: null });
+      },
+    });
+    const { code, report } = await reportOf(cluster, [], {
+      askOtlpGrpc: () => {
+        return Promise.resolve({ error: "ETIMEDOUT" });
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(reportProblemsOf(report)).toEqual([]);
+    expect(
+      report.findings
+        .filter((entry) => {
+          return entry.id.indexOf("otlp-grpc-") === 0;
+        })
+        .map((entry) => {
+          return [entry.id, entry.level, entry.component];
+        }),
+    ).toEqual([
+      ["otlp-grpc-ingest-down", "warn", "nginx"],
+      ["otlp-grpc-unreachable-from-here", "warn", "nginx"],
+    ]);
+  });
+
+  test("with NGINX_PROXY_PROTOCOL=true on the nginx pod, opens with PROXY UNKNOWN in cluster and plain h2c externally", async () => {
+    const nginxPod = podOf("nginx", (pod) => {
+      pod.spec.containers[0].env = [
+        { name: "NGINX_PROXY_PROTOCOL", value: "true" },
+      ];
+    });
+    const externalCalls = [];
+    const cluster = clusterOf({
+      pods: [APP_POD, podOf("worker"), nginxPod],
+      nginxService: nginxServiceOf({
+        type: "LoadBalancer",
+        externalIp: "198.51.100.4",
+      }),
+      otlpExec: (rest) => {
+        expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "4317", "true"]);
+        return otlpAnswered({ httpStatus: 200, grpcStatus: "16" });
+      },
+    });
+    const { code, report } = await reportOf(cluster, [], {
+      askOtlpGrpc: (target, options) => {
+        externalCalls.push({ target: target, options: options });
+        return Promise.resolve({ error: "ECONNRESET" });
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(externalCalls).toEqual([
+      { target: { address: "198.51.100.4", port: 4317 }, options: undefined },
+    ]);
+
+    const fromHere = report.findings.find((entry) => {
+      return entry.id === "otlp-grpc-unreachable-from-here";
+    });
+
+    expect(fromHere.level).toBe("warn");
+    expect(fromHere.fix).toContain("nginx.proxyProtocol.enabled");
+  });
+
+  test("falls back to reading NGINX_HTTP2=off from the nginx Deployment when no nginx pod exists, and skips redundant external check", async () => {
+    const externalCalls = [];
+    const cluster = clusterOf({
+      nginxService: nginxServiceOf({
+        type: "LoadBalancer",
+        externalIp: "203.0.113.7",
+      }),
+      nginxDeployment: {
+        spec: {
+          template: {
+            spec: {
+              containers: [
+                {
+                  name: "oneuptime-nginx",
+                  env: [{ name: "NGINX_HTTP2", value: "off" }],
+                },
+              ],
+            },
+          },
+        },
+      },
+      otlpExec: () => {
+        return otlpAnswered({ error: "ERR_HTTP2_ERROR" });
+      },
+    });
+    const { report } = await reportOf(cluster, [], {
+      askOtlpGrpc: () => {
+        externalCalls.push("called");
+        return Promise.resolve({ error: "ERR_HTTP2_ERROR" });
+      },
+    });
+
+    expect(externalCalls).toEqual([]);
+    expect(
+      report.findings
+        .filter((entry) => {
+          return entry.id.indexOf("otlp-grpc-") === 0;
+        })
+        .map((entry) => {
+          return entry.id;
+        }),
+    ).toEqual(["otlp-grpc-http2-off"]);
+  });
+
+  test("reports nothing and runs no OTLP probe when the otlp-grpc port is closed on purpose", async () => {
+    const otlpExecCalls = [];
+    const externalCalls = [];
+    const cluster = clusterOf({
+      nginxService: nginxServiceOf({
+        closePort: true,
+        type: "LoadBalancer",
+        externalIp: "203.0.113.7",
+      }),
+      otlpExec: () => {
+        otlpExecCalls.push("called");
+        return otlpAnswered({ error: "ECONNREFUSED" });
+      },
+    });
+    const { code, report } = await reportOf(cluster, [], {
+      askOtlpGrpc: () => {
+        externalCalls.push("called");
+        return Promise.resolve({ error: "ECONNREFUSED" });
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(otlpExecCalls).toEqual([]);
+    expect(externalCalls).toEqual([]);
+    expect(
+      report.findings.some((entry) => {
+        return entry.id.indexOf("otlp-grpc-") === 0;
+      }),
+    ).toBe(false);
+  });
+
+  test("service read refused or errored is skipped with exit 2", async () => {
+    const refused = await reportOf(
+      clusterOf({
+        nginxServiceError:
+          'Error from server (Forbidden): services "oneuptime-nginx" is forbidden',
+      }),
+    );
+
+    expect(refused.code).toBe(2);
+    expect(refused.report.skipped.map((entry) => entry.id)).toContain(
+      "access-services-refused",
+    );
+
+    const errored = await reportOf(
+      clusterOf({
+        nginxServiceError: "Unable to connect to the server: i/o timeout",
+      }),
+    );
+
+    expect(errored.code).toBe(2);
+    expect(errored.report.skipped.map((entry) => entry.id)).toContain(
+      "otlp-grpc-unchecked",
+    );
+  });
+
+  test("when exec is refused, adds no duplicate exec finding and still checks an external address", async () => {
+    const cluster = clusterOf({
+      canI: { "create pods --subresource=exec": "no" },
+      nginxService: nginxServiceOf({
+        type: "LoadBalancer",
+        externalIp: "203.0.113.7",
+      }),
+    });
+    const { code, report } = await reportOf(cluster, [], {
+      askOtlpGrpc: () => {
+        return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+      },
+    });
+
+    expect(code).toBe(2);
+    expect(report.skipped.map((entry) => entry.id)).toEqual([
+      "access-exec-refused",
+    ]);
+    expect(idsOf(report)).toContain("otlp-grpc-answers-from-here");
+    expect(idsOf(report)).not.toContain("otlp-grpc-answers");
+  });
+
+  test("when the in-pod OTLP exec fails after the server check passed, reports otlp-grpc-unchecked", async () => {
+    const cluster = clusterOf({
+      nginxService: nginxServiceOf(),
+      otlpExec: () => {
+        return failed("command terminated with exit code 137");
+      },
+    });
+    const { code, report } = await reportOf(cluster);
+
+    expect(code).toBe(2);
+    expect(report.skipped).toEqual([
+      expect.objectContaining({
+        id: "otlp-grpc-unchecked",
+        component: "nginx",
+      }),
+    ]);
   });
 });

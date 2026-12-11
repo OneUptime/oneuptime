@@ -48,7 +48,6 @@ services:
       file: ./docker-compose.base.yml
       service: probe-1
     depends_on:
-      <<: *common-depends-on
       app:
         condition: service_healthy
       ingress:
@@ -60,7 +59,6 @@ services:
       file: ./docker-compose.base.yml
       service: global-runner
     depends_on:
-      <<: *common-depends-on
       app:
         condition: service_healthy
 
@@ -87,7 +85,8 @@ services:
       file: ./docker-compose.base.yml
       service: ingress
     depends_on:
-      <<: *common-depends-on
+      postgres:
+        condition: service_healthy
       app:
         condition: service_healthy
 

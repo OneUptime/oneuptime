@@ -780,3 +780,92 @@ export const getMentionedIds: (document: DocumentNode) => Array<string> = (
 
   return ids;
 };
+
+// A Yjs update, read: what it adds (structs) and what it deletes (ds).
+export type DecodedYjsUpdate = ReturnType<typeof Y.decodeUpdate>;
+
+const toIdKey: (id: Y.ID) => string = (id: Y.ID): string => {
+  return `${id.client}:${id.clock}`;
+};
+
+/*
+ * The ids of the people an edit mentions anew: the mentions the update
+ * itself puts in the document (#13703). The editor writes a mention as one
+ * XmlElement named "mention", with its person's id as that element's "id"
+ * attribute in the same update, so who an edit mentions is read from the
+ * edit alone, without the document:
+ *
+ *   - an update that only types text, or changes a mention already in the
+ *     document, mentions nobody anew;
+ *   - a mention the update puts in and takes away again is no mention;
+ *   - an id that is no id is left out.
+ *
+ * Each id once, in lower case, in the order the update holds them. Takes
+ * the update, or the update already read; empty for anything that is no
+ * update.
+ */
+export const getMentionedIdsInsertedBy: (
+  update: Uint8Array | DecodedYjsUpdate,
+) => Array<string> = (update: Uint8Array | DecodedYjsUpdate): Array<string> => {
+  let decoded: DecodedYjsUpdate;
+
+  // A Buffer of another realm is no Uint8Array of this one: any view of bytes.
+  if (ArrayBuffer.isView(update)) {
+    try {
+      decoded = Y.decodeUpdate(update as Uint8Array);
+    } catch {
+      return [];
+    }
+  } else {
+    decoded = update as DecodedYjsUpdate;
+  }
+
+  // The mention elements the update puts in, and keeps.
+  const mentionElements: Set<string> = new Set<string>();
+
+  for (const struct of decoded.structs) {
+    if (
+      struct instanceof Y.Item &&
+      struct.content instanceof Y.ContentType &&
+      struct.content.type instanceof Y.XmlElement &&
+      struct.content.type.nodeName === DocumentNodeType.Mention &&
+      !Y.isDeleted(decoded.ds, struct.id)
+    ) {
+      mentionElements.add(toIdKey(struct.id));
+    }
+  }
+
+  if (mentionElements.size === 0) {
+    return [];
+  }
+
+  const ids: Array<string> = [];
+
+  // The "id" each of them is given, in the same update.
+  for (const struct of decoded.structs) {
+    if (
+      !(struct instanceof Y.Item) ||
+      struct.parentSub !== "id" ||
+      !(struct.parent instanceof Y.ID) ||
+      !(struct.content instanceof Y.ContentAny) ||
+      !mentionElements.has(toIdKey(struct.parent)) ||
+      Y.isDeleted(decoded.ds, struct.id)
+    ) {
+      continue;
+    }
+
+    const id: unknown = struct.content.arr[0];
+
+    if (typeof id !== "string" || !ObjectID.isValidUUID(id.trim())) {
+      continue;
+    }
+
+    const normalized: string = id.trim().toLowerCase();
+
+    if (!ids.includes(normalized)) {
+      ids.push(normalized);
+    }
+  }
+
+  return ids;
+};

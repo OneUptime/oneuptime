@@ -386,7 +386,8 @@ describe("the Edit Postmortem form, saved again and again, tells subscribers onc
     expect(postmortemNotificationsQueued()).toEqual([]);
     expect(postmortemFeedItems()).toHaveLength(1);
     expect(postmortemFeedItems()[0]).toContain("Postmortem Note updated");
-    expect(postmortemFeedItems()[0]).toContain("Add a canary stage");
+    // A link to the postmortem, never the postmortem itself (#13704).
+    expect(postmortemFeedItems()[0]).not.toContain("Add a canary stage");
   });
 
   test("taking the postmortem off the status page tells nobody", async () => {
@@ -1099,7 +1100,7 @@ describe("the feed item for a changed note", () => {
       });
   }
 
-  test("names the incident, carries the new note, credits the editor and goes to the workspace channels", async () => {
+  test("names the incident, links to its Postmortem tab instead of carrying the note, credits the editor and goes to the workspace channels", async () => {
     stored[RECORD_ID] = {
       showPostmortemOnStatusPage: true,
       postmortemNote: NOTE,
@@ -1115,7 +1116,7 @@ describe("the feed item for a changed note", () => {
     const item: Record<string, unknown> = postmortemFeedCalls()[0]!;
 
     expect(item["feedInfoInMarkdown"]).toBe(
-      `**📘 Postmortem Note updated for [Incident INC-42](https://oneuptime.test/i)**\n\n${EDITED_NOTE}`,
+      "**📘 Postmortem Note updated for [Incident INC-42](https://oneuptime.test/i)**\n\n[View postmortem](https://oneuptime.test/i/postmortem)",
     );
     expect(String(item["incidentId"])).toBe(RECORD_ID);
     expect(String(item["userId"])).toBe(USER_ID.toString());
@@ -1140,7 +1141,7 @@ describe("the feed item for a changed note", () => {
 
     expect(postmortemFeedCalls()).toHaveLength(1);
     expect(postmortemFeedCalls()[0]!["feedInfoInMarkdown"]).toBe(
-      "**📘 Postmortem Note cleared for [Incident INC-42](https://oneuptime.test/i)**\n\n_No postmortem note provided._",
+      "**📘 Postmortem Note cleared for [Incident INC-42](https://oneuptime.test/i)**\n\nThe postmortem has no note now. [View postmortem](https://oneuptime.test/i/postmortem)",
     );
   });
 });

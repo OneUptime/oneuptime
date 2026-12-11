@@ -3,12 +3,14 @@ import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemb
 import AlertEpisodeOnCallRuleEngineService from "../../../Server/Services/AlertEpisodeOnCallRuleEngineService";
 import AlertEpisodeOwnerRuleEngineService from "../../../Server/Services/AlertEpisodeOwnerRuleEngineService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import AlertGroupingEngineService from "../../../Server/Services/AlertGroupingEngineService";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentEpisodeLabelRuleEngineService from "../../../Server/Services/IncidentEpisodeLabelRuleEngineService";
 import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpisodeMemberService";
 import IncidentEpisodeOnCallRuleEngineService from "../../../Server/Services/IncidentEpisodeOnCallRuleEngineService";
 import IncidentEpisodeOwnerRuleEngineService from "../../../Server/Services/IncidentEpisodeOwnerRuleEngineService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
+import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import WorkspaceCreatedMessageFirst from "../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import { WorkspaceRecord } from "../../../Server/Utils/Workspace/WorkspaceRecordPeople";
@@ -16,9 +18,11 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Entities from "../../../Models/DatabaseModels/Index";
+import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import IncidentEpisodeMember from "../../../Models/DatabaseModels/IncidentEpisodeMember";
 import AlertEpisodeMember from "../../../Models/DatabaseModels/AlertEpisodeMember";
@@ -134,6 +138,18 @@ interface Kind {
   singleMembership: EpisodeSingleMembershipKind;
   memberModel: { new (): DatabaseBaseModel };
   episodePrefix: string;
+  addManually: (
+    projectId: ObjectID,
+    recordId: ObjectID,
+    episodeId: ObjectID,
+  ) => Promise<void>;
+  raiseSeverity: (episodeId: ObjectID, severityId: ObjectID) => Promise<void>;
+  createAddedFeedItem: (data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    recordIds: Array<ObjectID>;
+    postedAt: Date;
+  }) => Promise<void>;
 }
 
 const KINDS: Array<Kind> = [
@@ -171,6 +187,42 @@ const KINDS: Array<Kind> = [
     singleMembership: INCIDENT_SINGLE_MEMBERSHIP,
     memberModel: IncidentEpisodeMember,
     episodePrefix: "IE-",
+    addManually: async (
+      projectId: ObjectID,
+      recordId: ObjectID,
+      episodeId: ObjectID,
+    ): Promise<void> => {
+      const incident: Incident = new Incident(recordId);
+      incident.projectId = projectId;
+      await IncidentGroupingEngineService.addIncidentToEpisodeManually(
+        incident,
+        episodeId,
+      );
+    },
+    raiseSeverity: async (
+      episodeId: ObjectID,
+      severityId: ObjectID,
+    ): Promise<void> => {
+      await IncidentEpisodeService.updateEpisodeSeverity(
+        episodeId,
+        severityId,
+        true,
+      );
+    },
+    createAddedFeedItem: async (data: {
+      projectId: ObjectID;
+      episodeId: ObjectID;
+      recordIds: Array<ObjectID>;
+      postedAt: Date;
+    }): Promise<void> => {
+      await IncidentEpisodeMemberService.createIncidentsAddedFeedItem({
+        projectId: data.projectId,
+        incidentEpisodeId: data.episodeId,
+        incidentIds: data.recordIds,
+        addedByUserId: undefined,
+        postedAt: data.postedAt,
+      });
+    },
   },
   {
     name: "Alert",
@@ -205,6 +257,42 @@ const KINDS: Array<Kind> = [
     singleMembership: ALERT_SINGLE_MEMBERSHIP,
     memberModel: AlertEpisodeMember,
     episodePrefix: "AE-",
+    addManually: async (
+      projectId: ObjectID,
+      recordId: ObjectID,
+      episodeId: ObjectID,
+    ): Promise<void> => {
+      const alert: Alert = new Alert(recordId);
+      alert.projectId = projectId;
+      await AlertGroupingEngineService.addAlertToEpisodeManually(
+        alert,
+        episodeId,
+      );
+    },
+    raiseSeverity: async (
+      episodeId: ObjectID,
+      severityId: ObjectID,
+    ): Promise<void> => {
+      await AlertEpisodeService.updateEpisodeSeverity({
+        episodeId: episodeId,
+        severityId: severityId,
+        onlyIfHigher: true,
+      });
+    },
+    createAddedFeedItem: async (data: {
+      projectId: ObjectID;
+      episodeId: ObjectID;
+      recordIds: Array<ObjectID>;
+      postedAt: Date;
+    }): Promise<void> => {
+      await AlertEpisodeMemberService.createAlertsAddedFeedItem({
+        projectId: data.projectId,
+        alertEpisodeId: data.episodeId,
+        alertIds: data.recordIds,
+        addedByUserId: undefined,
+        postedAt: data.postedAt,
+      });
+    },
   },
 ];
 
@@ -717,13 +805,31 @@ describePostgres(
      * members are in, but filed when the create began (#11208), so it is
      * the feed's first line.
      */
+    async function episodeFeedRows(
+      kind: Kind,
+      episodeId: ObjectID,
+    ): Promise<
+      Array<{
+        markdown: string;
+        eventType: string;
+        displayColor: string | null;
+        postedAt: Date;
+      }>
+    > {
+      const lower: string = kind.name.toLowerCase();
+      return await database.query(
+        `SELECT "feedInfoInMarkdown" AS "markdown", "${lower}EpisodeFeedEventType" AS "eventType", "displayColor", "postedAt" FROM "${kind.name}EpisodeFeed" WHERE "${kind.episodeIdColumn}" = $1 ORDER BY "postedAt", "createdAt"`,
+        [episodeId.toString()],
+      );
+    }
+
     async function episodeFeed(
       kind: Kind,
       episodeId: ObjectID,
     ): Promise<Array<string>> {
-      const rows: Array<{ markdown: string }> = await database.query(
-        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "${kind.name}EpisodeFeed" WHERE "${kind.episodeIdColumn}" = $1 ORDER BY "postedAt", "createdAt"`,
-        [episodeId.toString()],
+      const rows: Array<{ markdown: string }> = await episodeFeedRows(
+        kind,
+        episodeId,
       );
       return rows.map((row: { markdown: string }): string => {
         return row.markdown;
@@ -839,17 +945,28 @@ describePostgres(
 
         /*
          * ONE entry, naming both by number and title in the order they were
-         * asked for - then, on an incident episode, the severity it raised
-         * (IncidentEpisodeService.updateEpisodeSeverity says so).
+         * asked for - then the severity it raised, in the severity's color,
+         * on both incident and alert episodes (#13648).
          */
-        const entries: Array<string> = await episodeFeed(kind, s.episodeId);
-        expect(entries).toEqual(
-          kind.name === "Incident"
-            ? [
-                expect.stringContaining("added to episode"),
-                "Episode severity changed to **Critical**",
-              ]
-            : [expect.stringContaining("added to episode")],
+        const feedRows: Array<{
+          markdown: string;
+          eventType: string;
+          displayColor: string | null;
+          postedAt: Date;
+        }> = await episodeFeedRows(kind, s.episodeId);
+        const entries: Array<string> = feedRows.map(
+          (row: { markdown: string }): string => {
+            return row.markdown;
+          },
+        );
+        expect(entries).toEqual([
+          expect.stringContaining("added to episode"),
+          "Episode severity changed to **Critical**",
+        ]);
+        expect(feedRows[1]!.eventType).toBe("SeverityChanged");
+        expect(feedRows[1]!.displayColor).toBe("#f00");
+        expect(new Date(feedRows[0]!.postedAt).getTime()).toBeLessThanOrEqual(
+          new Date(feedRows[1]!.postedAt).getTime(),
         );
         expect(entries[0]!.split("\n")).toEqual([
           `**2 ${kind.plural}** added to episode:`,
@@ -937,21 +1054,100 @@ describePostgres(
         );
 
         /*
-         * Each named as it was added; on an incident episode, the severity
-         * the first raised after it (IncidentEpisodeService
-         * .updateEpisodeSeverity says so) - and only that once.
+         * Each named as it was added, with the severity the first raised
+         * right after it - in Critical's color - and only that once, on both
+         * incident and alert episodes (#13648).
          */
         const criticalNamed: string = `**${kind.name} ${await numberOf(kind, s.criticalRecordId)}** added to episode: ${CRITICAL_TITLE}`;
         const minorNamed: string = `**${kind.name} ${await numberOf(kind, s.minorRecordId)}** added to episode: ${MINOR_TITLE}`;
 
-        expect(await episodeFeed(kind, s.episodeId)).toEqual(
-          kind.name === "Incident"
-            ? [
-                criticalNamed,
-                "Episode severity changed to **Critical**",
-                minorNamed,
-              ]
-            : [criticalNamed, minorNamed],
+        const ownFeedRows: Array<{
+          markdown: string;
+          eventType: string;
+          displayColor: string | null;
+          postedAt: Date;
+        }> = await episodeFeedRows(kind, s.episodeId);
+        expect(
+          ownFeedRows.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          criticalNamed,
+          "Episode severity changed to **Critical**",
+          minorNamed,
+        ]);
+        expect(ownFeedRows[1]!.eventType).toBe("SeverityChanged");
+        expect(ownFeedRows[1]!.displayColor).toBe("#f00");
+        expect(
+          new Date(ownFeedRows[0]!.postedAt).getTime(),
+        ).toBeLessThanOrEqual(new Date(ownFeedRows[1]!.postedAt).getTime());
+      });
+
+      test(`added by hand (manual add) writes "added", then "Episode severity changed to **Critical**" in the severity's color, and a less severe one writes no severity entry (#13648)`, async () => {
+        const s: Seeded = await seed(kind);
+
+        await kind.addManually(s.projectId, s.criticalRecordId, s.episodeId);
+        await kind.addManually(s.projectId, s.minorRecordId, s.episodeId);
+
+        const criticalNamed: string = `**${kind.name} ${await numberOf(kind, s.criticalRecordId)}** added to episode: ${CRITICAL_TITLE}`;
+        const minorNamed: string = `**${kind.name} ${await numberOf(kind, s.minorRecordId)}** added to episode: ${MINOR_TITLE}`;
+
+        const rows: Array<{
+          markdown: string;
+          eventType: string;
+          displayColor: string | null;
+          postedAt: Date;
+        }> = await episodeFeedRows(kind, s.episodeId);
+
+        expect(
+          rows.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([
+          criticalNamed,
+          "Episode severity changed to **Critical**",
+          minorNamed,
+        ]);
+        expect(rows[1]!.eventType).toBe("SeverityChanged");
+        expect(rows[1]!.displayColor).toBe("#f00");
+        expect(new Date(rows[0]!.postedAt).getTime()).toBeLessThanOrEqual(
+          new Date(rows[1]!.postedAt).getTime(),
+        );
+      });
+
+      test(`a held "added" entry filed at the first add's time (EpisodeMembersAddedPost) still comes before the SeverityChanged entry in Postgres (#13648)`, async () => {
+        const s: Seeded = await seed(kind);
+        const firstAddedAt: Date = new Date(Date.now() - 50);
+
+        // SeverityChanged is written first (at Postgres's monotonic updatedAt).
+        await kind.raiseSeverity(s.episodeId, s.criticalSeverityId);
+
+        // Later, EpisodeMembersAddedPost files the held "added" entry at firstAddedAt.
+        await kind.createAddedFeedItem({
+          projectId: s.projectId,
+          episodeId: s.episodeId,
+          recordIds: [s.criticalRecordId],
+          postedAt: firstAddedAt,
+        });
+
+        const criticalNamed: string = `**${kind.name} ${await numberOf(kind, s.criticalRecordId)}** added to episode: ${CRITICAL_TITLE}`;
+
+        const rows: Array<{
+          markdown: string;
+          eventType: string;
+          displayColor: string | null;
+          postedAt: Date;
+        }> = await episodeFeedRows(kind, s.episodeId);
+
+        expect(
+          rows.map((row: { markdown: string }): string => {
+            return row.markdown;
+          }),
+        ).toEqual([criticalNamed, "Episode severity changed to **Critical**"]);
+        expect(rows[1]!.eventType).toBe("SeverityChanged");
+        expect(rows[1]!.displayColor).toBe("#f00");
+        expect(new Date(rows[0]!.postedAt).getTime()).toBeLessThan(
+          new Date(rows[1]!.postedAt).getTime(),
         );
       });
 

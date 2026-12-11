@@ -1,3 +1,4 @@
+import AlertEpisodeFeedService from "../../../Server/Services/AlertEpisodeFeedService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertSeverityService from "../../../Server/Services/AlertSeverityService";
 import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisodeFeedService";
@@ -85,6 +86,8 @@ type HookFunction = (...args: Array<unknown>) => Promise<unknown>;
 interface Kind {
   name: "alert" | "incident";
   episodeService: AnyService;
+  feedService: AnyService;
+  feedMethod: "createAlertEpisodeFeedItem" | "createIncidentEpisodeFeedItem";
   severityService: AnyService;
   severityModel: new () => DatabaseBaseModel;
   severityIdColumn: "alertSeverityId" | "incidentSeverityId";
@@ -93,13 +96,29 @@ interface Kind {
   episode: () => DatabaseBaseModel;
   // A raise of the episode to a severity, only if higher, as every join asks it.
   raise: (severityId: string) => Promise<void>;
+  // An unconditional severity update (onlyIfHigher=false).
+  updateUnconditional: (severityId: string) => Promise<void>;
 }
 
 // What the stand-ins hold.
+interface FeedEntry {
+  markdown: string;
+  postedAt: Date;
+  insertedSeq: number;
+}
+
 interface World {
-  // The episode's severity, and its version, as the database holds them.
+  // The episode's severity, its version, and its monotonic DB clock.
   severityId: string | null;
   version: number;
+  updatedAtMs: number;
+  /*
+   * Simulated wall clock used when a feed entry is filed without an explicit
+   * `postedAt` (matching IncidentEpisodeFeedService's fallback to now), kept
+   * strictly later than the DB writes so out-of-order hook completion flips
+   * the feed if an entry omits `postedAt`.
+   */
+  wallClockMs: number;
   // How many times the episode was read.
   reads: number;
   /*
@@ -108,6 +127,8 @@ interface World {
    * hours ("waiting runs"), and each entry in its feed ("entry: ...").
    */
   events: Array<string>;
+  // Incident episode feed entries as written, with their `postedAt` and order.
+  feedEntries: Array<FeedEntry>;
 }
 
 let world: World;
@@ -143,6 +164,8 @@ const KINDS: Array<Kind> = [
   {
     name: "alert",
     episodeService: AlertEpisodeService as unknown as AnyService,
+    feedService: AlertEpisodeFeedService as unknown as AnyService,
+    feedMethod: "createAlertEpisodeFeedItem",
     severityService: AlertSeverityService as unknown as AnyService,
     severityModel: AlertSeverity,
     severityIdColumn: "alertSeverityId",
@@ -170,10 +193,19 @@ const KINDS: Array<Kind> = [
         onlyIfHigher: true,
       });
     },
+    updateUnconditional: async (severityId: string): Promise<void> => {
+      await AlertEpisodeService.updateEpisodeSeverity({
+        episodeId: EPISODE_ID,
+        severityId: new ObjectID(severityId),
+        onlyIfHigher: false,
+      });
+    },
   },
   {
     name: "incident",
     episodeService: IncidentEpisodeService as unknown as AnyService,
+    feedService: IncidentEpisodeFeedService as unknown as AnyService,
+    feedMethod: "createIncidentEpisodeFeedItem",
     severityService: IncidentSeverityService as unknown as AnyService,
     severityModel: IncidentSeverity,
     severityIdColumn: "incidentSeverityId",
@@ -199,6 +231,13 @@ const KINDS: Array<Kind> = [
         EPISODE_ID,
         new ObjectID(severityId),
         true,
+      );
+    },
+    updateUnconditional: async (severityId: string): Promise<void> => {
+      await IncidentEpisodeService.updateEpisodeSeverity(
+        EPISODE_ID,
+        new ObjectID(severityId),
+        false,
       );
     },
   },
@@ -263,6 +302,7 @@ async function writeEpisode(
   update: {
     query: JSONObject;
     data: JSONObject;
+    onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
     props: DatabaseCommonInteractionProps;
   },
 ): Promise<number> {
@@ -276,7 +316,10 @@ async function writeEpisode(
   if (isWritten) {
     world.severityId = severityId;
     world.version++;
+    world.updatedAtMs++;
+    const writtenAt: Date = new Date(world.updatedAtMs);
     world.events.push(`severity: ${nameOf(severityId)}`);
+    update.onUpdatedAt?.(writtenAt);
   }
 
   done();
@@ -318,11 +361,13 @@ function stubWorld(kind: Kind): void {
     .mockImplementation((async (update: {
       id: ObjectID;
       data: JSONObject;
+      onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
       props: DatabaseCommonInteractionProps;
     }) => {
       return await writeEpisode(kind, {
         query: { _id: update.id.toString() },
         data: update.data,
+        onUpdatedAt: update.onUpdatedAt,
         props: update.props,
       });
     }) as never);
@@ -333,6 +378,7 @@ function stubWorld(kind: Kind): void {
     .mockImplementation((async (update: {
       query: JSONObject;
       data: JSONObject;
+      onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
       props: DatabaseCommonInteractionProps;
     }) => {
       return await writeEpisode(kind, update);
@@ -346,11 +392,20 @@ function stubWorld(kind: Kind): void {
       return 0;
     }) as never);
 
-  // An incident episode's feed, in the order it is written.
+  // The episode's feed, recording both insertion order and postedAt.
   jest
-    .spyOn(IncidentEpisodeFeedService, "createIncidentEpisodeFeedItem")
-    .mockImplementation((async (entry: { feedInfoInMarkdown: string }) => {
+    .spyOn(kind.feedService, kind.feedMethod)
+    .mockImplementation((async (entry: {
+      feedInfoInMarkdown: string;
+      postedAt?: Date | undefined;
+    }) => {
+      world.wallClockMs++;
       world.events.push(`entry: ${entry.feedInfoInMarkdown}`);
+      world.feedEntries.push({
+        markdown: entry.feedInfoInMarkdown,
+        postedAt: entry.postedAt ?? new Date(world.wallClockMs),
+        insertedSeq: world.feedEntries.length + 1,
+      });
     }) as never);
 }
 
@@ -390,13 +445,23 @@ function entries(): Array<string> {
   });
 }
 
-// What an incident episode's feed says of each severity written.
-function severityChanged(kind: Kind, names: Array<string>): Array<string> {
-  return kind.name === "incident"
-    ? names.map((name: string): string => {
-        return `entry: Episode severity changed to **${name}**`;
-      })
-    : [];
+// What an episode's feed says of each severity written (#13648).
+function severityChanged(_kind: Kind, names: Array<string>): Array<string> {
+  return names.map((name: string): string => {
+    return `entry: Episode severity changed to **${name}**`;
+  });
+}
+
+// The feed as Dashboard / Postgres reads it: ordered by postedAt, then createdAt.
+function feedOrderedByPostedAt(): Array<string> {
+  return [...world.feedEntries]
+    .sort((a: FeedEntry, b: FeedEntry): number => {
+      const diff: number = a.postedAt.getTime() - b.postedAt.getTime();
+      return diff !== 0 ? diff : a.insertedSeq - b.insertedSeq;
+    })
+    .map((entry: FeedEntry): string => {
+      return entry.markdown;
+    });
 }
 
 beforeEach(() => {
@@ -414,8 +479,11 @@ describe.each(KINDS)(
       world = {
         severityId: MINOR_ID,
         version: 1,
+        updatedAtMs: Date.parse("2026-12-10T10:00:00.000Z"),
+        wallClockMs: Date.parse("2026-12-10T10:00:10.000Z"),
         reads: 0,
         events: [],
+        feedEntries: [],
       };
       stubWorld(kind);
     });
@@ -491,6 +559,224 @@ describe.each(KINDS)(
       expect(severityWrites()).toEqual(["severity: Critical"]);
       expect(waitingRunStarts()).toBe(1);
       expect(entries()).toEqual(severityChanged(kind, ["Critical"]));
+    });
+  },
+);
+
+describe.each(KINDS)(
+  "$name episode severity feed order when post-update hooks finish out of order (#13666, #13648)",
+  (kind: Kind) => {
+    beforeEach(() => {
+      world = {
+        severityId: MINOR_ID,
+        version: 1,
+        updatedAtMs: Date.parse("2026-12-10T10:00:00.000Z"),
+        wallClockMs: Date.parse("2026-12-10T10:00:10.000Z"),
+        reads: 0,
+        events: [],
+        feedEntries: [],
+      };
+      stubWorld(kind);
+    });
+
+    test("REGRESSION: first raise's hooks are held until the second raise writes its entry — feed still reads Major, then Critical", async () => {
+      let releaseMajorHooks!: () => void;
+      const majorHooksHold: Promise<void> = new Promise<void>(
+        (resolve: () => void): void => {
+          releaseMajorHooks = resolve;
+        },
+      );
+
+      let waitingRunCalls: number = 0;
+      jest
+        .spyOn(WaitingRunsOnRecordChange, kind.startWaitingRuns)
+        .mockImplementation((async () => {
+          waitingRunCalls++;
+          world.events.push("waiting runs");
+          // First write is Major: hold its post-update hook until Critical writes its entry.
+          if (waitingRunCalls === 1) {
+            await majorHooksHold;
+          }
+          return 0;
+        }) as never);
+
+      jest
+        .spyOn(kind.feedService, kind.feedMethod)
+        .mockImplementation((async (entry: {
+          feedInfoInMarkdown: string;
+          postedAt?: Date | undefined;
+        }) => {
+          world.wallClockMs++;
+          world.events.push(`entry: ${entry.feedInfoInMarkdown}`);
+          world.feedEntries.push({
+            markdown: entry.feedInfoInMarkdown,
+            postedAt: entry.postedAt ?? new Date(world.wallClockMs),
+            insertedSeq: world.feedEntries.length + 1,
+          });
+          if (entry.feedInfoInMarkdown.includes("**Critical**")) {
+            releaseMajorHooks();
+          }
+        }) as never);
+
+      await raiseAtOnce(kind, [MAJOR_ID, CRITICAL_ID], ["Major", "Critical"]);
+
+      expect(world.severityId).toBe(CRITICAL_ID);
+      expect(severityWrites()).toEqual([
+        "severity: Major",
+        "severity: Critical",
+      ]);
+
+      // Major's entry really was inserted AFTER Critical's entry.
+      expect(entries()).toEqual([
+        "entry: Episode severity changed to **Critical**",
+        "entry: Episode severity changed to **Major**",
+      ]);
+
+      // Ordered by postedAt (then createdAt), the feed reads Major, then Critical.
+      expect(feedOrderedByPostedAt()).toEqual([
+        "Episode severity changed to **Major**",
+        "Episode severity changed to **Critical**",
+      ]);
+      const majorEntry: FeedEntry = world.feedEntries.find(
+        (entry: FeedEntry): boolean => {
+          return entry.markdown.includes("**Major**");
+        },
+      )!;
+      const criticalEntry: FeedEntry = world.feedEntries.find(
+        (entry: FeedEntry): boolean => {
+          return entry.markdown.includes("**Critical**");
+        },
+      )!;
+      expect(majorEntry.postedAt.getTime()).toBeLessThan(
+        criticalEntry.postedAt.getTime(),
+      );
+    });
+
+    test("REGRESSION: three raises whose post-update hooks finish in reverse order still read Minor, Major, Critical", async () => {
+      world.severityId = WARNING_ID;
+
+      let releaseMinorHooks!: () => void;
+      let releaseMajorHooks!: () => void;
+      const minorHooksHold: Promise<void> = new Promise<void>(
+        (resolve: () => void): void => {
+          releaseMinorHooks = resolve;
+        },
+      );
+      const majorHooksHold: Promise<void> = new Promise<void>(
+        (resolve: () => void): void => {
+          releaseMajorHooks = resolve;
+        },
+      );
+
+      let waitingRunCalls: number = 0;
+      jest
+        .spyOn(WaitingRunsOnRecordChange, kind.startWaitingRuns)
+        .mockImplementation((async () => {
+          waitingRunCalls++;
+          const callNumber: number = waitingRunCalls;
+          world.events.push("waiting runs");
+          if (callNumber === 1) {
+            await minorHooksHold;
+          } else if (callNumber === 2) {
+            await majorHooksHold;
+          }
+          return 0;
+        }) as never);
+
+      jest
+        .spyOn(kind.feedService, kind.feedMethod)
+        .mockImplementation((async (entry: {
+          feedInfoInMarkdown: string;
+          postedAt?: Date | undefined;
+        }) => {
+          world.wallClockMs++;
+          world.events.push(`entry: ${entry.feedInfoInMarkdown}`);
+          world.feedEntries.push({
+            markdown: entry.feedInfoInMarkdown,
+            postedAt: entry.postedAt ?? new Date(world.wallClockMs),
+            insertedSeq: world.feedEntries.length + 1,
+          });
+          if (entry.feedInfoInMarkdown.includes("**Critical**")) {
+            releaseMajorHooks();
+          } else if (entry.feedInfoInMarkdown.includes("**Major**")) {
+            releaseMinorHooks();
+          }
+        }) as never);
+
+      await raiseAtOnce(
+        kind,
+        [MINOR_ID, MAJOR_ID, CRITICAL_ID],
+        ["Minor", "Major", "Critical"],
+      );
+
+      // Written in reverse order: Critical, Major, Minor.
+      expect(entries()).toEqual([
+        "entry: Episode severity changed to **Critical**",
+        "entry: Episode severity changed to **Major**",
+        "entry: Episode severity changed to **Minor**",
+      ]);
+
+      // Ordered by postedAt, the feed reads Minor, Major, Critical.
+      expect(feedOrderedByPostedAt()).toEqual([
+        "Episode severity changed to **Minor**",
+        "Episode severity changed to **Major**",
+        "Episode severity changed to **Critical**",
+      ]);
+    });
+
+    test("unconditional update (onlyIfHigher=false) stalled behind a conditional raise still orders its entry first", async () => {
+      let releaseMajorHooks!: () => void;
+      const majorHooksHold: Promise<void> = new Promise<void>(
+        (resolve: () => void): void => {
+          releaseMajorHooks = resolve;
+        },
+      );
+
+      let waitingRunCalls: number = 0;
+      jest
+        .spyOn(WaitingRunsOnRecordChange, kind.startWaitingRuns)
+        .mockImplementation((async () => {
+          waitingRunCalls++;
+          world.events.push("waiting runs");
+          if (waitingRunCalls === 1) {
+            await majorHooksHold;
+          }
+          return 0;
+        }) as never);
+
+      jest
+        .spyOn(kind.feedService, kind.feedMethod)
+        .mockImplementation((async (entry: {
+          feedInfoInMarkdown: string;
+          postedAt?: Date | undefined;
+        }) => {
+          world.wallClockMs++;
+          world.events.push(`entry: ${entry.feedInfoInMarkdown}`);
+          world.feedEntries.push({
+            markdown: entry.feedInfoInMarkdown,
+            postedAt: entry.postedAt ?? new Date(world.wallClockMs),
+            insertedSeq: world.feedEntries.length + 1,
+          });
+          if (entry.feedInfoInMarkdown.includes("**Critical**")) {
+            releaseMajorHooks();
+          }
+        }) as never);
+
+      firstWrites = new FirstWrites(["Major", "Critical"], 2);
+
+      await Promise.all([
+        kind.updateUnconditional(MAJOR_ID),
+        kind.raise(CRITICAL_ID),
+      ]);
+
+      expect(entries()).toEqual([
+        "entry: Episode severity changed to **Critical**",
+        "entry: Episode severity changed to **Major**",
+      ]);
+      expect(feedOrderedByPostedAt()).toEqual([
+        "Episode severity changed to **Major**",
+        "Episode severity changed to **Critical**",
+      ]);
     });
   },
 );

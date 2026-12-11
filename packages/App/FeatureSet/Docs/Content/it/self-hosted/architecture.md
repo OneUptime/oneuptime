@@ -83,7 +83,7 @@ Quando nessun server prende i job da una coda, i suoi job attendono e nessuno vi
 
 Per far elaborare di nuovo le code a un server:
 
-- **Docker Compose:** imposta `DISABLE_QUEUE_WORKERS=false` in `config.env`, così che le elabori il container `app`. Oppure mantieni i container `worker`: metti `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES=worker` in `config.env`, così che `npm start` e `npm run update` li mantengano. Poi esegui `npm start`. Se i container `worker` sono in esecuzione, leggi il loro log con `npm run logs --services=worker`.
+- **Docker Compose:** imposta `DISABLE_QUEUE_WORKERS=false` in `config.env`, così che le elabori il container `app`. Oppure mantieni i container `worker`: metti `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` e `COMPOSE_PROFILES=worker` in `config.env`, così che `npm start` e `npm run update` li mantengano. Poi esegui `npm start`. Se i container `worker` sono in esecuzione, leggi il loro log con `npm run logs -- worker`.
 - **Kubernetes:** guarda perché i pod dei worker non prendono job:
 
   ```bash
@@ -93,7 +93,7 @@ Per far elaborare di nuovo le code a un server:
 
   I pod che continuano a riavviarsi spesso hanno poca memoria: aumenta `worker.resources`, poi esegui `helm upgrade`.
 
-Quando le code sono quelle che `WORKER_QUEUES=-critical` lascia ai critical worker (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), la soluzione nomina invece i critical worker. Su Docker Compose, controlla che `COMPOSE_PROFILES` nomini `critical-worker`, esegui `npm start` e leggi il loro log con `npm run logs --services=critical-worker`: i job di quelle code dicono lì perché falliscono. Su Kubernetes, guarda allo stesso modo perché i pod `<release>-critical-worker` non prendono job, e nel loro log perché i job di quelle code falliscono; aumenta `criticalWorker.resources` per i pod che continuano a riavviarsi. Quando i critical worker restano indietro, Integrità di OneUptime nomina `CRITICAL_WORKER_REPLICAS` su Docker Compose, e `criticalWorker.keda.maxReplicas` o `criticalWorker.replicaCount` su Kubernetes.
+Quando le code sono quelle che `WORKER_QUEUES=-critical` lascia ai critical worker (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), la soluzione nomina invece i critical worker. Su Docker Compose, controlla che `COMPOSE_PROFILES` nomini `critical-worker`, esegui `npm start` e leggi il loro log con `npm run logs -- critical-worker`: i job di quelle code dicono lì perché falliscono. Su Kubernetes, guarda allo stesso modo perché i pod `<release>-critical-worker` non prendono job, e nel loro log perché i job di quelle code falliscono; aumenta `criticalWorker.resources` per i pod che continuano a riavviarsi. Quando i critical worker restano indietro, Integrità di OneUptime nomina `CRITICAL_WORKER_REPLICAS` su Docker Compose, e `criticalWorker.keda.maxReplicas` o `criticalWorker.replicaCount` su Kubernetes.
 
 Alcuni servizi gestiti di Valkey e Redis non rispondono a `CLIENT LIST`. Lì OneUptime non può contare i worker, e lo dice invece di dichiarare sane le code: la parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano **Worker delle code** come un controllo che non è stato possibile eseguire, e la pagina Code in background mostra i loro worker come sconosciuti. Una coda i cui job pianificati sono in ritardo viene comunque nominata.
 
@@ -111,7 +111,7 @@ Un job che non è partito, o che continua a fallire, è qualcosa da sistemare qu
 
 Un job che si è fermato riparte quando la sua pianificazione torna: ogni server che elabora le code rimette le sue pianificazioni all'avvio, quando torna la sua connessione a Valkey, ed entro due minuti da quando Valkey ne perde una mentre è in esecuzione, per un `FLUSHALL`, per un'espulsione quando la sua `maxmemory-policy` non è `noeviction`, o per una rimozione nella dashboard delle code. Registra come errore ogni pianificazione che rimette, con `was missing from Valkey and was added again`. Per vedere perché un job fallisce, cerca il nome del job nel log di quei server:
 
-- **Docker Compose:** `npm run logs --services=app`, oppure `npm run logs --services=worker` quando le code le elaborano i container `worker`.
+- **Docker Compose:** `npm run logs -- app`, oppure `npm run logs -- worker` quando le code le elaborano i container `worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, oppure `kubectl logs deploy/<release>-worker` quando è impostato `worker.enabled`.
 
 ### Quando i job in background continuano a fallire

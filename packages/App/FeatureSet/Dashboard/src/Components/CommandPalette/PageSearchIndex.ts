@@ -3903,6 +3903,13 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "default config",
             ],
           },
+          // The sign-ins a probe polls agentless hosts with (#13649).
+          {
+            page: PageMap.HOST_CREDENTIAL_PROFILES,
+            title: "Credential Profiles",
+            icon: IconProp.Key,
+            keywords: ["agentless", "ssh key", "winrm", "host credentials"],
+          },
         ],
       },
       ...resourceSettingsSections({

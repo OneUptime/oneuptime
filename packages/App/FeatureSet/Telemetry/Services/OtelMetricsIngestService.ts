@@ -89,6 +89,7 @@ import KubernetesResourceService, {
 import { isSeparateKubernetesImageFs } from "Common/Types/Kubernetes/KubernetesStorageHealth";
 import KubernetesEphemeralVolumeClaims from "Common/Server/Utils/Telemetry/KubernetesEphemeralVolumeClaims";
 import { fileKubernetesPodVolumeUnderReceiverNames } from "Common/Server/Utils/Telemetry/KubernetesPodVolumeNames";
+import { fileDockerSwarmTaskLabelsUnderSwarmNames } from "Common/Server/Utils/Telemetry/DockerSwarmTaskLabelNames";
 import KubernetesContainerService, {
   ContainerLatestMetric,
 } from "Common/Server/Services/KubernetesContainerService";
@@ -98,7 +99,10 @@ import DockerResourceService, {
 import PodmanResourceService, {
   ParsedPodmanContainer,
 } from "Common/Server/Services/PodmanResourceService";
-import { CONTAINER_CLASSIFIER_LABEL_KEYS } from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
+import {
+  CONTAINER_CLASSIFIER_LABEL_KEYS,
+  CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX,
+} from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
 import DockerSwarmResourceService, {
   DockerSwarmResourceLatestMetric,
 } from "Common/Server/Services/DockerSwarmResourceService";
@@ -1466,6 +1470,13 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
            * named and the rows are built (KubernetesPodVolumeNames).
            */
           fileKubernetesPodVolumeUnderReceiverNames(resourceMetric);
+          /*
+           * A Docker Swarm task's labels sent as container.label.<key> by
+           * docker_stats' container_labels_to_resource_attributes (#13272),
+           * under docker.swarm.service.name and docker.swarm.node.id when not
+           * already stamped by the agent's transform processor.
+           */
+          fileDockerSwarmTaskLabelsUnderSwarmNames(resourceMetric);
 
           /*
            * A PVE native push describes one node's node, guest or storage
@@ -4324,16 +4335,22 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
 
   /*
    * The container labels the Docker / Podman agents copy onto every
-   * docker_stats metric as resource attributes (container_labels_to_
-   * metric_labels) — only CONTAINER_CLASSIFIER_LABEL_KEYS, so no other
-   * resource attribute is ever mistaken for a label. Null when none.
+   * docker_stats metric as resource attributes
+   * (`container_labels_to_resource_attributes` -> `container.label.<key>`,
+   * and older agents' `container_labels_to_metric_labels` -> `<key>`) —
+   * only CONTAINER_CLASSIFIER_LABEL_KEYS, so no other resource attribute is
+   * ever mistaken for a label. Null when none.
    */
   private static readContainerSnapshotLabels(
     attrs: Dictionary<AttributeType | Array<AttributeType>>,
   ): JSONObject | null {
     let labels: JSONObject | null = null;
     for (const key of CONTAINER_CLASSIFIER_LABEL_KEYS) {
-      const value: string = this.readSnapshotAttr(attrs, `resource.${key}`);
+      const value: string =
+        this.readSnapshotAttr(
+          attrs,
+          `resource.${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}${key}`,
+        ) || this.readSnapshotAttr(attrs, `resource.${key}`);
       if (value) {
         labels = labels || {};
         labels[key] = value;

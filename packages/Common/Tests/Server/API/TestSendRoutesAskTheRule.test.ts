@@ -298,6 +298,12 @@ const ALL_KNOWN_TEST_ROUTES: ReadonlyArray<KnownTestRoute> = [
     why: "A probe reports the Xen Orchestra or pool connection test it ran (#11222), as the probe the test names; sends nobody a message.",
   },
   {
+    file: "packages/App/FeatureSet/Telemetry/API/ProbeIngest/HostCollection.ts",
+    path: "/probe/host/test",
+    rule: "check",
+    why: "A probe reports the agentless host connection test it ran (#13605), as the probe the test names, while the test still waits for it; sends nobody a message.",
+  },
+  {
     file: "ee/Server/AuditLogExport/API/AuditLogExportAPI.ts",
     path: "/audit-log-export/test",
     rule: "check",

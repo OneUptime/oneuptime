@@ -1,5 +1,6 @@
 import ProjectAPI from "../../../Server/API/ProjectAPI";
 import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuthorization";
+import * as MasterAdminUser from "../../../Server/Middleware/MasterAdminUser";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import ProjectService from "../../../Server/Services/ProjectService";
@@ -413,6 +414,23 @@ describe("PUT /project/:id/adjust-balance", () => {
 
       await callRoute();
 
+      expect(ProjectService.adjustBalance).toHaveBeenCalledWith(
+        expect.objectContaining({ adjustedByUserId: adminUserId }),
+      );
+    });
+
+    it("resolves the acting master admin through the shared MasterAdminUser helper", async () => {
+      const adminUserId: ObjectID = ObjectID.generate();
+      const readSpy: jest.SpyInstance = jest
+        .spyOn(MasterAdminUser, "readMasterAdminUserId")
+        .mockReturnValue(adminUserId);
+
+      mockRequest.body = validBody();
+
+      await callRoute();
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(readSpy).toHaveBeenCalledWith(mockRequest);
       expect(ProjectService.adjustBalance).toHaveBeenCalledWith(
         expect.objectContaining({ adjustedByUserId: adminUserId }),
       );

@@ -30,6 +30,10 @@
         "oneuptime-doctor"
       ]
     },
+    "toolVersion": {
+      "description": "The OneUptime release this doctor came from (such as \"18.4.0\"), \"unreleased\" for a copy taken straight from the repository, or null when not known.",
+      "type": ["string", "null"]
+    },
     "version": {
       "description": "The OneUptime version the server says it runs; null when it did not say.",
       "type": ["string", "null"]

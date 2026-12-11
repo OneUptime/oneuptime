@@ -348,7 +348,7 @@ const adminFindingOf = (facts) => {
       "admin-account-not-created",
       "fix",
       `Admin: OneUptime has not created the admin account ${facts.configuredAdmin}, which ${ADMIN_EMAIL_SETTING} in ${CONFIG_FILE} names.${facts.adminLogLines.length > 0 ? " The app said why:" : ""}`,
-      `${facts.adminLogLines.length > 0 ? "Do what it says" : "Read why in the app's log (npm run logs --services=app)"}, then run npm start. Or ${createAdminAt(facts.setupLink)}.`,
+      `${facts.adminLogLines.length > 0 ? "Do what it says" : "Read why in the app's log (npm run logs -- app)"}, then run npm start. Or ${createAdminAt(facts.setupLink)}.`,
       facts.adminLogLines,
     );
   }

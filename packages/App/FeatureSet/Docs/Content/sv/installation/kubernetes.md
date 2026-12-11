@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` bestämmer storleken på varje pod och volym. `small` kör en pod av varje tjänst, för ett team eller för att prova. `medium` kör två av varje, med autoskalning, för produktion. Med `scale: auto` väljer diagrammet mellan de två utifrån klustrets noder. [Dimensionering](/docs/installation/sizing) säger hur mycket telemetri var och en behåller. Utan `scale` kör varje tjänst en pod med lite CPU och minne, och installationsanteckningarna säger vad det utelämnar.
+`scale` bestämmer storleken på varje pod och volym. `small` kör en pod av varje tjänst, för ett team eller för att prova. `medium` kör två av varje, med autoskalning, för produktion. Med `scale: auto` väljer diagrammet mellan de två utifrån klustrets noder. [Dimensionering](/docs/installation/sizing) säger hur mycket telemetri var och en behåller. Utan `scale` kör varje tjänst en pod med lite CPU och minne, och installationsanteckningarna säger vad det utelämnar. Eller låt ett skript läsa av ditt kluster och skriva `values.yaml` åt dig: se [Eller låt configure.sh skriva den](#eller-låt-configuresh-skriva-den).
 
 Installera sedan diagrammet:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **Det fungerade när** `kubectl get pods` visar varje pod som `Running` och adressen öppnar OneUptime. [Guide för självhosting](/docs/installation/self-hosting-guide) fortsätter därifrån: HTTPS, administratörskontot, och e-post, sms och samtal.
 
 För att kontrollera det inifrån klustret kör du `helm test my-oneuptime --logs`. Det frågar OneUptime vad som är fel med det, till exempel en databas som det inte når eller en migrering som misslyckades, och skriver ut varje problem med dess lösning. De installationssteg som en ny server fortfarande har kvar, som e-post och HTTPS, listas och får inte testet att misslyckas.
+
+### Eller låt configure.sh skriva den
+
+`configure.sh` läser av ditt kluster, ställer samma frågor som Docker Compose-installationsprogrammet och skriver en kommenterad `values.yaml` för diagrammet:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+Det frågar efter adressen som man öppnar; hur man når OneUptime (diagrammets egen lastbalanserare, din ingress-kontroller, din Gateway eller en port på varje nod); var HTTPS avslutas (vid diagrammets gateway med ett certifikat från Let's Encrypt, vid din ingress-kontroller, Gateway eller proxy, eller ingenstans); storleken; dina egna databaser, om du har några; och om ett GitOps-verktyg installerar diagrammet. Varje fråga föreslår det svar som passar det kluster det läste av.
+
+Det läser klustret i `kubectl`s aktuella kontext med `kubectl get` och ändrar ingenting där:
+
+- noderna, för att se vilket moln de kör i och vad `scale: auto` skulle välja utifrån dem;
+- om en `LoadBalancer`-Service får en adress där: ett molns lastbalanserare, MetalLB eller Cilium;
+- ingress-klasserna, Gateways och cert-managers ClusterIssuers;
+- StorageClasses: när ingen är standard säger det det och föreslår dem som finns;
+- namnrymdens Pod Security-nivå, och om klustret är OpenShift eller GKE Autopilot;
+- om KEDA eller CloudNativePG redan kör där;
+- vad adressen slår upp till.
+
+Värdena som det skriver anger med ett ord vardera hur man når OneUptime och var TLS avslutas, `exposure` och `tls`, med en kommentar vid varje inställning. Det kontrollerar dem mot diagrammet med `helm template` och skriver sedan ut kommandot `helm upgrade --install` som installerar OneUptime med dem. Det frågar inte efter något lösenord och skriver inget till en fil. Dina egna databaser och ett GitOps-verktyg som renderar diagrammet med `helm template` behöver Secrets, och för dem skriver det `oneuptime-secrets.sh`, de `kubectl create secret`-kommandon som körs en gång före den första installationen.
+
+För att köra det utan frågor, till exempel i CI, anger du `ONEUPTIME_HOST` och alla andra svar som variabler; `bash configure.sh --help` listar dem:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+Det kräver `kubectl` och `helm` samt bash 3.2 eller senare, macOS `/bin/bash`. Utan ett kluster som det kan nå skriver det värdena enbart utifrån dina svar.
 
 ### Skapa administratörskontot
 

@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69673,
-    "untranslated": 2437
+    "keys": 69672,
+    "untranslated": 2436
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -146,6 +146,7 @@
     "CPU Ready {{percent}}",
     "CPU.*high",
     "CPUs",
+    "CPUs: {{value}}",
     "CSS",
     "Cache",
     "Canonical Sunbeam",
@@ -310,6 +311,7 @@
     "Haiti",
     "Handle",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Hawaii",
     "Hertz",
@@ -318,6 +320,7 @@
     "Horizontal Pod Autoscalers",
     "Host",
     "Host ",
+    "Host: {{value}}",
     "HostProcess",
     "Hostname",
     "Hosts",
@@ -576,6 +579,7 @@
     "Push",
     "Qtree",
     "Quorum",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",

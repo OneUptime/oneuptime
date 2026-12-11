@@ -301,10 +301,11 @@ const TELEMETRY_UPLOAD_PATHS: ReadonlyArray<string> = [
 const TELEMETRY_OPAMP_PATHS: ReadonlyArray<string> = ["/opamp/v1"];
 
 /*
- * A probe's collections (#10222, #11560): what one read of a vCenter, an
- * OpenStack cloud, an XCP-ng connection (a Xen Orchestra, or a pool's own
- * XAPI) or a storage management server found - its status, and up to
- * 48 MiB of OTLP metrics. Each route runs PROBE_COLLECTION_MIDDLEWARES
+ * A probe's collections (#10222, #11560, #13605): what one read of a
+ * vCenter, an OpenStack cloud, an XCP-ng connection (a Xen Orchestra, or a
+ * pool's own XAPI), a storage management server or an agentless host (over
+ * SSH, WinRM or SNMP) found - its status, and up to 48 MiB of OTLP metrics.
+ * Each route runs PROBE_COLLECTION_MIDDLEWARES
  * (App/FeatureSet/Telemetry/Middleware/ProbeCollectionRequest), which check
  * the probe's key before they read a byte of the body. A collection route
  * left off this list falls under the probe routes' "/probe/*" below: its
@@ -349,7 +350,7 @@ export const LARGE_REQUEST_BODY_ROUTES: ReadonlyArray<RequestBodyRoute> = [
     limit: REPORT_REQUEST_BODY_LIMIT,
     readsBodyAfterAuthentication: true,
     reason:
-      "A probe's collection of a vCenter, an OpenStack cloud, an XCP-ng connection (a Xen Orchestra or a pool's own XAPI) or the storage arrays behind a storage management server (a Unisphere for PowerMax) is up to 48 MiB of OTLP metrics: millions of values, and a refused collection is lost. The probe's key is checked first, from its headers or from the first few kilobytes of its report, and a collection whose probe is not known by then is refused with the rest of it unread.",
+      "A probe's collection of a vCenter, an OpenStack cloud, an XCP-ng connection (a Xen Orchestra or a pool's own XAPI), the storage arrays behind a storage management server (a Unisphere for PowerMax) or an agentless host (polled over SSH, WinRM or SNMP) is up to 48 MiB of OTLP metrics: millions of values, and a refused collection is lost. The probe's key is checked first, from its headers or from the first few kilobytes of its report, and a collection whose probe is not known by then is refused with the rest of it unread.",
   },
   {
     paths: ["/telemetry-writer/insert"],

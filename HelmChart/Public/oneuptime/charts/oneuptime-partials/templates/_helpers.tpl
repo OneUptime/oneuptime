@@ -6356,6 +6356,38 @@ spec:
 {{- end }}
 
 {{/*
+Fan-in telemetry writer knobs for pods that insert telemetry into ClickHouse
+(app, worker, critical-worker and telemetry-writer). Defaults match
+Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts. Passed the tier's own
+values map ($.Values.app, $.Values.worker or $.Values.telemetryWriter); read
+through `dig` so a values file written before a knob existed still renders, and
+`int64` so large counts and byte caps are never written in exponent form.
+*/}}
+{{- define "oneuptime.env.telemetryFanIn" }}
+{{- $cfg := (. | default dict) -}}
+- name: TELEMETRY_FANIN_MAX_BATCH_ROWS
+  value: {{ dig "telemetryFanInMaxBatchRows" 100000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+  value: {{ dig "telemetryFanInMaxBatchRowsSessionReplay" 2000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_WAIT_MS
+  value: {{ dig "telemetryFanInMaxWaitMs" 5000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
+  value: {{ dig "telemetryFanInMaxConcurrentInserts" 4 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+  value: {{ dig "telemetryFanInMaxPendingRows" 200000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+  value: {{ dig "telemetryFanInMaxBatchBytes" 33554432 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+  value: {{ dig "telemetryFanInMaxPendingBytes" 134217728 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+  value: {{ dig "telemetryFanInRetryMaxAttempts" 6 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
+  value: {{ dig "telemetryFanInRetryBaseDelayMs" 250 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
+  value: {{ dig "telemetryFanInRetryMaxDelayMs" 10000 $cfg | int64 | squote }}
+{{- end }}
+
+{{/*
 TELEMETRY_WRITER_URL for pods that process telemetry ingest (app, worker).
 Emitted only when the dedicated telemetry-writer tier is enabled: the fan-in
 writer on these pods then ships ClickHouse inserts to that tier over HTTP, so

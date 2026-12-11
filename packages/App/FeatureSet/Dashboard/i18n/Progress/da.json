@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69673,
-    "untranslated": 7320
+    "keys": 69672,
+    "untranslated": 7319
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -178,6 +178,7 @@
     "HAProxy",
     "HTTP {{status}}",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Hawaii",
     "Hello world",
@@ -365,6 +366,7 @@
     "Pull requests",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",

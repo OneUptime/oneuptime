@@ -393,13 +393,17 @@ describe("email actions", () => {
     const withLinks: string = render(EmailTemplateType.Invoice, {
       invoicePdfUrl: ACTION_URL,
       dashboardLink: `${HOME_URL}/billing`,
+      usageLink: `${HOME_URL}/usage-history`,
     });
 
     expect(withoutLinks).not.toContain("View Invoice PDF");
     expect(withoutLinks).not.toContain("View Billing Dashboard");
+    expect(withoutLinks).not.toContain("View Telemetry Usage &amp; Budgets");
     expect(withLinks).toContain("View Invoice PDF");
     expect(withLinks).toContain("View Billing Dashboard");
+    expect(withLinks).toContain("View Telemetry Usage &amp; Budgets");
     expect(withLinks).toContain(`href="${HOME_URL}/billing"`);
+    expect(withLinks).toContain(`href="${HOME_URL}/usage-history"`);
   });
 
   test("the copyable fallback is also a working, escaped link", () => {

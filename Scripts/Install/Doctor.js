@@ -1294,7 +1294,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
     const container = containers.find((entry) => {
       return entry.Service === service;
     });
-    const logFix = `Read the lines above. For more, run npm run logs --services=${service}.`;
+    const logFix = `Read the lines above. For more, run npm run logs -- ${service}.`;
 
     if (!container) {
       findings.push(

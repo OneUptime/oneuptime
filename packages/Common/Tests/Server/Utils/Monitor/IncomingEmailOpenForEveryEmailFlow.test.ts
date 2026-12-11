@@ -457,10 +457,11 @@ beforeEach(() => {
   jest.spyOn(IncidentService, "countBy").mockImplementation((async (countBy: {
     query: JSONObject;
     limit?: number | undefined;
+    upTo?: number | undefined;
   }): Promise<PositiveNumber> => {
-    return new PositiveNumber(
-      readIncidents(countBy.query, countBy.limit).length,
-    );
+    const cap: number | undefined =
+      countBy.upTo !== undefined ? countBy.upTo + 1 : countBy.limit;
+    return new PositiveNumber(readIncidents(countBy.query, cap).length);
   }) as never);
 
   // The cache: what replies added as notes were added to.

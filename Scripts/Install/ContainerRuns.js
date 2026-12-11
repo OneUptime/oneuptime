@@ -463,7 +463,7 @@ const restartFindings = (data) => {
       how = `, after its last run ended with exit code ${code}`;
     }
 
-    const logFix = `Read the lines above. For more, run npm run logs --services=${service}.`;
+    const logFix = `Read the lines above. For more, run npm run logs -- ${service}.`;
     let fix = logFix;
 
     if (end.killedForMemory) {

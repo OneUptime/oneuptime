@@ -415,6 +415,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | \`ONEUPTIME_AI_ALLOW_WRITES\` | No | \`true\` lets the AI agent apply fixes, with the token for changes. Anything else keeps it read-only |
 | \`ONEUPTIME_AI_WRITE_TARGETS\` | No | The \`vm/<uuid>\`, \`host/<uuid>\`, \`pbd/<uuid>\` or \`schedule/<uuid>\` a fix may touch, comma-separated (default: all) |
 | \`ONEUPTIME_AI_PROTECTED_TARGETS\` | No | The same, for what OneUptime AI must never change: the VM the AI agent runs in, and Xen Orchestra's own |
+| \`ONEUPTIME_AI_AGENT_IMAGE_TAG\` | No | The AI agent's image tag: the release this OneUptime runs, which the install script writes, so the AI agent never runs ahead of it (default: \`release\`, the newest release) |
 | \`LOG_LEVEL\` | No | The AI agent's log level: \`debug\`, \`info\` (default), \`warn\` or \`error\` |
 | \`COMPOSE_PROFILES\` | No | \`xcp-ng-ai-agent\` starts the AI agent; the install script writes it when the read token is set |
 | \`${XCP_NG_AI_AGENT_CONTAINER_NAME_VARIABLE}\` | No | The AI agent's container name (default: \`${XCP_NG_AI_AGENT_CONTAINER}\`). The install script names a second Xen Orchestra's AI agent after its collector (\`${XCP_NG_AI_AGENT_CONTAINER}-lab\` beside \`${XCP_NG_AGENT_CONTAINER}-lab\`) unless you set it, and keeps it when you run the script again |

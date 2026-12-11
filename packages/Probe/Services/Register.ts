@@ -222,14 +222,18 @@ export default class Register {
           error: error,
         });
 
-        logger.error(
-          RegistrationRetry.describeRetry({
-            failedAttempts: failedAttempts,
-            error: error,
-            waitMs: waitMs,
-            url: PROBE_INGEST_URL.toString(),
-          }),
-        );
+        const retryMessage: string = RegistrationRetry.describeRetry({
+          failedAttempts: failedAttempts,
+          error: error,
+          waitMs: waitMs,
+          url: PROBE_INGEST_URL.toString(),
+        });
+
+        if (RegistrationRetry.shouldLogAsError(failedAttempts)) {
+          logger.error(retryMessage);
+        } else {
+          logger.warn(retryMessage);
+        }
 
         await Sleep.sleep(waitMs);
       }

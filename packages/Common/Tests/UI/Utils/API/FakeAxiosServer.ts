@@ -128,6 +128,15 @@ export default class FakeAxiosServer {
 
   private readonly routes: Map<string, Array<FakeReply>> = new Map();
 
+  /*
+   * Routes answered from the request itself, every time, once their scripted
+   * replies have run out: what the server would say to whoever asks.
+   */
+  private readonly responders: Map<
+    string,
+    (request: SentRequest) => FakeReply
+  > = new Map();
+
   private readonly transport: FakeTransport;
 
   // Every request the server has not answered yet.
@@ -164,6 +173,20 @@ export default class FakeAxiosServer {
     const key: string = FakeAxiosServer.key(method, url);
 
     this.routes.set(key, [...(this.routes.get(key) || []), ...replies]);
+
+    return this;
+  }
+
+  /*
+   * Answers every request to a route from the request itself - its headers,
+   * its body - once the replies scripted for it with on() have run out.
+   */
+  public respond(
+    method: HTTPMethod,
+    url: string,
+    responder: (request: SentRequest) => FakeReply,
+  ): this {
+    this.responders.set(FakeAxiosServer.key(method, url), responder);
 
     return this;
   }
@@ -241,11 +264,16 @@ export default class FakeAxiosServer {
       this.onRequest(request);
     }
 
-    const queue: Array<FakeReply> | undefined = this.routes.get(
-      FakeAxiosServer.key(request.method, request.url),
-    );
+    const key: string = FakeAxiosServer.key(request.method, request.url);
 
-    const reply: FakeReply | undefined = queue ? queue.shift() : undefined;
+    const queue: Array<FakeReply> | undefined = this.routes.get(key);
+
+    const responder: ((request: SentRequest) => FakeReply) | undefined =
+      this.responders.get(key);
+
+    const reply: FakeReply | undefined =
+      (queue ? queue.shift() : undefined) ||
+      (responder ? responder(request) : undefined);
 
     if (!reply) {
       this.onTheirWay.delete(request);

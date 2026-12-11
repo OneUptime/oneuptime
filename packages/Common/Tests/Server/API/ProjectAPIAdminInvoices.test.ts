@@ -3,6 +3,7 @@ import ProjectAPI, {
   ADMIN_PROJECT_ID_NOT_VALID_MESSAGE,
 } from "../../../Server/API/ProjectAPI";
 import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuthorization";
+import * as MasterAdminUser from "../../../Server/Middleware/MasterAdminUser";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import BillingInvoiceService from "../../../Server/Services/BillingInvoiceService";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
@@ -244,6 +245,23 @@ describe("ProjectAPI's admin invoice routes", () => {
 
       await run("put", VOID_ROUTE);
 
+      expect(BillingInvoiceService.voidInvoiceForProject).toHaveBeenCalledWith(
+        expect.objectContaining({ voidedByUserId: adminUserId }),
+      );
+    });
+
+    it("resolves the acting master admin through the shared MasterAdminUser helper", async () => {
+      const adminUserId: ObjectID = ObjectID.generate();
+      const readSpy: jest.SpyInstance = jest
+        .spyOn(MasterAdminUser, "readMasterAdminUserId")
+        .mockReturnValue(adminUserId);
+
+      mockRequest.body = { data: { paymentProviderInvoiceId: "in_plan_nov" } };
+
+      await run("put", VOID_ROUTE);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(readSpy).toHaveBeenCalledWith(mockRequest);
       expect(BillingInvoiceService.voidInvoiceForProject).toHaveBeenCalledWith(
         expect.objectContaining({ voidedByUserId: adminUserId }),
       );

@@ -48,6 +48,7 @@ const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 
 const KEEPALIVE = "NGINX_UPSTREAM_KEEPALIVE";
 const CONNECTIONS = "NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS";
+const RESOLVER_VALID = "NGINX_RESOLVER_VALID";
 
 const COMPOSE_FILES = ["docker-compose.base.yml", "compose.quickstart.yml"];
 
@@ -171,6 +172,28 @@ function composeDefault(composeFile, variable) {
   return match[2];
 }
 
+// The literal value `composeFile` gives the ingress's `variable`.
+function composeLiteral(composeFile, variable) {
+  const source = readRepositoryFile(composeFile);
+  const ingress = yamlBlock(source, "ingress", 2);
+  const environment = yamlBlock(ingress, "environment", 4);
+  const lines = mappingLines(source, environment);
+  const declaration = lines.find((line) => {
+    return line.startsWith(`${variable}:`);
+  });
+
+  assert.ok(
+    declaration,
+    `${composeFile}: ingress.environment does not set ${variable}`,
+  );
+
+  const match = declaration.match(new RegExp(`^${variable}:\\s*"?([^"]+)"?$`));
+
+  assert.ok(match, `${composeFile}: unexpected declaration: ${declaration}`);
+
+  return match[1];
+}
+
 // A stock compose install's ingress environment, IPv4 only.
 function installEnvironment(composeFile, overrides = {}) {
   return {
@@ -189,6 +212,7 @@ function installEnvironment(composeFile, overrides = {}) {
     ),
     [KEEPALIVE]: composeDefault(composeFile, KEEPALIVE),
     [CONNECTIONS]: composeDefault(composeFile, CONNECTIONS),
+    [RESOLVER_VALID]: composeLiteral(composeFile, RESOLVER_VALID),
     ...overrides,
   };
 }
@@ -232,9 +256,10 @@ function appTargets(rendered) {
 }
 
 for (const composeFile of COMPOSE_FILES) {
-  test(`${composeFile}: the ingress keeps its connections to the app, 16 idle ones per nginx worker, unless config.env says false`, () => {
+  test(`${composeFile}: the ingress keeps its connections to the app, 16 idle ones per nginx worker, and re-resolves app every 5s`, () => {
     assert.equal(composeDefault(composeFile, KEEPALIVE), "true");
     assert.equal(composeDefault(composeFile, CONNECTIONS), "16");
+    assert.equal(composeLiteral(composeFile, RESOLVER_VALID), "5s");
   });
 }
 
@@ -247,7 +272,7 @@ test("config.example.env names both, at the defaults compose gives them", () => 
 
 for (const composeFile of COMPOSE_FILES) {
   test(
-    `${composeFile}: a stock install's ingress sends to the app through the four pools, each looking the app's name up again every 30 seconds`,
+    `${composeFile}: a stock install's ingress sends to the app through the four pools, each looking the app's name up again every 5 seconds`,
     { skip: scriptSkipReason },
     () => {
       const rendered = renderTemplate(installEnvironment(composeFile));
@@ -273,7 +298,7 @@ for (const composeFile of COMPOSE_FILES) {
       ]) {
         for (const directive of [
           `zone ${name} ${zone};`,
-          "resolver 127.0.0.11 valid=30s;",
+          "resolver 127.0.0.11 valid=5s;",
           `server app:${port} resolve;`,
           "keepalive 16;",
         ]) {
@@ -294,6 +319,35 @@ for (const composeFile of COMPOSE_FILES) {
     },
   );
 }
+
+test(
+  "NGINX_RESOLVER_VALID defaults to 30s when unset, accepts valid durations, and rejects malformed values",
+  { skip: scriptSkipReason },
+  () => {
+    const defaultRendered = renderTemplate(
+      installEnvironment("docker-compose.base.yml", { [RESOLVER_VALID]: "" }),
+    );
+    assert.ok(defaultRendered.includes("resolver 127.0.0.11 valid=30s;"));
+    assert.ok(!defaultRendered.includes("valid=5s;"));
+
+    const customRendered = renderTemplate(
+      installEnvironment("docker-compose.base.yml", { [RESOLVER_VALID]: "2m" }),
+    );
+    assert.ok(customRendered.includes("resolver 127.0.0.11 valid=2m;"));
+
+    for (const invalid of ["0s", "5x", "5s; return 200", "-5s"]) {
+      const invalidRendered = renderTemplate(
+        installEnvironment("docker-compose.base.yml", {
+          [RESOLVER_VALID]: invalid,
+        }),
+      );
+      assert.ok(
+        invalidRendered.includes("resolver 127.0.0.11 valid=30s;"),
+        `expected invalid NGINX_RESOLVER_VALID="${invalid}" to fall back to 30s`,
+      );
+    }
+  },
+);
 
 test(
   "false in config.env renders no pool, and every location opens a connection of its own, as compose did before",
@@ -617,7 +671,7 @@ test(
          * holds them to), so this waits for 2.
          */
         editRendered: (config) => {
-          const edited = config.replace(/ valid=30s;/g, " valid=2s;");
+          const edited = config.replace(/ valid=\d+s;/g, " valid=2s;");
 
           assert.notEqual(edited, config);
 

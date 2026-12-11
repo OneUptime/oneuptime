@@ -150,7 +150,7 @@ describe("a migration that failed, or has not finished", () => {
     });
 
     expect(failed.fixSentence).toBe(
-      "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs --services=app.",
+      "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs -- app.",
     );
 
     const pending: InstallationHealthFinding = migrationFinding({
@@ -159,7 +159,7 @@ describe("a migration that failed, or has not finished", () => {
     });
 
     expect(pending.fixSentence).toBe(
-      "Wait a few minutes. If they do not finish, read the app's log with npm run logs --services=app, then restart OneUptime: npm stop, then npm start.",
+      "Wait a few minutes. If they do not finish, read the app's log with npm run logs -- app, then restart OneUptime: npm stop, then npm start.",
     );
 
     for (const finding of [failed, pending]) {
@@ -387,6 +387,6 @@ describe("what the fix names is what the chart and the guide have", () => {
       expect(guide).toContain(`\n${command}\n`);
     }
 
-    expect(guide).toContain("\nnpm run logs --services=app\n");
+    expect(guide).toContain("\nnpm run logs -- app\n");
   });
 });

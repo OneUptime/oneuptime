@@ -642,13 +642,24 @@ describe("Kubernetes CrashLoopBackOff Detection", () => {
     ).toEqual({ "checkout-7d9f-2xk/api": { fires: true, recovers: false } });
   });
 
-  test("fires on a single restart between two minutes' samples, of a container that stays not ready", async () => {
+  test("does not fire on a single one-off restart, and fires once a second restart happens", async () => {
     expect(
       await judge({
         containers: [
           crashLooping({
             pod: "checkout-7d9f-2xk",
             restartTimesMs: [at(6, 55)],
+          }),
+        ],
+      }),
+    ).toEqual({ "checkout-7d9f-2xk/api": { fires: false, recovers: false } });
+
+    expect(
+      await judge({
+        containers: [
+          crashLooping({
+            pod: "checkout-7d9f-2xk",
+            restartTimesMs: [at(6, 55), at(11, 55)],
           }),
         ],
       }),
@@ -739,11 +750,11 @@ describe("Kubernetes CrashLoopBackOff Detection", () => {
     });
   });
 
-  test("a count that goes down in the same pod is no restart, and the next is counted from it", async () => {
+  test("a count that goes down in the same pod is no restart, and subsequent restarts are counted from it", async () => {
     /*
      * The node rebooted and its runtime lost the containers: the pod
      * keeps its UID, its container starts again at 0 (6:30). The agent
-     * sends nothing for that sample; the restart at 10:55 is one.
+     * sends nothing for that sample; restarts at 10:55 and 12:55 count as 2.
      */
     const restartedAfterReboot: Array<Scrape> = containerScrapes({
       podUid: "cache-uid",
@@ -753,12 +764,25 @@ describe("Kubernetes CrashLoopBackOff Detection", () => {
       readyAt: NEVER_READY,
     }).map((scrape: Scrape): Scrape => {
       const afterReboot: boolean = scrape.atMs >= at(6, 30);
-      const afterRestart: boolean = scrape.atMs >= at(10, 55);
+      const afterFirstRestart: boolean = scrape.atMs >= at(10, 55);
+      const afterSecondRestart: boolean = scrape.atMs >= at(12, 55);
 
       return {
         ...scrape,
-        containerId: afterRestart ? "c-b" : afterReboot ? "c-a" : "c-old",
-        restartCount: afterRestart ? 1 : afterReboot ? 0 : 5,
+        containerId: afterSecondRestart
+          ? "c-c"
+          : afterFirstRestart
+            ? "c-b"
+            : afterReboot
+              ? "c-a"
+              : "c-old",
+        restartCount: afterSecondRestart
+          ? 2
+          : afterFirstRestart
+            ? 1
+            : afterReboot
+              ? 0
+              : 5,
       };
     });
 
@@ -939,7 +963,7 @@ describe("Kubernetes CrashLoopBackOff Detection: what the old per-minute delta m
   });
 
   /*
-   * Crash loops of 1 to 8 restarts in the window, at times and scrape
+   * Crash loops of 2 to 8 restarts in the window, at times and scrape
    * phases drawn from a seeded stream, sampled every 30 seconds. The
    * template counts every one of them, so it fires on each; the old delta
    * counted only those that happened to fall between two samples of the
@@ -950,7 +974,7 @@ describe("Kubernetes CrashLoopBackOff Detection: what the old per-minute delta m
     let missedByTheOldDelta: number = 0;
 
     for (let trial: number = 0; trial < 40; trial++) {
-      const restartCount: number = 1 + random(8);
+      const restartCount: number = 2 + random(7);
       const restartTimes: Array<number> = [];
 
       for (let index: number = 0; index < restartCount; index++) {
@@ -1063,5 +1087,70 @@ describe("Kubernetes CrashLoopBackOff Detection: what the old per-minute delta m
 
     // The recreated pods the old template paged on, which the sweep exists for.
     expect(firedByTheOldDelta).toBeGreaterThan(0);
+  });
+
+  test("regression: a pod that restarts right before deletion never fires minutes later as healthy buckets age off", async () => {
+    /*
+     * Reproduces the exact production false positive: a healthy pod runs for
+     * hours, restarts right before a scale-down/eviction deletes it (leaving a
+     * final sample with restarts.increase >= 1 and ready = 0), and stops
+     * emitting. Fourteen minutes later the earlier healthy buckets age off the
+     * left edge of the 15-minute window, leaving only the stale final sample.
+     * Even if the pod had 2 restarts before deletion, the deleted pod must not
+     * newly fire CrashLoopBackOff minutes after it ceased to exist.
+     */
+    const deletedAt: number = at(0, 27);
+    const healthySibling: ContainerSeries = {
+      namespace: "default",
+      pod: "oneuptime-probe-two-healthy",
+      container: "probe",
+      scrapes: containerScrapes({
+        podUid: "healthy-uid",
+        fromMs: WINDOW_START_MS - 20 * MINUTE,
+        untilMs: WINDOW_END_MS + 20 * MINUTE,
+        everySeconds: 30,
+        phaseSeconds: 27,
+        readyAt: ALWAYS_READY,
+      }),
+    };
+    const deletedPod: ContainerSeries = {
+      namespace: "default",
+      pod: "oneuptime-probe-two-7c797bcddb-4q7wt",
+      container: "probe",
+      scrapes: containerScrapes({
+        podUid: "4q7wt-uid",
+        fromMs: WINDOW_START_MS - 20 * MINUTE,
+        untilMs: deletedAt,
+        everySeconds: 30,
+        phaseSeconds: 27,
+        restartTimesMs: [at(0, 10), at(0, 20)],
+        readyAt: (atMs: number): number => {
+          return atMs >= at(0, 10) ? 0 : 1;
+        },
+      }),
+    };
+
+    givenStored(storedRows({ containers: [healthySibling, deletedPod] }));
+    const step: MonitorStep = crashLoopStep();
+
+    for (let minuteOffset: number = 1; minuteOffset <= 16; minuteOffset++) {
+      const evaluateAt: Date = new Date(at(minuteOffset, 2));
+      const response: MetricMonitorResponse = await monitorKubernetes({
+        monitorStep: step,
+        monitorId: monitorId,
+        projectId: projectId,
+        evaluateUntil: evaluateAt,
+      });
+      const result: Dictionary<Verdict> = await verdicts(step, response);
+
+      expect({
+        minuteOffset,
+        fires:
+          result["oneuptime-probe-two-7c797bcddb-4q7wt/probe"]?.fires ?? false,
+      }).toEqual({
+        minuteOffset,
+        fires: false,
+      });
+    }
   });
 });

@@ -779,6 +779,19 @@ export interface CloudAlertTemplate {
   filterType: FilterType;
   // In the compared value's own unit; for RDS storage, worked out per resource.
   threshold: number;
+  /*
+   * Explicit recovery threshold when the default 10% dead band would land
+   * past a metric's upper bound (e.g. availability < 99.9% or < 100%, or
+   * delivery success ratio < 0.99).
+   */
+  recoveryValue?: number | undefined;
+  /*
+   * Whether the Healthy criteria counts an empty window as 0 (TreatAsZero).
+   * Defaults to true for whole-window count/share measures and false
+   * otherwise; set explicitly for sparse metrics (e.g. SQS oldest message
+   * age, which stops emitting once drained) or continuous gauges read whole.
+   */
+  recoverOnNoData?: boolean | undefined;
   // "at or above 90%": the comparison in words.
   thresholdLabel: string;
   // A second comparison the breach needs too (a share's request floor).
@@ -1235,22 +1248,28 @@ function buildCriteria(
     filterType: getRecoveryFilterType(template.filterType),
     value: threshold,
     recoveryValue:
-      isWhole || template.measure === "breakage" || isCountdown
+      template.recoveryValue ??
+      (isWhole || template.measure === "breakage" || isCountdown
         ? threshold
-        : undefined,
+        : undefined),
     isBinaryMetric: template.measure === "breakage",
     metricAggregationType: isCountdown
       ? EvaluateOverTimeType.MaximumValue
       : isWhole
         ? EvaluateOverTimeType.AnyValue
         : EvaluateOverTimeType.AllValues,
-    treatNoDataAsZero: isWhole,
+    treatNoDataAsZero: template.recoverOnNoData ?? isWhole,
     additionalFilters: minimumRequests
       ? [
           {
             metricAlias: minimumRequests.metricAlias,
             filterType: getRecoveryFilterType(minimumRequests.filterType),
             value: minimumRequests.value,
+            /*
+             * Complement the request floor cleanly at < 20 rather than
+             * applying a 10% dead band (< 18).
+             */
+            recoveryValue: minimumRequests.value,
           },
         ]
       : undefined,
@@ -1492,6 +1511,7 @@ function anyInWindow(data: {
   resourceTypes: Array<string>;
   metrics: Array<CloudAlertMetric>;
   thresholdLabel: string;
+  recoverOnNoData?: boolean | undefined;
   incidentDescription: string;
   firstCommand?: CloudAlertFirstCommand | undefined;
 }): CloudAlertTemplate {
@@ -1526,6 +1546,9 @@ function anyInWindow(data: {
     comparedAlias: second ? "total" : FAILED,
     filterType: FilterType.GreaterThanOrEqualTo,
     threshold: 1,
+    ...(data.recoverOnNoData !== undefined
+      ? { recoverOnNoData: data.recoverOnNoData }
+      : {}),
     thresholdLabel: data.thresholdLabel,
     incidentDescription: data.incidentDescription,
     firstCommand: data.firstCommand,
@@ -1648,6 +1671,14 @@ function sustainedBelow(data: {
   resourceTypes: Array<string>;
   metric: CloudAlertMetric;
   threshold: number;
+  /*
+   * Availability and delivery-success rates sit right below their ceiling
+   * (100% or 1.0), where the default +10% dead band lands past the maximum
+   * value (109.89%, 110%, 1.089) and makes Healthy mathematically
+   * unreachable. Default recovery to the firing threshold itself (sustained
+   * across the whole window) unless a caller gives an explicit reachable one.
+   */
+  recoveryValue?: number | undefined;
   thresholdLabel: string;
   incidentDescription: string;
 }): CloudAlertTemplate {
@@ -1665,6 +1696,7 @@ function sustainedBelow(data: {
     comparedAlias: VALUE,
     filterType: FilterType.LessThan,
     threshold: data.threshold,
+    recoveryValue: data.recoveryValue ?? data.threshold,
     thresholdLabel: data.thresholdLabel,
     incidentDescription: data.incidentDescription,
   });
@@ -1681,6 +1713,7 @@ function ageAtOrAbove(data: {
   metric: CloudAlertMetric;
   // In the metric's own unit.
   threshold: number;
+  recoverOnNoData?: boolean | undefined;
   incidentDescription: string;
 }): CloudAlertTemplate {
   return define({
@@ -1697,6 +1730,9 @@ function ageAtOrAbove(data: {
     comparedAlias: VALUE,
     filterType: FilterType.GreaterThanOrEqualTo,
     threshold: data.threshold,
+    ...(data.recoverOnNoData !== undefined
+      ? { recoverOnNoData: data.recoverOnNoData }
+      : {}),
     thresholdLabel: "an hour or more",
     incidentDescription: data.incidentDescription,
   });
@@ -1911,7 +1947,7 @@ const AWS_TEMPLATES: Array<CloudAlertTemplate> = [
     id: "cloud-aws-vpn-tunnels-down",
     name: "VPN Tunnels Down",
     summary: "Both tunnels of the VPN connection are down.",
-    description: `Fires on the first reading of TunnelState (Maximum, of both tunnels) under 1: no tunnel of the Site-to-Site VPN connection is up. Clears once both stay up for 30 minutes. ${READ_FROM_CLOUDWATCH} ${ON_PAGE_TOO}`,
+    description: `Fires on the first reading of TunnelState (Maximum, of both tunnels) under 1: no tunnel of the Site-to-Site VPN connection is up. Clears once at least one tunnel stays up for 30 minutes. ${READ_FROM_CLOUDWATCH} ${ON_PAGE_TOO}`,
     provider: AWS,
     resourceTypes: ["AWS::EC2::VPNConnection"],
     metric: awsMetric("AWS/VPN", "TunnelState"),
@@ -2215,6 +2251,12 @@ const AWS_TEMPLATES: Array<CloudAlertTemplate> = [
     resourceTypes: ["AWS::SQS::Queue"],
     metric: awsMetric("AWS/SQS", "ApproximateAgeOfOldestMessage"),
     threshold: CLOUD_BACKLOG_AGE_SECONDS,
+    /*
+     * CloudWatch stops emitting ApproximateAgeOfOldestMessage once a queue
+     * drains empty. Treat an empty window as 0 seconds on Healthy so the
+     * monitor returns Online instead of staying stuck Offline.
+     */
+    recoverOnNoData: true,
     incidentDescription:
       "A message has waited in the queue for an hour or more. Check that its consumers run and keep up - a consumer that fails on one message leaves it to come back again and again - and give poison messages a dead-letter queue.",
   }),
@@ -3070,6 +3112,12 @@ const AZURE_TEMPLATES: Array<CloudAlertTemplate> = [
         aggregationType: MetricsAggregationType.Max,
       }),
     ],
+    /*
+     * DeadletteredMessages is a continuous gauge (emits 0 when empty), not a
+     * sparse count: a silent window during an Azure Monitor collection gap
+     * must not falsely clear an active dead-letter alert.
+     */
+    recoverOnNoData: false,
     thresholdLabel: "1 dead-lettered message or more",
     incidentDescription:
       "Messages of the namespace sit in a dead-letter queue: a consumer could not process them, or they expired. Read the dead-letter reason on the messages, fix the cause, then resubmit or remove them.",

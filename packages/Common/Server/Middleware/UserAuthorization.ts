@@ -51,9 +51,8 @@ import Permission, {
   UserTenantAccessPermission,
 } from "../../Types/Permission";
 import UserType from "../../Types/UserType";
-import UserPermissionUtil, {
-  SerializedPermissionHash,
-} from "../Utils/UserPermission/UserPermission";
+import UserPermissionUtil from "../Utils/UserPermission/UserPermission";
+import PermissionSnapshots from "../Utils/UserPermission/PermissionSnapshots";
 import CallerPermission, {
   PermissionListModel,
 } from "../Utils/Permission/CallerPermission";
@@ -1371,55 +1370,14 @@ export default class UserMiddleware {
       }
     }
 
-    // set permission hash (reuses precomputed L1 native SHA-256 digest when cached).
-
-    if (oneuptimeRequest.userGlobalAccessPermission) {
-      const globalSerialized: SerializedPermissionHash =
-        UserPermissionUtil.getSerializedGlobalPermission(
-          userId,
-          oneuptimeRequest.userGlobalAccessPermission,
-        );
-      const globalValue: string = globalSerialized.serializedJson;
-      const globalPermissionsHash: string = globalSerialized.sha256Hex;
-
-      if (
-        !(
-          req.headers &&
-          req.headers["global-permissions-hash"] &&
-          req.headers["global-permissions-hash"] === globalPermissionsHash
-        )
-      ) {
-        res.set("global-permissions", globalValue);
-        res.set("global-permissions-hash", globalPermissionsHash);
-      }
-    }
-
-    // set project permissions hash.
-    if (
-      oneuptimeRequest.userTenantAccessPermission &&
-      tenantId &&
-      oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]
-    ) {
-      const projectSerialized: SerializedPermissionHash =
-        UserPermissionUtil.getSerializedTenantPermission(
-          userId,
-          tenantId,
-          oneuptimeRequest.userTenantAccessPermission[tenantId.toString()]!,
-        );
-      const projectValue: string = projectSerialized.serializedJson;
-      const projectPermissionsHash: string = projectSerialized.sha256Hex;
-
-      if (
-        !(
-          req.headers &&
-          req.headers["project-permissions-hash"] &&
-          req.headers["project-permissions-hash"] === projectPermissionsHash
-        )
-      ) {
-        res.set("project-permissions", projectValue);
-        res.set("project-permissions-hash", projectPermissionsHash);
-      }
-    }
+    /*
+     * Tells the person's browser which of its permission snapshots are out
+     * of date: their hashes, never the snapshots, which grow with every team
+     * the person is in and made an answer's headers too big for the proxies
+     * in front of OneUptime (#13705). The browser reads them from GET
+     * /api/permission-snapshot (PermissionSnapshotAPI).
+     */
+    PermissionSnapshots.setHashHeaders(req, res);
 
     return next();
   }

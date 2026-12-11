@@ -3,6 +3,7 @@ import ProjectAPI, {
   MAX_DELETION_REASON_LENGTH,
 } from "../../../Server/API/ProjectAPI";
 import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuthorization";
+import * as MasterAdminUser from "../../../Server/Middleware/MasterAdminUser";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import BillingService from "../../../Server/Services/BillingService";
@@ -761,6 +762,25 @@ describe("ProjectAPI", () => {
         .match("put", "/project/:id/extend-trial")
         .handlerFunction(mockRequest, mockResponse, nextFunction);
 
+      expect(ProjectService.extendTrial).toHaveBeenCalledWith(
+        expect.objectContaining({ extendedByUserId: adminUserId }),
+      );
+    });
+
+    it("should resolve the acting master admin through the shared MasterAdminUser helper", async () => {
+      const adminUserId: ObjectID = ObjectID.generate();
+      const readSpy: jest.SpyInstance = jest
+        .spyOn(MasterAdminUser, "readMasterAdminUserId")
+        .mockReturnValue(adminUserId);
+
+      mockRequest.body = { data: { trialEndsAt: "2027-01-15T00:00:00.000Z" } };
+
+      await mockRouter
+        .match("put", "/project/:id/extend-trial")
+        .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(readSpy).toHaveBeenCalledWith(mockRequest);
       expect(ProjectService.extendTrial).toHaveBeenCalledWith(
         expect.objectContaining({ extendedByUserId: adminUserId }),
       );

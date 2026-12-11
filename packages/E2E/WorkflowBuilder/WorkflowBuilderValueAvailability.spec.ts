@@ -881,15 +881,16 @@ test.describe("Workflow builder: a record's fields its step does not pass on", (
   }) => {
     const { menu } = await openIncident(page);
     const back: Locator = menu.getByTestId("value-picker-back");
-    const target: Box = await boxOf(back);
+    const [target, search] = (await boxesInOneFrame([
+      back,
+      menu.getByTestId("value-picker-search"),
+    ])) as [FrameBox, FrameBox];
 
     // It was 20px tall: under what a finger, or WCAG's 24px, asks.
     expect(target.height).toBeGreaterThanOrEqual(24);
     expect(target.width).toBeGreaterThanOrEqual(24);
 
     // And the row it is in is no taller for it: the fields start where they did.
-    const search: Box = await boxOf(menu.getByTestId("value-picker-search"));
-
     expect(search.y - (target.y + target.height)).toBeLessThan(20);
 
     await back.click();

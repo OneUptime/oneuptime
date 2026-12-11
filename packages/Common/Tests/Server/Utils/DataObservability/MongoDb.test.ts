@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { Decimal128, Long, MongoClient, ObjectId } from "mongodb";
+import {
+  Decimal128,
+  Long,
+  MongoClient,
+  MongoCompatibilityError,
+  ObjectId,
+} from "mongodb";
 import os from "os";
+import path from "path";
 import {
   isMongoSystemDatabase,
   readMongoUri,
@@ -12,6 +19,7 @@ import {
 } from "../../../../Server/Utils/DataObservability/MongoDbChecks";
 import {
   collectTableHealth,
+  describeMongoWireVersionError,
   readMongoCell,
   readMongoCollectionStats,
   readMongoFieldType,
@@ -768,6 +776,330 @@ describe("collecting a MongoDB deployment", () => {
       driver: { name: "nodejs", version: expect.any(String) },
       os: { type: os.type() },
     });
+  });
+
+  test("a wire-version error from an older MongoDB server names its release and the required minimum", async () => {
+    let closed: boolean = false;
+
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockRejectedValue(
+        new MongoCompatibilityError(
+          "Server at db1.internal:27017 reports wire version 8, but this version of the driver requires at least 9 (MongoDB 4.4).",
+        ),
+      );
+    jest
+      .spyOn(MongoClient.prototype, "close")
+      .mockImplementation(async (): Promise<void> => {
+        closed = true;
+      });
+
+    await expect(
+      collectTableHealth(
+        { engine: "mongodb", connectionString: URI },
+        { maxTables: 10, maxColumns: 10, exclusions: [] },
+      ),
+    ).rejects.toThrow(
+      "MongoDB server at db1.internal:27017 runs MongoDB 4.2 (wire version 8), which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    );
+    expect(closed).toBe(true);
+  });
+
+  test("a wire-version error from the handshake or listDatabases is translated, and secrets are still scrubbed", async () => {
+    let closed: boolean = false;
+
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockImplementation(async function (this: MongoClient) {
+        return this;
+      });
+    jest
+      .spyOn(MongoClient.prototype, "close")
+      .mockImplementation(async (): Promise<void> => {
+        closed = true;
+      });
+    jest.spyOn(MongoClient.prototype, "db").mockImplementation((() => {
+      return {
+        admin: () => {
+          return {
+            listDatabases: async () => {
+              throw new MongoCompatibilityError(
+                "Server at [::1]:27017 reports maximum wire version 7, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)",
+              );
+            },
+          };
+        },
+      };
+    }) as never);
+
+    await expect(
+      collectTableHealth(
+        { engine: "mongodb", connectionString: URI },
+        { maxTables: 10, maxColumns: 10, exclusions: [] },
+      ),
+    ).rejects.toThrow(
+      "MongoDB server at [::1]:27017 runs MongoDB 4.0 (wire version 7), which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    );
+    expect(closed).toBe(true);
+
+    jest.restoreAllMocks();
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockRejectedValue(
+        new Error("Authentication failed for password s3cret@pw on db1"),
+      );
+
+    await expect(
+      collectTableHealth(
+        { engine: "mongodb", connectionString: URI },
+        { maxTables: 10, maxColumns: 10, exclusions: [] },
+      ),
+    ).rejects.toThrow("Authentication failed for password **** on db1");
+  });
+
+  test("a wire-version error while listing collections is translated in the warning too", async () => {
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockImplementation(async function (this: MongoClient) {
+        return this;
+      });
+    jest
+      .spyOn(MongoClient.prototype, "close")
+      .mockImplementation(async (): Promise<void> => {});
+    jest.spyOn(MongoClient.prototype, "db").mockImplementation(((
+      name: string,
+    ) => {
+      return {
+        databaseName: name,
+        listCollections: () => {
+          return {
+            toArray: async () => {
+              throw new MongoCompatibilityError(
+                "Server at db2.internal:27018 reports wire version 8, but this version of the driver requires at least 9 (MongoDB 4.4).",
+              );
+            },
+          };
+        },
+      };
+    }) as never);
+
+    const snapshot: TableHealthSnapshot = await collectTableHealth(
+      {
+        engine: "mongodb",
+        connectionString: "mongodb://reader:s3cret@db2.internal:27018/shop",
+      },
+      { maxTables: 10, maxColumns: 10, exclusions: [] },
+    );
+
+    expect(snapshot.warnings).toEqual([
+      "The collections of shop were left out: MongoDB server at db2.internal:27018 runs MongoDB 4.2 (wire version 8), which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    ]);
+  });
+
+  test("a wire-version error while running a check is translated in the check result", async () => {
+    jest
+      .spyOn(MongoClient.prototype, "connect")
+      .mockImplementation(async function (this: MongoClient) {
+        return this;
+      });
+    jest
+      .spyOn(MongoClient.prototype, "close")
+      .mockImplementation(async (): Promise<void> => {});
+    jest.spyOn(MongoClient.prototype, "db").mockImplementation(((
+      name: string,
+    ) => {
+      return {
+        databaseName: name,
+        listCollections: () => {
+          return {
+            toArray: async () => {
+              return [{ name: "orders", type: "collection", options: {} }];
+            },
+          };
+        },
+        collection: () => {
+          return {
+            aggregate: (pipeline: Array<JSONObject>) => {
+              return {
+                toArray: async () => {
+                  const first: JSONObject = pipeline[0] || {};
+
+                  if ("$collStats" in first) {
+                    return [{ storageStats: { count: 10, totalSize: 512 } }];
+                  }
+
+                  if ("$sort" in first) {
+                    return [{ newest: [], fields: [] }];
+                  }
+
+                  throw new MongoCompatibilityError(
+                    "Server at db2.internal:27018 reports maximum wire version 8, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)",
+                  );
+                },
+              };
+            },
+            estimatedDocumentCount: async () => {
+              return 10;
+            },
+          };
+        },
+      };
+    }) as never);
+
+    const checkStatement: ReturnType<typeof buildMongoCheckStatement> =
+      buildMongoCheckStatement({
+        type: DataCheckType.RowCount,
+        schemaName: "shop",
+        tableName: "orders",
+      });
+
+    const snapshot: TableHealthSnapshot = await collectTableHealth(
+      {
+        engine: "mongodb",
+        connectionString: "mongodb://reader:s3cret@db2.internal:27018/shop",
+      },
+      {
+        maxTables: 10,
+        maxColumns: 10,
+        exclusions: [],
+        checks: [
+          {
+            checkId: "rows",
+            type: DataCheckType.RowCount,
+            ...checkStatement,
+          },
+        ],
+      },
+    );
+
+    expect(snapshot.checkResults).toEqual([
+      {
+        checkId: "rows",
+        values: [],
+        error:
+          "MongoDB server at db2.internal:27018 runs MongoDB 4.2 (wire version 8), which is not supported. OneUptime requires MongoDB 4.4 or later.",
+      },
+    ]);
+  });
+});
+
+describe("MongoDB wire-version errors", () => {
+  test("translates every legacy MongoDB wire version below 4.4", () => {
+    const cases: Array<[number, string]> = [
+      [1, "2.6"],
+      [2, "2.6"],
+      [3, "3.0"],
+      [4, "3.2"],
+      [5, "3.4"],
+      [6, "3.6"],
+      [7, "4.0"],
+      [8, "4.2"],
+    ];
+
+    for (const [wireVersion, serverVersion] of cases) {
+      expect(
+        describeMongoWireVersionError(
+          `Server at mongo.internal:27017 reports wire version ${wireVersion}, but this version of the driver requires at least 9 (MongoDB 4.4).`,
+        ),
+      ).toBe(
+        `MongoDB server at mongo.internal:27017 runs MongoDB ${serverVersion} (wire version ${wireVersion}), which is not supported. OneUptime requires MongoDB 4.4 or later.`,
+      );
+    }
+  });
+
+  test("falls back to wire version when no release maps to it, and handles an empty host", () => {
+    expect(
+      describeMongoWireVersionError(
+        "Server at legacy.internal:27017 reports maximum wire version 0, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)",
+      ),
+    ).toBe(
+      "MongoDB server at legacy.internal:27017 reports wire version 0, which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    );
+    expect(
+      describeMongoWireVersionError(
+        "Server at  reports wire version 8, but this version of the driver requires at least 9 (MongoDB 4.4)",
+      ),
+    ).toBe(
+      "This MongoDB server runs MongoDB 4.2 (wire version 8), which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    );
+    expect(
+      describeMongoWireVersionError(
+        "Server at  reports maximum wire version 0, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)",
+      ),
+    ).toBe(
+      "This MongoDB server reports wire version 0, which is not supported. OneUptime requires MongoDB 4.4 or later.",
+    );
+  });
+
+  test("translates servers newer than the driver supports, in both driver wordings", () => {
+    expect(
+      describeMongoWireVersionError(
+        "Server at future.internal:27017 requires wire version 30, but this version of the driver only supports up to 29 (MongoDB 9.0)",
+      ),
+    ).toBe(
+      "MongoDB server at future.internal:27017 requires wire version 30, which is newer than OneUptime supports (up to MongoDB 9.0).",
+    );
+    expect(
+      describeMongoWireVersionError(
+        "Server at [::1]:27017 reports minimum wire version 30, but this version of the Node.js Driver requires at most 29 (MongoDB 9.0)",
+      ),
+    ).toBe(
+      "MongoDB server at [::1]:27017 requires wire version 30, which is newer than OneUptime supports (up to MongoDB 9.0).",
+    );
+    expect(
+      describeMongoWireVersionError(
+        "Server at  requires wire version 30, but this version of the driver only supports up to 29 (MongoDB 9.0)",
+      ),
+    ).toBe(
+      "This MongoDB server requires wire version 30, which is newer than OneUptime supports (up to MongoDB 9.0).",
+    );
+  });
+
+  test("matches the installed MongoDB driver's own wire-version constants", () => {
+    /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+    const wireConstants: {
+      MIN_SUPPORTED_WIRE_VERSION: number;
+      MIN_SUPPORTED_SERVER_VERSION: string;
+      MAX_SUPPORTED_WIRE_VERSION: number;
+      MAX_SUPPORTED_SERVER_VERSION: string;
+    } = require(
+      path.resolve(
+        __dirname,
+        "../../../../node_modules/mongodb/lib/cmap/wire_protocol/constants.js",
+      ),
+    );
+    /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+    const belowMin: number = wireConstants.MIN_SUPPORTED_WIRE_VERSION - 1;
+    const aboveMax: number = wireConstants.MAX_SUPPORTED_WIRE_VERSION + 1;
+
+    expect(
+      describeMongoWireVersionError(
+        `Server at db.internal:27017 reports wire version ${belowMin}, but this version of the driver requires at least ${wireConstants.MIN_SUPPORTED_WIRE_VERSION} (MongoDB ${wireConstants.MIN_SUPPORTED_SERVER_VERSION}).`,
+      ),
+    ).toContain(
+      `OneUptime requires MongoDB ${wireConstants.MIN_SUPPORTED_SERVER_VERSION} or later.`,
+    );
+    expect(
+      describeMongoWireVersionError(
+        `Server at db.internal:27017 requires wire version ${aboveMax}, but this version of the driver only supports up to ${wireConstants.MAX_SUPPORTED_WIRE_VERSION} (MongoDB ${wireConstants.MAX_SUPPORTED_SERVER_VERSION})`,
+      ),
+    ).toBe(
+      `MongoDB server at db.internal:27017 requires wire version ${aboveMax}, which is newer than OneUptime supports (up to MongoDB ${wireConstants.MAX_SUPPORTED_SERVER_VERSION}).`,
+    );
+  });
+
+  test("leaves non-wire-version errors and already-formatted messages unchanged", () => {
+    expect(describeMongoWireVersionError("no server answered")).toBe(null);
+    expect(describeMongoWireVersionError("Authentication failed.")).toBe(null);
+    expect(describeMongoWireVersionError("")).toBe(null);
+
+    const formatted: string | null = describeMongoWireVersionError(
+      "Server at db.internal:27017 reports wire version 8, but this version of the driver requires at least 9 (MongoDB 4.4).",
+    );
+
+    expect(formatted).not.toBe(null);
+    expect(describeMongoWireVersionError(formatted!)).toBe(null);
   });
 });
 

@@ -115,14 +115,14 @@ describe("the agents' guides say an outdated version shows a sign, in every lang
   test.each(LANGUAGES)(
     "%s: the Kubernetes agent's upgrade names Agent Version on Cluster Details",
     (language: string) => {
-      const guide: string = readGuide(
+      const guide: string = DocsPlaceholders.render(
+        readGuide(language, "telemetry/kubernetes-agent.md") as string,
         language,
-        "telemetry/kubernetes-agent.md",
-      ) as string;
+      );
       // The upgrade section's block: the whole chart upgrade, nothing more.
       const note: string = paragraphBefore(
         guide,
-        getKubernetesAgentChartUpgradeCommand() + "\n```",
+        getKubernetesAgentChartUpgradeCommand(AppVersion) + "\n```",
       );
       expect(note).toContain(`**${drawnLabelIn(language, "Agent Version")}**`);
       expect(note).toContain(
@@ -196,8 +196,13 @@ describe("the agents' guides say an outdated version shows a sign, in every lang
 
 describe("the English guides' commands are the ones the upgrade dialog shows", () => {
   test("Kubernetes: the chart upgrade", () => {
-    expect(readGuide("en", "telemetry/kubernetes-agent.md")).toContain(
-      "```bash\n" + getKubernetesAgentChartUpgradeCommand() + "\n```",
+    expect(
+      DocsPlaceholders.render(
+        readGuide("en", "telemetry/kubernetes-agent.md") as string,
+        "en",
+      ),
+    ).toContain(
+      "```bash\n" + getKubernetesAgentChartUpgradeCommand(AppVersion) + "\n```",
     );
   });
 });
@@ -212,15 +217,19 @@ describe("the Kubernetes guide's upgrade for older Helm, in every language", () 
   test.each(LANGUAGES)(
     "%s: shows the dialog's older-Helm upgrade right after the chart upgrade",
     (language: string) => {
-      const guide: string = readGuide(
+      const guide: string = DocsPlaceholders.render(
+        readGuide(language, "telemetry/kubernetes-agent.md") as string,
         language,
-        "telemetry/kubernetes-agent.md",
-      ) as string;
+      );
       const upgrade: number = guide.indexOf(
-        "```bash\n" + getKubernetesAgentChartUpgradeCommand() + "\n```",
+        "```bash\n" +
+          getKubernetesAgentChartUpgradeCommand(AppVersion) +
+          "\n```",
       );
       const fallback: number = guide.indexOf(
-        "```bash\n" + getKubernetesAgentChartUpgradeFallbackCommand() + "\n```",
+        "```bash\n" +
+          getKubernetesAgentChartUpgradeFallbackCommand(AppVersion) +
+          "\n```",
       );
       expect(upgrade).toBeGreaterThan(-1);
       expect(fallback).toBeGreaterThan(upgrade);
@@ -233,19 +242,27 @@ describe("the Kubernetes guide's upgrade for older Helm, in every language", () 
 
 describe("the English guides' other commands are the ones the upgrade dialog shows", () => {
   test("Docker and Podman: the image pull and removal, and Compose", () => {
-    const docker: string = readGuide(
+    const docker: string = DocsPlaceholders.render(
+      readGuide("en", "telemetry/docker-host.md") as string,
       "en",
-      "telemetry/docker-host.md",
-    ) as string;
-    expect(docker).toContain(getDockerAgentUpgradeCommand("docker-cli"));
-    expect(docker).toContain(getDockerAgentUpgradeCommand("docker-compose"));
+    );
+    expect(docker).toContain(
+      getDockerAgentUpgradeCommand("docker-cli", AppVersion),
+    );
+    expect(docker).toContain(
+      getDockerAgentUpgradeCommand("docker-compose", AppVersion),
+    );
 
-    const podman: string = readGuide(
+    const podman: string = DocsPlaceholders.render(
+      readGuide("en", "telemetry/podman-host.md") as string,
       "en",
-      "telemetry/podman-host.md",
-    ) as string;
-    expect(podman).toContain(getPodmanAgentUpgradeCommand("podman-cli"));
-    expect(podman).toContain(getPodmanAgentUpgradeCommand("podman-compose"));
+    );
+    expect(podman).toContain(
+      getPodmanAgentUpgradeCommand("podman-cli", AppVersion),
+    );
+    expect(podman).toContain(
+      getPodmanAgentUpgradeCommand("podman-compose", AppVersion),
+    );
   });
 
   test.each(LANGUAGES)(

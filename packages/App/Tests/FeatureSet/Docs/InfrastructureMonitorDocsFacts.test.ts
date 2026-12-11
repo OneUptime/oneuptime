@@ -1523,7 +1523,7 @@ describe(`${KUBERNETES}: the template table`, () => {
     expect(crashLoop.formulas).toEqual([]);
     expect(comparisonOf(primary(crashLoop.first))).toEqual({
       filterType: FilterType.GreaterThan,
-      value: 0,
+      value: 1,
     });
     expect(windowAggregationOf(primary(crashLoop.first))).toBe(
       EvaluateOverTimeType.Sum,
@@ -2910,8 +2910,11 @@ describe("the agents the pages describe", () => {
 
     expect(config).toContain("collection_interval: 30s");
     expect(config).toContain("- key: docker.swarm.cluster.name");
+    expect(config).not.toContain("container_labels_to_metric_labels");
+    expect(config).toContain("container_labels_to_resource_attributes:");
+    expect(config).toContain("- strict: com.docker.swarm.service.name");
     expect(config).toContain(
-      "com.docker.swarm.service.name: docker.swarm.service.name",
+      'set(resource.attributes["docker.swarm.service.name"], resource.attributes["container.label.com.docker.swarm.service.name"])',
     );
     expect(config).toContain('set(attributes["docker.swarm.node.name"]');
     expect(compose).toContain(
@@ -2937,9 +2940,10 @@ describe("the agents the pages describe", () => {
      * new lines once a second (#12455), since 0.165.4 the collector's
      * container memory limit and GOMEMLIMIT (#12456), and since 0.165.5
      * each log line's level read with less CPU (#12463). Then the files on
-     * collector 0.166.0 (#10655), which carry all of it.
+     * collector 0.166.0 (#10655), which carry all of it, and 0.166.1 (#13272)
+     * moving docker_stats off deprecated container_labels_to_metric_labels.
      */
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.166.0}");
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.166.1}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",

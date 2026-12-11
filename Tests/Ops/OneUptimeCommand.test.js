@@ -294,8 +294,25 @@ describe("./oneuptime", () => {
 describe("the commands the doctor names, run by ./oneuptime", () => {
   test.each([
     [
+      "Read the lines above. For more, run npm run logs -- app.",
+      "Read the lines above. For more, run ./oneuptime logs app.",
+    ],
+    [
+      "Read the lines above. For more, run npm run logs -- app worker and npm run ps.",
+      "Read the lines above. For more, run ./oneuptime logs app worker and ./oneuptime ps.",
+    ],
+    [
+      "Follow it with npm run follow-logs -- app.",
+      "Follow it with ./oneuptime follow-logs app.",
+    ],
+    // Older server text that still writes --services= (#13162).
+    [
       "Read the lines above. For more, run npm run logs --services=app.",
       "Read the lines above. For more, run ./oneuptime logs app.",
+    ],
+    [
+      "Read the lines above. For more, run npm run logs --services=app,worker.",
+      "Read the lines above. For more, run ./oneuptime logs app worker.",
     ],
     [
       "Run npm run doctor -- --fix, then npm start.",
@@ -779,5 +796,76 @@ describe("./oneuptime config get and set", () => {
 
   test("get of a setting config.env does not set says OneUptime uses its default", () => {
     expect(config(["get", "SMTP_HOST"]).code).toBe(1);
+  });
+});
+
+describe("npm run logs names services after --, never --services= (#13162)", () => {
+  const DEPRECATED_LOGS_FLAG =
+    /\bnpm run (?:logs|follow-logs|save-logs|write-logs)\s+--services=/;
+
+  const filesUnder = (relativePath) => {
+    const full = path.join(REPO_ROOT, relativePath);
+
+    if (!fs.statSync(full).isDirectory()) {
+      return [relativePath];
+    }
+
+    const found = [];
+    const walk = (dir, prefix) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const nextRelative = path.posix.join(prefix, entry.name);
+        const nextFull = path.join(dir, entry.name);
+
+        if (entry.isDirectory()) {
+          walk(nextFull, nextRelative);
+        } else if (entry.isFile()) {
+          found.push(nextRelative);
+        }
+      }
+    };
+
+    walk(full, relativePath);
+
+    return found.sort();
+  };
+
+  test("no health fix, locale, install script, diagnose.sh, status script or docs page writes npm run logs --services=", () => {
+    const targets = [
+      ...filesUnder("packages/Common/Types/InstallationHealth"),
+      ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Pages/Health"),
+      ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Locales"),
+      ...filesUnder("packages/Common/Server/Locales"),
+      ...filesUnder("Scripts/Install").filter((file) => {
+        // Keeps SERVICES_PATTERN to translate text from older servers.
+        return file !== "Scripts/Install/OneUptimeCommand.js";
+      }),
+      "HelmChart/Public/diagnose.sh",
+      "Tests/Scripts/endpoint-status.sh",
+      ...filesUnder("packages/App/FeatureSet/Docs/Content"),
+    ];
+    const offenders = [];
+
+    for (const file of targets) {
+      const lines = fs
+        .readFileSync(path.join(REPO_ROOT, file), "utf8")
+        .split("\n");
+
+      for (let i = 0; i < lines.length; i++) {
+        if (DEPRECATED_LOGS_FLAG.test(lines[i])) {
+          offenders.push(`${file}:${i + 1}: ${lines[i].trim()}`);
+        }
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  test("npm run logs accepts positional services after -- while keeping $npm_config_services for older callers", () => {
+    expect(ROOT_PACKAGE.scripts.logs).toBe(
+      "sh ./Scripts/Install/WithConfig.sh docker compose logs --tail=100 $npm_config_services",
+    );
+    expect(ROOT_PACKAGE.scripts["follow-logs"]).toBe(
+      "sh ./Scripts/Install/WithConfig.sh docker compose logs -f --tail=100 $npm_config_services",
+    );
   });
 });

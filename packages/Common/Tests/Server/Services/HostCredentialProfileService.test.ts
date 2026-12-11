@@ -6,15 +6,20 @@ import HostCredentialProfileService from "../../../Server/Services/HostCredentia
 import HostService from "../../../Server/Services/HostService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
-import { OnUpdate } from "../../../Server/Types/Database/Hooks";
+import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
+import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import HostCollectionProtocol from "../../../Types/HostCollection/HostCollectionProtocol";
 import HostCollectionStatus from "../../../Types/HostCollection/HostCollectionStatus";
 import HostCredentialAuthMethod from "../../../Types/HostCollection/HostCredentialAuthMethod";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
+import UserType from "../../../Types/UserType";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 describe("HostCredentialProfileService", () => {
@@ -27,7 +32,7 @@ describe("HostCredentialProfileService", () => {
     jest.restoreAllMocks();
   });
 
-  test("onBeforeCreate normalizes name, validates required secrets, and sets presence flags", async () => {
+  test("onBeforeCreate normalizes name and validates required secrets, and the presence flags are written once its project owner's create is permitted", async () => {
     const profile: HostCredentialProfile = new HostCredentialProfile();
     profile.projectId = projectId;
     profile.name = "  Linux Prod SSH  ";
@@ -37,24 +42,77 @@ describe("HostCredentialProfileService", () => {
     profile.sshPrivateKey =
       "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----";
 
+    // A signed-in member of the project, holding Project Owner there.
+    const owner: DatabaseCommonInteractionProps = {
+      tenantId: projectId,
+      userId: ObjectID.generate(),
+      userType: UserType.User,
+      userTenantAccessPermission: {
+        [projectId.toString()]: {
+          _type: "UserTenantAccessPermission",
+          projectId: projectId,
+          permissions: [
+            {
+              _type: "UserPermission",
+              permission: Permission.ProjectOwner,
+              labelIds: [],
+              isBlockPermission: false,
+            },
+          ],
+        },
+      },
+    };
     const createBy: CreateBy<HostCredentialProfile> = {
       data: profile,
-      props: { tenantId: projectId },
+      props: owner,
+    };
+    const service: {
+      onBeforeCreate: (
+        cb: CreateBy<HostCredentialProfile>,
+      ) => Promise<OnCreate<HostCredentialProfile>>;
+      onCreatePermitted: (
+        onCreate: OnCreate<HostCredentialProfile>,
+      ) => Promise<void>;
+    } = HostCredentialProfileService as unknown as {
+      onBeforeCreate: (
+        cb: CreateBy<HostCredentialProfile>,
+      ) => Promise<OnCreate<HostCredentialProfile>>;
+      onCreatePermitted: (
+        onCreate: OnCreate<HostCredentialProfile>,
+      ) => Promise<void>;
     };
 
-    await (
-      HostCredentialProfileService as unknown as {
-        onBeforeCreate: (
-          cb: CreateBy<HostCredentialProfile>,
-        ) => Promise<unknown>;
-      }
-    ).onBeforeCreate(createBy);
+    const onCreate: OnCreate<HostCredentialProfile> =
+      await service.onBeforeCreate(createBy);
 
     expect(profile.name).toBe("Linux Prod SSH");
     expect(profile.username).toBe("oneuptime");
+
+    /*
+     * DatabaseService checks the record against the caller's column
+     * permissions after onBeforeCreate: it holds nothing the project owner
+     * may not create. The presence flags, which no caller may, were stamped
+     * here once, and every profile the dashboard saved was refused on them.
+     */
+    expect(profile.isSshPrivateKeySet).toBeUndefined();
+    expect(profile.credentialsUpdatedAt).toBeUndefined();
+    expect(() => {
+      ModelPermission.checkCreatePermissions(
+        HostCredentialProfile,
+        onCreate.createBy.data,
+        owner,
+        columnsTheCreateWrote(onCreate.createBy.data),
+      );
+    }).not.toThrow();
+
+    await service.onCreatePermitted(onCreate);
+
     expect(profile.isSshPrivateKeySet).toBe(true);
     expect(profile.isPasswordSet).toBe(false);
     expect(profile.isSshPassphraseSet).toBe(false);
+    expect(profile.isSnmpCommunitySet).toBe(false);
+    expect(profile.isSnmpV3AuthKeySet).toBe(false);
+    expect(profile.isSnmpV3PrivKeySet).toBe(false);
     expect(profile.credentialsUpdatedAt).toBeInstanceOf(Date);
   });
 
@@ -257,8 +315,9 @@ describe("HostCredentialProfileService: what an update writes round the hooks is
     saved.username = "monitor";
     saved.isPasswordSet = true;
 
+    // The profiles the update writes, as the update path reads and holds them.
     jest
-      .spyOn(HostCredentialProfileService, "findBy")
+      .spyOn(HostCredentialProfileService, "findRowsAndHoldUpdateToThem")
       .mockResolvedValue([saved]);
     jest.spyOn(HostService, "findBy").mockResolvedValue([
       {

@@ -26,9 +26,11 @@ import logger, { LogAttributes } from "../Logger";
  *     with are in it and it is named after, and as severe as, those that
  *     joined (#13624), and, when none of them could join it, until it is
  *     taken out again (#13596);
- *   - a new episode's paging, while it reads the episode back: so it pages
- *     one a rule opened only once the rule is done with it, and one that
- *     was taken out not at all (#13596);
+ *   - a new episode's rules and paging, while they read the episode back:
+ *     so its privacy, owner, label and on-call rules match one a rule opened
+ *     only once the rule is done with it - with the severity its founding
+ *     records raised it to and any rename (#13624, #13653) - and one that
+ *     was taken out runs no rules and pages nobody (#13596);
  *   - IncidentEpisode:AutoResolve and AlertEpisode:AutoResolve, while they
  *     count the episode's unresolved members again and resolve it;
  *   - the ResolveInactiveEpisodes jobs, while they check again that the
@@ -38,8 +40,8 @@ import logger, { LogAttributes } from "../Logger";
  * and the resolve take that one inside this one, for each state change.
  * Nothing takes this one while holding a state change lock, the grouping
  * engine takes it inside its grouping key's lock, which the jobs never
- * take, and a new episode's paging takes it holding no other lock, so the
- * locks are always taken in the same order.
+ * take, and a new episode's rules and paging take it holding no other lock,
+ * so the locks are always taken in the same order.
  *
  * Without Valkey - or when the lock cannot be had in time - the work goes
  * ahead without it, as a state change does: grouping and auto-resolve keep

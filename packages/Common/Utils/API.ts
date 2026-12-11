@@ -373,8 +373,15 @@ export default class API {
     return error;
   }
 
+  /*
+   * The headers of an answer that worked, as its client reads them: the
+   * Dashboard's keeps the permission snapshots they say changed. Handed the
+   * headers its request went out with too, for what an answer is about:
+   * the project its tenantid named.
+   */
   protected static async onResponseSuccessHeaders(
     headers: Dictionary<string>,
+    _requestHeaders?: Dictionary<string> | undefined,
   ): Promise<Dictionary<string>> {
     return Promise.resolve(headers);
   }
@@ -917,7 +924,10 @@ export default class API {
         throw new APIException("No response received from server.");
       }
 
-      const response: HTTPResponse<T> = await this.readAnswer<T>(result);
+      const response: HTTPResponse<T> = await this.readAnswer<T>(
+        result,
+        finalHeaders,
+      );
 
       this.notifyRequestComplete(options, {
         method: method,
@@ -1316,8 +1326,9 @@ export default class API {
 
   /*
    * The answer to a request that worked, read: its headers
-   * (onResponseSuccessHeaders, where the UI keeps the permissions they
-   * carry) and its body (HTTPResponse). Whatever throws while it is read is
+   * (onResponseSuccessHeaders, where the UI keeps the permission snapshots
+   * they say changed - handed the request's own headers too) and its body
+   * (HTTPResponse). Whatever throws while it is read is
    * an UnreadableAnswerException (#8413), with the answer's status and
    * whatever reference its body names - never a plain APIException with a
    * copy of the words thrown, which the browser drew as they came: "Array
@@ -1332,10 +1343,14 @@ export default class API {
       | Array<BaseModel>
       | AnalyticsBaseModel
       | Array<AnalyticsBaseModel>,
-  >(result: AxiosResponse): Promise<HTTPResponse<T>> {
+  >(
+    result: AxiosResponse,
+    requestHeaders: Dictionary<string>,
+  ): Promise<HTTPResponse<T>> {
     try {
       result.headers = await this.onResponseSuccessHeaders(
         result.headers as Dictionary<string>,
+        requestHeaders,
       );
 
       return new HTTPResponse<T>(

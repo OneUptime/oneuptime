@@ -19,7 +19,7 @@ flowchart TB
     OU --> V["Host-Seiten, Integrität<br/>und Host-Monitore"]
 ```
 
-Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung fällig sind, sowie nach ausstehenden Verbindungstests. Für jeden fälligen Host verbindet sich die Sonde über das konfigurierte Protokoll mit schreibgeschützten Abfragen, übersetzt die Messwerte in die Standard-OpenTelemetry-Metriken `system.*`, `process.*`, `systemd.unit.state`, `windows.service.status` und `hw.*` und lädt sie zu OneUptime hoch. Alle vorhandenen Host-Ansichten, Integritätsprüfungen und Alarmvorlagen werten diese Metriken identisch zu einem per Collector verwalteten Host aus.
+Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung fällig sind, sowie nach ausstehenden Verbindungstests. Für jeden fälligen Host verbindet sich die Sonde über das konfigurierte Protokoll mit schreibgeschützten Abfragen, übersetzt die Messwerte in die Standard-OpenTelemetry-Metriken `system.*`, `process.*`, `systemd.unit.state`, `windows.service.status` und `hw.*` und lädt sie zu OneUptime hoch. Alle vorhandenen Host-Ansichten, Integritätsprüfungen und Warnungsvorlagen werten diese Metriken identisch zu einem per Collector verwalteten Host aus.
 
 ## Collector oder Sonde?
 
@@ -77,7 +77,7 @@ Die Sonde liest die Standard-OIDs `SNMPv2-MIB`, `HOST-RESOURCES-MIB`, `UCD-SNMP-
 @tab Bare-Metal-BMC (Redfish)
 Erstellen Sie in der BMC-Weboberfläche Ihres Servers (Dell iDRAC, HPE iLO, Supermicro BMC oder Lenovo XCC) einen Benutzer mit der Rolle **ReadOnly**, erreichbar über TCP-Port `443`.
 
-Die Sonde ruft ausschließlich HTTP-`GET`-Endpunkte unter `/redfish/v1/` auf und erzeugt die Metriken `hw.host.power_state`, `hw.host.health`, `hw.power`, `hw.power_supply.status`, `hw.temperature`, `hw.temperature.status`, `hw.fan.speed`, `hw.fan.status` und `hw.disk.status`, die mit den Bare-Metal-Alarmvorlagen von OneUptime zusammenarbeiten.
+Die Sonde ruft ausschließlich HTTP-`GET`-Endpunkte unter `/redfish/v1/` auf und erzeugt die Metriken `hw.host.power_state`, `hw.host.health`, `hw.power`, `hw.power_supply.status`, `hw.temperature`, `hw.temperature.status`, `hw.fan.speed`, `hw.fan.status` und `hw.disk.status`, die mit den Bare-Metal-Warnungsvorlagen von OneUptime zusammenarbeiten.
 :::
 
 ## Einen Host ohne Agent hinzufügen

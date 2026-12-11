@@ -433,7 +433,7 @@ describe("UserMiddleware", () => {
       expect(UserService.updateOneBy).not.toHaveBeenCalled();
     });
 
-    test("should set global-permissions and global-permissions-hash in the response header, when user has global access permission", async () => {
+    test("should set global-permissions-hash in the response header, and never the global snapshot itself, when user has global access permission (#13705)", async () => {
       getJestSpyOn(ProjectMiddleware, "getProjectId").mockReturnValueOnce(null);
       getJestSpyOn(JSONFunctions, "serialize").mockReturnValueOnce({});
       const spyGetUserGlobalAccessPermission: jest.Spied<
@@ -444,9 +444,9 @@ describe("UserMiddleware", () => {
 
       await UserMiddleware.getUserMiddleware(req, res, next);
 
-      expect(res.set).toHaveBeenCalledWith(
+      expect(res.set).not.toHaveBeenCalledWith(
         "global-permissions",
-        JSON.stringify({}),
+        expect.anything(),
       );
       expect(res.set).toHaveBeenCalledWith(
         "global-permissions-hash",
@@ -509,7 +509,7 @@ describe("UserMiddleware", () => {
       expect(spyGetUserGlobalAccessPermission).toHaveBeenCalledWith(userId);
     });
 
-    test("should set global-permissions and global-permissions-hash in the response header, when the global-permissions-hash set in the request header does not equal the globalPermissionsHash computed from userGlobalAccessPermission", async () => {
+    test("should set only global-permissions-hash in the response header, when the global-permissions-hash set in the request header does not equal the globalPermissionsHash computed from userGlobalAccessPermission", async () => {
       const mockedRequest: Partial<ExpressRequest> = {
         headers: { "global-permissions-hash": "different-hash" },
       };
@@ -528,9 +528,9 @@ describe("UserMiddleware", () => {
         next,
       );
 
-      expect(res.set).toHaveBeenCalledWith(
+      expect(res.set).not.toHaveBeenCalledWith(
         "global-permissions",
-        JSON.stringify({}),
+        expect.anything(),
       );
       expect(res.set).toHaveBeenCalledWith(
         "global-permissions-hash",
@@ -564,7 +564,7 @@ describe("UserMiddleware", () => {
       expect(next).not.toBeCalled();
     });
 
-    test("should set project-permissions and project-permissions-hash in the response header, when tenantId is passed in the header and user has tenant access permission", async () => {
+    test("should set project-permissions-hash in the response header, and never the project snapshot itself, when tenantId is passed in the header and user has tenant access permission (#13705)", async () => {
       getJestSpyOn(JSONFunctions, "serialize").mockReturnValueOnce({});
       const spyGetUserTenantAccessPermissionWithTenantId: jest.Spied<
         typeof UserMiddleware.getUserTenantAccessPermissionWithTenantId
@@ -574,9 +574,9 @@ describe("UserMiddleware", () => {
 
       await UserMiddleware.getUserMiddleware(req, res, next);
 
-      expect(res.set).toHaveBeenCalledWith(
+      expect(res.set).not.toHaveBeenCalledWith(
         "project-permissions",
-        JSON.stringify({}),
+        expect.anything(),
       );
       expect(res.set).toHaveBeenCalledWith(
         "project-permissions-hash",

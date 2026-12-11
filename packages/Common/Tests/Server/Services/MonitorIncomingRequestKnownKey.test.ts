@@ -141,9 +141,10 @@ beforeEach(() => {
   jest
     .spyOn(OpenStackMonitorDependencies, "linkMonitor")
     .mockResolvedValue(undefined);
+  // Not a manual monitor: nothing is stamped, as the real check answers.
   jest
     .spyOn(MonitorFirstMeasured, "stampManualMonitorOnCreate")
-    .mockResolvedValue(undefined);
+    .mockResolvedValue(false);
   jest
     .spyOn(MonitorService, "changeMonitorStatus")
     .mockResolvedValue(undefined);
@@ -245,8 +246,8 @@ describe("MonitorService.onCreateSuccess", () => {
   test("does not touch incoming request key stores for other monitor types", async () => {
     const monitor: Monitor = makeIncomingMonitor({
       monitorType: MonitorType.Website,
-      incomingRequestSecretKey: undefined,
     });
+    delete monitor.incomingRequestSecretKey;
     const createBy: CreateBy<Monitor> = {
       data: monitor,
       props: { isRoot: true, tenantId: PROJECT_ID },

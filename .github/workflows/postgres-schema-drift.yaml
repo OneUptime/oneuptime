@@ -1910,6 +1910,9 @@ jobs:
           AI_DAILY_LIMIT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           AI_DAILY_LIMIT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           AI_DAILY_LIMIT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          ALERT_INCIDENT_COUNT_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          ALERT_INCIDENT_COUNT_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          ALERT_INCIDENT_COUNT_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           GUIDED_SETUP_RUN_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GUIDED_SETUP_RUN_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GUIDED_SETUP_RUN_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1946,6 +1949,7 @@ jobs:
           RUNBOOK_VARIABLES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUNBOOK_VARIABLES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AI_DAILY_LIMIT_TESTS: "true"
+          RUN_POSTGRES_ALERT_INCIDENT_COUNT_INDEX_TESTS: "true"
           RUN_POSTGRES_GUIDED_SETUP_RUN_TESTS: "true"
           RUN_POSTGRES_HEALTH_READINGS_TESTS: "true"
           RUN_POSTGRES_INCIDENT_FORM_TESTS: "true"
@@ -1980,6 +1984,7 @@ jobs:
           Tests/Server/Utils/Retention/MonitorStatusHistoryRetentionPurgePostgres.test.ts
           Tests/Server/Utils/Retention/PurgeByCreatedAtIndexesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/LinkCodeWorkToTheRecordsItCarriesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/OptimizeAlertAndIncidentCountIndexesPostgres.test.ts
           Tests/Server/Services/RunbookSchedulerPostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookVariablesMovePostgres.test.ts
           Tests/Server/Utils/Runbook/RunbookApprovalsMovePostgres.test.ts

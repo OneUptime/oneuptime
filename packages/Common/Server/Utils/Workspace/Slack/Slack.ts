@@ -77,7 +77,7 @@ import {
   SlowMarkdownLimits,
   holdBackSlowMarkdown,
 } from "../../../../Utils/Markdown/SlowMarkdown";
-import { replacePipeTables } from "../../../../Utils/Markdown/PipeTables";
+import { prepareMarkdownForSlack } from "./SlackMarkdownPreparation";
 
 // What conversations.create answers for a name a channel has already.
 export const SLACK_CHANNEL_NAME_TAKEN_ERROR: string = "name_taken";
@@ -2224,41 +2224,90 @@ export default class SlackUtil extends WorkspaceBase {
           }
         }
 
+        const replyToMessageId: string | undefined =
+          data.workspaceMessagePayload.replyToMessageIdByChannelId?.[
+            channel.id
+          ] || data.workspaceMessagePayload.replyToMessageId;
+        const replyBroadcast: boolean = Boolean(
+          replyToMessageId && data.workspaceMessagePayload.replyBroadcast,
+        );
+
+        const sendChannelMessage: (
+          targetReplyToMessageId: string | undefined,
+          targetReplyBroadcast: boolean,
+        ) => Promise<WorkspaceThread | undefined> = async (
+          targetReplyToMessageId: string | undefined,
+          targetReplyBroadcast: boolean,
+        ): Promise<WorkspaceThread | undefined> => {
+          try {
+            return await this.sendBlocksToChannel({
+              authToken: data.authToken,
+              workspaceChannel: channel,
+              blocks: blocks,
+              text: data.workspaceMessagePayload.text,
+              replyToMessageId: targetReplyToMessageId,
+              replyBroadcast: targetReplyBroadcast,
+            });
+          } catch (error) {
+            /*
+             * Slack refuses the whole message when it cannot show one of its
+             * image blocks (invalid_blocks). A message with an uploaded image
+             * that went out in one post is posted again with each image as
+             * its alt text, so the message itself is not lost.
+             */
+            if (
+              blocks === blocksWithoutImages ||
+              blocks.length > SlackUtil.MAX_BLOCKS_PER_MESSAGE ||
+              !SlackRefusal.isRefusedWith(error, ["invalid_blocks"])
+            ) {
+              throw error;
+            }
+
+            logger.warn(
+              `Slack refused a message with images in channel ${channel.id}; posting it with each image as its alt text.`,
+              sendMsgLogAttributes,
+            );
+
+            return await this.sendBlocksToChannel({
+              authToken: data.authToken,
+              workspaceChannel: channel,
+              blocks: blocksWithoutImages,
+              text: data.workspaceMessagePayload.text,
+              replyToMessageId: targetReplyToMessageId,
+              replyBroadcast: targetReplyBroadcast,
+            });
+          }
+        };
+
         let lastThread: WorkspaceThread | undefined;
 
         try {
-          lastThread = await this.sendBlocksToChannel({
-            authToken: data.authToken,
-            workspaceChannel: channel,
-            blocks: blocks,
-            text: data.workspaceMessagePayload.text,
-          });
+          lastThread = await sendChannelMessage(
+            replyToMessageId,
+            replyBroadcast,
+          );
         } catch (error) {
           /*
-           * Slack refuses the whole message when it cannot show one of its
-           * image blocks (invalid_blocks). A message with an uploaded image
-           * that went out in one post is posted again with each image as
-           * its alt text, so the message itself is not lost.
+           * If the thread's root message was deleted in Slack, fall back to
+           * posting top-level so the update is never lost.
            */
-          if (
-            blocks === blocksWithoutImages ||
-            blocks.length > SlackUtil.MAX_BLOCKS_PER_MESSAGE ||
-            !SlackRefusal.isRefusedWith(error, ["invalid_blocks"])
-          ) {
+          if (!replyToMessageId || !this.isThreadNotFoundError(error)) {
             throw error;
           }
 
           logger.warn(
-            `Slack refused a message with images in channel ${channel.id}; posting it with each image as its alt text.`,
+            `Slack thread ${replyToMessageId} in channel ${channel.id} was not found; posting top-level instead.`,
             sendMsgLogAttributes,
           );
 
-          lastThread = await this.sendBlocksToChannel({
-            authToken: data.authToken,
-            workspaceChannel: channel,
-            blocks: blocksWithoutImages,
-            text: data.workspaceMessagePayload.text,
-          });
+          lastThread = await sendChannelMessage(undefined, false);
+
+          if (lastThread) {
+            lastThread = {
+              ...lastThread,
+              fellBackFromDeletedThread: true,
+            };
+          }
         }
 
         post.succeeded();
@@ -2333,7 +2382,8 @@ export default class SlackUtil extends WorkspaceBase {
 
   /*
    * Posts the blocks to the channel: in one message, or in several of at
-   * most MAX_BLOCKS_PER_MESSAGE blocks each. The last one's thread.
+   * most MAX_BLOCKS_PER_MESSAGE blocks each. Returns the last chunk's thread,
+   * carrying firstThreadId when split across multiple chunks.
    */
   private static async sendBlocksToChannel(data: {
     authToken: string;
@@ -2341,6 +2391,8 @@ export default class SlackUtil extends WorkspaceBase {
     blocks: Array<JSONObject>;
     // What each message's notification shows (WorkspaceMessagePayload.text).
     text?: string | undefined;
+    replyToMessageId?: string | undefined;
+    replyBroadcast?: boolean | undefined;
   }): Promise<WorkspaceThread | undefined> {
     const maxBlocksPerMessage: number = SlackUtil.MAX_BLOCKS_PER_MESSAGE;
 
@@ -2348,6 +2400,7 @@ export default class SlackUtil extends WorkspaceBase {
       return await this.sendPayloadBlocksToChannel(data);
     }
 
+    let firstThread: WorkspaceThread | undefined;
     let lastThread: WorkspaceThread | undefined;
 
     for (
@@ -2360,7 +2413,26 @@ export default class SlackUtil extends WorkspaceBase {
         workspaceChannel: data.workspaceChannel,
         blocks: data.blocks.slice(index, index + maxBlocksPerMessage),
         text: data.text,
+        replyToMessageId: data.replyToMessageId,
+        // Broadcast only the first chunk so a split reply is not echoed twice.
+        replyBroadcast: index === 0 ? data.replyBroadcast : false,
       });
+
+      if (!firstThread) {
+        firstThread = lastThread;
+      }
+    }
+
+    if (
+      firstThread &&
+      lastThread &&
+      firstThread.threadId &&
+      firstThread.threadId !== lastThread.threadId
+    ) {
+      return {
+        ...lastThread,
+        firstThreadId: firstThread.threadId,
+      };
     }
 
     return lastThread;
@@ -2376,6 +2448,8 @@ export default class SlackUtil extends WorkspaceBase {
      * reader shows of the blocks (Slack's top-level `text`).
      */
     text?: string | undefined;
+    replyToMessageId?: string | undefined;
+    replyBroadcast?: boolean | undefined;
   }): Promise<WorkspaceThread> {
     const payloadBlocksLogAttributes: LogAttributes = {
       channelId: data.workspaceChannel?.id,
@@ -2395,6 +2469,14 @@ export default class SlackUtil extends WorkspaceBase {
 
     if (data.text) {
       requestData["text"] = this.getNotificationText(data.text);
+    }
+
+    if (data.replyToMessageId) {
+      requestData["thread_ts"] = data.replyToMessageId;
+
+      if (data.replyBroadcast) {
+        requestData["reply_broadcast"] = true;
+      }
     }
 
     const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
@@ -2611,6 +2693,14 @@ export default class SlackUtil extends WorkspaceBase {
    */
   public static override isMessageGoneError(error: unknown): boolean {
     return SlackRefusal.isRefusedWith(error, ["message_not_found"]);
+  }
+
+  // Slack answers thread_not_found (or message_not_found) when replying to a deleted root.
+  public static isThreadNotFoundError(error: unknown): boolean {
+    return SlackRefusal.isRefusedWith(error, [
+      "thread_not_found",
+      "message_not_found",
+    ]);
   }
 
   @CaptureSpan()
@@ -4781,14 +4871,19 @@ export default class SlackUtil extends WorkspaceBase {
    * through as U+FFFD, and should slackify still fail, the message is sent
    * as its text (getSlackifySafeMarkdown).
    *
-   * A hard break is a line break (withoutHardBreakSpaces).
+   * A hard break is a line break (withoutHardBreakSpaces). A pipe table,
+   * underline and bold inside a heading, none of which mrkdwn shows, are
+   * made ready for it first, outside code (prepareMarkdownForSlack).
    */
   public static slackify(givenMarkdown: string): string {
     if (!givenMarkdown) {
       return "";
     }
 
-    const markdown: string = SlackUtil.withoutHardBreakSpaces(givenMarkdown);
+    // What mrkdwn cannot show, made ready for it first (#13704).
+    const markdown: string = prepareMarkdownForSlack(
+      SlackUtil.withoutHardBreakSpaces(givenMarkdown),
+    );
     const held: Array<string> = [];
 
     // Read with indexOf: the text can be long.
@@ -4920,66 +5015,6 @@ export default class SlackUtil extends WorkspaceBase {
       .join("&gt;");
   }
 
-  /**
-   * Converts markdown tables to a Slack-friendly format.
-   * Since Slack's mrkdwn doesn't support tables, we convert them to
-   * a row-by-row format with bold headers. Tables are found in one pass over
-   * the lines (Utils/Markdown/PipeTables).
-   */
-  private static convertMarkdownTablesToSlackFormat(markdown: string): string {
-    return replacePipeTables(markdown, (lines: Array<string>): string => {
-      // Parse header row
-      const headerLine: string = lines[0] || "";
-      const headers: Array<string> = headerLine
-        .split("|")
-        .map((cell: string) => {
-          return cell.trim();
-        })
-        .filter((cell: string) => {
-          return cell.length > 0;
-        });
-
-      /*
-       * Skip separator line (line with dashes)
-       * Find data rows (skip header and separator)
-       */
-      const dataRows: Array<string> = lines.slice(2);
-      const formattedRows: Array<string> = [];
-
-      for (let rowIndex: number = 0; rowIndex < dataRows.length; rowIndex++) {
-        const row: string = dataRows[rowIndex] || "";
-        const cells: Array<string> = row
-          .split("|")
-          .map((cell: string) => {
-            return cell.trim();
-          })
-          .filter((cell: string) => {
-            return cell.length > 0;
-          });
-
-        if (cells.length === 0) {
-          continue;
-        }
-
-        const rowParts: Array<string> = [];
-        for (let cellIndex: number = 0; cellIndex < cells.length; cellIndex++) {
-          const header: string =
-            headers[cellIndex] || `Column ${cellIndex + 1}`;
-          const value: string = cells[cellIndex] || "";
-          rowParts.push(`*${header}:* ${value}`);
-        }
-
-        if (dataRows.length > 1) {
-          formattedRows.push(`_Row ${rowIndex + 1}_\n${rowParts.join("\n")}`);
-        } else {
-          formattedRows.push(rowParts.join("\n"));
-        }
-      }
-
-      return formattedRows.join("\n\n");
-    });
-  }
-
   @CaptureSpan()
   public static convertMarkdownToSlackRichText(markdown: string): string {
     /*
@@ -4990,10 +5025,8 @@ export default class SlackUtil extends WorkspaceBase {
       ChatInlineImages.toText(markdown),
     );
 
-    // First convert tables to Slack-friendly format
-    const markdownWithConvertedTables: string =
-      this.convertMarkdownTablesToSlackFormat(markdownWithoutInlineImages.text);
-    const text: string = this.slackify(markdownWithConvertedTables);
+    // Its tables, underline and headings made ready for Slack there.
+    const text: string = this.slackify(markdownWithoutInlineImages.text);
 
     return markdownWithoutInlineImages.isCutShort
       ? text.trimEnd() + SlackUtil.TRUNCATED_SECTION_NOTE

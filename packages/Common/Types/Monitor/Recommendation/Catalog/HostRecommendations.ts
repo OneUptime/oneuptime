@@ -10,6 +10,7 @@ import {
   HostAlertTemplate,
   getAllHostAlertTemplates,
   getAndroidHostAlertTemplates,
+  getBareMetalHostAlertTemplates,
   getHostAlertTemplatesFor,
 } from "../../HostAlertTemplates";
 import HostOperatingSystem from "../../../../Utils/Host/HostOperatingSystem";
@@ -58,6 +59,7 @@ function getHostRecommendationsFor(
     getHostAlertTemplatesFor({
       isAndroid: HostOperatingSystem.isAndroid(context?.hostOsType),
       reportsCpu: context?.hostReportsCpu,
+      isBareMetalBmc: context?.hostIsBareMetalBmc,
     }),
   );
 }
@@ -66,6 +68,7 @@ function getAllHostRecommendations(): Array<MonitorRecommendation> {
   return getHostRecommendationsFrom([
     ...getAllHostAlertTemplates(),
     ...getAndroidHostAlertTemplates(),
+    ...getBareMetalHostAlertTemplates(),
   ]);
 }
 

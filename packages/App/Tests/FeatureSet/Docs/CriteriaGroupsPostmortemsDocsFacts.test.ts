@@ -4337,6 +4337,12 @@ describe("where a postmortem is written", () => {
       "incidentFeedEventType: IncidentFeedEventType.PostmortemNote,",
     );
     expect(feedItem).toContain("sendWorkspaceNotification: true,");
+    // One line and a link to the postmortem, never the note itself (#13778).
+    expect(feedItem).toContain("Service.getPostmortemNoteFeedMarkdown({");
+    expect(feedItem).not.toContain("FeedMarkdown.asMarkdown(data.note)");
+    expect(
+      readPackageFile("Common/Server/Services/IncidentService.ts"),
+    ).toContain("[View postmortem](${postmortemLink})");
     // Never one per write-back of the editor.
     expect(compact(noteChanged)).toContain(
       compact(
@@ -4354,7 +4360,7 @@ describe("where a postmortem is written", () => {
       }),
     ).toBe(PostmortemNotificationAction.None);
     expect(postmortems).toContain(
-      "An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, with the postmortem as it reads then, and posted to the incident's Slack or Microsoft Teams channel when it has one. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.",
+      "An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, and posted to the incident's Slack or Microsoft Teams channel when it has one. The entry is one line with a link to the postmortem, rather than the postmortem itself. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.",
     );
   });
 

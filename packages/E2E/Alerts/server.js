@@ -6,7 +6,7 @@ const { createConfig } = require("../../Common/UI/esbuild-config.js");
 const esbuild = require("../../Common/node_modules/esbuild");
 const repository = path.resolve(__dirname, "../../..");
 const output = path.join(repository, "output/playwright/alerts/fixture");
-const port = 4211;
+const port = Number(process.env.ALERTS_FIXTURE_PORT || 4211);
 const config = createConfig({
   serviceName: "alerts-fixture",
   publicPath: "/dist/",

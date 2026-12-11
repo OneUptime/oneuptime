@@ -5,6 +5,7 @@ import Host from "Common/Models/DatabaseModels/Host";
 import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import Route from "Common/Types/API/Route";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import AppLink from "../../../Components/AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -158,18 +159,24 @@ const HostLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
             strongTitle="This host is monitored without an agent."
             title={
               <span>
-                Agentless probe monitoring collects host metrics, disks, and
-                services. To stream host logs here,{" "}
-                <AppLink
-                  to={RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
-                    { modelId },
-                  )}
-                  className="font-medium underline"
-                >
-                  upgrade this host to the OpenTelemetry Collector
-                </AppLink>
-                .
+                <TranslatedSentence
+                  template="Agentless probe monitoring collects host metrics, disks, and services. To stream host logs here, {{upgradeLink}}."
+                  slots={{
+                    upgradeLink: (
+                      <AppLink
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.HOST_VIEW_DOCUMENTATION] as Route,
+                          { modelId },
+                        )}
+                        className="font-medium underline"
+                      >
+                        {translator.translateTemplate(
+                          "upgrade this host to the OpenTelemetry Collector",
+                        )}
+                      </AppLink>
+                    ),
+                  }}
+                />
               </span>
             }
           />

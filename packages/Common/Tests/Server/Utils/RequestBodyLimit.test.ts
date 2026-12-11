@@ -243,6 +243,7 @@ describe("the routes that parse their body only after their caller's key is chec
         `${prefix}/probe/openstack/collection`,
         `${prefix}/probe/xcp-ng/collection`,
         `${prefix}/probe/storage-array/collection`,
+        `${prefix}/probe/host/collection`,
       ];
     },
   );
@@ -281,7 +282,7 @@ describe("the routes that parse their body only after their caller's key is chec
   );
 
   test("are a probe's collections, under every prefix, and a forwarding pod's rows", () => {
-    expect(collections).toHaveLength(12);
+    expect(collections).toHaveLength(15);
 
     for (const path of [...collections, "/telemetry-writer/insert"]) {
       expect({
@@ -339,12 +340,56 @@ describe("the routes that parse their body only after their caller's key is chec
     expect(LARGE_REQUEST_BODY_LIMIT.values).toBe(1000000);
   });
 
-  test("a probe's collections are the four the probe posts, each once", () => {
+  /*
+   * #13605: a probe's poll of an agentless host (over SSH, WinRM or SNMP)
+   * posts its metrics to a collection route of its own, read once the
+   * probe's key is checked, as the other collections are. The routes that
+   * hand the probe its hosts and take a connection test's outcome are read
+   * as every probe route is.
+   */
+  test("are an agentless host's collections too, under every prefix, held to a collection's 8,000,000 values, while its work and test routes stay a probe route's", () => {
+    for (const prefix of PROBE_INGEST_ROUTE_PREFIXES) {
+      for (const path of [
+        `${prefix}/probe/host/collection`,
+        `${prefix}/probe/host/collection/`,
+        `${prefix.toUpperCase()}/PROBE/HOST/COLLECTION`,
+      ]) {
+        expect({
+          path,
+          afterAuthentication: readsBodyAfterAuthentication(path),
+          limit: getRequestBodyLimit(path),
+        }).toEqual({
+          path,
+          afterAuthentication: true,
+          limit: REPORT_REQUEST_BODY_LIMIT,
+        });
+      }
+
+      for (const path of [
+        `${prefix}/probe/host/work`,
+        `${prefix}/probe/host/test`,
+        `${prefix}/probe/host/collection/extra`,
+      ]) {
+        expect({
+          path,
+          afterAuthentication: readsBodyAfterAuthentication(path),
+          limit: getRequestBodyLimit(path),
+        }).toEqual({
+          path,
+          afterAuthentication: false,
+          limit: LARGE_REQUEST_BODY_LIMIT,
+        });
+      }
+    }
+  });
+
+  test("a probe's collections are the five the probe posts, each once", () => {
     expect([...PROBE_COLLECTION_PATHS]).toEqual([
       "/probe/vmware/collection",
       "/probe/openstack/collection",
       "/probe/xcp-ng/collection",
       "/probe/storage-array/collection",
+      "/probe/host/collection",
     ]);
   });
 

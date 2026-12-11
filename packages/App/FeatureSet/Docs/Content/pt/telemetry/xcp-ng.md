@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` é o `host` ou o `host:port` do Xen Orchestra, sem `https://`. Coloque o segredo do plugin entre aspas simples e escreva cada `$` dele como `$$`: o coletor lê o valor mais uma vez e tomaria um `$` pelo início de uma variável. Um segredo com um `'` não pode ficar entre aspas simples: deixe o script de instalação gravá-lo, ou escolha outro segredo no Xen Orchestra.
@@ -207,6 +208,7 @@ O script de instalação as grava em `/opt/oneuptime-xcp-ng-agent/.env`; uma ins
 | `ONEUPTIME_AI_ALLOW_WRITES` | Não | `true` permite que o agente de IA aplique correções, com o token para alterações. Qualquer outro valor o mantém somente leitura. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Não | Os `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` ou `schedule/<uuid>` que uma correção pode tocar, separados por vírgulas, `*` para qualquer sequência de caracteres. Vazio: todos. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Não | O mesmo, para o que a OneUptime AI nunca deve alterar, seja quem for que aprove: a VM em que o agente de IA roda, e a do próprio Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Não | A tag da imagem do agente de IA: a versão do OneUptime ao qual ele se reporta, que o script de instalação grava, para que ele nunca fique à frente do seu OneUptime. Vazio: `release`, a versão mais recente. |
 | `LOG_LEVEL` | Não | O nível de log do agente de IA: `debug`, `info` (o padrão), `warn` ou `error`. |
 | `COMPOSE_PROFILES` | Não | `xcp-ng-ai-agent` inicia o agente de IA. O script de instalação o grava quando o token de leitura está definido, e o remove quando não está. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do agente. O padrão é `oneuptime-xcp-ng-agent`. O agente de um segundo Xen Orchestra na mesma máquina precisa de um próprio: veja [Ler vários Xen Orchestra](#ler-vários-xen-orchestra). O script de instalação dá a um novo agente o nome da pasta dele, a menos que você o defina, e o mantém quando você executa o script de novo. |

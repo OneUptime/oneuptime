@@ -554,6 +554,48 @@ else
   esac
 fi
 
+# How long nginx caches DNS answers for upstream hosts (e.g. `app`).
+# Defaults to 30s (used by Kubernetes where ClusterIP Services stay fixed).
+# Docker Compose sets 5s so nginx follows a recreated `app` container to its
+# new bridge IP within 5 seconds instead of timing out against the old IP for
+# up to 30 seconds. Accepts whole nginx duration tokens (e.g. 5s, 30s, 1m);
+# malformed values fall back to 30s with a warning so nginx always starts.
+DEFAULT_NGINX_RESOLVER_VALID="30s"
+nginx_resolver_valid_trimmed=$(printf '%s' "${NGINX_RESOLVER_VALID}" | tr -d '[:space:]')
+if [ -z "${nginx_resolver_valid_trimmed}" ]; then
+  export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+else
+  case "${nginx_resolver_valid_trimmed}" in
+    *[!0-9smhd]*)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+    *[smhd])
+      nginx_resolver_valid_amount="${nginx_resolver_valid_trimmed%?}"
+      case "${nginx_resolver_valid_amount}" in
+        "" | *[!0-9]*)
+          echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+          export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          ;;
+        *)
+          nginx_resolver_valid_unit="${nginx_resolver_valid_trimmed#${nginx_resolver_valid_amount}}"
+          nginx_resolver_valid_amount=$(printf '%s' "${nginx_resolver_valid_amount}" | sed 's/^0*\([0-9]\)/\1/')
+          if [ "${#nginx_resolver_valid_amount}" -le 6 ] && [ "${nginx_resolver_valid_amount}" -ge 1 ]; then
+            export NGINX_RESOLVER_VALID="${nginx_resolver_valid_amount}${nginx_resolver_valid_unit}"
+          else
+            echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+            export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          fi
+          ;;
+      esac
+      ;;
+    *)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+  esac
+fi
+
 auto_envsubst
 
 exit 0

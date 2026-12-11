@@ -403,11 +403,20 @@ export function buildOpenStackMonitorStep(args: {
   openstackMonitor: MonitorStepOpenStackMonitor;
   offlineCriteriaInstance: MonitorCriteriaInstance;
   onlineCriteriaInstance: MonitorCriteriaInstance;
+  /*
+   * Omit cadenceMetricAlias when the watched metric is collected much less
+   * often than the service's 2-minute anchor (e.g. hourly project quotas or
+   * 5-minute Ceilometer instance usage), so a series with fewer than three
+   * readings is not judged against the anchor's 2-minute cadence.
+   */
+  skipAnchorCadence?: boolean | undefined;
 }): MonitorStep {
-  readCadenceFromAnchor({
-    openstackMonitor: args.openstackMonitor,
-    instances: [args.offlineCriteriaInstance, args.onlineCriteriaInstance],
-  });
+  if (!args.skipAnchorCadence) {
+    readCadenceFromAnchor({
+      openstackMonitor: args.openstackMonitor,
+      instances: [args.offlineCriteriaInstance, args.onlineCriteriaInstance],
+    });
+  }
 
   const monitorStep: MonitorStep = new MonitorStep();
 
@@ -676,7 +685,7 @@ function buildFloorStep(data: {
           return {
             metricAlias: query.alias,
             filterType: FilterType.LessThan,
-            value: 1,
+            value: value,
           };
         },
       ),
@@ -695,7 +704,7 @@ function buildFloorStep(data: {
             return {
               metricAlias: query.alias,
               filterType: FilterType.GreaterThanOrEqualTo,
-              value: 1,
+              value: value,
             };
           },
         ),
@@ -723,6 +732,7 @@ function buildCeilingStep(data: {
   // Where a whole-number count recovers, when a dead band would never be reached.
   recoveryValue?: number | undefined;
   anchorMetricName?: string | undefined;
+  skipAnchorCadence?: boolean | undefined;
   words: IncidentWords;
 }): MonitorStep {
   const firingFilterType: FilterType =
@@ -736,6 +746,7 @@ function buildCeilingStep(data: {
   const [firstAlias, ...otherAliases] = data.aliases;
 
   return buildOpenStackMonitorStep({
+    skipAnchorCadence: data.skipAnchorCadence,
     openstackMonitor: buildOpenStackSeriesConfig({
       cloudIdentifier: data.args.cloudIdentifier,
       queries: data.queries,
@@ -1453,6 +1464,7 @@ const hypervisorCpuSaturatedTemplate: OpenStackAlertTemplate = {
       args,
       service: OpenStackServiceType.Compute,
       rollingTime: INSTANCE_USAGE_WINDOW,
+      skipAnchorCadence: true,
       groupByAttributeKeys: HYPERVISOR_GROUP,
       queries: [
         {
@@ -1487,6 +1499,7 @@ const hypervisorMemoryPressureTemplate: OpenStackAlertTemplate = {
       args,
       service: OpenStackServiceType.Compute,
       rollingTime: INSTANCE_USAGE_WINDOW,
+      skipAnchorCadence: true,
       groupByAttributeKeys: HYPERVISOR_GROUP,
       queries: [
         {
@@ -1521,6 +1534,7 @@ const instanceCpuSaturatedTemplate: OpenStackAlertTemplate = {
       args,
       service: OpenStackServiceType.Compute,
       rollingTime: INSTANCE_USAGE_WINDOW,
+      skipAnchorCadence: true,
       groupByAttributeKeys: INSTANCE_USAGE_GROUP,
       queries: [
         {
@@ -1554,6 +1568,7 @@ const instanceDiskLatencyHighTemplate: OpenStackAlertTemplate = {
       args,
       service: OpenStackServiceType.Compute,
       rollingTime: INSTANCE_USAGE_WINDOW,
+      skipAnchorCadence: true,
       groupByAttributeKeys: INSTANCE_DISK_GROUP,
       queries: [
         {
@@ -3705,6 +3720,7 @@ const projectQuotaNearlyReachedTemplate: OpenStackAlertTemplate = {
       service: OpenStackServiceType.Compute,
       // Three of the agent's hourly readings, as every template reads three of its series'.
       rollingTime: RollingTime.Past3Hours,
+      skipAnchorCadence: true,
       groupByAttributeKeys: PROJECT_GROUP,
       queries: [
         limit("vcpus_used", "openstack_nova_limits_vcpus_used"),

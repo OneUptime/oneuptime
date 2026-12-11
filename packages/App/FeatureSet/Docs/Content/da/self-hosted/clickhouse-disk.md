@@ -116,7 +116,7 @@ Kør sætningerne nedenfor i `clickhouse-client`, og læs ClickHouses log for fe
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash
@@ -170,7 +170,7 @@ Kør sætningerne nedenfor i `clickhouse-client` på din installation:
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash

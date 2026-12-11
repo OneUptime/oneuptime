@@ -7,7 +7,7 @@ const esbuild = require("../../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../../..");
 const output = path.join(repository, "output/playwright/pencil-button/fixture");
-const port = 4208;
+const port = Number(process.env.PENCIL_BUTTON_FIXTURE_PORT || 4208);
 const config = createConfig({
   serviceName: "pencil-button-fixture",
   publicPath: "/dist/",

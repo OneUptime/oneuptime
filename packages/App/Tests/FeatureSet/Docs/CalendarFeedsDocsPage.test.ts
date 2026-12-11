@@ -204,7 +204,7 @@ const LITERALS_ON_EVERY_PAGE: Array<string> = [
   "onCallCalendarFeed.rateLimit.perTokenPerWindow",
   "onCallCalendarFeed.rateLimit.perIpPerWindow",
   "worker.enabled: true",
-  "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/",
+  "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/",
   "access_log off;",
   "error_log /dev/null crit;",
   "proxy_max_temp_file_size 0;",
@@ -593,11 +593,12 @@ describe("Calendar Feeds docs page", () => {
     it("quotes the Nginx logging exemption that the shipped template contains", () => {
       const template: string = readRepoFile("Nginx/default.conf.template");
       /*
-       * One location keeps the on-call links, the maintenance calendar link
-       * and the blocklist feeds' secret links (#10596) out.
+       * One location keeps the on-call links, the maintenance calendar link,
+       * the blocklist feeds' secret links (#10596), and tokenized on-call
+       * page action links out.
        */
       const location: string =
-        "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/";
+        "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
 
       expect(template).toContain(location);
       expect(english).toContain(location);

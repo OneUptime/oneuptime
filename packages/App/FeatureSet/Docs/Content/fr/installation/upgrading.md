@@ -87,7 +87,7 @@ Une nouvelle version met votre base de données à jour avec des migrations. Qua
 @tab Docker Compose
 L'application exécute les migrations à son démarrage. Lisez son journal, puis redémarrez OneUptime :
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

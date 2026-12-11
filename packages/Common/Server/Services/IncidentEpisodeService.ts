@@ -122,6 +122,12 @@ import EpisodeMembershipLock, {
 import EpisodeSeverityRaise, {
   EpisodeSeverityAsRead,
 } from "../Utils/Episode/EpisodeSeverityRaise";
+import EpisodeTextsSync, {
+  EpisodeTemplateGuard,
+  EpisodeTemplatedTexts,
+  EpisodeTextsAsRead,
+  EpisodeTextsToWrite,
+} from "../Utils/Episode/EpisodeTextsSync";
 import GroupingRuleEpisodeAdditionsUtil, {
   GroupingRuleEpisodeAdditions,
 } from "../Utils/Episode/GroupingRuleEpisodeAdditions";
@@ -949,6 +955,23 @@ export class Service extends ProjectReferencesService<Model> {
     let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
+     * For an episode a grouping rule opened, its rule inputs (title,
+     * description, severity, labels, privacy and policies) are read back
+     * once under its membership lock before its rules match (#13653), so
+     * its rules see the severity its founding incidents raised it to and any
+     * rename from #13624 (and nothing runs when the rule took it out because
+     * no incident joined it, #13596). A manually created episode starts
+     * ready without taking the lock.
+     */
+    const ruleInputs: {
+      ensureReady: () => Promise<boolean>;
+      isGone: () => boolean;
+    } = this.createRuleInputsLoader({
+      episode: createdItem,
+      logAttributes: logAttributes,
+    });
+
+    /*
      * Apply privacy rules BEFORE workspace operations so the workspace
      * channel is created with the correct privacy setting. This may set
      * createdItem.isPrivate=true in memory. Kept as its own promise (it never
@@ -956,21 +979,39 @@ export class Service extends ProjectReferencesService<Model> {
      * the rules have settled its privacy: each incident's own feed entry
      * leaves out a private episode's title. Started once the hold below is
      * taken over, as every step of the chain is.
+     *
+     * When reading a grouping-rule episode back under its membership lock
+     * fails, this step is not marked done and is left to its follow-up job
+     * (leaveToJob, #13595, #13653) rather than matching the stale in-memory
+     * record.
      */
     const privacyRulesApplied: Promise<void> = Promise.resolve().then(
-      (): Promise<void> => {
-        return firstSteps.run(EpisodeCreatedStep.Privacy, async () => {
-          try {
-            await IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply incident episode privacy rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+      async (): Promise<void> => {
+        try {
+          await firstSteps.run(EpisodeCreatedStep.Privacy, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply incident episode privacy rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading incident episode for privacy rules failed in IncidentEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.Privacy);
+        }
       },
     );
 
@@ -1001,6 +1042,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     const createChain: Promise<void> = privacyRulesApplied
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Its first state, which its feed lists right under "Episode
          * Created", ahead of its owners. Not posted to Slack and Microsoft
@@ -1029,6 +1074,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Created with incidents: name them once, here, rather than once per
          * incident as each is added. Its message waits for "Episode Created"
@@ -1048,6 +1097,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * The owners handed over with the create - picked on the form, or
          * the grouping rule's Episode Owners, told they were added
@@ -1081,6 +1134,10 @@ export class Service extends ProjectReferencesService<Model> {
         });
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * What the grouping rule that opened it adds - its member roles and
          * its "Episode Created by grouping rule" entry - handed over with
@@ -1108,36 +1165,62 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         // Apply owner rules: add matched owner users/teams to the episode.
-        await firstSteps.run(EpisodeCreatedStep.OwnerRules, async () => {
-          try {
-            await IncidentEpisodeOwnerRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply incident episode owner rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+        try {
+          await firstSteps.run(EpisodeCreatedStep.OwnerRules, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await IncidentEpisodeOwnerRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply incident episode owner rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading incident episode for owner rules failed in IncidentEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.OwnerRules);
+        }
       })
       .then(async () => {
         /*
          * Apply label rules: attach matched labels to the episode, before
          * its channels are opened so its rules match on them.
          */
-        await firstSteps.run(EpisodeCreatedStep.LabelRules, async () => {
-          try {
-            await IncidentEpisodeLabelRuleEngineService.applyRulesToEpisode(
-              createdItem,
-            );
-          } catch (error) {
-            logger.error(
-              `Apply incident episode label rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
-              logAttributes,
-            );
-          }
-        });
+        try {
+          await firstSteps.run(EpisodeCreatedStep.LabelRules, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
+            try {
+              await IncidentEpisodeLabelRuleEngineService.applyRulesToEpisode(
+                createdItem,
+              );
+            } catch (error) {
+              logger.error(
+                `Apply incident episode label rules failed in IncidentEpisodeService.onCreateSuccess: ${error}`,
+                logAttributes,
+              );
+            }
+          });
+        } catch (error) {
+          logger.error(
+            `Reading incident episode for label rules failed in IncidentEpisodeService.onCreateSuccess, and is left to its follow-up job: ${error}`,
+            logAttributes,
+          );
+
+          followUp.leaveToJob(EpisodeCreatedStep.LabelRules);
+        }
       })
       .then(async () => {
         /*
@@ -1160,15 +1243,23 @@ export class Service extends ProjectReferencesService<Model> {
          * works the rules' paging out again.
          *
          * A paging step that fails here - an entry its feed must have that
-         * could not be written, say - is not done, and not told done: it is
-         * left to the episode's follow-up job, with what its on-call rules
-         * paged (PagingLeftToJob, #13595). The job runs it again before the
-         * rest, paging only what has not run, and writing only the entries
-         * its feed lacks. Only logged before, it was lost on a server that
-         * kept running.
+         * could not be written, say, or reading a grouping-rule episode's
+         * rule inputs under its membership lock (#13653) - is not done, and
+         * not told done: it is left to the episode's follow-up job, with
+         * what its on-call rules paged (PagingLeftToJob, #13595) or marked
+         * for the job to run its on-call rules first when it failed before
+         * them. The job runs it again before the rest, paging only what has
+         * not run, and writing only the entries its feed lacks. Only logged
+         * before, it was lost on a server that kept running.
          */
+        let didOnCallRulesRun: boolean = false;
+
         try {
           await firstSteps.run(EpisodeCreatedStep.Paging, async () => {
+            if (!(await ruleInputs.ensureReady())) {
+              return;
+            }
+
             try {
               onCallRulesPaging =
                 (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
@@ -1180,6 +1271,8 @@ export class Service extends ProjectReferencesService<Model> {
                 logAttributes,
               );
             }
+
+            didOnCallRulesRun = true;
 
             /*
              * What they page, told to the episode's follow-up job before any
@@ -1213,11 +1306,17 @@ export class Service extends ProjectReferencesService<Model> {
 
           followUp.leaveToJob(
             EpisodeCreatedStep.Paging,
-            PagingLeftToJob.toJSON(onCallRulesPaging),
+            didOnCallRulesRun
+              ? PagingLeftToJob.toJSON(onCallRulesPaging)
+              : PagingLeftToJob.withOnCallRulesToRun(),
           );
         }
       })
       .then(async () => {
+        if (ruleInputs.isGone()) {
+          return;
+        }
+
         /*
          * Its rules are matched from here on, on what it ends up with: the
          * owners and labels this chain adds are in - a grouping rule's
@@ -1242,6 +1341,13 @@ export class Service extends ProjectReferencesService<Model> {
          * did (followUpCreated).
          */
         const handedOver: HandOverResult = await followUp.handOver();
+
+        if (ruleInputs.isGone()) {
+          await WorkspaceCreatedMessageFirst.postHeld({
+            incidentEpisodeId: createdItem.id!,
+          });
+          return;
+        }
 
         if (handedOver !== HandOverResult.RunHere) {
           /*
@@ -1457,12 +1563,69 @@ export class Service extends ProjectReferencesService<Model> {
       EpisodeCreatedFollowUp.fromJSON(data.context);
     const startingStage: StartingStage = context.startingStage;
     const steps: CreatedFollowUpSteps = data.steps;
+    const logAttributes: LogAttributes = {
+      projectId: createdItem.projectId?.toString(),
+      incidentEpisodeId: createdItem.id?.toString(),
+    };
+
+    /*
+     * Any rule step left to the job when reading a grouping-rule episode's
+     * rule inputs under its membership lock failed where it was made
+     * (#13653): run in order, before its paging and before its channels and
+     * "Episode Created" entry.
+     */
+    if (steps.getLeft(EpisodeCreatedStep.Privacy)) {
+      await steps.runLeft(EpisodeCreatedStep.Privacy, async () => {
+        try {
+          await IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply incident episode privacy rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
+
+    if (steps.getLeft(EpisodeCreatedStep.OwnerRules)) {
+      await steps.runLeft(EpisodeCreatedStep.OwnerRules, async () => {
+        try {
+          await IncidentEpisodeOwnerRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply incident episode owner rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
+
+    if (steps.getLeft(EpisodeCreatedStep.LabelRules)) {
+      await steps.runLeft(EpisodeCreatedStep.LabelRules, async () => {
+        try {
+          await IncidentEpisodeLabelRuleEngineService.applyRulesToEpisode(
+            createdItem,
+          );
+        } catch (error) {
+          logger.error(
+            `Apply incident episode label rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
+            logAttributes,
+          );
+        }
+      });
+    }
 
     /*
      * Its paging step, when the server that made it left it to the job: it
-     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
-     * it, with what its on-call rules paged there: only what has not run is
-     * paged, and only the entries its feed lacks are written. One that fails
+     * failed there (PagingLeftToJob, #13595, #13653). Run first, as a
+     * take-over runs it, with what its on-call rules paged there - or
+     * working them out once first (OnCallRulesPagingOfCreate.getForTakeOver)
+     * when it failed before they could run: only what has not run is paged,
+     * and only the entries its feed lacks are written. One that fails
      * throws, and the job runs again from it - but on its last attempt,
      * when the rest goes on without it (runLeft).
      */
@@ -1471,10 +1634,31 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     if (pagingLeft) {
-      const onCallRulesPaging: OnCallRulesPaging =
-        PagingLeftToJob.fromJSON(pagingLeft);
-
       await steps.runLeft(EpisodeCreatedStep.Paging, async () => {
+        const onCallRulesPaging: OnCallRulesPaging =
+          PagingLeftToJob.needsOnCallRules(pagingLeft)
+            ? await OnCallRulesPagingOfCreate.getForTakeOver({
+                steps: steps,
+                record: createdItem,
+                workOut: async (): Promise<OnCallRulesPaging> => {
+                  try {
+                    return (
+                      (await IncidentEpisodeOnCallRuleEngineService.applyRulesToEpisode(
+                        createdItem,
+                      )) || getNoOnCallRulesPaging()
+                    );
+                  } catch (error) {
+                    logger.error(
+                      `Apply incident episode on-call rules failed in IncidentEpisodeService.runCreatedFollowUpJob: ${error}`,
+                      logAttributes,
+                    );
+
+                    return getNoOnCallRulesPaging();
+                  }
+                },
+              })
+            : PagingLeftToJob.fromJSON(pagingLeft);
+
         await OnCallPageTiming.runAsRecordIsCreated(
           { recordCreatedAt: createdItem.createdAt },
           (): Promise<void> => {
@@ -1766,31 +1950,190 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * One loader for an episode's create chain (onCreateSuccess): reads a
+   * grouping-rule episode's rule inputs once under its membership lock and
+   * remembers whether it is ready, gone or failed (#13653).
+   */
+  private createRuleInputsLoader(data: {
+    episode: Model;
+    logAttributes: LogAttributes;
+  }): {
+    ensureReady: () => Promise<boolean>;
+    isGone: () => boolean;
+  } {
+    let state: "unread" | "ready" | "gone" | "failed" = data.episode
+      .incidentGroupingRuleId
+      ? "unread"
+      : "ready";
+    let readError: unknown = null;
+
+    return {
+      ensureReady: async (): Promise<boolean> => {
+        if (state === "ready") {
+          return true;
+        }
+
+        if (state === "gone") {
+          return false;
+        }
+
+        if (state === "failed") {
+          throw readError;
+        }
+
+        try {
+          const refreshed: Model | null = await this.readEpisodeForRules(
+            data.episode,
+          );
+
+          if (!refreshed) {
+            state = "gone";
+            logger.debug(
+              `Incident episode ${data.episode.id?.toString()} is gone: its create chain skips its rules and paging.`,
+              data.logAttributes,
+            );
+            return false;
+          }
+
+          state = "ready";
+          return true;
+        } catch (error) {
+          state = "failed";
+          readError = error;
+          throw error;
+        }
+      },
+      isGone: (): boolean => {
+        return state === "gone";
+      },
+    };
+  }
+
+  /*
+   * The episode as its rules match on it: every column its privacy, owner,
+   * label and on-call rules inspect, read back under its membership lock
+   * (EpisodeMembershipLock) when a grouping rule opened it (#13653).
+   *
+   * A rule that waits for more incidents opens the episode with the oldest
+   * waiting incident, then adds its founding incidents under the membership
+   * lock, raising its severity to the most severe of them and, when that
+   * oldest incident went into another episode meanwhile, renaming it
+   * (#13624) - or taking it out again when none could join it (#13596).
+   * Reading it back under the lock lets every rule see it as its grouping
+   * rule left it, and returns null when the rule took it out. A manually
+   * created episode has no grouping rule filling it and is matched in memory
+   * without taking the lock.
+   */
+  private async readEpisodeForRules(episode: Model): Promise<Model | null> {
+    if (!episode.incidentGroupingRuleId || !episode.id) {
+      return episode;
+    }
+
+    const episodeId: ObjectID = episode.id;
+
+    const stored: Model | null = await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Incident,
+      episodeId: episodeId,
+      work: (): Promise<Model | null> => {
+        return this.findOneById({
+          id: episodeId,
+          select: {
+            ...IncidentEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
+            ...IncidentEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
+            ...IncidentEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
+            onCallDutyPolicies: { _id: true },
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+
+    if (!stored) {
+      return null;
+    }
+
+    if (stored.title !== undefined) {
+      episode.title = stored.title;
+    } else {
+      delete episode.title;
+    }
+
+    if (stored.description !== undefined) {
+      episode.description = stored.description;
+    } else {
+      delete episode.description;
+    }
+
+    if (stored.incidentSeverityId !== undefined) {
+      episode.incidentSeverityId = stored.incidentSeverityId;
+    } else {
+      delete episode.incidentSeverityId;
+    }
+
+    if (stored.labels !== undefined) {
+      episode.labels = stored.labels;
+    }
+
+    if (stored.isPrivate !== undefined) {
+      episode.isPrivate = stored.isPrivate;
+    }
+
+    if (stored.onCallDutyPolicies !== undefined) {
+      episode.onCallDutyPolicies = stored.onCallDutyPolicies;
+    }
+
+    return episode;
+  }
+
+  /*
    * The episode as its follow-up job's steps read it: every column its
    * rules match on, and what its steps write about it. Null when it is gone.
+   *
+   * An episode a grouping rule opened is read again under its membership
+   * lock (EpisodeMembershipLock, #13653) so a follow-up job that runs while
+   * the rule is still putting its founding incidents in it - raising its
+   * severity, renaming it (#13624), or taking it out (#13596) - sees it as
+   * the rule left it, matching the creating server.
    */
   private async readCreatedEpisodeForFollowUp(
     incidentEpisodeId: ObjectID,
   ): Promise<Model | null> {
-    return await this.findOneById({
-      id: incidentEpisodeId,
-      select: {
-        ...IncidentEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
-        ...IncidentEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
-        ...IncidentEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
-        onCallDutyPolicies: { _id: true },
-        episodeNumber: true,
-        episodeNumberWithPrefix: true,
-        isManuallyCreated: true,
-        // Its paging waits for the grouping rule that opened it (#13596).
-        incidentGroupingRuleId: true,
-        createdByUserId: true,
-        createdAt: true,
-        currentIncidentStateId: true,
-      },
-      props: {
-        isRoot: true,
-      },
+    const readEpisode: () => Promise<Model | null> =
+      (): Promise<Model | null> => {
+        return this.findOneById({
+          id: incidentEpisodeId,
+          select: {
+            ...IncidentEpisodeOwnerRuleEngineService.resourceSelectForRuleRun,
+            ...IncidentEpisodePrivacyRuleEngineService.resourceSelectForRuleRun,
+            ...IncidentEpisodeLabelRuleEngineService.resourceSelectForRuleRun,
+            onCallDutyPolicies: { _id: true },
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+            isManuallyCreated: true,
+            // Its rules and paging wait for the grouping rule that opened it (#13596, #13653).
+            incidentGroupingRuleId: true,
+            createdByUserId: true,
+            createdAt: true,
+            currentIncidentStateId: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      };
+
+    const episode: Model | null = await readEpisode();
+
+    if (!episode || !episode.incidentGroupingRuleId) {
+      return episode;
+    }
+
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Incident,
+      episodeId: incidentEpisodeId,
+      work: readEpisode,
     });
   }
 
@@ -2784,7 +3127,10 @@ export class Service extends ProjectReferencesService<Model> {
    * entry for each severity written (EpisodeSeverityRaise, #13647). Written
    * through the episode's own update: a write that lands starts the
    * episode's runs waiting for working hours (onUpdateSuccess), and a raise
-   * that writes nothing starts nothing and adds no entry.
+   * that writes nothing starts nothing and adds no entry. Each entry is filed
+   * at the `updatedAt` the write itself stored (`onUpdatedAt`), so two writes
+   * whose post-update hooks finish out of order still appear in the feed in
+   * the order the database committed them (#13666).
    */
   @CaptureSpan()
   public async updateEpisodeSeverity(
@@ -2794,6 +3140,8 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<void> {
     // The episode's project, as last read: its entry is filed under it.
     const episodeAsRead: { projectId?: ObjectID | undefined } = {};
+    // When this call's write of the severity landed, from the UPDATE itself.
+    let severityWrittenAt: Date | undefined = undefined;
 
     const readEpisode: () => Promise<EpisodeSeverityAsRead | null> =
       async (): Promise<EpisodeSeverityAsRead | null> => {
@@ -2847,6 +3195,8 @@ export class Service extends ProjectReferencesService<Model> {
             : null;
         },
         writeAtVersion: async (version: number): Promise<boolean> => {
+          severityWrittenAt = undefined;
+
           const written: number = await this.updateOneBy({
             query: {
               _id: episodeId.toString(),
@@ -2854,6 +3204,9 @@ export class Service extends ProjectReferencesService<Model> {
             },
             data: {
               incidentSeverityId: severityId,
+            },
+            onUpdatedAt: (updatedAt: Date): void => {
+              severityWrittenAt = updatedAt;
             },
             props: {
               isRoot: true,
@@ -2877,6 +3230,9 @@ export class Service extends ProjectReferencesService<Model> {
         id: episodeId,
         data: {
           incidentSeverityId: severityId,
+        },
+        onUpdatedAt: (updatedAt: Date): void => {
+          severityWrittenAt = updatedAt;
         },
         props: {
           isRoot: true,
@@ -2906,6 +3262,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: newSeverity.color || Yellow500,
         feedInfoInMarkdown:
           mdText`Episode severity changed to **${newSeverity.name || "Unknown"}**`.toString(),
+        ...(severityWrittenAt ? { postedAt: severityWrittenAt } : {}),
       });
     }
   }
@@ -2984,6 +3341,7 @@ export class Service extends ProjectReferencesService<Model> {
         set: {
           lastIncidentAddedAt: OneUptimeDate.getCurrentDate(),
         },
+        keepUpdatedAtMonotonic: true,
       });
 
     // Deleted meanwhile: nothing left to count.
@@ -3011,29 +3369,26 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // Only what the count changes: a title without one stays as it is.
-    const texts: { title?: string; description?: string } = {};
+    const toWrite: EpisodeTextsToWrite | null =
+      EpisodeTextsSync.getChangesToWrite({
+        episode: episode,
+        rendered: this.getTextsForCount(episode, incidentCount),
+      });
 
-    for (const [column, text] of Object.entries(
-      this.getTextsForCount(episode, incidentCount),
-    ) as Array<["title" | "description", string]>) {
-      if (episode[column] !== text) {
-        texts[column] = text;
-      }
-    }
-
-    if (Object.keys(texts).length === 0) {
+    if (!toWrite) {
       return;
     }
 
     const isWritten: boolean = await this.compareAndSetColumnsByIdWithoutHooks({
       id: data.episodeId,
-      data: texts,
+      data: toWrite.texts,
       expectedData: {
         incidentCount: incidentCount,
+        ...toWrite.expectedTemplates,
       },
     });
 
-    // Another add moved the count on: its own write carries its title.
+    // Another add moved the count on, or a rename replaced the template.
     if (!isWritten) {
       return;
     }
@@ -3056,6 +3411,90 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Re-renders the episode's templated title and description at whatever
+   * count the episode holds now (EpisodeTextsSync, #13665): used once a
+   * grouping rule has named a new episode after the incidents that joined
+   * it (nameEpisodeAfterIncidentsThatJoined), in case an incident joined on
+   * its own between the rename's read and its write. Written only while
+   * that count and the template(s) rendered from still hold
+   * (compare-and-set), retrying if another add moves the count on
+   * meanwhile.
+   */
+  @CaptureSpan()
+  public async syncTextsToIncidentCount(episodeId: ObjectID): Promise<void> {
+    const isWritten: boolean = await EpisodeTextsSync.sync({
+      episodeId: episodeId,
+      readEpisode: async (): Promise<EpisodeTextsAsRead | null> => {
+        const episode: Model | null = await this.findOneById({
+          id: episodeId,
+          select: {
+            titleTemplate: true,
+            descriptionTemplate: true,
+            title: true,
+            description: true,
+            incidentCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        if (!episode) {
+          return null;
+        }
+
+        return {
+          count: episode.incidentCount,
+          title: episode.title,
+          description: episode.description,
+          titleTemplate: episode.titleTemplate,
+          descriptionTemplate: episode.descriptionTemplate,
+        };
+      },
+      renderForCount: (
+        episode: EpisodeTextsAsRead,
+        incidentCount: number,
+      ): EpisodeTemplatedTexts => {
+        return this.getTextsForCount(episode, incidentCount);
+      },
+      writeIfUnchanged: async (input: {
+        texts: EpisodeTemplatedTexts;
+        expectedCount: number;
+        expectedTemplates: EpisodeTemplateGuard;
+      }): Promise<boolean> => {
+        return await this.compareAndSetColumnsByIdWithoutHooks({
+          id: episodeId,
+          data: input.texts,
+          expectedData: {
+            incidentCount: input.expectedCount,
+            ...input.expectedTemplates,
+          },
+        });
+      },
+    });
+
+    if (!isWritten) {
+      return;
+    }
+
+    /*
+     * The episode on-call rules read its title and description, as an
+     * update of them starts its waiting runs (onUpdateSuccess). Starting a
+     * page must not fail the refresh.
+     */
+    try {
+      await WaitingRunsOnRecordChange.startForIncidentEpisode(episodeId);
+    } catch (waitingRunsError) {
+      logger.error(
+        `Starting waiting on-call runs failed in IncidentEpisodeService.syncTextsToIncidentCount: ${waitingRunsError}`,
+        {
+          episodeId: episodeId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
    * The title and description an episode written from a template has at a
    * count of its incidents - the title named as the grouping engine names
    * an episode whose title template comes out empty, and held to the length
@@ -3064,10 +3503,13 @@ export class Service extends ProjectReferencesService<Model> {
    * Only those it has a template for.
    */
   private getTextsForCount(
-    episode: Model | null,
+    episode: Pick<
+      EpisodeTextsAsRead,
+      "titleTemplate" | "descriptionTemplate"
+    > | null,
     incidentCount: number,
-  ): { title?: string; description?: string } {
-    const texts: { title?: string; description?: string } = {};
+  ): EpisodeTemplatedTexts {
+    const texts: EpisodeTemplatedTexts = {};
 
     if (episode?.titleTemplate) {
       texts.title = fitEpisodeTitle(

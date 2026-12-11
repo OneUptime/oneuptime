@@ -332,7 +332,7 @@ export class Service extends DatabaseService<Model> {
               projectId: projectId,
               currentIncidentStateId: QueryHelper.any(incidentStateIds),
             },
-            limit: 1,
+            upTo: 1,
             props: {
               isRoot: true,
             },
@@ -344,7 +344,7 @@ export class Service extends DatabaseService<Model> {
               projectId: projectId,
               currentAlertStateId: QueryHelper.any(alertStateIds),
             },
-            limit: 1,
+            upTo: 1,
             props: {
               isRoot: true,
             },

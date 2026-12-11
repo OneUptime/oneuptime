@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69673,
-    "untranslated": 7114
+    "keys": 69672,
+    "untranslated": 7113
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -118,6 +118,7 @@
     "OK",
     "OR",
     "OS",
+    "OS: {{value}}",
     "OSD",
     "OnCallDutyPolicy",
     "OneFS",
@@ -147,6 +148,7 @@
     "Proxmox ID",
     "Purity CLI",
     "Qtree",
+    "RAM: {{value}}",
     "REST API URL",
     "RTT",
     "RX",

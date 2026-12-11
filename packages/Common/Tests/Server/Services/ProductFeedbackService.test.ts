@@ -539,6 +539,31 @@ describe("asking a question", () => {
     );
     expect(incidentCount).not.toHaveBeenCalled();
   });
+
+  test("caps open incident and alert existence checks with upTo: 1 instead of scanning every open row (#11923)", async () => {
+    expect(await ProductFeedbackService.isProjectInIncident(PROJECT_ID)).toBe(
+      false,
+    );
+
+    expect(incidentCount).toHaveBeenCalledTimes(1);
+    expect(alertCount).toHaveBeenCalledTimes(1);
+
+    const incidentCall: { upTo?: number | undefined; limit?: unknown } =
+      incidentCount.mock.calls[0]![0] as {
+        upTo?: number | undefined;
+        limit?: unknown;
+      };
+    const alertCall: { upTo?: number | undefined; limit?: unknown } = alertCount
+      .mock.calls[0]![0] as {
+      upTo?: number | undefined;
+      limit?: unknown;
+    };
+
+    expect(incidentCall.upTo).toBe(1);
+    expect(incidentCall.limit).toBeUndefined();
+    expect(alertCall.upTo).toBe(1);
+    expect(alertCall.limit).toBeUndefined();
+  });
 });
 
 describe("keeping an answer", () => {

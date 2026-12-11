@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab Selvstændig hurtigstart
 ```bash
@@ -69,7 +69,7 @@ Se, om den kører, og læs, hvorfor den stoppede:
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse indeholder logs, metrikker, traces og monitorresultater. Så længe d
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey indeholder køerne til baggrundsjob og liveopdateringerne. Så længe den
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime sender skrivebeskyttede forespørgsler til en læsekopi, og læsekopie
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 Start læsekopien, eller ret dens adresse, og kør derefter `npm start`. For at holde op med at bruge den skal du tømme `DATABASE_READ_REPLICA_HOST` og køre `npm start`.
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Sæt `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, læg den CA, der signerede PostgreSQL's certifikat, i `DATABASE_SSL_CA`, medmindre en offentlig CA gjorde det, og kør `npm start`. Når certifikatet ikke godkendes, forbinder OneUptime ikke, og appens log siger hvorfor:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 Se, hvad appen får fra dine værdier:
@@ -548,7 +548,7 @@ Valkey kunne ikke skrive til sin disk. Indtil den kan, kan den afvise hver skriv
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ At bevare jobbene har en pris: Valkey skriver hver ændring til disken i en appe
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 For at bevare jobbene i køen gennem en genstart sætter du `VALKEY_APPEND_ONLY=yes` i `config.env` og kører derefter `npm start`. Valkey genstarter én gang for at slå det til, og den genstart bevarer ikke det, den holdt.
@@ -607,7 +607,7 @@ ClickHouse afviser indsættelser, så OneUptime holder telemetri tilbage, og den
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 Frigør diskplads, sænk derefter `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` i `config.env`, så færre indsættelser kører på én gang, og kør `npm start`.
@@ -706,7 +706,7 @@ Hver opgradering synkroniserer ClickHouses tabeller med udgivelsens modeller. Sy
 OneUptime synkroniserer skemaet, når den starter. Læs, hvad synkroniseringen loggede, og kolonnens type i ClickHouse:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime afviser telemetri, den ikke kan følge med i, og beder afsenderne om a
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 For alle projekter: giv Valkey mere hukommelse med `VALKEY_MAX_MEMORY` i `config.env`, og find derefter ud af, hvorfor køen rummer så meget: workers, der er bagud, eller ClickHouse, der afviser det, de gemmer. For ét projekt: sæt dets budgetter på dets side **Indtagelsesbudgetter**, eller hæv `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` i `config.env`. Kør derefter `npm start`.
@@ -809,7 +809,7 @@ Sonden kan ikke selv sende ICMP-ping, så ping-monitorer falder tilbage til en a
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 OneUptimes sonder `probe-1` og `probe-2` får `NET_RAW`. En sonde, du selv kører: tilføj `--cap-add NET_RAW` til dens `docker run` eller `cap_add: [NET_RAW]` til dens Compose-service.
@@ -828,7 +828,7 @@ Sonden kan ikke køre syntetiske browsertjek pålideligt: Chromium mangler, elle
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ Kopier af en sonde har problemer, så deres monitorer bliver tjekket for sent el
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -912,7 +912,7 @@ Sondens log siger, hvornår den mistede sin adgang, hvorfor, og hvornår den nå
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -927,7 +927,7 @@ En global sonde fejlede i de fleste af sine tjek af monitorer, som andre sonder 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -945,7 +945,7 @@ Se, om den kører, og læs, hvorfor den stoppede:
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 Kør derefter `npm start` for at starte den igen. Brug `probe-2` til den anden sonde.
@@ -1120,7 +1120,7 @@ Hver gang OneUptime starter, og i hvert migrate-Job på Kubernetes, anvender den
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 Ret indstillingen i `config.env`, og kør derefter `npm start`: OneUptime kører sine opstartsmigreringer, når den starter.
@@ -1159,7 +1159,7 @@ Enterprise-licensen er udløbet eller ikke gyldig, så Enterprise Editions funkt
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1174,7 +1174,7 @@ Notifikationer gennem en af serverens beskedkanaler, f.eks. WhatsApp eller Teleg
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1277,10 +1277,10 @@ Kørsler af vagtpolitikker kunne ikke startes i den seneste time, så de tilkald
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-Læs også `npm run logs --services=worker`, når `worker`-containerne kører.
+Læs også `npm run logs -- worker`, når `worker`-containerne kører.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1301,7 +1301,7 @@ Raterne tæller kun de begivenheder, serveren modtog. En anmodning, den afviste,
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1369,7 +1369,7 @@ OneUptime siger, når den ikke kunne læse det, den tjekker, i stedet for at kal
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

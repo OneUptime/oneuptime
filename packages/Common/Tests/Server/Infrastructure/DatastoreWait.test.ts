@@ -1,5 +1,7 @@
 import DatastoreWait, {
   BOOT_RETRY_DELAYS_SECONDS,
+  BOOT_TRANSIENT_WARN_ROUNDS,
+  BOOT_TRANSIENT_WARN_WINDOW_MS,
   Datastore,
   DatastoreWaitStatus,
 } from "../../../Server/Infrastructure/DatastoreWait";
@@ -193,6 +195,75 @@ describe("DatastoreWait.connect", () => {
       );
       expect(errors[2]).toMatch(/ Trying again in 20 s\.$/);
       expect(warnings).toEqual([]);
+    });
+
+    test("logs transient startup waits at WARN during the initial grace window, then escalates to ERROR", async () => {
+      let now: number = Date.now();
+      jest.spyOn(Date, "now").mockImplementation(() => {
+        return now;
+      });
+      sleep.mockImplementation(async (ms: number) => {
+        now += ms;
+      });
+
+      const attempt: ReturnType<typeof failing> = failing(5, refused);
+
+      await expect(
+        DatastoreWait.connect({
+          datastore: Datastore.ClickHouse,
+          target: "clickhouse:8123",
+          attempt: attempt.attempt,
+        }),
+      ).resolves.toBe("ok");
+
+      expect(BOOT_TRANSIENT_WARN_ROUNDS).toBe(3);
+      expect(BOOT_TRANSIENT_WARN_WINDOW_MS).toBe(60_000);
+      expect(attempt.calls()).toBe(6);
+      // Rounds 1-3 (t=0s, 5s, 15s) stay at WARN with the doctor-parseable line.
+      expect(warnings).toHaveLength(3);
+      expect(warnings[0]).toBe(
+        "Waiting for ClickHouse at clickhouse:8123: connection refused (ECONNREFUSED). Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port). Trying again in 5 s.",
+      );
+      expect(warnings[1]).toMatch(/ Trying again in 10 s\.$/);
+      expect(warnings[2]).toMatch(/ Trying again in 20 s\.$/);
+      // Rounds 4-5 escalate to ERROR once past BOOT_TRANSIENT_WARN_ROUNDS.
+      expect(errors).toHaveLength(2);
+      expect(errors[0]).toMatch(
+        /^Waiting for ClickHouse at clickhouse:8123: connection refused \(ECONNREFUSED\)\..* Trying again in 30 s\.$/,
+      );
+    });
+
+    test("escalates a transient startup wait to ERROR immediately if the grace time window has elapsed", async () => {
+      let now: number = Date.now();
+      jest.spyOn(Date, "now").mockImplementation(() => {
+        return now;
+      });
+
+      let calls: number = 0;
+
+      await expect(
+        DatastoreWait.connect({
+          datastore: Datastore.Valkey,
+          target: "valkey:6379",
+          attempt: async (): Promise<string> => {
+            calls++;
+            if (calls === 1) {
+              // Simulate a single hung attempt exceeding the 60s grace window.
+              now += BOOT_TRANSIENT_WARN_WINDOW_MS;
+              throw Object.assign(new Error("connect ETIMEDOUT"), {
+                code: "ETIMEDOUT",
+              });
+            }
+            return "ok";
+          },
+        }),
+      ).resolves.toBe("ok");
+
+      expect(warnings).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(
+        /^Waiting for Valkey at valkey:6379: connection timed out \(ETIMEDOUT\)\./,
+      );
     });
 
     test("says what it waits for, and why, while it waits; nothing once connected", async () => {

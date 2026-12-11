@@ -159,7 +159,11 @@ describe("a postmortem note written", () => {
     expect(String(feedItems[0]!["feedInfoInMarkdown"])).toContain(
       `**📘 Postmortem Note updated for [Incident INC-18](${LINK.toString()})**`,
     );
+    // One line and a link to the Postmortem tab, never the note (#13778).
     expect(String(feedItems[0]!["feedInfoInMarkdown"])).toContain(
+      `[View postmortem](${LINK.toString()}/postmortem)`,
+    );
+    expect(String(feedItems[0]!["feedInfoInMarkdown"])).not.toContain(
       "The replica's disk filled up.",
     );
 
@@ -254,6 +258,9 @@ describe("the feed item an editing session leaves", () => {
       `**📘 Postmortem Note updated for [Incident INC-18](${LINK.toString()})**`,
     );
     expect(String(feedItems[0]!["feedInfoInMarkdown"])).toContain(
+      `[View postmortem](${LINK.toString()}/postmortem)`,
+    );
+    expect(String(feedItems[0]!["feedInfoInMarkdown"])).not.toContain(
       "Written together.",
     );
   });
@@ -275,7 +282,7 @@ describe("the feed item an editing session leaves", () => {
       `**📘 Postmortem Note cleared for [Incident #7](${LINK.toString()})**`,
     );
     expect(String(feedItems[0]!["feedInfoInMarkdown"])).toContain(
-      "_No postmortem note provided._",
+      `The postmortem has no note now. [View postmortem](${LINK.toString()}/postmortem)`,
     );
     expect(feedItems[0]!["userId"]).toBeUndefined();
   });

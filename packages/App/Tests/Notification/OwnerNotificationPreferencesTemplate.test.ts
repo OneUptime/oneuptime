@@ -201,6 +201,7 @@ describe("owner notification preferences footer", () => {
     EmailTemplateType.PasswordChanged,
     EmailTemplateType.Invoice,
     EmailTemplateType.ProjectSubscriptionOverdue,
+    EmailTemplateType.TelemetrySpendAlert,
     EmailTemplateType.SubscriberIncidentCreated,
     EmailTemplateType.SubscribedToStatusPage,
     EmailTemplateType.ConfirmStatusPageSubscription,

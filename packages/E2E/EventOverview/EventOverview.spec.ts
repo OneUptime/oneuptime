@@ -9,7 +9,13 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  firstLineOf,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import {
   NO_BREAK_SPACE,
   withSpacesShown,
@@ -319,8 +325,13 @@ const ALERT_PAGE: EventPage = {
   readyTexts: [
     "Alert #311 Created:",
     "Payments on-call",
-    // Its monitor and its one service.
-    "2 resources",
+    /*
+     * Affected Resources' one section, its one service: the monitor that
+     * raised the alert is named in its header, and the card lists it only
+     * when nothing else is linked (#13644). One section counts its own
+     * items, so the card adds up no total.
+     */
+    "Services 1",
     // The Measurements card, which reads its own rows.
     "Time to resolve",
   ],
@@ -6351,14 +6362,13 @@ test.describe("one AI card: the investigation and the conversation", () => {
       page: Page;
     }) => {
       const section: Locator = await openConversation(page, "thread=crowded");
-      const marks: Array<Box> = [];
-
-      for (const mark of await section
-        .getByLabel("6 people have asked in this conversation")
-        .locator(":scope > div > div")
-        .all()) {
-        marks.push(await documentBox(mark));
-      }
+      const marks: Array<Box> = await documentBoxes(
+        page,
+        await section
+          .getByLabel("6 people have asked in this conversation")
+          .locator(":scope > div > div")
+          .all(),
+      );
 
       expect(marks).toHaveLength(4);
       for (let index: number = 1; index < marks.length; index++) {
@@ -9589,28 +9599,69 @@ interface HeroButtonLook {
   isCut: boolean;
 }
 
-async function heroButtonLooks(page: Page): Promise<Array<HeroButtonLook>> {
-  return heroActionsGroup(page)
-    .getByRole("button")
-    .evaluateAll((buttons: Array<Element>): Array<HeroButtonLook> => {
-      return buttons.map((button: Element): HeroButtonLook => {
-        const rect: DOMRect = button.getBoundingClientRect();
-        const label: Element | null = button.querySelector("span.truncate");
+async function heroHeaderAndButtons(page: Page): Promise<{
+  header: Box;
+  looks: Array<HeroButtonLook>;
+}> {
+  const heroHandle: ElementHandle<Element> = (await hero(
+    page,
+  ).elementHandle()) as ElementHandle<Element>;
+  const buttonHandles: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const button of await heroActionsGroup(page)
+      .getByRole("button")
+      .all()) {
+      buttonHandles.push(
+        (await button.elementHandle()) as ElementHandle<Element>,
+      );
+    }
+
+    return await page.evaluate(
+      ([headerElement, buttons]: [Element, Array<Element>]): {
+        header: Box;
+        looks: Array<HeroButtonLook>;
+      } => {
+        const headerRect: DOMRect = headerElement.getBoundingClientRect();
         return {
-          label:
-            (button.textContent || "").trim() ||
-            button.getAttribute("aria-label") ||
-            "",
-          box: {
-            x: rect.left + window.scrollX,
-            y: rect.top + window.scrollY,
-            width: rect.width,
-            height: rect.height,
+          header: {
+            x: headerRect.left + window.scrollX,
+            y: headerRect.top + window.scrollY,
+            width: headerRect.width,
+            height: headerRect.height,
           },
-          isCut: label ? label.scrollWidth > label.clientWidth + 1 : false,
+          looks: buttons.map((button: Element): HeroButtonLook => {
+            const rect: DOMRect = button.getBoundingClientRect();
+            const label: Element | null = button.querySelector("span.truncate");
+            return {
+              label:
+                (button.textContent || "").trim() ||
+                button.getAttribute("aria-label") ||
+                "",
+              box: {
+                x: rect.left + window.scrollX,
+                y: rect.top + window.scrollY,
+                width: rect.width,
+                height: rect.height,
+              },
+              isCut: label ? label.scrollWidth > label.clientWidth + 1 : false,
+            };
+          }),
         };
-      });
-    });
+      },
+      [heroHandle, buttonHandles] as [
+        ElementHandle<Element>,
+        Array<ElementHandle<Element>>,
+      ],
+    );
+  } finally {
+    await Promise.all([
+      heroHandle.dispose(),
+      ...buttonHandles.map((handle: ElementHandle<Element>): Promise<void> => {
+        return handle.dispose();
+      }),
+    ]);
+  }
 }
 
 /*
@@ -9618,8 +9669,7 @@ async function heroButtonLooks(page: Page): Promise<Array<HeroButtonLook>> {
  * the others, its words whole.
  */
 async function expectHeroButtonsWhole(page: Page, at: string): Promise<void> {
-  const header: Box = await documentBox(hero(page));
-  const looks: Array<HeroButtonLook> = await heroButtonLooks(page);
+  const { header, looks } = await heroHeaderAndButtons(page);
 
   expect(looks.length, `${at}: buttons`).toBeGreaterThan(0);
   for (const look of looks) {
@@ -9728,22 +9778,34 @@ async function expectNoticeTidy(page: Page, at: string): Promise<void> {
     return;
   }
 
-  const bandBox: Box = await documentBox(band);
-  const controls: Array<NoticeControlLook> = await band
-    .locator("button, a")
-    .evaluateAll((elements: Array<Element>): Array<NoticeControlLook> => {
-      return elements.map((element: Element): NoticeControlLook => {
-        const rect: DOMRect = element.getBoundingClientRect();
-        return {
-          label: (element.textContent || "").trim(),
-          left: rect.left + window.scrollX,
-          right: rect.right + window.scrollX,
-          top: rect.top + window.scrollY,
-          bottom: rect.bottom + window.scrollY,
-          isCut: element.scrollWidth > element.clientWidth + 1,
-        };
-      });
-    });
+  const { bandBox, controls } = await band.evaluate(
+    (
+      bandElement: Element,
+    ): { bandBox: Box; controls: Array<NoticeControlLook> } => {
+      const bandRect: DOMRect = bandElement.getBoundingClientRect();
+      return {
+        bandBox: {
+          x: bandRect.left + window.scrollX,
+          y: bandRect.top + window.scrollY,
+          width: bandRect.width,
+          height: bandRect.height,
+        },
+        controls: Array.from(bandElement.querySelectorAll("button, a")).map(
+          (element: Element): NoticeControlLook => {
+            const rect: DOMRect = element.getBoundingClientRect();
+            return {
+              label: (element.textContent || "").trim(),
+              left: rect.left + window.scrollX,
+              right: rect.right + window.scrollX,
+              top: rect.top + window.scrollY,
+              bottom: rect.bottom + window.scrollY,
+              isCut: element.scrollWidth > element.clientWidth + 1,
+            };
+          },
+        ),
+      };
+    },
+  );
 
   for (const control of controls) {
     expect({ at, control: control.label, cut: control.isCut }).toEqual({
@@ -10022,24 +10084,26 @@ test.describe("the header's top row, by its own width", () => {
         ).toEqual(labels);
 
         // Every row ends at the end of the actions.
-        const actions: Box = await documentBox(heroActions(page));
-        for (const row of rows) {
-          const last: Box = await documentBox(
-            heroActionButton(page, row[row.length - 1]!),
-          );
+        const [actions, ...rowLastBoxes] = await documentBoxes(page, [
+          heroActions(page),
+          ...rows.map((row: Array<string>): Locator => {
+            return heroActionButton(page, row[row.length - 1]!);
+          }),
+        ]);
+        for (let rowIndex: number = 0; rowIndex < rows.length; rowIndex++) {
+          const row: Array<string> = rows[rowIndex]!;
+          const last: Box = rowLastBoxes[rowIndex]!;
           expect(
-            Math.abs(last.x + last.width - (actions.x + actions.width)),
+            Math.abs(last.x + last.width - (actions!.x + actions!.width)),
             `row "${row.join(", ")}" is right-aligned`,
           ).toBeLessThanOrEqual(1);
         }
 
         if (width === 390 && rows[rows.length - 1]!.length === 1) {
           // On a phone a button alone on its row fills it.
-          const lastBox: Box = await documentBox(
-            heroActionButton(page, rows[rows.length - 1]![0]!),
-          );
-          expect(Math.abs(lastBox.x - actions.x)).toBeLessThanOrEqual(1);
-          expect(Math.abs(lastBox.width - actions.width)).toBeLessThanOrEqual(
+          const lastBox: Box = rowLastBoxes[rows.length - 1]!;
+          expect(Math.abs(lastBox.x - actions!.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(lastBox.width - actions!.width)).toBeLessThanOrEqual(
             1,
           );
         }
@@ -11020,30 +11084,32 @@ test.describe("the header, by its own width", () => {
       ).toBeVisible();
       await waitForProductionFont(page);
 
-      const duration: { label: number; value: number; height: number } =
-        await factTextTops(hero(page).getByTestId("event-header-duration"));
       const commander: Locator = commanderFact(page);
-      const tops: { label: number; value: number; height: number } =
-        await factTextTops(commander);
-      const labels: Array<{ height: number; bottom: number }> = await hero(page)
-        .getByTestId("event-status-facts")
-        .locator("dt")
-        .evaluateAll(
-          (
-            elements: Array<Element>,
-          ): Array<{ height: number; bottom: number }> => {
-            return elements.slice(0, 2).map((element: Element) => {
-              const box: DOMRect = element.getBoundingClientRect();
-              return { height: box.height, bottom: box.bottom };
-            });
-          },
-        );
+      const [duration, tops] = (await factTextTopsInOneFrame([
+        hero(page).getByTestId("event-header-duration"),
+        commander,
+      ])) as [
+        {
+          label: number;
+          value: number;
+          height: number;
+          labelHeight: number;
+          labelBottom: number;
+        },
+        {
+          label: number;
+          value: number;
+          height: number;
+          labelHeight: number;
+          labelBottom: number;
+        },
+      ];
 
       // The commander's label takes two lines; how long's, one.
-      expect(labels[1]!.height).toBeGreaterThan(labels[0]!.height + 8);
+      expect(tops.labelHeight).toBeGreaterThan(duration.labelHeight + 8);
       // Each label right above its value, at the foot of the shared row.
       expect(
-        Math.abs(labels[0]!.bottom - labels[1]!.bottom),
+        Math.abs(duration.labelBottom - tops.labelBottom),
       ).toBeLessThanOrEqual(0.5);
       // And the values on one line.
       expect(
@@ -11288,8 +11354,12 @@ test.describe("alert affected resources", () => {
    * An alert names its monitor under Resources Affected in its "created"
    * feed item. The Affected Resources card used to hide monitors, so an
    * alert raised on one read "No resources affected." beside that feed item.
+   * Since #13644 the card lists that monitor only when nothing else is
+   * linked (EventOverviewPages' unit tests hold an alert on a monitor alone
+   * to listing it): an alert about a service lists the service, and its
+   * header names the monitor, so the page never names it twice.
    */
-  test("the card lists the monitor the alert was raised on beside its service", async ({
+  test("the card lists the service the alert is about, and the header the monitor it was raised on", async ({
     page,
   }: {
     page: Page;
@@ -11298,16 +11368,23 @@ test.describe("alert affected resources", () => {
 
     const resources: Locator = card(page, "Affected Resources");
     await expect(
-      resources.getByText("Monitors", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      resources.getByText("Payment webhook error rate", { exact: true }),
+      resources.getByText("Services", { exact: true }),
     ).toBeVisible();
     await expect(
       resources.getByText("payments-webhooks", { exact: true }),
     ).toBeVisible();
-    await expect(resources.getByText("across 2 categories")).toBeVisible();
+    await expect(resources.getByText("Monitors", { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      resources.getByText("Payment webhook error rate", { exact: true }),
+    ).toHaveCount(0);
     await expect(resources.getByText("No resources affected.")).toHaveCount(0);
+
+    expect(await heroFacts(hero(page))).toContainEqual({
+      label: "Monitor",
+      value: "Payment webhook error rate",
+    });
   });
 });
 
@@ -11327,7 +11404,8 @@ test.describe("alert affected resources", () => {
 interface ResourcesCase {
   eventPage: EventPage;
   headings: ReadonlyArray<string>;
-  summary: string;
+  // Null where one section counts its own items: the card adds up no total.
+  summary: string | null;
   rows: number;
 }
 
@@ -11339,10 +11417,15 @@ const RESOURCES_CASES: ReadonlyArray<ResourcesCase> = [
     rows: 4,
   },
   {
+    /*
+     * Its service alone: the monitor that raised the alert is listed only
+     * when nothing else is linked, so an alert about one service does not
+     * name it twice (#13644).
+     */
     eventPage: ALERT_PAGE,
-    headings: ["Monitors 1", "Services 1"],
-    summary: "2 resources across 2 categories",
-    rows: 2,
+    headings: ["Services 1"],
+    summary: null,
+    rows: 1,
   },
   {
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
@@ -11447,33 +11530,6 @@ async function nestedCardChrome(root: Locator): Promise<Array<string>> {
   });
 }
 
-// Where the text of an element ends, not the (block-wide) element itself.
-async function textRight(locator: Locator): Promise<number> {
-  return locator.evaluate((element: Element): number => {
-    const walker: TreeWalker = document.createTreeWalker(
-      element,
-      NodeFilter.SHOW_TEXT,
-    );
-    let right: number = 0;
-
-    for (
-      let node: Node | null = walker.nextNode();
-      node;
-      node = walker.nextNode()
-    ) {
-      if (!(node.textContent || "").trim()) {
-        continue;
-      }
-
-      const range: Range = document.createRange();
-      range.selectNodeContents(node);
-      right = Math.max(right, range.getBoundingClientRect().right);
-    }
-
-    return right + window.scrollX;
-  });
-}
-
 async function computed(
   locator: Locator,
   property: string,
@@ -11516,10 +11572,15 @@ test.describe("affected resources card", () => {
       await page.mouse.move(0, 0);
 
       const resources: Locator = resourcesCard(page);
+      const summary: Locator = resources.getByTestId(
+        "affected-resources-summary",
+      );
       expect(await resourceHeadings(page)).toEqual(resourcesCase.headings);
-      await expect(
-        resources.getByTestId("affected-resources-summary"),
-      ).toHaveText(resourcesCase.summary);
+      if (resourcesCase.summary === null) {
+        await expect(summary).toHaveCount(0);
+      } else {
+        await expect(summary).toHaveText(resourcesCase.summary);
+      }
       await expect(resourceRows(page)).toHaveCount(resourcesCase.rows);
 
       // Nothing inside the card is boxed: no shadow, border or white fill.
@@ -11544,8 +11605,15 @@ test.describe("affected resources card", () => {
         surfaceBox.x + surfaceBox.width - (gridBox.x + gridBox.width);
       expect(Math.abs(leftInset - rightInset)).toBeLessThanOrEqual(1);
 
-      // Hovering the body washes nothing between it and the card in grey.
-      await resources.getByTestId("affected-resources-summary").hover();
+      /*
+       * Hovering the body washes nothing between it and the card in grey:
+       * over its total, or the one section's heading where it has none.
+       */
+      await (
+        resourcesCase.summary === null
+          ? resources.getByRole("heading", { level: 3 }).first()
+          : summary
+      ).hover();
       expect(
         await resourcesBody(page).evaluate(
           (element: Element): Array<string> => {
@@ -11571,12 +11639,13 @@ test.describe("affected resources card", () => {
       const sections: Locator = resourceSections(page);
       await expect(sections).toHaveCount(resourcesCase.headings.length);
       expect(await computed(sections.nth(0), "border-top-width")).toBe("0px");
-      expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
-      expect(await computed(sections.nth(1), "border-top-color")).toBe(
-        "rgb(243, 244, 246)",
-      );
-      for (const index of [0, 1]) {
-        const section: Locator = sections.nth(index);
+      if (resourcesCase.headings.length > 1) {
+        expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
+        expect(await computed(sections.nth(1), "border-top-color")).toBe(
+          "rgb(243, 244, 246)",
+        );
+      }
+      for (const section of await sections.all()) {
         expect(await computed(section, "background-color")).toBe(
           "rgba(0, 0, 0, 0)",
         );
@@ -11650,12 +11719,14 @@ test.describe("affected resources card", () => {
       row: Locator,
     ): Promise<void> => {
       await row.scrollIntoViewIfNeeded();
-      const rowBox: Box = await documentBox(row);
-      const nameEnds: number = await textRight(row);
+      const [rowBox, nameBox] = (await wordBoxesInOneFrame([
+        row,
+        wordsOf(row),
+      ])) as [FrameBox, FrameBox];
       const x: number = rowBox.width - 4;
 
       // The point clicked is past the end of the name.
-      expect(rowBox.x + x).toBeGreaterThan(nameEnds + 8);
+      expect(rowBox.x + x).toBeGreaterThan(nameBox.x + nameBox.width + 8);
       await row.click({ position: { x, y: rowBox.height / 2 } });
     };
 
@@ -11902,11 +11973,14 @@ test.describe("affected resources card", () => {
     await expect(resourceRows(page)).toHaveCount(13);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const cardBox: Box = await documentBox(resources);
-    for (const row of await resourceRows(page).all()) {
-      const rowBox: Box = await documentBox(row);
+    const rows: Array<Locator> = await resourceRows(page).all();
+    const [cardBox, ...rowBoxes] = await documentBoxes(page, [
+      resources,
+      ...rows,
+    ]);
+    for (const rowBox of rowBoxes) {
       expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
-        cardBox.x + cardBox.width,
+        cardBox!.x + cardBox!.width,
       );
     }
     // The long name is cut with an ellipsis rather than widening the card.
@@ -13127,21 +13201,20 @@ test.describe("responsive", () => {
       }),
       "the tab draws the short label",
     ).toBe('"Evidence"');
-    const shortLabelBox: Box = await documentBox(shortLabel);
+    const [shortLabelBox, fullLabelBox, evidenceBox, activityBox] =
+      (await documentBoxes(page, [
+        shortLabel,
+        evidenceTab.getByText("Evidence checked", { exact: true }),
+        evidenceTab,
+        activityTab,
+      ])) as [Box, Box, Box, Box];
     expect(shortLabelBox.width, "the short label takes room").toBeGreaterThan(
       0,
-    );
-    const fullLabelBox: Box = await documentBox(
-      evidenceTab.getByText("Evidence checked", { exact: true }),
     );
     expect(
       Math.max(fullLabelBox.width, fullLabelBox.height),
       "the whole name is for screen readers only",
     ).toBeLessThanOrEqual(1);
-    const [evidenceBox, activityBox] = (await documentBoxes(page, [
-      evidenceTab,
-      activityTab,
-    ])) as [Box, Box];
     expect(
       Math.abs(evidenceBox.y - activityBox.y),
       "tabs share a row",
@@ -13277,15 +13350,31 @@ test.describe("responsive", () => {
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await openReady(page, eventPage);
-      const feed: Box = await documentBox(card(page, eventPage.feed));
-      for (const heading of eventPage.rightColumn) {
-        const rightCard: Locator = card(page, heading);
-        const box: Box = await documentBox(rightCard);
+      const rightCards: Array<Locator> = eventPage.rightColumn.map(
+        (heading: string): Locator => {
+          return card(page, heading);
+        },
+      );
+      const rightTitles: Array<Locator> = rightCards.map(
+        (rightCard: Locator): Locator => {
+          return rightCard.getByRole("heading", { level: 2 });
+        },
+      );
+      const [feed, ...rightBoxes] = await documentBoxes(page, [
+        card(page, eventPage.feed),
+        ...rightCards,
+        ...rightTitles,
+      ]);
+      for (
+        let index: number = 0;
+        index < eventPage.rightColumn.length;
+        index++
+      ) {
+        const heading: string = eventPage.rightColumn[index]!;
+        const box: Box = rightBoxes[index]!;
+        const title: Box = rightBoxes[eventPage.rightColumn.length + index]!;
         expect(box.x, `${heading} is a column`).toBeGreaterThanOrEqual(
-          feed.x + feed.width,
-        );
-        const title: Box = await documentBox(
-          rightCard.getByRole("heading", { level: 2 }),
+          feed!.x + feed!.width,
         );
         expect(title.width, `${heading} title width`).toBeGreaterThan(120);
       }
@@ -16882,64 +16971,20 @@ async function firstLineAndBoxes(
   locator: Locator,
   others: Array<Locator>,
 ): Promise<Array<Box>> {
-  const elements: Array<ElementHandle<Element>> = [];
+  const [documentRoot, ...drawn] = await wordBoxesInOneFrame([
+    locator.page().locator("html"),
+    firstLineOf(locator),
+    ...others,
+  ]);
 
-  try {
-    for (const other of others) {
-      elements.push((await other.elementHandle()) as ElementHandle<Element>);
-    }
-
-    return await locator.evaluate(
-      (element: Element, nodes: Array<Element>): Array<Box> => {
-        const inDocument: (rect: DOMRect) => Box = (rect: DOMRect): Box => {
-          return {
-            x: rect.left + window.scrollX,
-            y: rect.top + window.scrollY,
-            width: rect.width,
-            height: rect.height,
-          };
-        };
-        const walker: TreeWalker = document.createTreeWalker(
-          element,
-          NodeFilter.SHOW_TEXT,
-        );
-        let node: Node | null = walker.nextNode();
-
-        while (
-          node &&
-          ((node.parentElement && node.parentElement.closest(".sr-only")) ||
-            !(node.textContent || "").trim())
-        ) {
-          node = walker.nextNode();
-        }
-
-        const text: string = node!.textContent || "";
-        let offset: number = 0;
-
-        while (offset < text.length && text.charAt(offset).trim() === "") {
-          offset++;
-        }
-
-        const range: Range = document.createRange();
-        range.setStart(node!, offset);
-        range.setEnd(node!, offset + 1);
-
-        return [
-          inDocument(range.getBoundingClientRect()),
-          ...nodes.map((other: Element): Box => {
-            return inDocument(other.getBoundingClientRect());
-          }),
-        ];
-      },
-      elements,
-    );
-  } finally {
-    await Promise.all(
-      elements.map((other: ElementHandle<Element>): Promise<void> => {
-        return other.dispose();
-      }),
-    );
-  }
+  return drawn.map((box: FrameBox): Box => {
+    return {
+      x: box.x - documentRoot!.x,
+      y: box.y - documentRoot!.y,
+      width: box.width,
+      height: box.height,
+    };
+  });
 }
 
 function centreOf(box: Box): number {
@@ -17942,7 +17987,8 @@ test.describe("an incident call's transcript (?calls=)", () => {
       }),
     ).toEqual([".vtt", ".srt", ".txt"]);
     expect(inHint).toHaveLength(1);
-    expectDotsFirst([...inDropZone, ...inHint]);
+    expectDotsFirst(inDropZone);
+    expectDotsFirst(inHint);
     // The limit, a value of the sentence, in Persian digits.
     await expect(dropZone).toContainText("۵ MB");
 
@@ -18880,37 +18926,85 @@ async function expectEmptyPlace(action: Locator): Promise<void> {
  * Where a fact's label and its first name sit: the tops of their text, and
  * the fact's own height.
  */
-async function factTextTops(
-  fact: Locator,
-): Promise<{ label: number; value: number; height: number }> {
-  return fact.evaluate(
-    (
-      valueElement: Element,
-    ): { label: number; value: number; height: number } => {
-      const item: Element = valueElement.closest("dd")!.parentElement!;
-      const textTop: (root: Element) => number = (root: Element): number => {
-        const walker: TreeWalker = document.createTreeWalker(
-          root,
-          NodeFilter.SHOW_TEXT,
+async function factTextTopsInOneFrame(facts: Array<Locator>): Promise<
+  Array<{
+    label: number;
+    value: number;
+    height: number;
+    labelHeight: number;
+    labelBottom: number;
+  }>
+> {
+  if (facts.length === 0) {
+    return [];
+  }
+
+  const handles: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const fact of facts) {
+      handles.push((await fact.elementHandle()) as ElementHandle<Element>);
+    }
+
+    return await facts[0]!.page().evaluate(
+      (
+        valueElements: Array<Element>,
+      ): Array<{
+        label: number;
+        value: number;
+        height: number;
+        labelHeight: number;
+        labelBottom: number;
+      }> => {
+        const textTop: (root: Element) => number = (root: Element): number => {
+          const walker: TreeWalker = document.createTreeWalker(
+            root,
+            NodeFilter.SHOW_TEXT,
+          );
+          let node: Node | null = walker.nextNode();
+          while (node && !(node.textContent || "").trim()) {
+            node = walker.nextNode();
+          }
+          const range: Range = document.createRange();
+          range.selectNodeContents(node!);
+          return range.getBoundingClientRect().top;
+        };
+
+        return valueElements.map(
+          (
+            valueElement: Element,
+          ): {
+            label: number;
+            value: number;
+            height: number;
+            labelHeight: number;
+            labelBottom: number;
+          } => {
+            const item: Element = valueElement.closest("dd")!.parentElement!;
+            const dt: Element = item.querySelector("dt")!;
+            const dtRect: DOMRect = dt.getBoundingClientRect();
+            const name: Element =
+              valueElement.querySelector("[data-testid='event-person-name']") ||
+              valueElement;
+            return {
+              label: textTop(dt),
+              value: textTop(name),
+              height: item.getBoundingClientRect().height,
+              labelHeight: dtRect.height,
+              labelBottom: dtRect.bottom,
+            };
+          },
         );
-        let node: Node | null = walker.nextNode();
-        while (node && !(node.textContent || "").trim()) {
-          node = walker.nextNode();
-        }
-        const range: Range = document.createRange();
-        range.selectNodeContents(node!);
-        return range.getBoundingClientRect().top;
-      };
-      const name: Element =
-        valueElement.querySelector("[data-testid='event-person-name']") ||
-        valueElement;
-      return {
-        label: textTop(item.querySelector("dt")!),
-        value: textTop(name),
-        height: item.getBoundingClientRect().height,
-      };
-    },
-  );
+      },
+      handles,
+    );
+  } finally {
+    await Promise.all(
+      handles.map((handle: ElementHandle<Element>): Promise<void> => {
+        return handle.dispose();
+      }),
+    );
+  }
 }
 
 function commanderFact(page: Page): Locator {
@@ -19398,18 +19492,19 @@ test.describe("at a glance: who is on it", () => {
       await waitForProductionFont(page);
 
       // How long: a fact of words, first in the same row.
-      const words: { label: number; value: number; height: number } =
-        await factTextTops(hero(page).getByTestId("event-header-duration"));
+      const [words, ...otherFactTops] = await factTextTopsInOneFrame([
+        hero(page).getByTestId("event-header-duration"),
+        commanderFact(page),
+        ownersFact(page),
+      ]);
 
-      for (const fact of [commanderFact(page), ownersFact(page)]) {
-        const tops: { label: number; value: number; height: number } =
-          await factTextTops(fact);
+      for (const tops of otherFactTops) {
         expect(
-          Math.abs(tops.label - words.label),
+          Math.abs(tops.label - words!.label),
           `${query}: the labels share a line`,
         ).toBeLessThanOrEqual(0.5);
         expect(
-          Math.abs(tops.value - words.value),
+          Math.abs(tops.value - words!.value),
           `${query}: the name is level with the words beside it`,
         ).toBeLessThanOrEqual(0.5);
       }
@@ -20505,11 +20600,21 @@ test.describe("at a glance: layout", () => {
       const whatHappened: Locator = whatHappenedCard(page);
       await expectAbove(hero(page), statBar, "header before stat bar");
       await expectAbove(statBar, whatHappened, "stat bar before What happened");
-      const top: Box = await documentBox(whatHappened);
-      for (const heading of [eventPage.feed, ...eventPage.rightColumn]) {
-        const box: Box = await documentBox(card(page, heading));
+      const headings: Array<string> = [
+        eventPage.feed,
+        ...eventPage.rightColumn,
+      ];
+      const [top, ...cardBoxes] = await documentBoxes(page, [
+        whatHappened,
+        ...headings.map((heading: string): Locator => {
+          return card(page, heading);
+        }),
+      ]);
+      for (let index: number = 0; index < headings.length; index++) {
+        const heading: string = headings[index]!;
+        const box: Box = cardBoxes[index]!;
         expect(box.y, `${heading} is not above What happened`).toBeGreaterThan(
-          top.y - 1,
+          top!.y - 1,
         );
       }
 
@@ -22942,24 +23047,27 @@ test.describe("a busy incident's fixes on the Remediation step read as lines (?f
       await openManyFixes(page, theme === "dark" ? "theme=dark" : "");
 
       const body: Locator = page.getByTestId("ai-card-step-remediation-body");
-      const bodyBox: Box = await documentBox(body);
       const approve: Locator = fixOnStep(page, CLUSTER_FIX_TITLE).getByTestId(
         "remediation-approve-button",
       );
-      const approveBox: Box = await documentBox(approve);
+      const facts: Array<Locator> = await body
+        .locator("[data-testid^='remediation-'][data-alarming]")
+        .all();
+      const [bodyBox, approveBox, ...factBoxes] = await documentBoxes(page, [
+        body,
+        approve,
+        ...facts,
+      ]);
       // Below md a Button fills its row; on the step it keeps its words' width.
-      expect(approveBox.width).toBeLessThan(bodyBox.width * 0.6);
-      expect(approveBox.x + approveBox.width).toBeLessThanOrEqual(
-        bodyBox.x + bodyBox.width + 1,
+      expect(approveBox!.width).toBeLessThan(bodyBox!.width * 0.6);
+      expect(approveBox!.x + approveBox!.width).toBeLessThanOrEqual(
+        bodyBox!.x + bodyBox!.width + 1,
       );
 
-      for (const fact of await body
-        .locator("[data-testid^='remediation-'][data-alarming]")
-        .all()) {
-        const box: Box = await documentBox(fact);
-        expect(box.x).toBeGreaterThanOrEqual(bodyBox.x - 1);
+      for (const box of factBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(bodyBox!.x - 1);
         expect(box.x + box.width).toBeLessThanOrEqual(
-          bodyBox.x + bodyBox.width + 1,
+          bodyBox!.x + bodyBox!.width + 1,
         );
       }
 
@@ -23259,15 +23367,18 @@ test.describe("a busy incident's fixes, step by step (?fixes=many)", () => {
       });
       const remediation: Locator = remediationStep(page);
 
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-      for (const title of await remediation
+      const titleLocators: Array<Locator> = await remediation
         .getByTestId("remediation-fix-step-title")
-        .all()) {
-        const box: Box = await documentBox(title);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...titleBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...titleLocators,
+      ]);
+      for (const box of titleBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       // Each fix, closed, is a third of a phone's screen at most.
       for (const fix of await remediation
@@ -23885,16 +23996,19 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
       await page.setViewportSize({ width, height: 1000 });
       await openRolledBackFixes(page, theme === "dark" ? "theme=dark" : "");
       await openEveryFix(page);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-
-      for (const transcript of await remediationStep(page)
+      const transcriptLocators: Array<Locator> = await remediationStep(page)
         .getByTestId("remediation-command-transcript")
-        .all()) {
-        const box: Box = await documentBox(transcript);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...transcriptBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...transcriptLocators,
+      ]);
+
+      for (const box of transcriptBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       expect(
         await pillsIn(page.getByTestId("ai-card-step-remediation-body")),
@@ -24492,18 +24606,21 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
         fixStep(fix, "plan").getByTestId("remediation-fix-step-summary"),
       ).toHaveText(NO_FIX_REASON, { timeout: 30000 });
       const details: Locator = await openRoundPlan(fix);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-
-      for (const line of await details
+      const lineLocators: Array<Locator> = await details
         .locator(
           "[data-testid='remediation-round-ruled-out-command'], [data-testid='remediation-round-check-command'], [data-testid='remediation-round-check-error']",
         )
-        .all()) {
-        const box: Box = await documentBox(line);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...lineBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...lineLocators,
+      ]);
+
+      for (const box of lineBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await page.mouse.move(0, 0);
@@ -24536,9 +24653,6 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
         fixStep(fix, "plan").getByTestId("remediation-fix-step-summary"),
       ).toHaveText(MCP_NO_FIX_REASON, { timeout: 30000 });
       const details: Locator = await openRoundPlan(fix);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
       const lines: Array<Locator> = await details
         .locator(
           "[data-testid='remediation-round-check-mcp'], [data-testid='remediation-round-check-why'], [data-testid='remediation-round-check-error']",
@@ -24547,10 +24661,16 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
 
       expect(lines.length).toBe(7);
 
-      for (const line of lines) {
-        const box: Box = await documentBox(line);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+      const [body, ...lineBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...lines,
+      ]);
+
+      for (const box of lineBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await page.mouse.move(0, 0);

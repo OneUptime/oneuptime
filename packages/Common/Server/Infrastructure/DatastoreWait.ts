@@ -47,6 +47,17 @@ export { Datastore };
 // While the App starts: the pause after each failed round, in seconds. The last repeats.
 export const BOOT_RETRY_DELAYS_SECONDS: ReadonlyArray<number> = [5, 10, 20, 30];
 
+/*
+ * While the App starts, transient startup waits (a datastore container still
+ * starting or being recreated) log at WARN for this many rounds and within this
+ * window before escalating to ERROR, so routine container recreations and host
+ * reboots do not page on ERROR logs while persistent outages and
+ * misconfigurations (WRONGPASS, missing DB, TLS, disk full) still log at ERROR
+ * immediately.
+ */
+export const BOOT_TRANSIENT_WARN_ROUNDS: number = 3;
+export const BOOT_TRANSIENT_WARN_WINDOW_MS: number = 60 * 1000;
+
 // Otherwise, and for a failure waiting cannot help: three more rounds, 5 s apart.
 export const BOUNDED_RETRIES: number = 3;
 export const BOUNDED_RETRY_DELAY_SECONDS: number = 5;
@@ -234,10 +245,19 @@ export default class DatastoreWait {
           }
 
           if (this.isWaitingUntilConnected(request.datastore)) {
+            const waitingLine: string = `Waiting for ${name} at ${request.target}: ${cause}.${hint ? ` ${hint}` : ""} Trying again in ${delaySeconds} s.`;
+            const withinTransientGrace: boolean =
+              waitsUntilConnected &&
+              DatastoreFailures.isTransientStartupFailure(failure) &&
+              waitedRounds <= BOOT_TRANSIENT_WARN_ROUNDS &&
+              Date.now() - startedAt < BOOT_TRANSIENT_WARN_WINDOW_MS;
+
             // The line the doctor and diagnose.sh read: see the top of this file.
-            logger.error(
-              `Waiting for ${name} at ${request.target}: ${cause}.${hint ? ` ${hint}` : ""} Trying again in ${delaySeconds} s.`,
-            );
+            if (withinTransientGrace) {
+              logger.warn(waitingLine);
+            } else {
+              logger.error(waitingLine);
+            }
           } else {
             logger.warn(
               `Could not connect to ${name} at ${request.target}: ${cause}. Trying again in ${delaySeconds} s.`,

@@ -83,7 +83,7 @@ Enterprise Edition पर, **Admin Dashboard > OneUptime स्वास्थ�
 
 किसी सर्वर से फिर से क्यू पर काम करवाने के लिए:
 
-- **Docker Compose:** `config.env` में `DISABLE_QUEUE_WORKERS=false` सेट करें, ताकि `app` कंटेनर उन पर काम करे। या `worker` कंटेनर रखें: `config.env` में `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` और `COMPOSE_PROFILES=worker` डालें, ताकि `npm start` और `npm run update` उन्हें बनाए रखें। फिर `npm start` चलाएँ। अगर `worker` कंटेनर चलते हैं, तो `npm run logs --services=worker` से उनका लॉग पढ़ें।
+- **Docker Compose:** `config.env` में `DISABLE_QUEUE_WORKERS=false` सेट करें, ताकि `app` कंटेनर उन पर काम करे। या `worker` कंटेनर रखें: `config.env` में `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` और `COMPOSE_PROFILES=worker` डालें, ताकि `npm start` और `npm run update` उन्हें बनाए रखें। फिर `npm start` चलाएँ। अगर `worker` कंटेनर चलते हैं, तो `npm run logs -- worker` से उनका लॉग पढ़ें।
 - **Kubernetes:** देखें कि वर्कर पॉड कोई जॉब क्यों नहीं लेते:
 
   ```bash
@@ -93,7 +93,7 @@ Enterprise Edition पर, **Admin Dashboard > OneUptime स्वास्थ�
 
   जो पॉड बार-बार रीस्टार्ट होते हैं, उनमें अक्सर मेमोरी कम होती है: `worker.resources` बढ़ाएँ, फिर `helm upgrade` चलाएँ।
 
-जब क्यू वे हों जिन्हें `WORKER_QUEUES=-critical` क्रिटिकल वर्कर के लिए छोड़ता है (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` और `RecordCreatedFollowUp`), तो समाधान इसके बजाय क्रिटिकल वर्कर का नाम लेता है। Docker Compose पर, जाँचें कि `COMPOSE_PROFILES` में `critical-worker` है, `npm start` चलाएँ, और `npm run logs --services=critical-worker` से उनका लॉग पढ़ें: उन क्यू के जॉब वहाँ बताते हैं कि वे क्यों विफल होते हैं। Kubernetes पर, इसी तरह देखें कि `<release>-critical-worker` पॉड कोई जॉब क्यों नहीं लेते, और उनके लॉग में कि उन क्यू के जॉब क्यों विफल होते हैं; जो पॉड बार-बार रीस्टार्ट होते हैं, उनके लिए `criticalWorker.resources` बढ़ाएँ। जब क्रिटिकल वर्कर पीछे रह जाते हैं, तो OneUptime स्वास्थ्य Docker Compose पर `CRITICAL_WORKER_REPLICAS`, और Kubernetes पर `criticalWorker.keda.maxReplicas` या `criticalWorker.replicaCount` का नाम लेता है।
+जब क्यू वे हों जिन्हें `WORKER_QUEUES=-critical` क्रिटिकल वर्कर के लिए छोड़ता है (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` और `RecordCreatedFollowUp`), तो समाधान इसके बजाय क्रिटिकल वर्कर का नाम लेता है। Docker Compose पर, जाँचें कि `COMPOSE_PROFILES` में `critical-worker` है, `npm start` चलाएँ, और `npm run logs -- critical-worker` से उनका लॉग पढ़ें: उन क्यू के जॉब वहाँ बताते हैं कि वे क्यों विफल होते हैं। Kubernetes पर, इसी तरह देखें कि `<release>-critical-worker` पॉड कोई जॉब क्यों नहीं लेते, और उनके लॉग में कि उन क्यू के जॉब क्यों विफल होते हैं; जो पॉड बार-बार रीस्टार्ट होते हैं, उनके लिए `criticalWorker.resources` बढ़ाएँ। जब क्रिटिकल वर्कर पीछे रह जाते हैं, तो OneUptime स्वास्थ्य Docker Compose पर `CRITICAL_WORKER_REPLICAS`, और Kubernetes पर `criticalWorker.keda.maxReplicas` या `criticalWorker.replicaCount` का नाम लेता है।
 
 कुछ मैनेज्ड Valkey और Redis सेवाएँ `CLIENT LIST` का जवाब नहीं देतीं। वहाँ OneUptime वर्कर नहीं गिन सकता, और क्यू को स्वस्थ बताने के बजाय यही बताता है: **OneUptime स्वास्थ्य** के ऊपर का हिस्सा, `npm run doctor` और `HelmChart/Public/diagnose.sh` **क्यू वर्कर** को ऐसी जाँच बताते हैं जो नहीं चल सकी, और बैकग्राउंड क्यू पेज उनके वर्कर को अज्ञात दिखाता है। जिस क्यू के शेड्यूल किए गए जॉब देर से हैं, उसका नाम फिर भी लिया जाता है।
 
@@ -111,7 +111,7 @@ OneUptime इन क्यू पर लगभग 280 शेड्यूल क�
 
 रुका हुआ जॉब अपना शेड्यूल वापस आते ही फिर से चलता है: क्यू पर काम करने वाला हर सर्वर अपने शेड्यूल वापस रखता है, शुरू होते समय, Valkey से उसका कनेक्शन वापस आने पर, और चलते समय Valkey के कोई शेड्यूल खोने के दो मिनट के भीतर, चाहे वह `FLUSHALL` से खोया हो, `maxmemory-policy` के `noeviction` न होने पर निष्कासन से, या क्यू डैशबोर्ड में हटाए जाने से। वह वापस रखे गए हर शेड्यूल को त्रुटि के रूप में लॉग करता है, `was missing from Valkey and was added again` के साथ। कोई जॉब क्यों विफल होता है, यह देखने के लिए उन सर्वरों के लॉग में जॉब का नाम खोजें:
 
-- **Docker Compose:** `npm run logs --services=app`, या जब `worker` कंटेनर क्यू पर काम करते हैं, तो `npm run logs --services=worker`।
+- **Docker Compose:** `npm run logs -- app`, या जब `worker` कंटेनर क्यू पर काम करते हैं, तो `npm run logs -- worker`।
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, या जब `worker.enabled` सेट हो, तो `kubectl logs deploy/<release>-worker`।
 
 ### जब बैकग्राउंड जॉब बार-बार विफल होते हैं

@@ -188,6 +188,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "cloudPlatform",
         "cloudProvider",
         "cloudRegion",
+        /*
+         * Agent or probe (#13586), as a vCenter's and an XCP-ng pool's
+         * collectionMethod are. Where and how a probe polls the host - its
+         * address, port, protocol, probe, credential profile and status -
+         * is read on the host only, as a vCenter's collection probe is.
+         */
+        "collectionMethod",
         "containerRuntime",
         "cpuCores",
         "deploymentEnvironment",

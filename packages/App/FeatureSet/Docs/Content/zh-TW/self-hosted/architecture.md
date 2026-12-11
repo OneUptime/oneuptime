@@ -83,7 +83,7 @@ OneUptime 自行執行的大部分工作，都以背景工作的形式透過 Val
 
 若要讓伺服器再次處理佇列：
 
-- **Docker Compose:** 在 `config.env` 中設定 `DISABLE_QUEUE_WORKERS=false`，讓 `app` 容器處理它們。或者保留 `worker` 容器：在 `config.env` 中加入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，讓 `npm start` 和 `npm run update` 保留它們。然後執行 `npm start`。如果 `worker` 容器正在執行，請以 `npm run logs --services=worker` 閱讀它們的記錄。
+- **Docker Compose:** 在 `config.env` 中設定 `DISABLE_QUEUE_WORKERS=false`，讓 `app` 容器處理它們。或者保留 `worker` 容器：在 `config.env` 中加入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，讓 `npm start` 和 `npm run update` 保留它們。然後執行 `npm start`。如果 `worker` 容器正在執行，請以 `npm run logs -- worker` 閱讀它們的記錄。
 - **Kubernetes:** 查看 worker Pod 為何沒有接手任何工作：
 
   ```bash
@@ -93,7 +93,7 @@ OneUptime 自行執行的大部分工作，都以背景工作的形式透過 Val
 
   不斷重新啟動的 Pod 通常是記憶體不足：請調高 `worker.resources`，然後執行 `helm upgrade`。
 
-當這些佇列是 `WORKER_QUEUES=-critical` 留給 critical worker 的佇列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）時，修正方法會改為指出 critical worker。在 Docker Compose 上，請確認 `COMPOSE_PROFILES` 包含 `critical-worker`，執行 `npm start`，並以 `npm run logs --services=critical-worker` 閱讀它們的記錄：這些佇列的工作會在那裡說明失敗的原因。在 Kubernetes 上，以相同的方式查看 `<release>-critical-worker` Pod 為何沒有接手任何工作，並在其記錄中查看這些佇列的工作為何失敗；對於不斷重新啟動的 Pod，請調高 `criticalWorker.resources`。當 critical worker 跟不上時，OneUptime 健康狀態會在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
+當這些佇列是 `WORKER_QUEUES=-critical` 留給 critical worker 的佇列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）時，修正方法會改為指出 critical worker。在 Docker Compose 上，請確認 `COMPOSE_PROFILES` 包含 `critical-worker`，執行 `npm start`，並以 `npm run logs -- critical-worker` 閱讀它們的記錄：這些佇列的工作會在那裡說明失敗的原因。在 Kubernetes 上，以相同的方式查看 `<release>-critical-worker` Pod 為何沒有接手任何工作，並在其記錄中查看這些佇列的工作為何失敗；對於不斷重新啟動的 Pod，請調高 `criticalWorker.resources`。當 critical worker 跟不上時，OneUptime 健康狀態會在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
 
 有些託管的 Valkey 和 Redis 服務不會回應 `CLIENT LIST`。在那裡，OneUptime 無法計算 worker 的數量，並會如實說明，而不是聲稱佇列健康：**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會將 **佇列背景工作程式** 列為無法執行的檢查，背景佇列頁面則會將其 worker 顯示為未知。排程工作延遲的佇列仍會被指出。
 
@@ -111,7 +111,7 @@ OneUptime 在這些佇列上執行約 280 個排程工作：待命上報、心�
 
 停止的工作會在其排程恢復後再次執行：每個處理佇列的伺服器都會在啟動時、在與 Valkey 的連線恢復時，以及在執行期間 Valkey 遺失某個排程後的兩分鐘內放回其排程；遺失的原因可能是 `FLUSHALL`、`maxmemory-policy` 不是 `noeviction` 時的逐出，或在佇列儀表板中被移除。它會將放回的每個排程記錄為錯誤，並附上 `was missing from Valkey and was added again`。若要查看工作失敗的原因，請在這些伺服器的記錄中搜尋該工作的名稱：
 
-- **Docker Compose:** `npm run logs --services=app`，或在由 `worker` 容器處理佇列時使用 `npm run logs --services=worker`。
+- **Docker Compose:** `npm run logs -- app`，或在由 `worker` 容器處理佇列時使用 `npm run logs -- worker`。
 - **Kubernetes:** `kubectl logs deploy/<release>-app`，或在設定了 `worker.enabled` 時使用 `kubectl logs deploy/<release>-worker`。
 
 ### 背景工作持續失敗時

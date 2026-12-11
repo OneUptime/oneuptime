@@ -7,7 +7,12 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -1031,12 +1036,24 @@ test.describe("in the dark theme and in other languages", () => {
       });
       await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
 
-      // The title too: at 1280 it is held to the number beside it.
-      const [box, number, name] = (await boxesOf([
-        heading(page),
-        headingNumber(page),
-        headingName(page),
-      ])) as [Box, Box, Box];
+      // The title too: at 1280 it is held to the number beside it, and its first word to the heading.
+      const [boxFrame, numberFrame, nameFrame, firstWordFrame] =
+        (await wordBoxesInOneFrame([
+          heading(page),
+          headingNumber(page),
+          headingName(page),
+          wordsOf(headingName(page), "Checkout"),
+        ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+      const toBox: (frame: FrameBox) => Box = (frame: FrameBox): Box => {
+        return {
+          ...frame,
+          right: frame.x + frame.width,
+          bottom: frame.y + frame.height,
+        };
+      };
+      const box: Box = toBox(boxFrame);
+      const number: Box = toBox(numberFrame);
+      const name: Box = toBox(nameFrame);
 
       // The start of the line is on the right.
       expect(Math.abs(number.right - box.right)).toBeLessThanOrEqual(1);
@@ -1052,28 +1069,22 @@ test.describe("in the dark theme and in other languages", () => {
         expect(number.x - name.right).toBeLessThan(10);
         expect(await cutsItself(headingName(page))).toBe(true);
         // Its first words are on screen: the cut is at the far end.
-        const firstWord: { left: number } = await headingName(page).evaluate(
-          (element: Element): { left: number } => {
-            const range: Range = document.createRange();
-            const text: Node = element.firstChild!;
-            range.setStart(text, 0);
-            range.setEnd(text, "Checkout".length);
-            return { left: range.getBoundingClientRect().left };
-          },
-        );
-        expect(firstWord.left).toBeGreaterThanOrEqual(box.x - 0.5);
+        expect(firstWordFrame.x).toBeGreaterThanOrEqual(box.x - 0.5);
       } else {
         expect(await headingLines(page)).toBe(2);
         expect(number.y - box.y).toBeLessThan(HEADING_LINE_HEIGHT / 2);
       }
 
       // The crumb: the number on the right of the title, whole.
-      const crumbNumberBox: Box = await boxOf(crumbNumber(page));
       if (width === 1280) {
-        const crumbName: Box = await boxOf(crumbTitle(page));
+        const [crumbNumberBox, crumbName] = (await boxesOf([
+          crumbNumber(page),
+          crumbTitle(page),
+        ])) as [Box, Box];
         expect(crumbName.right).toBeLessThanOrEqual(crumbNumberBox.x + 0.5);
       } else {
         // On a phone the crumb is the number alone.
+        await boxOf(crumbNumber(page));
         expect(await isScreenReaderOnly(crumbTitle(page))).toBe(true);
       }
       expect(

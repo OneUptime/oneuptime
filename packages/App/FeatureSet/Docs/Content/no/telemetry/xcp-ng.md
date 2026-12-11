@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` er Xen Orchestras `host` eller `host:port`, uten `https://`. Sett pluginens hemmelighet i enkle anførselstegn, og skriv hvert `$` i den som `$$`: collectoren leser verdien én gang til og ville ta et `$` for starten på en variabel. En hemmelighet med en `'` i kan ikke stå i enkle anførselstegn: la installasjonsskriptet skrive den, eller velg en annen hemmelighet i Xen Orchestra.
@@ -207,6 +208,7 @@ Installasjonsskriptet skriver disse til `/opt/oneuptime-xcp-ng-agent/.env`; en D
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nei | `true` lar AI-agenten utføre rettelser, med tokenet for endringer. Alt annet holder den skrivebeskyttet. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nei | `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` eller `schedule/<uuid>` som en rettelse kan røre, kommaseparert, `*` for en vilkårlig rekke tegn. Tom: alle. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nei | Det samme, for det OneUptime AI aldri må endre, uansett hvem som godkjenner det: VM-en AI-agenten kjører i, og Xen Orchestras egen. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nei | Image-taggen til AI-agenten: versjonen av OneUptime den rapporterer til, som installasjonsskriptet skriver, så den aldri kjører foran sin OneUptime. Tom: `release`, den nyeste versjonen. |
 | `LOG_LEVEL` | Nei | Loggnivået til AI-agenten: `debug`, `info` (standarden), `warn` eller `error`. |
 | `COMPOSE_PROFILES` | Nei | `xcp-ng-ai-agent` starter AI-agenten. Installasjonsskriptet skriver det når lesetokenet er satt, og fjerner det når det ikke er det. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nei | Containernavnet til agenten. Standard er `oneuptime-xcp-ng-agent`. Agenten for en annen Xen Orchestra på samme maskin trenger sitt eget: se [Lese flere Xen Orchestra-er](#lese-flere-xen-orchestra-er). Installasjonsskriptet navngir en ny agent etter mappen dens med mindre du angir det, og beholder det når du kjører skriptet igjen. |

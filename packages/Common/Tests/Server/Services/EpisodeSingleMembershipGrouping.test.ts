@@ -1248,6 +1248,7 @@ describe("the incident grouping engine names the episode it opens once enough in
   function newRule(data: {
     count: number;
     hasTemplates: boolean;
+    descriptionTemplate?: string | undefined;
   }): IncidentGroupingRule {
     const rule: IncidentGroupingRule = new IncidentGroupingRule(RULE_ID);
     rule.name = "Checkout incidents";
@@ -1256,7 +1257,8 @@ describe("the incident grouping engine names the episode it opens once enough in
 
     if (data.hasTemplates) {
       rule.episodeTitleTemplate = TITLE_TEMPLATE;
-      rule.episodeDescriptionTemplate = DESCRIPTION_TEMPLATE;
+      rule.episodeDescriptionTemplate =
+        data.descriptionTemplate ?? DESCRIPTION_TEMPLATE;
     }
 
     return rule;
@@ -1391,7 +1393,8 @@ describe("the incident grouping engine names the episode it opens once enough in
     waiting: Array<IncidentShape>;
     takenMeanwhile: Array<IncidentShape>;
     addedOnItsOwn?: IncidentShape | undefined;
-    addedOnItsOwnAsNamed?: IncidentShape | undefined;
+    addedOnItsOwnAsNamed?: IncidentShape | Array<IncidentShape> | undefined;
+    addedOnItsOwnAsRefreshed?: IncidentShape | undefined;
   }): void {
     episodes = new Map();
     openedEpisodeIds = [];
@@ -1662,8 +1665,16 @@ describe("the incident grouping engine names the episode it opens once enough in
             Object.prototype.hasOwnProperty.call(update.data, "title")
           ) {
             isAddedAsNamed = true;
-            stored.incidentIds.add(data.addedOnItsOwnAsNamed.id.toString());
-            await addOnItsOwn(update.id, data.addedOnItsOwnAsNamed);
+            const shapes: Array<IncidentShape> = Array.isArray(
+              data.addedOnItsOwnAsNamed,
+            )
+              ? data.addedOnItsOwnAsNamed
+              : [data.addedOnItsOwnAsNamed];
+
+            for (const shape of shapes) {
+              stored.incidentIds.add(shape.id.toString());
+              await addOnItsOwn(update.id, shape);
+            }
           }
 
           write(stored, update.data as Record<string, unknown>);
@@ -1718,23 +1729,43 @@ describe("the incident grouping engine names the episode it opens once enough in
         return { incidentCount: stored.incidentCount };
       }) as never);
 
-    // Its title and description, written again while its count holds.
+    // Its title and description, written again while its count and templates hold.
+    let isAddedAsRefreshed: boolean = false;
+
     jest
       .spyOn(IncidentEpisodeService, "compareAndSetColumnsByIdWithoutHooks")
       .mockImplementation((async (input: {
         id: ObjectID;
         data: Record<string, unknown>;
-        expectedData: { incidentCount?: number };
+        expectedData: Record<string, unknown>;
       }): Promise<boolean> => {
         const stored: StoredEpisode | undefined = episodes.get(
           input.id.toString(),
         );
 
-        if (
-          !stored ||
-          stored.incidentCount !== input.expectedData.incidentCount
-        ) {
+        if (!stored) {
           return false;
+        }
+
+        if (
+          data.addedOnItsOwnAsRefreshed &&
+          isAddedAsNamed &&
+          !isAddedAsRefreshed &&
+          typeof input.expectedData["titleTemplate"] === "string" &&
+          input.expectedData["titleTemplate"].includes(OLDER.title)
+        ) {
+          isAddedAsRefreshed = true;
+          stored.incidentIds.add(data.addedOnItsOwnAsRefreshed.id.toString());
+          await addOnItsOwn(input.id, data.addedOnItsOwnAsRefreshed);
+        }
+
+        for (const [column, expected] of Object.entries(input.expectedData)) {
+          if (
+            ((stored as unknown as Record<string, unknown>)[column] ?? null) !==
+            (expected ?? null)
+          ) {
+            return false;
+          }
         }
 
         write(stored, input.data);
@@ -2024,14 +2055,240 @@ describe("the incident grouping engine names the episode it opens once enough in
     expect([...episode.incidentIds]).toEqual(
       incidentIdsOf(OLDER, NEWEST, PUT_IN_BY_HAND),
     );
-    // Critical, for the incident in it: not Major, as the rename read them.
-    expect(nameOf(episode).severity).toBe("Critical");
+    expect(episode.incidentCount).toBe(3);
+    // Critical, for the incident in it, and title at 3 - not 2 as the rename read it (#13647, #13665).
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (incidents: 3)",
+      severity: "Critical",
+    });
     expect(episodeFeedEntries).toEqual([
       "Episode severity changed to **Critical**",
     ]);
     expect(pagingReads).toEqual([
       { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
     ]);
+  });
+
+  test("REGRESSION (#13665): a same-severity incident joining on its own as the rename writes still updates the title to the real count before paging reads it", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwnAsNamed: LATER,
+    });
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(
+      incidentIdsOf(OLDER, NEWEST, LATER),
+    );
+    expect(episode.incidentCount).toBe(3);
+    expect(nameOf(episode)).toEqual({
+      ...NAMED_AFTER_OLDER,
+      title: "Checkout is slow on checkout-web (incidents: 3)",
+      severity: "Major",
+    });
+    expect(episodeFeedEntries).toEqual([]);
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
+  });
+
+  test("REGRESSION (#13665): a description template with {{incidentCount}} is also refreshed at the real count when an incident joins mid-rename", async () => {
+    standInWorld({
+      rule: newRule({
+        count: 3,
+        hasTemplates: true,
+        descriptionTemplate:
+          "{{incidentDescription}} - {{incidentSeverity}} ({{incidentCount}})",
+      }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwnAsNamed: LATER,
+    });
+
+    await group(NEWEST);
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect(episode.incidentCount).toBe(3);
+    expect(nameOf(episode)).toEqual({
+      title: "Checkout is slow on checkout-web (incidents: 3)",
+      description: "Checkout answers in 9 s - Minor (3)",
+      titleTemplate:
+        "Checkout is slow on checkout-web (incidents: {{incidentCount}})",
+      descriptionTemplate:
+        "Checkout answers in 9 s - Minor ({{incidentCount}})",
+      severity: "Major",
+    });
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
+  });
+
+  test("REGRESSION (#13665): multiple concurrent standalone joins mid-rename and mid-refresh retry CAS and settle on the exact count", async () => {
+    standInWorld({
+      rule: newRule({
+        count: 3,
+        hasTemplates: true,
+        descriptionTemplate:
+          "{{incidentDescription}} - {{incidentSeverity}} ({{incidentCount}})",
+      }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwnAsNamed: LATER,
+      addedOnItsOwnAsRefreshed: PUT_IN_BY_HAND,
+    });
+
+    await group(NEWEST);
+
+    const episode: StoredEpisode = openedEpisode();
+
+    expect([...episode.incidentIds]).toEqual(
+      incidentIdsOf(OLDER, NEWEST, LATER, PUT_IN_BY_HAND),
+    );
+    expect(episode.incidentCount).toBe(4);
+    expect(nameOf(episode)).toEqual({
+      title: "Checkout is slow on checkout-web (incidents: 4)",
+      description: "Checkout answers in 9 s - Minor (4)",
+      titleTemplate:
+        "Checkout is slow on checkout-web (incidents: {{incidentCount}})",
+      descriptionTemplate:
+        "Checkout answers in 9 s - Minor ({{incidentCount}})",
+      severity: "Critical",
+    });
+    expect(pagingReads).toEqual([
+      { episodeId: openedEpisodeIds[0], ...nameOf(episode) },
+    ]);
+  });
+
+  test("REGRESSION (#13665): an in-flight countIncidentsAdded that read the opening incident's template before the rename cannot overwrite the renamed title after the rename lands", async () => {
+    standInOldestTaken();
+
+    // Pause a standalone countIncidentsAdded right after it reads the old template, until rename completes.
+    let releaseStaleCas: (() => void) | null = null;
+    const staleCasReached: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        const realCas: (...args: Array<any>) => Promise<boolean> = jest
+          .mocked(IncidentEpisodeService.compareAndSetColumnsByIdWithoutHooks)
+          .getMockImplementation() as (...args: Array<any>) => Promise<boolean>;
+
+        let isHoldingStale: boolean = false;
+        jest
+          .mocked(IncidentEpisodeService.compareAndSetColumnsByIdWithoutHooks)
+          .mockImplementation((async (input: {
+            id: ObjectID;
+            data: Record<string, unknown>;
+            expectedData: Record<string, unknown>;
+          }): Promise<boolean> => {
+            if (
+              !isHoldingStale &&
+              input.expectedData["incidentCount"] === 3 &&
+              typeof input.expectedData["titleTemplate"] === "string" &&
+              input.expectedData["titleTemplate"].includes(OLDEST.title)
+            ) {
+              isHoldingStale = true;
+              resolve();
+              await new Promise<void>((resume: () => void) => {
+                releaseStaleCas = resume;
+              });
+            }
+
+            return await realCas(input);
+          }) as never);
+      },
+    );
+
+    const realUpdateById: (...args: Array<any>) => Promise<number> = jest
+      .mocked(IncidentEpisodeService.updateOneById)
+      .getMockImplementation() as (...args: Array<any>) => Promise<number>;
+    const staleAdd: { promise?: Promise<void> } = {};
+
+    jest
+      .mocked(IncidentEpisodeService.updateOneById)
+      .mockImplementation(
+        async (update: UpdateByID<IncidentEpisode>): Promise<number> => {
+          if (
+            !staleAdd.promise &&
+            Object.prototype.hasOwnProperty.call(update.data, "title")
+          ) {
+            const stored: StoredEpisode = episodes.get(update.id.toString())!;
+            stored.incidentIds.add(LATER.id.toString());
+            // Start standalone countIncidentsAdded; wait until it has incremented count & read OLDEST's template.
+            staleAdd.promise = IncidentEpisodeService.countIncidentsAdded({
+              episodeId: update.id,
+              added: 1,
+            });
+            await staleCasReached;
+          }
+
+          return await realUpdateById(update);
+        },
+      );
+
+    await group(NEWEST);
+
+    // Release the paused old-template CAS write now that the rename and refresh have completed.
+    expect(releaseStaleCas).not.toBeNull();
+    releaseStaleCas!();
+    expect(staleAdd.promise).toBeDefined();
+    await staleAdd.promise!;
+
+    const episode: StoredEpisode = openedEpisode();
+    expect(episode.incidentCount).toBe(3);
+    expect(episode.title).toBe(
+      "Checkout is slow on checkout-web (incidents: 3)",
+    );
+  });
+
+  test("REGRESSION (#13665): when no incident joined mid-rename, the post-rename refresh makes no redundant compare-and-set write", async () => {
+    standInOldestTaken();
+
+    await group(NEWEST);
+
+    const casCalls: Array<unknown> = jest
+      .mocked(IncidentEpisodeService.compareAndSetColumnsByIdWithoutHooks)
+      .mock.calls.map((call: [unknown]): unknown => {
+        return call[0];
+      });
+
+    // Only the initial addWaitingIncidentsToNewEpisode countIncidentsAdded wrote via CAS (count 2, opening template).
+    expect(casCalls).toHaveLength(1);
+    expect(openedEpisode().title).toBe(NAMED_AFTER_OLDER.title);
+  });
+
+  test("REGRESSION (#13665): a post-rename text refresh that fails is logged and never fails grouping or blocks the severity raise", async () => {
+    standInWorld({
+      rule: newRule({ count: 3, hasTemplates: true }),
+      waiting: [OLDEST, OLDER],
+      takenMeanwhile: [OLDEST],
+      addedOnItsOwnAsNamed: PUT_IN_BY_HAND,
+    });
+
+    jest
+      .spyOn(IncidentEpisodeService, "syncTextsToIncidentCount")
+      .mockRejectedValue(new Error("refresh read failed"));
+    jest.mocked(logger.error).mockClear();
+
+    const result: Grouped = await group(NEWEST);
+
+    expect(result).toMatchObject({ grouped: true, isNewEpisode: true });
+    // Severity raise still ran despite refresh error.
+    expect(nameOf(openedEpisode()).severity).toBe("Critical");
+    expect(
+      jest
+        .mocked(logger.error)
+        .mock.calls.map((call: Parameters<typeof logger.error>): string => {
+          return String(call[0]);
+        }),
+    ).toContain(
+      `Error refreshing title and description of episode ${openedEpisodeIds[0]} for its incident count, once it was named after the incidents that joined it: Error: refresh read failed`,
+    );
   });
 
   interface OpenedAsBefore {

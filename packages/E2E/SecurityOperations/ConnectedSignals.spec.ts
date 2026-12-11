@@ -1653,9 +1653,52 @@ test.describe("In your logs and traces", () => {
     expect(below).toBe(true);
 
     // Its rows line up with the records' facts above them: the same columns.
-    const recordRows: Array<FactRowLayout> = await factRowLayouts(page);
-    const valueRows: Array<TelemetryRowLayout> =
-      await telemetryRowLayouts(page);
+    const { recordRows, valueRows } = await connected(page).evaluate(
+      (
+        root: Element,
+      ): {
+        recordRows: Array<{ label: Box; items: Array<Box> }>;
+        valueRows: Array<{ label: Box; items: Box }>;
+      } => {
+        const boxOf: (element: Element) => Box = (element: Element): Box => {
+          const box: DOMRect = element.getBoundingClientRect();
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+          };
+        };
+        const records: Array<{ label: Box; items: Array<Box> }> = [];
+        root
+          .querySelectorAll(
+            "[data-testid='security-connected-record'] [data-testid='security-connected-facts'] dl > div",
+          )
+          .forEach((row: Element): void => {
+            const label: Element | null = row.querySelector(
+              "[data-testid='security-connected-fact-label']",
+            );
+            if (!label) {
+              return;
+            }
+            records.push({
+              label: boxOf(label),
+              items: Array.from(row.querySelectorAll("li")).map(boxOf),
+            });
+          });
+        const values: Array<{ label: Box; items: Box }> = Array.from(
+          root.querySelectorAll(
+            "[data-testid='security-telemetry-mentions'] [data-testid='security-telemetry-logs'], [data-testid='security-telemetry-mentions'] [data-testid='security-telemetry-spans']",
+          ),
+        ).map((row: Element): { label: Box; items: Box } => {
+          return {
+            label: boxOf(row.querySelector("dt")!),
+            items: boxOf(row.querySelector("dd")!),
+          };
+        });
+        return { recordRows: records, valueRows: values };
+      },
+    );
     expect(
       Math.abs(recordRows[0]!.label.left - valueRows[0]!.label.left),
     ).toBeLessThanOrEqual(1);
@@ -1876,27 +1919,11 @@ test.describe("In your logs and traces", () => {
     );
     // One line under the heading - never the app's large centred error.
     await expect(telemetry(page).getByTestId("refresh-button")).toHaveCount(0);
-    const line: Box = await error.evaluate((element: Element): Box => {
-      const box: DOMRect = element.getBoundingClientRect();
-      return {
-        left: box.left,
-        right: box.right,
-        top: box.top,
-        bottom: box.bottom,
-      };
-    });
+    const [line, heading] = (await boxesOf([
+      error,
+      telemetry(page).getByRole("heading", { level: 3 }),
+    ])) as [Box, Box];
     expect(line.bottom - line.top).toBeLessThan(32);
-    const heading: Box = await telemetry(page)
-      .getByRole("heading", { level: 3 })
-      .evaluate((element: Element): Box => {
-        const box: DOMRect = element.getBoundingClientRect();
-        return {
-          left: box.left,
-          right: box.right,
-          top: box.top,
-          bottom: box.bottom,
-        };
-      });
     // At the heading's start, right under it.
     expect(Math.abs(line.left - heading.left)).toBeLessThanOrEqual(1);
     expect(line.top - heading.bottom).toBeLessThan(16);

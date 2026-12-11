@@ -2,6 +2,7 @@ import { IsBillingEnabled, getAllEnvVars } from "../EnvironmentConfig";
 import SubscriptionPlan from "../../Types/Billing/SubscriptionPlan";
 import { isSamePlanChoice } from "../../Types/Billing/SubscriptionPlanPricing";
 import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
+import { readMasterAdminUserId } from "../Middleware/MasterAdminUser";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import ProjectService, {
   ProjectService as ProjectServiceType,
@@ -31,8 +32,6 @@ import {
   NextFunction,
   OneUptimeRequest,
 } from "../Utils/Express";
-import JSONWebToken from "../Utils/JsonWebToken";
-import JsonWebTokenPurpose from "../../Types/JsonWebTokenPurpose";
 import Response from "../Utils/Response";
 import logger from "../Utils/Logger";
 import BaseAPI from "./BaseAPI";
@@ -158,29 +157,6 @@ export function getNumberingReadPermissions(): Array<Permission> {
       NUMBERED_RECORD_KINDS[0]!.startsAtColumn,
     )?.read || []
   );
-}
-
-/*
- * The master admin a request comes from, for the audit line a master-admin
- * route writes, or undefined when it cannot be read. The master admin
- * middleware checks the session but does not put it on the request, so the
- * token is read again here. Only the log line uses it, so a failure to read
- * it never blocks the action.
- */
-function readMasterAdminUserId(req: ExpressRequest): ObjectID | undefined {
-  try {
-    const accessToken: string | undefined =
-      UserMiddleware.getAccessTokenFromExpressRequest(req);
-
-    if (!accessToken) {
-      return undefined;
-    }
-
-    return JSONWebToken.decode(accessToken, JsonWebTokenPurpose.UserSession)
-      .userId;
-  } catch {
-    return undefined;
-  }
 }
 
 /*

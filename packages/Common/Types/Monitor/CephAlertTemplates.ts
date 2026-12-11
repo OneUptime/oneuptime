@@ -1128,6 +1128,12 @@ const slowOpsTemplate: CephAlertTemplate = {
         metricAlias,
         filterType: FilterType.EqualTo,
         value: 0,
+        /*
+         * When SLOW_OPS clears (or after a mgr failover), the healthcheck
+         * gauge may stop being emitted rather than reporting 0 — match the
+         * ceph_health_detail templates below so recovery does not wedge open.
+         */
+        treatNoDataAsZero: true,
       }),
     });
   },

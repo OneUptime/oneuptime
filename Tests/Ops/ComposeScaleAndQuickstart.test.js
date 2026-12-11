@@ -431,18 +431,39 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     );
   });
 
-  test("docker-compose.yml waits for app healthy before starting ingress, probe-1, and global-runner", () => {
-    expect(prod.services.ingress.depends_on.app).toEqual({
-      condition: "service_healthy",
+  test("docker-compose.yml waits for app healthy before starting ingress, probe-1, and global-runner, declaring direct dependencies only", () => {
+    expect(prod.services.app.depends_on).toEqual({
+      postgres: { condition: "service_healthy" },
+      valkey: { condition: "service_healthy" },
+      clickhouse: { condition: "service_healthy" },
     });
-    expect(prod.services["probe-1"].depends_on.app).toEqual({
-      condition: "service_healthy",
+    expect(prod.services.ingress.depends_on).toEqual({
+      postgres: { condition: "service_healthy" },
+      app: { condition: "service_healthy" },
     });
-    expect(prod.services["probe-1"].depends_on.ingress).toEqual({
-      condition: "service_healthy",
+    expect(prod.services["probe-1"].depends_on).toEqual({
+      app: { condition: "service_healthy" },
+      ingress: { condition: "service_healthy" },
     });
-    expect(prod.services["global-runner"].depends_on.app).toEqual({
-      condition: "service_healthy",
+    expect(prod.services["global-runner"].depends_on).toEqual({
+      app: { condition: "service_healthy" },
+    });
+
+    const dev = readCompose("Scripts/Dev/docker-compose.dev.yml");
+    expect(dev.services.ingress.depends_on).toEqual({
+      postgres: { condition: "service_healthy" },
+      app: { condition: "service_healthy" },
+    });
+    expect(dev.services["probe-1"].depends_on).toEqual({
+      app: { condition: "service_healthy" },
+      ingress: { condition: "service_healthy" },
+    });
+    expect(dev.services["probe-2"].depends_on).toEqual({
+      app: { condition: "service_healthy" },
+      ingress: { condition: "service_healthy" },
+    });
+    expect(dev.services["global-runner"].depends_on).toEqual({
+      app: { condition: "service_healthy" },
     });
   });
 });

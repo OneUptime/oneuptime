@@ -255,6 +255,8 @@ const SERVICES: Array<ServiceSteps> = [
         "whether its first state is in already, when its steps are taken over",
       "AlertEpisodeMemberService.findBy":
         "which of the alerts it was created with are in it, when its steps are taken over",
+      "ruleInputs.ensureReady":
+        "reads a grouping-rule episode's rule inputs back under its membership lock before its rules match (#13653)",
       "AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",
@@ -312,6 +314,8 @@ const SERVICES: Array<ServiceSteps> = [
         "whether its first state is in already, when its steps are taken over",
       "IncidentEpisodeMemberService.findBy":
         "which of the incidents it was created with are in it, when its steps are taken over",
+      "ruleInputs.ensureReady":
+        "reads a grouping-rule episode's rule inputs back under its membership lock before its rules match (#13653)",
       "IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",

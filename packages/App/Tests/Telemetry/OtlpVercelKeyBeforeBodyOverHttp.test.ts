@@ -69,7 +69,6 @@ import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestion
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import {
   afterAll,
-  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -556,20 +555,98 @@ const mainPathOf: (route: IngestRoute) => string = (
 };
 
 /*
- * What zlib inflated, counted where its streams hand their output on, and
- * what had been read of a request's body when its key was checked.
+ * What zlib inflated, gzip and deflate alike: what a stream the code made
+ * (zlib.createGunzip, zlib.createInflate) handed on, and what a one-shot
+ * call (zlib.gunzip, zlib.inflate) gave back. zlib is mocked with both
+ * counts, and jest runs the mock ahead of the imports, as the readers take
+ * zlib's functions when they load (promisify(zlib.gunzip)).
+ *
+ * A one-shot call is counted by its result. From Node 26.14 it inflates its
+ * buffer in one write, with no stream (zlibBuffer's finishInOneWrite), so
+ * none of it reaches a stream's push: counted there alone, main seemed to
+ * inflate nothing of a Vercel delivery. The stream an older Node made for
+ * a one-shot call is zlib's own, not one the code made, so the call is
+ * counted once on any Node.
  */
-const watched: { inflated: number } = { inflated: 0 };
-const readablePush: Readable["push"] = Readable.prototype.push;
+const mockInflated: { bytes: number } = { bytes: 0 };
 
-const ZLIB_STREAMS: Array<{ push: Readable["push"] }> = [
-  (zlib as unknown as { Gunzip: { prototype: { push: Readable["push"] } } })
-    .Gunzip.prototype,
-  (zlib as unknown as { Inflate: { prototype: { push: Readable["push"] } } })
-    .Inflate.prototype,
-];
+jest.mock("zlib", () => {
+  const actualZlib: typeof import("zlib") =
+    jest.requireActual<typeof import("zlib")>("zlib");
 
-let watchers: Array<ReturnType<typeof jest.spyOn>> = [];
+  const countPushes: <Stream extends Readable>(stream: Stream) => Stream = <
+    Stream extends Readable,
+  >(
+    stream: Stream,
+  ): Stream => {
+    const push: Readable["push"] = stream.push;
+
+    stream.push = function (
+      this: Readable,
+      chunk: unknown,
+      encoding?: Parameters<Readable["push"]>[1],
+    ): boolean {
+      if (Buffer.isBuffer(chunk)) {
+        mockInflated.bytes += chunk.length;
+      }
+
+      return push.call(this, chunk, encoding);
+    };
+
+    return stream;
+  };
+
+  type OneShot = (
+    buffer: zlib.InputType,
+    options: zlib.ZlibOptions,
+    callback: zlib.CompressCallback,
+  ) => void;
+
+  // Called (buffer, callback) or (buffer, options, callback), as zlib is.
+  const countResult: (
+    oneShot: OneShot,
+  ) => (
+    buffer: zlib.InputType,
+    optionsOrCallback: zlib.ZlibOptions | zlib.CompressCallback,
+    callback?: zlib.CompressCallback,
+  ) => void = (oneShot: OneShot) => {
+    return (
+      buffer: zlib.InputType,
+      optionsOrCallback: zlib.ZlibOptions | zlib.CompressCallback,
+      callback?: zlib.CompressCallback,
+    ): void => {
+      const done: zlib.CompressCallback =
+        typeof optionsOrCallback === "function" ? optionsOrCallback : callback!;
+
+      oneShot(
+        buffer,
+        typeof optionsOrCallback === "function" ? {} : optionsOrCallback,
+        (
+          error: Error | null,
+          result: Parameters<zlib.CompressCallback>[1],
+        ): void => {
+          if (!error) {
+            mockInflated.bytes += result.length;
+          }
+
+          done(error, result);
+        },
+      );
+    };
+  };
+
+  return {
+    ...actualZlib,
+    gunzip: countResult(actualZlib.gunzip),
+    inflate: countResult(actualZlib.inflate),
+    createGunzip: (options?: zlib.ZlibOptions): zlib.Gunzip => {
+      return countPushes(actualZlib.createGunzip(options));
+    },
+    createInflate: (options?: zlib.ZlibOptions): zlib.Inflate => {
+      return countPushes(actualZlib.createInflate(options));
+    },
+  };
+});
 
 // The budget's counter: every decision it was asked for, and its answer.
 const counted: Array<TelemetryIngestionBudgetCounterRequest> = [];
@@ -756,32 +833,8 @@ beforeEach(() => {
   payloadSizes.length = 0;
   counterAnswer = TelemetryIngestionBudgetCounterOutcome.Admitted;
   budgetInForce = false;
-  watched.inflated = 0;
+  mockInflated.bytes = 0;
   TelemetryIngestUnknownKeyRefusals.clear();
-
-  watchers = ZLIB_STREAMS.map(
-    (prototype: { push: Readable["push"] }): ReturnType<typeof jest.spyOn> => {
-      return jest.spyOn(prototype, "push").mockImplementation(function (
-        this: Readable,
-        chunk: unknown,
-        encoding?: Parameters<Readable["push"]>[1],
-      ): boolean {
-        if (Buffer.isBuffer(chunk)) {
-          watched.inflated += chunk.length;
-        }
-
-        return readablePush.call(this, chunk, encoding);
-      });
-    },
-  );
-});
-
-afterEach(() => {
-  for (const watcher of watchers) {
-    watcher.mockRestore();
-  }
-
-  watchers = [];
 });
 
 /*
@@ -1416,12 +1469,12 @@ describe("the Vercel log drain's signature", () => {
       status: 401,
       json: MISSING_KEY,
     });
-    expect(watched.inflated).toBe(0);
+    expect(mockInflated.bytes).toBe(0);
 
     const before: Delivered = await deliver(mainPathOf(VERCEL_ROUTE), send);
 
     expect(before.status).toBe(403);
-    expect(watched.inflated).toBeGreaterThanOrEqual(4 * MIB);
+    expect(mockInflated.bytes).toBeGreaterThanOrEqual(4 * MIB);
     expectNothingTaken();
   });
 });

@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69673,
-    "untranslated": 7308
+    "keys": 69672,
+    "untranslated": 7307
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -148,6 +148,7 @@
     "Filesystem",
     "Filesystem %",
     "Fingerprint",
+    "Fingerprint: {{value}}",
     "Firewall",
     "Flame graph",
     "FlashArray",
@@ -176,6 +177,7 @@
     "HH",
     "HTTP {{status}}",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Hawaii",
     "Hello world",
@@ -184,6 +186,7 @@
     "Hong Kong (+852)",
     "Hop",
     "Host",
+    "Host: {{value}}",
     "HostProcess",
     "Hypervisor",
     "ICMP (ping)",
@@ -351,6 +354,7 @@
     "Query",
     "Query {{number}}",
     "Quota",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -382,6 +386,7 @@
     "SLI %",
     "SLO {{name}}",
     "SLOs",
+    "SNMPv2c (Community String)",
     "SQL Server",
     "SQL injection",
     "SSH",

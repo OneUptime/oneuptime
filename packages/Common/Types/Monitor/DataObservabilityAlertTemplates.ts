@@ -141,7 +141,13 @@ interface DataObservabilityTemplateSpec {
     criteriaDescription: string;
     incidentDescription: string;
     // The recovery comparison, when it is not the breach's complement.
-    recovery?: { filterType: FilterType; threshold: number } | undefined;
+    recovery?:
+      | {
+          filterType: FilterType;
+          threshold: number;
+          treatNoDataAsZero?: boolean | undefined;
+        }
+      | undefined;
   };
 }
 
@@ -217,6 +223,7 @@ function buildCriteria(
     value: criteria.recovery?.threshold ?? criteria.threshold,
     recoveryValue: criteria.recovery?.threshold,
     metricAggregationType: EvaluateOverTimeType.AllValues,
+    treatNoDataAsZero: criteria.recovery?.treatNoDataAsZero,
   });
 
   const monitorCriteria: MonitorCriteria = new MonitorCriteria();
@@ -349,6 +356,12 @@ const rowCountFellSharplyTemplate: DataObservabilityAlertTemplate =
       recovery: {
         filterType: FilterType.GreaterThan,
         threshold: ROW_COUNT_FELL_PERCENT,
+        /*
+         * When a table is truncated below 1,000 rows, RowCountChangePercent
+         * stops being emitted for it. Counting an absent series as 0% change
+         * lets the monitor return Online once the 10-minute window passes.
+         */
+        treatNoDataAsZero: true,
       },
       criteriaName: "A table lost half its rows",
       criteriaDescription:

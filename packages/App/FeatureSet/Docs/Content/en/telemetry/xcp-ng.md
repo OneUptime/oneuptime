@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` is Xen Orchestra's `host` or `host:port`, without `https://`. Put the plugin's secret between single quotes, and write each `$` in it as `$$`: the collector reads the value once more, and would take a `$` for the start of a variable. A secret with a `'` in it cannot go between single quotes: let the install script write it, or choose another secret in Xen Orchestra.
@@ -207,6 +208,7 @@ The install script writes these to `/opt/oneuptime-xcp-ng-agent/.env`; a Docker 
 | `ONEUPTIME_AI_ALLOW_WRITES` | No | `true` lets the AI agent apply fixes, with the token for changes. Anything else keeps it read-only. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | No | The `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` or `schedule/<uuid>` a fix may touch, comma-separated, `*` for any run of characters. Empty: all. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | No | The same, for what OneUptime AI must never change, whoever approves it: the VM the AI agent runs in, and Xen Orchestra's own. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | No | The AI agent's image tag: the release of the OneUptime it reports to, which the install script writes, so that it never runs ahead of its OneUptime. Empty: `release`, the newest release. |
 | `LOG_LEVEL` | No | The AI agent's log level: `debug`, `info` (the default), `warn` or `error`. |
 | `COMPOSE_PROFILES` | No | `xcp-ng-ai-agent` starts the AI agent. The install script writes it when the read token is set, and takes it out when it is not. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | No | The agent's container name. Defaults to `oneuptime-xcp-ng-agent`. A second Xen Orchestra's agent on the same machine needs one of its own: see [Reading several Xen Orchestras](#reading-several-xen-orchestras). The install script names a new agent after its folder unless you set it, and keeps it when you run the script again. |

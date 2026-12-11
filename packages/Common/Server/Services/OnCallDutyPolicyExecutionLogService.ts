@@ -38,7 +38,6 @@ import {
 } from "../../Types/OnCallDutyPolicy/OnCallRunStart";
 import { OnCallPolicyAiHoldOutcome } from "../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import { toOnCallPersonPageMessage } from "../../Types/OnCallDutyPolicy/OnCallPersonPage";
-import { isOnCallObserverPage } from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { getOnCallPolicyStartedOnResolvedRecordMessage } from "../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
 import type {
   OnCallTimeoutRecordKind,
@@ -92,6 +91,14 @@ import OnCallRunPageMessage from "../Utils/OnCall/OnCallRunPageMessage";
 import OnCallFeedText, {
   OnCallDirectPagePager,
 } from "../Utils/OnCall/OnCallFeedText";
+import OnCallRunStartedFeedEntry, {
+  OnCallRunStartedFeedItem,
+} from "../Utils/OnCall/OnCallRunStartedFeedEntry";
+import OnCallRunStartedFeedPending, {
+  ON_CALL_RUN_STARTED_FEED_MAX_TRIES,
+  OnCallRunStartedFeedKind,
+  OnCallRunStartedFeedPendingItem,
+} from "../Utils/OnCall/OnCallRunStartedFeedPending";
 import {
   MAX_ON_CALL_DIRECT_PAGE_TARGETS,
   ON_CALL_DIRECT_PAGE_NOBODY_PAGED_MESSAGE,
@@ -2034,51 +2041,26 @@ export class Service extends ProjectReferencesService<Model> {
     const isWaiting: boolean =
       createdItem.status === OnCallDutyPolicyStatus.Waiting;
 
+    let initialFeedWritten: boolean = true;
+
     if (this.isTriggeredByRecord(createdItem)) {
-      const policyLink: MarkdownText | null =
-        await this.getPolicyLink(createdItem);
-
-      if (policyLink) {
-        /*
-         * One sentence (OnCallFeedText). Started by hand - Execute On-Call
-         * Policy in a feed's Actions - it is credited to that person, and
-         * reads after their name: "Nitin started on-call policy PolicyX".
-         */
-        const startedByUserId: ObjectID | undefined =
-          createdItem.createdByUserId || createdItem.triggeredByUserId;
-
-        const feedInfoInMarkdown: string = isWaiting
-          ? OnCallFeedText.getRunWaitingMarkdown({
-              policyLink: policyLink,
-              isStartedBySomeone: Boolean(startedByUserId),
-              startedByWorkflowName: createdItem.triggeredByWorkflowName,
-              waitingMessage: createdItem.statusMessage,
-              isObserverPage: isOnCallObserverPage(createdItem),
-            })
-          : OnCallFeedText.getRunStartedMarkdown({
-              policyLink: policyLink,
-              isStartedBySomeone: Boolean(startedByUserId),
-              startedByWorkflowName: createdItem.triggeredByWorkflowName,
-              isObserverPage: isOnCallObserverPage(createdItem),
-            });
-
-        await this.addToRecordFeed({
-          run: createdItem,
-          feedInfoInMarkdown: feedInfoInMarkdown,
-          displayColor: isWaiting
-            ? this.getDisplayColorByStatus(OnCallDutyPolicyStatus.Waiting)
-            : Yellow500,
-          userId: startedByUserId,
-        });
-      }
+      initialFeedWritten = await this.writeInitialFeedEntryOrRemember({
+        run: createdItem,
+        kind: isWaiting
+          ? OnCallRunStartedFeedKind.Waiting
+          : OnCallRunStartedFeedKind.Started,
+      });
     }
 
     if (isWaiting) {
       return createdItem;
     }
 
+    let firstRuleStarted: boolean = false;
+
     try {
       await this.startFirstEscalationRule(createdItem);
+      firstRuleStarted = true;
     } catch (err) {
       /*
        * The start failed - the database lost as it read the first rule, or
@@ -2114,6 +2096,20 @@ export class Service extends ProjectReferencesService<Model> {
           OnCallDutyPolicyStatus.Started,
           OnCallDutyPolicyStatus.Scheduled,
         ],
+      });
+    }
+
+    /*
+     * If the "started" feed write failed before paging started, try it once
+     * more now that the first escalation rule has paged (#13627): paging
+     * never waited on it, and a one-shot blip is healed at once without
+     * waiting for the worker or Redis. Longer outages stay pending in Redis
+     * for ExecutePendingExecutions.
+     */
+    if (firstRuleStarted && !initialFeedWritten) {
+      await this.retryInitialFeedEntryOnce({
+        run: createdItem,
+        kind: OnCallRunStartedFeedKind.Started,
       });
     }
 
@@ -2177,32 +2173,18 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * Its record's feed said it was waiting; it says it started paging now.
      * Nothing about the feed may stop the page: a run left Started would be
-     * timed out without paging anybody.
+     * timed out without paging anybody. A write that fails is remembered and
+     * retried once after the first rule pages, and by ExecutePendingExecutions
+     * if it still fails (#13627).
      */
-    try {
-      const policyLink: MarkdownText | null = this.isTriggeredByRecord(run)
-        ? await this.getPolicyLink(run)
-        : null;
-
-      if (policyLink) {
-        await this.addToRecordFeed({
-          run: run,
-          feedInfoInMarkdown: OnCallFeedText.getRunStartedMarkdown({
-            policyLink: policyLink,
-            isStartedBySomeone: false,
-            startedEarlyReason: startedEarlyReason,
-            isObserverPage: isOnCallObserverPage(run),
-          }),
-          displayColor: Yellow500,
-        });
-      }
-    } catch (err) {
-      logger.error(
-        `Could not say in the feed that on-call execution log ${run.id!.toString()} started paging; paging it anyway.`,
-        { projectId: run.projectId?.toString() } as LogAttributes,
-      );
-      logger.error(err as Error);
-    }
+    const initialFeedWritten: boolean =
+      await this.writeInitialFeedEntryOrRemember({
+        run: run,
+        kind: OnCallRunStartedFeedKind.Started,
+        startedAt: data.now,
+        startedEarlyReason: startedEarlyReason,
+        startedFromWaiting: true,
+      });
 
     /*
      * Its page is due when its hold ended: at its moment - however late the
@@ -2233,6 +2215,16 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
       throw err;
+    }
+
+    if (!initialFeedWritten) {
+      await this.retryInitialFeedEntryOnce({
+        run: run,
+        kind: OnCallRunStartedFeedKind.Started,
+        startedAt: data.now,
+        startedEarlyReason: startedEarlyReason,
+        startedFromWaiting: true,
+      });
     }
 
     return true;
@@ -2748,6 +2740,400 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Writes a run's initial "started" or "waiting" entry to its record's feed
+   * with throwIfNotWritten so a failed write is never dropped silently
+   * (#13627). On failure, remembers the run in OnCallRunStartedFeedPending
+   * and returns false without throwing so on-call paging is never blocked or
+   * delayed.
+   */
+  private async writeInitialFeedEntryOrRemember(data: {
+    run: Model;
+    kind: OnCallRunStartedFeedKind;
+    startedAt?: Date | undefined;
+    startedEarlyReason?: string | undefined;
+    startedFromWaiting?: boolean | undefined;
+  }): Promise<boolean> {
+    const run: Model = data.run;
+
+    if (!OnCallRunStartedFeedEntry.isApplicable(run)) {
+      return true;
+    }
+
+    const since: Date | undefined = OnCallRunStartedFeedEntry.getSince({
+      run: run,
+      kind: data.kind,
+      startedAt: data.startedAt,
+    });
+
+    try {
+      const policyLink: MarkdownText | null = await this.getPolicyLink(run);
+
+      if (!policyLink) {
+        return true;
+      }
+
+      const entry: OnCallRunStartedFeedItem =
+        OnCallRunStartedFeedEntry.buildFeedItem({
+          run: run,
+          kind: data.kind,
+          policyLink: policyLink,
+          startedEarlyReason: data.startedEarlyReason,
+          startedFromWaiting: data.startedFromWaiting,
+        });
+
+      await this.addToRecordFeed({
+        run: run,
+        feedInfoInMarkdown: entry.feedInfoInMarkdown,
+        displayColor: entry.displayColor,
+        userId: entry.userId,
+        postedAt: since,
+        throwIfNotWritten: true,
+      });
+
+      /*
+       * A waiting run starting now supersedes any still-pending "waiting"
+       * retry from when it was created.
+       */
+      if (data.startedFromWaiting && run.id) {
+        await OnCallRunStartedFeedPending.forget(run.id);
+      }
+
+      return true;
+    } catch (err) {
+      logger.error(
+        `Could not say in the feed that on-call execution log ${run.id?.toString()} ${
+          data.kind === OnCallRunStartedFeedKind.Waiting
+            ? "is waiting to page"
+            : "started paging"
+        }; paging anyway and trying again later.`,
+        { projectId: run.projectId?.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+
+      await OnCallRunStartedFeedPending.remember(run.id, {
+        kind: data.kind,
+        failedTries: 1,
+        since: since,
+        startedEarlyReason: data.startedEarlyReason,
+      });
+
+      return false;
+    }
+  }
+
+  /*
+   * One idempotent retry right after the first escalation rule has paged:
+   * checks the record's feed first so a write whose first attempt landed
+   * before a dropped acknowledgement is never duplicated.
+   */
+  private async retryInitialFeedEntryOnce(data: {
+    run: Model;
+    kind: OnCallRunStartedFeedKind;
+    startedAt?: Date | undefined;
+    startedEarlyReason?: string | undefined;
+    startedFromWaiting?: boolean | undefined;
+  }): Promise<void> {
+    try {
+      await this.ensureInitialFeedEntryWritten({
+        run: data.run,
+        kind: data.kind,
+        since: OnCallRunStartedFeedEntry.getSince({
+          run: data.run,
+          kind: data.kind,
+          startedAt: data.startedAt,
+        }),
+        startedEarlyReason: data.startedEarlyReason,
+        startedFromWaiting: data.startedFromWaiting,
+        loadMissingFields: false,
+      });
+
+      await OnCallRunStartedFeedPending.forget(data.run.id);
+    } catch (err) {
+      logger.warn(
+        `Retry of the initial feed entry of on-call execution log ${data.run.id?.toString()} failed; leaving it to the worker to try again: ${err}`,
+        { projectId: data.run.projectId?.toString() } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * Idempotently ensures a run's "started" or "waiting" entry is present in
+   * its record's feed: checks the feed first and writes with
+   * throwIfNotWritten only when missing (#13627). Throws on read or write
+   * failure so the caller knows to keep retrying.
+   */
+  @CaptureSpan()
+  public async ensureInitialFeedEntryWritten(data: {
+    run: Model;
+    kind?: OnCallRunStartedFeedKind | undefined;
+    since?: Date | undefined;
+    startedEarlyReason?: string | undefined;
+    startedFromWaiting?: boolean | undefined;
+    loadMissingFields?: boolean | undefined;
+  }): Promise<boolean> {
+    let run: Model = data.run;
+
+    if (!OnCallRunStartedFeedEntry.isApplicable(run)) {
+      return true;
+    }
+
+    const policyLink: MarkdownText | null = await this.getPolicyLink(run);
+
+    if (!policyLink) {
+      return true;
+    }
+
+    if (data.loadMissingFields && run.id) {
+      const stored: Model | null = await this.findOneById({
+        id: run.id,
+        select: {
+          _id: true,
+          projectId: true,
+          onCallDutyPolicyId: true,
+          status: true,
+          statusMessage: true,
+          createdAt: true,
+          pagingStartsAt: true,
+          pagingStartedEarlyReason: true,
+          createdByUserId: true,
+          triggeredByUserId: true,
+          triggeredByWorkflowName: true,
+          isObserverPage: true,
+          pageAgainNumber: true,
+          userNotificationEventType: true,
+          triggeredByIncidentId: true,
+          triggeredByAlertId: true,
+          triggeredByAlertEpisodeId: true,
+          triggeredByIncidentEpisodeId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!stored) {
+        return true;
+      }
+
+      run = stored;
+    }
+
+    if (
+      !OnCallRunStartedFeedEntry.isApplicable(run) ||
+      (run.status === OnCallDutyPolicyStatus.Error &&
+        run.statusMessage === ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE)
+    ) {
+      return true;
+    }
+
+    const kind: OnCallRunStartedFeedKind =
+      data.kind ||
+      (run.status === OnCallDutyPolicyStatus.Waiting
+        ? OnCallRunStartedFeedKind.Waiting
+        : OnCallRunStartedFeedKind.Started);
+
+    const since: Date | undefined =
+      data.since ||
+      OnCallRunStartedFeedEntry.getSince({
+        run: run,
+        kind: kind,
+      });
+
+    const alreadyWritten: boolean = await OnCallRunStartedFeedEntry.hasFeedItem(
+      {
+        run: run,
+        kind: kind,
+        policyLink: policyLink.toString(),
+        since: since,
+      },
+    );
+
+    if (alreadyWritten) {
+      return true;
+    }
+
+    const entry: OnCallRunStartedFeedItem =
+      OnCallRunStartedFeedEntry.buildFeedItem({
+        run: run,
+        kind: kind,
+        policyLink: policyLink,
+        startedEarlyReason: data.startedEarlyReason,
+        startedFromWaiting: data.startedFromWaiting,
+      });
+
+    await this.addToRecordFeed({
+      run: run,
+      feedInfoInMarkdown: entry.feedInfoInMarkdown,
+      displayColor: entry.displayColor,
+      userId: entry.userId,
+      postedAt: since,
+      throwIfNotWritten: true,
+    });
+
+    return true;
+  }
+
+  /*
+   * Retries a pending "started" or "waiting" feed entry from
+   * OnCallRunStartedFeedPending (called by ExecutePendingExecutions and
+   * addRunStatusToFeed, #13627). Never throws so paging and status updates
+   * always proceed.
+   */
+  @CaptureSpan()
+  public async recoverPendingInitialFeedEntry(data: {
+    run: Model;
+    pending: OnCallRunStartedFeedPendingItem;
+  }): Promise<void> {
+    const run: Model = data.run;
+    const pending: OnCallRunStartedFeedPendingItem = data.pending;
+
+    /*
+     * A waiting run that has already started paging no longer needs a stale
+     * "waiting" entry; its start writes its "started" entry.
+     */
+    if (
+      pending.kind === OnCallRunStartedFeedKind.Waiting &&
+      (run.status === OnCallDutyPolicyStatus.Started ||
+        run.status === OnCallDutyPolicyStatus.Executing)
+    ) {
+      await OnCallRunStartedFeedPending.forget(run.id);
+      return;
+    }
+
+    try {
+      await this.ensureInitialFeedEntryWritten({
+        run: run,
+        kind: pending.kind,
+        since: pending.since,
+        startedEarlyReason: pending.startedEarlyReason,
+        loadMissingFields: true,
+      });
+
+      await OnCallRunStartedFeedPending.forget(run.id);
+    } catch (err) {
+      const nextFailedTries: number = pending.failedTries + 1;
+      const isPermanent: boolean =
+        OnCallRunFailure.classify(err) === OnCallRunFailureKind.Permanent;
+
+      if (
+        isPermanent ||
+        nextFailedTries >= ON_CALL_RUN_STARTED_FEED_MAX_TRIES
+      ) {
+        logger.error(
+          `Could not write the initial feed entry of on-call execution log ${run.id?.toString()} after ${nextFailedTries} tries; giving up so the run keeps paging.`,
+          { projectId: run.projectId?.toString() } as LogAttributes,
+        );
+        logger.error(err as Error);
+        await OnCallRunStartedFeedPending.forget(run.id);
+        return;
+      }
+
+      logger.warn(
+        `Could not write the initial feed entry of on-call execution log ${run.id?.toString()} (try ${nextFailedTries} of ${ON_CALL_RUN_STARTED_FEED_MAX_TRIES}); trying again on its next tick.`,
+        { projectId: run.projectId?.toString() } as LogAttributes,
+      );
+
+      await OnCallRunStartedFeedPending.remember(run.id, {
+        ...pending,
+        failedTries: nextFailedTries,
+      });
+    }
+  }
+
+  /*
+   * Ensures a run handed over to its escalation before its first level ever
+   * started (after a server stop or a start failure) has its "started" entry
+   * in its record's feed before Level 1 pages (#13627). Works even without
+   * Redis, and never throws so paging is never blocked.
+   */
+  @CaptureSpan()
+  public async recoverStartedFeedEntryForEscalation(run: Model): Promise<void> {
+    if (!OnCallRunStartedFeedEntry.isApplicable(run)) {
+      return;
+    }
+
+    try {
+      await this.ensureInitialFeedEntryWritten({
+        run: run,
+        kind: OnCallRunStartedFeedKind.Started,
+        loadMissingFields: true,
+      });
+
+      await OnCallRunStartedFeedPending.forget(run.id);
+    } catch (err) {
+      logger.error(
+        `Could not ensure the started feed entry of on-call execution log ${run.id?.toString()} before starting its first escalation rule; paging anyway and trying again later.`,
+        { projectId: run.projectId?.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+
+      await OnCallRunStartedFeedPending.remember(run.id, {
+        kind: OnCallRunStartedFeedKind.Started,
+        failedTries: 1,
+      });
+    }
+  }
+
+  /*
+   * Ensures a waiting run found already in the database during a record's
+   * follow-up take-over (OnCallPoliciesStart) has its "waiting" entry in the
+   * record's feed (#13627), covering a server that stopped right after the
+   * waiting run's row was inserted. Never throws so other policies still run.
+   */
+  @CaptureSpan()
+  public async recoverWaitingFeedEntry(runId: ObjectID): Promise<void> {
+    try {
+      const stored: Model | null = await this.findOneById({
+        id: runId,
+        select: {
+          _id: true,
+          projectId: true,
+          onCallDutyPolicyId: true,
+          status: true,
+          statusMessage: true,
+          createdAt: true,
+          pagingStartsAt: true,
+          createdByUserId: true,
+          triggeredByUserId: true,
+          triggeredByWorkflowName: true,
+          isObserverPage: true,
+          pageAgainNumber: true,
+          userNotificationEventType: true,
+          triggeredByIncidentId: true,
+          triggeredByAlertId: true,
+          triggeredByAlertEpisodeId: true,
+          triggeredByIncidentEpisodeId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!stored || stored.status !== OnCallDutyPolicyStatus.Waiting) {
+        return;
+      }
+
+      await this.ensureInitialFeedEntryWritten({
+        run: stored,
+        kind: OnCallRunStartedFeedKind.Waiting,
+        loadMissingFields: false,
+      });
+
+      await OnCallRunStartedFeedPending.forget(runId);
+    } catch (err) {
+      logger.error(
+        `Could not ensure the waiting feed entry of on-call execution log ${runId.toString()} during take-over; trying again later.`,
+      );
+      logger.error(err as Error);
+
+      await OnCallRunStartedFeedPending.remember(runId, {
+        kind: OnCallRunStartedFeedKind.Waiting,
+        failedTries: 1,
+      });
+    }
+  }
+
+  /*
    * An entry of the feed of the record the run pages about - the
    * incident's, the alert's or the episode's. The feed only: Slack and
    * Teams get the run's one message instead.
@@ -2757,8 +3143,17 @@ export class Service extends ProjectReferencesService<Model> {
     feedInfoInMarkdown: string;
     displayColor: Color;
     userId?: ObjectID | undefined;
+    postedAt?: Date | undefined;
+    throwIfNotWritten?: boolean | undefined;
   }): Promise<void> {
     const run: Model = data.run;
+    const extra: {
+      postedAt?: Date;
+      throwIfNotWritten?: boolean;
+    } = {
+      ...(data.postedAt ? { postedAt: data.postedAt } : {}),
+      ...(data.throwIfNotWritten ? { throwIfNotWritten: true } : {}),
+    };
 
     if (run.triggeredByIncidentId) {
       await IncidentFeedService.createIncidentFeedItem({
@@ -2768,6 +3163,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: data.displayColor,
         feedInfoInMarkdown: data.feedInfoInMarkdown,
         userId: data.userId,
+        ...extra,
       });
     }
 
@@ -2779,6 +3175,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: data.displayColor,
         feedInfoInMarkdown: data.feedInfoInMarkdown,
         userId: data.userId,
+        ...extra,
       });
     }
 
@@ -2790,6 +3187,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: data.displayColor,
         feedInfoInMarkdown: data.feedInfoInMarkdown,
         userId: data.userId,
+        ...extra,
       });
     }
 
@@ -2801,6 +3199,7 @@ export class Service extends ProjectReferencesService<Model> {
         displayColor: data.displayColor,
         feedInfoInMarkdown: data.feedInfoInMarkdown,
         userId: data.userId,
+        ...extra,
       });
     }
   }
@@ -2899,6 +3298,24 @@ export class Service extends ProjectReferencesService<Model> {
       !this.isTriggeredByRecord(onCalldutyPolicyExecutionLog)
     ) {
       return;
+    }
+
+    /*
+     * If this run still has a pending "started" or "waiting" feed entry from
+     * an earlier failed write and ended before the next worker tick, write
+     * it now before recording how the run ended (#13627).
+     */
+    const pendingMap: Map<string, OnCallRunStartedFeedPendingItem> =
+      await OnCallRunStartedFeedPending.read([executionLogId]);
+    const pending: OnCallRunStartedFeedPendingItem | undefined = pendingMap.get(
+      executionLogId.toString(),
+    );
+
+    if (pending) {
+      await this.recoverPendingInitialFeedEntry({
+        run: onCalldutyPolicyExecutionLog,
+        pending: pending,
+      });
     }
 
     /*

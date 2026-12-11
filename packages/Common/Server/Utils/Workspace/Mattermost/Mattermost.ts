@@ -1824,18 +1824,51 @@ export default class MattermostUtil extends WorkspaceBase {
       const channelPost: WorkspaceChannelPost = posts.startPost();
 
       try {
-        const thread: WorkspaceThread = await MattermostUtil.postInChannel({
-          connection: connection,
-          channel: channel,
-          post: MattermostUtil.toPost({
-            blocks: blocks,
-            ...MattermostUtil.getPostSigning({
+        const replyToMessageId: string | undefined =
+          data.workspaceMessagePayload.replyToMessageIdByChannelId?.[
+            channel.id
+          ] || data.workspaceMessagePayload.replyToMessageId;
+
+        const postPayload: JSONObject = MattermostUtil.toPost({
+          blocks: blocks,
+          ...MattermostUtil.getPostSigning({
+            connection: connection,
+            channel: channel,
+          }),
+          text: data.workspaceMessagePayload.text,
+        });
+
+        let thread: WorkspaceThread;
+
+        try {
+          thread = await MattermostUtil.postInChannel({
+            connection: connection,
+            channel: channel,
+            post: postPayload,
+            rootId: replyToMessageId,
+          });
+        } catch (replyErr) {
+          if (
+            !replyToMessageId ||
+            !MattermostUtil.isThreadRootNotFoundError(replyErr)
+          ) {
+            throw replyErr;
+          }
+
+          logger.warn(
+            `Mattermost thread root ${replyToMessageId} in channel ${channel.id} was not found; posting top-level instead.`,
+            logAttributes,
+          );
+
+          thread = {
+            ...(await MattermostUtil.postInChannel({
               connection: connection,
               channel: channel,
-            }),
-            text: data.workspaceMessagePayload.text,
-          }),
-        });
+              post: postPayload,
+            })),
+            fellBackFromDeletedThread: true,
+          };
+        }
 
         channelPost.succeeded();
         response.threads.push(thread);
@@ -1887,6 +1920,7 @@ export default class MattermostUtil extends WorkspaceBase {
     connection: MattermostConnectionData;
     channel: MattermostChannel;
     post: JSONObject;
+    rootId?: string | undefined;
   }): Promise<WorkspaceThread> {
     try {
       return await MattermostUtil.postToChannel({
@@ -1894,6 +1928,7 @@ export default class MattermostUtil extends WorkspaceBase {
         channelId: data.channel.id,
         post: data.post,
         channel: data.channel,
+        rootId: data.rootId,
       });
     } catch (err) {
       if (!MattermostUtil.isForbiddenError(err)) {
@@ -1919,6 +1954,7 @@ export default class MattermostUtil extends WorkspaceBase {
         channelId: data.channel.id,
         post: data.post,
         channel: data.channel,
+        rootId: data.rootId,
       });
     }
   }
@@ -1928,15 +1964,22 @@ export default class MattermostUtil extends WorkspaceBase {
     channelId: string;
     post: JSONObject;
     channel?: MattermostChannel | undefined;
+    rootId?: string | undefined;
   }): Promise<WorkspaceThread> {
+    const body: JSONObject = {
+      ...data.post,
+      channel_id: data.channelId,
+    };
+
+    if (data.rootId && MattermostConnection.isMattermostId(data.rootId)) {
+      body["root_id"] = data.rootId;
+    }
+
     const created: JSONObject = await MattermostUtil.callServer<JSONObject>({
       ...data.connection,
       method: HTTPMethod.POST,
       path: "/api/v4/posts",
-      body: {
-        ...data.post,
-        channel_id: data.channelId,
-      },
+      body: body,
     });
 
     const postId: unknown = created["id"];
@@ -1970,6 +2013,7 @@ export default class MattermostUtil extends WorkspaceBase {
     workspaceChannel: WorkspaceChannel;
     blocks: Array<JSONObject>;
     text?: string | undefined;
+    replyToMessageId?: string | undefined;
   }): Promise<WorkspaceThread> {
     const connection: MattermostConnectionData =
       MattermostConnection.fromAuthToken(data.authToken);
@@ -1990,6 +2034,7 @@ export default class MattermostUtil extends WorkspaceBase {
         }),
         text: data.text,
       }),
+      rootId: data.replyToMessageId,
     });
   }
 
@@ -2116,6 +2161,23 @@ export default class MattermostUtil extends WorkspaceBase {
   // A post somebody deleted is answered as not found: a new one has to be posted.
   public static override isMessageGoneError(error: unknown): boolean {
     return MattermostUtil.isNotFoundError(error);
+  }
+
+  // Mattermost refuses a reply whose root_id was deleted or is invalid.
+  public static isThreadRootNotFoundError(error: unknown): boolean {
+    if (MattermostUtil.isNotFoundError(error)) {
+      return true;
+    }
+
+    if (error instanceof MattermostRequestError && error.errorId) {
+      return (
+        error.errorId === "api.post.create_post.root_id.app_error" ||
+        error.errorId === "store.sql_post.get.app_error" ||
+        error.errorId === "model.post.is_valid.root_id.app_error"
+      );
+    }
+
+    return false;
   }
 
   /*

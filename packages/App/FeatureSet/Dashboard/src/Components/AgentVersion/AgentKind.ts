@@ -177,11 +177,14 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * five times (#12455); 0.165.4, the collector's container memory limit and
  * GOMEMLIMIT (#12456); 0.165.5, each log line's level read with less CPU,
  * the readers that search the whole line run once each (#12463). Then
- * collector 0.166.0 started it again at the collector's (#10655).
+ * collector 0.166.0 started it again at the collector's (#10655), and
+ * 0.166.1 moved docker_stats off the deprecated
+ * container_labels_to_metric_labels onto
+ * container_labels_to_resource_attributes (#13272).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.166.0";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.166.1";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -196,12 +199,13 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.166.0";
  * memory_limiter check_interval 1s, send_batch_max_size 4096, and bounded
  * exporter compression/retry/queue; 0.165.3, the collector's container memory
  * limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it again
- * at the collector's (#10655). So an agent
+ * at the collector's (#10655), and 0.166.1 pinned the AI agent container
+ * image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). So an agent
  * still running the old files reports its older number and is told to
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.166.0";
+export const DATABASE_AGENT_VERSION: string = "0.166.1";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
 export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
@@ -221,9 +225,11 @@ export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * 0.165.2: the memory limiter looking once a second, the exporter's bounded
  * retries and queue, and the collector's container memory limit and
  * GOMEMLIMIT (#12456). Then collector 0.166.0 started each again at the
- * collector's (#10655).
+ * collector's (#10655), and Proxmox's, Ceph's, VMware's and XCP-ng's
+ * 0.166.1 pinned the AI agent container image tag to
+ * ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
  */
-export const PROXMOX_AGENT_VERSION: string = "0.166.0";
+export const PROXMOX_AGENT_VERSION: string = "0.166.1";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
@@ -248,15 +254,17 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * for new lines once a second, not five times (#12455); 0.165.3, GOMEMLIMIT on every
  * collector, and a container memory limit on the logs and traces collectors (#12456);
  * 0.165.4, the main collector the first thing the kernel stops should it outgrow the
- * machine (#12617). Then collector 0.166.0 started it again at the collector's (#10655).
+ * machine (#12617). Then collector 0.166.0 started it again at the collector's (#10655),
+ * and 0.166.1 pinned the AI agent container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG
+ * (#13276).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.166.0";
+export const OPENSTACK_AGENT_VERSION: string = "0.166.1";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.166.0";
-export const CEPH_AGENT_VERSION: string = "0.166.0";
+export const CEPH_AGENT_VERSION: string = "0.166.1";
 // The collector the Ceph agent runs: the image its docker-compose.yml pins.
 export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.166.0";
-export const VMWARE_AGENT_VERSION: string = "0.166.0";
+export const VMWARE_AGENT_VERSION: string = "0.166.1";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
 export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
 /*
@@ -282,9 +290,10 @@ export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * collector - 0.165.1, the memory limiter looking once a second, the
  * exporter's bounded retries and queue, and the collector's container
  * memory limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it
- * again at the collector's (#10655).
+ * again at the collector's (#10655), and 0.166.1 pinned the AI agent
+ * container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
  */
-export const XCP_NG_AGENT_VERSION: string = "0.166.0";
+export const XCP_NG_AGENT_VERSION: string = "0.166.1";
 // The collector the XCP-ng agent runs: the image its docker-compose.yml pins.
 export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.166.0";
 
