@@ -305,12 +305,13 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
               typeof IncidentService.getWorkspaceChannelForIncident
             >[0],
           ) => {
-          return (data.recordChannels || []).filter(
-            (c: NotificationRuleWorkspaceChannel) => {
-              return c.workspaceType === args.workspaceType;
-            },
-          );
-        });
+            return (data.recordChannels || []).filter(
+              (c: NotificationRuleWorkspaceChannel) => {
+                return c.workspaceType === args.workspaceType;
+              },
+            );
+          },
+        );
 
       jest
         .spyOn(WorkspaceUtil, "getMessageBlocksByMarkdown")
