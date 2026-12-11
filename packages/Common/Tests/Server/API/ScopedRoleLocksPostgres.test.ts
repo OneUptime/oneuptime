@@ -6,6 +6,7 @@
 import "../../UI/Utils/API/DashboardHost";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import MonitorAPI from "../../../Server/API/MonitorAPI";
+import PermissionSnapshotAPI from "../../../Server/API/PermissionSnapshotAPI";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
@@ -42,7 +43,9 @@ import { LabelVerdict } from "../../../Types/LabelAccess/LabelAccess";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import { PERMISSION_SNAPSHOT_ROUTE } from "../../../Types/PermissionSnapshot";
 import { RecordOwnershipResult } from "../../../Types/RecordAccess/RecordOwnership";
+import PermissionSnapshotRefresh from "../../../UI/Utils/API/PermissionSnapshotRefresh";
 import ModelAPI, { ListResult } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, { ModelAction } from "../../../UI/Utils/PermissionGate";
 import RecordLocks, {
@@ -87,8 +90,9 @@ import { DataSource } from "typeorm";
  * the server's own Owned scope (POST /monitor/record-ownership).
  *
  * Here the Dashboard's side is the Dashboard's own code - its API client
- * over HTTP (DashboardRequestsOverHttp), the snapshot its permission headers
- * leave, PermissionGate and the ownership read - and the server's side is
+ * over HTTP (DashboardRequestsOverHttp), the permission snapshot it fetches
+ * from GET /api/permission-snapshot when an answer's headers name it by its
+ * hash (#13705), PermissionGate and the ownership read - and the server's side is
  * the server's own decision, made with the props its user middleware builds
  * from the tables below: whether a change or a delete of each record finds
  * it (findOneUpdatableById, findOneDeletableById, as the record-access
@@ -856,14 +860,28 @@ describePostgres(
         },
       );
 
+      /*
+       * The routes the App serves under /api that the Dashboard's code here
+       * asks: the Monitors list and the ownership read, and the reader's
+       * permission snapshot, which the Dashboard fetches when an answer
+       * names it by its hash (#13705). Without it the Dashboard keeps no
+       * snapshot, and every gate below locks everything.
+       */
       server = new DashboardRequestsOverHttp();
-      await server.start([session, props, new MonitorAPI().getRouter()]);
+      await server.start([
+        session,
+        props,
+        PermissionSnapshotAPI,
+        new MonitorAPI().getRouter(),
+      ]);
     });
 
     beforeEach(() => {
       server.requests.length = 0;
       window.localStorage.clear();
       window.sessionStorage.clear();
+      // A fetch of the snapshot that failed in one test is not paused into the next.
+      PermissionSnapshotRefresh.reset();
       showProjectInTab(projectId);
       PermissionGate.clearPermissionPropsCache();
     });
@@ -880,8 +898,9 @@ describePostgres(
 
     /*
      * The reader signs in with `rows`: the server's props for them, and the
-     * Dashboard's snapshot - left by the permission headers of the
-     * Dashboard's own first read, the Monitors list, which it returns.
+     * Dashboard's snapshot - which the answer to the Dashboard's own first
+     * read, the Monitors list, names by its hash, and the Dashboard fetches
+     * before the list reaches it (#13705). It returns the list.
      */
     const signInAs: (rows: Array<PermissionRow>) => Promise<{
       props: DatabaseCommonInteractionProps;
@@ -911,6 +930,20 @@ describePostgres(
         skip: 0,
         limit: 50,
       });
+
+      /*
+       * Every gate below reads that snapshot: one the Dashboard could not
+       * fetch would lock everything, and the server would seem to allow
+       * what the Dashboard locks.
+       */
+      expect(
+        server
+          .sentTo("GET", `/api${PERMISSION_SNAPSHOT_ROUTE}`)
+          .map((request: SentRequest): number => {
+            return request.status;
+          }),
+      ).toEqual([200]);
+      expect(PermissionGate.hasPermissionSnapshot()).toBe(true);
 
       return { props: capturedProps!, monitors: list.data };
     };
