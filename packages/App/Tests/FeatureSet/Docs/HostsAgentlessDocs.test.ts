@@ -7,6 +7,7 @@ import DocsNav, {
 import {
   SUPPORTED_DOCS_LANGUAGE_CODES,
   getLocalizedNav,
+  localizeDocsUrl,
 } from "../../../FeatureSet/Docs/Utils/I18n";
 import {
   DOCS_CORPUS,
@@ -91,7 +92,8 @@ describe("telemetry/hosts-agentless docs (#13577)", () => {
           return g.links;
         })
         .find((link: LocalizedNavLink): boolean => {
-          return link.url === PAGE_URL;
+          // localizeDocsUrl prefixes every language, the default one included.
+          return link.url === localizeDocsUrl(PAGE_URL, lang);
         });
 
       expect(found).toBeDefined();
