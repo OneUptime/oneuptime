@@ -91,7 +91,7 @@ As mudanças em quem se reveza esperam até você salvá-las, para você poder f
 
 Se outra pessoa alterou as camadas depois que você abriu a página, suas mudanças não são salvas por cima das dela. A barra avisa, e **Recarregar camadas** mostra as camadas como estão agora, para você refazer suas mudanças. Uma camada adicionada com **Adicionar camada** e uma mudança nas configurações de uma camada também esperam por **Salvar alterações**.
 
-Cada pessoa mantém uma única cor em todo lugar, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**.
+Cada pessoa tem sua própria cor, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**. Num agendamento de até oito pessoas, não há duas com a mesma cor, e adicionar alguém nunca muda a cor das demais.
 
 ## Quando alguém está ausente
 

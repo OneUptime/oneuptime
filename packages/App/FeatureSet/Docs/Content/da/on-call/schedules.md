@@ -91,7 +91,7 @@ For at ændre, hvilket lag der kommer først, skal du bruge pilene på et lags k
 
 Hvis en anden har ændret lagene, efter du åbnede siden, gemmes dine ændringer ikke oven i deres. Bjælken siger det, og **Genindlæs lag** viser lagene, som de er nu, så du kan foretage dine ændringer igen. Et lag, der tilføjes med **Tilføj lag**, og en ændring af et lags indstillinger venter også på **Gem ændringer**.
 
-Hver person beholder én farve overalt, så du kan følge personen med et blik: i hvert lag, i den endelige vagtplan og dens overrides og på **Tidslinje for vagtplaner**.
+Hver person har sin egen farve, så du kan følge personen med et blik: i hvert lag, i den endelige vagtplan og dens overrides og på **Tidslinje for vagtplaner**. På en vagtplan med op til otte personer har ingen to samme farve, og når du tilføjer nogen, ændrer det aldrig de andres farve.
 
 ## Når nogen er fraværende
 

@@ -103,6 +103,9 @@ import AlertReminderRule from "../../Models/DatabaseModels/AlertReminderRule";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import AlertWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/Alert";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../Utils/Workspace/WorkspaceCreatedCardLines";
 import VideoCallRuleExecutor from "../Utils/VideoCall/VideoCallRuleExecutor";
 import ServiceLevelObjective from "../../Models/DatabaseModels/ServiceLevelObjective";
 import MonitorService from "./MonitorService";
@@ -3253,12 +3256,28 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       const shouldSuppressWorkspaceNotification: boolean =
         suppressWorkspaceNotification === true;
 
+      /*
+       * Who owns it, in its channels only (#13787): read once, for the
+       * card's line and for what it says (createdCardFacts), so "Added
+       * team Platform to the Alert as the owner" is not posted right under
+       * a card that says it.
+       */
+      const card: WorkspaceCreatedCard | null =
+        shouldSuppressWorkspaceNotification
+          ? null
+          : await WorkspaceCreatedCardLines.read({
+              projectId: alert.projectId!,
+              recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+              recordId: alert.id!,
+            });
+
       const alertCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
         shouldSuppressWorkspaceNotification
           ? []
           : await AlertWorkspaceMessages.getAlertCreateMessageBlocks({
               alertId: alert.id!,
               projectId: alert.projectId!,
+              card: card,
             });
 
       await AlertFeedService.createAlertFeedItem({
@@ -3280,6 +3299,7 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
                   WorkspaceLiveMessageAnnouncementRecordType.Alert,
                   alert.id!,
                 ),
+                createdCardFacts: card?.facts || [],
               },
             }),
       });

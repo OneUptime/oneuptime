@@ -91,7 +91,7 @@ Changes to who takes turns wait until you save them, so you can make several and
 
 If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.
 
-Each person keeps one colour everywhere, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**.
+Each person has a colour of their own, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**. On a schedule of up to eight people, no two share a colour, and adding someone to it never changes anyone else's.
 
 ## When someone is away
 

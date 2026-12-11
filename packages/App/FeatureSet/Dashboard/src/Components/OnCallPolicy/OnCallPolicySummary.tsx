@@ -7,10 +7,10 @@ import {
   sortEscalationRulesInOrder,
   SummaryResponderEntry,
 } from "./OnCallPolicySummaryOrder";
-import {
-  getUserAvatarStyle,
+import PersonColors, {
   getUserInitials,
 } from "./OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "./OnCallScheduleLayer/PersonColorScope";
 import AppLink from "../AppLink/AppLink";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
@@ -197,6 +197,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
   const [overview, setOverview] = useState<PolicyOverview | null>(null);
@@ -751,7 +752,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     return (
       <span
         className="inline-flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-semibold"
-        style={getUserAvatarStyle(person.id)}
+        style={colors.getAvatarStyle(person.id)}
         aria-hidden="true"
       >
         {getUserInitials(person.name, person.email)}

@@ -91,7 +91,7 @@ Endringer i hvem som bytter på, venter til du lagrer dem, så du kan gjøre fle
 
 Hvis noen andre endret lagene etter at du åpnet siden, lagres ikke endringene dine over deres. Linjen sier fra, og **Last inn lag på nytt** viser lagene slik de er nå, så du kan gjøre endringene dine på nytt. Et lag som legges til med **Legg til lag**, og en endring i innstillingene for et lag, venter også på **Lagre endringer**.
 
-Hver person beholder én farge overalt, så du kan følge personen med et blikk: i hvert lag, i den endelige vaktplanen og overstyringene i den, og på **Tidslinje for vaktplaner**.
+Hver person har sin egen farge, så du kan følge personen med et blikk: i hvert lag, i den endelige vaktplanen og overstyringene i den, og på **Tidslinje for vaktplaner**. I en vaktplan med opptil åtte personer har ingen to samme farge, og når du legger til noen, endres aldri fargen til de andre.
 
 ## Når noen er borte
 

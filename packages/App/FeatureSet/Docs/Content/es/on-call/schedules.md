@@ -91,7 +91,7 @@ Los cambios en quién se turna esperan a que los guardes, así que puedes hacer 
 
 Si otra persona cambió las capas después de que abrieras la página, tus cambios no se guardan encima de los suyos. La barra lo indica, y **Recargar capas** muestra las capas como están ahora, para que vuelvas a hacer tus cambios. Una capa añadida con **Añadir capa** y un cambio en los ajustes de una capa también esperan a **Guardar cambios**.
 
-Cada persona conserva un mismo color en todas partes, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**.
+Cada persona tiene su propio color, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**. En una programación de hasta ocho personas no hay dos con el mismo color, y añadir a alguien nunca cambia el color de los demás.
 
 ## Cuando alguien está ausente
 
