@@ -812,4 +812,46 @@ describe("the acknowledge route", () => {
       statusIcon: "check",
     });
   });
+
+  test.each([ACKNOWLEDGE_PAGE_ROUTE, ACKNOWLEDGE_ROUTE])(
+    "GET %s sets Referrer-Policy: no-referrer so pageToken is never sent on subresources or links",
+    async (uri: string) => {
+      const itemId: string = ObjectID.generate().toString();
+      const pageToken: string = OnCallPageLinkToken.sign({
+        userOnCallLogTimelineId: new ObjectID(itemId),
+      });
+      const alertId: ObjectID = ObjectID.generate();
+      const timelineItem: UserOnCallLogTimeline = buildTimelineItem({
+        triggeredByAlertId: alertId,
+      });
+
+      givenNotification(timelineItem);
+
+      const alert: Alert = new Alert();
+      alert.title = "CPU above 90% on prod-web-1";
+      jest.spyOn(AlertService, "findOneById").mockResolvedValue(alert);
+
+      const setHeader: jest.Mock = jest.fn();
+      const handler: RouterFunction = mockRouter.match("GET", uri)
+        .handlerFunction as RouterFunction;
+
+      await handler(
+        {
+          params: { itemId: itemId },
+          query: { pageToken: pageToken },
+          body: {},
+        } as unknown as ExpressRequest,
+        {
+          status: jest.fn(),
+          setHeader: setHeader,
+        } as unknown as ExpressResponse,
+        (() => {
+          throw new Error("the route handler must not fall through to next()");
+        }) as unknown as NextFunction,
+      );
+
+      expect(setHeader).toHaveBeenCalledWith("Referrer-Policy", "no-referrer");
+      expect(Response.render).toHaveBeenCalledTimes(1);
+    },
+  );
 });

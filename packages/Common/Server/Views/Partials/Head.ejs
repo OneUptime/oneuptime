@@ -1,5 +1,13 @@
 <meta charset="utf-8" />
 <%#
+    These pages are opened from notification links whose query string can carry
+    a signed pageToken (on-call acknowledge and escalate pages). Keeping
+    no-referrer first in <head>, ahead of every preload, script, font, and link,
+    stops browsers from sending that URL in Referer headers to static assets,
+    form targets, or the Dashboard.
+-%>
+<meta name="referrer" content="no-referrer" />
+<%#
     The person's theme - Light, Dark, or as their device is set - before
     anything paints, as the Dashboard and the sign-in pages draw it (Common/
     Types/Theme/ThemePreference.ts). This page has no app to keep it in step,
