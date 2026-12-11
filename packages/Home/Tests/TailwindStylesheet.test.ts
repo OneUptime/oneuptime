@@ -1025,19 +1025,18 @@ describe("the image", () => {
     );
   });
 
-  test("and ships it: the prune leaves build/tailwind, and the image copies /usr/src out of the build stage", () => {
-    const prune: number = buildStage.indexOf(
-      "\nRUN node /tmp/PruneUnreachablePackages.js ",
+  test("and ships it: build precompresses build/tailwind, and the final Rust image copies it out of the build stage", () => {
+    const precompress: number = buildStage.indexOf(
+      "\nRUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind\n",
     );
-    const removal: string = buildStage
-      .slice(buildStage.indexOf("&& rm -rf ", prune))
-      .split("\n")[0]!;
 
-    expect(prune).toBeGreaterThan(buildStage.indexOf(BUILD));
-    expect(removal).toBe(
-      "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
+    expect(precompress).toBeGreaterThan(buildStage.indexOf(BUILD));
+    expect(finalStage).toContain(
+      "\nCOPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind\n",
     );
-    expect(finalStage).toContain("\nCOPY --from=build /usr/src /usr/src\n");
+    expect(finalStage).toContain(
+      "\nCOPY --from=rust-build /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home\n",
+    );
     expect(finalStage).not.toContain("build:css");
   });
 
