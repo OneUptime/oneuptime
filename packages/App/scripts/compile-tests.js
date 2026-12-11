@@ -36,6 +36,9 @@
  *     6.53 GiB (82%);
  *   - ../tsconfig.tests.rest.json (what was left, 14,523 files): 6.26 GiB
  *     (78%).
+ * The same day, ../tsconfig.tests.dashboard.json used 6.32 GiB (79%, 14,114
+ * files) and ../tsconfig.tests.featureset.json 6.91 GiB (86%, 14,414
+ * files): the next to split.
  * When a part nears its heap, split it the same way, by directory, or by
  * name as packages/Common/Scripts/compile-tests.js does for a directory too
  * big for one part: add a tsconfig.tests.<name>.json, list it in PARTS, take
