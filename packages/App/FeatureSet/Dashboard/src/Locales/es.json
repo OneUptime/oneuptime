@@ -70241,5 +70241,14 @@
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "Desde y Hasta no pueden ser la misma hora. Elige una franja más larga, o 24/7 para estar de guardia todo el día.",
   "Mentioned By User IDs": "Mentioned By User IDs",
   "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "Seleccione al menos un día o ventana activa, o elija 24/7 para estar de guardia las 24 horas.",
-  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state."
+  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.",
+  "Keep the channel header up to date": "Mantener actualizado el encabezado del canal",
+  "Keep the channel topic up to date": "Mantener actualizado el tema del canal",
+  "Keeps the channel header up to date.": "Mantiene actualizado el encabezado del canal.",
+  "Keeps the channel topic up to date.": "Mantiene actualizado el tema del canal.",
+  "Shows the alert's severity, state and title, and changes when they do.": "Muestra la gravedad, el estado y el título de la alerta, y cambia cuando cambian.",
+  "Shows the episode's severity, state and title, and changes when they do.": "Muestra la gravedad, el estado y el título del episodio, y cambia cuando cambian.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Muestra la gravedad, el estado, el Comandante de incidente y el título del episodio, y cambia cuando cambian.",
+  "Shows the event's state and title, and changes when they do.": "Muestra el estado y el título del evento, y cambia cuando cambian.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Muestra la gravedad, el estado, el Comandante de incidente y el título del incidente, y cambia cuando cambian."
 }

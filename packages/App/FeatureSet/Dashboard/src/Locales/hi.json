@@ -70241,5 +70241,14 @@
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "से और तक एक ही समय नहीं हो सकते। लंबी अवधि चुनें, या चौबीसों घंटे ऑन-कॉल रहने के लिए 24/7 चुनें।",
   "Mentioned By User IDs": "Mentioned By User IDs",
   "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "कम से कम एक दिन या सक्रिय समय विंडो चुनें, या चौबीसों घंटे ऑन-कॉल रहने के लिए 24/7 चुनें।",
-  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state."
+  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.",
+  "Keep the channel header up to date": "चैनल हेडर अद्यतन रखें",
+  "Keep the channel topic up to date": "चैनल का विषय अद्यतन रखें",
+  "Keeps the channel header up to date.": "चैनल हेडर अद्यतन रखता है।",
+  "Keeps the channel topic up to date.": "चैनल का विषय अद्यतन रखता है।",
+  "Shows the alert's severity, state and title, and changes when they do.": "अलर्ट की गंभीरता, स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the episode's severity, state and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "एपिसोड की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the event's state and title, and changes when they do.": "इवेंट की स्थिति और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "घटना की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।"
 }

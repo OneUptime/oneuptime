@@ -129,6 +129,10 @@ För incidenter, larm, episoder och planerat underhåll som skickas till befintl
 
 En aviseringsregel kan tillhöra team. **Ansvariga team** under **Fler fält** förbehåller den de team du väljer: bara deras medlemmar och Projektadministratörer kan redigera eller ta bort den, och alla andra som ser reglerna ser den skrivskyddad. Se [Regler som tillhör team](/docs/permissions/index#regler-som-tillhör-team).
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Håll kanalens ämne uppdaterat** under **Fler fält** in the rule's **Mål** step.
+
 ### Jourmeddelanden
 
 Vid varje överlämning får en jourpolicys kanaler veta vem som har jour, på en rad:

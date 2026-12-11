@@ -50,6 +50,17 @@ export enum WorkspaceLiveMessageKind {
    * (WorkspaceRecordAnnouncementCard).
    */
   RecordAnnouncement = "RecordAnnouncement",
+  /*
+   * The topic of a channel OneUptime created for a record - Slack's channel
+   * topic, Mattermost's channel header, a Matrix room's topic - which says
+   * the record's severity, state, Incident Commander and title, and is
+   * changed as they change (WorkspaceChannelTopic, #13788). A row of this
+   * kind is a channel's topic, not a message: its message id is empty, and
+   * messageData.topic is the topic OneUptime last gave the channel. A topic
+   * that says anything else was set by somebody in the channel, and is left
+   * as they set it.
+   */
+  ChannelTopic = "ChannelTopic",
 }
 
 // How an on-call policy run's message told the run's ending, the first time.
@@ -113,6 +124,11 @@ export interface WorkspaceLiveMessageData {
    * needed when Microsoft Teams edits or reposts it.
    */
   parentMessageId?: string | undefined;
+  /*
+   * A record's channel topic (WorkspaceLiveMessageKind.ChannelTopic): the
+   * topic OneUptime last gave the channel, as the workspace was sent it.
+   */
+  topic?: string | undefined;
   /*
    * A record's Created card (RecordAnnouncement): what it showed of who is
    * on the record and what it came from as it was first posted - its
@@ -208,6 +224,17 @@ export default class WorkspaceLiveMessageKey {
     recordId: ObjectID,
   ): string {
     return `${WorkspaceLiveMessageKind.RecordAnnouncement}:${recordType}:${recordId.toString().toLowerCase()}`;
+  }
+
+  /*
+   * The topics of a record's own channels: one key per record, a row per
+   * channel (WorkspaceChannelTopic).
+   */
+  public static forChannelTopic(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+    recordId: ObjectID,
+  ): string {
+    return `${WorkspaceLiveMessageKind.ChannelTopic}:${recordType}:${recordId.toString().toLowerCase()}`;
   }
 
   /*

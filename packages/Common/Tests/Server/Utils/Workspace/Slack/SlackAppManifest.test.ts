@@ -377,8 +377,10 @@ describe("the Slack app manifest's organization events", () => {
  * does not appear required." OneUptime posts to a person's id with
  * chat.postMessage, which Slack delivers to the app's direct messages
  * (chat:write); it opens no conversation of its own (conversations.open:
- * im:write, mpim:write), sets no channel's topic or purpose
- * (channels:write.topic), and acts with the bot's token and a person's
+ * im:write, mpim:write), sets the topic only of the channels it created
+ * for a record (conversations.setTopic, #13788) - which channels:manage and
+ * groups:write, the scopes it creates them with, allow, so it asks for no
+ * channels:write.topic - and acts with the bot's token and a person's
  * Slack user id, never a token of theirs.
  *
  * im:read and mpim:read stay. A New Incident or New Scheduled Maintenance
@@ -445,6 +447,8 @@ const METHOD_SCOPES: Record<string, Array<string>> = {
   // A public or a private channel: OneUptime creates no direct message.
   "conversations.create": ["channels:manage", "groups:write"],
   "conversations.archive": ["channels:manage", "groups:write"],
+  // The topic of a channel it created for a record (WorkspaceChannelTopic).
+  "conversations.setTopic": ["channels:manage", "groups:write"],
   "conversations.invite": ["channels:write.invites", "groups:write"],
   "conversations.join": ["channels:join"],
   "files.getUploadURLExternal": ["files:write"],
@@ -713,6 +717,8 @@ describe("the scopes the Slack app asks for", () => {
         "conversations.history",
         "usergroups.users.update",
         "users.lookupByEmail",
+        // Handed to SlackChannelTopic's call by its name too.
+        "conversations.setTopic",
       ]),
     );
     expect(methods).not.toContain("conversations.open");

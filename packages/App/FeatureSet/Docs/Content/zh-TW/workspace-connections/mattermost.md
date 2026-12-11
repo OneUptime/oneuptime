@@ -108,6 +108,8 @@ Mattermost 沒有可供 OneUptime 將您導向過去的登入頁面，因此 One
 
 規則建立的頻道以其紀錄命名：事件 INC-42 得到 `inc-42`。Mattermost 只接受小寫字母、數字、`-` 和 `_`，最多 64 個字元，而且必須以字母或數字開頭和結尾；規則表單會在您輸入時顯示名稱。如果已有同名頻道（例如已封存的頻道），OneUptime 會加上 `-2`、`-3` 等。私人事件、警示或片段會獲得私人頻道。
 
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **保持頻道標頭為最新** under **更多欄位** in the rule's **目標** step.
+
 若要發布到現有頻道，請輸入其網址中顯示的名稱，例如 `chat.example.com/team/channels/incidents` 中的 `incidents`，或輸入其顯示名稱。OneUptime 第一次在公開頻道發布時會自行加入。在規則向私人頻道發布之前，請先在 Mattermost 中將機器人新增到該頻道。當機器人屬於多個團隊時，規則還會選擇其頻道所在的團隊：請參閱 [多個團隊](#多個團隊)。
 
 人員會透過其已連接的 Mattermost 帳戶加入規則的頻道；否則，當您的伺服器向機器人顯示電子郵件地址時（ **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** ），會透過使用其電子郵件地址的 Mattermost 帳戶加入。OneUptime 會在頻道中用一則訊息列出它無法加入的所有人，並附上連接其帳戶的連結。

@@ -37,6 +37,7 @@ import ObjectID from "../../Types/ObjectID";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
@@ -3699,6 +3700,18 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title, in the topic of the event's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType:
+        WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: [],
+    });
+
     const updatedProjectIds: Array<ObjectID | string | null | undefined> = [];
     if (onUpdate.updateBy.props.tenantId) {
       updatedProjectIds.push(onUpdate.updateBy.props.tenantId);

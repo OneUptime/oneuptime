@@ -26,6 +26,8 @@ import FeedApiKeyActorUtil from "../Utils/Feed/FeedApiKeyActor";
 import FindBy from "../Types/Database/FindBy";
 import CountBy from "../Types/Database/CountBy";
 import PositiveNumber from "../../Types/PositiveNumber";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
 import IncidentRoleFeedText, {
   IncidentRoleAssignmentCause,
@@ -255,6 +257,9 @@ export class Service extends ProjectReferencesService<Model> {
       const userId: ObjectID | undefined = item.userId;
       const incidentRoleId: ObjectID | undefined = item.incidentRoleId;
 
+      // Nobody leads it now, or somebody else: its channels' topic says so.
+      this.refreshChannelTopic(incidentId);
+
       if (incidentId && userId && projectId) {
         /*
          * The person taken off the role, as a link to them - by their
@@ -392,6 +397,9 @@ export class Service extends ProjectReferencesService<Model> {
       incidentId: incidentId!,
       userId: userId!,
     });
+
+    // Its new Incident Commander, in its channels' topic.
+    this.refreshChannelTopic(incidentId);
 
     return createdItem;
   }
@@ -579,10 +587,31 @@ export class Service extends ProjectReferencesService<Model> {
           change: change,
           props: onUpdate.updateBy.props,
         });
+
+        // A role handed on, in its channels' topic.
+        this.refreshChannelTopic(change.incidentId);
       }
     }
 
     return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  /*
+   * The topic of the incident's channels names who holds its primary role -
+   * its Incident Commander - and changes when that does: once the role
+   * change settles, and only when the topic would say something else
+   * (WorkspaceChannelTopic, #13788). A role that is not primary changes
+   * nothing there. Never throws.
+   */
+  private refreshChannelTopic(incidentId: ObjectID | undefined): void {
+    if (!incidentId) {
+      return;
+    }
+
+    WorkspaceChannelTopic.refreshInBackground({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+      recordId: incidentId,
+    });
   }
 
   /*

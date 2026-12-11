@@ -39,6 +39,7 @@ import URL from "../../Types/API/URL";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import DatabaseConfig from "../DatabaseConfig";
 import IncidentSeverityService from "./IncidentSeverityService";
 import ProjectScopedReferenceValidator, {
@@ -389,6 +390,17 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title or severity, in the topic of the episode's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: ["incidentSeverityId", "incidentSeverity"],
+    });
+
     const updatedIncidentStateId: ObjectID | null =
       RelationIdUtil.readConsistent(
         onUpdate.updateBy.data as unknown as Record<string, unknown>,

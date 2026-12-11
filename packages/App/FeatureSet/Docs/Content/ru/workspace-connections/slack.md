@@ -129,6 +129,10 @@ The message that announces an incident, an alert, an episode or a scheduled main
 
 Правило уведомлений может принадлежать командам. **Ответственные команды** в разделе **Дополнительные поля** закрепляет его за выбранными командами: редактировать и удалять его могут только их участники и Администраторы проекта, а все остальные, кто видит правила, видят его только для чтения. См. [Правила, принадлежащие командам](/docs/permissions/index#правила-принадлежащие-командам).
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Обновлять тему канала** under **Дополнительные поля** in the rule's **Назначение** step.
+
 ### Сообщения о дежурстве
 
 При каждой передаче смены каналы политики дежурства узнают одной строкой, кто дежурит:

@@ -129,6 +129,10 @@ Für Vorfälle, Warnungen, Episoden und geplante Wartungen, die in bestehenden K
 
 Eine Benachrichtigungsregel kann Teams gehören. **Zuständige Teams** unter **Weitere Felder** beschränkt sie auf die Teams, die Sie auswählen: Nur deren Mitglieder und Projektadministratoren können sie bearbeiten oder löschen, alle anderen, die die Regeln sehen, sehen sie schreibgeschützt. Siehe [Regeln, die Teams gehören](/docs/permissions/index#regeln-die-teams-gehören).
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Kanalthema aktuell halten** under **Weitere Felder** in the rule's **Ziel** step.
+
 ### Bereitschaftsnachrichten
 
 Bei jeder Übergabe erfahren die Kanäle einer Bereitschaftsrichtlinie in einer Zeile, wer Bereitschaft hat:

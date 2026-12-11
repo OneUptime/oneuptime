@@ -85,6 +85,7 @@ Matrix 通知規則涵蓋 **工作區** > **Matrix** 下的全部七項產品：
 
 - **現有聊天室**: 輸入聊天室名稱、別名（`#ops:matrix.internal.gov`）或正式 ID（`!roomid:matrix.internal.gov`），以逗號分隔。
 - **自動建立事件聊天室**: OneUptime 依專案的預設聊天室可見性（預設為私人、僅限邀請），為每個事件、警示、片段或維護事件建立 Matrix 聊天室，邀請已連結 Matrix 帳號的回應人員，並在紀錄頁面上加入 **在 Matrix 中開啟** 按鈕與 **Matrix 聊天室** 成員卡片。
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **保持頻道主題為最新** under **更多欄位** in the rule's **目標** step.
 - **格式化訊息**: OneUptime 發佈的每則更新都同時包含純文字 `body` 與淨化後的 `org.matrix.custom.html` `formatted_body`，並中和所引用事件標題或描述中的 `@room`，讓不受信任的文字永遠不會通知整個聊天室。
 
 ## 機器人指令與 Appservice

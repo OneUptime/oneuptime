@@ -108,6 +108,8 @@ Mattermost هیچ صفحهٔ ورودی ندارد که OneUptime بتواند �
 
 کانالی که قاعده می‌سازد به نام رکوردش نام‌گذاری می‌شود: حادثهٔ INC-42 نام `inc-42` را می‌گیرد. Mattermost حروف کوچک، اعداد، `-` و `_` را تا ۶۴ نویسه می‌پذیرد، و نام باید با یک حرف یا عدد آغاز شود و پایان یابد؛ فرم قاعده هنگام نوشتن، نام را نشان می‌دهد. اگر کانالی با آن نام از پیش باشد، مانند کانالی بایگانی‌شده، OneUptime `-2`، `-3` و مانند آن را می‌افزاید. یک حادثه، هشدار یا اپیزود خصوصی کانال خصوصی می‌گیرد.
 
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **به‌روز نگه داشتن سرصفحه کانال** under **فیلدهای بیشتر** in the rule's **مقصد** step.
+
 برای انتشار در یک کانال موجود، نام آن را همان‌طور که در نشانی‌اش دیده می‌شود وارد کنید، مانند `incidents` برای `chat.example.com/team/channels/incidents`، یا نام نمایشی آن را. OneUptime نخستین بار که در یک کانال عمومی منتشر می‌کند، خودش به آن می‌پیوندد. پیش از آنکه قاعده‌ای در یک کانال خصوصی منتشر کند، ربات را در Mattermost به آن کانال بیفزایید. وقتی ربات در بیش از یک تیم است، هر قاعده تیمی را هم که کانال‌هایش در آن است برمی‌گزیند: [بیش از یک تیم](#بیش-از-یک-تیم) را ببینید.
 
 افراد با حساب Mattermostی که وصل کرده‌اند به کانال یک قاعده می‌پیوندند، وگرنه با حساب Mattermostی که نشانی ایمیل آن‌ها را دارد، به شرطی که سرور شما نشانی‌های ایمیل را به ربات نشان دهد (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime نام همهٔ کسانی را که نتوانست بیفزاید در یک پیام در کانال می‌آورد، همراه پیوندی برای وصل کردن حسابشان.

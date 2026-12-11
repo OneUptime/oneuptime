@@ -129,6 +129,10 @@ The message that announces an incident, an alert, an episode or a scheduled main
 
 通知ルールはチームが所有できます。**その他の項目** にある **担当チーム** で選んだチームだけにルールを任せられます。編集・削除できるのはそのチームのメンバーとプロジェクト管理者だけで、ルールを閲覧できるほかの人には読み取り専用で表示されます。[チームが所有するルール](/docs/permissions/index#チームが所有するルール) を参照してください。
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **チャネルのトピックを最新に保つ** under **その他の項目** in the rule's **送信先** step.
+
 ### オンコールのメッセージ
 
 引き継ぎのたびに、オンコールポリシーのチャンネルには誰がオンコールかが 1 行で投稿されます。

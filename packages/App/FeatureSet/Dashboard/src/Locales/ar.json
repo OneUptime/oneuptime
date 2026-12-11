@@ -70241,5 +70241,14 @@
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "لا يمكن أن يكون «من» و«إلى» في الوقت نفسه. اختر نافذة أطول، أو «24/7» لتكون المناوبة على مدار الساعة.",
   "Mentioned By User IDs": "Mentioned By User IDs",
   "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "اختر يومًا واحدًا أو فترة نشطة واحدة على الأقل، أو اختر «24/7» للمناوبة على مدار الساعة.",
-  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state."
+  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.",
+  "Keep the channel header up to date": "إبقاء ترويسة القناة محدّثة",
+  "Keep the channel topic up to date": "إبقاء موضوع القناة محدّثًا",
+  "Keeps the channel header up to date.": "تُبقي ترويسة القناة محدّثة.",
+  "Keeps the channel topic up to date.": "تُبقي موضوع القناة محدّثًا.",
+  "Shows the alert's severity, state and title, and changes when they do.": "يعرض خطورة التنبيه وحالته وعنوانه، ويتغيّر عندما تتغيّر.",
+  "Shows the episode's severity, state and title, and changes when they do.": "يعرض خطورة الحلقة وحالتها وعنوانها، ويتغيّر عندما تتغيّر.",
+  "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "يعرض خطورة الحلقة وحالتها وقائد الحادثة وعنوانها، ويتغيّر عندما تتغيّر.",
+  "Shows the event's state and title, and changes when they do.": "يعرض حالة الحدث وعنوانه، ويتغيّر عندما تتغيّر.",
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "يعرض خطورة الحادثة وحالتها وقائد الحادثة وعنوانها، ويتغيّر عندما تتغيّر."
 }

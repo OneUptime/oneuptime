@@ -129,6 +129,10 @@ The message that announces an incident, an alert, an episode or a scheduled main
 
 알림 규칙은 팀이 소유할 수 있습니다. **추가 필드** 아래 **담당 팀**에서 고른 팀에게만 규칙을 맡길 수 있습니다. 그 팀의 구성원과 프로젝트 관리자만 편집하거나 삭제할 수 있고, 규칙을 볼 수 있는 다른 모든 사람에게는 읽기 전용으로 표시됩니다. [팀이 소유한 규칙](/docs/permissions/index#팀이-소유한-규칙)을 참고하세요.
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **채널 주제를 최신 상태로 유지** under **추가 필드** in the rule's **대상** step.
+
 ### 온콜 메시지
 
 인계 때마다 온콜 정책의 채널에는 누가 온콜인지 한 줄로 게시됩니다.

@@ -72,6 +72,8 @@ const LINE_HELPERS: Array<string> = [
   "packages/Common/Server/Utils/Workspace/WorkspaceRemediationActions.ts",
   "packages/Common/Server/Utils/Workspace/SavedChatMessageAuthor.ts",
   "packages/Common/Server/Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice.ts",
+  // The Incident Commander a channel's topic names (#13788).
+  "packages/Common/Server/Utils/Workspace/WorkspaceChannelTopicFacts.ts",
   "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsOnCallMention.ts",
   "packages/Common/Server/Utils/AutoRemediation/RemediationChatMessage.ts",
   "packages/Common/Server/Utils/Notes/SavedChatMessageNote.ts",
