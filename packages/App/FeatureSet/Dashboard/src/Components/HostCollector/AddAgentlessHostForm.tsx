@@ -220,7 +220,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         select: {
           _id: true,
           name: true,
-          isGlobalProbe: true,
         },
         sort: {},
       }),
