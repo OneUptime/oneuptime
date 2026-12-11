@@ -24,6 +24,8 @@ import {
   PROJECT_SSO_SIGN_IN_PATH,
 } from "Common/Types/SSO/SignInMethods";
 import { MOBILE_PASSKEY_ENROLMENT_PAGE_PATH } from "Common/Types/Accounts/SecondStepEnrolment";
+import { ENTERPRISE_LICENSE_PAGE_PATH } from "Common/Types/EnterpriseLicense/EnterpriseLicensePage";
+import { BILLING_ENABLED } from "Common/UI/Config";
 import Footer from "./Components/Footer/Footer";
 
 // Lazy load page components
@@ -102,6 +104,10 @@ const McpAuthorizePage: React.LazyExoticComponent<() => JSX.Element> = lazy(
 const MarketplacePurchasePage: React.LazyExoticComponent<() => JSX.Element> =
   lazy(() => {
     return import("./Pages/MarketplacePurchase");
+  });
+const EnterpriseLicensePage: React.LazyExoticComponent<() => JSX.Element> =
+  lazy(() => {
+    return import("./Pages/EnterpriseLicense");
   });
 
 /*
@@ -285,6 +291,29 @@ function App(): ReactElement {
               path="/accounts/marketplace"
               element={<MarketplacePurchasePage />}
             />
+            {/*
+             * An Enterprise license's page, for the people at the customer
+             * (#13779): OneUptime Cloud issues licenses, so only it has the
+             * page. The link emailed to each of the license's contacts is
+             * /accounts/enterprise-license/<token>; its token is out of the
+             * address bar before the page runs (SensitiveUrlToken).
+             */}
+            {BILLING_ENABLED ? (
+              <Route
+                path={ENTERPRISE_LICENSE_PAGE_PATH}
+                element={<EnterpriseLicensePage />}
+              />
+            ) : (
+              <></>
+            )}
+            {BILLING_ENABLED ? (
+              <Route
+                path={`${ENTERPRISE_LICENSE_PAGE_PATH}/:token`}
+                element={<EnterpriseLicensePage />}
+              />
+            ) : (
+              <></>
+            )}
             {/* 👇️ only match this when no other routes match */}
             <Route path="*" element={<NotFound />} />
           </Routes>

@@ -125,7 +125,15 @@ export const ENTERPRISE_FILES_DECIDED_WHOLE: Record<
       "ee/Server/License/API/LicenseClientAPI.ts": 2,
       "ee/Server/LicenseServer/EnterpriseLicenseAPI.ts": 2,
       "ee/Server/LicenseServer/EnterpriseLicenseOfflineTokenAPI.ts": 1,
+      // A master admin sends a license's email again, or revokes its page's links (#13779).
+      "ee/Server/LicenseServer/CustomerAccess/EnterpriseLicenseCustomerAccessAPI.ts": 2,
       "ee/Server/WhiteLabel/API/WhiteLabelAPI.ts": 1,
+    },
+  ),
+  ...decided(
+    "An Enterprise license's own page on OneUptime Cloud, which its customer opens with a link to see the license, show its key, make an offline token or ask for a new link (#13779): of no one product, and no project's.",
+    {
+      "ee/Server/LicenseServer/CustomerAccess/EnterpriseLicensePageAPI.ts": 4,
     },
   ),
 ]);

@@ -129,6 +129,7 @@ describe("EnterpriseLoader under real node + ts-node", () => {
         "Backup:RunBackups",
         "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
         "AuditLog:EndSessionsThatRanOut",
+        "EnterpriseLicense:SendCustomerLicenseEmails",
       ],
     });
   }, 180000);

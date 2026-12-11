@@ -10,6 +10,7 @@ import {
 type CronHandler = () => Promise<void>;
 
 interface CapturedJob {
+  options: Record<string, unknown>;
   handler: CronHandler;
 }
 
@@ -43,10 +44,10 @@ jest.mock("App/FeatureSet/Workers/Utils/Cron", () => {
     default: jest.fn(
       (
         jobName: string,
-        _options: Record<string, unknown>,
+        options: Record<string, unknown>,
         runFunction: CronHandler,
       ): void => {
-        mockCapturedJobs[jobName] = { handler: runFunction };
+        mockCapturedJobs[jobName] = { options, handler: runFunction };
       },
     ),
   };
@@ -93,6 +94,24 @@ jest.mock("Common/Server/Services/MailService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/EnterpriseLicenseActivityService", () => {
+  const kit: typeof import("./CustomerAccess/CustomerAccessTestKit") =
+    jest.requireActual(
+      "./CustomerAccess/CustomerAccessTestKit",
+    ) as typeof import("./CustomerAccess/CustomerAccessTestKit");
+
+  return { __esModule: true, default: kit.fakeActivities };
+});
+
+jest.mock("Common/Server/Services/EnterpriseLicenseAccessLinkService", () => {
+  const kit: typeof import("./CustomerAccess/CustomerAccessTestKit") =
+    jest.requireActual(
+      "./CustomerAccess/CustomerAccessTestKit",
+    ) as typeof import("./CustomerAccess/CustomerAccessTestKit");
+
+  return { __esModule: true, default: kit.fakeAccessLinks };
+});
+
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
@@ -110,14 +129,33 @@ import EnterpriseLicense from "Common/Models/DatabaseModels/EnterpriseLicense";
 import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import OneUptimeDate from "Common/Types/Date";
+import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/EnterpriseLicenseActivityType";
+import EnterpriseLicenseEmailDelivery from "Common/Types/EnterpriseLicense/EnterpriseLicenseEmailDelivery";
 import { ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS } from "Common/Types/EnterpriseLicense/EnterpriseLicensePeriods";
 import EnterpriseLicenseUserCountSource from "Common/Types/EnterpriseLicense/EnterpriseLicenseUserCountSource";
-import EnterpriseLicenseUsageUtil from "Common/Utils/EnterpriseLicense/EnterpriseLicenseUsage";
+import { EVERY_DAY } from "Common/Utils/CronTime";
 import fs from "fs";
 import path from "path";
+import {
+  fakeAccessLinks,
+  fakeActivities,
+  resetFakeStores,
+  setStoreTime,
+  StoredRow,
+  tokenOfPageUrl,
+} from "./CustomerAccess/CustomerAccessTestKit";
+
+/*
+ * THE REMINDERS AN ENTERPRISE LICENSE'S CUSTOMER GETS, ONCE A DAY (#13779).
+ *
+ * The license's contacts, each with a link of their own to the license
+ * page; the master admins its installations report, and OneUptime's own
+ * copy, without one. Its expiry: a few reminders, each once for each expiry
+ * date. Its user limit: at most once a week while it is over it.
+ */
 
 const JOB_NAME: string = "EnterpriseLicense:SendLicenseNotificationEmails";
-const EXPIRY_REMINDER_TEMPLATE: string = path.resolve(
+const TEMPLATES_DIR: string = path.resolve(
   __dirname,
   "..",
   "..",
@@ -128,11 +166,28 @@ const EXPIRY_REMINDER_TEMPLATE: string = path.resolve(
   "FeatureSet",
   "Notification",
   "Templates",
-  "EnterpriseLicenseExpiryReminder.hbs",
 );
-const NOW: Date = new Date("2026-09-02T12:00:00.000Z");
+const NOW: Date = new Date("2026-09-02T08:00:00.000Z");
+const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
+const LICENSE_KEY: string = "abcd-license-wxyz";
 
-const runTick: CronHandler = async (): Promise<void> => {
+const at: (days: number, hours?: number) => Date = (
+  days: number,
+  hours: number = 0,
+): Date => {
+  return new Date(NOW.getTime() + days * DAY_IN_MS + hours * 60 * 60 * 1000);
+};
+
+let currentTime: Date = NOW;
+
+const runTick: (time?: Date) => Promise<void> = async (
+  time?: Date,
+): Promise<void> => {
+  if (time) {
+    currentTime = time;
+    setStoreTime(time);
+  }
+
   const job: CapturedJob | undefined = mockCapturedJobs[JOB_NAME];
 
   if (!job) {
@@ -143,40 +198,44 @@ const runTick: CronHandler = async (): Promise<void> => {
 };
 
 interface MakeLicenseData {
-  currentUserCount: number;
-  userLimit: number;
+  id?: string | undefined;
+  currentUserCount?: number | undefined;
+  userLimit?: number | undefined;
   userCountUpdatedAt?: Date | undefined;
   userCountSource?: EnterpriseLicenseUserCountSource | undefined;
   legacyUserCount?: number | undefined;
   legacyUserCountUpdatedAt?: Date | undefined;
   expiresAt?: Date | undefined;
+  email?: string | undefined;
+  otherContactEmails?: string | undefined;
+  isEvaluationLicense?: boolean | undefined;
 }
 
 const makeLicense: (data: MakeLicenseData) => EnterpriseLicense = (
   data: MakeLicenseData,
 ): EnterpriseLicense => {
-  return {
-    id: {
-      toString: (): string => {
-        return "license-id";
-      },
-    },
+  return Object.assign(new EnterpriseLicense(), {
+    _id: data.id || "00000000-0000-4000-8000-0000000000aa",
     companyName: "Acme Inc",
-    licenseKey: "abcd-license-wxyz",
-    currentUserCount: data.currentUserCount,
-    userLimit: data.userLimit,
+    licenseKey: LICENSE_KEY,
+    currentUserCount: data.currentUserCount ?? 1,
+    userLimit: data.userLimit ?? 10,
     userCountUpdatedAt: data.userCountUpdatedAt,
     userCountSource: data.userCountSource,
     legacyUserCount: data.legacyUserCount,
     legacyUserCountUpdatedAt: data.legacyUserCountUpdatedAt,
     expiresAt: data.expiresAt,
-  } as unknown as EnterpriseLicense;
+    email: data.email,
+    otherContactEmails: data.otherContactEmails,
+    isEvaluationLicense: Boolean(data.isEvaluationLicense),
+  });
 };
 
 interface MakeInstanceData {
   createdAt?: Date | undefined;
   lastReportedAt?: Date | undefined;
   userCount?: number | undefined;
+  masterAdminEmails?: Array<string> | undefined;
 }
 
 const makeInstance: (data: MakeInstanceData) => EnterpriseLicenseInstance = (
@@ -186,33 +245,110 @@ const makeInstance: (data: MakeInstanceData) => EnterpriseLicenseInstance = (
     createdAt: data.createdAt || OneUptimeDate.addRemoveDays(NOW, -1),
     lastReportedAt: data.lastReportedAt,
     userCount: data.userCount,
-    masterAdminEmails: ["admin@acme.com"],
+    masterAdminEmails: data.masterAdminEmails || ["admin@acme.com"],
   } as unknown as EnterpriseLicenseInstance;
 };
 
-describe("EnterpriseLicense:SendLicenseNotificationEmails usage source", () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+interface SentEmail {
+  to: string;
+  subject: string;
+  templateType: EmailTemplateType;
+  vars: Record<string, string>;
+}
 
-    mockGlobalConfigService.findOneById.mockResolvedValue({});
-    mockMailService.sendMail.mockResolvedValue({
-      isSuccess: (): boolean => {
-        return true;
-      },
+const sentEmails: (templateType?: EmailTemplateType) => Array<SentEmail> = (
+  templateType?: EmailTemplateType,
+): Array<SentEmail> => {
+  return mockMailService.sendMail.mock.calls
+    .map((args: Array<unknown>): SentEmail => {
+      const mail: {
+        toEmail: { toString: () => string };
+        subject: string;
+        templateType: EmailTemplateType;
+        vars: Record<string, string>;
+      } = args[0] as never;
+
+      return {
+        to: mail.toEmail.toString(),
+        subject: mail.subject,
+        templateType: mail.templateType,
+        vars: mail.vars,
+      };
+    })
+    .filter((email: SentEmail): boolean => {
+      return !templateType || email.templateType === templateType;
     });
+};
+
+const reminders: () => Array<SentEmail> = (): Array<SentEmail> => {
+  return sentEmails(EmailTemplateType.EnterpriseLicenseExpiryReminder);
+};
+
+// The variables a template reads: `name=variable` and `{{variable}}`.
+const variablesOfTemplate: (templateName: string) => Array<string> = (
+  templateName: string,
+): Array<string> => {
+  const template: string = fs.readFileSync(
+    path.join(TEMPLATES_DIR, `${templateName}.hbs`),
+    "utf8",
+  );
+
+  return Array.from(
+    new Set([
+      ...Array.from(
+        template.matchAll(/\b[a-zA-Z]+=\(?(?:concat )?([a-zA-Z]+)\b/g),
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ),
+      ...Array.from(
+        template.matchAll(/\{\{\s*([a-zA-Z]+)\s*\}\}/g),
+        (match: RegExpMatchArray): string => {
+          return match[1]!;
+        },
+      ),
+    ]),
+  ).sort();
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  resetFakeStores();
+  currentTime = NOW;
+  setStoreTime(NOW);
+  jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation((): Date => {
+    return currentTime;
   });
 
-  afterEach(() => {
-    jest.restoreAllMocks();
+  mockGlobalConfigService.findOneById.mockResolvedValue({});
+  mockMailService.sendMail.mockResolvedValue({
+    isSuccess: (): boolean => {
+      return true;
+    },
   });
+  mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([
+    makeInstance({}),
+  ]);
+});
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe("EnterpriseLicense:SendLicenseNotificationEmails", () => {
+  test("runs once a day, in the morning in Europe and at night in the Americas: 08:00 UTC", () => {
+    expect(mockCapturedJobs[JOB_NAME]!.options).toEqual({
+      schedule: EVERY_DAY,
+      runOnStartup: false,
+    });
+    expect(EVERY_DAY).toBe("0 8 * * *");
+  });
+});
+
+describe("the user limit email: which count", () => {
   test("preserves an over-limit legacy count when the only row is a registration without usage", async () => {
     mockEnterpriseLicenseService.findBy.mockResolvedValue([
       makeLicense({ currentUserCount: 12, userLimit: 10 }),
-    ]);
-    mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([
-      makeInstance({}),
     ]);
 
     await runTick();
@@ -333,16 +469,14 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails usage source", () => {
   });
 
   test("evaluates each license after earlier notification sends have completed", async () => {
-    const beforeBoundary: Date = new Date("2026-09-02T11:59:59.000Z");
-    const afterBoundary: Date = new Date("2026-09-02T12:00:01.000Z");
-    let currentTime: Date = beforeBoundary;
+    const beforeBoundary: Date = new Date("2026-09-02T07:59:59.000Z");
+    const afterBoundary: Date = new Date("2026-09-02T08:00:01.000Z");
+    currentTime = beforeBoundary;
 
-    jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation((): Date => {
-      return currentTime;
-    });
     mockEnterpriseLicenseService.findBy.mockResolvedValue([
       makeLicense({ currentUserCount: 12, userLimit: 10 }),
       makeLicense({
+        id: "00000000-0000-4000-8000-0000000000bb",
         currentUserCount: 12,
         userLimit: 10,
         userCountSource: EnterpriseLicenseUserCountSource.Instance,
@@ -357,13 +491,13 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails usage source", () => {
       ])
       .mockResolvedValueOnce([
         makeInstance({
-          lastReportedAt: new Date("2026-08-26T12:00:00.000Z"),
+          lastReportedAt: new Date("2026-08-26T08:00:00.000Z"),
           userCount: 12,
         }),
       ]);
     mockMailService.sendMail.mockImplementation(
       async (): Promise<{ isSuccess: () => boolean }> => {
-        /* The first license's serial email send crosses the next boundary. */
+        // The first license's serial email send crosses the next boundary.
         currentTime = afterBoundary;
         return {
           isSuccess: (): boolean => {
@@ -379,107 +513,276 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails usage source", () => {
   });
 });
 
-describe("EnterpriseLicense:SendLicenseNotificationEmails expiry reminder", () => {
+describe("the user limit email: who, and how often", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+    mockGlobalConfigService.findOneById.mockResolvedValue({
+      enterpriseLicenseNotificationEmail: "licenses@oneuptime.com",
+    });
+    mockEnterpriseLicenseService.findBy.mockResolvedValue([
+      makeLicense({
+        currentUserCount: 12,
+        userLimit: 10,
+        email: "buyer@acme.com",
+      }),
+    ]);
+  });
 
-    mockGlobalConfigService.findOneById.mockResolvedValue({});
-    mockMailService.sendMail.mockResolvedValue({
-      isSuccess: (): boolean => {
-        return true;
+  test("goes to the contacts with their link, and to the master admins and OneUptime's copy without", async () => {
+    await runTick();
+
+    expect(
+      sentEmails().map((email: SentEmail): [string, boolean] => {
+        return [email.to, Boolean(email.vars["licensePageUrl"])];
+      }),
+    ).toEqual([
+      ["buyer@acme.com", true],
+      ["admin@acme.com", false],
+      ["licenses@oneuptime.com", false],
+    ]);
+    expect(sentEmails()[0]!.subject).toBe(
+      "[Action Required] OneUptime Enterprise license for Acme Inc is over its user limit",
+    );
+  });
+
+  test("once a week on the same weekday, however many days the license stays over", async () => {
+    // Its installation reports 12 users every day.
+    mockEnterpriseLicenseInstanceService.findBy.mockImplementation(
+      async (): Promise<unknown> => {
+        return [
+          makeInstance({
+            lastReportedAt: new Date(currentTime.getTime() - 60 * 60 * 1000),
+            userCount: 12,
+          }),
+        ];
       },
+    );
+
+    const sentOn: Array<number> = [];
+
+    for (let day: number = 0; day < 15; day++) {
+      const before: number = sentEmails().length;
+
+      // Each run takes a little longer than the one before.
+      await runTick(at(day, day / 100));
+
+      if (sentEmails().length > before) {
+        sentOn.push(day);
+      }
+    }
+
+    expect(sentOn).toEqual([0, 7, 14]);
+    expect(
+      fakeActivities.rows.filter((row: StoredRow): boolean => {
+        return (
+          row["activityType"] === EnterpriseLicenseActivityType.UserLimitEmail
+        );
+      }),
+    ).toHaveLength(3);
+  });
+
+  test("a rerun of the same day's job sends nothing twice", async () => {
+    await runTick();
+    await runTick(at(0, 2));
+
+    expect(sentEmails()).toHaveLength(3);
+  });
+});
+
+describe("the expiry reminders", () => {
+  beforeEach(() => {
+    mockGlobalConfigService.findOneById.mockResolvedValue({
+      enterpriseLicenseNotificationEmail: "licenses@oneuptime.com",
     });
     mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([
-      makeInstance({}),
+      makeInstance({ masterAdminEmails: ["admin@acme.com"] }),
     ]);
   });
 
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
-  const sendExpiryReminderFor: (
+  const licenseExpiring: (expiresAt: Date, extra?: MakeLicenseData) => void = (
     expiresAt: Date,
-  ) => Promise<Record<string, unknown>> = async (
-    expiresAt: Date,
-  ): Promise<Record<string, unknown>> => {
+    extra: MakeLicenseData = {},
+  ): void => {
     mockEnterpriseLicenseService.findBy.mockResolvedValue([
-      makeLicense({ currentUserCount: 1, userLimit: 10, expiresAt }),
+      makeLicense({
+        expiresAt,
+        email: "buyer@acme.com",
+        otherContactEmails: "it@acme.com",
+        ...extra,
+      }),
     ]);
+  };
+
+  test("two weeks before: the contacts with their own links, the master admins and OneUptime's copy without", async () => {
+    licenseExpiring(at(14));
 
     await runTick();
 
-    const call: Array<unknown> | undefined =
-      mockMailService.sendMail.mock.calls.find((args: Array<unknown>) => {
+    const emails: Array<SentEmail> = reminders();
+
+    expect(
+      emails.map((email: SentEmail): [string, boolean] => {
+        return [email.to, Boolean(email.vars["licensePageUrl"])];
+      }),
+    ).toEqual([
+      ["buyer@acme.com", true],
+      ["it@acme.com", true],
+      ["admin@acme.com", false],
+      ["licenses@oneuptime.com", false],
+    ]);
+
+    for (const email of emails) {
+      expect(email.subject).toBe(
+        "[Reminder] OneUptime Enterprise license for Acme Inc expires in 14 days",
+      );
+      expect(email.vars["requestLinkUrl"]).toMatch(
+        /\/accounts\/enterprise-license$/,
+      );
+      expect(email.vars["licenseKey"]).toBe("abcd••••wxyz");
+    }
+
+    expect(tokenOfPageUrl(emails[0]!.vars["licensePageUrl"]!)).not.toBe(
+      tokenOfPageUrl(emails[1]!.vars["licensePageUrl"]!),
+    );
+    expect(fakeAccessLinks.rows).toHaveLength(2);
+    expect(JSON.stringify(mockMailService.sendMail.mock.calls)).not.toContain(
+      LICENSE_KEY,
+    );
+    expect(
+      emails.map((email: SentEmail): string => {
+        return email.vars["recipientReason"]!;
+      }),
+    ).toEqual([
+      expect.stringContaining("you are a contact"),
+      expect.stringContaining("you are a contact"),
+      expect.stringContaining("you are a master admin"),
+      expect.stringContaining("a copy of this email"),
+    ]);
+  });
+
+  test("is recorded once for its stage and expiry, with who it went to", async () => {
+    const expiresAt: Date = at(14);
+    licenseExpiring(expiresAt);
+
+    await runTick();
+
+    const recorded: Array<StoredRow> = fakeActivities.rows.filter(
+      (row: StoredRow): boolean => {
         return (
-          (args[0] as { templateType: EmailTemplateType }).templateType ===
-          EmailTemplateType.EnterpriseLicenseExpiryReminder
+          row["activityType"] === EnterpriseLicenseActivityType.ExpiryReminder
         );
-      });
+      },
+    );
 
-    expect(call).toBeDefined();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      reminderStage: "TwoWeeks",
+      dedupKey: `ExpiryReminder:TwoWeeks:${expiresAt.toISOString()}`,
+      deliveryStatus: EnterpriseLicenseEmailDelivery.Sent,
+      recipients: [
+        "buyer@acme.com",
+        "it@acme.com",
+        "admin@acme.com",
+        "licenses@oneuptime.com",
+      ],
+    });
+  });
 
-    return call![0] as Record<string, unknown>;
-  };
+  test("the next day's run, and a rerun the same day, send nothing more: each stage goes once", async () => {
+    licenseExpiring(at(14));
 
-  test("an expiring license: the instances keep running; SCIM and audit logging stop after the 30-day grace period, and single sign-on too on 14.0.10 and earlier", async () => {
-    const sent: Record<string, unknown> = await sendExpiryReminderFor(
-      OneUptimeDate.addRemoveDays(NOW, 10),
-    );
-    const message: string = (sent["vars"] as Record<string, string>)[
-      "expiryStatusMessage"
-    ]!;
+    await runTick();
+    await runTick(at(0, 3));
+    await runTick(at(1));
 
-    expect(sent["subject"]).toBe(
-      "[Reminder] OneUptime Enterprise license for Acme Inc expires in 10 days",
-    );
-    expect(message).not.toContain("to keep your self-hosted OneUptime");
-    expect(message).toContain(
-      "Your self-hosted OneUptime instances keep running either way",
-    );
-    expect(message).toContain(
-      "SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the 30-day grace period after the expiry ends",
-    );
-    expect(message).toContain(
-      "On OneUptime 14.0.10 and earlier, single sign-on (SSO) stops then too.",
-    );
-    expect(message).not.toContain(
-      "single sign-on, SCIM provisioning and audit logging",
+    expect(reminders()).toHaveLength(4);
+  });
+
+  test("between stages, nothing is sent", async () => {
+    licenseExpiring(at(10));
+
+    await runTick();
+
+    expect(reminders()).toEqual([]);
+  });
+
+  test("the first notice follows Settings' reminder days", async () => {
+    mockGlobalConfigService.findOneById.mockResolvedValue({
+      enterpriseLicenseExpiryReminderDays: 30,
+    });
+    licenseExpiring(at(30));
+
+    await runTick();
+
+    expect(reminders()[0]!.subject).toBe(
+      "[Reminder] OneUptime Enterprise license for Acme Inc expires in 30 days",
     );
   });
 
-  test("an expired license inside its grace period: says when the features stop", async () => {
-    const sent: Record<string, unknown> = await sendExpiryReminderFor(
-      OneUptimeDate.addRemoveDays(NOW, -5),
-    );
-    const vars: Record<string, string> = sent["vars"] as Record<string, string>;
+  test("by default the first notice is 45 days before", async () => {
+    licenseExpiring(at(45));
 
-    expect(sent["subject"]).toBe(
+    await runTick();
+
+    expect(reminders()[0]!.subject).toBe(
+      "[Reminder] OneUptime Enterprise license for Acme Inc expires in 45 days",
+    );
+  });
+
+  test("an evaluation license's reminder says the evaluation ends, and how to keep it", async () => {
+    licenseExpiring(at(7), { isEvaluationLicense: true });
+
+    await runTick();
+
+    const email: SentEmail = reminders()[0]!;
+
+    expect(email.subject).toBe(
+      "[Reminder] OneUptime Enterprise evaluation for Acme Inc ends in 7 days",
+    );
+    expect(email.vars["expiryStatusMessage"]).toContain(
+      "talk to us about a license before then",
+    );
+  });
+
+  test("on the day it expires: the instances keep running, and every enterprise feature until the grace period ends", async () => {
+    licenseExpiring(at(0, -1));
+
+    await runTick();
+
+    const email: SentEmail = reminders()[0]!;
+
+    expect(email.subject).toBe(
       "[Action Required] OneUptime Enterprise license for Acme Inc has expired",
     );
-    expect(vars["expiryStatus"]).toBe("Expired 5 days ago");
-    expect(vars["expiryStatusMessage"]).not.toContain(
-      "to keep your self-hosted OneUptime",
+    expect(email.vars["expiryStatus"]).toBe("Expired today");
+    expect(email.vars["expiryStatusMessage"]).toContain(
+      `every enterprise feature stays on until its ${ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS}-day grace period ends on`,
     );
-    expect(vars["expiryStatusMessage"]).toContain(
-      "every enterprise feature stays on until its 30-day grace period ends on",
-    );
-    expect(vars["expiryStatusMessage"]).toContain(
-      "when the grace period ends, SCIM provisioning and audit logging stop",
-    );
-    expect(vars["expiryStatusMessage"]).toContain(
+    expect(email.vars["expiryStatusMessage"]).toContain(
       "On OneUptime 14.0.10 and earlier, single sign-on (SSO) stops then too.",
     );
   });
 
-  test("an expired license past its grace period: says the features have stopped", async () => {
-    const sent: Record<string, unknown> = await sendExpiryReminderFor(
-      new Date(NOW.getTime() - 30 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000),
+  test("a week before the grace period ends: still says when the features stop", async () => {
+    licenseExpiring(at(-(ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS - 7)));
+
+    await runTick();
+
+    const email: SentEmail = reminders()[0]!;
+
+    expect(email.vars["expiryStatus"]).toBe(
+      `Expired ${ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS - 7} days ago`,
     );
-    const message: string = (sent["vars"] as Record<string, string>)[
-      "expiryStatusMessage"
-    ]!;
+    expect(email.vars["expiryStatusMessage"]).toContain(
+      "when the grace period ends, SCIM provisioning and audit logging stop",
+    );
+  });
+
+  test("when the grace period ends: says the features have stopped", async () => {
+    licenseExpiring(at(-ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS, -1));
+
+    await runTick();
+
+    const message: string = reminders()[0]!.vars["expiryStatusMessage"]!;
 
     expect(message).toContain(
       "SCIM provisioning and audit logging have stopped and enterprise configuration is read-only",
@@ -487,38 +790,113 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails expiry reminder", () =
     expect(message).toContain(
       "On OneUptime 14.0.10 and earlier, single sign-on (SSO) has stopped too.",
     );
-    expect(message).not.toContain(
-      "single sign-on, SCIM provisioning and audit logging",
+  });
+
+  test("an abandoned license goes quiet once the grace period has ended", async () => {
+    licenseExpiring(at(-(ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS + 3)));
+
+    await runTick();
+
+    expect(reminders()).toEqual([]);
+  });
+
+  test("a renewal - a new expiry - starts the stages over", async () => {
+    const firstExpiry: Date = at(1);
+    licenseExpiring(firstExpiry);
+
+    await runTick();
+
+    // Renewed for a year: 45 days before the new expiry, its first notice.
+    const renewedTo: Date = new Date(firstExpiry.getTime() + 365 * DAY_IN_MS);
+    licenseExpiring(renewedTo);
+
+    await runTick(new Date(renewedTo.getTime() - 45 * DAY_IN_MS));
+
+    expect(
+      fakeActivities.rows
+        .filter((row: StoredRow): boolean => {
+          return (
+            row["activityType"] === EnterpriseLicenseActivityType.ExpiryReminder
+          );
+        })
+        .map((row: StoredRow): unknown => {
+          return row["reminderStage"];
+        }),
+    ).toEqual(["OneDay", "FirstNotice"]);
+  });
+
+  test("a license with nobody to tell is recorded as such, and its stage is not sent later", async () => {
+    licenseExpiring(at(14), {
+      email: undefined,
+      otherContactEmails: undefined,
+    });
+    mockGlobalConfigService.findOneById.mockResolvedValue({});
+    mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([]);
+
+    await runTick();
+
+    expect(mockMailService.sendMail).not.toHaveBeenCalled();
+    expect(fakeActivities.rows[0]).toMatchObject({
+      activityType: EnterpriseLicenseActivityType.ExpiryReminder,
+      deliveryStatus: EnterpriseLicenseEmailDelivery.NoRecipients,
+    });
+  });
+
+  test("a reminder the mail service refused is recorded as failed", async () => {
+    licenseExpiring(at(14));
+    mockMailService.sendMail.mockResolvedValue({
+      isSuccess: (): boolean => {
+        return false;
+      },
+    });
+
+    await runTick();
+
+    expect(fakeActivities.rows[0]!["deliveryStatus"]).toBe(
+      EnterpriseLicenseEmailDelivery.Failed,
     );
   });
 
-  /*
-   * The template reads these variables by name. A rename on either side
-   * sends an email with a blank title or status line, and nothing else would
-   * notice.
-   */
-  test("the reminder sets every variable the email template reads", async () => {
-    const sent: Record<string, unknown> = await sendExpiryReminderFor(
-      OneUptimeDate.addRemoveDays(NOW, 10),
-    );
-    const vars: Record<string, string> = sent["vars"] as Record<string, string>;
-    const template: string = fs.readFileSync(EXPIRY_REMINDER_TEMPLATE, "utf8");
+  test("one license that fails does not stop the others", async () => {
+    mockEnterpriseLicenseService.findBy.mockResolvedValue([
+      makeLicense({
+        id: "00000000-0000-4000-8000-0000000000bb",
+        expiresAt: at(14),
+        email: "first@acme.com",
+      }),
+      makeLicense({ expiresAt: at(14), email: "second@acme.com" }),
+    ]);
+    mockEnterpriseLicenseInstanceService.findBy
+      .mockRejectedValueOnce(new Error("database went away"))
+      .mockResolvedValue([]);
 
-    // `text=companyName` (a partial's parameter) and `{{companyName}}`.
-    const referenced: Array<string> = [
-      ...Array.from(
-        template.matchAll(/\b[a-zA-Z]+=([a-zA-Z]+)\b/g),
-        (match: RegExpMatchArray): string => {
-          return match[1]!;
-        },
-      ),
-      ...Array.from(
-        template.matchAll(/\{\{\s*([a-zA-Z]+)\s*\}\}/g),
-        (match: RegExpMatchArray): string => {
-          return match[1]!;
-        },
-      ),
-    ].sort();
+    await runTick();
+
+    expect(
+      reminders().map((email: SentEmail): string => {
+        return email.to;
+      }),
+    ).toEqual(["second@acme.com", "licenses@oneuptime.com"]);
+  });
+});
+
+/*
+ * The templates read these variables by name. A rename on either side
+ * sends an email with a blank line or a button that goes nowhere, and
+ * nothing else would notice.
+ */
+describe("the reminder and user limit emails set every variable their templates read", () => {
+  test("the expiry reminder, for a contact", async () => {
+    mockEnterpriseLicenseService.findBy.mockResolvedValue([
+      makeLicense({ expiresAt: at(14), email: "buyer@acme.com" }),
+    ]);
+
+    await runTick();
+
+    const vars: Record<string, string> = reminders()[0]!.vars;
+    const referenced: Array<string> = variablesOfTemplate(
+      "EnterpriseLicenseExpiryReminder",
+    );
 
     expect(referenced).toEqual([
       "companyName",
@@ -527,6 +905,8 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails expiry reminder", () =
       "expiryStatus",
       "expiryStatusMessage",
       "licenseKey",
+      "licensePageUrl",
+      "recipientReason",
     ]);
 
     for (const name of referenced) {
@@ -537,52 +917,40 @@ describe("EnterpriseLicense:SendLicenseNotificationEmails expiry reminder", () =
     }
   });
 
-  /*
-   * The "the features have stopped" message is only true once the grace
-   * period has ended, so the expired-email window has to outlast the grace
-   * period: a cutoff equal to it would send that message for an hour or two
-   * and then go quiet.
-   */
-  test("the expired-email window outlasts the grace period, so the email that says the features stopped is actually sent", async () => {
-    expect(
-      EnterpriseLicenseUsageUtil.expiredNotificationCutoffDays,
-    ).toBeGreaterThan(ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS);
-
-    const sent: Record<string, unknown> = await sendExpiryReminderFor(
-      OneUptimeDate.addRemoveDays(
-        NOW,
-        -(ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS + 7),
-      ),
-    );
-
-    expect(
-      (sent["vars"] as Record<string, string>)["expiryStatusMessage"],
-    ).toContain(
-      "SCIM provisioning and audit logging have stopped and enterprise configuration is read-only",
-    );
-  });
-
-  test("an abandoned license stops being emailed once the window is over", async () => {
+  test("the user limit email, for a contact", async () => {
     mockEnterpriseLicenseService.findBy.mockResolvedValue([
       makeLicense({
-        currentUserCount: 1,
+        currentUserCount: 12,
         userLimit: 10,
-        expiresAt: OneUptimeDate.addRemoveDays(
-          NOW,
-          -(EnterpriseLicenseUsageUtil.expiredNotificationCutoffDays + 1),
-        ),
+        email: "buyer@acme.com",
       }),
     ]);
 
     await runTick();
 
-    expect(
-      mockMailService.sendMail.mock.calls.find((args: Array<unknown>) => {
-        return (
-          (args[0] as { templateType: EmailTemplateType }).templateType ===
-          EmailTemplateType.EnterpriseLicenseExpiryReminder
-        );
-      }),
-    ).toBeUndefined();
+    const vars: Record<string, string> = sentEmails(
+      EmailTemplateType.EnterpriseLicenseUserLimitBreach,
+    )[0]!.vars;
+    const referenced: Array<string> = variablesOfTemplate(
+      "EnterpriseLicenseUserLimitBreach",
+    );
+
+    expect(referenced).toEqual([
+      "companyName",
+      "currentUserCount",
+      "instanceCount",
+      "licenseKey",
+      "licensePageUrl",
+      "recipientReason",
+      "userLimit",
+      "usersOverLimit",
+    ]);
+
+    for (const name of referenced) {
+      expect({ name, set: (vars[name] || "").length > 0 }).toEqual({
+        name,
+        set: true,
+      });
+    }
   });
 });

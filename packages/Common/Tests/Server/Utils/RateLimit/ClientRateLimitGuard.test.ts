@@ -192,6 +192,8 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the caller of a run; its calls are counted by RunbookWebhookRateLimit",
   "ee/Server/CloudMarketplace/API/VercelSignIn.ts":
     "records the address of a sign-in from Vercel Marketplace",
+  "ee/Server/LicenseServer/CustomerAccess/EnterpriseLicensePageAPI.ts":
+    "hands the address of a request for a license page link to the captcha check (#13779); its routes are counted by LicenseServerRateLimit, per link and per address, and its link requests by PublicMessageRateLimit, per address asked for and per caller",
   "packages/Common/Server/API/FormAPI.ts":
     "checks the form's IP allowlist; its requests are counted by FormRateLimit",
   "packages/Common/Server/API/StatusPageAPI.ts":

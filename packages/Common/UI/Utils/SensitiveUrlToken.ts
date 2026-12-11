@@ -37,6 +37,11 @@ const TOKEN_ROUTES: Array<string> = [
   "unsubscribe",
   "update-subscription",
   "magic-link-login",
+  /*
+   * The link to an Enterprise license's page, emailed to one of its
+   * contacts (Common/Types/EnterpriseLicense/EnterpriseLicensePage).
+   */
+  "enterprise-license",
 ];
 
 interface HandoffWindow extends Window {

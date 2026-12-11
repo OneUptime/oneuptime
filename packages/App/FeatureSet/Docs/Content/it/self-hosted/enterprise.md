@@ -123,6 +123,14 @@ La licenza si gestisce da **Admin Dashboard > Impostazioni > Licenza**: lì i ma
 
 OneUptime Enterprise acquistato su AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace non richiede una chiave di licenza: l'abbonamento al marketplace ne è la licenza e fattura ogni utente a ore. Vedi [Marketplace cloud](/docs/installation/cloud-marketplaces).
 
+### La pagina della vostra licenza
+
+Quando OneUptime emette la vostra licenza, invia via e-mail a ciascun contatto della licenza un link alla pagina della licenza. Lì vedete la licenza, i suoi utenti e le installazioni che la usano, copiate o scaricate la chiave di licenza, create token di licenza offline e trovate i passaggi per applicare la licenza.
+
+Ogni link è per la persona a cui è stato inviato e funziona per 14 giorni. Per averne uno nuovo, aprite [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) e inserite il vostro indirizzo e-mail: un link viene inviato solo a un contatto di una licenza. Per aggiungere o rimuovere un contatto, scrivete a [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Prima che la licenza scada, OneUptime scrive ai suoi contatti e ai master admin delle installazioni che si sincronizzano con essa: con settimane di anticipo, poi 14 giorni, 7 giorni e 1 giorno prima. Se scade, vengono avvisati il giorno stesso, una settimana prima della fine del periodo di tolleranza e alla sua fine. Ogni promemoria viene inviato una sola volta. Vengono avvisati anche, al massimo una volta a settimana, quando le vostre installazioni hanno più utenti di quanti la licenza ne consenta, e quando la licenza viene rinnovata: un'installazione attivata online recepisce il rinnovo da sola, mentre un'installazione isolata dalla rete ha bisogno di un nuovo token di licenza offline.
+
 ### Attivazione online (chiave di licenza)
 
 :::steps
@@ -140,7 +148,7 @@ Un'installazione senza una rotta verso Internet può usare un **token di licenza
 
 :::steps
 1. Accedete come master admin, aprite **Admin Dashboard > Impostazioni > Licenza**, passate all'attivazione offline e annotate l'**ID dell'istanza**.
-2. Chiedete a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) un token di licenza offline per quell'ID dell'istanza.
+2. Create un token di licenza offline per quell'ID dell'istanza sulla [pagina della vostra licenza](#la-pagina-della-vostra-licenza), oppure chiedetene uno a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)).
 3. Incollate il token nel campo del token e attivatelo.
 :::
 

@@ -123,6 +123,14 @@ La licencia se gestiona en **Admin Dashboard > Ajustes > Licencia**: allí los a
 
 OneUptime Enterprise comprado en AWS Marketplace, Microsoft Marketplace o Google Cloud Marketplace no necesita clave de licencia: la suscripción del marketplace le da la licencia y factura cada usuario por hora. Consulte [Marketplaces en la nube](/docs/installation/cloud-marketplaces).
 
+### La página de su licencia
+
+Cuando OneUptime emite su licencia, envía por correo electrónico a cada contacto de la licencia un enlace a la página de la licencia. Allí ve la licencia, sus usuarios y las instalaciones que la usan, copia o descarga la clave de licencia, crea tokens de licencia sin conexión y encuentra los pasos para aplicar la licencia.
+
+Cada enlace es para la persona a la que se envió y funciona durante 14 días. Para obtener uno nuevo, abra [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) e introduzca su dirección de correo electrónico: solo se envía un enlace a un contacto de una licencia. Para añadir o quitar un contacto, escriba a [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Antes de que caduque la licencia, OneUptime escribe a sus contactos y a los administradores maestros de las instalaciones que se sincronizan con ella: con semanas de antelación, y luego 14 días, 7 días y 1 día antes. Si caduca, se les avisa el mismo día, una semana antes de que termine el periodo de gracia y cuando termina. Cada recordatorio se envía una sola vez. También se les avisa, como mucho una vez por semana, cuando sus instalaciones tienen más usuarios de los que permite la licencia, y cuando se renueva la licencia: una instalación activada en línea recoge la renovación por sí sola, y una instalación aislada de la red necesita un nuevo token de licencia sin conexión.
+
 ### Activación en línea (clave de licencia)
 
 :::steps
@@ -140,7 +148,7 @@ Una instalación sin ruta hacia Internet puede usar un **token de licencia firma
 
 :::steps
 1. Inicie sesión como administrador maestro, abra **Admin Dashboard > Ajustes > Licencia**, cambie a la activación sin conexión y anote el **ID de instancia**.
-2. Pida a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) un token de licencia sin conexión para ese ID de instancia.
+2. Cree un token de licencia sin conexión para ese ID de instancia en [la página de su licencia](#la-página-de-su-licencia), o pida uno a OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)).
 3. Pegue el token en el campo de token y actívelo.
 :::
 

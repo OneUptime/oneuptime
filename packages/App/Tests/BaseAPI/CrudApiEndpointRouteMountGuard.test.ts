@@ -100,6 +100,10 @@ const UNMOUNTED_CRUD_API_EXCEPTIONS: Readonly<Record<string, string>> = {
     "Served only by OneUptime Cloud's license server: ee/Server/LicenseServer/Index.ts mounts EnterpriseLicenseAPI through the Enterprise module's getApiRouters() when billing is enabled (ee/Tests/Server/LicenseServer/LicenseServerArea.test.ts pins its routes). A self-hosted installation has no license server.",
   EnterpriseLicenseInstance:
     "Served only by OneUptime Cloud's license server, beside EnterpriseLicense: ee/Server/LicenseServer/Index.ts mounts its read, list and delete for the Admin Dashboard's license view when billing is enabled.",
+  EnterpriseLicenseActivity:
+    "Served only by OneUptime Cloud's license server, beside EnterpriseLicense: ee/Server/LicenseServer/Index.ts mounts it for the Customer Activity table of the Admin Dashboard's license view when billing is enabled (#13779). Every permission on the table is empty, so only master admins read it.",
+  EnterpriseLicenseAccessLink:
+    "Internal: a link to an Enterprise license's page (#13779) is made, opened and revoked only by OneUptime Cloud's license server (ee/Server/LicenseServer/CustomerAccess), which stores the hash of its token, never the token. Every permission on the table is empty, no client reads it, and it is not documented.",
   StatusPagePrivateUserSession:
     "Internal: private status page sign-in, refresh and sign-out keep these sessions through StatusPagePrivateUserSessionService (Identity's StatusPageAuthentication, StatusPageSSO and StatusPageOIDC). Every permission on the table is empty, no client reads it, and it is not documented.",
   DashboardPrivateUserSession:
