@@ -328,12 +328,14 @@ function offeredNames(context?: RumAlertTemplateContext): Array<string> {
   return sorted(templateNames(getRumAlertTemplates(context)));
 }
 
+function criteriaOf(step: MonitorStep): Array<MonitorCriteriaInstance> {
+  return step.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray || [];
+}
+
 function criteriaFiltersOf(step: MonitorStep): Array<CriteriaFilter> {
-  const instances: Array<MonitorCriteriaInstance> =
-    step.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray || [];
   const filters: Array<CriteriaFilter> = [];
 
-  for (const instance of instances) {
+  for (const instance of criteriaOf(step)) {
     filters.push(...(instance.data?.filters || []));
   }
 
@@ -1067,7 +1069,8 @@ describe("Session replay storage budget alerts docs", (): void => {
       );
 
       for (const template of getBudgetTemplates()) {
-        const step: MonitorStep = template.getMonitorStep(buildArgs());
+        const args: RumAlertTemplateArgs = buildArgs();
+        const step: MonitorStep = template.getMonitorStep(args);
         const metricMonitor: MonitorStepMetricMonitor = metricMonitorOf(step);
 
         // Scoped to the application its points are filed under.
@@ -1087,15 +1090,40 @@ describe("Session replay storage budget alerts docs", (): void => {
           );
         }
 
-        for (const filter of criteriaFiltersOf(step)) {
-          expect(filter.metricMonitorOptions?.metricAggregationType).toBe(
-            EvaluateOverTimeType.MaximumValue,
-          );
-          // Unset reads as Ignore in the evaluator, as it does in the form.
-          expect(
-            filter.metricMonitorOptions?.onNoDataPolicy || NoDataPolicy.Ignore,
-          ).toBe(NoDataPolicy.Ignore);
+        for (const instance of criteriaOf(step)) {
+          /*
+           * Missing data never alerts: unset reads as Ignore in the
+           * evaluator, as it does in the form. Healthy, which only brings
+           * the monitor back to Online, counts it as 0%: on Ignore, the
+           * empty window after the reset would meet no criteria, and the
+           * monitor would keep the status the alert gave it (#13804).
+           */
+          const bringsItBack: boolean =
+            instance.data?.monitorStatusId?.toString() ===
+            args.onlineMonitorStatusId.toString();
+
+          for (const filter of instance.data?.filters || []) {
+            expect(filter.metricMonitorOptions?.metricAggregationType).toBe(
+              EvaluateOverTimeType.MaximumValue,
+            );
+            expect(
+              filter.metricMonitorOptions?.onNoDataPolicy ||
+                NoDataPolicy.Ignore,
+            ).toBe(
+              bringsItBack ? NoDataPolicy.TreatAsZero : NoDataPolicy.Ignore,
+            );
+          }
         }
+
+        // One criteria of each kind.
+        expect(
+          criteriaOf(step).map((instance: MonitorCriteriaInstance): string => {
+            return instance.data?.monitorStatusId?.toString() || "";
+          }),
+        ).toEqual([
+          args.offlineMonitorStatusId.toString(),
+          args.onlineMonitorStatusId.toString(),
+        ]);
       }
 
       // Max is also the aggregation the catalog util names for every series.
@@ -1113,6 +1141,12 @@ describe("Session replay storage budget alerts docs", (): void => {
       expect(own).toContain(`**${AggregationType.Count}** counts the readings`);
       expect(own).toContain(`on **${NoDataPolicy.Ignore}**`);
       expect(own).toContain(`**${NoDataPolicy.Trigger}** would alert`);
+      expect(own).toContain(
+        `brings the monitor back, as each recommendation's Healthy does, set it to **${NoDataPolicy.TreatAsZero}** instead`,
+      );
+      expect(own).toContain(
+        "the alert resolves, but the monitor keeps the status the alert gave it",
+      );
       expect(own).toContain(
         `Filter the monthly pair on \`${SESSION_REPLAY_BUDGET_METRIC_RUM_APPLICATION_ID_ATTRIBUTE}\``,
       );

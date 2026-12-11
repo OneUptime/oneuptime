@@ -883,7 +883,7 @@ URL 永遠不會包含參照。它包含 `userKey`（儲存此人所用的假名
 - 把 [滾動時間視窗](/docs/monitor/metrics-monitor#滾動時間視窗) 設為 15 分鐘或更長。資料點每 5 分鐘抵達一個，因此更短的時間範圍可能只包含一個資料點或一個都沒有，而空的時間範圍會解決警示：只要有一次執行延遲，就會讓警示反覆跳動。
 - 把查詢的彙總設為 **最大** ，把條件的彙總設為 **最大值** 。 **總和** 會把讀數加在一起 — 每日數字的各個複本（每個正在錄製的應用程式一個），以及在條件中時間範圍內的每個讀數 — 而 **計數** 統計的是讀數的個數，而不是使用它們的值。
 - 依 `rumApplicationId` 篩選每月那一組以監看一個應用程式，或依它 [分組](/docs/monitor/metrics-monitor#依序列警示group-by) 以便每個應用程式一個警示。每日那一組不需要篩選：一個監控就涵蓋整個專案。
-- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。
+- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。 On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status the alert gave it until the next upload.
 - 依百分比發出警示，而不是依位元組。上限以二進位單位計算 — Health 頁面上的「GB」是 1024³ 位元組 — 而圖表以十進位單位縮放位元組，所以用完預設 1 GB 上限的一天，在圖表上顯示為大約 1.07 GB。
 
 **警示何時開啟與解決。** 超出會在下一次每 5 分鐘一次的執行中寫入，因此警示會在大約 6 分鐘內開啟。在數值重新降到臨界值以下 10 到 15 分鐘後，當最後一個等於或高於臨界值的讀數離開 15 分鐘的時間範圍時，警示解決：每日警示會在 00:10–00:15 UTC 左右自行解決，每月警示在當月 1 日的同一時間解決，或在提高預算後 10 到 15 分鐘解決。在 00:00 UTC 之前最後幾分鐘內用完的每日上限，可能根本不會產生警示：下一次執行還沒來得及寫入，這一天就結束了。

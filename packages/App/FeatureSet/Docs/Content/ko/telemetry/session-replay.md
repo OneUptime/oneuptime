@@ -883,7 +883,7 @@ URL에는 참조가 절대 포함되지 않습니다. 대신 그 사람이 저�
 - [롤링 시간 범위](/docs/monitor/metrics-monitor#이동-시간-창)를 15분 이상으로 설정하세요. 지점은 5분마다 오므로, 더 짧은 범위에는 지점이 하나만 있거나 없을 수 있으며, 빈 범위는 경고를 해결해 버립니다. 실행이 한 번만 늦어도 경고가 깜박이게 됩니다.
 - 쿼리의 집계를 **최대**로, 조건의 집계를 **최댓값**으로 설정하세요. **합계**는 읽은 값 — 녹화하는 애플리케이션마다 하나씩인 일일 숫자의 사본, 그리고 조건에서는 범위 안의 모든 읽은 값 — 을 더하고, **개수**는 값을 쓰는 대신 읽은 값의 개수를 셉니다.
 - 애플리케이션 하나를 지켜보려면 월간 쌍을 `rumApplicationId`로 필터링하고, 애플리케이션마다 경고 하나를 받으려면 그것으로 [그룹화](/docs/monitor/metrics-monitor#시리즈별-경고group-by)하세요. 일일 쌍에는 필터가 필요 없습니다. 모니터 하나가 프로젝트를 다룹니다.
-- **데이터가 없는 경우**(조건의 **추가 필드** 아래)를 **Ignore**로 두세요. 여기서는 구멍이 정상입니다. 그날이나 그달의 첫 업로드 전, 또는 카운터를 읽을 수 없는 동안에는 아무것도 기록되지 않으며, **트리거**로 두면 그때마다 알릴 것입니다.
+- **데이터가 없는 경우**(조건의 **추가 필드** 아래)를 **Ignore**로 두세요. 여기서는 구멍이 정상입니다. 그날이나 그달의 첫 업로드 전, 또는 카운터를 읽을 수 없는 동안에는 아무것도 기록되지 않으며, **트리거**로 두면 그때마다 알릴 것입니다. On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status the alert gave it until the next upload.
 - 바이트가 아니라 백분율로 알리세요. 한도는 이진 단위로 계산되며(Health 페이지의 "GB"는 1024³ 바이트), 그래프는 바이트를 십진 단위로 표시하므로, 기본 한도 1 GB를 다 쓴 날은 그래프에서 약 1.07 GB로 보입니다.
 
 **경고가 열리고 해결되는 시점.** 초과는 다음 5분 주기 실행에서 기록되므로, 경고는 약 6분 안에 열립니다. 값이 다시 임계값 아래로 내려간 뒤 10~15분이 지나, 임계값 이상의 마지막 읽은 값이 15분 범위를 벗어나면 해결됩니다. 일일 경고는 00:10~00:15 UTC 무렵 저절로, 월간 경고는 그달 1일의 같은 시각에, 또는 예산을 올린 뒤 10~15분이 지나 해결됩니다. 00:00 UTC 직전 몇 분 사이에 다 쓴 일일 한도는 경고를 전혀 만들지 않을 수 있습니다. 다음 실행이 기록하기 전에 하루가 끝나기 때문입니다.
