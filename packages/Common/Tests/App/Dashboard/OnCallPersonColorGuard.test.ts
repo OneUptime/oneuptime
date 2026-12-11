@@ -226,6 +226,10 @@ function findOwnColourings(code: string): Array<string> {
   );
 }
 
+// The old rule: a person's colour from their id alone, wherever they are.
+const COLOURS_FROM_ID_ALONE: RegExp =
+  /\b(?:getColorForUserId|getUserAvatarStyle)\b/;
+
 const COLOURS_PEOPLE: RegExp = /\buseExtendedPersonColors\(/;
 const HANDS_COLOURS_DOWN: RegExp = /<PersonColorScope\b/;
 
@@ -408,9 +412,7 @@ describe("one page, one colouring", () => {
 
     const offenders: Array<string> = SOURCES.filter(
       (source: Source): boolean => {
-        return /\b(?:getColorForUserId|getUserAvatarStyle)\b/.test(
-          source.code,
-        );
+        return COLOURS_FROM_ID_ALONE.test(source.code);
       },
     ).map((source: Source): string => {
       return source.relative;

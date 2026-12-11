@@ -302,11 +302,7 @@ describe("the eight colours people are drawn in", () => {
   test("any two can be told apart with protanopia or deuteranopia: 8 or more apart", () => {
     for (const vision of RED_GREEN_COLOR_VISIONS) {
       for (let first: number = 0; first < COLORS.length; first++) {
-        for (
-          let second: number = first + 1;
-          second < COLORS.length;
-          second++
-        ) {
+        for (let second: number = first + 1; second < COLORS.length; second++) {
           expect(
             getColorDifference(
               toRgb(COLORS[first]!),
@@ -357,9 +353,7 @@ describe("a person's own colour", () => {
 
   test("is the same for the same person, every time it is asked", () => {
     for (const userId of USER_IDS.slice(0, 200)) {
-      expect(getColorPreferences(userId)).toEqual(
-        getColorPreferences(userId),
-      );
+      expect(getColorPreferences(userId)).toEqual(getColorPreferences(userId));
       expect(PersonColors.NOBODY.getColor(userId)).toBe(
         PersonColors.NOBODY.getColor(userId),
       );
@@ -639,9 +633,9 @@ describe("the colours of the people on a page", () => {
       });
 
       for (const userId of remaining) {
-        expect(
-          rankOf(userId, after.getColor(userId)),
-        ).toBeLessThanOrEqual(rankOf(userId, before.getColor(userId)));
+        expect(rankOf(userId, after.getColor(userId))).toBeLessThanOrEqual(
+          rankOf(userId, before.getColor(userId)),
+        );
 
         if (after.getColor(userId) === before.getColor(userId)) {
           stayed++;
@@ -722,7 +716,9 @@ describe("the colours of the people on a page", () => {
       const colors: PersonColors = PersonColors.of(
         getSchedulePeople(
           layers.map(
-            (layer: Array<string>): Array<OnCallDutyPolicyScheduleLayerUser> => {
+            (
+              layer: Array<string>,
+            ): Array<OnCallDutyPolicyScheduleLayerUser> => {
               return layer.map(
                 (userId: string): OnCallDutyPolicyScheduleLayerUser => {
                   return makeLayerUser({

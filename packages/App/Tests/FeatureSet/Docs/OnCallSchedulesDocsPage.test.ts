@@ -734,7 +734,9 @@ describe("the On-Call Schedules docs page", () => {
       expect(personColors).toMatch(
         /export const ON_CALL_PERSON_COLORS: ReadonlyArray<PersonColor> = \[(\s*\{ color: "#[0-9a-f]{6}", ink: \w+ \},){8}\s*\];/,
       );
-      expect(personColors).toContain("public extend(request: PersonColorRequest)");
+      expect(personColors).toContain(
+        "public extend(request: PersonColorRequest)",
+      );
       expect(readRepoFile(TIMELINE_MODEL_FILE)).toContain(
         "OnCallScheduleLayer/LayerUserColors",
       );

@@ -2136,251 +2136,253 @@ const Layers: FunctionComponent<ComponentProps> = (
 
   return (
     <PersonColorScope colors={personColors}>
-    <div>
-      {timezoneCard()}
+      <div>
+        {timezoneCard()}
 
-      {/* Section header */}
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          {/*
-           * Its definition is drawn on the page's body (DefinedTerm), not in
-           * the heading: the heading stays named "Rotation layers" while it
-           * shows.
-           */}
-          <h2 className="text-lg font-semibold leading-6 text-gray-900">
-            {rotationLayersTitle}
-          </h2>
-          {/* A div, not a p: the link's icon is drawn in a block of its own. */}
-          <div className="mt-1.5 max-w-2xl text-sm text-gray-500">
-            {translator.translateText(
-              "The highest layer with someone on call is the one that pages. Put the main rotation on top, and fall-back cover below it.",
-            )}{" "}
-            {layersLearnMore}
+        {/* Section header */}
+        <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            {/*
+             * Its definition is drawn on the page's body (DefinedTerm), not in
+             * the heading: the heading stays named "Rotation layers" while it
+             * shows.
+             */}
+            <h2 className="text-lg font-semibold leading-6 text-gray-900">
+              {rotationLayersTitle}
+            </h2>
+            {/* A div, not a p: the link's icon is drawn in a block of its own. */}
+            <div className="mt-1.5 max-w-2xl text-sm text-gray-500">
+              {translator.translateText(
+                "The highest layer with someone on call is the one that pages. Put the main rotation on top, and fall-back cover below it.",
+              )}{" "}
+              {layersLearnMore}
+            </div>
           </div>
-        </div>
-        {/*
+          {/*
           Under the description on a phone, at the right edge, as a card
           header's actions always are; beside the title from sm up.
         */}
-        <div className="flex-shrink-0 self-end sm:self-auto">
-          {addLayerButton()}
+          <div className="flex-shrink-0 self-end sm:self-auto">
+            {addLayerButton()}
+          </div>
         </div>
-      </div>
 
-      {actionErrorAlert()}
+        {actionErrorAlert()}
 
-      {/*
-       * Coverage gaps, stated at the point of EDITING rather than only in the
-       * preview at the bottom of the page. Someone configuring a Mon-Fri layer
-       * gets told immediately that nights and weekends are uncovered, instead of
-       * having to scroll past every layer card to find out. Renders nothing when
-       * the schedule is fully covered.
-       */}
-      {coverageBanner()}
+        {/*
+         * Coverage gaps, stated at the point of EDITING rather than only in the
+         * preview at the bottom of the page. Someone configuring a Mon-Fri layer
+         * gets told immediately that nights and weekends are uncovered, instead of
+         * having to scroll past every layer card to find out. Renders nothing when
+         * the schedule is fully covered.
+         */}
+        {coverageBanner()}
 
-      {/* Layer list: the layers the schedule keeps, and the ones to be deleted where they were. */}
-      <div className="space-y-4">
-        {draftLayerOrder.map((layerId: string) => {
-          const layer: OnCallDutyPolicyScheduleLayer | undefined =
-            layerById.get(layerId);
+        {/* Layer list: the layers the schedule keeps, and the ones to be deleted where they were. */}
+        <div className="space-y-4">
+          {draftLayerOrder.map((layerId: string) => {
+            const layer: OnCallDutyPolicyScheduleLayer | undefined =
+              layerById.get(layerId);
 
-          if (!layer) {
-            return null;
-          }
-
-          if (deletedLayerIds.has(layerId)) {
-            // Saved once the page could not read the save back: deleted.
-            if (!marksUnsavedChanges) {
+            if (!layer) {
               return null;
             }
 
+            if (deletedLayerIds.has(layerId)) {
+              // Saved once the page could not read the save back: deleted.
+              if (!marksUnsavedChanges) {
+                return null;
+              }
+
+              return (
+                <DeletedLayerCard
+                  key={layerId}
+                  name={getLayerName(layerId)}
+                  disabled={isMutating}
+                  onUndo={() => {
+                    undoDeleteLayer(layerId);
+                  }}
+                />
+              );
+            }
+
+            const index: number = keptLayerIds.indexOf(layerId);
+
             return (
-              <DeletedLayerCard
+              <LayerCard
                 key={layerId}
-                name={getLayerName(layerId)}
-                disabled={isMutating}
-                onUndo={() => {
-                  undoDeleteLayer(layerId);
+                layer={layer}
+                users={draftLayerUsers[layerId] || []}
+                removedUsers={getRemovedLayerUsers({
+                  saved: savedLayerUsers[layerId] || [],
+                  draft: draftLayerUsers[layerId] || [],
+                })}
+                movedUserIds={getMovedLayerUserIds({
+                  saved: savedLayerUsers[layerId] || [],
+                  draft: draftLayerUsers[layerId] || [],
+                })}
+                hasUnsavedChanges={
+                  marksUnsavedChanges &&
+                  changedLayerIds.has(layerId.toLowerCase())
+                }
+                marksUnsavedChanges={marksUnsavedChanges}
+                timezone={scheduleTimezone}
+                holidayCalendars={holidayCalendars}
+                overrides={overrideResolution.records}
+                overridePolicyContextId={overrideResolution.policyContextId}
+                overrideUserInfo={overrideResolution.userInfoById}
+                index={index}
+                total={keptLayerIds.length}
+                isExpanded={expandedLayerIds.has(layerId)}
+                focusesNameOnOpen={
+                  layerToNameId?.toLowerCase() === layerId.toLowerCase()
+                }
+                actionsDisabled={isMutating}
+                validationErrors={validationErrorsByLayerId[layerId]}
+                onToggleExpand={() => {
+                  toggleExpand(layerId);
                 }}
+                onMoveUp={() => {
+                  moveLayer(layerId, "up");
+                }}
+                onMoveDown={() => {
+                  moveLayer(layerId, "down");
+                }}
+                onDeleteLayer={() => {
+                  requestDeleteLayer(layerId);
+                }}
+                onLayerChange={(updated: OnCallDutyPolicyScheduleLayer) => {
+                  updateLayerConfig(layerId, updated);
+                }}
+                onUsersChange={(
+                  users: Array<OnCallDutyPolicyScheduleLayerUser>,
+                ) => {
+                  updateLayerUsers(layerId, users);
+                }}
+                onRestoreUser={(
+                  layerUser: OnCallDutyPolicyScheduleLayerUser,
+                ) => {
+                  restoreLayerUser(layerId, layerUser);
+                }}
+                onSkipUser={(person: { userId: string; name: string }) => {
+                  if (getSkipLockedReason(person.userId)) {
+                    return;
+                  }
+
+                  setPersonToSkip(person);
+                }}
+                getSkipLockedReason={getSkipLockedReason}
               />
             );
-          }
+          })}
+        </div>
 
-          const index: number = keptLayerIds.indexOf(layerId);
-
-          return (
-            <LayerCard
-              key={layerId}
-              layer={layer}
-              users={draftLayerUsers[layerId] || []}
-              removedUsers={getRemovedLayerUsers({
-                saved: savedLayerUsers[layerId] || [],
-                draft: draftLayerUsers[layerId] || [],
-              })}
-              movedUserIds={getMovedLayerUserIds({
-                saved: savedLayerUsers[layerId] || [],
-                draft: draftLayerUsers[layerId] || [],
-              })}
-              hasUnsavedChanges={
-                marksUnsavedChanges &&
-                changedLayerIds.has(layerId.toLowerCase())
-              }
-              marksUnsavedChanges={marksUnsavedChanges}
-              timezone={scheduleTimezone}
-              holidayCalendars={holidayCalendars}
-              overrides={overrideResolution.records}
-              overridePolicyContextId={overrideResolution.policyContextId}
-              overrideUserInfo={overrideResolution.userInfoById}
-              index={index}
-              total={keptLayerIds.length}
-              isExpanded={expandedLayerIds.has(layerId)}
-              focusesNameOnOpen={
-                layerToNameId?.toLowerCase() === layerId.toLowerCase()
-              }
-              actionsDisabled={isMutating}
-              validationErrors={validationErrorsByLayerId[layerId]}
-              onToggleExpand={() => {
-                toggleExpand(layerId);
-              }}
-              onMoveUp={() => {
-                moveLayer(layerId, "up");
-              }}
-              onMoveDown={() => {
-                moveLayer(layerId, "down");
-              }}
-              onDeleteLayer={() => {
-                requestDeleteLayer(layerId);
-              }}
-              onLayerChange={(updated: OnCallDutyPolicyScheduleLayer) => {
-                updateLayerConfig(layerId, updated);
-              }}
-              onUsersChange={(
-                users: Array<OnCallDutyPolicyScheduleLayerUser>,
-              ) => {
-                updateLayerUsers(layerId, users);
-              }}
-              onRestoreUser={(layerUser: OnCallDutyPolicyScheduleLayerUser) => {
-                restoreLayerUser(layerId, layerUser);
-              }}
-              onSkipUser={(person: { userId: string; name: string }) => {
-                if (getSkipLockedReason(person.userId)) {
-                  return;
-                }
-
-                setPersonToSkip(person);
-              }}
-              getSkipLockedReason={getSkipLockedReason}
-            />
-          );
-        })}
-      </div>
-
-      {/* Add layer affordance */}
-      <button
-        type="button"
-        onClick={() => {
-          addLayer();
-        }}
-        disabled={isMutating}
-        className={`mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white py-4 text-sm font-medium text-gray-500 transition-colors ${getHandDrawnButtonStateClassName(
-          {
-            isLocked: isMutating,
-            isBusy: false,
-            hoverClassName:
-              "hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-600",
-          },
-        )}`}
-      >
-        <Icon icon={IconProp.Add} className="h-4 w-4" />
-        {translator.translateText("Add another layer")}
-      </button>
-
-      {/* Final schedule preview, of the layers as the page has them */}
-      <div className="mt-8">
-        <Card
-          title={"Final schedule"}
-          description={SCHEDULE_FINAL_SCHEDULE_DESCRIPTION}
-          rightElement={
-            hasUnsavedChanges ? (
-              <Pill
-                text="Includes unsaved changes"
-                tone={PillTone.Warning}
-                dataTestId="final-schedule-unsaved"
-              />
-            ) : undefined
-          }
+        {/* Add layer affordance */}
+        <button
+          type="button"
+          onClick={() => {
+            addLayer();
+          }}
+          disabled={isMutating}
+          className={`mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white py-4 text-sm font-medium text-gray-500 transition-colors ${getHandDrawnButtonStateClassName(
+            {
+              isLocked: isMutating,
+              isBusy: false,
+              hoverClassName:
+                "hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-600",
+            },
+          )}`}
         >
-          <LayersPreview
-            layers={keptLayers}
-            allLayerUsers={keptLayerUsers}
-            timezone={scheduleTimezone}
-            holidaysByCalendar={holidayCalendars.holidaysByCalendar}
-            onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
-            overridesRefreshKey={overrideRefreshKey}
-            coversOnlyActiveHours={coversOnlyActiveHours}
+          <Icon icon={IconProp.Add} className="h-4 w-4" />
+          {translator.translateText("Add another layer")}
+        </button>
+
+        {/* Final schedule preview, of the layers as the page has them */}
+        <div className="mt-8">
+          <Card
+            title={"Final schedule"}
+            description={SCHEDULE_FINAL_SCHEDULE_DESCRIPTION}
+            rightElement={
+              hasUnsavedChanges ? (
+                <Pill
+                  text="Includes unsaved changes"
+                  tone={PillTone.Warning}
+                  dataTestId="final-schedule-unsaved"
+                />
+              ) : undefined
+            }
+          >
+            <LayersPreview
+              layers={keptLayers}
+              allLayerUsers={keptLayerUsers}
+              timezone={scheduleTimezone}
+              holidaysByCalendar={holidayCalendars.holidaysByCalendar}
+              onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+              overridesRefreshKey={overrideRefreshKey}
+              coversOnlyActiveHours={coversOnlyActiveHours}
+            />
+          </Card>
+        </div>
+
+        {saveBarAndGuards()}
+
+        {personToSkip && !skipLockedReason && (
+          <SkipLayerUserModal
+            userId={personToSkip.userId}
+            name={personToSkip.name}
+            nameById={scheduleUserNameById}
+            policies={isSkipOnSomePolicies ? skipPolicies || [] : undefined}
+            onClose={() => {
+              setPersonToSkip(null);
+            }}
+            onSkipped={() => {
+              setPersonToSkip(null);
+              setOverrideRefreshKey((key: number) => {
+                return key + 1;
+              });
+            }}
+            onEditOverride={(target: UserOverrideEditTarget) => {
+              setPersonToSkip(null);
+              setOverrideToEdit(target);
+            }}
           />
-        </Card>
+        )}
+
+        {overrideToEdit && (
+          <UserOverrideFormModal
+            key={overrideToEdit.id}
+            overrideToEdit={overrideToEdit}
+            timezone={scheduleTimezone}
+            onClose={() => {
+              setOverrideToEdit(null);
+            }}
+            onSaved={() => {
+              setOverrideToEdit(null);
+              setOverrideRefreshKey((key: number) => {
+                return key + 1;
+              });
+            }}
+            onEditOverride={(target: UserOverrideEditTarget) => {
+              setOverrideToEdit(target);
+            }}
+          />
+        )}
+
+        {showCannotDeleteOnlyLayerError && (
+          <ConfirmModal
+            title={`Cannot delete layer`}
+            description={
+              "A schedule must have at least one layer. Add another layer before deleting this one."
+            }
+            isLoading={false}
+            submitButtonText={"Close"}
+            submitButtonType={ButtonStyleType.NORMAL}
+            onSubmit={() => {
+              setShowCannotDeleteOnlyLayerError(false);
+            }}
+          />
+        )}
       </div>
-
-      {saveBarAndGuards()}
-
-      {personToSkip && !skipLockedReason && (
-        <SkipLayerUserModal
-          userId={personToSkip.userId}
-          name={personToSkip.name}
-          nameById={scheduleUserNameById}
-          policies={isSkipOnSomePolicies ? skipPolicies || [] : undefined}
-          onClose={() => {
-            setPersonToSkip(null);
-          }}
-          onSkipped={() => {
-            setPersonToSkip(null);
-            setOverrideRefreshKey((key: number) => {
-              return key + 1;
-            });
-          }}
-          onEditOverride={(target: UserOverrideEditTarget) => {
-            setPersonToSkip(null);
-            setOverrideToEdit(target);
-          }}
-        />
-      )}
-
-      {overrideToEdit && (
-        <UserOverrideFormModal
-          key={overrideToEdit.id}
-          overrideToEdit={overrideToEdit}
-          timezone={scheduleTimezone}
-          onClose={() => {
-            setOverrideToEdit(null);
-          }}
-          onSaved={() => {
-            setOverrideToEdit(null);
-            setOverrideRefreshKey((key: number) => {
-              return key + 1;
-            });
-          }}
-          onEditOverride={(target: UserOverrideEditTarget) => {
-            setOverrideToEdit(target);
-          }}
-        />
-      )}
-
-      {showCannotDeleteOnlyLayerError && (
-        <ConfirmModal
-          title={`Cannot delete layer`}
-          description={
-            "A schedule must have at least one layer. Add another layer before deleting this one."
-          }
-          isLoading={false}
-          submitButtonText={"Close"}
-          submitButtonType={ButtonStyleType.NORMAL}
-          onSubmit={() => {
-            setShowCannotDeleteOnlyLayerError(false);
-          }}
-        />
-      )}
-    </div>
     </PersonColorScope>
   );
 };

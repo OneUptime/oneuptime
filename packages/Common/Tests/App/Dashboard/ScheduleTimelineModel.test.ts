@@ -705,7 +705,12 @@ describe("timeline colours", () => {
   // Covered by Alice, then Bob, then Alice again; Dan covers Carol's shift.
   const HANDING_OVER: TimelineSchedule = schedule("s-hand", "Handing over", {
     shifts: [
-      shift("u-bob", "Bob Berg", "2026-09-15T00:00:00Z", "2026-09-16T00:00:00Z"),
+      shift(
+        "u-bob",
+        "Bob Berg",
+        "2026-09-15T00:00:00Z",
+        "2026-09-16T00:00:00Z",
+      ),
       shift(
         "u-alice",
         "Alice Andersson",

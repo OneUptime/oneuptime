@@ -166,15 +166,15 @@ const DANA: Person = person(
 const PEOPLE: Array<Person> = [ALICE, BOB, CAROL, DANA];
 
 // Not on the page: a project member the Add user dialog lists.
-const EVE: Person = person(
-  "e5e5e5e5-1111-4222-8333-000000000000",
-  "Eve Evans",
-);
+const EVE: Person = person("e5e5e5e5-1111-4222-8333-000000000000", "Eve Evans");
 
 // The page's colouring: the four joined the schedule in this order.
 const PAGE: PersonColors = PersonColors.of({
   people: PEOPLE.map((somebody: Person, index: number): PersonToColor => {
-    return { userId: somebody.id, since: new Date(Date.UTC(2024, 0, 1 + index)) };
+    return {
+      userId: somebody.id,
+      since: new Date(Date.UTC(2024, 0, 1 + index)),
+    };
   }),
 });
 
@@ -666,9 +666,7 @@ describe("the layer card's header", () => {
 
     const dot: HTMLElement = line.querySelector("span[style]") as HTMLElement;
 
-    expect(toHex(dot.style.backgroundColor)).toBe(
-      PAGE.getColor(onCall!.id),
-    );
+    expect(toHex(dot.style.backgroundColor)).toBe(PAGE.getColor(onCall!.id));
   });
 });
 
@@ -749,9 +747,7 @@ describe("the Schedule Timeline", () => {
 
       const bar: HTMLElement = screen.getByTestId("timeline-shift-bar");
 
-      expect(toHex(bar.style.borderLeftColor)).toBe(
-        PAGE.getColor(somebody.id),
-      );
+      expect(toHex(bar.style.borderLeftColor)).toBe(PAGE.getColor(somebody.id));
 
       cleanup();
     }
@@ -789,9 +785,7 @@ describe("the Schedule Timeline", () => {
 
       const dot: HTMLElement = chip.querySelector("span[style]") as HTMLElement;
 
-      expect(toHex(dot.style.backgroundColor)).toBe(
-        PAGE.getColor(somebody.id),
-      );
+      expect(toHex(dot.style.backgroundColor)).toBe(PAGE.getColor(somebody.id));
     }
   });
 });

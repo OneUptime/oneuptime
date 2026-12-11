@@ -238,9 +238,7 @@ function addLink(
   }
 }
 
-function copyLinks(
-  links: Map<string, Set<string>>,
-): Map<string, Set<string>> {
+function copyLinks(links: Map<string, Set<string>>): Map<string, Set<string>> {
   const copy: Map<string, Set<string>> = new Map<string, Set<string>>();
 
   links.forEach((set: Set<string>, userId: string) => {
@@ -411,10 +409,7 @@ export default class PersonColors {
     return best;
   }
 
-  private static isBetter(
-    score: Array<number>,
-    than: Array<number>,
-  ): boolean {
+  private static isBetter(score: Array<number>, than: Array<number>): boolean {
     for (let index: number = 0; index < score.length; index++) {
       if (score[index] !== than[index]) {
         return score[index]! < than[index]!;

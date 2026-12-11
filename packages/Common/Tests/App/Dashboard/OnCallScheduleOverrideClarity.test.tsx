@@ -354,7 +354,9 @@ function setupApi(options: {
 function previewColors(): PersonColors {
   const now: Date = OneUptimeDate.getCurrentDate();
 
-  return PersonColors.of(getSchedulePeople([makeLayerUsers()[LAYER_ID]!])).extend(
+  return PersonColors.of(
+    getSchedulePeople([makeLayerUsers()[LAYER_ID]!]),
+  ).extend(
     getOverridePeople([
       {
         overrideUserId: USER_A_ID,
@@ -791,7 +793,9 @@ describe("The final schedule draws each person in their palette colour", () => {
   test("the two people of the override are two different palette colours", () => {
     expect(PALETTE).toContain(previewColors().getColor(USER_A_ID));
     expect(PALETTE).toContain(previewColors().getColor(USER_B_ID));
-    expect(previewColors().getColor(USER_A_ID)).not.toBe(previewColors().getColor(USER_B_ID));
+    expect(previewColors().getColor(USER_A_ID)).not.toBe(
+      previewColors().getColor(USER_B_ID),
+    );
   });
 
   test("every block is its person's palette colour, and a covered block's stripe the colour of the person away", async () => {
@@ -814,7 +818,9 @@ describe("The final schedule draws each person in their palette colour", () => {
 
       expect(PALETTE).toContain(color);
       // Alice's own shifts in her colour; the covered one in Bob's.
-      expect(color).toBe(previewColors().getColor(isOverride ? USER_B_ID : USER_A_ID));
+      expect(color).toBe(
+        previewColors().getColor(isOverride ? USER_B_ID : USER_A_ID),
+      );
 
       if (isOverride) {
         expect(event.getAttribute("data-event-accent")).toBe(
@@ -873,7 +879,9 @@ describe("The final schedule draws each person in their palette colour", () => {
         "span[style]",
       ) as HTMLElement;
 
-      expect(toHex(dot.style.backgroundColor)).toBe(previewColors().getColor(userId));
+      expect(toHex(dot.style.backgroundColor)).toBe(
+        previewColors().getColor(userId),
+      );
     }
   });
 
@@ -899,9 +907,7 @@ describe("The final schedule draws each person in their palette colour", () => {
       expect(toHex(avatar.style.backgroundColor)).toBe(
         previewColors().getColor(USER_B_ID),
       );
-      expect(toHex(avatar.style.color)).toBe(
-        previewColors().getInk(USER_B_ID),
-      );
+      expect(toHex(avatar.style.color)).toBe(previewColors().getInk(USER_B_ID));
     }
   });
 });
