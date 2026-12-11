@@ -98,6 +98,7 @@ import OnCallPolicyRunMessageView, {
   OnCallPolicyRunRule,
 } from "./OnCallPolicyRunMessageView";
 import WorkspaceLiveMessages from "./WorkspaceLiveMessages";
+import WorkspaceCreatedMessageFirst from "../WorkspaceCreatedMessageFirst";
 
 // "Skipped because ..." at the start of a timeline message, and its full stop.
 const SKIPPED_BECAUSE_PREFIX: RegExp = /^skipped because\s+/i;
@@ -226,6 +227,11 @@ export default class OnCallPolicyRunMessage {
     string,
     RefreshInFlight
   >();
+  /*
+   * Runs whose initial post is waiting on WorkspaceCreatedMessageFirst so the
+   * record's Created announcement card lands first (and anchors any thread).
+   */
+  private static waitingForCreated: Set<string> = new Set<string>();
 
   // Brings the run's message up to date soon. Never throws, never waits.
   public static refresh(
@@ -293,7 +299,10 @@ export default class OnCallPolicyRunMessage {
    * has raised yet.
    */
   @CaptureSpan()
-  public static async syncRun(executionLogId: ObjectID): Promise<void> {
+  public static async syncRun(
+    executionLogId: ObjectID,
+    options?: { afterCreatedHold?: boolean | undefined },
+  ): Promise<void> {
     const messageKey: string =
       WorkspaceLiveMessageKey.forOnCallPolicyRun(executionLogId);
 
@@ -361,27 +370,68 @@ export default class OnCallPolicyRunMessage {
       );
 
       if (keptEverywhere.length === 0) {
+        const runIdKey: string = executionLogId.toString();
+
         /*
-         * The first post is a new message itself: whatever alarm the run
-         * calls for now, it says already, so none is raised on top of it.
+         * Wait for the record's Created announcement card to go out before
+         * posting the run's first message so the announcement always appears
+         * first and anchors any thread in existing channels (#12997).
          */
-        keptEverywhere.push(
-          ...(await WorkspaceLiveMessages.postEverywhere({
-            projectId: reading.projectId,
-            messageKey: messageKey,
-            notificationFor: reading.notificationFor,
-            messageBlocks: [markdownBlock],
-            text: OnCallPolicyRunMessageView.getPlainText(reading.run),
-            messageData: {
-              alarms: alarms.map((alarm: OnCallPolicyRunAlarm): string => {
-                return alarm.key;
-              }),
-              ...(endedAs ? { endedAs: endedAs } : {}),
-            },
-            // Only where a rule posts Paging (NotificationRuleUpdates).
-            updateKinds: [NotificationRuleUpdateKind.Paging],
-          })),
-        );
+        let deferredUntilCreated: boolean = false;
+
+        if (!options?.afterCreatedHold) {
+          if (this.waitingForCreated.has(runIdKey)) {
+            if (WorkspaceCreatedMessageFirst.isHeld(reading.notificationFor)) {
+              deferredUntilCreated = true;
+            } else {
+              this.waitingForCreated.delete(runIdKey);
+            }
+          }
+
+          if (!deferredUntilCreated) {
+            let callbackRan: boolean = false;
+
+            deferredUntilCreated = await WorkspaceCreatedMessageFirst.keep({
+              record: reading.notificationFor,
+              post: async (): Promise<void> => {
+                callbackRan = true;
+                this.waitingForCreated.delete(runIdKey);
+                await this.syncRun(executionLogId, { afterCreatedHold: true });
+              },
+            });
+
+            if (deferredUntilCreated && !callbackRan) {
+              this.waitingForCreated.add(runIdKey);
+            }
+          }
+        }
+
+        if (!deferredUntilCreated) {
+          /*
+           * The first post is a new message itself: whatever alarm the run
+           * calls for now, it says already, so none is raised on top of it.
+           * When the run is posted in a thread and already carries an alarm,
+           * mirror it to the channel if the rule broadcasts key updates.
+           */
+          keptEverywhere.push(
+            ...(await WorkspaceLiveMessages.postEverywhere({
+              projectId: reading.projectId,
+              messageKey: messageKey,
+              notificationFor: reading.notificationFor,
+              messageBlocks: [markdownBlock],
+              text: OnCallPolicyRunMessageView.getPlainText(reading.run),
+              messageData: {
+                alarms: alarms.map((alarm: OnCallPolicyRunAlarm): string => {
+                  return alarm.key;
+                }),
+                ...(endedAs ? { endedAs: endedAs } : {}),
+              },
+              // Only where a rule posts Paging (NotificationRuleUpdates).
+              updateKinds: [NotificationRuleUpdateKind.Paging],
+              ...(alarms.length > 0 ? { broadcastInThread: true } : {}),
+            })),
+          );
+        }
       } else {
         await this.updateEverywhere({
           reading: reading,
@@ -442,6 +492,8 @@ export default class OnCallPolicyRunMessage {
               sendWorkspaceNotification: true,
               // Where the run's message goes: where a rule posts Paging.
               updateKinds: [NotificationRuleUpdateKind.Paging],
+              // Alarms ("nobody reached") echo to channel when a threaded rule broadcasts key updates.
+              broadcastInThread: true,
             },
           },
         );

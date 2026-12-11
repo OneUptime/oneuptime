@@ -240,6 +240,40 @@ export default class SlackReactionNoteActions {
         workspaceType: WorkspaceType.Slack,
         channelId: channelId,
         messageId: messageTs,
+        /*
+         * In a shared channel with threaded record announcements, look up
+         * the reacted reply's parent thread_ts so a pin on a reply saves
+         * the note to that thread's record instead of the newest record in
+         * the channel (#12997). Only invoked when the channel actually has
+         * stored record announcements and messageTs itself didn't match.
+         */
+        resolveThreadRootMessageId: async (): Promise<string | null> => {
+          for (const projectAuth of projectAuths) {
+            if (!projectAuth.authToken) {
+              continue;
+            }
+
+            try {
+              const found: JSONObject | null = await SlackUtil.getMessage({
+                authToken: projectAuth.authToken,
+                channelId: channelId,
+                messageTs: messageTs,
+              });
+
+              if (found) {
+                const threadTs: unknown = found["thread_ts"];
+
+                return typeof threadTs === "string" && threadTs
+                  ? threadTs
+                  : null;
+              }
+            } catch {
+              // Try the next connected project's token if one failed.
+            }
+          }
+
+          return null;
+        },
         resourceTypes: data.resourceTypes,
       });
 

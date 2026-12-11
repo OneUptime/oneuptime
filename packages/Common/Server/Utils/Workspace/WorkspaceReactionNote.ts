@@ -14,10 +14,16 @@ import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMainte
 import ScheduledMaintenanceInternalNote from "../../../Models/DatabaseModels/ScheduledMaintenanceInternalNote";
 import ScheduledMaintenancePublicNote from "../../../Models/DatabaseModels/ScheduledMaintenancePublicNote";
 import WorkspaceNotificationLog from "../../../Models/DatabaseModels/WorkspaceNotificationLog";
+import WorkspaceLiveMessage from "../../../Models/DatabaseModels/WorkspaceLiveMessage";
 import URL from "../../../Types/API/URL";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../Types/ObjectID";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+  WorkspaceLiveMessageDestinationType,
+} from "../../../Types/Workspace/WorkspaceLiveMessageKey";
+import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import WorkspaceNoteReactionUtil, {
   WorkspaceNoteType,
 } from "../../../Types/Workspace/WorkspaceNoteReaction";
@@ -35,6 +41,7 @@ import IncidentService from "../../Services/IncidentService";
 import ScheduledMaintenanceInternalNoteService from "../../Services/ScheduledMaintenanceInternalNoteService";
 import ScheduledMaintenancePublicNoteService from "../../Services/ScheduledMaintenancePublicNoteService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
+import WorkspaceLiveMessageService from "../../Services/WorkspaceLiveMessageService";
 import WorkspaceNotificationLogService from "../../Services/WorkspaceNotificationLogService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Query from "../../Types/Database/Query";
@@ -330,10 +337,13 @@ export default class WorkspaceReactionNote {
    *
    *   1. a resource that lists the channel in postUpdatesToWorkspaceChannels,
    *      i.e. the channel OneUptime created for that incident / alert / ...,
-   *   2. the resource whose notification is the reacted-to message,
-   *   3. the resource OneUptime most recently posted about in the channel.
+   *   2. the resource whose notification or announcement card is the
+   *      reacted-to message itself,
+   *   3. the resource whose announcement thread (or notification log) the
+   *      reacted-to reply sits in (issue #12997),
+   *   4. the resource OneUptime most recently posted about in the channel.
    *
-   * This used to be (3) alone, which broke three ways: notification logs are
+   * This used to be (4) alone, which broke three ways: notification logs are
    * hard-deleted after a few days on OneUptime Cloud, so a reaction in a quiet
    * channel found nothing; episode messages are never logged with their
    * episode, so episode reactions never worked; and with no sort order the row
@@ -345,6 +355,14 @@ export default class WorkspaceReactionNote {
     workspaceType: WorkspaceType;
     channelId: string;
     messageId?: string | undefined;
+    threadRootMessageId?: string | undefined;
+    /*
+     * Optional lazy lookup of the reacted message's parent thread root ID
+     * (called only when the channel is not a dedicated record channel, the
+     * message itself did not match a log or announcement, and the channel
+     * actually has stored RecordAnnouncement threads).
+     */
+    resolveThreadRootMessageId?: (() => Promise<string | null>) | undefined;
     resourceTypes?: Array<WorkspaceNoteResourceType> | undefined;
   }): Promise<WorkspaceNoteResource | null> {
     if (!data.channelId || data.projectIds.length === 0) {
@@ -387,12 +405,190 @@ export default class WorkspaceReactionNote {
       }
     }
 
+    // Load RecordAnnouncement rows once if we may match messageId or a thread root.
+    let announcements: Array<WorkspaceLiveMessage> | null = null;
+    const getAnnouncements: () => Promise<
+      Array<WorkspaceLiveMessage>
+    > = async (): Promise<Array<WorkspaceLiveMessage>> => {
+      if (announcements === null) {
+        announcements = await this.findAnnouncementsInChannel({
+          projectIdQuery: projectIdQuery,
+          workspaceType: data.workspaceType,
+          channelId: data.channelId,
+        });
+      }
+
+      return announcements;
+    };
+
+    if (data.messageId) {
+      const fromAnnouncement: WorkspaceNoteResource | null =
+        this.matchAnnouncementMessage({
+          announcements: await getAnnouncements(),
+          targetMessageId: data.messageId,
+          resourceTypes: resourceTypes,
+        });
+
+      if (fromAnnouncement) {
+        return fromAnnouncement;
+      }
+    }
+
+    let threadRoot: string | null = data.threadRootMessageId || null;
+
+    if (!threadRoot && data.resolveThreadRootMessageId) {
+      const channelAnnouncements: Array<WorkspaceLiveMessage> =
+        await getAnnouncements();
+
+      if (channelAnnouncements.length > 0) {
+        try {
+          threadRoot = await data.resolveThreadRootMessageId();
+        } catch (err) {
+          logger.debug(
+            "Could not resolve parent thread root for reacted chat message.",
+          );
+          logger.debug(err);
+        }
+      }
+    }
+
+    if (threadRoot && threadRoot !== data.messageId) {
+      const fromThreadAnnouncement: WorkspaceNoteResource | null =
+        this.matchAnnouncementMessage({
+          announcements: await getAnnouncements(),
+          targetMessageId: threadRoot,
+          resourceTypes: resourceTypes,
+        });
+
+      if (fromThreadAnnouncement) {
+        return fromThreadAnnouncement;
+      }
+
+      const fromThreadLog: WorkspaceNoteResource | null =
+        await this.findResourceFromLogs({
+          projectIdQuery: projectIdQuery,
+          workspaceType: data.workspaceType,
+          channelId: data.channelId,
+          threadId: threadRoot,
+          resourceTypes: resourceTypes,
+        });
+
+      if (fromThreadLog) {
+        return fromThreadLog;
+      }
+    }
+
     return await this.findResourceFromLogs({
       projectIdQuery: projectIdQuery,
       workspaceType: data.workspaceType,
       channelId: data.channelId,
       resourceTypes: resourceTypes,
     });
+  }
+
+  private static announcementRecordTypeToNoteResourceType(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+  ): WorkspaceNoteResourceType {
+    switch (recordType) {
+      case WorkspaceLiveMessageAnnouncementRecordType.Incident:
+        return WorkspaceNoteResourceType.Incident;
+      case WorkspaceLiveMessageAnnouncementRecordType.Alert:
+        return WorkspaceNoteResourceType.Alert;
+      case WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode:
+        return WorkspaceNoteResourceType.IncidentEpisode;
+      case WorkspaceLiveMessageAnnouncementRecordType.AlertEpisode:
+        return WorkspaceNoteResourceType.AlertEpisode;
+      case WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance:
+        return WorkspaceNoteResourceType.ScheduledMaintenance;
+    }
+  }
+
+  private static async findAnnouncementsInChannel(data: {
+    projectIdQuery: ObjectID | ReturnType<typeof QueryHelper.any>;
+    workspaceType: WorkspaceType;
+    channelId: string;
+  }): Promise<Array<WorkspaceLiveMessage>> {
+    try {
+      const rows: Array<WorkspaceLiveMessage> =
+        await WorkspaceLiveMessageService.findBy({
+          query: {
+            projectId: data.projectIdQuery,
+            workspaceType: data.workspaceType,
+            destinationType: WorkspaceLiveMessageDestinationType.Channel,
+            channelId: data.channelId,
+          } as Query<WorkspaceLiveMessage>,
+          select: {
+            projectId: true,
+            messageKey: true,
+            messageId: true,
+            messageData: true,
+            createdAt: true,
+          },
+          sort: {
+            createdAt: SortOrder.Descending,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      return rows.filter((row: WorkspaceLiveMessage): boolean => {
+        return (
+          WorkspaceLiveMessageKey.parseRecordAnnouncement(row.messageKey) !==
+          null
+        );
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private static matchAnnouncementMessage(data: {
+    announcements: Array<WorkspaceLiveMessage>;
+    targetMessageId: string;
+    resourceTypes: Array<WorkspaceNoteResourceType>;
+  }): WorkspaceNoteResource | null {
+    for (const row of data.announcements) {
+      if (!row.projectId) {
+        continue;
+      }
+
+      const matchesMessageId: boolean =
+        row.messageId === data.targetMessageId ||
+        row.messageData?.threadRootMessageId === data.targetMessageId;
+
+      if (!matchesMessageId) {
+        continue;
+      }
+
+      const parsed: {
+        recordType: WorkspaceLiveMessageAnnouncementRecordType;
+        recordId: ObjectID;
+      } | null = WorkspaceLiveMessageKey.parseRecordAnnouncement(
+        row.messageKey,
+      );
+
+      if (!parsed) {
+        continue;
+      }
+
+      const resourceType: WorkspaceNoteResourceType =
+        this.announcementRecordTypeToNoteResourceType(parsed.recordType);
+
+      if (!data.resourceTypes.includes(resourceType)) {
+        continue;
+      }
+
+      return {
+        resourceType: resourceType,
+        resourceId: parsed.recordId,
+        projectId: row.projectId,
+      };
+    }
+
+    return null;
   }
 
   private static async findResourceOwningChannel(data: {

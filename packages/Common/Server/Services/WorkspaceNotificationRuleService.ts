@@ -157,6 +157,7 @@ import NotificationRuleConditionIds from "../Utils/Workspace/NotificationRuleCon
 import WorkspacePostedMessages from "../Utils/Workspace/WorkspacePostedMessages";
 import WorkspacePostedMessage from "../../Types/Workspace/WorkspacePostedMessage";
 import WorkspacePostReads from "../Utils/Workspace/WorkspacePostReads";
+import WorkspaceRecordThreads from "../Utils/Workspace/LiveMessages/WorkspaceRecordThreads";
 
 export interface MessageBlocksByWorkspaceType {
   workspaceType: WorkspaceType;
@@ -169,6 +170,19 @@ export interface MessageBlocksByWorkspaceType {
  */
 export interface WorkspaceRuleChannel extends WorkspaceChannel {
   notificationRules?: Array<WorkspacePayloadRule> | undefined;
+  /*
+   * Whether follow-up updates in this existing channel should be posted as
+   * replies in the record's announcement thread (issue #12997): true only
+   * when every matching rule wanting this update in this channel asks for
+   * threaded updates.
+   */
+  shouldPostInThread?: boolean | undefined;
+  /*
+   * Slack only: when shouldPostInThread is true, whether key updates and
+   * on-call alarms should also be mirrored to the channel feed via
+   * reply_broadcast.
+   */
+  shouldBroadcastKeyUpdatesInChannel?: boolean | undefined;
 }
 
 /*
@@ -383,6 +397,12 @@ export interface WorkspaceMarkdownNotification {
      * holds back until it (WorkspaceCreatedMessageFirst).
      */
     announcesRecord?: boolean | undefined;
+    /*
+     * When posted as a thread reply in an existing channel, mirror to the
+     * channel feed on Slack if the rule broadcasts key updates (used for
+     * critical on-call alarms such as "escalation reached nobody").
+     */
+    broadcastInThread?: boolean | undefined;
   };
 }
 
@@ -568,6 +588,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   private static assertUpdatesToPostAreValid(data: {
     notificationRule: unknown;
     eventType: NotificationRuleEventType | undefined;
+    workspaceType?: WorkspaceType | undefined;
   }): void {
     const error: string | null =
       NotificationRuleUpdates.getValidationError({
@@ -583,6 +604,25 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         shouldMentionWhoIsOnCall: Service.getWrittenRuleField(
           data.notificationRule,
           "shouldMentionWhoIsOnCall",
+        ),
+      }) ||
+      /*
+       * And whether follow-up updates are threaded under the initial
+       * announcement card in existing channels (issue #12997).
+       */
+      NotificationRuleUpdates.getThreadUpdatesValidationError({
+        eventType: data.eventType,
+        shouldPostUpdatesInThread: Service.getWrittenRuleField(
+          data.notificationRule,
+          "shouldPostUpdatesInThread",
+        ),
+      }) ||
+      NotificationRuleUpdates.getBroadcastKeyUpdatesValidationError({
+        eventType: data.eventType,
+        workspaceType: data.workspaceType,
+        shouldBroadcastKeyUpdatesInChannel: Service.getWrittenRuleField(
+          data.notificationRule,
+          "shouldBroadcastKeyUpdatesInChannel",
         ),
       });
 
@@ -626,6 +666,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     Service.assertUpdatesToPostAreValid({
       notificationRule: createBy.data.notificationRule,
       eventType: createBy.data.eventType,
+      workspaceType: createBy.data.workspaceType,
     });
 
     /*
@@ -736,34 +777,73 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       writtenRule,
       "shouldMentionWhoIsOnCall",
     );
+    const writtenThread: unknown = Service.getWrittenRuleField(
+      writtenRule,
+      "shouldPostUpdatesInThread",
+    );
+    const writtenBroadcast: unknown = Service.getWrittenRuleField(
+      writtenRule,
+      "shouldBroadcastKeyUpdatesInChannel",
+    );
+
+    const needsBroadcastWorkspaceCheck: boolean =
+      writtenBroadcast !== undefined && writtenBroadcast !== null;
 
     if (
       (writtenUpdatesToPost !== undefined && writtenUpdatesToPost !== null) ||
-      (writtenMention !== undefined && writtenMention !== null)
+      (writtenMention !== undefined && writtenMention !== null) ||
+      (writtenThread !== undefined && writtenThread !== null) ||
+      needsBroadcastWorkspaceCheck
     ) {
       const sentEventType: unknown = (
         updateBy.data as unknown as Record<string, unknown>
       )["eventType"];
+      const sentWorkspaceType: unknown = (
+        updateBy.data as unknown as Record<string, unknown>
+      )["workspaceType"];
 
-      const eventTypes: Array<NotificationRuleEventType | undefined> =
-        sentEventType
-          ? [sentEventType as NotificationRuleEventType]
-          : (
-              await this.findRowsAndHoldUpdateToThem(updateBy, {
-                eventType: true,
-              })
-            ).map(
-              (
-                rule: WorkspaceNotificationRule,
-              ): NotificationRuleEventType | undefined => {
-                return rule.eventType;
-              },
-            );
+      const hasAllNeededFields: boolean =
+        Boolean(sentEventType) &&
+        (!needsBroadcastWorkspaceCheck || Boolean(sentWorkspaceType));
 
-      for (const eventType of eventTypes) {
+      const ruleTargets: Array<{
+        eventType: NotificationRuleEventType | undefined;
+        workspaceType: WorkspaceType | undefined;
+      }> = hasAllNeededFields
+        ? [
+            {
+              eventType: sentEventType as NotificationRuleEventType,
+              workspaceType: sentWorkspaceType as WorkspaceType | undefined,
+            },
+          ]
+        : (
+            await this.findRowsAndHoldUpdateToThem(updateBy, {
+              eventType: true,
+              ...(needsBroadcastWorkspaceCheck ? { workspaceType: true } : {}),
+            })
+          ).map(
+            (
+              rule: WorkspaceNotificationRule,
+            ): {
+              eventType: NotificationRuleEventType | undefined;
+              workspaceType: WorkspaceType | undefined;
+            } => {
+              return {
+                eventType:
+                  (sentEventType as NotificationRuleEventType | undefined) ||
+                  rule.eventType,
+                workspaceType:
+                  (sentWorkspaceType as WorkspaceType | undefined) ||
+                  rule.workspaceType,
+              };
+            },
+          );
+
+      for (const target of ruleTargets) {
         Service.assertUpdatesToPostAreValid({
           notificationRule: writtenRule,
-          eventType: eventType,
+          eventType: target.eventType,
+          workspaceType: target.workspaceType,
         });
       }
     }
@@ -2563,8 +2643,25 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             ? channelMessage.notifications[0]!.notification.notificationText
             : undefined) || WorkspaceNotificationText.fromBlocks(messageBlocks);
 
+        /*
+         * A combined summary covering several records has no single thread
+         * root, so strip threading fields when more than one record is merged.
+         */
+        const destinationPayload: WorkspaceMessagePayload =
+          channelMessage.notifications.length > 1
+            ? (() => {
+                const copy: WorkspaceMessagePayload = {
+                  ...channelMessage.destination,
+                };
+                delete copy.replyToMessageId;
+                delete copy.replyToMessageIdByChannelId;
+                delete copy.replyBroadcast;
+                return copy;
+              })()
+            : channelMessage.destination;
+
         payloads.push({
-          ...channelMessage.destination,
+          ...destinationPayload,
           messageBlocks: messageBlocks,
           ...(notificationText ? { text: notificationText } : {}),
         });
@@ -2611,6 +2708,19 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       }
 
       const { channelMessage, messageBlocks } = sent[index]!;
+
+      if (
+        channelMessage.notifications.length === 1 &&
+        payloads[index]?.replyToMessageIdByChannelId !== undefined
+      ) {
+        await WorkspaceRecordThreads.recordRootsAfterSend({
+          projectId: data.projectId,
+          notificationFor:
+            channelMessage.notifications[0]!.notification.notificationFor,
+          payloads: [payloads[index]!],
+          responses: [response],
+        });
+      }
 
       for (const entry of channelMessage.notifications) {
         try {
@@ -2661,7 +2771,8 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       (options.notWantedUpdateKinds || []).length === 0 &&
       options.mentioning === undefined &&
       !options.onPosted &&
-      !options.announcesRecord
+      !options.announcesRecord &&
+      !options.broadcastInThread
     );
   }
 
@@ -2881,6 +2992,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
           ...(data.workspaceNotification.onlyRecordChannels
             ? { onlyRecordChannels: true }
             : {}),
+          ...(data.workspaceNotification.announcesRecord
+            ? { announcesRecord: true }
+            : {}),
+          ...(data.workspaceNotification.broadcastInThread
+            ? { broadcastInThread: true }
+            : {}),
           post: post,
         });
 
@@ -2970,6 +3087,27 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     }
 
     /*
+     * Record fallback or late-matching thread roots for threaded updates
+     * (does zero DB work in the normal case where replies landed in an
+     * existing announcement thread).
+     */
+    if (
+      !data.workspaceNotification.announcesRecord &&
+      workspaceNotificationPaylaods.some(
+        (payload: WorkspaceMessagePayload): boolean => {
+          return payload.replyToMessageIdByChannelId !== undefined;
+        },
+      )
+    ) {
+      await WorkspaceRecordThreads.recordRootsAfterSend({
+        projectId: data.projectId,
+        notificationFor: data.notificationFor,
+        payloads: workspaceNotificationPaylaods,
+        responses: responses,
+      });
+    }
+
+    /*
      * Kept where they were posted, so a later change edits them there:
      * best effort - a post OneUptime could not remember is still posted.
      */
@@ -3027,19 +3165,23 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     onlyRecordChannels?: boolean | undefined;
     // Only the existing channels and chats its rules name (#12717).
     onlySharedChannels?: boolean | undefined;
+    // True for the record's initial Created announcement card (never threaded).
+    announcesRecord?: boolean | undefined;
+    // True when a threaded update should broadcast to channel if rule enables it.
+    broadcastInThread?: boolean | undefined;
     // The message these are for: what it read already is not read again.
     post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceMessagePayload>> {
     const destinations: Array<WorkspaceMessagePayload> = [];
+    const eventType: NotificationRuleEventType =
+      this.getNotificationRuleEventType(data.notificationFor);
 
     const existingChannels: Array<WorkspaceRuleChannel> =
       data.onlyRecordChannels
         ? []
         : await this.getExistingChannelNamesBasedOnEventType({
             projectId: data.projectId,
-            notificationRuleEventType: this.getNotificationRuleEventType(
-              data.notificationFor,
-            ),
+            notificationRuleEventType: eventType,
             workspaceType: data.workspaceType,
             notificationFor: data.notificationFor,
             updateKinds: data.updateKinds,
@@ -3069,7 +3211,56 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       });
     }
 
+    const needsThreadRoots: boolean =
+      !data.announcesRecord &&
+      WorkspaceRecordThreads.getAnnouncementKey(data.notificationFor) !==
+        null &&
+      existingChannels.some((channel: WorkspaceRuleChannel): boolean => {
+        return channel.shouldPostInThread === true;
+      });
+
+    let threadRootsByChannelId: Record<string, string> | undefined;
+
+    if (needsThreadRoots) {
+      const readThreadRoots: () => Promise<
+        Map<WorkspaceType, Record<string, string>>
+      > = (): Promise<Map<WorkspaceType, Record<string, string>>> => {
+        return WorkspaceRecordThreads.getThreadRootsByWorkspace({
+          projectId: data.projectId,
+          notificationFor: data.notificationFor,
+        });
+      };
+
+      const rootsByWorkspace: Map<
+        WorkspaceType,
+        Record<string, string>
+      > = data.post
+        ? await data.post.once(
+            `threadRoots|${Service.getPostReadRecordKey(data.notificationFor)}`,
+            readThreadRoots,
+          )
+        : await readThreadRoots();
+
+      threadRootsByChannelId = rootsByWorkspace.get(data.workspaceType) || {};
+    }
+
+    const isBroadcastWorthy: boolean =
+      data.workspaceType === WorkspaceType.Slack &&
+      NotificationRuleUpdates.shouldBroadcastUpdate({
+        eventType: eventType,
+        updateKinds: data.updateKinds,
+        broadcastInThread: data.broadcastInThread,
+      });
+
     for (const existingChannel of existingChannels) {
+      const shouldThreadHere: boolean =
+        Boolean(threadRootsByChannelId) &&
+        existingChannel.shouldPostInThread === true;
+      const shouldBroadcastHere: boolean =
+        shouldThreadHere &&
+        isBroadcastWorthy &&
+        existingChannel.shouldBroadcastKeyUpdatesInChannel === true;
+
       destinations.push({
         _type: "WorkspaceMessagePayload",
         workspaceType: data.workspaceType,
@@ -3081,6 +3272,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         ...(existingChannel.notificationRules
           ? { notificationRules: existingChannel.notificationRules }
           : {}),
+        ...(shouldThreadHere
+          ? { replyToMessageIdByChannelId: { ...threadRootsByChannelId! } }
+          : {}),
+        ...(shouldBroadcastHere ? { replyBroadcast: true } : {}),
       });
     }
 
@@ -3149,6 +3344,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     onlyRecordChannels?: boolean | undefined;
     // Only the existing channels and chats its rules name (#12717).
     onlySharedChannels?: boolean | undefined;
+    // True for the record's initial Created announcement card (never threaded).
+    announcesRecord?: boolean | undefined;
+    // True when a threaded update should broadcast to channel if rule enables it.
+    broadcastInThread?: boolean | undefined;
     /*
      * The message these are for (WorkspacePostReads): each way of saying it
      * below is worked out from the rules, record and channels read once.
@@ -3163,6 +3362,8 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         updateKinds: data.updateKinds,
         ...(data.onlyRecordChannels ? { onlyRecordChannels: true } : {}),
         ...(data.onlySharedChannels ? { onlySharedChannels: true } : {}),
+        ...(data.announcesRecord ? { announcesRecord: true } : {}),
+        ...(data.broadcastInThread ? { broadcastInThread: true } : {}),
         post: data.post,
       });
 
@@ -3186,6 +3387,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             workspaceType: data.workspaceType,
             updateKinds: kinds,
             onlyWhereRule: onlyWhereRule,
+            announcesRecord: true,
             post: data.post,
           })
         ).map((destination: WorkspaceMessagePayload): string => {
@@ -3809,6 +4011,25 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       Array<WorkspacePayloadRule>
     > = new Map<WorkspaceChannel, Array<WorkspacePayloadRule>>();
 
+    /*
+     * Per-channel threading preference across all matching rules wanting this
+     * update in the channel (issue #12997). More visible delivery wins: if
+     * any matching rule asks for flat top-level messages, the channel stays
+     * flat; only when every matching rule asks for threads do updates thread.
+     */
+    const canThreadEventType: boolean =
+      NotificationRuleUpdates.canPostUpdatesInThread(
+        data.notificationRuleEventType,
+      );
+    const threadPrefsOfChannel: Map<
+      WorkspaceChannel,
+      {
+        hasFlatRule: boolean;
+        hasThreadedRule: boolean;
+        hasBroadcastRule: boolean;
+      }
+    > = new Map();
+
     const existingChannels: Array<WorkspaceChannel> =
       this.getExistingChannelNamesFromNotificationRules({
         notificationRules: rules,
@@ -3817,6 +4038,35 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         onRuleChannel: (ruleIndex: number, channel: WorkspaceChannel): void => {
           const rule: WorkspaceNotificationRule | undefined =
             notificationRules[ruleIndex];
+          const ruleConfig: BaseNotificationRule | undefined = rules[ruleIndex];
+
+          if (canThreadEventType) {
+            const prefs: {
+              hasFlatRule: boolean;
+              hasThreadedRule: boolean;
+              hasBroadcastRule: boolean;
+            } = threadPrefsOfChannel.get(channel) || {
+              hasFlatRule: false,
+              hasThreadedRule: false,
+              hasBroadcastRule: false,
+            };
+
+            if (NotificationRuleUpdates.isPostingUpdatesInThread(ruleConfig)) {
+              prefs.hasThreadedRule = true;
+
+              if (
+                NotificationRuleUpdates.isBroadcastingKeyUpdatesInChannel(
+                  ruleConfig,
+                )
+              ) {
+                prefs.hasBroadcastRule = true;
+              }
+            } else {
+              prefs.hasFlatRule = true;
+            }
+
+            threadPrefsOfChannel.set(channel, prefs);
+          }
 
           if (!rule?.id) {
             return;
@@ -3851,10 +4101,32 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       (channel: WorkspaceChannel): WorkspaceRuleChannel => {
         const channelRules: Array<WorkspacePayloadRule> | undefined =
           rulesOfChannel.get(channel);
+        const threadPrefs:
+          | {
+              hasFlatRule: boolean;
+              hasThreadedRule: boolean;
+              hasBroadcastRule: boolean;
+            }
+          | undefined = threadPrefsOfChannel.get(channel);
+        const shouldPostInThread: boolean = Boolean(
+          threadPrefs &&
+            threadPrefs.hasThreadedRule &&
+            !threadPrefs.hasFlatRule,
+        );
+        const shouldBroadcastKeyUpdatesInChannel: boolean = Boolean(
+          shouldPostInThread && threadPrefs?.hasBroadcastRule,
+        );
 
-        return channelRules && channelRules.length > 0
-          ? { ...channel, notificationRules: channelRules }
-          : channel;
+        return {
+          ...channel,
+          ...(channelRules && channelRules.length > 0
+            ? { notificationRules: channelRules }
+            : {}),
+          ...(shouldPostInThread ? { shouldPostInThread: true } : {}),
+          ...(shouldBroadcastKeyUpdatesInChannel
+            ? { shouldBroadcastKeyUpdatesInChannel: true }
+            : {}),
+        };
       },
     );
   }

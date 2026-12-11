@@ -58,6 +58,11 @@ export const STORED_WORKSPACE_NOTIFICATION_FIELDS: Readonly<
   notWantedUpdateKinds: true,
   mentioning: true,
   /*
+   * Whether a threaded update should also echo to the channel feed when the
+   * rule broadcasts key updates (such as an on-call alarm).
+   */
+  broadcastInThread: true,
+  /*
    * Tells the code that sent the message where it was posted: a function
    * of the server that made it, which stops with it.
    */
@@ -78,6 +83,7 @@ const BOOLEAN_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "sendWorkspaceNotification",
   "mentioning",
   "onlyRecordChannels",
+  "broadcastInThread",
 ];
 const LIST_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "appendMessageBlocks",

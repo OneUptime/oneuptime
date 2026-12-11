@@ -100,6 +100,19 @@ export interface WorkspaceLiveMessageData {
   directMessageUserId?: string | undefined;
   workspaceProjectId?: string | undefined;
   serviceUrl?: string | undefined;
+  /*
+   * A record announcement whose original card was deleted: the top-level
+   * fallback post that subsequent threaded replies hang off so they stay in
+   * one thread without overwriting the announcement card's own messageId or
+   * leadBlocks.
+   */
+  threadRootMessageId?: string | undefined;
+  /*
+   * A live message posted as a reply inside a channel thread (such as a
+   * threaded on-call policy run): the parent thread root's message ID,
+   * needed when Microsoft Teams edits or reposts it.
+   */
+  parentMessageId?: string | undefined;
 }
 
 // Where in a workspace a live message sits.
@@ -170,5 +183,54 @@ export default class WorkspaceLiveMessageKey {
     recordId: ObjectID,
   ): string {
     return `${WorkspaceLiveMessageKind.RecordAnnouncement}:${recordType}:${recordId.toString().toLowerCase()}`;
+  }
+
+  /*
+   * Parses a RecordAnnouncement messageKey back into its record type and ID,
+   * or null when the key is not a valid record announcement key.
+   */
+  public static parseRecordAnnouncement(messageKey: string | undefined): {
+    recordType: WorkspaceLiveMessageAnnouncementRecordType;
+    recordId: ObjectID;
+  } | null {
+    if (!messageKey) {
+      return null;
+    }
+
+    const prefix: string = `${WorkspaceLiveMessageKind.RecordAnnouncement}:`;
+
+    if (!messageKey.startsWith(prefix)) {
+      return null;
+    }
+
+    const rest: string = messageKey.slice(prefix.length);
+    const separatorIndex: number = rest.indexOf(":");
+
+    if (separatorIndex <= 0) {
+      return null;
+    }
+
+    const rawRecordType: string = rest.slice(0, separatorIndex);
+    const rawRecordId: string = rest.slice(separatorIndex + 1).trim();
+
+    if (
+      !rawRecordId ||
+      !(
+        Object.values(
+          WorkspaceLiveMessageAnnouncementRecordType,
+        ) as Array<string>
+      ).includes(rawRecordType)
+    ) {
+      return null;
+    }
+
+    try {
+      return {
+        recordType: rawRecordType as WorkspaceLiveMessageAnnouncementRecordType,
+        recordId: new ObjectID(rawRecordId),
+      };
+    } catch {
+      return null;
+    }
   }
 }
