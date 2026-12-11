@@ -113,6 +113,31 @@ export interface WorkspaceLiveMessageData {
    * needed when Microsoft Teams edits or reposts it.
    */
   parentMessageId?: string | undefined;
+  /*
+   * A record's Created card (RecordAnnouncement): what it showed of who is
+   * on the record and what it came from as it was first posted - its
+   * owners, roles, linked alerts (WorkspaceCreatedCardFacts). A message
+   * held back until the card was out is not posted when the card showed
+   * everything it says. Never changed by an edit of the card. Absent from
+   * a card posted before cards showed them.
+   */
+  createdCardFacts?: Array<string> | undefined;
+  /*
+   * A record's Created card: the state its last edit showed
+   * (WorkspaceRecordAnnouncementCard), so an edit for a change of its
+   * owners or roles shows the same state, buttons and all.
+   */
+  cardState?: WorkspaceLiveMessageCardState | undefined;
+}
+
+// The state a record's Created card shows, as its last edit was told it.
+export interface WorkspaceLiveMessageCardState {
+  stateName?: string | undefined;
+  stateEmoji?: string | undefined;
+  isAcknowledged?: boolean | undefined;
+  isResolved?: boolean | undefined;
+  isOngoing?: boolean | undefined;
+  isEnded?: boolean | undefined;
 }
 
 // Where in a workspace a live message sits.

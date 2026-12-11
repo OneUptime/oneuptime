@@ -381,6 +381,12 @@ export default class WorkspaceLiveMessages {
     payloads: Array<WorkspaceMessagePayload>;
     responses: Array<WorkspaceSendMessageResponse>;
     leadBlocksByWorkspaceType: Map<WorkspaceType, Array<WorkspaceMessageBlock>>;
+    /*
+     * A record's Created card: the facts it shows (WorkspaceCreatedCardFacts),
+     * kept with every post of it - one too long to edit included, as the
+     * card was posted all the same.
+     */
+    createdCardFacts?: Array<string> | undefined;
   }): Promise<Array<WorkspaceLiveMessage>> {
     const kept: Array<WorkspaceLiveMessage> = [];
 
@@ -455,12 +461,18 @@ export default class WorkspaceLiveMessages {
         keptMessage.contentHash = isTooLongToEdit
           ? ""
           : this.getContentHash(payload.messageBlocks);
-        keptMessage.messageData = isTooLongToEdit
-          ? {}
-          : {
-              leadBlocks:
-                data.leadBlocksByWorkspaceType.get(payload.workspaceType) || [],
-            };
+        keptMessage.messageData = {
+          ...(isTooLongToEdit
+            ? {}
+            : {
+                leadBlocks:
+                  data.leadBlocksByWorkspaceType.get(payload.workspaceType) ||
+                  [],
+              }),
+          ...(data.createdCardFacts
+            ? { createdCardFacts: [...data.createdCardFacts] }
+            : {}),
+        };
 
         try {
           kept.push(

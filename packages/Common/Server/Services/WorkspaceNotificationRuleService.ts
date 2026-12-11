@@ -151,6 +151,7 @@ import WorkspaceRecordOwners, {
   OwnedRecordKey,
 } from "../Utils/Workspace/WorkspaceRecordOwners";
 import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
 import WorkspaceMarkdownNotificationJSON from "../Utils/Workspace/WorkspaceMarkdownNotificationJSON";
 import { JSONObject } from "../../Types/JSON";
 import NotificationRuleConditionIds from "../Utils/Workspace/NotificationRuleConditionIds";
@@ -403,6 +404,14 @@ export interface WorkspaceMarkdownNotification {
      * critical on-call alarms such as "escalation reached nobody").
      */
     broadcastInThread?: boolean | undefined;
+    /*
+     * What of the record's Created card the message is about
+     * (WorkspaceCreatedCardFacts): on the Created message, the facts its
+     * card shows, kept with each post of it (keepPostsAs); on another, the
+     * facts it says - held back until the card was out, it is not posted
+     * when the card showed every one (postHeldWorkspaceMarkdownNotification).
+     */
+    createdCardFacts?: Array<string> | undefined;
   };
 }
 
@@ -2369,12 +2378,44 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     return await WorkspaceCreatedMessageFirst.keep({
       record: data.notificationFor,
       post: (): Promise<void> => {
-        return this.postWorkspaceMarkdownNotification(data);
+        return this.postHeldWorkspaceMarkdownNotification(data);
       },
       stored: (): JSONObject => {
         return WorkspaceMarkdownNotificationJSON.toJSON(data);
       },
     });
+  }
+
+  /*
+   * A message held back until its record's Created card was out
+   * (WorkspaceCreatedMessageFirst), in its turn, here or on the App server
+   * that took it over: posted - unless the card, as it was posted, shows
+   * everything the message says (WorkspaceCreatedCardFacts, #13787). The
+   * owners, roles and alerts a record starts with are on its card then, and
+   * "Added team Platform as the owner" right under it said it again, with a
+   * notification of its own. Asked only of a message that says such a
+   * thing; any doubt posts it.
+   */
+  private async postHeldWorkspaceMarkdownNotification(
+    data: WorkspaceMarkdownNotification,
+  ): Promise<void> {
+    if (
+      await WorkspaceCreatedCardFacts.areShownOnCard({
+        projectId: data.projectId,
+        notificationFor: data.notificationFor,
+        facts: data.workspaceNotification.createdCardFacts,
+      })
+    ) {
+      logger.debug(
+        "A message held for a record's Created card is not posted: the card shows what it says.",
+        {
+          projectId: data.projectId?.toString(),
+        } as LogAttributes,
+      );
+      return;
+    }
+
+    await this.postWorkspaceMarkdownNotification(data);
   }
 
   /*
@@ -2853,7 +2894,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   public async postStoredWorkspaceMarkdownNotification(
     stored: JSONObject,
   ): Promise<void> {
-    await this.postWorkspaceMarkdownNotification(
+    await this.postHeldWorkspaceMarkdownNotification(
       WorkspaceMarkdownNotificationJSON.fromJSON(stored),
     );
   }
@@ -3119,6 +3160,18 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
           payloads: workspaceNotificationPaylaods,
           responses,
           leadBlocksByWorkspaceType,
+          /*
+           * A Created card's facts, kept with each post of it: what the
+           * messages held for it ask of it (WorkspaceCreatedCardFacts).
+           */
+          ...(data.workspaceNotification.announcesRecord &&
+          data.workspaceNotification.createdCardFacts
+            ? {
+                createdCardFacts: WorkspaceCreatedCardFacts.cleanFacts(
+                  data.workspaceNotification.createdCardFacts,
+                ),
+              }
+            : {}),
         });
       } catch (err) {
         logger.error("Could not keep a workspace message to update it.", {
