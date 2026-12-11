@@ -85,6 +85,7 @@ Matrix सूचना नियम **वर्कस्पेस** > **Matrix**
 
 - **मौजूदा रूम**: रूम नाम, उपनाम (`#ops:matrix.internal.gov`) या कैनोनिकल रूम आईडी (`!roomid:matrix.internal.gov`) कॉमा से अलग करके लिखें।
 - **स्वचालित घटना रूम**: OneUptime प्रोजेक्ट की डिफ़ॉल्ट रूम दृश्यता (डिफ़ॉल्ट रूप से निजी, केवल आमंत्रण से) का उपयोग करके प्रत्येक घटना, अलर्ट, एपिसोड या रखरखाव इवेंट के लिए एक Matrix रूम बनाता है, उन सदस्यों को आमंत्रित करता है जिन्होंने अपने Matrix खाते लिंक किए हैं, और रिकॉर्ड के पेज पर **Matrix में खोलें** बटन तथा **Matrix रूम** सदस्य कार्ड जोड़ता है।
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **और फ़ील्ड** in the rule's **गंतव्य** step.
 - **फ़ॉर्मेट किए गए संदेश**: OneUptime हर अपडेट को सादा पाठ (`body`) और स्वच्छ `org.matrix.custom.html` (`formatted_body`), दोनों रूपों में पोस्ट करता है, तथा उद्धृत घटना शीर्षकों या विवरणों में `@room` को निष्क्रिय करता है ताकि अविश्वसनीय टेक्स्ट कभी पूरे रूम को सूचित न करे।
 
 ## बॉट कमांड और Appservice

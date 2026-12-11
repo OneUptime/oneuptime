@@ -85,6 +85,7 @@ Le regole di notifica Matrix supportano tutti e sette i prodotti sotto **Area di
 
 - **Stanze esistenti**: inserisci nomi di stanza, alias (`#ops:matrix.internal.gov`) o ID canonici (`!roomid:matrix.internal.gov`) separati da virgole.
 - **Stanze incidenti automatiche**: OneUptime crea una stanza Matrix per ogni incidente, avviso, episodio o evento di manutenzione usando la visibilità predefinita delle stanze del progetto (per impostazione predefinita privata, solo su invito), invita i referenti che hanno collegato il proprio account Matrix e aggiunge un pulsante **Apri in Matrix** e una scheda dei membri **Stanza Matrix** nella pagina del record.
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **Altri campi** in the rule's **Destinazione** step.
 - **Messaggi formattati**: OneUptime pubblica ogni aggiornamento sia come testo semplice (`body`) sia come HTML sanitizzato `org.matrix.custom.html` (`formatted_body`), neutralizzando `@room` nei titoli o nelle descrizioni degli incidenti citati, così che un testo non attendibile non notifichi mai un'intera stanza.
 
 ## Comandi bot e Appservice

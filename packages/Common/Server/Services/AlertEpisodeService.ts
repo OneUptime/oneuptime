@@ -33,6 +33,7 @@ import URL from "../../Types/API/URL";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import DatabaseConfig from "../DatabaseConfig";
 import AlertSeverityService from "./AlertSeverityService";
 import ProjectScopedReferenceValidator, {
@@ -3334,6 +3335,17 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title or severity, in the topic of the episode's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.AlertEpisode,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: ["alertSeverityId", "alertSeverity"],
+    });
+
     /*
      * A state the update wrote, under either of its names: onBeforeUpdate
      * refused two that disagree, so this reads one value.

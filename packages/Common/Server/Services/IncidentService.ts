@@ -2,6 +2,7 @@ import DatabaseConfig from "../DatabaseConfig";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
 import MonitorIncidentPause, {
   MonitorHeldStatus,
@@ -7086,6 +7087,17 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title or severity, in the topic of the incident's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: ["incidentSeverityId", "incidentSeverity"],
+    });
+
     CustomFieldMappingService.restampAfterMultiRowUpdate({
       definitionModelType: IncidentCustomField,
       updateBy: onUpdate.updateBy,

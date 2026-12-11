@@ -85,6 +85,7 @@ Matrix 通知规则覆盖 **工作区** > **Matrix** 下的全部七个产品：
 
 - **现有房间**: 填写房间名、别名（`#ops:matrix.internal.gov`）或规范房间 ID（`!roomid:matrix.internal.gov`），以逗号分隔。
 - **自动创建事件房间**: OneUptime 按项目的默认房间可见性（默认为私密、仅限受邀），为每个事件、警报、片段或维护事件创建一个 Matrix 房间，邀请已关联 Matrix 账号的响应人员，并在记录页面上添加 **在 Matrix 中打开** 按钮和 **Matrix 房间** 成员卡片。
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **更多字段** in the rule's **目标** step.
 - **格式化消息**: OneUptime 发布的每条更新都同时包含纯文本 `body` 与经过净化的 `org.matrix.custom.html` `formatted_body`，并中和被引用的事件标题或描述中的 `@room`，使不可信的文本绝不会通知整个房间。
 
 ## 机器人命令与 Appservice

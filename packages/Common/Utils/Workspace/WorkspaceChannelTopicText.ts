@@ -137,12 +137,15 @@ export default class WorkspaceChannelTopicText {
       },
     );
 
-    const cut: string = WorkspaceChannelTopicText.escapeLine(
+    // An ellipsis alone says nothing.
+    if (!shortLine) {
+      return "";
+    }
+
+    return WorkspaceChannelTopicText.escapeLine(
       shortLine + WorkspaceChannelTopicText.ELLIPSIS,
       format,
     );
-
-    return cut.length <= maxLength ? cut : "";
   }
 
   /*

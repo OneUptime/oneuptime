@@ -108,6 +108,8 @@ Mattermost में ऐसा कोई साइन-इन नहीं है
 
 नियम जो चैनल बनाता है, उसका नाम उसके रिकॉर्ड पर रखा जाता है: घटना INC-42 को `inc-42` मिलता है। Mattermost छोटे अक्षर, अंक, `-` और `_` लेता है, 64 वर्णों तक, और नाम किसी अक्षर या अंक से शुरू और ख़त्म होना चाहिए; नियम का फ़ॉर्म टाइप करते समय ही नाम दिखाता है। अगर उस नाम का चैनल पहले से है, जैसे कोई संग्रहीत चैनल, तो OneUptime `-2`, `-3` और आगे जोड़ता है। निजी घटना, अलर्ट या एपिसोड को निजी चैनल मिलता है।
 
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **Keep the channel header up to date** under **और फ़ील्ड** in the rule's **गंतव्य** step.
+
 किसी मौजूदा चैनल में पोस्ट करने के लिए, उसका नाम वैसे दर्ज करें जैसा वह उसके पते में दिखता है, जैसे `chat.example.com/team/channels/incidents` के लिए `incidents`, या उसका डिस्प्ले नाम। OneUptime किसी सार्वजनिक चैनल में पहली बार पोस्ट करते समय खुद ही उसमें शामिल हो जाता है। किसी निजी चैनल में कोई नियम पोस्ट करे, उससे पहले Mattermost में बॉट को उस चैनल में जोड़ें। जब बॉट एक से ज़्यादा टीमों में हो, तो नियम वह टीम भी चुनता है जिसमें उसके चैनल हैं: [एक से ज़्यादा टीमें](#एक-से-ज़्यादा-टीमें) देखें।
 
 लोग किसी नियम के चैनल में अपने कनेक्ट किए गए Mattermost खाते से शामिल होते हैं, नहीं तो उस Mattermost खाते से जिसमें उनका ईमेल पता है, जब आपका सर्वर बॉट को ईमेल पते दिखाता है (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**)। OneUptime जिन्हें नहीं जोड़ सका, उनके नाम चैनल में एक ही संदेश में बताता है, साथ में उनका खाता कनेक्ट करने का लिंक भी।

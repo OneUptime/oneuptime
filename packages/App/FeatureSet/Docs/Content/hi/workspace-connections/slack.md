@@ -127,6 +127,10 @@ Slack Enterprise Grid पर एक प्रोजेक्ट आपके स
 
 कोई सूचना नियम टीमों का हो सकता है। **और फ़ील्ड** के नीचे **ज़िम्मेदार टीमें** उसे आपकी चुनी टीमों तक सीमित करता है: केवल उनके सदस्य और प्रोजेक्ट एडमिन उसे संपादित या हटा सकते हैं, और नियम देख सकने वाले बाकी सभी उसे केवल पढ़ सकते हैं। देखें [टीमों के नियम](/docs/permissions/index#टीमों-के-नियम)।
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Keep the channel topic up to date** under **और फ़ील्ड** in the rule's **गंतव्य** step.
+
 ### ऑन-कॉल संदेश
 
 हर हैंडऑफ़ पर, ऑन-कॉल नीति के चैनलों को एक पंक्ति में बताया जाता है कि कौन ऑन-कॉल है:

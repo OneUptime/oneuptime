@@ -35,6 +35,7 @@ import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import FormFollowUp from "../Utils/Form/FormFollowUp";
 import FormTargetType from "../../Types/Form/FormTargetType";
 import ScheduledMaintenanceStateTimeline from "../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
@@ -770,6 +771,12 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
         stateEmoji: stateEmoji,
         isOngoing: isMovingIntoProgress && !isEnd,
         isEnded: isEnd,
+      });
+
+      // And what its channels' topic says (WorkspaceChannelTopic, #13788).
+      WorkspaceChannelTopic.refreshInBackground({
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordId: createdItem.scheduledMaintenanceId,
       });
 
       /*

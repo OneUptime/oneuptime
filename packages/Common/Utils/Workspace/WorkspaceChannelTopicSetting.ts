@@ -2,6 +2,14 @@ import CreateChannelNotificationRule from "../../Types/Workspace/NotificationRul
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 
+// The kinds of record whose own channel keeps a topic.
+export type WorkspaceChannelTopicEventType =
+  | NotificationRuleEventType.Incident
+  | NotificationRuleEventType.IncidentEpisode
+  | NotificationRuleEventType.Alert
+  | NotificationRuleEventType.AlertEpisode
+  | NotificationRuleEventType.ScheduledMaintenance;
+
 /*
  * WHICH CHANNELS ONEUPTIME KEEPS A TOPIC IN (#13788).
  *
@@ -29,7 +37,7 @@ export default class WorkspaceChannelTopicSetting {
   ];
 
   // The kinds of record whose own channel keeps a topic.
-  public static readonly EVENT_TYPES: ReadonlyArray<NotificationRuleEventType> =
+  public static readonly EVENT_TYPES: ReadonlyArray<WorkspaceChannelTopicEventType> =
     [
       NotificationRuleEventType.Incident,
       NotificationRuleEventType.IncidentEpisode,
@@ -49,9 +57,12 @@ export default class WorkspaceChannelTopicSetting {
 
   public static isEventTypeWithTopic(
     eventType: NotificationRuleEventType | null | undefined,
-  ): boolean {
+  ): eventType is WorkspaceChannelTopicEventType {
     return Boolean(
-      eventType && WorkspaceChannelTopicSetting.EVENT_TYPES.includes(eventType),
+      eventType &&
+        (
+          WorkspaceChannelTopicSetting.EVENT_TYPES as ReadonlyArray<NotificationRuleEventType>
+        ).includes(eventType),
     );
   }
 

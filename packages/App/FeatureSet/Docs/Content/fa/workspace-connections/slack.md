@@ -127,6 +127,10 @@ flowchart TB
 
 یک قاعده اعلان می‌تواند به تیم‌ها تعلق داشته باشد. **تیم‌های مسئول** زیر **فیلدهای بیشتر** آن را به تیم‌هایی که انتخاب می‌کنید محدود می‌کند: فقط اعضای آن‌ها و مدیران پروژه می‌توانند آن را ویرایش یا حذف کنند، و بقیه کسانی که قواعد را می‌بینند آن را فقط‌خواندنی می‌بینند. [قاعده‌هایی که به تیم‌ها تعلق دارند](/docs/permissions/index#قاعدههایی-که-به-تیمها-تعلق-دارند) را ببینید.
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Keep the channel topic up to date** under **فیلدهای بیشتر** in the rule's **مقصد** step.
+
 ### پیام‌های آنکال
 
 در هر تحویل شیفت، کانال‌های یک سیاست آنکال در یک خط می‌شنوند که چه کسی آنکال است:

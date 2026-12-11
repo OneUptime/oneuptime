@@ -127,6 +127,10 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 通知规则可以属于团队。**更多字段** 下的 **负责团队** 将规则限定给你选择的团队：只有这些团队的成员和项目管理员可以编辑或删除它，其他能看到规则的人只能以只读方式查看。参见 [属于团队的规则](/docs/permissions/index#属于团队的规则)。
 
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **Keep the channel topic up to date** under **更多字段** in the rule's **目标** step.
+
 ### 值班消息
 
 每次交接时，值班策略的频道会收到一行消息，说明谁在值班：

@@ -51,6 +51,9 @@ import {
   SlackOrganizationWorkspace,
 } from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import { WorkspaceChannelNumberPrefixes } from "Common/Utils/Workspace/WorkspaceChannelName";
+import WorkspaceChannelTopicSetting, {
+  WorkspaceChannelTopicEventType,
+} from "Common/Utils/Workspace/WorkspaceChannelTopicSetting";
 import {
   CHANNEL_NAME_PREFIX_DESCRIPTIONS,
   ChannelNamePreview,
@@ -76,6 +79,8 @@ import {
   EXISTING_CHANNELS_TEAM_DESCRIPTION,
   INCIDENT_ROLES_DESCRIPTION,
   INCIDENT_ROLES_TITLE,
+  KEEP_TOPIC_DESCRIPTIONS,
+  KEEP_TOPIC_TITLES,
   MENTION_ON_CALL_BUTTON_TEXT,
   MENTION_ON_CALL_DESCRIPTION,
   MENTION_ON_CALL_EMPTY_TEXT,
@@ -825,9 +830,16 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         },
       ];
 
-  // Rarely needed: a prefix in front of the channel's name.
+  // Rarely needed: a prefix in front of the channel's name, and its topic.
   const channelNameSection: FormFieldCollapsibleSection<NotificationRulesType> =
     getAdvancedFormSection<NotificationRulesType>({ id: "channel-name" });
+
+  // The kind of record whose channel keeps its topic here, if it does.
+  const keepsTopicEventType: WorkspaceChannelTopicEventType | null =
+    WorkspaceChannelTopicSetting.isWorkspaceWithTopic(props.workspaceType) &&
+    WorkspaceChannelTopicSetting.isEventTypeWithTopic(props.eventType)
+      ? props.eventType
+      : null;
 
   // A channel of the record's own, and who joins it: only where it can have one.
   if (channelEventType) {
@@ -914,6 +926,33 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
           );
         },
       },
+      /*
+       * The channel's topic - its header in Mattermost - says where the
+       * record stands: severity, state, Incident Commander and title, and
+       * changes as they do (WorkspaceChannelTopic, #13788). On for every
+       * rule unless turned off here - a rule saved before the switch starts
+       * on it (defaultValue), as the server acts on it - so it folds with
+       * the prefix under More fields, whose line names it when it is off.
+       * Only where the channel shows a topic: never Microsoft Teams
+       * (WorkspaceChannelTopicSetting).
+       */
+      ...(keepsTopicEventType
+        ? [
+            {
+              field: {
+                keepChannelTopicUpToDate: true,
+              } as never,
+              title: KEEP_TOPIC_TITLES[props.workspaceType],
+              description: KEEP_TOPIC_DESCRIPTIONS[keepsTopicEventType],
+              fieldType: FormFieldSchemaType.Toggle,
+              required: false,
+              defaultValue: true,
+              dataTestId: "keep-channel-topic-up-to-date",
+              showIf: createsChannel,
+              collapsibleSection: channelNameSection,
+            } as Field<NotificationRulesType>,
+          ]
+        : []),
       /*
        * Who joins the channel, under a heading of its own, last: the fold
        * above it is the channel's, so it sits with the channel's switches,

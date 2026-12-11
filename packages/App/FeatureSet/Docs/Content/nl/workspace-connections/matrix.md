@@ -85,6 +85,7 @@ Matrix-meldingsregels werken in alle zeven producten onder **Werkruimte** > **Ma
 
 - **Bestaande kamers**: vul kamernamen, kameraliassen (`#ops:matrix.internal.gov`) of canonieke kamer-ID's (`!roomid:matrix.internal.gov`) in, gescheiden door komma's.
 - **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoudsgebeurtenis een Matrix-kamer aan met de standaard kamerzichtbaarheid van het project (standaard privé, alleen op uitnodiging), nodigt teamleden uit die hun Matrix-account hebben gekoppeld en voegt op de pagina van het record een knop **Openen in Matrix** toe, plus een ledenkaart **Matrix-kamer**.
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **Keep the channel topic up to date** under **Meer velden** in the rule's **Bestemming** step.
 - **Opgemaakte berichten**: OneUptime plaatst elke update met zowel `body` in platte tekst als opgeschoonde `org.matrix.custom.html` in `formatted_body`, en neutraliseert `@room` in geciteerde incidenttitels of -beschrijvingen, zodat niet-vertrouwde tekst nooit een melding naar een hele kamer stuurt.
 
 ## Botcommando's en Appservice

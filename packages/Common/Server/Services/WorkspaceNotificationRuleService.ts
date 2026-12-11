@@ -158,6 +158,7 @@ import WorkspacePostedMessages from "../Utils/Workspace/WorkspacePostedMessages"
 import WorkspacePostedMessage from "../../Types/Workspace/WorkspacePostedMessage";
 import WorkspacePostReads from "../Utils/Workspace/WorkspacePostReads";
 import WorkspaceRecordThreads from "../Utils/Workspace/LiveMessages/WorkspaceRecordThreads";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 
 export interface MessageBlocksByWorkspaceType {
   workspaceType: WorkspaceType;
@@ -4281,6 +4282,21 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             }
           }
 
+          /*
+           * The new channels' topic - severity, state, Incident Commander,
+           * title - before anybody is invited, so the first person in sees
+           * where the record stands (WorkspaceChannelTopic, #13788). Never
+           * throws.
+           */
+          await WorkspaceChannelTopic.setOnNewChannels({
+            projectId: data.projectId,
+            notificationFor: data.notificationFor,
+            workspaceType: workspaceType,
+            projectAuth: projectAuth,
+            channels: createdWorkspaceChannels,
+            rules: notificationRules,
+          });
+
           logger.debug("Inviting users and teams to channels based on rules", {
             projectId: data.projectId?.toString(),
           } as LogAttributes);
@@ -4565,6 +4581,16 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     await WorkspaceRecordChannels.store({
       record: data.notificationFor,
       channels: [...(record.channels || []), ...channels],
+    });
+
+    // Its topic before its first line and its people, as when the record is created.
+    await WorkspaceChannelTopic.setOnNewChannels({
+      projectId: data.projectId,
+      notificationFor: data.notificationFor,
+      workspaceType: data.workspaceType,
+      projectAuth: data.projectAuth,
+      channels: channels,
+      rules: rulesToOpen,
     });
 
     await this.postLaterChannelIntro({

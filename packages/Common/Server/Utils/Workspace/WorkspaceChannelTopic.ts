@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import WorkspaceLiveMessage from "../../../Models/DatabaseModels/WorkspaceLiveMessage";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
 import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -7,6 +8,7 @@ import CreateChannelNotificationRule from "../../../Types/Workspace/Notification
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import NotificationRuleWorkspaceChannel from "../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
   WorkspaceLiveMessageDestinationType,
 } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
@@ -146,15 +148,12 @@ export default class WorkspaceChannelTopic {
    * SETTLE_TIME_IN_MS from now, once for every change made meanwhile. Not
    * waited on, and never throws.
    */
-  public static refreshInBackground(data: {
-    projectId: ObjectID;
-    record: WorkspaceChannelTopicRecord;
-  }): void {
+  public static refreshInBackground(record: WorkspaceChannelTopicRecord): void {
     if (!PostgresAppInstance?.isConnected?.()) {
       return;
     }
 
-    const key: string = WorkspaceChannelTopic.getKey(data.record);
+    const key: string = WorkspaceChannelTopic.getKey(record);
 
     // Already waiting: it reads the record as it is when it runs.
     if (WorkspaceChannelTopic.waiting.has(key)) {
@@ -165,12 +164,12 @@ export default class WorkspaceChannelTopic {
       WorkspaceChannelTopic.waiting.delete(key);
 
       WorkspaceChannelTopic.runInTurn(() => {
-        return WorkspaceChannelTopic.refresh(data);
+        return WorkspaceChannelTopic.refresh(record);
       }).catch((error: unknown) => {
-        logger.error(
-          `WorkspaceChannelTopic: could not update the channel topics of ${data.record.recordType} ${data.record.recordId.toString()}: ${WorkspaceBase.getSendErrorMessage(error)}`,
-          { projectId: data.projectId.toString() } as LogAttributes,
-        );
+        WorkspaceChannelTopic.logRefreshFailure({
+          record: record,
+          error: error,
+        });
       });
     }, WorkspaceChannelTopic.SETTLE_TIME_IN_MS);
 
@@ -181,24 +180,53 @@ export default class WorkspaceChannelTopic {
   }
 
   /*
-   * refreshInBackground for a record a workspace rule names
-   * (NotificationFor): nothing for a record whose channels keep no topic.
+   * Whether an update wrote what a record's channel topic says, besides its
+   * state - which changes on the record's timeline, and is refreshed from
+   * there: its title, or its severity (`severityKeys`, the column and the
+   * relation).
    */
-  public static refreshRecordInBackground(data: {
-    projectId: ObjectID | undefined;
-    notificationFor: WorkspaceRecord;
-  }): void {
-    const record: WorkspaceChannelTopicRecord | null =
-      WorkspaceChannelTopicFacts.fromWorkspaceRecord(data.notificationFor);
+  public static isTopicInputWritten(data: {
+    written: Record<string, unknown> | undefined;
+    severityKeys: ReadonlyArray<string>;
+  }): boolean {
+    const written: Record<string, unknown> = data.written || {};
 
-    if (!record || !data.projectId) {
-      return;
-    }
-
-    WorkspaceChannelTopic.refreshInBackground({
-      projectId: data.projectId,
-      record: record,
+    return ["title", ...data.severityKeys].some((key: string): boolean => {
+      return Object.prototype.hasOwnProperty.call(written, key);
     });
+  }
+
+  /*
+   * refreshInBackground for each record an update wrote, when it wrote what
+   * their topic says (isTopicInputWritten). Never throws.
+   */
+  public static refreshAfterUpdate(data: {
+    recordType: WorkspaceLiveMessageAnnouncementRecordType;
+    recordIds: Array<ObjectID>;
+    written: Record<string, unknown> | undefined;
+    severityKeys: ReadonlyArray<string>;
+  }): void {
+    try {
+      if (
+        !WorkspaceChannelTopic.isTopicInputWritten({
+          written: data.written,
+          severityKeys: data.severityKeys,
+        })
+      ) {
+        return;
+      }
+
+      for (const recordId of data.recordIds) {
+        WorkspaceChannelTopic.refreshInBackground({
+          recordType: data.recordType,
+          recordId: recordId,
+        });
+      }
+    } catch (error) {
+      logger.error(
+        `WorkspaceChannelTopic: could not plan the update of channel topics after a ${data.recordType} was edited: ${WorkspaceBase.getSendErrorMessage(error)}`,
+      );
+    }
   }
 
   /*
@@ -207,28 +235,27 @@ export default class WorkspaceChannelTopic {
    * Never throws.
    */
   @CaptureSpan()
-  public static async refresh(data: {
-    projectId: ObjectID;
-    record: WorkspaceChannelTopicRecord;
-  }): Promise<void> {
-    const key: string = WorkspaceChannelTopic.getKey(data.record);
+  public static async refresh(
+    record: WorkspaceChannelTopicRecord,
+  ): Promise<void> {
+    const key: string = WorkspaceChannelTopic.getKey(record);
 
     try {
       await WorkspaceLiveMessages.withLock(key, async (): Promise<void> => {
-        if (await BlockedProjectNotifications.isBlocked(data.projectId)) {
-          return;
-        }
-
         const recordFacts: WorkspaceChannelTopicRecordFacts | null =
-          await WorkspaceChannelTopicFacts.read(data.record);
+          await WorkspaceChannelTopicFacts.read(record);
 
         if (!recordFacts || recordFacts.channels.length === 0) {
           return;
         }
 
+        if (await BlockedProjectNotifications.isBlocked(recordFacts.projectId)) {
+          return;
+        }
+
         const kept: Array<WorkspaceLiveMessage> =
           await WorkspaceLiveMessageService.findByMessageKey({
-            projectId: data.projectId,
+            projectId: recordFacts.projectId,
             messageKey: key,
           });
 
@@ -236,7 +263,7 @@ export default class WorkspaceChannelTopic {
           recordFacts.channels,
         )) {
           await WorkspaceChannelTopic.refreshInWorkspace({
-            projectId: data.projectId,
+            projectId: recordFacts.projectId,
             key: key,
             workspaceType: workspaceType,
             recordFacts: recordFacts,
@@ -245,10 +272,7 @@ export default class WorkspaceChannelTopic {
         }
       });
     } catch (error) {
-      logger.error(
-        `WorkspaceChannelTopic: could not update the channel topics of ${data.record.recordType} ${data.record.recordId.toString()}: ${WorkspaceBase.getSendErrorMessage(error)}`,
-        { projectId: data.projectId.toString() } as LogAttributes,
-      );
+      WorkspaceChannelTopic.logRefreshFailure({ record: record, error: error });
     }
   }
 
@@ -399,6 +423,7 @@ export default class WorkspaceChannelTopic {
       if (
         !WorkspaceChannelTopic.isOneUptimes({
           current: current,
+          wanted: wanted,
           isSetByOneUptime: now.isSetByOneUptime,
           lastSet:
             lastSet !== undefined ? provider.normalize(lastSet) : undefined,
@@ -443,16 +468,19 @@ export default class WorkspaceChannelTopic {
 
   /*
    * Whether a channel's topic is OneUptime's to change: it is empty -
-   * nobody's, or cleared for OneUptime to fill again - or the workspace says
-   * OneUptime's app set it, or (where the workspace does not say who did) it
-   * is what OneUptime last set. Anything else somebody in the channel set.
+   * nobody's, or cleared for OneUptime to fill again - or says what
+   * OneUptime would say, or the workspace says OneUptime's app set it, or
+   * (where the workspace does not say who did) it is what OneUptime last
+   * set. Anything else somebody in the channel set. All of them as the
+   * workspace's provider reads them (normalize).
    */
   public static isOneUptimes(data: {
     current: string;
+    wanted: string;
     isSetByOneUptime: boolean | undefined;
     lastSet: string | undefined;
   }): boolean {
-    if (!data.current) {
+    if (!data.current || data.current === data.wanted) {
       return true;
     }
 
@@ -669,9 +697,10 @@ export default class WorkspaceChannelTopic {
     topic: string;
     row: WorkspaceLiveMessage | undefined;
   }): Promise<void> {
-    const contentHash: string = WorkspaceLiveMessages.getContentHash([
-      { _type: "WorkspacePayloadMarkdown", text: data.topic },
-    ]);
+    const contentHash: string = crypto
+      .createHash("sha256")
+      .update(data.topic)
+      .digest("hex");
 
     if (data.row?.id) {
       await WorkspaceLiveMessageService.updateOneById({
@@ -716,6 +745,15 @@ export default class WorkspaceChannelTopic {
       data: row,
       props: { isRoot: true },
     });
+  }
+
+  private static logRefreshFailure(data: {
+    record: WorkspaceChannelTopicRecord;
+    error: unknown;
+  }): void {
+    logger.error(
+      `WorkspaceChannelTopic: could not update the channel topics of ${data.record.recordType} ${data.record.recordId.toString()}: ${WorkspaceBase.getSendErrorMessage(data.error)}`,
+    );
   }
 
   private static logFailure(data: {

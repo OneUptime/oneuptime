@@ -2,6 +2,7 @@ import DatabaseConfig from "../DatabaseConfig";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
 import DataCheckHealthSync from "../Utils/DataObservability/DataCheckHealthSync";
 import MeasurementMetricWriter from "../Utils/Measurement/MeasurementMetricWriter";
@@ -3717,6 +3718,17 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title or severity, in the topic of the alert's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: ["alertSeverityId", "alertSeverity"],
+    });
+
     CustomFieldMappingService.restampAfterMultiRowUpdate({
       definitionModelType: AlertCustomField,
       updateBy: onUpdate.updateBy,

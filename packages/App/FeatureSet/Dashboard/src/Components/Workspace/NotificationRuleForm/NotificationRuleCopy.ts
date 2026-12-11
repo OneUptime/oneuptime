@@ -4,6 +4,9 @@ import NotificationRuleInvites, {
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleInvites";
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
+import WorkspaceChannelTopicSetting, {
+  WorkspaceChannelTopicEventType,
+} from "Common/Utils/Workspace/WorkspaceChannelTopicSetting";
 import {
   MattermostConnectionTeam,
   SlackOrganizationWorkspace,
@@ -640,6 +643,44 @@ export const ARCHIVE_CHANNEL_TITLES: ByChannelEventType = {
   ),
 };
 
+/*
+ * The channel's topic, which says where the record stands and changes as
+ * it does (WorkspaceChannelTopic, #13788): a Mattermost channel calls it
+ * its header. Offered where the channel shows one
+ * (WorkspaceChannelTopicSetting): never for Microsoft Teams.
+ */
+export const KEEP_TOPIC_TITLES: Readonly<Record<WorkspaceType, string>> = {
+  [WorkspaceType.Slack]: translationKey("Keep the channel topic up to date"),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Keep the channel topic up to date",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "Keep the channel header up to date",
+  ),
+  [WorkspaceType.Matrix]: translationKey("Keep the channel topic up to date"),
+};
+
+// What the switch does, on: what the topic shows.
+export const KEEP_TOPIC_DESCRIPTIONS: Readonly<
+  Record<WorkspaceChannelTopicEventType, string>
+> = {
+  [NotificationRuleEventType.Incident]: translationKey(
+    "Shows the incident's severity, state, Incident Commander and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.IncidentEpisode]: translationKey(
+    "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.Alert]: translationKey(
+    "Shows the alert's severity, state and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.AlertEpisode]: translationKey(
+    "Shows the episode's severity, state and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
+    "Shows the event's state and title, and changes when they do.",
+  ),
+};
+
 // Posting to channels and chats people already have.
 export const POST_TO_EXISTING_CHANNELS_TITLE: string = translationKey(
   "Post to existing channels",
@@ -1212,6 +1253,36 @@ export const ARCHIVES_SENTENCES: ByChannelEventType = {
   ),
 };
 
+// The rule keeps the channel's topic up to date (KEEP_TOPIC_TITLES).
+export const KEEPS_TOPIC_SENTENCES: Readonly<Record<WorkspaceType, string>> = {
+  [WorkspaceType.Slack]: translationKey("Keeps the channel topic up to date."),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Keeps the channel topic up to date.",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "Keeps the channel header up to date.",
+  ),
+  [WorkspaceType.Matrix]: translationKey("Keeps the channel topic up to date."),
+};
+
+/*
+ * Whether the rule keeps its channel's topic up to date, as it acts: where
+ * the channel shows one, unless the rule's switch is off - a rule saved
+ * before the switch keeps it too (WorkspaceChannelTopicSetting).
+ */
+export function isKeepingChannelTopic(data: {
+  rule: Partial<IncidentNotificationRule> | undefined;
+  eventType: NotificationRuleEventType;
+  workspaceType: WorkspaceType;
+}): boolean {
+  return (
+    WorkspaceChannelTopicSetting.isOffered({
+      workspaceType: data.workspaceType,
+      eventType: data.eventType,
+    }) && WorkspaceChannelTopicSetting.isKeptByRule(data.rule)
+  );
+}
+
 export const POSTS_IN_CHANNELS_SENTENCE: string = translationKey(
   "Posts updates in {{channels}}.",
 );
@@ -1388,6 +1459,20 @@ export function getNotificationRuleSummary(
       }
 
       sentences.push(...getInvitesSentences(input));
+
+      // Not Microsoft Teams either: its channel shows no topic.
+      if (
+        isKeepingChannelTopic({
+          rule: rule,
+          eventType: input.eventType,
+          workspaceType: input.workspaceType,
+        })
+      ) {
+        sentences.push(
+          translator.translateText(KEEPS_TOPIC_SENTENCES[input.workspaceType]) ||
+            "",
+        );
+      }
 
       // Slack only: OneUptime cannot archive a Microsoft Teams channel.
       if (rule.archiveChannelAutomatically) {
