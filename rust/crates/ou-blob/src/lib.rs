@@ -1,0 +1,475 @@
+//! Unified blob storage abstraction (`ou-blob`) built on `object_store`.
+//!
+//! Defaults to a local persistent directory (**zero MinIO required**) and
+//! supports S3 / R2 / MinIO, GCS, Azure Blob, and in-memory backends via env config.
+
+use bytes::Bytes;
+use futures::TryStreamExt;
+use object_store::aws::AmazonS3Builder;
+use object_store::azure::MicrosoftAzureBuilder;
+use object_store::gcp::GoogleCloudStorageBuilder;
+use object_store::local::LocalFileSystem;
+use object_store::memory::InMemory;
+use object_store::path::Path as StorePath;
+use object_store::{ObjectStore, PutPayload};
+use ou_config::EnvSource;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use thiserror::Error;
+
+/// Blob storage errors.
+#[derive(Debug, Error)]
+pub enum BlobError {
+    /// Invalid or path-traversal key.
+    #[error("invalid blob key '{0}'")]
+    InvalidKey(String),
+    /// Requested object does not exist.
+    #[error("blob not found: '{0}'")]
+    NotFound(String),
+    /// Configuration or backend initialization failed.
+    #[error("blob store configuration error: {0}")]
+    Config(String),
+    /// Underlying `object_store` I/O failure.
+    #[error("blob store I/O error: {0}")]
+    Storage(String),
+}
+
+/// Metadata for a stored blob object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobMeta {
+    /// Logical key path.
+    pub key: String,
+    /// Size in bytes.
+    pub size: usize,
+    /// Optional ETag string.
+    pub e_tag: Option<String>,
+}
+
+/// Supported `ou-blob` backend configurations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobBackendConfig {
+    /// Default local persistent filesystem directory (zero MinIO required).
+    LocalFs {
+        /// Root directory on disk (created automatically if missing).
+        root_dir: PathBuf,
+    },
+    /// Ephemeral in-memory store for tests.
+    Memory,
+    /// S3 / R2 / MinIO-compatible bucket.
+    S3 {
+        /// Bucket name.
+        bucket: String,
+        /// Optional AWS region (default `us-east-1`).
+        region: String,
+        /// Optional custom endpoint URL (e.g. R2 or MinIO).
+        endpoint: Option<String>,
+        /// Access key ID.
+        access_key_id: Option<String>,
+        /// Secret access key.
+        secret_access_key: Option<String>,
+    },
+    /// Google Cloud Storage bucket.
+    Gcs {
+        /// Bucket name.
+        bucket: String,
+    },
+    /// Azure Blob Storage container.
+    Azure {
+        /// Storage account name.
+        account: String,
+        /// Container name.
+        container: String,
+        /// Access key.
+        access_key: Option<String>,
+    },
+}
+
+impl BlobBackendConfig {
+    /// Resolves `BlobBackendConfig` from environment variables (`BLOB_STORE_BACKEND`),
+    /// defaulting to `LocalFs` at `BLOB_STORE_LOCAL_DIR` (default `./data/blobs`).
+    pub fn from_env(env: &EnvSource) -> Result<Self, BlobError> {
+        let backend = env
+            .get_non_empty("BLOB_STORE_BACKEND")
+            .unwrap_or_else(|| "local".to_string())
+            .to_ascii_lowercase();
+        match backend.as_str() {
+            "local" | "fs" => {
+                let dir = env
+                    .get_non_empty("BLOB_STORE_LOCAL_DIR")
+                    .unwrap_or_else(|| "./data/blobs".to_string());
+                Ok(Self::LocalFs {
+                    root_dir: PathBuf::from(dir),
+                })
+            }
+            "memory" => Ok(Self::Memory),
+            "s3" | "r2" | "minio" => {
+                let bucket = env.get_non_empty("BLOB_STORE_S3_BUCKET").ok_or_else(|| {
+                    BlobError::Config("BLOB_STORE_S3_BUCKET is required".to_string())
+                })?;
+                Ok(Self::S3 {
+                    bucket,
+                    region: env
+                        .get_non_empty("BLOB_STORE_S3_REGION")
+                        .unwrap_or_else(|| "us-east-1".to_string()),
+                    endpoint: env.get_non_empty("BLOB_STORE_S3_ENDPOINT"),
+                    access_key_id: env.get_non_empty("BLOB_STORE_S3_ACCESS_KEY_ID"),
+                    secret_access_key: env.get_non_empty("BLOB_STORE_S3_SECRET_ACCESS_KEY"),
+                })
+            }
+            "gcs" => {
+                let bucket = env.get_non_empty("BLOB_STORE_GCS_BUCKET").ok_or_else(|| {
+                    BlobError::Config("BLOB_STORE_GCS_BUCKET is required".to_string())
+                })?;
+                Ok(Self::Gcs { bucket })
+            }
+            "azure" => {
+                let account = env
+                    .get_non_empty("BLOB_STORE_AZURE_ACCOUNT")
+                    .ok_or_else(|| {
+                        BlobError::Config("BLOB_STORE_AZURE_ACCOUNT is required".to_string())
+                    })?;
+                let container =
+                    env.get_non_empty("BLOB_STORE_AZURE_CONTAINER")
+                        .ok_or_else(|| {
+                            BlobError::Config("BLOB_STORE_AZURE_CONTAINER is required".to_string())
+                        })?;
+                Ok(Self::Azure {
+                    account,
+                    container,
+                    access_key: env.get_non_empty("BLOB_STORE_AZURE_ACCESS_KEY"),
+                })
+            }
+            other => Err(BlobError::Config(format!(
+                "unsupported BLOB_STORE_BACKEND '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Validated wrapper over an `object_store::ObjectStore`.
+#[derive(Clone)]
+pub struct BlobStore {
+    inner: Arc<dyn ObjectStore>,
+    backend_name: &'static str,
+}
+
+impl std::fmt::Debug for BlobStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlobStore")
+            .field("backend", &self.backend_name)
+            .finish()
+    }
+}
+
+impl BlobStore {
+    /// Constructs a `BlobStore` from `BlobBackendConfig`.
+    pub fn from_config(config: &BlobBackendConfig) -> Result<Self, BlobError> {
+        match config {
+            BlobBackendConfig::LocalFs { root_dir } => {
+                std::fs::create_dir_all(root_dir).map_err(|e| {
+                    BlobError::Config(format!("failed to create {}: {e}", root_dir.display()))
+                })?;
+                let fs = LocalFileSystem::new_with_prefix(root_dir)
+                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                Ok(Self {
+                    inner: Arc::new(fs),
+                    backend_name: "local-fs",
+                })
+            }
+            BlobBackendConfig::Memory => Ok(Self {
+                inner: Arc::new(InMemory::new()),
+                backend_name: "memory",
+            }),
+            BlobBackendConfig::S3 {
+                bucket,
+                region,
+                endpoint,
+                access_key_id,
+                secret_access_key,
+            } => {
+                let mut builder = AmazonS3Builder::new()
+                    .with_bucket_name(bucket)
+                    .with_region(region)
+                    .with_allow_http(true);
+                if let Some(ep) = endpoint {
+                    builder = builder.with_endpoint(ep);
+                }
+                if let Some(ak) = access_key_id {
+                    builder = builder.with_access_key_id(ak);
+                }
+                if let Some(sk) = secret_access_key {
+                    builder = builder.with_secret_access_key(sk);
+                }
+                let store = builder
+                    .build()
+                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                Ok(Self {
+                    inner: Arc::new(store),
+                    backend_name: "s3",
+                })
+            }
+            BlobBackendConfig::Gcs { bucket } => {
+                let store = GoogleCloudStorageBuilder::new()
+                    .with_bucket_name(bucket)
+                    .build()
+                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                Ok(Self {
+                    inner: Arc::new(store),
+                    backend_name: "gcs",
+                })
+            }
+            BlobBackendConfig::Azure {
+                account,
+                container,
+                access_key,
+            } => {
+                let mut builder = MicrosoftAzureBuilder::new()
+                    .with_account(account)
+                    .with_container_name(container);
+                if let Some(ak) = access_key {
+                    builder = builder.with_access_key(ak);
+                }
+                let store = builder
+                    .build()
+                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                Ok(Self {
+                    inner: Arc::new(store),
+                    backend_name: "azure",
+                })
+            }
+        }
+    }
+
+    /// Returns the active backend label (`local-fs`, `memory`, `s3`, `gcs`, `azure`).
+    pub fn backend_name(&self) -> &'static str {
+        self.backend_name
+    }
+
+    fn parse_key(key: &str) -> Result<StorePath, BlobError> {
+        if key.is_empty()
+            || key.starts_with('/')
+            || key.contains('\0')
+            || key
+                .split('/')
+                .any(|seg| seg == ".." || seg == "." || seg.is_empty())
+        {
+            return Err(BlobError::InvalidKey(key.to_string()));
+        }
+        StorePath::parse(key).map_err(|_| BlobError::InvalidKey(key.to_string()))
+    }
+
+    /// Stores `bytes` under `key`, returning metadata.
+    pub async fn put(&self, key: &str, bytes: Bytes) -> Result<BlobMeta, BlobError> {
+        let path = Self::parse_key(key)?;
+        let size = bytes.len();
+        let res = self
+            .inner
+            .put(&path, PutPayload::from(bytes))
+            .await
+            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        Ok(BlobMeta {
+            key: key.to_string(),
+            size,
+            e_tag: res.e_tag,
+        })
+    }
+
+    /// Reads the complete bytes of `key`.
+    pub async fn get(&self, key: &str) -> Result<Bytes, BlobError> {
+        let path = Self::parse_key(key)?;
+        let res = self.inner.get(&path).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
+            other => BlobError::Storage(other.to_string()),
+        })?;
+        res.bytes()
+            .await
+            .map_err(|e| BlobError::Storage(e.to_string()))
+    }
+
+    /// Reads object metadata without downloading payload bytes.
+    pub async fn head(&self, key: &str) -> Result<BlobMeta, BlobError> {
+        let path = Self::parse_key(key)?;
+        let meta = self.inner.head(&path).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
+            other => BlobError::Storage(other.to_string()),
+        })?;
+        Ok(BlobMeta {
+            key: key.to_string(),
+            size: meta.size,
+            e_tag: meta.e_tag,
+        })
+    }
+
+    /// Deletes an object at `key`.
+    pub async fn delete(&self, key: &str) -> Result<(), BlobError> {
+        let path = Self::parse_key(key)?;
+        self.inner.delete(&path).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
+            other => BlobError::Storage(other.to_string()),
+        })
+    }
+
+    /// Lists all object keys under `prefix` (or all keys if `prefix` is empty).
+    pub async fn list_prefix(&self, prefix: &str) -> Result<Vec<BlobMeta>, BlobError> {
+        let store_prefix = if prefix.is_empty() {
+            None
+        } else {
+            Some(Self::parse_key(prefix)?)
+        };
+        let metas: Vec<object_store::ObjectMeta> = self
+            .inner
+            .list(store_prefix.as_ref())
+            .try_collect()
+            .await
+            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let mut out: Vec<BlobMeta> = metas
+            .into_iter()
+            .map(|m| BlobMeta {
+                key: m.location.to_string(),
+                size: m.size,
+                e_tag: m.e_tag,
+            })
+            .collect();
+        out.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn local_fs_and_memory_round_trip_and_path_traversal_refusal(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let local_cfg = BlobBackendConfig::LocalFs {
+            root_dir: dir.path().join("blobs"),
+        };
+        let local = BlobStore::from_config(&local_cfg)?;
+        let _ = format!("{local:?}");
+        assert_eq!(local.backend_name(), "local-fs");
+
+        let mem = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+        assert_eq!(mem.backend_name(), "memory");
+
+        for store in [&local, &mem] {
+            let meta = store
+                .put(
+                    "replays/proj-1/chunk-0.bin",
+                    Bytes::from_static(b"hello-blob"),
+                )
+                .await?;
+            assert_eq!(meta.size, 10);
+            assert_eq!(
+                store.get("replays/proj-1/chunk-0.bin").await?,
+                Bytes::from_static(b"hello-blob")
+            );
+            let head = store.head("replays/proj-1/chunk-0.bin").await?;
+            assert_eq!(head.size, 10);
+
+            store
+                .put("replays/proj-1/chunk-1.bin", Bytes::from_static(b"second"))
+                .await?;
+            let listed = store.list_prefix("replays/proj-1").await?;
+            assert_eq!(listed.len(), 2);
+            let all = store.list_prefix("").await?;
+            assert_eq!(all.len(), 2);
+
+            store.delete("replays/proj-1/chunk-0.bin").await?;
+            assert!(matches!(
+                store.get("replays/proj-1/chunk-0.bin").await,
+                Err(BlobError::NotFound(_))
+            ));
+            assert!(matches!(
+                store.head("replays/proj-1/chunk-0.bin").await,
+                Err(BlobError::NotFound(_))
+            ));
+
+            // Path traversal rejection
+            for bad_key in ["", "/etc/passwd", "a/../b", "a/./b", "a//b", "a\0b"] {
+                assert!(matches!(
+                    store.put(bad_key, Bytes::from_static(b"x")).await,
+                    Err(BlobError::InvalidKey(_))
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn env_config_parses_all_backends() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            BlobBackendConfig::from_env(&EnvSource::new())?,
+            BlobBackendConfig::LocalFs {
+                root_dir: PathBuf::from("./data/blobs")
+            }
+        );
+        assert_eq!(
+            BlobBackendConfig::from_env(&EnvSource::from_pairs([(
+                "BLOB_STORE_BACKEND",
+                "memory"
+            )]))?,
+            BlobBackendConfig::Memory
+        );
+
+        let s3_cfg = BlobBackendConfig::from_env(&EnvSource::from_pairs([
+            ("BLOB_STORE_BACKEND", "s3"),
+            ("BLOB_STORE_S3_BUCKET", "ou-blobs"),
+            ("BLOB_STORE_S3_ENDPOINT", "http://127.0.0.1:9000"),
+            ("BLOB_STORE_S3_ACCESS_KEY_ID", "minioadmin"),
+            ("BLOB_STORE_S3_SECRET_ACCESS_KEY", "minioadmin"),
+        ]))?;
+        let s3 = BlobStore::from_config(&s3_cfg)?;
+        assert_eq!(s3.backend_name(), "s3");
+
+        let gcs_cfg = BlobBackendConfig::from_env(&EnvSource::from_pairs([
+            ("BLOB_STORE_BACKEND", "gcs"),
+            ("BLOB_STORE_GCS_BUCKET", "ou-gcs"),
+        ]))?;
+        assert!(matches!(gcs_cfg, BlobBackendConfig::Gcs { .. }));
+
+        let az_cfg = BlobBackendConfig::from_env(&EnvSource::from_pairs([
+            ("BLOB_STORE_BACKEND", "azure"),
+            ("BLOB_STORE_AZURE_ACCOUNT", "ouacct"),
+            ("BLOB_STORE_AZURE_CONTAINER", "blobs"),
+            (
+                "BLOB_STORE_AZURE_ACCESS_KEY",
+                "c2VjcmV0a2V5c2VjcmV0a2V5c2VjcmV0a2V5",
+            ),
+        ]))?;
+        let az = BlobStore::from_config(&az_cfg)?;
+        assert_eq!(az.backend_name(), "azure");
+
+        // Error cases
+        assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([(
+            "BLOB_STORE_BACKEND",
+            "s3"
+        )]))
+        .is_err());
+        assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([(
+            "BLOB_STORE_BACKEND",
+            "gcs"
+        )]))
+        .is_err());
+        assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([(
+            "BLOB_STORE_BACKEND",
+            "azure"
+        )]))
+        .is_err());
+        assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([
+            ("BLOB_STORE_BACKEND", "azure"),
+            ("BLOB_STORE_AZURE_ACCOUNT", "acct"),
+        ]))
+        .is_err());
+        assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([(
+            "BLOB_STORE_BACKEND",
+            "ftp"
+        )]))
+        .is_err());
+        Ok(())
+    }
+}

@@ -8,6 +8,9 @@ members = [
     "crates/ou-crypto",
     "crates/ou-i18n",
     "crates/ou-geoip",
+    "crates/ou-http-kit",
+    "crates/ou-blob",
+    "crates/ou-cache",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -32,20 +35,28 @@ panic = "deny"
 
 [workspace.dependencies]
 aes = "0.8"
+async-trait = "0.1"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
+bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
 maxminddb = "0.24"
 md-5 = "0.10"
+moka = { version = "0.12", features = ["future"] }
+object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -57,6 +68,8 @@ tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }

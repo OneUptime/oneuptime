@@ -1,0 +1,18 @@
+[package]
+name = "ou-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+fred.workspace = true
+moka.workspace = true
+ou-config.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
