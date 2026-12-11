@@ -713,6 +713,7 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
@@ -1699,7 +1700,7 @@ function replacePorts(source, standIns) {
   let replaced = "";
   const found = new Set();
 
-  for (let at = 0; at < source.length; ) {
+  for (let at = 0; at < source.length;) {
     const address = addressAt(at);
 
     if (address === undefined) {
