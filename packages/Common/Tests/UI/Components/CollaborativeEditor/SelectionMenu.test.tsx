@@ -785,8 +785,7 @@ describe("the card under a link (#13701)", () => {
     await act(async () => {
       editor.view.dom.focus();
 
-      const from: { node: Node; offset: number } =
-        editor.view.domAtPos(anchor);
+      const from: { node: Node; offset: number } = editor.view.domAtPos(anchor);
       const to: { node: Node; offset: number } = editor.view.domAtPos(head);
       window
         .getSelection()!
@@ -797,7 +796,12 @@ describe("the card under a link (#13701)", () => {
   }
 
   // A link written into the shared document as another client could write it.
-  function linkWords(editor: Editor, from: number, to: number, href: string): void {
+  function linkWords(
+    editor: Editor,
+    from: number,
+    to: number,
+    href: string,
+  ): void {
     editor.commands.setTextSelection({ from: from, to: to });
     editor.commands.setMark("link", { href: href });
   }
@@ -820,7 +824,9 @@ describe("the card under a link (#13701)", () => {
       expect.arrayContaining(["noopener", "noreferrer"]),
     );
     // Its keys, for whoever looks: Alt+Enter opens it.
-    expect(address.getAttribute("title")).toMatch(/^Open Link \((Alt\+Enter|⌥↵)\)$/);
+    expect(address.getAttribute("title")).toMatch(
+      /^Open Link \((Alt\+Enter|⌥↵)\)$/,
+    );
 
     expect(
       screen.getByTestId("collaborative-editor-link-card-edit"),
@@ -926,7 +932,9 @@ describe("the card under a link (#13701)", () => {
 
     await placeCaret(editor, IN_LINK);
     await act(async () => {
-      fireEvent.click(screen.getByTestId("collaborative-editor-link-card-edit"));
+      fireEvent.click(
+        screen.getByTestId("collaborative-editor-link-card-edit"),
+      );
     });
 
     expect(harness.linkChanges).toEqual([true]);
@@ -1046,7 +1054,9 @@ describe("the card under a link (#13701)", () => {
 
     await placeCaret(editor, IN_LINK);
     await act(async () => {
-      fireEvent.click(screen.getByTestId("collaborative-editor-link-card-edit"));
+      fireEvent.click(
+        screen.getByTestId("collaborative-editor-link-card-edit"),
+      );
     });
     await act(async () => {
       fireEvent.change(linkAddress()!, {
@@ -1168,21 +1178,24 @@ describe("the address typed for a link (#13701)", () => {
     "mailto:oncall@example.com",
     "tel:+15550100",
     "/dashboard/10000000-0000-4000-8000-0000000000a1/incidents",
-  ])("%s is kept as typed: a web or email address, a phone number, a page of OneUptime", async (address: string) => {
-    const editor: Editor = openEditor();
-    renderMenu(editor);
+  ])(
+    "%s is kept as typed: a web or email address, a phone number, a page of OneUptime",
+    async (address: string) => {
+      const editor: Editor = openEditor();
+      renderMenu(editor);
 
-    await openLinkAddress(editor);
-    await apply(address);
+      await openLinkAddress(editor);
+      await apply(address);
 
-    expect(editor.view.dom.querySelector("a")).toHaveAttribute(
-      "href",
-      address,
-    );
-    expect(yDocToMarkdown(documents.get(editor)!)).toBe(
-      `The [disk](${address}) filled up at 09:12.`,
-    );
-  });
+      expect(editor.view.dom.querySelector("a")).toHaveAttribute(
+        "href",
+        address,
+      );
+      expect(yDocToMarkdown(documents.get(editor)!)).toBe(
+        `The [disk](${address}) filled up at 09:12.`,
+      );
+    },
+  );
 
   test.each([
     "javascript:alert(document.cookie)",
@@ -1190,20 +1203,23 @@ describe("the address typed for a link (#13701)", () => {
     "java\tscript:alert(1)",
     "data:text/html,<script>alert(1)</script>",
     "vbscript:msgbox(1)",
-  ])("%s is refused, with why under the field, which stays open, and nothing is linked", async (address: string) => {
-    const editor: Editor = openEditor();
-    const harness: Harness = renderMenu(editor);
+  ])(
+    "%s is refused, with why under the field, which stays open, and nothing is linked",
+    async (address: string) => {
+      const editor: Editor = openEditor();
+      const harness: Harness = renderMenu(editor);
 
-    await openLinkAddress(editor);
-    await apply(address);
+      await openLinkAddress(editor);
+      await apply(address);
 
-    expect(linkAddress()).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid URL.");
-    expect(linkAddress()).toHaveAttribute("aria-invalid", "true");
-    expect(harness.linkChanges).toEqual([true]);
-    expect(editor.view.dom.querySelector("a")).toBeNull();
-    expect(yDocToMarkdown(documents.get(editor)!)).toBe(WORDS);
-  });
+      expect(linkAddress()).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid URL.");
+      expect(linkAddress()).toHaveAttribute("aria-invalid", "true");
+      expect(harness.linkChanges).toEqual([true]);
+      expect(editor.view.dom.querySelector("a")).toBeNull();
+      expect(yDocToMarkdown(documents.get(editor)!)).toBe(WORDS);
+    },
+  );
 
   test("an address the editor makes no link of is refused the same way, where Apply closed the field and did nothing", async () => {
     const editor: Editor = openEditor();

@@ -4112,11 +4112,19 @@ describe("where a postmortem is written", () => {
     expect(address).toContain('rel="noopener noreferrer"');
     // For whoever may write the postmortem: a viewer's click is the browser's.
     expect(
-      compact(between(SELECTION_MENU, "const getLinkOnCard:", "return getLinkAtCaret")),
+      compact(
+        between(
+          SELECTION_MENU,
+          "const getLinkOnCard:",
+          "return getLinkAtCaret",
+        ),
+      ),
     ).toContain(compact("!canFormat ||"));
 
     // Ctrl+click (Cmd+click on a Mac), a middle click, and Alt+Enter, in a new tab.
-    expect(COLLABORATIVE_EDITOR_EXTENSIONS).toContain("extensions.push(OpenLinks);");
+    expect(COLLABORATIVE_EDITOR_EXTENSIONS).toContain(
+      "extensions.push(OpenLinks);",
+    );
     expect(compact(OPEN_LINKS)).toContain(
       compact("if (event.button === 1) {\n    return true;\n  }"),
     );
@@ -4134,7 +4142,9 @@ describe("where a postmortem is written", () => {
     );
     // A viewer's click: every link the editor draws opens in a new tab.
     expect(compact(COLLABORATIVE_EDITOR_EXTENSIONS)).toContain(
-      compact('rel: "noopener noreferrer nofollow",\n          target: "_blank",'),
+      compact(
+        'rel: "noopener noreferrer nofollow",\n          target: "_blank",',
+      ),
     );
 
     expect(writing).toContain(

@@ -315,9 +315,7 @@ const isListOpenAtCaret: (editor: Editor) => boolean = (
 ): boolean => {
   return [SLASH_COMMANDS_PLUGIN_KEY, MENTION_PLUGIN_KEY].some(
     (key: PluginKey): boolean => {
-      const list: { active?: boolean } | undefined = key.getState(
-        editor.state,
-      );
+      const list: { active?: boolean } | undefined = key.getState(editor.state);
 
       return Boolean(list?.active);
     },
@@ -683,10 +681,7 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
             <MenuButton
               label={EDIT_LINK}
               icon={IconProp.Pencil}
-              shortcut={KeyboardKeyUtil.getDisplayLabel([
-                KeyboardKey.Mod,
-                "K",
-              ])}
+              shortcut={KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "K"])}
               onClick={(): void => {
                 props.onLinkOpenChange(true);
               }}

@@ -912,7 +912,9 @@ test.describe("an incident's Postmortem page", () => {
     await editor(page).locator("a", { hasText: "runbook" }).click();
     await card.getByRole("button", { name: "Edit Link" }).click();
 
-    const field: Locator = page.getByTestId("collaborative-editor-link-address");
+    const field: Locator = page.getByTestId(
+      "collaborative-editor-link-address",
+    );
     await expect(field).toHaveValue(RUNBOOK);
 
     // javascript: is refused, with why under the field.

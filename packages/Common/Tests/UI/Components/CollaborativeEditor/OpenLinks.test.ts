@@ -217,7 +217,10 @@ describe("which presses open a link", () => {
     );
     // Alt+click downloads a link in a browser; the right button is a menu's.
     expect(
-      isOpenLinkPress(button({ button: 0, ctrlKey: true, altKey: true }), false),
+      isOpenLinkPress(
+        button({ button: 0, ctrlKey: true, altKey: true }),
+        false,
+      ),
     ).toBe(false);
     expect(isOpenLinkPress(button({ button: 2, ctrlKey: true }), false)).toBe(
       false,

@@ -145,8 +145,13 @@ describe("presses in the postmortem, on a real editor", () => {
   };
 
   // The postmortem's editor as the page renders it, over a document only it has.
-  const renderEditor: (heard: Heard, markdown?: string) => Promise<Editor> =
-    async (heard: Heard, markdown?: string): Promise<Editor> => {
+  const renderEditor: (
+    heard: Heard,
+    markdown?: string,
+  ) => Promise<Editor> = async (
+    heard: Heard,
+    markdown?: string,
+  ): Promise<Editor> => {
     const document: Y.Doc = createYDocFromMarkdown(
       markdown ??
         "The primary disk filled up at 09:12.\n\nThe alert fired late.",
