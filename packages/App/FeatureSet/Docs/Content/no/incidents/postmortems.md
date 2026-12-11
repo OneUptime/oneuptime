@@ -41,6 +41,8 @@ flowchart TB
 
 Klikk i etteranalysen, under faktaene, og skriv. Merk ord for å formatere dem: en meny over dem, eller under dem på en berøringsskjerm, tilbyr **Fet**, **Kursiv**, **Gjennomstreket**, **Kode** og **Lenke**. Overskrifter, lister, oppgavelister, tabeller og sitater er blokker. Skriv `/` for å legge til en blokk: **Hendelsestidslinje** setter inn hendelsens tilstandsendringer og notater som en tabell, eldste først, og **Seksjoner for etteranalyse** seksjonene en etteranalyse svarer på, fra sammendraget til lærdommene, hver med en linje som sier hva som hører hjemme der. Så lenge etteranalysen er tom, tilbyr **Begynn med**, under den, det samme, og i tillegg en mal eller et utkast fra OneUptime AI: se [Start fra en mal eller et KI-utkast](#start-fra-en-mal-eller-et-ki-utkast).
 
+Klikk på en lenke for å følge den: et kort under den viser hvor den fører, og et klikk på adressen åpner den i en ny fane. Ved siden av adressen endrer **Rediger lenke** hvor den fører, og **Fjern lenke** lar ordene stå igjen som vanlig tekst. Ctrl+klikk (⌘+klikk på en Mac) eller et klikk med midtre museknapp åpner en lenke med en gang, det samme gjør Alt+Enter (⌥↵ på en Mac) med markøren i lenken. Alle som bare kan lese etteranalysen, åpner en lenke med et klikk.
+
 ### Skriv den sammen
 
 Alle som har etteranalysen åpen, kan skrive den samtidig: hver endring vises for de andre mens den skrives, med markøren og navnet til den som skriver. Kortets overskrift viser hvem andre som har den åpen, og om endringene dine er tatt vare på: **Lagrer…**, deretter **Lagret**.
