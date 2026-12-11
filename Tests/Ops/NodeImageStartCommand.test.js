@@ -27,12 +27,12 @@ const {
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
-// The images that ran `npm start`, and how many production stages each ends
-// in: the App builds the Enterprise and Community images from one template.
-// The Worker runs the App image.
+// The Node.js service images that ran `npm start`, and how many production
+// stages each ends in: the App builds the Enterprise and Community images from
+// one template. The Worker runs the App image. Home's production image runs
+// the compiled Rust `oneuptime-home` binary directly via ENTRYPOINT.
 const IMAGES = [
   { packageName: "App", finalStages: 2 },
-  { packageName: "Home", finalStages: 1 },
   { packageName: "Probe", finalStages: 1 },
   { packageName: "Runner", finalStages: 1 },
   { packageName: "TestServer", finalStages: 1 },

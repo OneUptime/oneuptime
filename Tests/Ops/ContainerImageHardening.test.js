@@ -153,7 +153,6 @@ describe("which templates build Node images", () => {
       "agents/ResourceAIAgent/Dockerfile.tpl",
       "packages/App/Dockerfile.tpl",
       "packages/E2E/Dockerfile.tpl",
-      "packages/Home/Dockerfile.tpl",
       "packages/Nginx/Dockerfile.tpl",
       "packages/Probe/Dockerfile.tpl",
       "packages/Runner/Dockerfile.tpl",
@@ -162,10 +161,11 @@ describe("which templates build Node images", () => {
     ]);
   });
 
-  test("and the collector-based agent images are not among them", () => {
+  test("and the collector-based agent images and Rust Home image are not among them", () => {
     for (const template of [
       "agents/DockerAgent/Dockerfile.tpl",
       "agents/PodmanAgent/Dockerfile.tpl",
+      "packages/Home/Dockerfile.tpl",
     ]) {
       expect(TEMPLATES).toContain(template);
       expect(nodeTemplates()).not.toContain(template);
@@ -2503,6 +2503,7 @@ describe("Home", () => {
   // The blog's history, read once (Tests/Ops/HomeBlogHistory.test.js).
   const blogHistory = stageNamed("blog-history");
   const build = stageNamed("build");
+  const rustBuild = stageNamed("rust-build");
   const TOOLCHAIN = "RUN apk add --no-cache python3 make g++";
   const TOOLCHAIN_PACKAGES = ["python3", "make", "g++", "gcc"];
 
@@ -2512,19 +2513,21 @@ describe("Home", () => {
     return index;
   }
 
-  test("has a base stage, a blog stage with one for its history, a build stage, and an image that starts from the base", () => {
+  test("has base, blog, blog-history, asset build, rust-build, and a minimal Alpine Rust runtime final stage", () => {
     expect(base).toBeDefined();
     expect(blog).toBeDefined();
     expect(blogHistory).toBeDefined();
     expect(build).toBeDefined();
+    expect(rustBuild).toBeDefined();
     expect(blog.from).toBe("base");
     expect(blogHistory.from).toBe("blog");
     expect(build.from).toBe("base");
-    expect(final.from).toBe("base");
+    expect(rustBuild.from).toBe("mirror.gcr.io/library/rust:1.100-alpine");
+    expect(final.from).toBe("mirror.gcr.io/library/alpine:3.23");
     expect(final.name).toBeNull();
   });
 
-  test("the toolchain for native modules is installed in the build stage only, before its first npm install", () => {
+  test("build toolchains are installed in build and rust-build only, never in shipped or blog stages", () => {
     const toolchain = indexOf(build.instructions, TOOLCHAIN);
     const firstInstall = build.instructions.findIndex((line) => {
       return NPM_INSTALLS.test(line);
@@ -2548,36 +2551,32 @@ describe("Home", () => {
     }
   });
 
-  describe("ships only what Home runs", () => {
-    const PRUNE_COPY =
-      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-    // Home reaches, through Common, the code that starts Data Security's
-    // names-and-addresses model in a worker thread: see Nginx above.
-    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist`;
-    const SLIM_COPY =
-      "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
-    const SLIM_RUN =
-      "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
+  describe("ships only the Rust binary and static/blog assets", () => {
     const INSTALL =
       "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
     const COMMON_COPY =
       "COPY --exclude=Tests ./packages/Common /usr/src/Common";
     const HOME_COPY =
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app";
-    const PRECOMPILE =
-      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
     const STYLESHEET =
       "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
     const COMPRESS =
       "RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind";
 
-    test("the image installs nothing, and takes only the blog, its history and /usr/src from the stages before it", () => {
+    test("the shipped image runs no Node.js or npm, installs only ca-certificates and git, and copies only static assets, blog, history and the Rust binary", () => {
       expect(
         final.instructions.filter((line) => {
-          return NPM_INSTALLS.test(line) || /\bapk add\b/.test(line);
+          return NPM_INSTALLS.test(line);
         }),
       ).toEqual([]);
+      const installed = final.instructions
+        .filter((line) => {
+          return /\bapk add\b/.test(line);
+        })
+        .flatMap((line) => {
+          return installedPackagesIn(line);
+        });
+      expect(installed).toEqual(["ca-certificates", "git"]);
       expect(
         final.instructions.filter((line) => {
           return /^(COPY|ADD)\b/.test(line);
@@ -2585,11 +2584,24 @@ describe("Home", () => {
       ).toEqual([
         "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
         "COPY --from=blog-history /usr/src/blog-history /usr/src/blog-history",
-        "COPY --from=build /usr/src /usr/src",
+        "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
+        "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
+        "COPY --from=build --chown=1000:1000 /usr/src/app/Scripts/Install.sh /usr/src/app/Scripts/Install.sh",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
+        "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.yml /usr/src/compose.quickstart.yml",
+        "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json",
+        "COPY --from=rust-build /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home",
       ]);
+      expect(final.instructions).toContain("USER node");
+      expect(final.instructions).toContain("WORKDIR /usr/src/app");
+      expect(final.instructions[final.instructions.length - 1]).toBe(
+        'ENTRYPOINT ["/usr/local/bin/oneuptime-home"]',
+      );
     });
 
-    test("the build stage installs Common and Home, type-checks, compiles, builds and compresses the stylesheet, then prunes", () => {
+    test("the asset build stage installs Common and Home, builds mermaid, builds and compresses the Tailwind stylesheet, and ships no node_modules", () => {
       const lines = build.instructions;
       const commonInstall = indexOf(lines, INSTALL);
       expect(lines[commonInstall - 2]).toBe("WORKDIR /usr/src/Common");
@@ -2598,113 +2610,26 @@ describe("Home", () => {
       expect(lines[homeInstall - 2]).toBe("WORKDIR /usr/src/app");
       const commonCopy = indexOf(lines, COMMON_COPY);
       const homeCopy = indexOf(lines, HOME_COPY);
-      const typeCheck = indexOf(lines, "RUN npm run compile");
-      const compile = indexOf(lines, PRECOMPILE);
       const stylesheet = indexOf(lines, STYLESHEET);
       const compress = indexOf(lines, COMPRESS);
-      const copy = indexOf(lines, PRUNE_COPY);
-      const prune = indexOf(lines, PRUNE_RUN);
 
       // Both installs come before the sources, so a change to the sources
       // installs nothing again.
       expect(homeInstall).toBeLessThan(commonCopy);
       expect(commonCopy).toBeLessThan(homeCopy);
-      expect(homeCopy).toBeLessThan(typeCheck);
-      // The JavaScript is compiled once the types are checked, with the
-      // TypeScript and ts-node the prune then takes away, and so is the
-      // stylesheet, with the Tailwind it takes away.
-      expect(typeCheck).toBeLessThan(compile);
-      expect(compile).toBeLessThan(stylesheet);
+      expect(homeCopy).toBeLessThan(stylesheet);
       expect(stylesheet).toBeLessThan(compress);
-      expect(compress).toBeLessThan(copy);
-      expect(prune).toBe(copy + 1);
-      expect(prune).toBe(lines.length - 1);
+      expect(compress).toBe(lines.length - 1);
     });
 
-    test("Home's start command, stylesheet build and type-check use only what the prune takes away once they are done", () => {
-      const homePackage = readJson("packages/Home/package.json");
-      for (const name of ["ts-node", "typescript", "tailwindcss"]) {
-        expect({ name, runtime: name in homePackage.dependencies }).toEqual({
-          name,
-          runtime: false,
-        });
-        expect(homePackage.devDependencies[name]).toBeDefined();
-      }
-      expect(homePackage.scripts.start).toMatch(
-        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
+    test("the rust-build stage compiles oneuptime-home in release mode and .dockerignore keeps rust/target out of the context", () => {
+      expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
+      expect(rustBuild.instructions).toContain(
+        "RUN cargo build --release --bin oneuptime-home",
       );
-      expect(homePackage.scripts["build:css"]).toMatch(/\bts-node\b/);
-    });
-
-    test("the build stage keeps of ONNX Runtime only what the model's thread loads, and fetches none of the model", () => {
-      const lines = build.instructions;
-      const commonInstall = indexOf(lines, INSTALL);
-      const slim = indexOf(lines, SLIM_RUN);
-
-      expect(lines[slim - 1]).toBe(SLIM_COPY);
-      // After the install that puts the package there, before Common's
-      // sources, so a change to them does not slim it again.
-      expect(slim - 1).toBe(commonInstall + 1);
-      expect(slim).toBeLessThan(lines.indexOf(COMMON_COPY));
-      expect(
-        stages
-          .flatMap((stage) => {
-            return stage.instructions;
-          })
-          .filter((line) => {
-            return /NameAddressModel\.json|--manifest|huggingface/.test(line);
-          }),
-      ).toEqual([]);
-    });
-
-    test("every file the prune walks or lets load is where the build stage copies it", () => {
-      const inImage = [
-        ["/usr/src/app/", "packages/Home/"],
-        ["/usr/src/Common/", "packages/Common/"],
-      ];
-      const files = [
-        ...PRUNE_RUN.matchAll(/--(?:entry|entry-loader) (\S+)/g),
-      ].map((match) => {
-        return match[1];
-      });
-
-      expect(files).toHaveLength(4);
-      for (const file of files) {
-        const [prefix, repository] = inImage.find(([candidate]) => {
-          return file.startsWith(candidate);
-        });
-        expect({
-          file,
-          exists: fs.existsSync(
-            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
-          ),
-        }).toEqual({ file, exists: true });
-      }
-    });
-
-    test("the prune walks the TypeScript of the file the image's start command runs, from the folder it runs in", () => {
-      expect(
-        fs.existsSync(path.join(REPO_ROOT, "packages/Home/Index.ts")),
-      ).toBe(true);
-      expect(readJson("packages/Home/package.json").dependencies.Common).toBe(
-        "file:../Common",
-      );
-      expect(final.instructions).toContain("WORKDIR /usr/src/app");
-      expect(final.instructions[final.instructions.length - 1]).toMatch(
-        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js" \]$/,
-      );
-    });
-
-    test("the build context lets the prune script and the runtime's slimmer in", () => {
-      for (const script of [
-        "Scripts/Docker/PruneUnreachablePackages.js",
-        "Scripts/Docker/FetchDataSecurityModel.js",
-      ]) {
-        expect({ script, ignored: dockerignored(script) }).toEqual({
-          script,
-          ignored: false,
-        });
-      }
+      expect(dockerignored("rust/Cargo.toml")).toBe(false);
+      expect(dockerignored("rust/bins/oneuptime-home/src/main.rs")).toBe(false);
+      expect(dockerignored("rust/target/release/oneuptime-home")).toBe(true);
     });
   });
 });
