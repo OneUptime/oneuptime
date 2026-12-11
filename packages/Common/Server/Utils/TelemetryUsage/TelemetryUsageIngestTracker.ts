@@ -8,6 +8,7 @@ import {
   EXCEPTION_SOURCE_ATTRIBUTE,
   ExceptionSource,
 } from "../../../Types/Telemetry/ExceptionSource";
+import { isTelemetryBillingExcludedEntityType } from "../../../Types/Telemetry/TelemetryBillingExclusions";
 import { VMWARE_SWAP_RATE_METRICS } from "../../../Types/VMware/VMwareSwapRates";
 import SessionReplayBudgetMetricTypeUtil from "../../../Utils/SessionReplay/SessionReplayBudgetMetricType";
 import TelemetryIngestionBudgetMetricTypeUtil from "../../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
@@ -189,6 +190,68 @@ export default class TelemetryUsageIngestTracker {
       total += TelemetryUsageIngestTracker.estimateValueBytes(row[key], 0);
     }
     return Math.max(MIN_ROW_BYTES, total);
+  }
+
+  /*
+   * Whether a ClickHouse telemetry row counts as billable ingested volume:
+   * excludes OneUptime's own operational entity types (monitors, alerts,
+   * incidents, SLOs, data observability) and reserved derived metric names.
+   * Shared by both usage metering and ingestion budget reconciliation so a
+   * project's daily budget tracks the exact same rows as its usage bill.
+   */
+  public static isBillableRow(options: {
+    tableName: string;
+    row: JSONObject;
+  }): boolean {
+    if (!options.row) {
+      return false;
+    }
+
+    if (options.tableName === AnalyticsTableName.Metric) {
+      const metricName: string =
+        typeof options.row["name"] === "string" ? options.row["name"] : "";
+
+      if (metricName && TRACKER_EXCLUDED_METRIC_NAMES.has(metricName)) {
+        return false;
+      }
+    }
+
+    const rawEntityType: unknown = options.row["primaryEntityType"];
+    if (
+      typeof rawEntityType === "string" &&
+      isTelemetryBillingExcludedEntityType(rawEntityType)
+    ) {
+      return false;
+    }
+
+    return true;
+  }
+
+  public static estimateBillableRowBytes(options: {
+    tableName: string;
+    row: JSONObject;
+  }): number {
+    if (!TelemetryUsageIngestTracker.isBillableRow(options)) {
+      return 0;
+    }
+
+    return TelemetryUsageIngestTracker.estimateRowBytes(options.row);
+  }
+
+  public static estimateBillableRowsBytes(options: {
+    tableName: string;
+    rows: ReadonlyArray<JSONObject>;
+  }): number {
+    let total: number = 0;
+
+    for (const row of options.rows) {
+      total += TelemetryUsageIngestTracker.estimateBillableRowBytes({
+        tableName: options.tableName,
+        row: row,
+      });
+    }
+
+    return total;
   }
 
   public static extractUtcDay(
