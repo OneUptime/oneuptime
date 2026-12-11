@@ -29,8 +29,8 @@ import QuietChannelsWorld, {
   FeedEntry,
 } from "./QuietChannelsWorld";
 
-// A feed entry that says a person was paged: "... paged **Nitin** at ...".
-const PAGED_SOMEONE_PATTERN: RegExp = / paged \*\*/;
+// A feed entry that says a person is being paged: "... is paging **Nitin** at ...".
+const PAGED_SOMEONE_PATTERN: RegExp = / is paging \*\*/;
 
 jest.mock("../../../../../Server/Utils/Logger");
 

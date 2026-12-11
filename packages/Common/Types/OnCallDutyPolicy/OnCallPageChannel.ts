@@ -280,8 +280,9 @@ export function sortOnCallPageChannels(
 /*
  * The channels an on-call step keeps of its page (its notificationChannels,
  * as the API hands it over): each channel known here once, in the list's
- * order. Null when it holds no list at all - a step written before steps
- * kept one - for a reader to show nothing, rather than that the page
+ * order: empty while none of the page's notifications has gone out, and
+ * when none did. Null when it holds no list at all - a step written before
+ * steps kept one - for a reader to show nothing, rather than that the page
  * reached nobody.
  */
 export function readOnCallPageChannels(

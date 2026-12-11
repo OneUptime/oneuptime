@@ -166,7 +166,6 @@ describe("OwnersReachedByAPage", () => {
   test("the statuses read are exactly those of a notification that went out", () => {
     expect([...ON_CALL_PAGE_STATUSES_OUT].sort()).toEqual(
       [
-        UserNotificationStatus.Sending,
         UserNotificationStatus.Sent,
         UserNotificationStatus.Acknowledged,
         UserNotificationStatus.PassedOn,
@@ -255,7 +254,6 @@ describe("OwnersReachedByAPage", () => {
   });
 
   test.each([
-    UserNotificationStatus.Sending,
     UserNotificationStatus.Sent,
     UserNotificationStatus.Acknowledged,
     UserNotificationStatus.PassedOn,
@@ -276,7 +274,11 @@ describe("OwnersReachedByAPage", () => {
     },
   );
 
-  test.each([UserNotificationStatus.Error, UserNotificationStatus.Skipped])(
+  test.each([
+    UserNotificationStatus.Error,
+    UserNotificationStatus.Skipped,
+    UserNotificationStatus.Sending,
+  ])(
     "a notification of the page that is %s did not reach them: they are not left out",
     async (status: UserNotificationStatus) => {
       pages.add(pageOfTheAlert(ANA, status));
@@ -309,6 +311,33 @@ describe("OwnersReachedByAPage", () => {
         owners: [ANA, BO],
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * REGRESSION (#13776): a notification still being sent counted as one
+   * that reached its owner, so an owner whose only page was an email still
+   * on its way when the job ran was left out of the record's own "created"
+   * email - and told nothing at all once that email could not be sent. It
+   * reaches them once its provider takes it.
+   */
+  test("an owner whose page is still on its way is told: it may yet fail", async () => {
+    // Ana's email is still with its sender; Bo's SMS was taken by Twilio.
+    pages.add(pageOfTheAlert(ANA, UserNotificationStatus.Sending));
+    pages.add(pageOfTheAlert(BO, UserNotificationStatus.Sent));
+
+    expect(
+      namesOf(
+        await OwnersReachedByAPage.findAmong({
+          notification: createdOf(),
+          owners: [ANA, BO],
+        }),
+      ),
+    ).toEqual(["Bo Chen"]);
+
+    // Asked of the database by status, too: a row still Sending is never read.
+    expect(anyOf((pages.reads[0]!.query as JSONObject)["status"])).not.toContain(
+      UserNotificationStatus.Sending.toLowerCase(),
+    );
   });
 
   test("a page of somebody's that has sent nothing yet - held for working hours, or their first rule waits - leaves them to be told", async () => {

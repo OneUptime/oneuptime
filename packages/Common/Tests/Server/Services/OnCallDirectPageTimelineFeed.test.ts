@@ -206,7 +206,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         recordId: INCIDENT_ID.toString(),
         type: IncidentFeedEventType.OnCallPolicy,
         color: Green500,
-        markdown: `Workflow **Page the on-call engineer** paged **${userLink(ALICE)}**.\n\nNotification sent by SMS.`,
+        markdown: `Workflow **Page the on-call engineer** is paging **${userLink(ALICE)}**.\n\nNotification sent by SMS.`,
       },
     ]);
     // No policy to link to: none is looked up.
@@ -227,7 +227,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         recordId: ALERT_ID.toString(),
         type: AlertFeedEventType.OnCallPolicy,
         color: Green500,
-        markdown: `Workflow **Page the on-call engineer** paged **${userLink(ALICE)}**.\n\nNotification sent by SMS.`,
+        markdown: `Workflow **Page the on-call engineer** is paging **${userLink(ALICE)}**.\n\nNotification sent by SMS.`,
       },
     ]);
   });
@@ -243,7 +243,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         )
       )[0]!.markdown,
     ).toBe(
-      `Workflow **Page the on-call engineer** paged **${userLink(ALICE)}**, on call in schedule **Primary**.`,
+      `Workflow **Page the on-call engineer** is paging **${userLink(ALICE)}**, on call in schedule **Primary**.`,
     );
 
     feed.length = 0;
@@ -258,7 +258,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         )
       )[0]!.markdown,
     ).toBe(
-      `Workflow **Page the on-call engineer** paged **${userLink(ALICE)}**, as a member of **Platform**.`,
+      `Workflow **Page the on-call engineer** is paging **${userLink(ALICE)}**, as a member of **Platform**.`,
     );
   });
 
@@ -273,7 +273,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         )
       )[0]!.markdown,
     ).toBe(
-      `Workflow **Page the on-call engineer** paged **${userLink(ALICE)}**.\n\nThey are covering for ${userLink(BOB)} (a user override).`,
+      `Workflow **Page the on-call engineer** is paging **${userLink(ALICE)}**.\n\nThey are covering for ${userLink(BOB)} (a user override).`,
     );
   });
 
@@ -407,7 +407,7 @@ describe("a direct page's timeline line in the record's feed", () => {
       );
 
       expect(entries[0]!.markdown).toBe(
-        `**${userLink(STARTER)}** paged **${userLink(ALICE)}**.`,
+        `**${userLink(STARTER)}** is paging **${userLink(ALICE)}**.`,
       );
       expect(userRead).toHaveBeenCalledWith({
         userId: STARTER,
@@ -427,7 +427,7 @@ describe("a direct page's timeline line in the record's feed", () => {
       );
 
       expect(entries[0]!.markdown).toBe(
-        `Workflow **Page SRE** paged **${userLink(ALICE)}**.`,
+        `Workflow **Page SRE** is paging **${userLink(ALICE)}**.`,
       );
     });
 
@@ -445,7 +445,7 @@ describe("a direct page's timeline line in the record's feed", () => {
         );
 
         expect(entries[0]!.markdown).toBe(
-          `${ProductBrandingText.getProductName()} paged **${userLink(ALICE)}**.`,
+          `${ProductBrandingText.getProductName()} is paging **${userLink(ALICE)}**.`,
         );
         expect(entries[0]!.markdown).not.toContain("****");
         expect(entries[0]!.markdown).not.toContain("undefined");
@@ -512,7 +512,7 @@ describe("a direct page's timeline line in the record's feed", () => {
           recordId: INCIDENT_ID.toString(),
           type: IncidentFeedEventType.OnCallPolicy,
           color: Green500,
-          markdown: `On-call policy **[Production Paging](https://oneuptime.test/policy/1)** paged **${userLink(ALICE)}** at escalation rule **Level 1** (schedule **Primary**).`,
+          markdown: `On-call policy **[Production Paging](https://oneuptime.test/policy/1)** is paging **${userLink(ALICE)}** at escalation rule **Level 1** (schedule **Primary**).`,
         },
       ]);
       expect(policyLink).toHaveBeenCalledTimes(1);

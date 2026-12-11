@@ -118,13 +118,107 @@ function notAnswered(
   };
 }
 
-describe("a page sent names the channels it went out by", () => {
+/*
+ * REGRESSION (#13776): a page's entry - and one sent later - is written as
+ * its notifications are handed to their senders, before any provider says
+ * whether it took them. "Paged Nitin Kumar via SMS and email", then "could
+ * not page Nitin Kumar via email" in the same minute, read as the feed
+ * taking back a page it had said reached Nitin by email. Each says the page
+ * is under way; what became of it is the entry after it.
+ */
+describe("REGRESSION #13776: an entry written as a page goes out says it is under way, never that it arrived", () => {
+  const PAGED_NITIN_PATTERN: RegExp = /\bpaged \*\*\[Nitin Kumar\]/;
+
+  const sentences: Array<[string, string]> = [
+    [
+      "a policy's page",
+      OnCallFeedText.getStepMarkdown(
+        step({ channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email] }),
+      ),
+    ],
+    ["a policy's page with no channel known", OnCallFeedText.getStepMarkdown(step())],
+    [
+      "a later notification of a policy's page",
+      OnCallFeedText.getStepNotificationMarkdown(
+        step(),
+        sentLater([OnCallPageChannel.Call], true),
+      ),
+    ],
+    [
+      "the first notification of a policy's page to go out, sent later",
+      OnCallFeedText.getStepNotificationMarkdown(
+        step(),
+        sentLater([OnCallPageChannel.Call], false),
+      ),
+    ],
+    [
+      "a direct page",
+      OnCallFeedText.getDirectPageStepMarkdown(
+        directStep({
+          channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email],
+        }),
+      ),
+    ],
+    [
+      "a later notification of a direct page",
+      OnCallFeedText.getDirectPageStepNotificationMarkdown(
+        directStep(),
+        sentLater([OnCallPageChannel.Call], true),
+      ),
+    ],
+  ];
+
+  test.each(sentences)(
+    "%s: is paging, not paged",
+    (_name: string, markdown: string) => {
+      expect(markdown).toContain(`is paging ${NITIN_MD}`);
+      expect(markdown).not.toMatch(PAGED_NITIN_PATTERN);
+    },
+  );
+
+  test("the page under way, then the email that could not be sent: the second reads as what became of the first", () => {
+    expect([
+      OnCallFeedText.getStepMarkdown(
+        step({
+          channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email],
+          statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+        }),
+      ),
+      OnCallFeedText.getStepNotificationMarkdown(
+        step(),
+        failed([OnCallPageChannel.Email]),
+      ),
+    ]).toEqual([
+      `${POLICY_MD} is paging ${NITIN_MD} via SMS and email at ${RULE_MD}.`,
+      `${POLICY_MD} could not page ${NITIN_MD} via email at ${RULE_MD}.`,
+    ]);
+  });
+
+  test("a direct page reads the same way", () => {
+    expect([
+      OnCallFeedText.getDirectPageStepMarkdown(
+        directStep({
+          channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email],
+        }),
+      ),
+      OnCallFeedText.getDirectPageStepNotificationMarkdown(
+        directStep(),
+        failed([OnCallPageChannel.Email]),
+      ),
+    ]).toEqual([
+      `${WORKFLOW_MD} is paging ${NITIN_MD} via SMS and email.`,
+      `${WORKFLOW_MD} could not page ${NITIN_MD} via email.`,
+    ]);
+  });
+});
+
+describe("a page sent names the channels it is going out by", () => {
   test("one channel", () => {
     expect(
       OnCallFeedText.getStepMarkdown(
         step({ channels: [OnCallPageChannel.SMS] }),
       ),
-    ).toBe(`${POLICY_MD} paged ${NITIN_MD} via SMS at ${RULE_MD}.`);
+    ).toBe(`${POLICY_MD} is paging ${NITIN_MD} via SMS at ${RULE_MD}.`);
   });
 
   test("two channels: 'A and B', named in full", () => {
@@ -135,7 +229,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} via push notification and email at ${RULE_MD}.`,
+      `${POLICY_MD} is paging ${NITIN_MD} via push notification and email at ${RULE_MD}.`,
     );
   });
 
@@ -152,7 +246,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} via phone call, SMS and email at ${RULE_MD}.`,
+      `${POLICY_MD} is paging ${NITIN_MD} via phone call, SMS and email at ${RULE_MD}.`,
     );
   });
 
@@ -165,7 +259,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} via SMS at ${RULE_MD}, as a member of **Payments**.`,
+      `${POLICY_MD} is paging ${NITIN_MD} via SMS at ${RULE_MD}, as a member of **Payments**.`,
     );
   });
 
@@ -181,14 +275,14 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} via push notification at ${RULE_MD}.\n\nThey are covering for [Sam Lee](https://oneuptime.com/dashboard/p/users/s) (a user override).`,
+      `${POLICY_MD} is paging ${NITIN_MD} via push notification at ${RULE_MD}.\n\nThey are covering for [Sam Lee](https://oneuptime.com/dashboard/p/users/s) (a user override).`,
     );
   });
 
   test("with no channel known - an entry from before, or none went out yet - it reads as it always did", () => {
     for (const channels of [undefined, []]) {
       expect(OnCallFeedText.getStepMarkdown(step({ channels: channels }))).toBe(
-        `${POLICY_MD} paged ${NITIN_MD} at ${RULE_MD}.`,
+        `${POLICY_MD} is paging ${NITIN_MD} at ${RULE_MD}.`,
       );
     }
   });
@@ -207,7 +301,7 @@ describe("a page sent names the channels it went out by", () => {
       );
 
       expect(markdown).toBe(
-        `${POLICY_MD} paged ${NITIN_MD} via SMS at ${RULE_MD}.`,
+        `${POLICY_MD} is paging ${NITIN_MD} via SMS at ${RULE_MD}.`,
       );
       expect(markdown.toLowerCase()).not.toContain("alert sent");
     }
@@ -222,7 +316,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} via SMS at ${RULE_MD}.\n\nNotification sent by SMS.`,
+      `${POLICY_MD} is paging ${NITIN_MD} via SMS at ${RULE_MD}.\n\nNotification sent by SMS.`,
     );
   });
 
@@ -235,7 +329,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD} via SMS and email, on call in schedule **Primary**.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD} via SMS and email, on call in schedule **Primary**.`,
     );
     expect(
       OnCallFeedText.getDirectPageStepMarkdown(
@@ -246,7 +340,7 @@ describe("a page sent names the channels it went out by", () => {
         }),
       ),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD} via push notification, as a member of **Platform**.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD} via push notification, as a member of **Platform**.`,
     );
   });
 
@@ -255,7 +349,7 @@ describe("a page sent names the channels it went out by", () => {
       OnCallFeedText.getDirectPageStepMarkdown(
         directStep({ statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE }),
       ),
-    ).toBe(`${WORKFLOW_MD} paged ${NITIN_MD}.`);
+    ).toBe(`${WORKFLOW_MD} is paging ${NITIN_MD}.`);
   });
 });
 
@@ -407,7 +501,7 @@ describe("a notification after the page's own entry", () => {
         sentLater([OnCallPageChannel.Call], true),
       ),
     ).toBe(
-      `${POLICY_MD} paged ${NITIN_MD} again via phone call at ${RULE_MD}.`,
+      `${POLICY_MD} is paging ${NITIN_MD} again via phone call at ${RULE_MD}.`,
     );
   });
 
@@ -417,7 +511,7 @@ describe("a notification after the page's own entry", () => {
         step(),
         sentLater([OnCallPageChannel.SMS], false),
       ),
-    ).toBe(`${POLICY_MD} paged ${NITIN_MD} via SMS at ${RULE_MD}.`);
+    ).toBe(`${POLICY_MD} is paging ${NITIN_MD} via SMS at ${RULE_MD}.`);
   });
 
   test("one that could not be sent", () => {
@@ -452,7 +546,7 @@ describe("a notification after the page's own entry", () => {
         sentLater([OnCallPageChannel.Call], true),
       ),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD} again via phone call, on call in schedule **Primary**.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD} again via phone call, on call in schedule **Primary**.`,
     );
     expect(
       OnCallFeedText.getDirectPageStepNotificationMarkdown(

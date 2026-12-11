@@ -69,7 +69,7 @@ describe("a person a direct page paged", () => {
         pager: WORKFLOW,
         recipient: NITIN,
       }),
-    ).toBe(`${WORKFLOW_MD} paged ${NITIN_MD}.`);
+    ).toBe(`${WORKFLOW_MD} is paging ${NITIN_MD}.`);
   });
 
   test("on call in a schedule: the schedule is named", () => {
@@ -81,7 +81,7 @@ describe("a person a direct page paged", () => {
         scheduleName: "Primary",
       }),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD}, on call in schedule **Primary**.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD}, on call in schedule **Primary**.`,
     );
   });
 
@@ -93,7 +93,7 @@ describe("a person a direct page paged", () => {
         recipient: NITIN,
         teamName: "Platform",
       }),
-    ).toBe(`${WORKFLOW_MD} paged ${NITIN_MD}, as a member of **Platform**.`);
+    ).toBe(`${WORKFLOW_MD} is paging ${NITIN_MD}, as a member of **Platform**.`);
   });
 
   test("a line that names a schedule and a team says the schedule, once", () => {
@@ -106,7 +106,7 @@ describe("a person a direct page paged", () => {
     });
 
     expect(markdown).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD}, on call in schedule **Primary**.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD}, on call in schedule **Primary**.`,
     );
   });
 
@@ -119,7 +119,7 @@ describe("a person a direct page paged", () => {
         scheduleName: "   ",
         teamName: " ",
       }),
-    ).toBe(`${WORKFLOW_MD} paged ${NITIN_MD}.`);
+    ).toBe(`${WORKFLOW_MD} is paging ${NITIN_MD}.`);
   });
 
   test("how the page went out follows as a sentence of its own", () => {
@@ -132,7 +132,7 @@ describe("a person a direct page paged", () => {
         statusMessage: "Notification sent by SMS",
       }),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD}, on call in schedule **Primary**.\n\nNotification sent by SMS.`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD}, on call in schedule **Primary**.\n\nNotification sent by SMS.`,
     );
   });
 
@@ -210,7 +210,7 @@ describe("the other outcomes of a direct page's page", () => {
         overriddenUser: SAM,
       }),
     ).toBe(
-      `${WORKFLOW_MD} paged ${NITIN_MD}.\n\nThey are covering for [Sam Lee](https://oneuptime.com/dashboard/p/users/s) (a user override).`,
+      `${WORKFLOW_MD} is paging ${NITIN_MD}.\n\nThey are covering for [Sam Lee](https://oneuptime.com/dashboard/p/users/s) (a user override).`,
     );
   });
 
@@ -310,7 +310,7 @@ describe("who is named as having paged", () => {
         pager: { workflowName: "  Page SRE  " },
         recipient: NITIN,
       }),
-    ).toBe(`Workflow **Page SRE** paged ${NITIN_MD}.`);
+    ).toBe(`Workflow **Page SRE** is paging ${NITIN_MD}.`);
   });
 
   test("the person who started it, as the link to them", () => {
@@ -320,7 +320,7 @@ describe("who is named as having paged", () => {
         pager: { startedByUser: SAM },
         recipient: NITIN,
       }),
-    ).toBe(`${SAM_MD} paged ${NITIN_MD}.`);
+    ).toBe(`${SAM_MD} is paging ${NITIN_MD}.`);
   });
 
   test("the person who acknowledged a person's page reads after their name", () => {
@@ -340,7 +340,7 @@ describe("who is named as having paged", () => {
         pager: { workflowName: "Page SRE", startedByUser: SAM },
         recipient: NITIN,
       }),
-    ).toBe(`Workflow **Page SRE** paged ${NITIN_MD}.`);
+    ).toBe(`Workflow **Page SRE** is paging ${NITIN_MD}.`);
   });
 
   test.each<[string, OnCallDirectPagePager]>([
@@ -359,7 +359,7 @@ describe("who is named as having paged", () => {
           pager: pager,
           recipient: NITIN,
         }),
-      ).toBe(`${productName} paged ${NITIN_MD}.`);
+      ).toBe(`${productName} is paging ${NITIN_MD}.`);
       expect(
         OnCallFeedText.getDirectPageStatusMarkdown({
           status: OnCallDutyPolicyStatus.CompletedWithNoNotifications,
@@ -380,7 +380,7 @@ describe("who is named as having paged", () => {
         pager: {},
         recipient: NITIN,
       }),
-    ).toBe(`Acme Status paged ${NITIN_MD}.`);
+    ).toBe(`Acme Status is paging ${NITIN_MD}.`);
     expect(
       OnCallFeedText.getDirectPageStatusMarkdown({
         status: OnCallDutyPolicyStatus.Error,
