@@ -883,7 +883,7 @@ URL 永远不会包含引用。它包含 `userKey`（存储此人所用的假名
 - 把 [滚动时间窗口](/docs/monitor/metrics-monitor#滚动时间窗口) 设为 15 分钟或更长。数据点每 5 分钟到达一个，因此更短的窗口可能只包含一个数据点或一个都没有，而空窗口会解决警报：只要有一次运行延迟，就会让警报反复跳变。
 - 把查询的聚合设为 **最大** ，把条件的聚合设为 **最大值** 。 **总和** 会把读数加在一起 — 每日数字的各个副本（每个正在录制的应用程序一个），以及在条件中窗口内的每个读数 — 而 **计数** 统计的是读数的个数，而不是使用它们的值。
 - 按 `rumApplicationId` 过滤每月那一对以监视一个应用程序，或按它 [分组](/docs/monitor/metrics-monitor#按序列警报group-by) 以便每个应用程序一个警报。每日那一对不需要过滤：一个监控就覆盖整个项目。
-- 把 **如果无数据** （在条件的 **更多字段** 下）保留为 **Ignore** 。这里出现空洞是正常的 — 在当天或当月第一次上传之前，或计数器无法读取期间，不会写入任何内容 — 而 **触发器** 会在每个空洞处警报。
+- 把 **如果无数据** （在条件的 **更多字段** 下）保留为 **Ignore** 。这里出现空洞是正常的 — 在当天或当月第一次上传之前，或计数器无法读取期间，不会写入任何内容 — 而 **触发器** 会在每个空洞处警报。 On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status it took when the alert opened, until the next upload.
 - 按百分比警报，而不是按字节。上限以二进制单位计算 — Health 页面上的“GB”是 1024³ 字节 — 而图表以十进制单位缩放字节，所以用完默认 1 GB 上限的一天，在图上显示为大约 1.07 GB。
 
 **警报何时打开和解决。** 超限会在下一次每 5 分钟一次的运行中写入，因此警报会在大约 6 分钟内打开。在数值重新降到阈值以下 10 到 15 分钟后，当最后一个等于或高于阈值的读数离开 15 分钟窗口时，警报解决：每日警报会在 00:10–00:15 UTC 左右自行解决，每月警报在当月 1 日的同一时间解决，或在提高预算后 10 到 15 分钟解决。在 00:00 UTC 之前最后几分钟内用完的每日上限，可能根本不会产生警报：下一次运行还没来得及写入，这一天就结束了。
