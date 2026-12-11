@@ -212,7 +212,7 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | قالب | دسته | شدت | چه چیزی را پایش می‌کند | چه وقت فعال می‌شود |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | در دسترس بودن | بحرانی | `netapp_cluster_new_status`، Count، ۱۰ دقیقه گذشته | در تمام پنجره هیچ داده‌ای نیست – عامل یا Harvest متوقف شده، یا خوشه دیگر به Harvest پاسخ نمی‌دهد؛ با رسیدن دوباره داده بهبود می‌یابد |
-| Cluster Not Healthy | سلامت آرایه | هشدار | `netapp_cluster_new_status`، Max، ۱۰ دقیقه گذشته | < ۱ – ONTAP خوشه را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
+| Cluster Not Healthy | سلامت آرایه | هشدار | `netapp_cluster_new_status`، Min، ۱۰ دقیقه گذشته | < ۱ – ONTAP خوشه را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
 | System Health Alert | سلامت آرایه | هشدار | `netapp_health_support_alerts`، Max به ازای هر `name`، ۵ دقیقه گذشته | > ۰ – پایشگر سلامت سامانه در ONTAP هشداری داده است (مسیری ازدست‌رفته به یک قفسه دیسک، مشکل اتصال یک گره). یک حادثه به ازای هر هشدار؛ وقتی ONTAP آن را پاک کند بهبود می‌یابد |
 | Emergency EMS Event | سلامت آرایه | بحرانی | `netapp_ems_events` با فیلتر `severity=emergency`، Max به ازای هر `message`، ۱ ساعت گذشته، هر خوانش | > ۰ – ONTAP رویدادی در سطح emergency ثبت کرده است. یک حادثه به ازای هر رویداد؛ وقتی یک ساعت بی رویدادی دیگر بگذرد بهبود می‌یابد |
 | Alert EMS Event | سلامت آرایه | بحرانی | `netapp_ems_events` با فیلتر `severity=alert`، Max به ازای هر `message`، ۱ ساعت گذشته، هر خوانش | > ۰ – ONTAP رویدادی در سطح alert ثبت کرده است (فنی از کار افتاده)؛ وقتی یک ساعت بی رویدادی دیگر بگذرد بهبود می‌یابد |
@@ -225,22 +225,22 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | High Read Latency | کارایی | هشدار | `netapp_cluster_read_latency`، Avg، ۱۵ دقیقه گذشته | > ۱۰۰۰۰ µs (۱۰ ms)؛ در ≤ ۹۰۰۰ بهبود می‌یابد |
 | High Write Latency | کارایی | هشدار | `netapp_cluster_write_latency`، Avg، ۱۵ دقیقه گذشته | > ۱۰۰۰۰ µs (۱۰ ms)؛ در ≤ ۹۰۰۰ بهبود می‌یابد |
 | Volume Latency Above 20 ms | کارایی | هشدار | `netapp_volume_read_latency`، Avg به ازای هر `volume` و `svm`، ۱۵ دقیقه گذشته | > ۲۰۰۰۰ µs؛ در ≤ ۱۸۰۰۰ بهبود می‌یابد |
-| Node Not Healthy | سخت‌افزار | بحرانی | `netapp_node_new_status`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | < ۱ – ONTAP گره را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
+| Node Not Healthy | سخت‌افزار | بحرانی | `netapp_node_new_status`، Min به ازای هر `node`، ۱۰ دقیقه گذشته | < ۱ – ONTAP گره را ناسالم گزارش می‌کند؛ در ≥ ۱ بهبود می‌یابد |
 | Takeover Not Possible | سخت‌افزار | بحرانی | `netapp_health_ha_alerts`، Max به ازای هر `node`، ۵ دقیقه گذشته | > ۰ – یک گره نمی‌تواند کار شریک HA خود را بر عهده بگیرد، پس یک خرابی ذخیره‌سازی آن شریک را آفلاین می‌کند؛ وقتی دوباره بتواند بهبود می‌یابد |
 | Disk Failed | سخت‌افزار | بحرانی | `netapp_health_disk_alerts` با فیلتر `container_type=broken`، Max به ازای هر `disk`، ۵ دقیقه گذشته | > ۰ – یک دیسک خراب است؛ با تعویض آن بهبود می‌یابد |
 | Shelf Fault | سخت‌افزار | بحرانی | `netapp_health_shelf_alerts` با فیلتر `severity=error`، Max به ازای هر `shelf`، ۵ دقیقه گذشته | > ۰ – ONTAP خطایی روی یک قفسه دیسک گزارش می‌کند (یک منبع تغذیه، یک ماژول، یک مسیر)؛ وقتی ONTAP آن را پاک کند بهبود می‌یابد |
 | Node Fan Failed | سخت‌افزار | هشدار | `netapp_node_failed_fan`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | > ۰ فن خراب؛ در ≤ ۰ بهبود می‌یابد |
 | Node Power Supply Failed | سخت‌افزار | بحرانی | `netapp_node_failed_power`، Max به ازای هر `node`، ۱۰ دقیقه گذشته | > ۰ منبع تغذیه خراب؛ در ≤ ۰ بهبود می‌یابد |
-| Shelf Power Supply Failed | سخت‌افزار | بحرانی | `netapp_shelf_psu_status`، Max به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – منبع تغذیه یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
-| Shelf Fan Failed | سخت‌افزار | هشدار | `netapp_shelf_fan_status`، Max به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – فن یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
+| Shelf Power Supply Failed | سخت‌افزار | بحرانی | `netapp_shelf_psu_status`، Min به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – منبع تغذیه یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
+| Shelf Fan Failed | سخت‌افزار | هشدار | `netapp_shelf_fan_status`، Min به ازای هر `shelf`، ۱۰ دقیقه گذشته | < ۱ – فن یک قفسه دیسک در وضعیت عادی نیست؛ در ≥ ۱ بهبود می‌یابد |
 | Ethernet Port Down | سخت‌افزار | هشدار | `netapp_health_network_ethernet_port_alerts`، Max به ازای هر `port` و `node`، ۵ دقیقه گذشته | > ۰ – یک پورت Ethernet فعال قطع است؛ وقتی لینکش دوباره برقرار شود بهبود می‌یابد |
 | FC Port Link Failures | سخت‌افزار | هشدار | `netapp_fcp_link_failure`، Max به ازای هر `port` و `node`، ۱۵ دقیقه گذشته | > ۰ – لینک یک پورت Fibre Channel در طول پنجره از کار افتاده است؛ در ≤ ۰ بهبود می‌یابد |
 | SnapMirror Behind Schedule | تکثیر | هشدار | `netapp_snapmirror_lag_time` تقسیم بر `netapp_snapmirror_schedule_seconds`، Max به ازای هر `destination_location`، ۱۵ دقیقه گذشته | > ۱٫۵ – یک رابطه بیش از یک و نیم بازه زمان‌بندی‌اش عقب است (برای زمان‌بندی ساعتی، ۹۰ دقیقه)؛ در ≤ ۱٫۳۵ بهبود می‌یابد |
 | SnapMirror Relationship Unhealthy | تکثیر | بحرانی | `netapp_snapmirror_labels` با فیلتر `healthy=false`، Max به ازای هر `destination_location`، ۵ دقیقه گذشته | > ۰ – ONTAP رابطه را ناسالم گزارش می‌کند، با دلیل آن در برچسب `unhealthy_reason`؛ وقتی ONTAP آن را سالم گزارش کند بهبود می‌یابد |
 | SnapMirror Lag Above 1 Day | تکثیر | هشدار | `netapp_snapmirror_lag_time`، Max به ازای هر `destination_location`، ۱۵ دقیقه گذشته | > ۸۶۴۰۰ s، زمان‌بندی‌اش هرچه باشد؛ در ≤ ۷۷۷۶۰ بهبود می‌یابد |
-| Aggregate Offline | در دسترس بودن | بحرانی | `netapp_aggr_new_status`، Max به ازای هر `aggr`، ۱۰ دقیقه گذشته | < ۱ – یک اگریگیت آنلاین نیست، پس به هیچ‌یک از حجم‌هایش نمی‌توان دسترسی داشت؛ در ≥ ۱ بهبود می‌یابد |
-| Volume Offline | در دسترس بودن | هشدار | `netapp_volume_new_status`، Max به ازای هر `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک حجم آنلاین نیست؛ در ≥ ۱ بهبود می‌یابد |
-| LUN Offline | در دسترس بودن | بحرانی | `netapp_lun_new_status`، Max به ازای هر `lun`، `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک LUN آنلاین نیست، و میزبان‌هایش دیسک را از دست داده‌اند؛ در ≥ ۱ بهبود می‌یابد |
+| Aggregate Offline | در دسترس بودن | بحرانی | `netapp_aggr_new_status`، Min به ازای هر `aggr`، ۱۰ دقیقه گذشته | < ۱ – یک اگریگیت آنلاین نیست، پس به هیچ‌یک از حجم‌هایش نمی‌توان دسترسی داشت؛ در ≥ ۱ بهبود می‌یابد |
+| Volume Offline | در دسترس بودن | هشدار | `netapp_volume_new_status`، Min به ازای هر `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک حجم آنلاین نیست؛ در ≥ ۱ بهبود می‌یابد |
+| LUN Offline | در دسترس بودن | بحرانی | `netapp_lun_new_status`، Min به ازای هر `lun`، `volume` و `svm`، ۱۰ دقیقه گذشته | < ۱ – یک LUN آنلاین نیست، و میزبان‌هایش دیسک را از دست داده‌اند؛ در ≥ ۱ بهبود می‌یابد |
 | SVM Stopped | در دسترس بودن | هشدار | `netapp_svm_labels` با فیلتر `state=stopped` و `type=data`، Max به ازای هر `svm`، ۱۰ دقیقه گذشته | > ۰ – یک SVM داده متوقف شده است؛ وقتی دوباره اجرا شود بهبود می‌یابد. SVMهایی که ONTAP برای خودش نگه می‌دارد هرگز پایش نمی‌شوند |
 
 ### PowerMax

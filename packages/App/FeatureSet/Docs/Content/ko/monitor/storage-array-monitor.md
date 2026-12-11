@@ -212,7 +212,7 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | 템플릿 | 범주 | 심각도 | 감시 대상 | 발생 조건 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 가용성 | 심각 | `netapp_cluster_new_status`, Count, 최근 10분 | 기간 내내 데이터 없음 — 에이전트나 Harvest가 멈췄거나 클러스터가 Harvest에 더 이상 응답하지 않음. 데이터가 다시 들어오면 복구 |
-| Cluster Not Healthy | 어레이 상태 | 경고 | `netapp_cluster_new_status`, Max, 최근 10분 | < 1 — ONTAP이 클러스터를 정상이 아니라고 보고함. ≥ 1에서 복구 |
+| Cluster Not Healthy | 어레이 상태 | 경고 | `netapp_cluster_new_status`, Min, 최근 10분 | < 1 — ONTAP이 클러스터를 정상이 아니라고 보고함. ≥ 1에서 복구 |
 | System Health Alert | 어레이 상태 | 경고 | `netapp_health_support_alerts`, `name` 별 Max, 최근 5분 | > 0 — ONTAP 시스템 상태 모니터가 경고를 올림(쉘프로 가는 경로 누락, 노드 연결 문제). 경고마다 인시던트 하나. ONTAP이 해제하면 복구 |
 | Emergency EMS Event | 어레이 상태 | 심각 | `netapp_ems_events` 를 `severity=emergency` 로 필터링, `message` 별 Max, 최근 1시간, 임의의 값 | > 0 — ONTAP이 emergency 이벤트를 기록함. 이벤트마다 인시던트 하나. 다른 이벤트 없이 1시간이 지나면 복구 |
 | Alert EMS Event | 어레이 상태 | 심각 | `netapp_ems_events` 를 `severity=alert` 로 필터링, `message` 별 Max, 최근 1시간, 임의의 값 | > 0 — ONTAP이 alert 이벤트를 기록함(팬 고장 등). 다른 이벤트 없이 1시간이 지나면 복구 |
@@ -225,22 +225,22 @@ PowerStore 자체의 경고는 로그로 들어오므로 그 템플릿은 **로�
 | High Read Latency | 성능 | 경고 | `netapp_cluster_read_latency`, Avg, 최근 15분 | > 10000 µs (10 ms). ≤ 9000에서 복구 |
 | High Write Latency | 성능 | 경고 | `netapp_cluster_write_latency`, Avg, 최근 15분 | > 10000 µs (10 ms). ≤ 9000에서 복구 |
 | Volume Latency Above 20 ms | 성능 | 경고 | `netapp_volume_read_latency`, `volume` 및 `svm` 별 Avg, 최근 15분 | > 20000 µs. ≤ 18000에서 복구 |
-| Node Not Healthy | 하드웨어 | 심각 | `netapp_node_new_status`, `node` 별 Max, 최근 10분 | < 1 — ONTAP이 노드를 정상이 아니라고 보고함. ≥ 1에서 복구 |
+| Node Not Healthy | 하드웨어 | 심각 | `netapp_node_new_status`, `node` 별 Min, 최근 10분 | < 1 — ONTAP이 노드를 정상이 아니라고 보고함. ≥ 1에서 복구 |
 | Takeover Not Possible | 하드웨어 | 심각 | `netapp_health_ha_alerts`, `node` 별 Max, 최근 5분 | > 0 — 노드가 HA 파트너를 테이크오버할 수 없어, 장애가 나면 그 파트너의 스토리지가 오프라인이 됨. 다시 테이크오버할 수 있게 되면 복구 |
 | Disk Failed | 하드웨어 | 심각 | `netapp_health_disk_alerts` 를 `container_type=broken` 으로 필터링, `disk` 별 Max, 최근 5분 | > 0 — 디스크가 손상됨. 교체되면 복구 |
 | Shelf Fault | 하드웨어 | 심각 | `netapp_health_shelf_alerts` 를 `severity=error` 로 필터링, `shelf` 별 Max, 최근 5분 | > 0 — ONTAP이 디스크 쉘프의 오류(전원 공급 장치, 모듈, 경로)를 보고함. ONTAP이 해제하면 복구 |
 | Node Fan Failed | 하드웨어 | 경고 | `netapp_node_failed_fan`, `node` 별 Max, 최근 10분 | 고장 난 팬 > 0개. ≤ 0에서 복구 |
 | Node Power Supply Failed | 하드웨어 | 심각 | `netapp_node_failed_power`, `node` 별 Max, 최근 10분 | 고장 난 전원 공급 장치 > 0개. ≤ 0에서 복구 |
-| Shelf Power Supply Failed | 하드웨어 | 심각 | `netapp_shelf_psu_status`, `shelf` 별 Max, 최근 10분 | < 1 — 쉘프의 전원 공급 장치가 정상이 아님. ≥ 1에서 복구 |
-| Shelf Fan Failed | 하드웨어 | 경고 | `netapp_shelf_fan_status`, `shelf` 별 Max, 최근 10분 | < 1 — 쉘프의 팬이 정상이 아님. ≥ 1에서 복구 |
+| Shelf Power Supply Failed | 하드웨어 | 심각 | `netapp_shelf_psu_status`, `shelf` 별 Min, 최근 10분 | < 1 — 쉘프의 전원 공급 장치가 정상이 아님. ≥ 1에서 복구 |
+| Shelf Fan Failed | 하드웨어 | 경고 | `netapp_shelf_fan_status`, `shelf` 별 Min, 최근 10분 | < 1 — 쉘프의 팬이 정상이 아님. ≥ 1에서 복구 |
 | Ethernet Port Down | 하드웨어 | 경고 | `netapp_health_network_ethernet_port_alerts`, `port` 및 `node` 별 Max, 최근 5분 | > 0 — 활성 Ethernet 포트가 다운됨. 링크가 다시 업되면 복구 |
 | FC Port Link Failures | 하드웨어 | 경고 | `netapp_fcp_link_failure`, `port` 및 `node` 별 Max, 최근 15분 | > 0 — Fibre Channel 포트의 링크가 기간 안에 장애를 일으킴. ≤ 0에서 복구 |
 | SnapMirror Behind Schedule | 복제 | 경고 | `netapp_snapmirror_lag_time` 을 `netapp_snapmirror_schedule_seconds` 로 나눈 값, `destination_location` 별 Max, 최근 15분 | > 1.5 — 관계가 일정 간격의 1.5배를 넘게 뒤처짐(1시간마다인 관계라면 90분). ≤ 1.35에서 복구 |
 | SnapMirror Relationship Unhealthy | 복제 | 심각 | `netapp_snapmirror_labels` 를 `healthy=false` 로 필터링, `destination_location` 별 Max, 최근 5분 | > 0 — ONTAP이 관계를 비정상으로 보고하며, 이유는 `unhealthy_reason` 레이블에 있음. ONTAP이 정상으로 보고하면 복구 |
 | SnapMirror Lag Above 1 Day | 복제 | 경고 | `netapp_snapmirror_lag_time`, `destination_location` 별 Max, 최근 15분 | > 86400 s(일정과 관계없이). ≤ 77760에서 복구 |
-| Aggregate Offline | 가용성 | 심각 | `netapp_aggr_new_status`, `aggr` 별 Max, 최근 10분 | < 1 — 애그리게이트가 온라인이 아니어서 그 볼륨에 하나도 연결할 수 없음. ≥ 1에서 복구 |
-| Volume Offline | 가용성 | 경고 | `netapp_volume_new_status`, `volume` 및 `svm` 별 Max, 최근 10분 | < 1 — 볼륨이 온라인이 아님. ≥ 1에서 복구 |
-| LUN Offline | 가용성 | 심각 | `netapp_lun_new_status`, `lun`, `volume` 및 `svm` 별 Max, 최근 10분 | < 1 — LUN이 온라인이 아니며, 호스트가 그 디스크를 잃음. ≥ 1에서 복구 |
+| Aggregate Offline | 가용성 | 심각 | `netapp_aggr_new_status`, `aggr` 별 Min, 최근 10분 | < 1 — 애그리게이트가 온라인이 아니어서 그 볼륨에 하나도 연결할 수 없음. ≥ 1에서 복구 |
+| Volume Offline | 가용성 | 경고 | `netapp_volume_new_status`, `volume` 및 `svm` 별 Min, 최근 10분 | < 1 — 볼륨이 온라인이 아님. ≥ 1에서 복구 |
+| LUN Offline | 가용성 | 심각 | `netapp_lun_new_status`, `lun`, `volume` 및 `svm` 별 Min, 최근 10분 | < 1 — LUN이 온라인이 아니며, 호스트가 그 디스크를 잃음. ≥ 1에서 복구 |
 | SVM Stopped | 가용성 | 경고 | `netapp_svm_labels` 를 `state=stopped` 및 `type=data` 로 필터링, `svm` 별 Max, 최근 10분 | > 0 — 데이터 SVM이 중지됨. 다시 실행되면 복구. ONTAP이 자체용으로 두는 SVM은 감시하지 않음 |
 
 ### PowerMax

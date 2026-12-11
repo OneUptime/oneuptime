@@ -212,7 +212,7 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | テンプレート | カテゴリ | 重大度 | 監視対象 | 発火する条件 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 可用性 | 重大 | `netapp_cluster_new_status`、Count、過去 10 分 | ウィンドウ全体でデータがない — エージェントか Harvest が停止した、またはクラスターが Harvest に応答しなくなった。データが再び届くと回復 |
-| Cluster Not Healthy | アレイのヘルス | 警告 | `netapp_cluster_new_status`、Max、過去 10 分 | < 1 — ONTAP がクラスターを正常でないと報告している。≥ 1 で回復 |
+| Cluster Not Healthy | アレイのヘルス | 警告 | `netapp_cluster_new_status`、Min、過去 10 分 | < 1 — ONTAP がクラスターを正常でないと報告している。≥ 1 で回復 |
 | System Health Alert | アレイのヘルス | 警告 | `netapp_health_support_alerts`、`name` ごとに Max、過去 5 分 | > 0 — ONTAP のシステムヘルスモニターがアラートを上げた (シェルフへのパスの欠落、ノードの接続の問題)。アラートごとに一つのインシデント。ONTAP が解消すると回復 |
 | Emergency EMS Event | アレイのヘルス | 重大 | `netapp_ems_events` を `severity=emergency` に絞り込み、`message` ごとに Max、過去 1 時間、いずれかの値 | > 0 — ONTAP が emergency のイベントを記録した。イベントごとに一つのインシデント。次のイベントがないまま 1 時間が過ぎると回復 |
 | Alert EMS Event | アレイのヘルス | 重大 | `netapp_ems_events` を `severity=alert` に絞り込み、`message` ごとに Max、過去 1 時間、いずれかの値 | > 0 — ONTAP が alert のイベントを記録した (ファンの故障など)。次のイベントがないまま 1 時間が過ぎると回復 |
@@ -225,22 +225,22 @@ PowerStore 自身のアラートはログとして届くため、そのテンプ
 | High Read Latency | パフォーマンス | 警告 | `netapp_cluster_read_latency`、Avg、過去 15 分 | > 10000 µs (10 ms)。≤ 9000 で回復 |
 | High Write Latency | パフォーマンス | 警告 | `netapp_cluster_write_latency`、Avg、過去 15 分 | > 10000 µs (10 ms)。≤ 9000 で回復 |
 | Volume Latency Above 20 ms | パフォーマンス | 警告 | `netapp_volume_read_latency`、`volume` と `svm` ごとに Avg、過去 15 分 | > 20000 µs。≤ 18000 で回復 |
-| Node Not Healthy | ハードウェア | 重大 | `netapp_node_new_status`、`node` ごとに Max、過去 10 分 | < 1 — ONTAP がノードを正常でないと報告している。≥ 1 で回復 |
+| Node Not Healthy | ハードウェア | 重大 | `netapp_node_new_status`、`node` ごとに Min、過去 10 分 | < 1 — ONTAP がノードを正常でないと報告している。≥ 1 で回復 |
 | Takeover Not Possible | ハードウェア | 重大 | `netapp_health_ha_alerts`、`node` ごとに Max、過去 5 分 | > 0 — ノードが HA パートナーをテイクオーバーできないため、障害が起きるとパートナーのストレージがオフラインになる。再びテイクオーバーできるようになると回復 |
 | Disk Failed | ハードウェア | 重大 | `netapp_health_disk_alerts` を `container_type=broken` に絞り込み、`disk` ごとに Max、過去 5 分 | > 0 — ディスクが破損している。交換されると回復 |
 | Shelf Fault | ハードウェア | 重大 | `netapp_health_shelf_alerts` を `severity=error` に絞り込み、`shelf` ごとに Max、過去 5 分 | > 0 — ONTAP がディスクシェルフのエラー (電源装置、モジュール、パス) を報告している。ONTAP が解消すると回復 |
 | Node Fan Failed | ハードウェア | 警告 | `netapp_node_failed_fan`、`node` ごとに Max、過去 10 分 | > 0 個の故障したファン。≤ 0 で回復 |
 | Node Power Supply Failed | ハードウェア | 重大 | `netapp_node_failed_power`、`node` ごとに Max、過去 10 分 | > 0 個の故障した電源装置。≤ 0 で回復 |
-| Shelf Power Supply Failed | ハードウェア | 重大 | `netapp_shelf_psu_status`、`shelf` ごとに Max、過去 10 分 | < 1 — シェルフの電源装置が正常でない。≥ 1 で回復 |
-| Shelf Fan Failed | ハードウェア | 警告 | `netapp_shelf_fan_status`、`shelf` ごとに Max、過去 10 分 | < 1 — シェルフのファンが正常でない。≥ 1 で回復 |
+| Shelf Power Supply Failed | ハードウェア | 重大 | `netapp_shelf_psu_status`、`shelf` ごとに Min、過去 10 分 | < 1 — シェルフの電源装置が正常でない。≥ 1 で回復 |
+| Shelf Fan Failed | ハードウェア | 警告 | `netapp_shelf_fan_status`、`shelf` ごとに Min、過去 10 分 | < 1 — シェルフのファンが正常でない。≥ 1 で回復 |
 | Ethernet Port Down | ハードウェア | 警告 | `netapp_health_network_ethernet_port_alerts`、`port` と `node` ごとに Max、過去 5 分 | > 0 — 有効な Ethernet ポートがダウンしている。リンクが再びアップすると回復 |
 | FC Port Link Failures | ハードウェア | 警告 | `netapp_fcp_link_failure`、`port` と `node` ごとに Max、過去 15 分 | > 0 — Fibre Channel ポートのリンクがウィンドウ内で障害を起こした。≤ 0 で回復 |
 | SnapMirror Behind Schedule | レプリケーション | 警告 | `netapp_snapmirror_lag_time` を `netapp_snapmirror_schedule_seconds` で割った値、`destination_location` ごとに Max、過去 15 分 | > 1.5 — 関係がスケジュール間隔の 1.5 倍を超えて遅れている (1 時間ごとの関係なら 90 分)。≤ 1.35 で回復 |
 | SnapMirror Relationship Unhealthy | レプリケーション | 重大 | `netapp_snapmirror_labels` を `healthy=false` に絞り込み、`destination_location` ごとに Max、過去 5 分 | > 0 — ONTAP が関係を異常と報告している。理由は `unhealthy_reason` ラベルにある。ONTAP が正常と報告すると回復 |
 | SnapMirror Lag Above 1 Day | レプリケーション | 警告 | `netapp_snapmirror_lag_time`、`destination_location` ごとに Max、過去 15 分 | > 86400 s (スケジュールにかかわらず)。≤ 77760 で回復 |
-| Aggregate Offline | 可用性 | 重大 | `netapp_aggr_new_status`、`aggr` ごとに Max、過去 10 分 | < 1 — アグリゲートがオンラインでないため、そのボリュームのどれにも到達できない。≥ 1 で回復 |
-| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`、`volume` と `svm` ごとに Max、過去 10 分 | < 1 — ボリュームがオンラインでない。≥ 1 で回復 |
-| LUN Offline | 可用性 | 重大 | `netapp_lun_new_status`、`lun`、`volume`、`svm` ごとに Max、過去 10 分 | < 1 — LUN がオンラインでなく、ホストはそのディスクを失っている。≥ 1 で回復 |
+| Aggregate Offline | 可用性 | 重大 | `netapp_aggr_new_status`、`aggr` ごとに Min、過去 10 分 | < 1 — アグリゲートがオンラインでないため、そのボリュームのどれにも到達できない。≥ 1 で回復 |
+| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`、`volume` と `svm` ごとに Min、過去 10 分 | < 1 — ボリュームがオンラインでない。≥ 1 で回復 |
+| LUN Offline | 可用性 | 重大 | `netapp_lun_new_status`、`lun`、`volume`、`svm` ごとに Min、過去 10 分 | < 1 — LUN がオンラインでなく、ホストはそのディスクを失っている。≥ 1 で回復 |
 | SVM Stopped | 可用性 | 警告 | `netapp_svm_labels` を `state=stopped` と `type=data` に絞り込み、`svm` ごとに Max、過去 10 分 | > 0 — データ SVM が停止している。再び実行されると回復。ONTAP が自身のために保持する SVM は監視されない |
 
 ### PowerMax

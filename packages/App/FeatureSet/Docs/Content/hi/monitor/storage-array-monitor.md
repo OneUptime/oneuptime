@@ -212,7 +212,7 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | टेम्पलेट | श्रेणी | गंभीरता | किस पर नज़र | कब ट्रिगर होता है |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | उपलब्धता | गंभीर | `netapp_cluster_new_status`, Count, पिछले 10 मिनट | पूरी विंडो में कोई डेटा नहीं — एजेंट या Harvest रुक गया, या क्लस्टर ने Harvest को जवाब देना बंद कर दिया; डेटा फिर से आने पर रिकवर |
-| Cluster Not Healthy | ऐरे स्वास्थ्य | चेतावनी | `netapp_cluster_new_status`, Max, पिछले 10 मिनट | < 1 — ONTAP क्लस्टर को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
+| Cluster Not Healthy | ऐरे स्वास्थ्य | चेतावनी | `netapp_cluster_new_status`, Min, पिछले 10 मिनट | < 1 — ONTAP क्लस्टर को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
 | System Health Alert | ऐरे स्वास्थ्य | चेतावनी | `netapp_health_support_alerts`, `name` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP के सिस्टम स्वास्थ्य मॉनिटर ने एक अलर्ट उठाया (किसी शेल्फ़ तक का गायब पाथ, नोड की कनेक्टिविटी समस्या)। हर अलर्ट के लिए एक घटना; ONTAP के उसे क्लियर करने पर रिकवर |
 | Emergency EMS Event | ऐरे स्वास्थ्य | गंभीर | `netapp_ems_events` को `severity=emergency` पर फ़िल्टर, `message` के अनुसार Max, पिछले 1 घंटे, कोई भी रीडिंग | > 0 — ONTAP ने emergency स्तर का इवेंट लॉग किया। हर इवेंट के लिए एक घटना; बिना किसी और इवेंट के एक घंटा बीतने पर रिकवर |
 | Alert EMS Event | ऐरे स्वास्थ्य | गंभीर | `netapp_ems_events` को `severity=alert` पर फ़िल्टर, `message` के अनुसार Max, पिछले 1 घंटे, कोई भी रीडिंग | > 0 — ONTAP ने alert स्तर का इवेंट लॉग किया (कोई पंखा ख़राब हुआ); बिना किसी और इवेंट के एक घंटा बीतने पर रिकवर |
@@ -225,22 +225,22 @@ PowerStore के अपने अलर्ट लॉग के रूप मे
 | High Read Latency | प्रदर्शन | चेतावनी | `netapp_cluster_read_latency`, Avg, पिछले 15 मिनट | > 10000 µs (10 ms); ≤ 9000 पर रिकवर |
 | High Write Latency | प्रदर्शन | चेतावनी | `netapp_cluster_write_latency`, Avg, पिछले 15 मिनट | > 10000 µs (10 ms); ≤ 9000 पर रिकवर |
 | Volume Latency Above 20 ms | प्रदर्शन | चेतावनी | `netapp_volume_read_latency`, `volume` और `svm` के अनुसार Avg, पिछले 15 मिनट | > 20000 µs; ≤ 18000 पर रिकवर |
-| Node Not Healthy | हार्डवेयर | गंभीर | `netapp_node_new_status`, `node` के अनुसार Max, पिछले 10 मिनट | < 1 — ONTAP नोड को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
+| Node Not Healthy | हार्डवेयर | गंभीर | `netapp_node_new_status`, `node` के अनुसार Min, पिछले 10 मिनट | < 1 — ONTAP नोड को स्वस्थ नहीं बताता; ≥ 1 पर रिकवर |
 | Takeover Not Possible | हार्डवेयर | गंभीर | `netapp_health_ha_alerts`, `node` के अनुसार Max, पिछले 5 मिनट | > 0 — एक नोड अपने HA पार्टनर का काम नहीं संभाल सकता, इसलिए किसी विफलता से उस पार्टनर का स्टोरेज ऑफ़लाइन हो जाएगा; फिर से संभाल सकने पर रिकवर |
 | Disk Failed | हार्डवेयर | गंभीर | `netapp_health_disk_alerts` को `container_type=broken` पर फ़िल्टर, `disk` के अनुसार Max, पिछले 5 मिनट | > 0 — एक डिस्क ख़राब है; बदले जाने पर रिकवर |
 | Shelf Fault | हार्डवेयर | गंभीर | `netapp_health_shelf_alerts` को `severity=error` पर फ़िल्टर, `shelf` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP किसी डिस्क शेल्फ़ पर त्रुटि बताता है (पावर सप्लाई, मॉड्यूल, पाथ); ONTAP के उसे क्लियर करने पर रिकवर |
 | Node Fan Failed | हार्डवेयर | चेतावनी | `netapp_node_failed_fan`, `node` के अनुसार Max, पिछले 10 मिनट | > 0 ख़राब पंखे; ≤ 0 पर रिकवर |
 | Node Power Supply Failed | हार्डवेयर | गंभीर | `netapp_node_failed_power`, `node` के अनुसार Max, पिछले 10 मिनट | > 0 ख़राब पावर सप्लाई; ≤ 0 पर रिकवर |
-| Shelf Power Supply Failed | हार्डवेयर | गंभीर | `netapp_shelf_psu_status`, `shelf` के अनुसार Max, पिछले 10 मिनट | < 1 — किसी शेल्फ़ की पावर सप्लाई सामान्य नहीं है; ≥ 1 पर रिकवर |
-| Shelf Fan Failed | हार्डवेयर | चेतावनी | `netapp_shelf_fan_status`, `shelf` के अनुसार Max, पिछले 10 मिनट | < 1 — किसी शेल्फ़ का पंखा सामान्य नहीं है; ≥ 1 पर रिकवर |
+| Shelf Power Supply Failed | हार्डवेयर | गंभीर | `netapp_shelf_psu_status`, `shelf` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी शेल्फ़ की पावर सप्लाई सामान्य नहीं है; ≥ 1 पर रिकवर |
+| Shelf Fan Failed | हार्डवेयर | चेतावनी | `netapp_shelf_fan_status`, `shelf` के अनुसार Min, पिछले 10 मिनट | < 1 — किसी शेल्फ़ का पंखा सामान्य नहीं है; ≥ 1 पर रिकवर |
 | Ethernet Port Down | हार्डवेयर | चेतावनी | `netapp_health_network_ethernet_port_alerts`, `port` और `node` के अनुसार Max, पिछले 5 मिनट | > 0 — एक सक्षम Ethernet पोर्ट बंद है; उसका लिंक फिर से चालू होने पर रिकवर |
 | FC Port Link Failures | हार्डवेयर | चेतावनी | `netapp_fcp_link_failure`, `port` और `node` के अनुसार Max, पिछले 15 मिनट | > 0 — विंडो के दौरान किसी Fibre Channel पोर्ट का लिंक विफल हुआ; ≤ 0 पर रिकवर |
 | SnapMirror Behind Schedule | रेप्लिकेशन | चेतावनी | `netapp_snapmirror_lag_time` को `netapp_snapmirror_schedule_seconds` से भाग देकर, `destination_location` के अनुसार Max, पिछले 15 मिनट | > 1.5 — कोई संबंध अपने शेड्यूल के डेढ़ अंतराल से ज़्यादा पीछे है (घंटे भर वाले शेड्यूल पर 90 मिनट); ≤ 1.35 पर रिकवर |
 | SnapMirror Relationship Unhealthy | रेप्लिकेशन | गंभीर | `netapp_snapmirror_labels` को `healthy=false` पर फ़िल्टर, `destination_location` के अनुसार Max, पिछले 5 मिनट | > 0 — ONTAP संबंध को अस्वस्थ बताता है, कारण उसके `unhealthy_reason` लेबल में; ONTAP के उसे स्वस्थ बताने पर रिकवर |
 | SnapMirror Lag Above 1 Day | रेप्लिकेशन | चेतावनी | `netapp_snapmirror_lag_time`, `destination_location` के अनुसार Max, पिछले 15 मिनट | > 86400 s, उसका शेड्यूल जो भी हो; ≤ 77760 पर रिकवर |
-| Aggregate Offline | उपलब्धता | गंभीर | `netapp_aggr_new_status`, `aggr` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई एग्रीगेट ऑनलाइन नहीं है, इसलिए उसके किसी भी वॉल्यूम तक नहीं पहुँचा जा सकता; ≥ 1 पर रिकवर |
-| Volume Offline | उपलब्धता | चेतावनी | `netapp_volume_new_status`, `volume` और `svm` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई वॉल्यूम ऑनलाइन नहीं है; ≥ 1 पर रिकवर |
-| LUN Offline | उपलब्धता | गंभीर | `netapp_lun_new_status`, `lun`, `volume` और `svm` के अनुसार Max, पिछले 10 मिनट | < 1 — कोई LUN ऑनलाइन नहीं है, और उसके होस्ट वह डिस्क खो चुके हैं; ≥ 1 पर रिकवर |
+| Aggregate Offline | उपलब्धता | गंभीर | `netapp_aggr_new_status`, `aggr` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई एग्रीगेट ऑनलाइन नहीं है, इसलिए उसके किसी भी वॉल्यूम तक नहीं पहुँचा जा सकता; ≥ 1 पर रिकवर |
+| Volume Offline | उपलब्धता | चेतावनी | `netapp_volume_new_status`, `volume` और `svm` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई वॉल्यूम ऑनलाइन नहीं है; ≥ 1 पर रिकवर |
+| LUN Offline | उपलब्धता | गंभीर | `netapp_lun_new_status`, `lun`, `volume` और `svm` के अनुसार Min, पिछले 10 मिनट | < 1 — कोई LUN ऑनलाइन नहीं है, और उसके होस्ट वह डिस्क खो चुके हैं; ≥ 1 पर रिकवर |
 | SVM Stopped | उपलब्धता | चेतावनी | `netapp_svm_labels` को `state=stopped` और `type=data` पर फ़िल्टर, `svm` के अनुसार Max, पिछले 10 मिनट | > 0 — कोई डेटा SVM रुका हुआ है; फिर से चलने पर रिकवर। ONTAP जिन SVM को अपने लिए रखता है, उन पर कभी नज़र नहीं रखी जाती |
 
 ### PowerMax

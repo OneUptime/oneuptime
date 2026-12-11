@@ -212,7 +212,7 @@ A PowerStore's own alerts arrive as logs, so their templates are **Logs** monito
 | Template | Category | Severity | Watches | Fires when |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Availability | Critical | `netapp_cluster_new_status`, Count, past 10 minutes | No data for the whole window — the agent or Harvest stopped, or the cluster stopped answering Harvest; recovers when data arrives again |
-| Cluster Not Healthy | Array Health | Warning | `netapp_cluster_new_status`, Max, past 10 minutes | < 1 — ONTAP reports the cluster not healthy; recovers at ≥ 1 |
+| Cluster Not Healthy | Array Health | Warning | `netapp_cluster_new_status`, Min, past 10 minutes | < 1 — ONTAP reports the cluster not healthy; recovers at ≥ 1 |
 | System Health Alert | Array Health | Warning | `netapp_health_support_alerts`, Max per `name`, past 5 minutes | > 0 — ONTAP's system health monitor raised an alert (a missing path to a shelf, a node connectivity problem). One incident per alert; recovers when ONTAP clears it |
 | Emergency EMS Event | Array Health | Critical | `netapp_ems_events` filtered to `severity=emergency`, Max per `message`, past 1 hour, any reading | > 0 — ONTAP logged an emergency event. One incident per event; recovers when an hour passes without another |
 | Alert EMS Event | Array Health | Critical | `netapp_ems_events` filtered to `severity=alert`, Max per `message`, past 1 hour, any reading | > 0 — ONTAP logged an alert event (a fan failed); recovers when an hour passes without another |
@@ -225,22 +225,22 @@ A PowerStore's own alerts arrive as logs, so their templates are **Logs** monito
 | High Read Latency | Performance | Warning | `netapp_cluster_read_latency`, Avg, past 15 minutes | > 10000 µs (10 ms); recovers at ≤ 9000 |
 | High Write Latency | Performance | Warning | `netapp_cluster_write_latency`, Avg, past 15 minutes | > 10000 µs (10 ms); recovers at ≤ 9000 |
 | Volume Latency Above 20 ms | Performance | Warning | `netapp_volume_read_latency`, Avg per `volume` and `svm`, past 15 minutes | > 20000 µs; recovers at ≤ 18000 |
-| Node Not Healthy | Hardware | Critical | `netapp_node_new_status`, Max per `node`, past 10 minutes | < 1 — ONTAP reports the node not healthy; recovers at ≥ 1 |
+| Node Not Healthy | Hardware | Critical | `netapp_node_new_status`, Min per `node`, past 10 minutes | < 1 — ONTAP reports the node not healthy; recovers at ≥ 1 |
 | Takeover Not Possible | Hardware | Critical | `netapp_health_ha_alerts`, Max per `node`, past 5 minutes | > 0 — a node cannot take over its HA partner, so a failure would take that partner's storage offline; recovers when it can again |
 | Disk Failed | Hardware | Critical | `netapp_health_disk_alerts` filtered to `container_type=broken`, Max per `disk`, past 5 minutes | > 0 — a disk is broken; recovers when it is replaced |
 | Shelf Fault | Hardware | Critical | `netapp_health_shelf_alerts` filtered to `severity=error`, Max per `shelf`, past 5 minutes | > 0 — ONTAP reports an error on a disk shelf (a power supply, a module, a path); recovers when ONTAP clears it |
 | Node Fan Failed | Hardware | Warning | `netapp_node_failed_fan`, Max per `node`, past 10 minutes | > 0 failed fans; recovers at ≤ 0 |
 | Node Power Supply Failed | Hardware | Critical | `netapp_node_failed_power`, Max per `node`, past 10 minutes | > 0 failed power supplies; recovers at ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Critical | `netapp_shelf_psu_status`, Max per `shelf`, past 10 minutes | < 1 — a shelf's power supply is not normal; recovers at ≥ 1 |
-| Shelf Fan Failed | Hardware | Warning | `netapp_shelf_fan_status`, Max per `shelf`, past 10 minutes | < 1 — a shelf's fan is not normal; recovers at ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Critical | `netapp_shelf_psu_status`, Min per `shelf`, past 10 minutes | < 1 — a shelf's power supply is not normal; recovers at ≥ 1 |
+| Shelf Fan Failed | Hardware | Warning | `netapp_shelf_fan_status`, Min per `shelf`, past 10 minutes | < 1 — a shelf's fan is not normal; recovers at ≥ 1 |
 | Ethernet Port Down | Hardware | Warning | `netapp_health_network_ethernet_port_alerts`, Max per `port` and `node`, past 5 minutes | > 0 — an enabled Ethernet port is down; recovers when its link is up again |
 | FC Port Link Failures | Hardware | Warning | `netapp_fcp_link_failure`, Max per `port` and `node`, past 15 minutes | > 0 — a Fibre Channel port's link failed in the window; recovers at ≤ 0 |
 | SnapMirror Behind Schedule | Replication | Warning | `netapp_snapmirror_lag_time` over `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, past 15 minutes | > 1.5 — a relationship is more than one and a half schedule intervals behind (an hourly one, 90 minutes); recovers at ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replication | Critical | `netapp_snapmirror_labels` filtered to `healthy=false`, Max per `destination_location`, past 5 minutes | > 0 — ONTAP reports the relationship unhealthy, with why in its `unhealthy_reason` label; recovers when ONTAP reports it healthy |
 | SnapMirror Lag Above 1 Day | Replication | Warning | `netapp_snapmirror_lag_time`, Max per `destination_location`, past 15 minutes | > 86400 s, whatever its schedule; recovers at ≤ 77760 |
-| Aggregate Offline | Availability | Critical | `netapp_aggr_new_status`, Max per `aggr`, past 10 minutes | < 1 — an aggregate is not online, so none of its volumes can be reached; recovers at ≥ 1 |
-| Volume Offline | Availability | Warning | `netapp_volume_new_status`, Max per `volume` and `svm`, past 10 minutes | < 1 — a volume is not online; recovers at ≥ 1 |
-| LUN Offline | Availability | Critical | `netapp_lun_new_status`, Max per `lun`, `volume` and `svm`, past 10 minutes | < 1 — a LUN is not online, and its hosts have lost the disk; recovers at ≥ 1 |
+| Aggregate Offline | Availability | Critical | `netapp_aggr_new_status`, Min per `aggr`, past 10 minutes | < 1 — an aggregate is not online, so none of its volumes can be reached; recovers at ≥ 1 |
+| Volume Offline | Availability | Warning | `netapp_volume_new_status`, Min per `volume` and `svm`, past 10 minutes | < 1 — a volume is not online; recovers at ≥ 1 |
+| LUN Offline | Availability | Critical | `netapp_lun_new_status`, Min per `lun`, `volume` and `svm`, past 10 minutes | < 1 — a LUN is not online, and its hosts have lost the disk; recovers at ≥ 1 |
 | SVM Stopped | Availability | Warning | `netapp_svm_labels` filtered to `state=stopped` and `type=data`, Max per `svm`, past 10 minutes | > 0 — a data SVM is stopped; recovers when it runs again. The SVMs ONTAP keeps for itself are never watched |
 
 ### PowerMax

@@ -212,7 +212,7 @@ Les propres alertes d'un PowerStore arrivent sous forme de journaux, donc leurs 
 | Modèle | Catégorie | Gravité | Surveille | Déclenche quand |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Disponibilité | Critique | `netapp_cluster_new_status`, Count, 10 dernières minutes | Aucune donnée pendant toute la fenêtre — l'agent ou Harvest s'est arrêté, ou le cluster ne répond plus à Harvest ; se rétablit quand des données arrivent de nouveau |
-| Cluster Not Healthy | Santé de la baie | Avertissement | `netapp_cluster_new_status`, Max, 10 dernières minutes | < 1 — ONTAP signale le cluster comme non sain ; se rétablit à ≥ 1 |
+| Cluster Not Healthy | Santé de la baie | Avertissement | `netapp_cluster_new_status`, Min, 10 dernières minutes | < 1 — ONTAP signale le cluster comme non sain ; se rétablit à ≥ 1 |
 | System Health Alert | Santé de la baie | Avertissement | `netapp_health_support_alerts`, Max par `name`, 5 dernières minutes | > 0 — la surveillance de l'état du système d'ONTAP a levé une alerte (un chemin manquant vers un tiroir, un problème de connectivité d'un nœud). Un incident par alerte ; se rétablit quand ONTAP l'efface |
 | Emergency EMS Event | Santé de la baie | Critique | `netapp_ems_events` filtrée sur `severity=emergency`, Max par `message`, sur 1 heure, au moins un relevé | > 0 — ONTAP a journalisé un événement de niveau emergency. Un incident par événement ; se rétablit quand une heure s'écoule sans autre événement |
 | Alert EMS Event | Santé de la baie | Critique | `netapp_ems_events` filtrée sur `severity=alert`, Max par `message`, sur 1 heure, au moins un relevé | > 0 — ONTAP a journalisé un événement de niveau alert (un ventilateur en panne) ; se rétablit quand une heure s'écoule sans autre événement |
@@ -225,22 +225,22 @@ Les propres alertes d'un PowerStore arrivent sous forme de journaux, donc leurs 
 | High Read Latency | Performances | Avertissement | `netapp_cluster_read_latency`, Avg, 15 dernières minutes | > 10000 µs (10 ms) ; se rétablit à ≤ 9000 |
 | High Write Latency | Performances | Avertissement | `netapp_cluster_write_latency`, Avg, 15 dernières minutes | > 10000 µs (10 ms) ; se rétablit à ≤ 9000 |
 | Volume Latency Above 20 ms | Performances | Avertissement | `netapp_volume_read_latency`, Avg par `volume` et `svm`, 15 dernières minutes | > 20000 µs ; se rétablit à ≤ 18000 |
-| Node Not Healthy | Matériel | Critique | `netapp_node_new_status`, Max par `node`, 10 dernières minutes | < 1 — ONTAP signale le nœud comme non sain ; se rétablit à ≥ 1 |
+| Node Not Healthy | Matériel | Critique | `netapp_node_new_status`, Min par `node`, 10 dernières minutes | < 1 — ONTAP signale le nœud comme non sain ; se rétablit à ≥ 1 |
 | Takeover Not Possible | Matériel | Critique | `netapp_health_ha_alerts`, Max par `node`, 5 dernières minutes | > 0 — un nœud ne peut pas reprendre son partenaire HA : une panne mettrait donc le stockage de ce partenaire hors ligne ; se rétablit quand il le peut de nouveau |
 | Disk Failed | Matériel | Critique | `netapp_health_disk_alerts` filtrée sur `container_type=broken`, Max par `disk`, 5 dernières minutes | > 0 — un disque est défectueux ; se rétablit quand le disque est remplacé |
 | Shelf Fault | Matériel | Critique | `netapp_health_shelf_alerts` filtrée sur `severity=error`, Max par `shelf`, 5 dernières minutes | > 0 — ONTAP signale une erreur sur un tiroir disque (une alimentation, un module, un chemin) ; se rétablit quand ONTAP l'efface |
 | Node Fan Failed | Matériel | Avertissement | `netapp_node_failed_fan`, Max par `node`, 10 dernières minutes | > 0 ventilateurs en panne ; se rétablit à ≤ 0 |
 | Node Power Supply Failed | Matériel | Critique | `netapp_node_failed_power`, Max par `node`, 10 dernières minutes | > 0 alimentations en panne ; se rétablit à ≤ 0 |
-| Shelf Power Supply Failed | Matériel | Critique | `netapp_shelf_psu_status`, Max par `shelf`, 10 dernières minutes | < 1 — l'alimentation d'un tiroir n'est pas normale ; se rétablit à ≥ 1 |
-| Shelf Fan Failed | Matériel | Avertissement | `netapp_shelf_fan_status`, Max par `shelf`, 10 dernières minutes | < 1 — le ventilateur d'un tiroir n'est pas normal ; se rétablit à ≥ 1 |
+| Shelf Power Supply Failed | Matériel | Critique | `netapp_shelf_psu_status`, Min par `shelf`, 10 dernières minutes | < 1 — l'alimentation d'un tiroir n'est pas normale ; se rétablit à ≥ 1 |
+| Shelf Fan Failed | Matériel | Avertissement | `netapp_shelf_fan_status`, Min par `shelf`, 10 dernières minutes | < 1 — le ventilateur d'un tiroir n'est pas normal ; se rétablit à ≥ 1 |
 | Ethernet Port Down | Matériel | Avertissement | `netapp_health_network_ethernet_port_alerts`, Max par `port` et `node`, 5 dernières minutes | > 0 — un port Ethernet activé est hors service ; se rétablit quand sa liaison est de nouveau active |
 | FC Port Link Failures | Matériel | Avertissement | `netapp_fcp_link_failure`, Max par `port` et `node`, 15 dernières minutes | > 0 — la liaison d'un port Fibre Channel est tombée pendant la fenêtre ; se rétablit à ≤ 0 |
 | SnapMirror Behind Schedule | Réplication | Avertissement | `netapp_snapmirror_lag_time` divisé par `netapp_snapmirror_schedule_seconds`, Max par `destination_location`, 15 dernières minutes | > 1.5 — une relation a plus d'un intervalle et demi de planification de retard (pour une planification horaire, 90 minutes) ; se rétablit à ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Réplication | Critique | `netapp_snapmirror_labels` filtrée sur `healthy=false`, Max par `destination_location`, 5 dernières minutes | > 0 — ONTAP signale la relation comme défaillante, avec la raison dans son label `unhealthy_reason` ; se rétablit quand ONTAP la signale comme saine |
 | SnapMirror Lag Above 1 Day | Réplication | Avertissement | `netapp_snapmirror_lag_time`, Max par `destination_location`, 15 dernières minutes | > 86400 s, quelle que soit sa planification ; se rétablit à ≤ 77760 |
-| Aggregate Offline | Disponibilité | Critique | `netapp_aggr_new_status`, Max par `aggr`, 10 dernières minutes | < 1 — un agrégat n'est pas en ligne : aucun de ses volumes n'est donc joignable ; se rétablit à ≥ 1 |
-| Volume Offline | Disponibilité | Avertissement | `netapp_volume_new_status`, Max par `volume` et `svm`, 10 dernières minutes | < 1 — un volume n'est pas en ligne ; se rétablit à ≥ 1 |
-| LUN Offline | Disponibilité | Critique | `netapp_lun_new_status`, Max par `lun`, `volume` et `svm`, 10 dernières minutes | < 1 — une LUN n'est pas en ligne, et ses hôtes ont perdu le disque ; se rétablit à ≥ 1 |
+| Aggregate Offline | Disponibilité | Critique | `netapp_aggr_new_status`, Min par `aggr`, 10 dernières minutes | < 1 — un agrégat n'est pas en ligne : aucun de ses volumes n'est donc joignable ; se rétablit à ≥ 1 |
+| Volume Offline | Disponibilité | Avertissement | `netapp_volume_new_status`, Min par `volume` et `svm`, 10 dernières minutes | < 1 — un volume n'est pas en ligne ; se rétablit à ≥ 1 |
+| LUN Offline | Disponibilité | Critique | `netapp_lun_new_status`, Min par `lun`, `volume` et `svm`, 10 dernières minutes | < 1 — une LUN n'est pas en ligne, et ses hôtes ont perdu le disque ; se rétablit à ≥ 1 |
 | SVM Stopped | Disponibilité | Avertissement | `netapp_svm_labels` filtrée sur `state=stopped` et `type=data`, Max par `svm`, 10 dernières minutes | > 0 — un SVM de données est arrêté ; se rétablit quand il tourne de nouveau. Les SVM qu'ONTAP garde pour lui-même ne sont jamais surveillés |
 
 ### PowerMax

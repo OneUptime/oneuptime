@@ -212,7 +212,7 @@ De egne varslene til en PowerStore kommer som logger, så malene deres er monito
 | Mal | Kategori | Alvorlighetsgrad | Overvåker | Utløser når |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Tilgjengelighet | Kritisk | `netapp_cluster_new_status`, Count, siste 10 minutter | Ingen data i hele vinduet — agenten eller Harvest har stoppet, eller klyngen sluttet å svare Harvest; gjenoppretter når data kommer inn igjen |
-| Cluster Not Healthy | Arrayets helse | Advarsel | `netapp_cluster_new_status`, Max, siste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sunn; gjenoppretter ved ≥ 1 |
+| Cluster Not Healthy | Arrayets helse | Advarsel | `netapp_cluster_new_status`, Min, siste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sunn; gjenoppretter ved ≥ 1 |
 | System Health Alert | Arrayets helse | Advarsel | `netapp_health_support_alerts`, Max per `name`, siste 5 minutter | > 0 — ONTAPs systemhelsemonitor har utløst et varsel (en manglende sti til en diskhylle, et tilkoblingsproblem på en node). Én hendelse per varsel; gjenoppretter når ONTAP fjerner det |
 | Emergency EMS Event | Arrayets helse | Kritisk | `netapp_ems_events` filtrert til `severity=emergency`, Max per `message`, siste 1 time, én verdi er nok | > 0 — ONTAP har logget en hendelse av typen emergency. Én hendelse per EMS-hendelse; gjenoppretter når det går en time uten en ny |
 | Alert EMS Event | Arrayets helse | Kritisk | `netapp_ems_events` filtrert til `severity=alert`, Max per `message`, siste 1 time, én verdi er nok | > 0 — ONTAP har logget en hendelse av typen alert (en vifte har sviktet); gjenoppretter når det går en time uten en ny |
@@ -225,22 +225,22 @@ De egne varslene til en PowerStore kommer som logger, så malene deres er monito
 | High Read Latency | Ytelse | Advarsel | `netapp_cluster_read_latency`, Avg, siste 15 minutter | > 10000 µs (10 ms); gjenoppretter ved ≤ 9000 |
 | High Write Latency | Ytelse | Advarsel | `netapp_cluster_write_latency`, Avg, siste 15 minutter | > 10000 µs (10 ms); gjenoppretter ved ≤ 9000 |
 | Volume Latency Above 20 ms | Ytelse | Advarsel | `netapp_volume_read_latency`, Avg per `volume` og `svm`, siste 15 minutter | > 20000 µs; gjenoppretter ved ≤ 18000 |
-| Node Not Healthy | Maskinvare | Kritisk | `netapp_node_new_status`, Max per `node`, siste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sunn; gjenoppretter ved ≥ 1 |
+| Node Not Healthy | Maskinvare | Kritisk | `netapp_node_new_status`, Min per `node`, siste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sunn; gjenoppretter ved ≥ 1 |
 | Takeover Not Possible | Maskinvare | Kritisk | `netapp_health_ha_alerts`, Max per `node`, siste 5 minutter | > 0 — en node kan ikke overta HA-partneren sin, så en feil ville ta lagringen til partneren offline; gjenoppretter når den kan igjen |
 | Disk Failed | Maskinvare | Kritisk | `netapp_health_disk_alerts` filtrert til `container_type=broken`, Max per `disk`, siste 5 minutter | > 0 — en disk er defekt; gjenoppretter når den er byttet |
 | Shelf Fault | Maskinvare | Kritisk | `netapp_health_shelf_alerts` filtrert til `severity=error`, Max per `shelf`, siste 5 minutter | > 0 — ONTAP rapporterer en feil på en diskhylle (en strømforsyning, en modul, en sti); gjenoppretter når ONTAP fjerner den |
 | Node Fan Failed | Maskinvare | Advarsel | `netapp_node_failed_fan`, Max per `node`, siste 10 minutter | > 0 defekte vifter; gjenoppretter ved ≤ 0 |
 | Node Power Supply Failed | Maskinvare | Kritisk | `netapp_node_failed_power`, Max per `node`, siste 10 minutter | > 0 defekte strømforsyninger; gjenoppretter ved ≤ 0 |
-| Shelf Power Supply Failed | Maskinvare | Kritisk | `netapp_shelf_psu_status`, Max per `shelf`, siste 10 minutter | < 1 — strømforsyningen i en diskhylle er ikke normal; gjenoppretter ved ≥ 1 |
-| Shelf Fan Failed | Maskinvare | Advarsel | `netapp_shelf_fan_status`, Max per `shelf`, siste 10 minutter | < 1 — viften i en diskhylle er ikke normal; gjenoppretter ved ≥ 1 |
+| Shelf Power Supply Failed | Maskinvare | Kritisk | `netapp_shelf_psu_status`, Min per `shelf`, siste 10 minutter | < 1 — strømforsyningen i en diskhylle er ikke normal; gjenoppretter ved ≥ 1 |
+| Shelf Fan Failed | Maskinvare | Advarsel | `netapp_shelf_fan_status`, Min per `shelf`, siste 10 minutter | < 1 — viften i en diskhylle er ikke normal; gjenoppretter ved ≥ 1 |
 | Ethernet Port Down | Maskinvare | Advarsel | `netapp_health_network_ethernet_port_alerts`, Max per `port` og `node`, siste 5 minutter | > 0 — en aktivert Ethernet-port er nede; gjenoppretter når koblingen er oppe igjen |
 | FC Port Link Failures | Maskinvare | Advarsel | `netapp_fcp_link_failure`, Max per `port` og `node`, siste 15 minutter | > 0 — koblingen til en Fibre Channel-port sviktet i vinduet; gjenoppretter ved ≤ 0 |
 | SnapMirror Behind Schedule | Replikering | Advarsel | `netapp_snapmirror_lag_time` delt på `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, siste 15 minutter | > 1.5 — en relasjon ligger mer enn halvannet tidsplanintervall etter (med en tidsplan hver time, 90 minutter); gjenoppretter ved ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikering | Kritisk | `netapp_snapmirror_labels` filtrert til `healthy=false`, Max per `destination_location`, siste 5 minutter | > 0 — ONTAP rapporterer relasjonen som usunn, med årsaken i etiketten `unhealthy_reason`; gjenoppretter når ONTAP rapporterer den som sunn |
 | SnapMirror Lag Above 1 Day | Replikering | Advarsel | `netapp_snapmirror_lag_time`, Max per `destination_location`, siste 15 minutter | > 86400 s, uansett tidsplan; gjenoppretter ved ≤ 77760 |
-| Aggregate Offline | Tilgjengelighet | Kritisk | `netapp_aggr_new_status`, Max per `aggr`, siste 10 minutter | < 1 — et aggregat er ikke online, så ingen av volumene på det kan nås; gjenoppretter ved ≥ 1 |
-| Volume Offline | Tilgjengelighet | Advarsel | `netapp_volume_new_status`, Max per `volume` og `svm`, siste 10 minutter | < 1 — et volum er ikke online; gjenoppretter ved ≥ 1 |
-| LUN Offline | Tilgjengelighet | Kritisk | `netapp_lun_new_status`, Max per `lun`, `volume` og `svm`, siste 10 minutter | < 1 — en LUN er ikke online, og vertene har mistet disken; gjenoppretter ved ≥ 1 |
+| Aggregate Offline | Tilgjengelighet | Kritisk | `netapp_aggr_new_status`, Min per `aggr`, siste 10 minutter | < 1 — et aggregat er ikke online, så ingen av volumene på det kan nås; gjenoppretter ved ≥ 1 |
+| Volume Offline | Tilgjengelighet | Advarsel | `netapp_volume_new_status`, Min per `volume` og `svm`, siste 10 minutter | < 1 — et volum er ikke online; gjenoppretter ved ≥ 1 |
+| LUN Offline | Tilgjengelighet | Kritisk | `netapp_lun_new_status`, Min per `lun`, `volume` og `svm`, siste 10 minutter | < 1 — en LUN er ikke online, og vertene har mistet disken; gjenoppretter ved ≥ 1 |
 | SVM Stopped | Tilgjengelighet | Advarsel | `netapp_svm_labels` filtrert til `state=stopped` og `type=data`, Max per `svm`, siste 10 minutter | > 0 — en data-SVM er stoppet; gjenoppretter når den kjører igjen. SVM-ene ONTAP beholder for seg selv, overvåkes aldri |
 
 ### PowerMax
