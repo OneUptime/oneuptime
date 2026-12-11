@@ -352,15 +352,13 @@ export default class MetricMonitorCriteria {
 
     /*
      * The data points this criteria compares - its query's or formula's -
-     * in every series. Only "All Values" judges a window's coverage, and
-     * only it and a forecast judge whether a series' data is fresh.
+     * in every series. "All Values" judges a window's full coverage,
+     * "Average" rejects stale series that stopped reporting, and forecasts
+     * stop once data stops coming: all three judge whether a series' data
+     * is fresh.
      */
     const comparedSamplesOfEverySeries: Array<Array<AggregateModel>> | null =
-      window &&
-      (MetricMonitorCriteria.isAllValues(input.criteriaFilter) ||
-        CriteriaFilterUtil.isForecastFilterType(
-          input.criteriaFilter.filterType,
-        ))
+      window && MetricMonitorCriteria.judgesFreshness(input.criteriaFilter)
         ? MetricMonitorCriteria.getSamplesOfEverySeries({
             metricAlias:
               input.criteriaFilter.metricMonitorOptions?.metricAlias || "",
@@ -612,15 +610,30 @@ export default class MetricMonitorCriteria {
     );
   }
 
+  private static isAverage(criteriaFilter: CriteriaFilter): boolean {
+    return (
+      (criteriaFilter.evaluateOverTimeOptions?.evaluateOverTimeType ||
+        criteriaFilter.metricMonitorOptions?.metricAggregationType) ===
+      EvaluateOverTimeType.Average
+    );
+  }
+
   /*
    * Whether a criteria judges whether a series' data is fresh: "All Values"
-   * (it must cover the window) and the forecasts (they stop once data stops
+   * (it must cover the window), "Average" (a series that stopped reporting
+   * must not fire minutes later as its older healthy buckets age off the
+   * window's trailing edge), and the forecasts (they stop once data stops
    * coming). Only these read when a series' data arrived, so the worker reads
    * arrivals only for a step that has one of them.
    */
   public static judgesFreshness(criteriaFilter: CriteriaFilter): boolean {
+    if (MetricMonitorCriteria.isDataPresenceFilter(criteriaFilter.filterType)) {
+      return false;
+    }
+
     return (
       MetricMonitorCriteria.isAllValues(criteriaFilter) ||
+      MetricMonitorCriteria.isAverage(criteriaFilter) ||
       CriteriaFilterUtil.isForecastFilterType(criteriaFilter.filterType)
     );
   }
@@ -1078,10 +1091,27 @@ export default class MetricMonitorCriteria {
      * If No Data keeps its documented meaning - a window with no data
      * points at all - so a window with some does not reach it.
      */
+    /*
+     * "All Values" must cover the whole window (StartsLate, Hole, Stale).
+     * "Average" does NOT require full coverage — a brand-new series or one
+     * with an earlier gap is averaged over what arrived — but it DOES reject
+     * a series whose data went stale (stopped reporting). Otherwise, when a
+     * pod or ephemeral resource stops reporting right after a brief bad
+     * sample, its earlier healthy buckets age off the left edge of the
+     * rolling window minutes later and the remaining stale sample(s) drag
+     * the average across the threshold long after the resource was deleted.
+     */
+    const isAllValuesFilter: boolean = MetricMonitorCriteria.isAllValues(
+      input.criteriaFilter,
+    );
+    const isAverageFilter: boolean = MetricMonitorCriteria.isAverage(
+      input.criteriaFilter,
+    );
+
     if (
       input.window &&
       samples.length > 0 &&
-      MetricMonitorCriteria.isAllValues(input.criteriaFilter)
+      (isAllValuesFilter || isAverageFilter)
     ) {
       const coverage: MetricWindowCoverageResult = MetricWindowCoverage.judge({
         window: input.window,
@@ -1104,8 +1134,14 @@ export default class MetricMonitorCriteria {
         metricContext.dataLagMs = coverage.lagMs!;
       }
 
+      const rawShortfall: WindowCoverageShortfall | null = isAllValuesFilter
+        ? coverage.shortfall
+        : coverage.shortfall === WindowCoverageShortfall.Stale
+          ? WindowCoverageShortfall.Stale
+          : null;
+
       const shortfall: MetricWindowShortfall | null =
-        MetricMonitorCriteria.toWindowShortfall(coverage.shortfall);
+        MetricMonitorCriteria.toWindowShortfall(rawShortfall);
 
       if (
         shortfall &&

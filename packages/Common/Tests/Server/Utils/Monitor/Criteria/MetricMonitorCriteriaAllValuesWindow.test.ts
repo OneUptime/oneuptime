@@ -1057,3 +1057,111 @@ test("the filter targets the replica_shortfall formula", () => {
     "replica_shortfall",
   );
 });
+
+describe("Average rejects stale series whose data stopped reporting", () => {
+  const averageFilter: CriteriaFilter = withAggregation(
+    EvaluateOverTimeType.Average,
+  );
+
+  test("a series that stopped reporting 14 minutes ago does not fire as healthy buckets age off", async () => {
+    /*
+     * Reproduces a deleted pod whose final sample 14 minutes ago had a bad
+     * reading while the rest of the cluster kept reporting every minute.
+     * Earlier healthy buckets have rolled off the left edge of the 15-minute
+     * window, leaving only the single stale sample at 12:01.
+     */
+    const evaluations: Array<MetricSeriesEvaluationResult> = await evaluate({
+      breakdown: [
+        // Healthy sibling reporting every minute establishes the 1m cadence.
+        series("checkout", minutes(0, 15, 2, 2)),
+        // Deleted pod: last sample at 12:01 (14.5 minutes before 12:15:30).
+        series("deleted-pod", minutes(1, 1, 2, 1)),
+      ],
+      criteriaFilter: averageFilter,
+    });
+
+    expect(fired(evaluations)).toEqual([]);
+    expect(evaluations[1]!.rootCause).toBeNull();
+    expect(evaluations[1]!.context.windowWait?.shortfall).toBe("Stale");
+  });
+
+  test("a series with healthy buckets rolling off minute by minute never fires after it stops reporting", async () => {
+    /*
+     * Pod ran healthy (shortfall = 0) from 12:00 to 12:19, hit shortfall = 1
+     * at 12:20, and was deleted immediately after. Evaluated every minute from
+     * 12:21 to 12:36 against a majority-of-window threshold (Average > 0.5):
+     * while still fresh at 12:21-12:22 the average is ~0.07 (<= 0.5), and once
+     * earlier healthy buckets roll off leaving only the single 1 (average 1.0)
+     * the series is stale and must not fire.
+     */
+    const majorityAverageFilter: CriteriaFilter = {
+      ...averageFilter,
+      value: 0.5,
+    };
+    const podData: Array<Minute> = [
+      ...minutes(0, 19, 2, 2),
+      { minute: 20, desired: 2, available: 1 },
+    ];
+
+    for (let checkMinute: number = 21; checkMinute <= 36; checkMinute++) {
+      const checkAt: Date = new Date(bucket(checkMinute).getTime() + 30_000);
+      const window: InBetween<Date> = RollingTimeUtil.convertToStartAndEndDate(
+        RollingTime.Past15Minutes,
+        checkAt,
+      );
+      const startMs: number = (window.startValue as Date).getTime();
+      const endMs: number = (window.endValue as Date).getTime();
+      const inWindow: Array<Minute> = podData.filter((m: Minute): boolean => {
+        const ms: number = bucket(m.minute).getTime();
+        return ms >= startMs && ms <= endMs;
+      });
+
+      const evaluations: Array<MetricSeriesEvaluationResult> = await evaluate({
+        breakdown: [
+          series(
+            "healthy-sibling",
+            minutes(checkMinute - 15, checkMinute, 2, 2),
+          ),
+          series("deleted-pod", inWindow),
+        ],
+        criteriaFilter: majorityAverageFilter,
+        window,
+      });
+
+      expect({
+        checkMinute,
+        fired: fired(evaluations),
+      }).toEqual({ checkMinute, fired: [] });
+    }
+  });
+
+  test("a brand-new series (StartsLate) or one with an earlier gap (Hole) still fires immediately on Average", async () => {
+    const newPod: MetricSeriesResult = shortSince("new-pod", 14);
+    const gappyPod: MetricSeriesResult = series("gappy-pod", [
+      ...minutes(0, 5, 2, 1),
+      ...minutes(10, 15, 2, 1),
+    ]);
+
+    const evaluations: Array<MetricSeriesEvaluationResult> = await evaluate({
+      breakdown: [series("checkout", minutes(0, 15, 2, 2)), newPod, gappyPod],
+      criteriaFilter: averageFilter,
+    });
+
+    expect(fired(evaluations)).toEqual(["new-pod", "gappy-pod"]);
+  });
+
+  test("an already-open alert (isInEffect) is not prematurely cleared by stale data", async () => {
+    const evaluations: Array<MetricSeriesEvaluationResult> = await evaluate({
+      breakdown: [
+        series("checkout", minutes(0, 15, 2, 2)),
+        series("api", minutes(0, 11, 2, 1)),
+      ],
+      criteriaFilter: averageFilter,
+      isInEffect: async (fingerprint: string | undefined): Promise<boolean> => {
+        return fingerprint === fingerprintOf("api");
+      },
+    });
+
+    expect(fired(evaluations)).toEqual(["api"]);
+  });
+});

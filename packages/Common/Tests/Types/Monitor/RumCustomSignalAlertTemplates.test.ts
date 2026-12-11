@@ -18,6 +18,7 @@ import {
   CriteriaFilter,
   EvaluateOverTimeType,
   FilterType,
+  NoDataPolicy,
 } from "../../../Types/Monitor/CriteriaFilter";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
@@ -254,6 +255,9 @@ describe("the monitor an alert on a signal creates", () => {
     expect(recovery?.value).toBe(RUM_CUSTOM_SIGNAL_SESSIONS_THRESHOLD);
     expect(recovery?.metricMonitorOptions?.metricAggregationType).toBe(
       EvaluateOverTimeType.Sum,
+    );
+    expect(recovery?.metricMonitorOptions?.onNoDataPolicy).toBe(
+      NoDataPolicy.TreatAsZero,
     );
 
     expect(instances[0]?.data?.incidents[0]?.title).toBe(

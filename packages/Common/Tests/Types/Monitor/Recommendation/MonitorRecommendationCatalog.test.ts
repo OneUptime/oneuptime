@@ -17,6 +17,7 @@ import { getAllDockerSwarmAlertTemplates } from "../../../../Types/Monitor/Docke
 import {
   getAllHostAlertTemplates,
   getAndroidHostAlertTemplates,
+  getBareMetalHostAlertTemplates,
 } from "../../../../Types/Monitor/HostAlertTemplates";
 import { getAllIoTAlertTemplates } from "../../../../Types/Monitor/IotAlertTemplates";
 import { getAllKubernetesAlertTemplates } from "../../../../Types/Monitor/KubernetesAlertTemplates";
@@ -182,9 +183,11 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
   {
     resourceType: MonitorRecommendationResourceType.Host,
     monitorTypes: [MonitorType.Host],
-    // An Android device's own are offered to a host whose OS is Android alone (#9802).
+    // Android and bare-metal Redfish BMC templates are offered to matching hosts alone.
     templateCount:
-      getAllHostAlertTemplates().length + getAndroidHostAlertTemplates().length,
+      getAllHostAlertTemplates().length +
+      getAndroidHostAlertTemplates().length +
+      getBareMetalHostAlertTemplates().length,
     contextFreeTemplateCount: getAllHostAlertTemplates().length,
     identifierFieldName: "hostIdentifier",
   },
@@ -1904,5 +1907,37 @@ describe("an OpenStack cloud's recommendations", () => {
         return recommendation.templateId;
       }),
     ).toContain("openstack-stack-failed");
+  });
+});
+
+describe("a bare-metal Redfish BMC host's recommendations", () => {
+  test("offers Stopped Reporting and the four Redfish BMC hardware templates", () => {
+    const recommendations: Array<MonitorRecommendation> =
+      MonitorRecommendationCatalog.getRecommendations(
+        MonitorRecommendationResourceType.Host,
+        { hostIsBareMetalBmc: true },
+      );
+
+    expect(
+      recommendations.map((recommendation: MonitorRecommendation): string => {
+        return recommendation.templateId;
+      }),
+    ).toEqual([
+      "host-stopped-reporting",
+      ...getBareMetalHostAlertTemplates().map((template: { id: string }) => {
+        return template.id;
+      }),
+    ]);
+
+    for (const template of getBareMetalHostAlertTemplates()) {
+      expect(
+        MonitorRecommendationCatalog.getRecommendationById(
+          buildRecommendationId(
+            MonitorRecommendationResourceType.Host,
+            template.id,
+          ),
+        ),
+      ).toBeDefined();
+    }
   });
 });
