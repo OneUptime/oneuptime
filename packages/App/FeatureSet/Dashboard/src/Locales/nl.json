@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}} mislukt: {{details}}",
   "{{count}} invalid lines": "{{count}} ongeldige regels",
   "{{count}} invalid lines_one": "{{count}} ongeldige regel",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "Vervolgupdates in een thread plaatsen",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Houd updates van elk item als reacties onder het eerste bericht in bestaande kanalen, in plaats van ze los in het kanaal te plaatsen.",
+  "Also show key updates in the channel": "Belangrijke updates ook in het kanaal tonen",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Toon belangrijke updates en piketalarmen ook in de kanaalfeed, terwijl ze in de thread blijven.",
+  "Follow-up updates posted in a thread": "Vervolgupdates in een thread geplaatst",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Vervolgupdates in een thread geplaatst, met belangrijke updates in het kanaal"
 }

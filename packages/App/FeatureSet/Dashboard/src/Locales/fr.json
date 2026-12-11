@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}} échoués : {{details}}",
   "{{count}} invalid lines": "{{count}} lignes invalides",
   "{{count}} invalid lines_one": "{{count}} ligne invalide",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "Publier les mises à jour suivantes dans un fil",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Regrouper les mises à jour de chaque élément en réponses sous son premier message dans les canaux existants, au lieu de les publier séparément dans le canal.",
+  "Also show key updates in the channel": "Afficher aussi les mises à jour clés dans le canal",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Relayer aussi les mises à jour clés et les alertes d'astreinte dans le fil principal du canal tout en les gardant dans le fil de discussion.",
+  "Follow-up updates posted in a thread": "Mises à jour suivantes publiées dans un fil",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Mises à jour suivantes publiées dans un fil, avec les mises à jour clés affichées dans le canal"
 }

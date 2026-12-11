@@ -4,6 +4,7 @@ import NotificationRuleUpdates, {
   NotificationRuleUpdatesChoice,
   StoredRuleUpdates,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -96,6 +97,30 @@ export const MENTION_WHO_IS_ON_CALL_DESCRIPTION: string = translationKey(
 export const MENTION_WHO_IS_ON_CALL_SUMMARY: string = translationKey(
   "Mentions the person who comes on call",
 );
+
+/*
+ * Existing-channel threading switches under the answers (issue #12997):
+ * offered for lifecycle records when the rule posts to existing channels.
+ */
+export const POST_UPDATES_IN_THREAD_TITLE: string = translationKey(
+  "Post follow-up updates in a thread",
+);
+export const POST_UPDATES_IN_THREAD_DESCRIPTION: string = translationKey(
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.",
+);
+export const BROADCAST_KEY_UPDATES_TITLE: string = translationKey(
+  "Also show key updates in the channel",
+);
+export const BROADCAST_KEY_UPDATES_DESCRIPTION: string = translationKey(
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.",
+);
+export const POST_UPDATES_IN_THREAD_SUMMARY: string = translationKey(
+  "Follow-up updates posted in a thread",
+);
+export const POST_UPDATES_IN_THREAD_WITH_BROADCAST_SUMMARY: string =
+  translationKey(
+    "Follow-up updates posted in a thread, with key updates shown in the channel",
+  );
 
 // The three answers.
 export const EVERY_UPDATE_TITLE: string = translationKey("Every update");
@@ -596,6 +621,11 @@ export interface UpdatesSummary {
    * #7968): "Mentions the person who comes on call". None for every other.
    */
   mention: string | undefined;
+  /*
+   * An existing-channel rule that posts follow-up updates as thread replies
+   * under the record's first message (issue #12997). None for every other.
+   */
+  thread: string | undefined;
 }
 
 /*
@@ -614,8 +644,11 @@ export interface UpdatesSummary {
  *   Mentions the person who comes on call     (issue #7968)
  */
 export function getUpdatesSummary(data: {
-  rule: StoredRuleUpdates;
+  rule: StoredRuleUpdates & {
+    shouldPostToExistingChannel?: boolean | undefined;
+  };
   eventType: UpdatesEventType;
+  workspaceType?: WorkspaceType | undefined;
   translator: Translator;
 }): UpdatesSummary {
   // In the reader's language, or the English when it has no words for it.
@@ -636,8 +669,34 @@ export function getUpdatesSummary(data: {
       ? tx(MENTION_WHO_IS_ON_CALL_SUMMARY)
       : undefined;
 
+  const isThreaded: boolean =
+    NotificationRuleUpdates.canPostUpdatesInThread(data.eventType) &&
+    NotificationRuleUpdates.isPostingUpdatesInThread(data.rule) &&
+    data.rule?.shouldPostToExistingChannel === true;
+
+  const isBroadcasting: boolean =
+    isThreaded &&
+    NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+      eventType: data.eventType,
+      workspaceType: data.workspaceType,
+    }) &&
+    NotificationRuleUpdates.isBroadcastingKeyUpdatesInChannel(data.rule);
+
+  const thread: string | undefined = isThreaded
+    ? tx(
+        isBroadcasting
+          ? POST_UPDATES_IN_THREAD_WITH_BROADCAST_SUMMARY
+          : POST_UPDATES_IN_THREAD_SUMMARY,
+      )
+    : undefined;
+
   if (choice === NotificationRuleUpdatesChoice.EveryUpdate) {
-    return { title: tx(EVERY_UPDATE_TITLE), updates: [], mention: mention };
+    return {
+      title: tx(EVERY_UPDATE_TITLE),
+      updates: [],
+      mention: mention,
+      thread: thread,
+    };
   }
 
   const posted: Array<NotificationRuleUpdateKind> =
@@ -651,6 +710,7 @@ export function getUpdatesSummary(data: {
       title: tx(UPDATES_COPY[data.eventType].nothingChosenTitle),
       updates: [],
       mention: undefined,
+      thread: thread,
     };
   }
 
@@ -672,5 +732,6 @@ export function getUpdatesSummary(data: {
         : undefined,
     updates: names,
     mention: mention,
+    thread: thread,
   };
 }

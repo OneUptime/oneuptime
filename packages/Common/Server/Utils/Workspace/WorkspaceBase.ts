@@ -32,6 +32,17 @@ import type { WorkspacePostRefusal } from "./WorkspacePostRefusal";
 export interface WorkspaceThread {
   channel: WorkspaceChannel;
   threadId: string;
+  /*
+   * When a long post was split into several messages, the first chunk's
+   * message ID (so threaded replies attach under the start of the post
+   * rather than the last chunk). Undefined for single-message posts.
+   */
+  firstThreadId?: string | undefined;
+  /*
+   * True when a threaded reply was refused because its parent thread root
+   * was deleted and the provider fell back to posting it top-level.
+   */
+  fellBackFromDeletedThread?: boolean | undefined;
 }
 
 export interface WorkspaceSendMessageResponse {
@@ -99,6 +110,12 @@ export interface WorkspaceMessageLocation {
    * used (MicrosoftTeamsServiceUrl).
    */
   serviceUrl?: string | undefined;
+  /*
+   * Microsoft Teams only: when editing or deleting a reply inside a channel
+   * thread (such as a threaded on-call policy run), the thread root's
+   * message ID so Bot Framework addresses `<channelId>;messageid=<rootId>`.
+   */
+  parentMessageId?: string | undefined;
 }
 
 /*
@@ -298,6 +315,10 @@ export default class WorkspaceBase {
     blocks: Array<JSONObject>;
     // What a notification or a screen reader shows of the message.
     text?: string | undefined;
+    // Thread root message ID to post as a reply under.
+    replyToMessageId?: string | undefined;
+    // Slack only: also mirror the thread reply into the channel feed.
+    replyBroadcast?: boolean | undefined;
   }): Promise<WorkspaceThread> {
     throw new NotImplementedException();
   }

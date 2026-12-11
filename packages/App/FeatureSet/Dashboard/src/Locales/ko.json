@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}}개 실패: {{details}}",
   "{{count}} invalid lines": "잘못된 줄 {{count}}개",
   "{{count}} invalid lines_one": "잘못된 줄 {{count}}개",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "후속 업데이트를 스레드에 게시",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "기존 채널에서 각 항목의 업데이트를 채널에 별도로 올리지 않고 첫 메시지의 답글 스레드로 모아 게시합니다.",
+  "Also show key updates in the channel": "주요 업데이트는 채널에도 표시",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "주요 업데이트와 온콜 알람을 스레드에 유지하면서 채널 피드에도 함께 표시합니다.",
+  "Follow-up updates posted in a thread": "후속 업데이트를 스레드에 게시",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "후속 업데이트를 스레드에 게시하고 주요 업데이트는 채널에도 표시"
 }

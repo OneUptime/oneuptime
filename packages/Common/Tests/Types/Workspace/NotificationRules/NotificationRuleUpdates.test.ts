@@ -1,4 +1,5 @@
 import NotificationRuleEventType from "../../../../Types/Workspace/NotificationRules/EventType";
+import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import NotificationRuleUpdates, {
   ALWAYS_POSTED_UPDATE_KINDS,
   NotificationRuleUpdateKind,
@@ -7,7 +8,6 @@ import NotificationRuleUpdates, {
   RuleWithUpdates,
 } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import NotificationRuleWorkspaceChannel from "../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
-import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -1702,6 +1702,257 @@ describe("an on-call rule that mentions the person who comes on call", () => {
           updateKinds: [OnCallNow],
         }),
       ).toBe(true);
+    });
+  });
+
+  describe("threaded updates in existing channels (#12997)", () => {
+    const THREADABLE: Array<NotificationRuleEventType> = [
+      NotificationRuleEventType.Incident,
+      NotificationRuleEventType.Alert,
+      NotificationRuleEventType.IncidentEpisode,
+      NotificationRuleEventType.AlertEpisode,
+      NotificationRuleEventType.ScheduledMaintenance,
+    ];
+
+    const NOT_THREADABLE: Array<NotificationRuleEventType | undefined> = [
+      NotificationRuleEventType.Monitor,
+      NotificationRuleEventType.OnCallDutyPolicy,
+      NotificationRuleEventType.SecurityCase,
+      NotificationRuleEventType.SecurityHunt,
+      NotificationRuleEventType.ServiceLevelObjective,
+      undefined,
+    ];
+
+    test("canPostUpdatesInThread allows only lifecycle record types with a Created card", () => {
+      for (const eventType of THREADABLE) {
+        expect(NotificationRuleUpdates.canPostUpdatesInThread(eventType)).toBe(
+          true,
+        );
+      }
+
+      for (const eventType of NOT_THREADABLE) {
+        expect(NotificationRuleUpdates.canPostUpdatesInThread(eventType)).toBe(
+          false,
+        );
+      }
+    });
+
+    test("canBroadcastKeyUpdatesInChannel is Slack-only for threadable record types", () => {
+      for (const eventType of THREADABLE) {
+        expect(
+          NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+            eventType: eventType,
+            workspaceType: WorkspaceType.Slack,
+          }),
+        ).toBe(true);
+        expect(
+          NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+            eventType: eventType,
+            workspaceType: WorkspaceType.Mattermost,
+          }),
+        ).toBe(false);
+        expect(
+          NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+            eventType: eventType,
+            workspaceType: WorkspaceType.MicrosoftTeams,
+          }),
+        ).toBe(false);
+        expect(
+          NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+            eventType: eventType,
+            workspaceType: WorkspaceType.Matrix,
+          }),
+        ).toBe(false);
+      }
+
+      expect(
+        NotificationRuleUpdates.canBroadcastKeyUpdatesInChannel({
+          eventType: NotificationRuleEventType.OnCallDutyPolicy,
+          workspaceType: WorkspaceType.Slack,
+        }),
+      ).toBe(false);
+    });
+
+    test("isPostingUpdatesInThread and isBroadcastingKeyUpdatesInChannel require strict true", () => {
+      expect(NotificationRuleUpdates.isPostingUpdatesInThread(undefined)).toBe(
+        false,
+      );
+      expect(NotificationRuleUpdates.isPostingUpdatesInThread({})).toBe(false);
+      expect(
+        NotificationRuleUpdates.isPostingUpdatesInThread({
+          shouldPostUpdatesInThread: true,
+        }),
+      ).toBe(true);
+
+      // Broadcast is inactive unless threading is also enabled.
+      expect(
+        NotificationRuleUpdates.isBroadcastingKeyUpdatesInChannel({
+          shouldBroadcastKeyUpdatesInChannel: true,
+        }),
+      ).toBe(false);
+      expect(
+        NotificationRuleUpdates.isBroadcastingKeyUpdatesInChannel({
+          shouldPostUpdatesInThread: true,
+          shouldBroadcastKeyUpdatesInChannel: false,
+        }),
+      ).toBe(false);
+      expect(
+        NotificationRuleUpdates.isBroadcastingKeyUpdatesInChannel({
+          shouldPostUpdatesInThread: true,
+          shouldBroadcastKeyUpdatesInChannel: true,
+        }),
+      ).toBe(true);
+    });
+
+    test("shouldBroadcastUpdate matches key updates, video calls, and explicit alarms", () => {
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+        }),
+      ).toBe(true);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.SeverityChanges],
+        }),
+      ).toBe(true);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.PublicNotes],
+        }),
+      ).toBe(true);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.Postmortem],
+        }),
+      ).toBe(true);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.VideoCallStarted],
+        }),
+      ).toBe(true);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.Paging],
+          broadcastInThread: true,
+        }),
+      ).toBe(true);
+
+      // Routine updates stay quietly in the thread.
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.PrivateNotes],
+        }),
+      ).toBe(false);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.Owners],
+        }),
+      ).toBe(false);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.Paging],
+        }),
+      ).toBe(false);
+      expect(
+        NotificationRuleUpdates.shouldBroadcastUpdate({
+          eventType: NotificationRuleEventType.Incident,
+          updateKinds: [NotificationRuleUpdateKind.Edits],
+        }),
+      ).toBe(false);
+    });
+
+    test("withPostUpdatesInThread clears both thread flags when turned off", () => {
+      const enabled: RuleWithUpdates =
+        NotificationRuleUpdates.withBroadcastKeyUpdatesInChannel({
+          rule: NotificationRuleUpdates.withPostUpdatesInThread({
+            rule: { updatesToPost: [NotificationRuleUpdateKind.PublicNotes] },
+            isOn: true,
+          }),
+          isOn: true,
+        });
+
+      expect(enabled).toEqual({
+        updatesToPost: [NotificationRuleUpdateKind.PublicNotes],
+        shouldPostUpdatesInThread: true,
+        shouldBroadcastKeyUpdatesInChannel: true,
+      });
+
+      const disabled: RuleWithUpdates =
+        NotificationRuleUpdates.withPostUpdatesInThread({
+          rule: enabled,
+          isOn: false,
+        });
+
+      expect(disabled).toEqual({
+        updatesToPost: [NotificationRuleUpdateKind.PublicNotes],
+      });
+      expect("shouldPostUpdatesInThread" in disabled).toBe(false);
+      expect("shouldBroadcastKeyUpdatesInChannel" in disabled).toBe(false);
+    });
+
+    test("getThreadUpdatesValidationError and getBroadcastKeyUpdatesValidationError enforce types and workspace", () => {
+      expect(
+        NotificationRuleUpdates.getThreadUpdatesValidationError({
+          eventType: NotificationRuleEventType.Incident,
+          shouldPostUpdatesInThread: true,
+        }),
+      ).toBeNull();
+      expect(
+        NotificationRuleUpdates.getThreadUpdatesValidationError({
+          eventType: NotificationRuleEventType.Monitor,
+          shouldPostUpdatesInThread: false,
+        }),
+      ).toBeNull();
+      expect(
+        NotificationRuleUpdates.getThreadUpdatesValidationError({
+          eventType: NotificationRuleEventType.Monitor,
+          shouldPostUpdatesInThread: true,
+        }),
+      ).toContain("cannot post updates in a thread");
+      expect(
+        NotificationRuleUpdates.getThreadUpdatesValidationError({
+          eventType: NotificationRuleEventType.Incident,
+          shouldPostUpdatesInThread: "yes",
+        }),
+      ).toContain("true or false");
+
+      expect(
+        NotificationRuleUpdates.getBroadcastKeyUpdatesValidationError({
+          eventType: NotificationRuleEventType.Incident,
+          workspaceType: WorkspaceType.Slack,
+          shouldBroadcastKeyUpdatesInChannel: true,
+        }),
+      ).toBeNull();
+      expect(
+        NotificationRuleUpdates.getBroadcastKeyUpdatesValidationError({
+          eventType: NotificationRuleEventType.Incident,
+          workspaceType: WorkspaceType.Mattermost,
+          shouldBroadcastKeyUpdatesInChannel: true,
+        }),
+      ).toContain("cannot mirror thread replies");
+      expect(
+        NotificationRuleUpdates.getBroadcastKeyUpdatesValidationError({
+          eventType: NotificationRuleEventType.OnCallDutyPolicy,
+          workspaceType: WorkspaceType.Slack,
+          shouldBroadcastKeyUpdatesInChannel: true,
+        }),
+      ).toContain("cannot broadcast threaded updates");
+      expect(
+        NotificationRuleUpdates.getBroadcastKeyUpdatesValidationError({
+          eventType: NotificationRuleEventType.Incident,
+          workspaceType: WorkspaceType.Slack,
+          shouldBroadcastKeyUpdatesInChannel: 1,
+        }),
+      ).toContain("true or false");
     });
   });
 });

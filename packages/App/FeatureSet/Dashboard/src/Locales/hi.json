@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}} विफल: {{details}}",
   "{{count}} invalid lines": "{{count}} अमान्य पंक्तियां",
   "{{count}} invalid lines_one": "{{count}} अमान्य पंक्ति",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "फ़ॉलो-अप अपडेट को थ्रेड में पोस्ट करें",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "मौजूदा चैनलों में प्रत्येक रिकॉर्ड के अपडेट को चैनल में अलग से पोस्ट करने के बजाय उसके पहले संदेश के नीचे उत्तर के रूप में रखें।",
+  "Also show key updates in the channel": "प्रमुख अपडेट चैनल में भी दिखाएं",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "प्रमुख अपडेट और ऑन-कॉल अलार्म को थ्रेड में रखते हुए चैनल फ़ीड में भी दिखाएं।",
+  "Follow-up updates posted in a thread": "फ़ॉलो-अप अपडेट थ्रेड में पोस्ट किए गए",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "फ़ॉलो-अप अपडेट थ्रेड में पोस्ट किए गए, और प्रमुख अपडेट चैनल में भी दिखाए गए"
 }

@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}} 件失敗： {{details}}",
   "{{count}} invalid lines": "{{count}} 件の無効な行",
   "{{count}} invalid lines_one": "{{count}} 件の無効な行",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "フォローアップの更新をスレッドに投稿する",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "既存チャンネルでは各レコードの更新を個別メッセージとして投稿せず、最初のメッセージへの返信としてまとめます。",
+  "Also show key updates in the channel": "重要な更新はチャンネルにも表示する",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "重要な更新とオンコールアラームをスレッドに残しつつ、チャンネルのフィードにも表示します。",
+  "Follow-up updates posted in a thread": "フォローアップの更新をスレッドに投稿",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "フォローアップの更新をスレッドに投稿し、重要な更新はチャンネルにも表示"
 }

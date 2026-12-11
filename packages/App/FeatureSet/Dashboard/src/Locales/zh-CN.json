@@ -70207,5 +70207,11 @@
   "{{count}} failed: {{details}}": "{{count}} 项失败： {{details}}",
   "{{count}} invalid lines": "{{count}} 行无效",
   "{{count}} invalid lines_one": "{{count}} 行无效",
-  "°C": "°C"
+  "°C": "°C",
+  "Post follow-up updates in a thread": "在话题回复中发送后续更新",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "在现有频道中，将每条记录的更新作为第一条消息的回复发送，而不是在频道中单独刷屏。",
+  "Also show key updates in the channel": "同时在频道中显示关键更新",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "将关键更新和值班告警保留在话题中的同时，也同步显示到频道消息流中。",
+  "Follow-up updates posted in a thread": "后续更新在话题中发送",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "后续更新在话题中发送，并在频道中显示关键更新"
 }
