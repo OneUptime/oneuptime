@@ -37,6 +37,7 @@ import ObjectID from "../../Types/ObjectID";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
@@ -119,6 +120,9 @@ import CreatedNotificationHold, {
 } from "../Utils/Notification/CreatedNotificationHold";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import ScheduledMaintenanceWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/ScheduledMaintenance";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../Utils/Workspace/WorkspaceCreatedCardLines";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import OwnerRuleAssignment, {
   OwnersAdded,
@@ -2755,11 +2759,24 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
         feedInfoInMarkdown += `\n\n`;
       }
 
+      /*
+       * Who owns it, in its channels only (#13787): read once, for the
+       * card's line and for what it says (createdCardFacts), so the owners
+       * it starts with are not posted again right under it.
+       */
+      const card: WorkspaceCreatedCard = await WorkspaceCreatedCardLines.read({
+        projectId: scheduledMaintenance.projectId!,
+        recordType:
+          WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordId: scheduledMaintenance.id!,
+      });
+
       const scheduledMaintenanceCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
         await ScheduledMaintenanceWorkspaceMessages.getScheduledMaintenanceCreateMessageBlocks(
           {
             scheduledMaintenanceId: scheduledMaintenance.id!,
             projectId: scheduledMaintenance.projectId!,
+            card: card,
           },
         );
 
@@ -2780,6 +2797,7 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
             WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
             scheduledMaintenance.id!,
           ),
+          createdCardFacts: card.facts,
         },
       });
     } catch (error) {
@@ -3682,6 +3700,18 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A new title, in the topic of the event's channels
+     * (WorkspaceChannelTopic, #13788). Never throws.
+     */
+    WorkspaceChannelTopic.refreshAfterUpdate({
+      recordType:
+        WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+      recordIds: updatedItemIds,
+      written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      severityKeys: [],
+    });
+
     const updatedProjectIds: Array<ObjectID | string | null | undefined> = [];
     if (onUpdate.updateBy.props.tenantId) {
       updatedProjectIds.push(onUpdate.updateBy.props.tenantId);

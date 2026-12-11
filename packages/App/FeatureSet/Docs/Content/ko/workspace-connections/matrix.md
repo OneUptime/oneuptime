@@ -85,6 +85,7 @@ Matrix 알림 규칙은 **워크스페이스** > **Matrix** 아래의 7개 제�
 
 - **기존 방**: 방 이름, 별칭(`#ops:matrix.internal.gov`) 또는 정규 방 ID(`!roomid:matrix.internal.gov`)를 쉼표로 구분해 입력합니다.
 - **자동 생성 인시던트 방**: OneUptime은 인시던트, 경고, 에피소드 또는 유지 관리 이벤트마다 프로젝트의 기본 방 공개 설정(기본값은 초대 전용 비공개)으로 Matrix 방을 만들고, Matrix 계정을 연결한 대응자를 초대하며, 레코드 페이지에 **Matrix에서 열기** 버튼과 **Matrix 방** 멤버 카드를 추가합니다.
+- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **채널 주제를 최신 상태로 유지** under **추가 필드** in the rule's **대상** step.
 - **서식 있는 메시지**: OneUptime은 모든 업데이트를 일반 텍스트 `body`와 정제된 `org.matrix.custom.html` `formatted_body`로 함께 게시하며, 인용된 인시던트 제목이나 설명 속 `@room`을 무력화해 신뢰할 수 없는 텍스트가 방 전체에 알림을 보내지 않게 합니다.
 
 ## 봇 명령 및 Appservice

@@ -48,6 +48,13 @@ export const LICENSE_SERVER_BOOKKEEPING_COLUMNS: ReadonlyArray<
   "userCountSource",
   "legacyUserCount",
   "legacyUserCountUpdatedAt",
+  /*
+   * Whether the customer is still to be sent their license email, and the
+   * expiry they were last told of (#13779): the license server's job
+   * clears and moves them as it emails the customer.
+   */
+  "isLicenseEmailPending",
+  "customerNotifiedExpiresAt",
 ];
 
 /*
@@ -74,7 +81,10 @@ export const ENTERPRISE_LICENSE_AUDITED_COLUMNS: ReadonlyArray<string> =
  * Columns whose values a line never prints: the contact's email address is a
  * person's, so the line says only that it changed.
  */
-const VALUE_NOT_PRINTED: ReadonlySet<string> = new Set<string>(["email"]);
+const VALUE_NOT_PRINTED: ReadonlySet<string> = new Set<string>([
+  "email",
+  "otherContactEmails",
+]);
 
 /*
  * The audited columns an update writes, in the order above. Empty for an

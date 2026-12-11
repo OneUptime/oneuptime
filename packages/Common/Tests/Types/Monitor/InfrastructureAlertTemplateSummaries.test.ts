@@ -7,6 +7,7 @@ import { getAllDockerSwarmAlertTemplates } from "../../../Types/Monitor/DockerSw
 import {
   getAllHostAlertTemplates,
   getAndroidHostAlertTemplates,
+  getBareMetalHostAlertTemplates,
 } from "../../../Types/Monitor/HostAlertTemplates";
 import { getAllIoTAlertTemplates } from "../../../Types/Monitor/IotAlertTemplates";
 import { getAllKubernetesAlertTemplates } from "../../../Types/Monitor/KubernetesAlertTemplates";
@@ -57,12 +58,13 @@ const CATALOGS: Array<Catalog> = [
     name: "Host",
     resourceType: MonitorRecommendationResourceType.Host,
     /*
-     * A server's templates, and an Android device's own (#9802), which a
-     * host whose OS is Android is offered beside the ones it answers.
+     * A server's templates, an Android device's own (#9802), and a
+     * bare-metal Redfish BMC host's hardware templates (#13574).
      */
     templates: [
       ...getAllHostAlertTemplates(),
       ...getAndroidHostAlertTemplates(),
+      ...getBareMetalHostAlertTemplates(),
     ],
   },
   {

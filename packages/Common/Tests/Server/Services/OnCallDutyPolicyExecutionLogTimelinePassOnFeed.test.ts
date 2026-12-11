@@ -376,7 +376,7 @@ describe("the level an entry names", () => {
     );
 
     expect(incidentEntries[0]!.markdown).toBe(
-      "On-call policy **[Payments](https://oneuptime.test/dashboard/policies/payments)** paged **Ana Lopez** at **Platform leads** (Level 2 of 3).",
+      "On-call policy **[Payments](https://oneuptime.test/dashboard/policies/payments)** is paging **Ana Lopez** at **Platform leads** (Level 2 of 3).",
     );
   });
 

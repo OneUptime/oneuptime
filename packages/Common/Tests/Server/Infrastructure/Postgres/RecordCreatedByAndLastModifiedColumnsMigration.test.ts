@@ -348,6 +348,18 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "HostConnectionTest",
     migration: "1809350000000-AddAgentlessHostCollection.ts",
   },
+  /*
+   * The links to an Enterprise license's page, and what its customer was
+   * sent and did (#13779).
+   */
+  ...["EnterpriseLicenseAccessLink", "EnterpriseLicenseActivity"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809353779000-AddEnterpriseLicenseCustomerAccess.ts",
+      };
+    },
+  ),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

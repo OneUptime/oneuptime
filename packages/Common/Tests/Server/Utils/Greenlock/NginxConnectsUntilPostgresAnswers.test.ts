@@ -10,9 +10,12 @@ import type { Mock, SpyInstance } from "jest-mock";
 import fs from "fs";
 import path from "path";
 import ts from "typescript";
+import GracefulShutdown from "../../../../Server/Utils/GracefulShutdown";
 import logger from "../../../../Server/Utils/Logger";
 import PostgresConnection, {
   CONNECT_RETRY_DELAYS_SECONDS,
+  STARTUP_TRANSIENT_WARN_ROUNDS,
+  STARTUP_TRANSIENT_WARN_WINDOW_MS,
 } from "../../../../../Nginx/Utils/PostgresConnection";
 
 /*
@@ -53,10 +56,12 @@ async function settle(): Promise<void> {
 
 describe("the certificate sidecar's PostgreSQL connection", () => {
   let errorLogs: SpyInstance<typeof logger.error>;
+  let warnLogs: SpyInstance<typeof logger.warn>;
   let infoLogs: SpyInstance<typeof logger.info>;
 
   beforeEach(() => {
     errorLogs = jest.spyOn(logger, "error").mockImplementation(() => {});
+    warnLogs = jest.spyOn(logger, "warn").mockImplementation(() => {});
     infoLogs = jest.spyOn(logger, "info").mockImplementation(() => {});
   });
 
@@ -65,9 +70,15 @@ describe("the certificate sidecar's PostgreSQL connection", () => {
   });
 
   const messagesOf: (
-    spy: SpyInstance<typeof logger.error> | SpyInstance<typeof logger.info>,
+    spy:
+      | SpyInstance<typeof logger.error>
+      | SpyInstance<typeof logger.warn>
+      | SpyInstance<typeof logger.info>,
   ) => Array<string> = (
-    spy: SpyInstance<typeof logger.error> | SpyInstance<typeof logger.info>,
+    spy:
+      | SpyInstance<typeof logger.error>
+      | SpyInstance<typeof logger.warn>
+      | SpyInstance<typeof logger.info>,
   ): Array<string> => {
     return spy.mock.calls.map((call: Array<unknown>) => {
       return String(call[0]);
@@ -238,6 +249,61 @@ describe("the certificate sidecar's PostgreSQL connection", () => {
 
     expect(connect).toHaveBeenCalledTimes(2);
     expect(connected).toBe(true);
+  });
+
+  test("logs transient PostgreSQL startup waits at warn during the initial grace window, then escalates to error", async () => {
+    let now: number = Date.now();
+    jest.spyOn(Date, "now").mockImplementation(() => {
+      return now;
+    });
+
+    let failuresLeft: number = 5;
+    await PostgresConnection.connectUntilConnected({
+      connect: async (): Promise<void> => {
+        if (failuresLeft > 0) {
+          failuresLeft--;
+          throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+        }
+      },
+      sleep: async (milliseconds: number): Promise<void> => {
+        now += milliseconds;
+      },
+    });
+
+    expect(STARTUP_TRANSIENT_WARN_ROUNDS).toBe(3);
+    expect(STARTUP_TRANSIENT_WARN_WINDOW_MS).toBe(60_000);
+    expect(messagesOf(warnLogs)).toEqual(
+      [5, 10, 20].map((seconds: number) => {
+        return `The certificate sidecar could not connect to PostgreSQL. It tries again in ${seconds} seconds. nginx keeps serving with the certificates on disk.`;
+      }),
+    );
+    expect(messagesOf(errorLogs)).toEqual(
+      [40, 60].map((seconds: number) => {
+        return `The certificate sidecar could not connect to PostgreSQL. It tries again in ${seconds} seconds. nginx keeps serving with the certificates on disk.`;
+      }),
+    );
+  });
+
+  test("stops waiting cleanly without error logs during graceful shutdown", async () => {
+    jest.spyOn(GracefulShutdown, "isInProgress").mockReturnValue(true);
+
+    const sleep: Mock<(milliseconds: number) => Promise<void>> = jest.fn<
+      (milliseconds: number) => Promise<void>
+    >(async (): Promise<void> => {});
+
+    await PostgresConnection.connectUntilConnected({
+      connect: async (): Promise<void> => {
+        throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+      },
+      sleep,
+    });
+
+    expect(sleep).not.toHaveBeenCalled();
+    expect(errorLogs).not.toHaveBeenCalled();
+    expect(warnLogs).not.toHaveBeenCalled();
+    expect(messagesOf(infoLogs)).toEqual([
+      "The certificate sidecar stopped waiting for PostgreSQL: shutting down.",
+    ]);
   });
 });
 

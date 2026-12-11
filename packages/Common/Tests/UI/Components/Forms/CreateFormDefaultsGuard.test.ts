@@ -142,6 +142,13 @@ export const SWITCHES_OFF_THEIR_COLUMN_DEFAULT: Array<ListedSwitch> = [
     reason: AUTO_IMPORT_RULES_REASON,
   },
   {
+    file: "ee/AdminDashboard/EnterpriseLicenses/Pages/Index.tsx",
+    form: "ModelTable: Enterprise Licenses",
+    key: "isLicenseEmailPending",
+    reason:
+      "Email the customer: a license issued here is emailed to its contacts with a link to its license page unless the master admin switches it off (#13779). The column's off speaks for every license issued before the email existed, and for one written through the API, so none is emailed on its own.",
+  },
+  {
     file: `${DASHBOARD}/Pages/DataObservability/BiDashboards.tsx`,
     form: "ModelTable: Data Observability > BI Tools",
     key: "alertOnFailedRefreshes",

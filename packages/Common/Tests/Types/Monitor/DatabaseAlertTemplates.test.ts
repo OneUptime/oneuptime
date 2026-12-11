@@ -2319,4 +2319,31 @@ describe("DatabaseAlertTemplates — signals that can never fire are not offered
       }
     }
   });
+
+  test("regression: MySQL Galera out-of-sync and SQL Server buffer-cache hit ratio have reachable recovery thresholds", () => {
+    const galeraStep: MonitorStep = getTemplate(
+      "database-mysql-galera-node-out-of-sync",
+    ).getMonitorStep(buildArgs());
+    const [, galeraHealthy] =
+      galeraStep.data!.monitorCriteria.data!.monitorCriteriaInstanceArray;
+    const galeraFilters: Array<CriteriaFilter> =
+      galeraHealthy!.data!.filters || [];
+
+    expect(galeraFilters).toHaveLength(2);
+    expect(galeraFilters[0]!.filterType).toBe(FilterType.GreaterThanOrEqualTo);
+    expect(galeraFilters[0]!.value).toBe(4);
+    expect(galeraFilters[1]!.filterType).toBe(FilterType.GreaterThanOrEqualTo);
+    expect(galeraFilters[1]!.value).toBe(1);
+
+    const sqlStep: MonitorStep = getTemplate(
+      "database-sqlserver-buffer-cache-hit-ratio-low",
+    ).getMonitorStep(buildArgs());
+    const [, sqlHealthy] =
+      sqlStep.data!.monitorCriteria.data!.monitorCriteriaInstanceArray;
+
+    expect(sqlHealthy!.data!.filters[0]!.filterType).toBe(
+      FilterType.GreaterThanOrEqualTo,
+    );
+    expect(sqlHealthy!.data!.filters[0]!.value).toBe(92);
+  });
 });

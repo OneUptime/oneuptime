@@ -954,7 +954,7 @@ describe("KubernetesAlertTemplates - metric/criteria agreement", () => {
     expect(template.description).not.toContain("same minute");
     expect(template.description).not.toContain("can go unseen");
     expect(template.summary).toBe(
-      "A container restarts within 15 minutes and is mostly not ready.",
+      "A container restarts more than once within 15 minutes and is mostly not ready.",
     );
   });
 
@@ -1651,14 +1651,27 @@ describe("KubernetesAlertTemplates - CrashLoopBackOff reads what is happening no
     ).toEqual({ breached: true, healthy: false });
   });
 
-  test("fires on a single restart of a container that stays not ready", async () => {
+  test("does not fire on a single one-off restart even if the container stays not ready", async () => {
     /*
-     * The per-minute delta saw a single restart only when it fell between
-     * two samples of the same minute: even odds. The increase a sample
-     * sends counts it wherever it fell.
+     * A single restart is not a crash loop (e.g. a lone OOMKill or a restart
+     * right before pod deletion). Requiring > 1 restart (>= 2) prevents one-off
+     * restarts from paging while still catching loops at the 5-minute backoff cap.
      */
     const restarts: Array<number> = [...NO_RESTARTS];
     restarts[7] = 1;
+
+    expect(
+      await evaluate("k8s-crashloopbackoff", {
+        container_restarts: restarts,
+        container_ready: NOT_READY_ALL_WINDOW,
+      }),
+    ).toEqual({ breached: false, healthy: false });
+  });
+
+  test("fires on two or more restarts of a container that stays not ready", async () => {
+    const restarts: Array<number> = [...NO_RESTARTS];
+    restarts[3] = 1;
+    restarts[10] = 1;
 
     expect(
       await evaluate("k8s-crashloopbackoff", {
@@ -1719,7 +1732,7 @@ describe("KubernetesAlertTemplates - CrashLoopBackOff reads what is happening no
     }
   });
 
-  test("any restart in the window fires while the container is mostly not ready, and none while it is mostly ready", async () => {
+  test("more than one restart in the window fires while the container is mostly not ready, and none while it is mostly ready or restarted only once", async () => {
     const random: SeededRandom = seededRandom(5_452);
 
     for (let draw: number = 0; draw < 60; draw++) {
@@ -1751,9 +1764,11 @@ describe("KubernetesAlertTemplates - CrashLoopBackOff reads what is happening no
       }).toEqual({
         restarts,
         readyMinutes,
-        verdict: mostlyNotReady
-          ? { breached: true, healthy: false }
-          : { breached: false, healthy: true },
+        verdict: !mostlyNotReady
+          ? { breached: false, healthy: true }
+          : restartCount > 1
+            ? { breached: true, healthy: false }
+            : { breached: false, healthy: false },
       });
     }
   });

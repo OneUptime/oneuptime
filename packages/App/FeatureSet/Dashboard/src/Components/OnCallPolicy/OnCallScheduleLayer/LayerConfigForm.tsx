@@ -189,7 +189,7 @@ export const validateLayerConfig: (
         restrictionStart.getSeconds() === restrictionEnd.getSeconds()
       ) {
         errors.restrictionTimes = translator.translateTemplate(
-          "From and To cannot be the same time. Choose a longer window, or No Restrictions to be on call around the clock.",
+          "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.",
         );
       }
     }
@@ -201,7 +201,7 @@ export const validateLayerConfig: (
         parsed.weeklyRestrictionTimes.length === 0)
     ) {
       errors.restrictionTimes = translator.translateTemplate(
-        "Select at least one day or active window, or choose No Restrictions to be on call around the clock.",
+        "Select at least one day or active window, or choose 24/7 to be on call around the clock.",
       );
     }
   }
@@ -574,22 +574,22 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
           </p>
         </div>
 
-        <div>
-          <FieldLabelElement title="Restrictions" required={true} />
-          <div className="mt-1.5">
-            <RestrictionTimesFieldElement
-              value={layer.restrictionTimes}
-              timezone={props.timezone}
-              marksWindowsToCheck={true}
-              error={inlineErrors.restrictionTimes}
-              onChange={(value: RestrictionTimes) => {
-                emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
-                  draft.restrictionTimes = value;
-                });
-              }}
-            />
-          </div>
-        </div>
+        {/*
+         * One choice under the section's own words: 24/7, a preset, or
+         * Custom (#13777). A "Restrictions" label over it named, in the
+         * engine's word, what the heading already says.
+         */}
+        <RestrictionTimesFieldElement
+          value={layer.restrictionTimes}
+          timezone={props.timezone}
+          marksWindowsToCheck={true}
+          error={inlineErrors.restrictionTimes}
+          onChange={(value: RestrictionTimes) => {
+            emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+              draft.restrictionTimes = value;
+            });
+          }}
+        />
 
         {props.holidayCalendars !== undefined && (
           <LayerHolidaysField

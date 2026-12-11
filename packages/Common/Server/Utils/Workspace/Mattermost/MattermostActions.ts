@@ -100,7 +100,7 @@ import WorkspaceNoteForm, {
 } from "../WorkspaceNoteForm";
 import WorkspaceHeldPublicNote from "../WorkspaceHeldPublicNote";
 import WorkspacePublicNoteApproval from "../WorkspacePublicNoteApproval";
-import { getExecuteOnCallPolicyFormDescription } from "../WorkspaceExecuteOnCallPolicyForm";
+import { getExecuteOneOnCallPolicyFormDescription } from "../WorkspaceExecuteOnCallPolicyForm";
 import MattermostUtil from "./Mattermost";
 import MattermostActionContext, {
   MattermostPressedAction,
@@ -1217,8 +1217,9 @@ export default class MattermostActions {
               placeholder: "Select an on-call policy",
               ...(onCallPageRecordType
                 ? {
+                    // The dialog picks one policy: said of that one.
                     description:
-                      getExecuteOnCallPolicyFormDescription(
+                      getExecuteOneOnCallPolicyFormDescription(
                         onCallPageRecordType,
                       ),
                   }

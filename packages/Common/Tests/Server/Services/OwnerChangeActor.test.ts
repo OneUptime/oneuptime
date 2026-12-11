@@ -35,6 +35,7 @@ import { OnCreate, OnDelete } from "../../../Server/Types/Database/Hooks";
 import PendingInviteeProfiles, {
   WithheldProfile,
 } from "../../../Server/Utils/TeamMember/PendingInviteeProfiles";
+import WorkspaceCreatedCardFacts from "../../../Server/Utils/Workspace/WorkspaceCreatedCardFacts";
 import URL from "../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Email from "../../../Types/Email";
@@ -133,11 +134,17 @@ interface OwnerKind {
   // The record's own service, whose names, numbers and links the entry reads.
   recordService: unknown;
   recordMethods: Array<string>;
+  /*
+   * Whether the record has a Created card that says who owns it (#13787):
+   * an added owner's message says what that card may say already.
+   */
+  onCreatedCard: boolean;
 }
 
 const OWNER_KINDS: Array<OwnerKind> = [
   {
     label: "an incident's owner",
+    onCreatedCard: true,
     service: IncidentOwnerUserService,
     model: IncidentOwnerUser,
     recordIdColumn: "incidentId",
@@ -152,6 +159,7 @@ const OWNER_KINDS: Array<OwnerKind> = [
   },
   {
     label: "an alert's owner",
+    onCreatedCard: true,
     service: AlertOwnerUserService,
     model: AlertOwnerUser,
     recordIdColumn: "alertId",
@@ -166,6 +174,7 @@ const OWNER_KINDS: Array<OwnerKind> = [
   },
   {
     label: "an incident episode's owner",
+    onCreatedCard: true,
     service: IncidentEpisodeOwnerUserService,
     model: IncidentEpisodeOwnerUser,
     recordIdColumn: "incidentEpisodeId",
@@ -180,6 +189,7 @@ const OWNER_KINDS: Array<OwnerKind> = [
   },
   {
     label: "an alert episode's owner",
+    onCreatedCard: true,
     service: AlertEpisodeOwnerUserService,
     model: AlertEpisodeOwnerUser,
     recordIdColumn: "alertEpisodeId",
@@ -194,6 +204,7 @@ const OWNER_KINDS: Array<OwnerKind> = [
   },
   {
     label: "a monitor's owner",
+    onCreatedCard: false,
     service: MonitorOwnerUserService,
     model: MonitorOwnerUser,
     recordIdColumn: "monitorId",
@@ -208,6 +219,7 @@ const OWNER_KINDS: Array<OwnerKind> = [
   },
   {
     label: "an on-call policy's owner",
+    onCreatedCard: false,
     service: OnCallDutyPolicyOwnerUserService,
     model: OnCallDutyPolicyOwnerUser,
     recordIdColumn: "onCallDutyPolicyId",
@@ -341,6 +353,10 @@ describe.each(OWNER_KINDS)("$label", (kind: OwnerKind) => {
     expect(call["workspaceNotification"]).toEqual({
       sendWorkspaceNotification: true,
       leadWithAuthor: true,
+      // What it says, which the record's Created card may say already.
+      ...(kind.onCreatedCard
+        ? { createdCardFacts: [WorkspaceCreatedCardFacts.ownerUser(DEANE_ID)] }
+        : {}),
     });
     // Deane is who the entry is about, by their page in the project.
     expect(String(call["feedInfoInMarkdown"])).toContain(

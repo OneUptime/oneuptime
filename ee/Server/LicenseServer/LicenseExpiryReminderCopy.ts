@@ -54,10 +54,13 @@ export const getLicenseExpiryReminderCopy: (data: {
   companyName: string;
   expiresAt: Date;
   now: Date;
+  // An evaluation license: its subject and title say the evaluation ends.
+  isEvaluation?: boolean | undefined;
 }) => LicenseExpiryReminderCopy = (data: {
   companyName: string;
   expiresAt: Date;
   now: Date;
+  isEvaluation?: boolean | undefined;
 }): LicenseExpiryReminderCopy => {
   const daysUntilExpiry: number = OneUptimeDate.getWholeDaysOfTimeBetween(
     data.now,
@@ -96,6 +99,19 @@ export const getLicenseExpiryReminderCopy: (data: {
     daysUntilExpiry === 0
       ? "today"
       : `in ${daysUntilExpiry} day${daysUntilExpiry === 1 ? "" : "s"}`;
+
+  /*
+   * An evaluation that ends: the customer is deciding whether to buy, so
+   * the email says what ends, and how to keep it (#13779).
+   */
+  if (data.isEvaluation) {
+    return {
+      subject: `[Reminder] OneUptime Enterprise evaluation for ${data.companyName} ends ${daysLeftText}`,
+      emailTitle: `Your OneUptime Enterprise evaluation ends ${daysLeftText}`,
+      expiryStatus: `Evaluation ends ${daysLeftText}`,
+      expiryStatusMessage: `Your OneUptime Enterprise evaluation license expires ${daysLeftText}. To keep using the Enterprise features, talk to us about a license before then: reply to this email or write to sales@oneuptime.com. Your self-hosted OneUptime instances keep running either way, but without a license, SCIM provisioning and audit logging stop and enterprise configuration becomes read-only when the ${gracePeriod} after the expiry ends, on ${graceEndsOn}. Here are the details:`,
+    };
+  }
 
   return {
     subject: `[Reminder] OneUptime Enterprise license for ${data.companyName} expires ${daysLeftText}`,

@@ -121,11 +121,17 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 频道保持易读：每次更新只发布一次，记录的第一个状态写在宣布该记录的消息里，而不是单独发一条消息。值班策略的一次运行就是一条消息，随着升级推进而被编辑：呼叫了谁、呼叫了几次以及通过什么方式、谁没有被呼叫以及原因、谁确认了。只有在需要有人采取行动时才会发布新消息：某条升级规则没有呼叫到任何人，或者运行结束时仍没有人确认。Slack 账户未连接到 OneUptime 的人，OneUptime 会添加使用其电子邮件地址的那个 Slack 账户。OneUptime 用这两种方式都找不到的人，或在 Slack 中是访客的人，无法被添加到频道；OneUptime 在每个频道中只说一次，用一条列出所有这些人的消息，名单变长时编辑这条消息。把该消息中的 **Connect Slack account** 链接发给他们，即可一步连接账户。记录的所有者或状态页订阅者已收到通知这件事，保留在 OneUptime 中该记录的信息流里。
 
+The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 对于发布到现有频道的事件、告警、事件组和计划维护，可在规则的**更新**步骤中开启**在话题回复中发送后续更新**，将该记录的后续更新集中作为第一条消息的回复发送。开启**同时在频道中显示关键更新**后，关键更新和值班告警在保留于话题中的同时也会同步显示到频道消息流。置顶或回应此类话题中的回复时，备注会保存到该话题对应的记录中。
 
 **项目设置** > **工作区** > **Slack** 列出 OneUptime 能看到的频道，每个频道旁边都有 **发送测试**。OneUptime 第一次在公开频道发布时会自行加入。私密频道只有在 Slack 中邀请 OneUptime 应用加入后，才会被列出并可以发布消息。
 
 通知规则可以属于团队。**更多字段** 下的 **负责团队** 将规则限定给你选择的团队：只有这些团队的成员和项目管理员可以编辑或删除它，其他能看到规则的人只能以只读方式查看。参见 [属于团队的规则](/docs/permissions/index#属于团队的规则)。
+
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **保持频道主题为最新** under **更多字段** in the rule's **目标** step.
 
 ### 值班消息
 
@@ -269,7 +275,7 @@ OneUptime 只回答发给它的内容。
 - **事件从哪个状态开始。** 从表单声明的事件属于手动声明，和在 OneUptime 中声明的事件一样。在让手动声明的事件从确认状态开始的项目中，如果您没有选择任何值班策略，它就会从确认状态开始，因此不会呼叫任何人：表单会在其值班策略下方说明这一点，说明事件已创建的消息也会说明它在声明时就已确认。选择一个策略，即可让它的人员被呼叫。请参阅 [手动声明的事件](/docs/incidents/states-and-severities#手动声明的事件)。
 - **表单可以指定什么。** 事件或活动以您自己的权限创建，并记在您名下。您无法读取的监视器、值班策略、标签、严重程度或状态，或属于其他项目的，都会像项目中不存在一样被拒绝，即使表单是在您的权限变化之前打开的，也不会创建任何内容。OneUptime 会在频道中，以只有您能看到的消息告诉您原因。
 
-事件、警报或片段上的 **Execute On-Call Policy** 也以同样方式工作：它需要执行值班策略的权限（ **项目所有者**、 **项目管理员**、 **项目成员**、 **值班管理员** 和 **值班成员**，或自定义角色中的 **Execute On-Call Policies** ）以及读取该事件、警报或片段的权限，并提供您可以读取的有效值班策略。即使已有人确认，它也会一直呼叫该策略的人员，直到其中有人应答或事件、警报或片段已解决，表单的列表下方也会这样说明。
+事件、警报或片段上的 **Execute On-Call Policy** 也以同样方式工作：它需要执行值班策略的权限（ **项目所有者**、 **项目管理员**、 **项目成员**、 **值班管理员** 和 **值班成员**，或自定义角色中的 **Execute On-Call Policies** ）以及读取该事件、警报或片段的权限，并提供您可以读取的有效值班策略，可选择一个或多个。即使已有人确认，所选的每个策略也会一直呼叫其人员，直到其中有人应答或事件、警报或片段已解决，表单的列表下方也会这样说明。如果某个策略无法启动，其他策略仍会启动，并且一条只有您能看到的消息会列出它及原因。
 
 ## 从 Slack 呼叫他人
 

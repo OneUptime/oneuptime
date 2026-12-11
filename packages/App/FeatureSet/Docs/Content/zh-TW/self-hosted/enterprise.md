@@ -123,6 +123,14 @@ npm run update
 
 在 AWS Marketplace、Microsoft Marketplace 或 Google Cloud Marketplace 上購買的 OneUptime Enterprise 不需要授權金鑰：市集訂閱即是授權，並按小時向每位使用者計費。請參閱[雲端市集](/docs/installation/cloud-marketplaces)。
 
+### 您的授權頁面
+
+OneUptime 核發您的授權時，會以電子郵件寄送授權頁面的連結給授權的每位聯絡人。在該頁面上，您可以查看授權、其使用者以及使用它的安裝，複製或下載授權金鑰，建立離線授權權杖，並依步驟套用授權。
+
+每個連結只供收件人本人使用，有效期為 14 天。若要取得新連結，請開啟 [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) 並輸入您的電子郵件地址：連結只會寄給授權的聯絡人。若要新增或移除聯絡人，請寫信至 [sales@oneuptime.com](mailto:sales@oneuptime.com)。
+
+在授權到期之前，OneUptime 會以電子郵件通知其聯絡人以及與它同步的安裝的主管理員：提前數週，然後在到期前 14 天、7 天與 1 天。如果授權到期，他們會在當天、寬限期結束前一週以及寬限期結束時收到通知。每則提醒只寄送一次。當您的安裝的使用者數超過授權允許的數量時（每週最多一次），以及授權續約時，他們也會收到通知：線上啟用的安裝會自動取得續約，與網路隔離的安裝則需要新的離線授權權杖。
+
 ### 線上啟用（授權金鑰）
 
 :::steps
@@ -140,7 +148,7 @@ npm run update
 
 :::steps
 1. 以主管理員身分登入，開啟 **Admin Dashboard > 設定 > 授權**，切換到離線啟用並記下 **執行個體 ID**。
-2. 向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申請該執行個體 ID 的離線授權權杖。
+2. 在[您的授權頁面](#您的授權頁面)上為該執行個體 ID 建立離線授權權杖，或向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申請。
 3. 將權杖貼到權杖欄位中並啟用。
 :::
 

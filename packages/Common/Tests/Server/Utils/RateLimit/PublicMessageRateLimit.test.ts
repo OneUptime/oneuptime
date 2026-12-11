@@ -259,6 +259,15 @@ describe("the limits in force", () => {
         perClientLimit: 60,
         perContactLimit: 10,
       },
+      /*
+       * A link to an Enterprise license's page (#13779): its contacts are a
+       * few people at one company, and one email holds a link that works
+       * for two weeks.
+       */
+      [PublicMessageKind.EnterpriseLicensePageLink]: {
+        perClientLimit: 20,
+        perContactLimit: 5,
+      },
     });
   });
 
@@ -369,6 +378,18 @@ describe("the limits in force", () => {
         config: PublicMessageRateLimitConfig,
       ): number => {
         return config.kinds[PublicMessageKind.FormFollowUpInvite]
+          .perContactLimit;
+      },
+      ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.EnterpriseLicensePageLink]
+          .perClientLimit;
+      },
+      ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.EnterpriseLicensePageLink]
           .perContactLimit;
       },
     };

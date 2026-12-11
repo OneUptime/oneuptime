@@ -27,8 +27,8 @@ flowchart TB
 - **Five signals.** Logs, traces, metrics, profiles and security events each have a budget of their own. Session replays have limits of their own: see [Session Replay](/docs/telemetry/session-replay).
 - **Optional combined total budget.** An instance admin can set one daily budget and rate limit across all signals together on **Default Total Budget** or **Total Budget for This Project** (shown as the **All Signals** row and published under `signal` `total`).
 - **Project-admin signal splits.** Project Owners and Project Admins can cap individual signals inside their project's daily budget under **Signal Budgets** on the Usage page, so one noisy signal cannot use up the whole project budget.
-- **Bytes are counted decompressed.** A request counts the size of its body once decompressed, so compressing it does not change what it counts. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What arrives is counted, not what is stored.** Telemetry a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes later still counts, so a budget can read more than the [Telemetry Usage](/docs/telemetry/usage) page, which counts what was stored.
+- **Bytes are counted as stored.** Each request is estimated on arrival and reconciled in the worker to the uncompressed ClickHouse row size that is stored and billed, so compressing traffic does not change what counts. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **Stored bytes match usage and drop filters help.** Telemetry a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes is reconciled out of the daily budget once processed, keeping daily budgets aligned with the [Telemetry Usage](/docs/telemetry/usage) page and billing.
 - **The last request is stored whole.** A request that arrives while a budget still has room is stored in full, so a used-up budget can read a little over 100%.
 - **Nothing is limited until a budget is set.** Every installation starts with no budgets, and a project without one is not counted at all.
 - **Changes reach every server within a minute.**
@@ -201,7 +201,7 @@ To be told at 90% of the project's logs budget, create a Metrics Monitor on `one
 ## Troubleshooting
 
 :::details A collector logs 403 for its exports
-The project's or the key's daily budget for that signal is used up, and the collector drops what it cannot send until the budget resets. See **Used Today** on the Usage page. Ask the instance admin to raise the project's budget, or send less: a drop filter does not help here, as it removes telemetry after it is counted.
+The project's or the key's daily budget for that signal is used up, and the collector drops what it cannot send until the budget resets. See **Used Today** on the Usage page. Ask the instance admin to raise the project's budget, send less, or add a drop filter so noisy records are not stored.
 :::
 
 :::details A team's telemetry stopped arriving, and no sender logs an error
@@ -213,7 +213,7 @@ It sends faster than a rate limit allows. It retries after the `Retry-After` del
 :::
 
 :::details Used Today is more than the Telemetry Usage page shows
-A budget counts telemetry as it arrives, decompressed, including what drop filters remove later. The Usage page counts what was stored, the day after.
+Daily budgets reconcile to stored ClickHouse row bytes in real time on the configured budget day, whereas the Usage page tallies completed UTC days the day after; in-flight batches are temporarily estimated at arrival size until processed.
 :::
 
 :::details The budgets say today's counts could not be read

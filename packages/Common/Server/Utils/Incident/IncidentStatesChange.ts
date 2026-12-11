@@ -70,6 +70,7 @@ import StateChangeFeedEmoji from "../StateChangeFeedEmoji";
 import StateChangeLock from "../StateChangeLock";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import WorkspaceRecordAnnouncementCard from "../Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import WorkspaceChannelTopic from "../Workspace/WorkspaceChannelTopic";
 
 /*
  * INCIDENTS MOVED INTO ONE STATE TOGETHER, BY ONEUPTIME (issue #12683).
@@ -1292,6 +1293,17 @@ export default class IncidentStatesChange {
         incidentIds: incidentIds,
       });
     });
+
+    /*
+     * And what their channels' topics say, a few at a time, once each has
+     * settled (WorkspaceChannelTopic, #13788).
+     */
+    for (const incidentId of incidentIds) {
+      WorkspaceChannelTopic.refreshInBackground({
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        recordId: incidentId,
+      });
+    }
 
     await this.quietly(data.projectId, null, () => {
       return this.tellFormFollowers({

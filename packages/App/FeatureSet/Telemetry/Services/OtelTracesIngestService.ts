@@ -31,6 +31,7 @@ import {
 import ActiveTelemetryProjects from "Common/Server/Utils/Telemetry/ActiveTelemetryProjects";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import BadRequestException from "Common/Types/Exception/BadRequestException";
 import {
   ExpressRequest,
@@ -447,6 +448,8 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
       // Whose telemetry the batch is: null for most projects (#6355, #6386).
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       /*
        * OBI v0.14 records its own requests to a Node.js app's inspector,
@@ -721,6 +724,7 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
               records: countOtlpSpans(resourceSpan),
             }))
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -1200,6 +1204,7 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                         dropFilters,
                       )
                     ) {
+                      budgetMeter?.recordDroppedRows();
                       continue;
                     }
 
@@ -1293,6 +1298,7 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                    * collectSpanExceptions.
                    */
                   if (rawSpanExceptions.length > 0) {
+                    const exceptionsBefore: number = dbExceptions.length;
                     this.collectSpanExceptions({
                       rawExceptions: rawSpanExceptions,
                       spanContext: {
@@ -1335,9 +1341,25 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
                       dbExceptions: dbExceptions,
                       pendingExceptionUpserts: pendingExceptionUpserts,
                     });
+                    if (budgetMeter) {
+                      for (
+                        let idx: number = exceptionsBefore;
+                        idx < dbExceptions.length;
+                        idx++
+                      ) {
+                        budgetMeter.recordRow({
+                          tableName: AnalyticsTableName.ExceptionInstance,
+                          row: dbExceptions[idx]!,
+                        });
+                      }
+                    }
                   }
 
                   dbSpans.push(spanRow);
+                  budgetMeter?.recordRow({
+                    tableName: AnalyticsTableName.Span,
+                    row: spanRow,
+                  });
                   totalSpansProcessed++;
 
                   if (dbSpans.length >= TELEMETRY_TRACE_FLUSH_BATCH_SIZE) {

@@ -123,6 +123,14 @@ Lisensen administreres på **Admin Dashboard > Innstillinger > Lisens**: Der leg
 
 OneUptime Enterprise kjøpt på AWS Marketplace, Microsoft Marketplace eller Google Cloud Marketplace trenger ingen lisensnøkkel: abonnementet på markedsplassen er lisensen, og fakturerer hver bruker per time. Se [Skymarkedsplasser](/docs/installation/cloud-marketplaces).
 
+### Siden for lisensen din
+
+Når OneUptime utsteder lisensen din, sender den hver av lisensens kontakter en e-post med en lenke til lisensens side. Der ser du lisensen, brukerne og installasjonene som bruker den, kopierer eller laster ned lisensnøkkelen, oppretter offline lisenstokener og finner trinnene for å ta lisensen i bruk.
+
+Hver lenke er for personen den ble sendt til, og virker i 14 dager. For å få en ny åpner du [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) og skriver inn e-postadressen din: En lenke sendes bare til en kontakt på en lisens. For å legge til eller fjerne en kontakt skriver du til [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Før lisensen utløper, skriver OneUptime til kontaktene og til hovedadministratorene for installasjonene som synkroniserer med den: uker i forveien, deretter 14 dager, 7 dager og 1 dag før. Hvis den utløper, får de beskjed samme dag, en uke før fristen slutter og når den slutter. Hver påminnelse sendes én gang. De får også beskjed, høyst én gang i uken, når installasjonene dine har flere brukere enn lisensen tillater, og når lisensen fornyes: En installasjon som er aktivert på nett, henter fornyelsen selv, og en installasjon uten nettverkstilgang trenger et nytt offline lisenstoken.
+
 ### Nettbasert aktivering (lisensnøkkel)
 
 :::steps
@@ -140,7 +148,7 @@ En installasjon uten rute til internett kan bruke et **signert lisenstoken** i s
 
 :::steps
 1. Logg på som hovedadministrator, åpne **Admin Dashboard > Innstillinger > Lisens**, bytt til offline aktivering og noter **instans-ID-en**.
-2. Be OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) om et offline lisenstoken for den instans-ID-en.
+2. Opprett et offline lisenstoken for den instans-ID-en på [siden for lisensen din](#siden-for-lisensen-din), eller be OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) om et.
 3. Lim inn tokenet i tokenfeltet og aktiver det.
 :::
 

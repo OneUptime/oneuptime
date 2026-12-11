@@ -22,6 +22,11 @@
  *   - page=licenses     the Admin Dashboard's Enterprise Licenses (served
  *                       under /admin/, with billing on, as OneUptime Cloud
  *                       runs it); a master admin is signed in
+ *   - page=license      one Enterprise license's page in the Admin
+ *                       Dashboard (under /admin/, billing on): its customer
+ *                       access card and customer activity (#13779), whose
+ *                       Send License Email and Revoke Page Links posts are
+ *                       recorded on `window.__fixture.posts`
  *   - page=users        the Admin Dashboard's Users list (under /admin/),
  *                       whose Require Two Factor Auth posts to each user's
  *                       set-two-factor-auth-required and whose Add to Project
@@ -61,6 +66,7 @@ import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Mo
 import StatusPageSubscribersPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Subscribers";
 // The Admin Dashboard's shell, which renders the Enterprise screen where it is.
 import EnterpriseLicensesPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/EnterpriseLicenses/Index";
+import EnterpriseLicenseViewPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/EnterpriseLicenses/View/Index";
 import AdminUsersPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/Users/Index";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -68,6 +74,10 @@ import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import EnterpriseLicense from "Common/Models/DatabaseModels/EnterpriseLicense";
+import EnterpriseLicenseActivity from "Common/Models/DatabaseModels/EnterpriseLicenseActivity";
+import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
+import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/EnterpriseLicenseActivityType";
+import EnterpriseLicenseEmailDelivery from "Common/Types/EnterpriseLicense/EnterpriseLicenseEmailDelivery";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import UserModel from "Common/Models/DatabaseModels/User";
 import Project from "Common/Models/DatabaseModels/Project";
@@ -100,7 +110,7 @@ const USER_ID = "80000000-0000-4000-8000-000000000001";
 const STATUS_PAGE_ID = "30000000-0000-4000-8000-000000000001";
 const params = new URLSearchParams(window.location.search);
 const page = params.get("page") || "workflows";
-const isAdmin = page === "licenses" || page === "users";
+const isAdmin = ["licenses", "license", "users"].includes(page);
 const isHeld = params.get("hold") === "1";
 const role = params.get("role") || "owner";
 const refused = (params.get("refuse") || "")
@@ -312,6 +322,104 @@ const licenses = [
   ),
 ];
 
+/*
+ * A license's own page (page=license, #13779): a customer with two
+ * contacts, told when the license was issued, two installations, and what
+ * the customer was sent and did on their license page.
+ */
+const ACME_LICENSE_ID = "6c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e04";
+const acmeLicense = license(
+  ACME_LICENSE_ID,
+  "Acme Corporation",
+  "ou7k",
+  "lb6d",
+  "2027-07-13T00:00:00.000Z",
+  { userLimit: 250, currentUserCount: 184 },
+);
+acmeLicense.email = new Email("it-ops@acme.com");
+acmeLicense.otherContactEmails = "procurement@acme.com";
+acmeLicense.isLicenseEmailPending = false;
+acmeLicense.createdAt = new Date("2026-12-01T09:00:00.000Z");
+
+if (page === "license") {
+  licenses.push(acmeLicense);
+}
+
+function installation(id, host, oneuptimeVersion, userCount, lastReportedAt) {
+  const record = new EnterpriseLicenseInstance();
+  record._id = id;
+  record.enterpriseLicenseId = new ObjectID(ACME_LICENSE_ID);
+  record.instanceId = id;
+  record.host = host;
+  record.oneuptimeVersion = oneuptimeVersion;
+  record.userCount = userCount;
+  record.lastReportedAt = new Date(lastReportedAt);
+  return record;
+}
+
+const installations = [
+  installation(
+    "6d000000-0000-4000-8000-000000000001",
+    "status.acme.com",
+    "18.7.0",
+    152,
+    "2026-12-11T06:00:00.000Z",
+  ),
+  installation(
+    "6d000000-0000-4000-8000-000000000002",
+    "oneuptime.staging.acme.com",
+    "18.6.2",
+    32,
+    "2026-12-10T06:00:00.000Z",
+  ),
+];
+
+function activity(id, activityType, at, extra) {
+  const record = new EnterpriseLicenseActivity();
+  record._id = id;
+  record.enterpriseLicenseId = new ObjectID(ACME_LICENSE_ID);
+  record.activityType = activityType;
+  record.createdAt = new Date(at);
+  Object.assign(record, extra || {});
+  return record;
+}
+
+const activities = [
+  activity(
+    "6e000000-0000-4000-8000-000000000001",
+    EnterpriseLicenseActivityType.LicenseEmail,
+    "2026-12-01T09:01:00.000Z",
+    {
+      recipients: ["it-ops@acme.com", "procurement@acme.com"],
+      deliveryStatus: EnterpriseLicenseEmailDelivery.Sent,
+    },
+  ),
+  activity(
+    "6e000000-0000-4000-8000-000000000002",
+    EnterpriseLicenseActivityType.LicenseKeyShown,
+    "2026-12-01T10:12:00.000Z",
+    { actorEmail: new Email("it-ops@acme.com") },
+  ),
+  activity(
+    "6e000000-0000-4000-8000-000000000003",
+    EnterpriseLicenseActivityType.OfflineTokenIssued,
+    "2026-12-02T14:30:00.000Z",
+    {
+      actorEmail: new Email("it-ops@acme.com"),
+      instanceId: "6d000000-0000-4000-8000-000000000002",
+    },
+  ),
+  activity(
+    "6e000000-0000-4000-8000-000000000004",
+    EnterpriseLicenseActivityType.PageLinkEmail,
+    "2026-12-09T16:45:00.000Z",
+    {
+      recipients: ["procurement@acme.com"],
+      deliveryStatus: EnterpriseLicenseEmailDelivery.Sent,
+    },
+  ),
+];
+
 const globalConfig = new GlobalConfig();
 globalConfig._id = ObjectID.getZeroObjectID().toString();
 globalConfig.enterpriseLicenseExpiryReminderDays = 30;
@@ -506,6 +614,8 @@ const RECORDS = {
   StatusPage: [statusPage],
   StatusPageSubscriber: subscribers,
   EnterpriseLicense: licenses,
+  EnterpriseLicenseInstance: installations,
+  EnterpriseLicenseActivity: activities,
   GlobalConfig: [globalConfig],
   User: users,
   Project: projects,
@@ -753,15 +863,60 @@ ModelAPI.create = async (options) => {
   });
 };
 
-API.get = async () => {
+// What the license server says of a license's use (its page's seat meter).
+const ACTIVE_USAGE_ROUTE =
+  /\/enterprise-license\/([0-9a-f-]{36})\/active-usage$/;
+
+API.get = async (options) => {
+  const route = String(options && options.url ? options.url.toString() : "");
+
+  if (ACTIVE_USAGE_ROUTE.test(route)) {
+    return {
+      data: {
+        currentUserCount: 184,
+        activeInstanceIds: installations.map((record) => {
+          return record.instanceId;
+        }),
+        masterAdminEmails: ["admin@acme.com"],
+        calculatedAt: new Date().toISOString(),
+        lastUsageReportedAt: "2026-12-11T06:00:00.000Z",
+        nextInstanceStatusChangeAt: null,
+      },
+    };
+  }
+
   return { data: { data: [], count: 0 } };
 };
+
+// A license page's customer access actions (#13779): what the server answers.
+const CUSTOMER_ACCESS_ROUTE =
+  /\/enterprise-license\/([0-9a-f-]{36})\/(send-license-email|revoke-page-links)$/;
 
 const TWO_FACTOR_ROUTE =
   /\/user\/([0-9a-f-]{36})\/set-two-factor-auth-required$/;
 
 API.post = async (options) => {
   const route = String(options.url ? options.url.toString() : "");
+  const access = route.match(CUSTOMER_ACCESS_ROUTE);
+
+  if (access) {
+    window.__fixture.posts.push({
+      licenseId: access[1].toLowerCase(),
+      action: access[2],
+      data: serialize(options.data),
+    });
+
+    return {
+      data:
+        access[2] === "send-license-email"
+          ? {
+              deliveryStatus: EnterpriseLicenseEmailDelivery.Sent,
+              recipients: ["it-ops@acme.com", "procurement@acme.com"],
+            }
+          : { revokedCount: 2 },
+    };
+  }
+
   const match = route.match(TWO_FACTOR_ROUTE);
 
   if (!match) {
@@ -853,6 +1008,15 @@ const PAGES = {
   licenses: {
     component: EnterpriseLicensesPage,
     trail: ["Admin Dashboard", "Settings", "Enterprise Licenses"],
+  },
+  license: {
+    component: EnterpriseLicenseViewPage,
+    trail: [
+      "Admin Dashboard",
+      "Settings",
+      "Enterprise Licenses",
+      "Acme Corporation",
+    ],
   },
   users: {
     component: AdminUsersPage,

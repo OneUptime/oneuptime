@@ -645,7 +645,7 @@ describe("what BillingService answers itself, in every edition", () => {
     [ProductType.Logs, "price_1OPnB5ANuQdJ93r7jG4NLCJG"],
     [ProductType.Traces, "price_1OQ8i9ANuQdJ93r75J3wr0PX"],
     [ProductType.Metrics, "price_1OQ8iqANuQdJ93r7wZ7gJ7Gb"],
-    [ProductType.Profiles, "price_1TGwUpANuQdJ93r7b9qxa5Se"],
+    [ProductType.Profiles, "price_1UlTZsANuQdJ93r7XlW5NWZd"],
     [ProductType.SessionReplay, "price_1U0icaANuQdJ93r7yE4a6icc"],
     [ProductType.SecurityEvents, "price_1U7efaANuQdJ93r74hFVOgdS"],
     [ProductType.WatchedTables, "price_1UY8imANuQdJ93r7P5GmOhds"],
@@ -687,5 +687,11 @@ describe("what BillingService answers itself, in every edition", () => {
       BillingService.getMeteredPlanPriceId(ProductType.Logs),
     );
     expect(SessionReplayDataIngestMeteredPlan.hasPriceId()).toBe(true);
+    expect(BillingService.getMeteredPlanPriceId(ProductType.Profiles)).not.toBe(
+      "price_1TGwUpANuQdJ93r7b9qxa5Se",
+    );
+    expect(BillingService.getMeteredPlanPriceId(ProductType.Profiles)).not.toBe(
+      "price_1TGwTDANuQdJ93r7s0jKRxaT",
+    );
   });
 });

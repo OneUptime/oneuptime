@@ -20,6 +20,11 @@ import {
   ENTERPRISE_LICENSE_AUDITED_COLUMNS,
   getAuditedColumnsWritten,
 } from "../Utils/EnterpriseLicense/EnterpriseLicenseAudit";
+import EnterpriseLicenseContacts, {
+  MAX_OTHER_LICENSE_CONTACTS,
+  ParsedLicenseContacts,
+} from "../../Utils/EnterpriseLicense/EnterpriseLicenseContacts";
+import BadDataException from "../../Types/Exception/BadDataException";
 import crypto from "crypto";
 
 /*
@@ -89,6 +94,44 @@ export const ENTERPRISE_LICENSE_USAGE_AGGREGATION_LOCK_OPTIONS: Readonly<{
   acquireTimeout: 10_000,
 });
 
+/*
+ * A license's other contacts as they are stored (#13779): each address once,
+ * lower-case, separated by commas - or nothing, for an empty list. What is
+ * not an email address is refused with what it was, and so is a list
+ * longer than a license keeps.
+ */
+export const normalizeOtherContactEmails: (value: unknown) => string | null = (
+  value: unknown,
+): string | null => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    throw new BadDataException(
+      "Other contacts must be email addresses, separated by commas.",
+    );
+  }
+
+  const parsed: ParsedLicenseContacts = EnterpriseLicenseContacts.parse(value);
+
+  if (parsed.invalid.length > 0) {
+    throw new BadDataException(
+      `Other contacts must be email addresses, separated by commas. These are not email addresses: ${parsed.invalid.join(", ")}.`,
+    );
+  }
+
+  if (parsed.emails.length > MAX_OTHER_LICENSE_CONTACTS) {
+    throw new BadDataException(
+      `A license can have up to ${MAX_OTHER_LICENSE_CONTACTS} other contacts.`,
+    );
+  }
+
+  return parsed.emails.length > 0
+    ? EnterpriseLicenseContacts.format(parsed.emails)
+    : null;
+};
+
 export class Service extends DatabaseService<EnterpriseLicense> {
   public constructor() {
     super(EnterpriseLicense);
@@ -149,6 +192,31 @@ export class Service extends DatabaseService<EnterpriseLicense> {
         : "";
 
     createBy.data.licenseKey = providedKey || generateEnterpriseLicenseKey();
+
+    const otherContactEmails: string | null = normalizeOtherContactEmails(
+      createBy.data.otherContactEmails,
+    );
+
+    if (otherContactEmails) {
+      createBy.data.otherContactEmails = otherContactEmails;
+    } else {
+      delete createBy.data.otherContactEmails;
+    }
+
+    /*
+     * A new license is emailed to its customer (#13779), unless whoever
+     * made it said not to: the license server's job sends the email with
+     * the license page, and clears this.
+     */
+    if (
+      createBy.data.isLicenseEmailPending === undefined ||
+      createBy.data.isLicenseEmailPending === null
+    ) {
+      createBy.data.isLicenseEmailPending = true;
+    }
+
+    // The customer has been told of no expiry yet: their license email does.
+    delete createBy.data.customerNotifiedExpiresAt;
 
     return {
       createBy,
@@ -284,6 +352,16 @@ export class Service extends DatabaseService<EnterpriseLicense> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<EnterpriseLicense>,
   ): Promise<OnUpdate<EnterpriseLicense>> {
+    // Other contacts are kept as the create keeps them.
+    if (
+      Object.prototype.hasOwnProperty.call(updateBy.data, "otherContactEmails")
+    ) {
+      (updateBy.data as JSONObject)["otherContactEmails"] =
+        normalizeOtherContactEmails(
+          (updateBy.data as JSONObject)["otherContactEmails"],
+        );
+    }
+
     if (
       getAuditedColumnsWritten(updateBy.data as unknown as JSONObject)
         .length === 0

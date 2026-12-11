@@ -22,9 +22,11 @@ import ExecutionView from "../../../../App/FeatureSet/Dashboard/src/Pages/Runboo
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import RunbookExecution from "../../../Models/DatabaseModels/RunbookExecution";
+import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import User from "../../../Models/DatabaseModels/User";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import Email from "../../../Types/Email";
 import Name from "../../../Types/Name";
@@ -47,11 +49,29 @@ import { goTo, PROJECT_ID } from "./SideMenuHarness";
  * step of a run started before approvals moved, which ran and waits:
  * "Approve & continue". Once a step was approved and ran, it says who
  * approved it.
+ *
+ * The model API answers as the server answers a project member who is not
+ * a master admin (#13790): a list of the User model that names anyone else
+ * is refused, and the people of the project are read through its
+ * memberships (TeamMember).
  */
 
 const RUNBOOK_ID: string = "77777777-0000-4000-8000-0000000000c3";
 const EXECUTION_ID: string = "88888888-0000-4000-8000-0000000000c3";
 const APPROVER_ID: string = "99999999-0000-4000-8000-0000000000c3";
+// Someone who approved a step and is no longer in the project.
+const GONE_APPROVER_ID: string = "6666aaaa-0000-4000-8000-0000000000c3";
+
+// What the server says to anyone but a master admin who lists another person's User.
+const USER_MODEL_REFUSAL: string =
+  "You do not have permission to access another user's User.";
+
+// The lists the page asked for, in order.
+let listRequests: Array<{
+  modelType: unknown;
+  query: Record<string, unknown>;
+  select: Record<string, unknown>;
+}> = [];
 
 const WAIT: { timeout: number } = { timeout: 20000 };
 
@@ -111,6 +131,7 @@ beforeEach(() => {
   stepExecutions = waitingToRun();
   status = RunbookExecutionStatus.WaitingForManualStep;
   posted = [];
+  listRequests = [];
 
   jest.spyOn(ModelAPI, "getItem").mockImplementation((async () => {
     return Object.assign(new RunbookExecution(), {
@@ -123,18 +144,42 @@ beforeEach(() => {
     });
   }) as never);
 
-  jest.spyOn(ModelAPI, "getList").mockImplementation((async (): Promise<
-    ListResult<never>
-  > => {
-    const approver: User = Object.assign(new User(), {
-      _id: APPROVER_ID,
-      name: new Name("Ada Lovelace"),
-      email: new Email("ada@acme.example.com"),
-    });
+  jest.spyOn(ModelAPI, "getList").mockImplementation((async (request: {
+    modelType: unknown;
+    query: Record<string, unknown>;
+    select: Record<string, unknown>;
+  }): Promise<ListResult<never>> => {
+    listRequests.push(request);
+
+    // The User model: only the reader's own, and Ada is someone else.
+    if (request.modelType === User) {
+      throw new Error(USER_MODEL_REFUSAL);
+    }
+
+    const asked: Array<string> =
+      request.query["userId"] instanceof Includes
+        ? request.query["userId"].values.map((value: unknown): string => {
+            return String(value);
+          })
+        : [];
+
+    // Ada's membership of the project; whoever left it has none.
+    const members: Array<TeamMember> = asked.includes(APPROVER_ID)
+      ? [
+          Object.assign(new TeamMember(), {
+            _id: "aaaaaaaa-0000-4000-8000-0000000000c3",
+            user: Object.assign(new User(), {
+              _id: APPROVER_ID,
+              name: new Name("Ada Lovelace"),
+              email: new Email("ada@acme.example.com"),
+            }),
+          }),
+        ]
+      : [];
 
     return {
-      data: [approver] as Array<never>,
-      count: 1,
+      data: members as Array<never>,
+      count: members.length,
       skip: 0,
       limit: 10,
     };
@@ -382,5 +427,81 @@ describe("a run whose approved step ran", () => {
     expect(
       screen.queryByRole("button", { name: "Approve and run" }),
     ).toBeNull();
+  });
+
+  test("names the approver through the project's memberships, never the User model (#13790)", async () => {
+    status = RunbookExecutionStatus.Completed;
+    stepExecutions = [
+      {
+        ...done("promote", RunbookStepType.Kubernetes, "Promote the replica"),
+        approvedAt: "2026-10-20T08:59:00.000Z",
+        approvedByUserId: APPROVER_ID,
+        completedByUserId: APPROVER_ID,
+      },
+    ];
+
+    await renderRun();
+
+    const approvedBy: HTMLElement = await screen.findByTestId(
+      "runbook-execution-step-0-approved-by",
+      {},
+      WAIT,
+    );
+
+    await waitFor(() => {
+      expect(approvedBy).toHaveTextContent("Ada Lovelace");
+    }, WAIT);
+
+    expect(document.body).not.toHaveTextContent(USER_MODEL_REFUSAL);
+
+    const peopleReads: Array<{
+      modelType: unknown;
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+    }> = listRequests.filter((request: { modelType: unknown }): boolean => {
+      return request.modelType === User || request.modelType === TeamMember;
+    });
+
+    // One read, of the project's memberships, for the one person: asked once.
+    expect(peopleReads).toHaveLength(1);
+    expect(peopleReads[0]!.modelType).toBe(TeamMember);
+    expect(String(peopleReads[0]!.query["projectId"])).toBe(PROJECT_ID);
+    expect(
+      (peopleReads[0]!.query["userId"] as Includes).values.map(
+        (value: unknown): string => {
+          return String(value);
+        },
+      ),
+    ).toEqual([APPROVER_ID]);
+  });
+
+  test("keeps the start of the id of an approver who is no longer in the project", async () => {
+    status = RunbookExecutionStatus.Completed;
+    stepExecutions = [
+      {
+        ...done("promote", RunbookStepType.Kubernetes, "Promote the replica"),
+        approvedAt: "2026-10-20T08:59:00.000Z",
+        approvedByUserId: GONE_APPROVER_ID,
+      },
+    ];
+
+    await renderRun();
+
+    const approvedBy: HTMLElement = await screen.findByTestId(
+      "runbook-execution-step-0-approved-by",
+      {},
+      WAIT,
+    );
+
+    await waitFor(() => {
+      expect(
+        listRequests.some((request: { modelType: unknown }): boolean => {
+          return request.modelType === TeamMember;
+        }),
+      ).toBe(true);
+    }, WAIT);
+
+    expect(approvedBy).toHaveTextContent(GONE_APPROVER_ID.slice(0, 8));
+    expect(approvedBy).not.toHaveTextContent("Ada Lovelace");
   });
 });

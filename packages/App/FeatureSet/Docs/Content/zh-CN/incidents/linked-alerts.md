@@ -312,7 +312,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 
 **只有事件的条目会到达 Slack 和 Microsoft Teams。** **警报已关联** 和 **警报已取消关联** 会发布到事件其他信息流更新所去的地方。警报一侧的条目留在仪表板中，所以一次关联只产生一条消息，而不是两条。这些频道的设置，参见 [Slack](/docs/workspace-connections/slack) 和 [Microsoft Teams](/docs/workspace-connections/microsoft-teams)。
 
-**从警报声明事件只写一条条目，而不是每个警报一条。** 声明事件时创建的关联不会各自写入 **警报已关联** 条目。相反，事件会得到一条 **警报已关联** 条目：“Declared from 3 alerts:”，后面每个警报一行，列出其编号和标题（私密警报不含标题）。事件正是因为从这些警报声明才产生的，所以这是其信息流的第一条条目，在 **事件已创建** 之前，也在声明时得到的所有者和角色之前。这就是发布到 Slack 和 Microsoft Teams 的唯一一条消息，在那里它跟在 **事件已创建** 之后。每个警报仍然会得到它自己的 **已关联到事件** 条目。
+**从警报声明事件只写一条条目，而不是每个警报一条。** 声明事件时创建的关联不会各自写入 **警报已关联** 条目。相反，事件会得到一条 **警报已关联** 条目：“Declared from 3 alerts:”，后面每个警报一行，列出其编号和标题（私密警报不含标题）。事件正是因为从这些警报声明才产生的，所以这是其信息流的第一条条目，在 **事件已创建** 之前，也在声明时得到的所有者和角色之前。这就是发布到 Slack 和 Microsoft Teams 的唯一一条消息，在那里它跟在 **事件已创建** 之后。每个警报仍然会得到它自己的 **已关联到事件** 条目。 A channel whose first message about the incident lists the alerts already is not sent the "Declared from" message.
 
 两个信息流的 **按事件类型过滤** 对话框（位于每个信息流的 **⋯** 菜单中）都会列出这些事件类型，所以你可以像其他任何类型的条目一样显示或隐藏关联活动。关于事件信息流的更多内容，参见 [事件备注、负责人与动态](/docs/incidents/notes-owners-and-feed)。
 

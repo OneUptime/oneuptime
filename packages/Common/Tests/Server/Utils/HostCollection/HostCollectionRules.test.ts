@@ -7,8 +7,10 @@ import HostCredentialProfileService from "../../../../Server/Services/HostCreden
 import HostService from "../../../../Server/Services/HostService";
 import ProbeService from "../../../../Server/Services/ProbeService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
+import { OnUpdate } from "../../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../../Server/Types/Database/UpdateBy";
 import HostCollectionRules, {
+  HOST_COLLECTION_SAVED_SELECT,
   HostCollectionWriteChange,
   SavedHostCollectionState,
 } from "../../../../Server/Utils/HostCollection/HostCollectionRules";
@@ -533,5 +535,149 @@ describe("HostCollectionRules: the collection probe a write names is the host's 
         }
       ).getRelationsCheckedByService(),
     ).toEqual(["collectionProbe"]);
+  });
+});
+
+/*
+ * HostService checks a write of a host's probe settings against the hosts
+ * the update writes: the rows its caller may write, read and held to by the
+ * update path (findRowsAndHoldUpdateToThem). Before, the hook read the hosts
+ * by the update's own query, as OneUptime, before the update's permission
+ * check narrowed it: it could check hosts the update never writes, and miss
+ * ones it does (UpdateChecksReadHeldRows).
+ */
+describe("HostService: a write of a host's probe settings is checked against the hosts the update writes", () => {
+  const projectId: ObjectID = ObjectID.generate();
+  const hostId: ObjectID = ObjectID.generate();
+  const probeId: ObjectID = ObjectID.generate();
+  const profileId: ObjectID = ObjectID.generate();
+  const userId: ObjectID = ObjectID.generate();
+
+  type HostServiceInternals = {
+    onBeforeUpdate: (updateBy: UpdateBy<Host>) => Promise<OnUpdate<Host>>;
+  };
+
+  const internals: HostServiceInternals =
+    HostService as unknown as HostServiceInternals;
+
+  const updateOf: (data: Record<string, unknown>) => UpdateBy<Host> = (
+    data: Record<string, unknown>,
+  ): UpdateBy<Host> => {
+    return {
+      query: { _id: hostId.toString() },
+      data,
+      limit: 1,
+      skip: 0,
+      props: { tenantId: projectId, userId },
+    } as unknown as UpdateBy<Host>;
+  };
+
+  const changesOf: (
+    onUpdate: OnUpdate<Host>,
+  ) => Array<HostCollectionWriteChange> | undefined = (
+    onUpdate: OnUpdate<Host>,
+  ): Array<HostCollectionWriteChange> | undefined => {
+    return (
+      onUpdate.carryForward as {
+        hostCollectionChanges?: Array<HostCollectionWriteChange>;
+      } | null
+    )?.hostCollectionChanges;
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("the hosts checked are the ones the update path read and held the update to, and the hook reads none by the update's query of its own", async () => {
+    jest.spyOn(ProbeService, "findOneById").mockResolvedValue({
+      _id: probeId.toString(),
+      id: probeId,
+      isGlobalProbe: false,
+      projectId,
+    } as never);
+    jest.spyOn(HostCredentialProfileService, "findOneById").mockResolvedValue({
+      _id: profileId.toString(),
+      id: profileId,
+      projectId,
+      protocol: HostCollectionProtocol.SSH,
+      authMethod: HostCredentialAuthMethod.SshKey,
+    } as never);
+
+    const saved: Host = new Host(hostId);
+    saved.projectId = projectId;
+    saved.collectionMethod = HostCollectionMethod.Probe;
+    saved.collectionProtocol = HostCollectionProtocol.SSH;
+    saved.collectionAddress = "10.0.1.10";
+    saved.collectionPort = 22;
+    saved.collectionProbeId = probeId;
+    saved.hostCredentialProfileId = profileId;
+    saved.collectionSettingsVersion = 3;
+
+    const held: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(HostService, "findRowsAndHoldUpdateToThem")
+      .mockResolvedValue([saved]);
+    const ownRead: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+
+    const updateBy: UpdateBy<Host> = updateOf({
+      collectionAddress: "10.0.1.99",
+    });
+
+    const changes: Array<HostCollectionWriteChange> | undefined = changesOf(
+      await internals.onBeforeUpdate(updateBy),
+    );
+
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(held.mock.calls[0]?.[0]).toBe(updateBy);
+    expect(
+      Object.keys(held.mock.calls[0]?.[1] as Record<string, true>).sort(),
+    ).toEqual(Object.keys(HOST_COLLECTION_SAVED_SELECT).sort());
+    expect(ownRead).not.toHaveBeenCalled();
+
+    expect(changes).toHaveLength(1);
+    expect(changes?.[0]?.hostId?.toString()).toBe(hostId.toString());
+    expect(changes?.[0]?.isAddressChanged).toBe(true);
+    expect(changes?.[0]?.nextSettingsVersion).toBe(4);
+  });
+
+  test("a host the update path did not hold the update to is never checked: none held, no change", async () => {
+    const held: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(HostService, "findRowsAndHoldUpdateToThem")
+      .mockResolvedValue([]);
+    const ownRead: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+
+    const changes: Array<HostCollectionWriteChange> | undefined = changesOf(
+      await internals.onBeforeUpdate(
+        updateOf({ collectionAddress: "10.0.1.99" }),
+      ),
+    );
+
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(ownRead).not.toHaveBeenCalled();
+    expect(changes).toEqual([]);
+  });
+
+  test("a write of no probe setting reads no host", async () => {
+    const held: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      HostService,
+      "findRowsAndHoldUpdateToThem",
+    );
+    const ownRead: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+
+    const onUpdate: OnUpdate<Host> = await internals.onBeforeUpdate(
+      updateOf({ description: "Rack 4, top shelf" }),
+    );
+
+    expect(held).not.toHaveBeenCalled();
+    expect(ownRead).not.toHaveBeenCalled();
+    expect(changesOf(onUpdate)).toBeUndefined();
   });
 });

@@ -25,6 +25,10 @@ import ServiceLevelObjectiveOwnerUserService from "../../Services/ServiceLevelOb
 import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
+import Sort from "../../Types/Database/Sort";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
+import Team from "../../../Models/DatabaseModels/Team";
+import User from "../../../Models/DatabaseModels/User";
 
 /*
  * WHO OWNS A RECORD, AS A RULE'S OWNERS CONDITION READS IT (#7554, #7583).
@@ -191,6 +195,103 @@ export default class WorkspaceRecordOwners {
     });
 
     return owners.get(data.recordId.toString().toLowerCase()) || [];
+  }
+
+  /*
+   * The people and teams that own one record, with what names them - a
+   * person's name and address, as FeedPersonName names them; a team's
+   * name - in the order they were added, at most `limit` of each. For a
+   * record's Created card (WorkspaceCreatedCardLines). Nothing for a kind
+   * of record with no owners.
+   */
+  public static async readOwners(data: {
+    recordKey: OwnedRecordKey;
+    recordId: ObjectID;
+    limit: number;
+  }): Promise<{ users: Array<User>; teams: Array<Team> }> {
+    const tables: OwnerTables | undefined = OWNER_TABLES().find(
+      (candidate: OwnerTables): boolean => {
+        return candidate.recordKey === data.recordKey;
+      },
+    );
+
+    if (!tables) {
+      return { users: [], teams: [] };
+    }
+
+    const userRows: Array<BaseModel> = await tables.userService.findBy({
+      query: {
+        [data.recordKey]: data.recordId,
+      } as unknown as Query<BaseModel>,
+      select: {
+        userId: true,
+        user: {
+          _id: true,
+          name: true,
+          email: true,
+        },
+      } as unknown as Select<BaseModel>,
+      sort: {
+        createdAt: SortOrder.Ascending,
+      } as unknown as Sort<BaseModel>,
+      skip: 0,
+      limit: data.limit,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const teamRows: Array<BaseModel> = await tables.teamService.findBy({
+      query: {
+        [data.recordKey]: data.recordId,
+      } as unknown as Query<BaseModel>,
+      select: {
+        teamId: true,
+        team: {
+          _id: true,
+          name: true,
+        },
+      } as unknown as Select<BaseModel>,
+      sort: {
+        createdAt: SortOrder.Ascending,
+      } as unknown as Sort<BaseModel>,
+      skip: 0,
+      limit: data.limit,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const users: Array<User> = [];
+    const teams: Array<Team> = [];
+
+    for (const row of userRows) {
+      const user: User | undefined = (row as unknown as { user?: User }).user;
+
+      if (
+        user?.id &&
+        !users.some((known: User): boolean => {
+          return known.id!.toString() === user.id!.toString();
+        })
+      ) {
+        users.push(user);
+      }
+    }
+
+    for (const row of teamRows) {
+      const team: Team | undefined = (row as unknown as { team?: Team }).team;
+
+      if (
+        team?.id &&
+        !teams.some((known: Team): boolean => {
+          return known.id!.toString() === team.id!.toString();
+        })
+      ) {
+        teams.push(team);
+      }
+    }
+
+    return { users: users, teams: teams };
   }
 
   /*

@@ -121,11 +121,17 @@ SLO のルールは、エラーバジェットポリシーの変化を投稿し�
 
 チャネルは読みやすいままです。それぞれの更新は一度だけ投稿され、レコードの最初の状態は、そのレコードを知らせるメッセージの中にあり、別のメッセージにはなりません。オンコールポリシーの実行はひとつのメッセージで、エスカレーションが進むにつれて編集されます。誰が呼び出されたか、何回どの方法で呼び出されたか、誰が呼び出されなかったかとその理由、そして誰が確認したかが示されます。新しいメッセージが投稿されるのは、誰かが対応しなければならないときだけです。つまり、あるエスカレーションルールが誰にも届かなかったときか、誰も確認しないまま実行が終わったときです。Slack アカウントを OneUptime に接続していない人は、その人のメールアドレスを持つ Slack アカウントで追加されます。どちらの方法でも OneUptime が見つけられない人や、Slack のゲストは、チャネルに追加できません。OneUptime はそのことをチャネルごとに一度だけ、該当する全員の名前を挙げるひとつのメッセージで伝え、一覧が増えるとそのメッセージを編集します。そのメッセージの **Connect Slack account** リンクを本人に送ると、1 ステップでアカウントを接続できます。レコードの所有者やステータスページの購読者に通知したことは、OneUptime のレコードのフィードに残ります。
 
+The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 既存のチャンネルに投稿するインシデント、アラート、エピソード、予定メンテナンスでは、ルールの**更新**ステップで**フォローアップの更新をスレッドに投稿する**を有効にすると、各レコードの更新を最初のメッセージへの返信としてまとめられます。**重要な更新はチャンネルにも表示する**を有効にすると、重要な更新やオンコールアラームをスレッドに残したままチャンネルのフィードにも表示できます。そのスレッド内の返信をピン留めまたはリアクションすると、そのスレッドに紐づくレコードにメモとして保存されます。
 
 **プロジェクト設定** > **ワークスペース** > **Slack** には OneUptime が見られるチャネルが表示され、それぞれの横に **テストを送信** があります。OneUptime は公開チャネルに初めて投稿するときに自分で参加します。非公開チャネルは、Slack で OneUptime のアプリを招待した後にだけ一覧に表示され、投稿できるようになります。
 
 通知ルールはチームが所有できます。**その他の項目** にある **担当チーム** で選んだチームだけにルールを任せられます。編集・削除できるのはそのチームのメンバーとプロジェクト管理者だけで、ルールを閲覧できるほかの人には読み取り専用で表示されます。[チームが所有するルール](/docs/permissions/index#チームが所有するルール) を参照してください。
+
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **チャネルのトピックを最新に保つ** under **その他の項目** in the rule's **送信先** step.
 
 ### オンコールのメッセージ
 
@@ -269,7 +275,7 @@ OneUptime は、自分に向けられたものにだけ応答します。
 - **インシデントが始まる状態。** フォームから宣言したインシデントは、OneUptime で宣言したインシデントと同じく、手動で宣言したものとして扱われます。手動で宣言したインシデントを確認済みの状態で始めるプロジェクトでは、オンコールポリシーを選ばなければインシデントは確認済みの状態で始まるため、誰も呼び出しません。フォームのオンコールポリシーの下にその旨が表示され、インシデントが作成されたことを知らせるメッセージでも、宣言と同時に確認済みになったことが伝えられます。担当者を呼び出すには、ポリシーを選んでください。[手動で宣言したインシデント](/docs/incidents/states-and-severities#手動で宣言したインシデント) を参照してください。
 - **フォームで指定できるもの。** インシデントやイベントはあなた自身の権限で作成され、あなたの操作として記録されます。読めないモニター、オンコールポリシー、ラベル、重大度、ステータス、または別のプロジェクトのものは、アクセスが変わる前に開いたフォームからであっても、プロジェクトにないものとして拒否され、何も作成されません。理由は OneUptime がチャンネルで、あなただけに見えるメッセージで伝えます。
 
-インシデント、アラート、エピソードの **Execute On-Call Policy** も同じように動作します。オンコールポリシーを実行する権限 ( **プロジェクト所有者**、 **プロジェクト管理者**、 **プロジェクトメンバー**、 **オンコール管理者**、 **オンコールメンバー**、またはカスタムロールの **Execute On-Call Policies** ) と、そのインシデント、アラート、エピソードを読む権限が必要で、あなたが読める有効なオンコールポリシーが提示されます。誰かがすでに確認していても、担当者の誰かが応答するかインシデント、アラート、エピソードが解決されるまで、ポリシーの担当者を呼び出し、フォームのリストの下にもそう表示されます。
+インシデント、アラート、エピソードの **Execute On-Call Policy** も同じように動作します。オンコールポリシーを実行する権限 ( **プロジェクト所有者**、 **プロジェクト管理者**、 **プロジェクトメンバー**、 **オンコール管理者**、 **オンコールメンバー**、またはカスタムロールの **Execute On-Call Policies** ) と、そのインシデント、アラート、エピソードを読む権限が必要で、あなたが読める有効なオンコールポリシーが提示され、1 つ以上を選択できます。誰かがすでに確認していても、選択した各ポリシーは、担当者の誰かが応答するかインシデント、アラート、エピソードが解決されるまで、自身の担当者を呼び出し、フォームのリストの下にもそう表示されます。開始できないポリシーがあっても他のポリシーは開始され、あなただけに見えるメッセージがそのポリシーと理由を伝えます。
 
 ## Slack から誰かを呼び出す
 

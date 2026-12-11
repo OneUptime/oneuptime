@@ -515,4 +515,38 @@ describe("DatastoreFailures.describe and getHint", () => {
       }
     }
   });
+
+  test("distinguishes transient startup waits from misconfigurations and disk/unknown failures", () => {
+    for (const kind of [
+      DatastoreFailureKind.Starting,
+      DatastoreFailureKind.Refused,
+      DatastoreFailureKind.Unreachable,
+      DatastoreFailureKind.HostNotFound,
+      DatastoreFailureKind.TooManyConnections,
+    ]) {
+      expect(
+        DatastoreFailures.isTransientStartupFailure({
+          kind,
+          reason: "test",
+          code: null,
+        }),
+      ).toBe(true);
+    }
+
+    for (const kind of [
+      DatastoreFailureKind.Authentication,
+      DatastoreFailureKind.Tls,
+      DatastoreFailureKind.DatabaseMissing,
+      DatastoreFailureKind.DiskFull,
+      DatastoreFailureKind.Unknown,
+    ]) {
+      expect(
+        DatastoreFailures.isTransientStartupFailure({
+          kind,
+          reason: "test",
+          code: null,
+        }),
+      ).toBe(false);
+    }
+  });
 });

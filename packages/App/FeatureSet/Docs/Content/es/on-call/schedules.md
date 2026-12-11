@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"vuelta a la primera"| alice
 ```
 
-**¿Quiénes se turnan?** es opcional. Si lo dejas vacío, la programación empieza sin capas: no pone a nadie de guardia hasta que añadas una capa en su página **Capas**. La pregunta solo se hace a quienes pueden añadir capas.
+**¿Quiénes se turnan?** es opcional. Si lo dejas vacío, la programación empieza sin capas: no pone a nadie de guardia hasta que añadas una capa en su página **Capas**. Esa página se abre con **Layer 1** lista para completar, y no se guarda nada hasta que haces clic en **Guardar cambios**. La pregunta solo se hace a quienes pueden añadir capas.
 
 Todo lo demás espera en **Más campos**, plegado hasta que lo abras:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Campo | Qué define |
 | --- | --- |
 | **Nombre de la capa** | Lo que cubre la capa, por ejemplo «Principal entre semana». |
-| **La rotación empieza el** | La fecha y hora en que empieza la rotación de la capa. |
-| **Rotar cada** | Cada cuánto pasa la guardia a la siguiente persona de la capa. |
-| **Hora del primer relevo** | El primer relevo a la siguiente persona, en el inicio o después. Los relevos posteriores siguen cada intervalo de rotación. |
-| **Restricciones** | Las horas en que la capa está de guardia (**Horas activas**): **Sin restricciones**, **Horas específicas del día** u **Horas específicas de la semana**, en la zona horaria de la programación. Fuera de ellas, toman el relevo las capas inferiores. |
+| **Frecuencia** | Cuánto dura cada turno: **Diaria**, **Semanal** o **Personalizado**, que se fija en **Rotar cada**. |
+| **Día y hora de relevo** | Cuándo pasa cada turno a la siguiente persona: un día y una hora para turnos contados en semanas; si no, solo la **Hora de relevo**. |
+| **Horas activas** | Las horas en que la capa está de guardia, en la zona horaria de la programación: **24/7**, **Horario laboral (lun–vie, 9:00–17:00)**, **Noches laborables y fines de semana**, **Solo días laborables** o **Personalizado**, para **Horas específicas del día** u **Horas específicas de la semana**. Fuera de ellas, toman el relevo las capas inferiores. |
 | **Festivos** | Un calendario de festivos en cuyos festivos la capa no está de guardia, o **Ninguno: de guardia también en festivos**. Consulta [Festivos](#festivos). |
+| **Vigente desde** | En **Más campos**: cuándo entra de guardia la primera persona de la capa. |
 
 Una franja de **Horas específicas de la semana** va del día y la hora de **Desde:** al día y la hora de **Hasta:**, y los días que muestra son los días en que está de guardia. Una franja cuyas horas caen en días distintos de aquellos con los que se guardó, como una escrita mediante la API con sus horas fechadas en otros días, o una guardada antes de que cambiara la zona horaria de su programación, se marca con **Horas activas por revisar** en su capa, y debajo indica con qué días se guardó. Sigue de guardia los días mostrados, y **Guardar cambios** la deja ahí: elige los días que quieres antes de guardar.
 
@@ -91,7 +91,7 @@ Los cambios en quién se turna esperan a que los guardes, así que puedes hacer 
 
 Si otra persona cambió las capas después de que abrieras la página, tus cambios no se guardan encima de los suyos. La barra lo indica, y **Recargar capas** muestra las capas como están ahora, para que vuelvas a hacer tus cambios. Una capa añadida con **Añadir capa** y un cambio en los ajustes de una capa también esperan a **Guardar cambios**.
 
-Cada persona conserva un mismo color en todas partes, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**.
+Cada persona tiene su propio color, para que puedas seguirla de un vistazo: en cada capa, en la programación final y sus sustituciones, y en la **Cronología de la programación**. En una programación de hasta ocho personas no hay dos con el mismo color, y añadir a alguien nunca cambia el color de los demás.
 
 ## Cuando alguien está ausente
 

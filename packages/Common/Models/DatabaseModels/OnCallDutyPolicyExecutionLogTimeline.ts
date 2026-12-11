@@ -1054,7 +1054,7 @@ export default class OnCallDutyPolicyExecutionLogTimeline extends BaseModel {
     type: TableColumnType.JSON,
     title: "Notified Via",
     description:
-      "The channels this step's page went out to its person by - phone call, SMS, email, push notification and so on - as the person's own notifications say. Kept by OneUptime as the notifications go out, so a notification that could not be sent is not listed. Empty when the page reached nobody, and not set on steps written before OneUptime kept it.",
+      "The channels this step's page went out to its person by - phone call, SMS, email, push notification and so on - as the person's own notifications say. Kept by OneUptime as the notifications go out: each is listed once its provider takes it, so a notification still being sent, or one that could not be sent, is not listed. Empty while none has gone out and when the page reached nobody, and not set on steps written before OneUptime kept it.",
     canReadOnRelationQuery: false,
   })
   @Column({

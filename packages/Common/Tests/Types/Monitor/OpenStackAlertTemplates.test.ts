@@ -2880,6 +2880,26 @@ describe("OpenStack alert templates: the rules every template passes", () => {
       ).toEqual({ breached: true, healthy: false });
     });
 
+    test("hourly quota and 5-minute Ceilometer templates do not inherit the 2-minute anchor cadence", () => {
+      for (const id of [
+        "openstack-project-quota-nearly-reached",
+        "openstack-hypervisor-cpu-saturated",
+        "openstack-hypervisor-memory-pressure",
+        "openstack-instance-cpu-saturated",
+        "openstack-instance-disk-latency-high",
+      ]) {
+        const step: MonitorStep = stepOf(getOpenStackAlertTemplateById(id)!);
+
+        for (const instance of [firingOf(step), recoveryOf(step)]) {
+          for (const filter of instance.data!.filters) {
+            expect(
+              filter.metricMonitorOptions?.cadenceMetricAlias,
+            ).toBeUndefined();
+          }
+        }
+      }
+    });
+
     test("the Project Quota formula is quiet for a project with no limit", async () => {
       const step: MonitorStep = stepOf(
         getOpenStackAlertTemplateById(

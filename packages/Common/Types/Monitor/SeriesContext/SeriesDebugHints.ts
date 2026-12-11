@@ -573,6 +573,25 @@ export default class SeriesDebugHints {
       });
     }
 
+    const hardwareComponent: string = SeriesLabelDisplay.findLabelValue(
+      seriesLabels,
+      ["hw.id"],
+    );
+
+    if (hardwareComponent) {
+      const query: string = JSON.stringify({
+        attributes: { "hw.id": hardwareComponent },
+      });
+
+      commands.push({
+        purpose:
+          "Recent Redfish BMC health readings for this hardware component",
+        command: `oneuptime metric list --query ${SeriesDebugHints.quoteForShell(
+          query,
+        )} --sort '{"time":"DESC"}' --limit 5 --fields time,name,value,attributes`,
+      });
+    }
+
     return commands;
   }
 

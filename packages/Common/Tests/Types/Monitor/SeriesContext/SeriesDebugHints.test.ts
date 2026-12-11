@@ -758,6 +758,17 @@ describe("SeriesDebugHints", () => {
       ).toBeGreaterThan(0);
     });
 
+    test("a Redfish BMC hardware component gets a read-only CLI readings command", () => {
+      const commands: Array<string> = getCommandStrings({
+        monitorType: MonitorType.Host,
+        seriesLabels: { "hw.id": "PSU1" },
+      });
+
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toContain("oneuptime metric list");
+      expect(commands[0]).toContain('"hw.id":"PSU1"');
+    });
+
     test("emits nothing for a host-scalar series with no entity", () => {
       expect(
         getCommandStrings({

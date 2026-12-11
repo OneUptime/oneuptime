@@ -9,6 +9,7 @@ import {
   formatInvoiceAmountsTotal,
 } from "Common/Utils/Billing/InvoiceAmount";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Link from "Common/UI/Components/Link/Link";
 import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
 import TableDate from "Common/UI/Components/Table/TableDate";
@@ -195,7 +196,9 @@ const ExtendTrialOpenInvoicesSection: FunctionComponent<
                         />
                         {billedForLabel ? (
                           <>
-                            <span aria-hidden="true">{"·"}</span>
+                            <span aria-hidden="true">
+                              <InlineSeparator markOnly />
+                            </span>
                             <span>{billedForLabel}</span>
                           </>
                         ) : (

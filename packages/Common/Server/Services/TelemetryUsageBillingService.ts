@@ -58,6 +58,11 @@ import DatabaseServer from "../../Models/DatabaseModels/DatabaseServer";
 import RumApplicationService from "./RumApplicationService";
 import RumApplication from "../../Models/DatabaseModels/RumApplication";
 import { getApplicationSessionReplayRetentionInDays } from "../Utils/SessionReplay/SessionReplayRetention";
+import {
+  IsTelemetryBillingExcludedEntityTypeFunction,
+  TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
+  isTelemetryBillingExcludedEntityType,
+} from "../../Types/Telemetry/TelemetryBillingExclusions";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import SessionReplayBudgetMetricTypeUtil from "../../Utils/SessionReplay/SessionReplayBudgetMetricType";
 import { PRODUCT_ANALYTICS_DERIVED_METRICS } from "../../Types/Rum/ProductAnalyticsEvents";
@@ -101,47 +106,14 @@ import {
 
 /*
  * Primary entity types whose telemetry rows are never billed as ingested
- * volume. Monitor telemetry is billed via the Active Monitoring plan, and
- * Alert / Incident / SLO / Data Observability rows are OneUptime's own operational
- * data written into the project's metric tables: an SLO evaluation posts its
- * oneuptime.slo.* readings every few minutes, and Data Observability its
- * oneuptime.data.table.* readings for every table it watches. Billing those
- * as customer telemetry would charge a project for creating an SLO, or for
- * connecting a database.
+ * volume (canonical definition in Common/Types/Telemetry/TelemetryBillingExclusions.ts
+ * so lightweight ingest utilities share the exact same exclusion list).
  */
-export const TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES: ReadonlyArray<ServiceType> =
-  [
-    ServiceType.Monitor,
-    ServiceType.Alert,
-    ServiceType.Incident,
-    ServiceType.ServiceLevelObjective,
-    ServiceType.DataStore,
-    ServiceType.DataPipeline,
-    ServiceType.DataProduct,
-    ServiceType.DataReconciliation,
-    ServiceType.DataBiConnection,
-    // An Esper connection's readings of its devices' check-ins (#9835).
-    ServiceType.DeviceManagementConnection,
-  ];
-
-export type IsTelemetryBillingExcludedEntityTypeFunction = (
-  primaryEntityType: string | null | undefined,
-) => boolean;
-
-/*
- * Legacy rows with no primaryEntityType are real Services (see the staging
- * loop below), so a missing type is always billable.
- */
-export const isTelemetryBillingExcludedEntityType: IsTelemetryBillingExcludedEntityTypeFunction =
-  (primaryEntityType: string | null | undefined): boolean => {
-    if (!primaryEntityType) {
-      return false;
-    }
-
-    return TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES.includes(
-      primaryEntityType as ServiceType,
-    );
-  };
+export {
+  TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
+  isTelemetryBillingExcludedEntityType,
+};
+export type { IsTelemetryBillingExcludedEntityTypeFunction };
 
 /*
  * Metric names whose rows are never billed as ingested volume. The session

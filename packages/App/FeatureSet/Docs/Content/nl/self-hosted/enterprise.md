@@ -123,6 +123,14 @@ De licentie wordt beheerd op **Admin Dashboard > Instellingen > Licentie**: daar
 
 OneUptime Enterprise dat via AWS Marketplace, Microsoft Marketplace of Google Cloud Marketplace is gekocht, heeft geen licentiesleutel nodig: het marketplace-abonnement is de licentie en rekent elke gebruiker per uur af. Zie [Cloudmarktplaatsen](/docs/installation/cloud-marketplaces).
 
+### De pagina van uw licentie
+
+Wanneer OneUptime uw licentie uitgeeft, mailt het elke contactpersoon van de licentie een link naar de pagina van de licentie. Daar ziet u de licentie, de gebruikers en de installaties die haar gebruiken, kopieert of downloadt u de licentiesleutel, maakt u offline licentietokens en vindt u de stappen om de licentie toe te passen.
+
+Elke link is voor de persoon naar wie hij is verstuurd en werkt 14 dagen. Voor een nieuwe opent u [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) en voert u uw e-mailadres in: een link wordt alleen verstuurd naar een contactpersoon van een licentie. Om een contactpersoon toe te voegen of te verwijderen, schrijft u naar [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Voordat de licentie verloopt, mailt OneUptime haar contactpersonen en de hoofdbeheerders van de installaties die ermee synchroniseren: weken van tevoren, daarna 14 dagen, 7 dagen en 1 dag ervoor. Verloopt ze, dan horen ze het op de dag zelf, een week voordat de respijtperiode eindigt en wanneer die eindigt. Elke herinnering wordt één keer verstuurd. Ze horen het ook, hoogstens één keer per week, wanneer uw installaties meer gebruikers hebben dan de licentie toestaat, en wanneer de licentie wordt verlengd: een online geactiveerde installatie neemt de verlenging vanzelf over, een afgeschermde installatie heeft een nieuw offline licentietoken nodig.
+
 ### Online activeren (licentiesleutel)
 
 :::steps
@@ -140,7 +148,7 @@ Een installatie zonder route naar het internet kan een **ondertekend licentietok
 
 :::steps
 1. Meld u aan als hoofdbeheerder, open **Admin Dashboard > Instellingen > Licentie**, schakel over naar offline activeren en noteer de **instantie-ID**.
-2. Vraag OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) om een offline licentietoken voor die instantie-ID.
+2. Maak op [de pagina van uw licentie](#de-pagina-van-uw-licentie) een offline licentietoken voor die instantie-ID, of vraag OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) erom.
 3. Plak het token in het tokenveld en activeer het.
 :::
 

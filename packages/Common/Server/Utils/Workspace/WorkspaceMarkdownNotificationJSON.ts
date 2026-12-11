@@ -69,6 +69,12 @@ export const STORED_WORKSPACE_NOTIFICATION_FIELDS: Readonly<
   onPosted: false,
   // A message that announces its record - its Created message - is never kept.
   announcesRecord: false,
+  /*
+   * What of the record's Created card the message says
+   * (WorkspaceCreatedCardFacts): the server that posts it asks whether the
+   * card showed it all.
+   */
+  createdCardFacts: true,
 };
 
 // What the stored message is kept under: anything else is not one.
@@ -90,6 +96,7 @@ const LIST_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "updateKinds",
   "alsoWantedUpdateKinds",
   "notWantedUpdateKinds",
+  "createdCardFacts",
 ];
 
 export default class WorkspaceMarkdownNotificationJSON {

@@ -90,6 +90,9 @@ const TEMPLATES_THAT_NAME_THE_PRODUCT: ReadonlyArray<string> = [
  */
 const EMAILS_ABOUT_ONEUPTIME_ITSELF: ReadonlyArray<string> = [
   "EnterpriseLicenseExpiryReminder",
+  "EnterpriseLicensePageLink",
+  "EnterpriseLicenseReady",
+  "EnterpriseLicenseRenewed",
   "EnterpriseLicenseUserLimitBreach",
   "Invoice",
   "ProjectSubscriptionOverdue",

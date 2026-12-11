@@ -41,6 +41,8 @@ flowchart TB
 
 Klicka i efteranalysen, under fakta, och skriv. Markera ord för att formatera dem: en meny ovanför dem, eller under dem på en pekskärm, erbjuder **Fet**, **Kursiv**, **Genomstruken**, **Kod** och **Länk**. Rubriker, listor, uppgiftslistor, tabeller och citat är block. Skriv `/` för att lägga till ett block: **Incidentens tidslinje** infogar incidentens tillståndsändringar och anteckningar som en tabell, den äldsta först, och **Avsnitt för efteranalys** de avsnitt som en efteranalys besvarar, från sammanfattningen till lärdomarna, vart och ett med en rad som säger vad som hör hemma där. Så länge efteranalysen är tom erbjuder **Börja med**, under den, samma sak, och dessutom en mall eller ett utkast av OneUptime AI: se [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast).
 
+Klicka på en länk för att följa den: ett kort under den visar vart den leder, och ett klick på adressen öppnar den i en ny flik. Bredvid adressen ändrar **Redigera länk** vart den leder, och **Ta bort länk** lämnar orden kvar som vanlig text. Ctrl+klick (⌘+klick på en Mac) eller ett klick med mittenknappen öppnar en länk direkt, liksom Alt+Enter (⌥↵ på en Mac) med markören i länken. Alla som bara kan läsa efteranalysen öppnar en länk med ett klick.
+
 ### Skriv den tillsammans
 
 Alla som har efteranalysen öppen kan skriva i den samtidigt: varje ändring syns för de andra medan den skrivs, med skribentens markör och namn. Kortets rubrikrad visar vilka fler som har den öppen, och om dina ändringar sparas: **Sparar…** och sedan **Sparad**.
@@ -52,7 +54,7 @@ Skärmbilder, rapporter och tidslinjer läggs på kortet **Publicering**, under 
 
 Det finns ingen Spara-knapp: varje ändring sparas medan den skrivs. Incidentens anteckning för efteranalys följer med tre sekunder efter att skrivandet gör en paus, och minst var 20:e sekund medan det pågår, så att statussidan, OneUptime AI och API:et läser det som ditt team har skrivit. De första orden flyttar efteranalysens status från **Inte påbörjad** till **Utkast**: se [Så flyttas en efteranalys](#så-flyttas-en-efteranalys).
 
-En redigeringssession slutar när ingen har redigerat efteranalysen på två minuter. En session som ändrade den registreras en gång i incidentens flöde, med efteranalysen som den lyder då, och postas i incidentens Slack- eller Microsoft Teams-kanal om den har en. Den sparas också som en version: se [Versionshistorik](#versionshistorik). Så länge efteranalysen inte är publicerad får ingen prenumerant på statussidan höra om den.
+En redigeringssession slutar när ingen har redigerat efteranalysen på två minuter. En session som ändrade den registreras en gång i incidentens flöde, med efteranalysen som den lyder då, och postas i incidentens Slack- eller Microsoft Teams-kanal om den har en. Den sparas också som en version: se [Versionshistorik](#versionshistorik). Så länge efteranalysen inte är publicerad får ingen prenumerant på statussidan höra om den. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 Att skriva en efteranalys kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med behörigheten Edit Incident. Alla som kan läsa incidenten kan läsa dess efteranalys. Den som inte kan skriva i den ser **Endast visning** i kortets rubrikrad, och efteranalysen som den är skriven.
 
@@ -70,7 +72,7 @@ Diskutera efteranalysen där den skrivs. **Kommentarer**, bredvid efteranalysen 
 För att nämna någon skriver du `@` och en del av namnet, i efteranalysen eller i en kommentar, och väljer personen bland projektets personer. De som nämns får besked via e-post och push, med orden runt omnämnandet och en länk till efteranalysen, om de inte ändrar sin inställning **Nämnd i en efteranalys** under **Användarinställningar → Aviseringsinställningar**, på fliken **Incidenter**.
 
 - En kommentar meddelar de personer den nämner inom en minut, var och en en gång, även om den redigeras senare.
-- Efteranalysen meddelar dem när dess redigeringssession slutar, så ett namn som skrivs och tas bort igen meddelar ingen, och den som den redan har nämnt får inte besked igen.
+- Efteranalysen meddelar dem när dess redigeringssession slutar, så ett namn som skrivs och tas bort igen meddelar ingen, och den som den redan har nämnt får inte besked igen. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Bara medlemmar i projektet som kan läsa incidenten får besked, aldrig den som nämnde dem.
 
 Att kommentera kräver rollen Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör eller Incidentmedlem, eller en anpassad roll med motsvarande behörighet för efteranalyskommentarer: Create Postmortem Comment för att kommentera och svara, Edit Postmortem Comment för att redigera dina egna kommentarer och för att lösa trådar eller öppna dem igen, och Delete Postmortem Comment för att ta bort dina egna. Att läsa kommentarer kräver samma sak som att läsa incidenten. En privat incidents kommentarer är, precis som incidenten, bara synliga för användarna som äger den, medlemmarna i teamen som äger den, Projektadministratörer och Projektägare.

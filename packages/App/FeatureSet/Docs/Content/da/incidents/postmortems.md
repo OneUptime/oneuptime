@@ -41,6 +41,8 @@ flowchart TB
 
 Klik i postmortem under fakta, og skriv. Markér ord for at formatere dem: en menu over dem, eller under dem på en touchskærm, tilbyder **Fed**, **Kursiv**, **Gennemstreget**, **Kode** og **Link**. Overskrifter, lister, opgavelister, tabeller og citater er blokke. Skriv `/` for at tilføje en blok: **Hændelsestidslinje** indsætter hændelsens statusændringer og noter som en tabel, ældste først, og **Postmortem-afsnit** de afsnit, en postmortem besvarer, fra resuméet til erfaringerne, hver med en linje, der siger, hvad der hører til der. Så længe postmortem er tom, tilbyder **Start med** under den det samme og desuden en skabelon eller et udkast fra OneUptime AI: se [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast).
 
+Klik på et link for at følge det: et kort under det viser, hvor det fører hen, og et klik på adressen åbner det i en ny fane. Ved siden af adressen ændrer **Rediger link**, hvor det fører hen, og **Fjern link** lader ordene stå som almindelig tekst. Ctrl+klik (⌘+klik på en Mac) eller et klik med den midterste museknap åbner et link med det samme, ligesom Alt+Enter (⌥↵ på en Mac) med markøren i linket. Alle, der kun kan læse postmortem, åbner et link med et klik.
+
 ### Skriv den sammen
 
 Alle, der har postmortem åben, kan skrive den på samme tid: hver ændring vises for de andre, mens den skrives, med skribentens markør og navn. Kortets hoved viser, hvem der ellers har den åben, og om dine ændringer er gemt: **Gemmer…** og derefter **Gemt**.
@@ -52,7 +54,7 @@ Skærmbilleder, rapporter og tidslinjer hører til på kortet **Offentliggørels
 
 Der er ingen Gem-knap: hver ændring gemmes, mens den skrives. Hændelsens postmortem-note følger med tre sekunder efter, at skrivningen holder pause, og mindst hvert 20. sekund, mens den fortsætter, så statussiden, OneUptime AI og API'et læser det, dit team skrev. De første ord flytter postmortemmens status fra **Ikke startet** til **Kladde**: se [Sådan flytter en postmortem sig](#sådan-flytter-en-postmortem-sig).
 
-En redigeringssession slutter, når ingen har redigeret postmortem i to minutter. En session, der ændrede den, registreres én gang i hændelsens feed med postmortem, som den lyder på det tidspunkt, og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Den gemmes også som en version: se [Versionshistorik](#versionshistorik). Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den.
+En redigeringssession slutter, når ingen har redigeret postmortem i to minutter. En session, der ændrede den, registreres én gang i hændelsens feed med postmortem, som den lyder på det tidspunkt, og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Den gemmes også som en version: se [Versionshistorik](#versionshistorik). Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem. Den, der ikke kan skrive den, ser **Kun visning** i kortets hoved og postmortem, som den er skrevet.
 
@@ -70,7 +72,7 @@ Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmorte
 For at nævne nogen skal du skrive `@` og en del af personens navn, i postmortem eller i en kommentar, og vælge personen blandt projektets personer. Personen får besked på e-mail og push med ordene omkring omtalen og et link til postmortem, medmindre vedkommende ændrer sin indstilling **Nævnt i en postmortem** under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Hændelser**.
 
 - En kommentar giver de personer, den nævner, besked inden for et minut, hver af dem én gang, også når den redigeres senere.
-- Postmortem giver dem besked, når dens redigeringssession slutter, så et navn, der skrives og slettes igen, giver ingen besked, og den, den har nævnt før, får ikke besked igen.
+- Postmortem giver dem besked, når dens redigeringssession slutter, så et navn, der skrives og slettes igen, giver ingen besked, og den, den har nævnt før, får ikke besked igen. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Kun medlemmer af projektet, der kan læse hændelsen, får besked, aldrig den person, der nævnte dem.
 
 At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-kommentarer: Create Postmortem Comment til at kommentere og svare, Edit Postmortem Comment til at redigere dine egne kommentarer og løse eller genåbne tråde, og Delete Postmortem Comment til at slette dine egne. At læse kommentarer kræver det samme som at læse hændelsen. En privat hændelses kommentarer er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.

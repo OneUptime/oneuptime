@@ -65,6 +65,7 @@ const ENTERPRISE_JOB_NAMES: Array<string> = [
   "Backup:RunBackups",
   "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
   "AuditLog:EndSessionsThatRanOut",
+  "EnterpriseLicense:SendCustomerLicenseEmails",
 ];
 
 const fixture: (name: string) => string = (name: string): string => {
@@ -1187,6 +1188,7 @@ describe("EnterpriseLoader worker jobs", () => {
       "Backup:RunBackups",
       "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
       "AuditLog:EndSessionsThatRanOut",
+      "EnterpriseLicense:SendCustomerLicenseEmails",
     ]);
     expect(getFixtureCalls()).toContain("DefaultExport:registerWorkerJobs");
 

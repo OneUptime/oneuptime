@@ -26,6 +26,7 @@ import IncidentPostmortemDocumentService, {
   isSameDocumentState,
   readKnownDocumentState,
   readPostmortemDocumentRow,
+  toMentionedByUserIdsJson,
 } from "../../../Server/Services/IncidentPostmortemDocumentService";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import IncidentService from "../../../Server/Services/IncidentService";
@@ -41,12 +42,20 @@ import {
   PostmortemDocumentRefusal,
 } from "../../../Types/Realtime/PostmortemDocumentMessages";
 import {
+  createDocument,
+  DocumentNode,
+  DocumentNodeType,
+} from "../../../Utils/CollaborativeDocument/DocumentJson";
+import {
+  applyDocumentToYFragment,
   applyMarkdownToYDoc,
   base64ToBytes,
   bytesToBase64,
   createYDocFromMarkdown,
   createYDocFromState,
   encodeYDocState,
+  getDocumentFragment,
+  yDocToDocument,
   yDocToMarkdown,
 } from "../../../Utils/CollaborativeDocument/DocumentYjs";
 import * as Y from "yjs";
@@ -65,6 +74,9 @@ import * as Y from "yjs";
  *   - an edit is added to the document's edit log in one statement that
  *     neither reads nor writes the document (#12174), and what a page sends
  *     back as it joins is no edit when the document holds it already;
+ *   - the same statement keeps who mentioned whom: each person an edit
+ *     mentions anew, as mentioned by its editor, the first edit of the
+ *     session to mention them naming them (#13703);
  *   - everything that reads the document reads its state with its log, and
  *     whatever writes the state folds the log into it;
  *   - the document is written back to the incident as the postmortem
@@ -139,6 +151,7 @@ class FakeTable {
           editingStartedMarkdown: null,
           editingUserIds: null,
           mentionedUserIds: [],
+          mentionedByUserIds: null,
           pendingEditCount: 0,
           pendingEditBytes: 0,
         };
@@ -227,6 +240,23 @@ class FakeTable {
     const editors: Array<string> =
       (row["editingUserIds"] as Array<string> | null) || [];
 
+    /*
+     * Who mentioned whom (#13703): started afresh by a session's first edit;
+     * after it, the first edit to mention someone names them.
+     */
+    const mentionedBy: Record<string, string> | null = params[6]
+      ? (JSON.parse(params[6] as string) as Record<string, string>)
+      : null;
+
+    if (!row["editingStartedAt"]) {
+      row["mentionedByUserIds"] = mentionedBy;
+    } else if (mentionedBy) {
+      row["mentionedByUserIds"] = {
+        ...mentionedBy,
+        ...((row["mentionedByUserIds"] as Record<string, string> | null) || {}),
+      };
+    }
+
     row["isWriteBackPending"] = true;
     row["lastEditedAt"] = new Date();
     row["lastEditedByUserId"] = params[1] || row["lastEditedByUserId"];
@@ -306,6 +336,7 @@ const rowWith: (
     editingStartedMarkdown: null,
     editingUserIds: null,
     mentionedUserIds: [],
+    mentionedByUserIds: null,
     pendingEditCount: 0,
     pendingEditBytes: 0,
     ...overrides,
@@ -413,6 +444,44 @@ const editOf: (paragraph: string, state?: string) => Uint8Array = (
   return Y.mergeUpdates(updates);
 };
 
+/*
+ * An edit of a page whose document is `state` that mentions people, as the
+ * editor writes a mention: a paragraph more, a "mention" in it for each.
+ */
+const mentionEditOf: (people: Array<string>, state?: string) => Uint8Array = (
+  people: Array<string>,
+  state: string = BASE_STATE,
+): Uint8Array => {
+  const document: Y.Doc = createYDocFromState(state);
+  const updates: Array<Uint8Array> = [];
+
+  document.on("update", (update: Uint8Array): void => {
+    updates.push(update);
+  });
+
+  applyDocumentToYFragment({
+    fragment: getDocumentFragment(document),
+    document: createDocument([
+      ...(yDocToDocument(document).content || []),
+      {
+        type: DocumentNodeType.Paragraph,
+        content: [
+          { type: DocumentNodeType.Text, text: "Over to " },
+          ...people.map((id: string): DocumentNode => {
+            return {
+              type: DocumentNodeType.Mention,
+              attrs: { id: id, label: `Person ${id.slice(-2)}` },
+            };
+          }),
+        ],
+      },
+    ]),
+    origin: "editor",
+  });
+
+  return Y.mergeUpdates(updates);
+};
+
 beforeEach(() => {
   table = new FakeTable();
   incident = incidentWith(NOTE);
@@ -484,6 +553,7 @@ describe("a row, as the driver hands it over", () => {
         editingStartedMarkdown: "",
         editingUserIds: [ALICE_ID, BOB_ID],
         mentionedUserIds: [BOB_ID],
+        mentionedByUserIds: { [BOB_ID]: ALICE_ID },
         pendingEditCount: 3,
         pendingEditBytes: 120,
       }),
@@ -499,6 +569,7 @@ describe("a row, as the driver hands it over", () => {
       editingStartedMarkdown: "",
       editingUserIds: [ALICE_ID, BOB_ID],
       mentionedUserIds: [BOB_ID],
+      mentionedByUserIds: { [BOB_ID]: ALICE_ID },
       pendingEditCount: 3,
       pendingEditBytes: 120,
     } as PostmortemDocumentRow);
@@ -518,6 +589,7 @@ describe("a row, as the driver hands it over", () => {
         editingStartedMarkdown: null,
         editingUserIds: null,
         mentionedUserIds: null,
+        mentionedByUserIds: null,
         pendingEditCount: 0,
         pendingEditBytes: 0,
       }),
@@ -533,6 +605,7 @@ describe("a row, as the driver hands it over", () => {
       editingStartedMarkdown: null,
       editingUserIds: null,
       mentionedUserIds: null,
+      mentionedByUserIds: null,
       pendingEditCount: 0,
       pendingEditBytes: 0,
     });
@@ -585,6 +658,52 @@ describe("a row, as the driver hands it over", () => {
 
       expect(row.editingUserIds).toBeNull();
       expect(row.mentionedUserIds).toBeNull();
+    }
+  });
+
+  test("who mentioned whom is ids to ids, each in lower case; any other entry is left out", () => {
+    const CAROL_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-000000000003";
+
+    const row: PostmortemDocumentRow = readPostmortemDocumentRow({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      mentionedByUserIds: {
+        [BOB_ID.toUpperCase()]: ALICE_ID.toUpperCase(),
+        [CAROL_ID]: "not-an-id",
+        "not-an-id": ALICE_ID,
+        [ALICE_ID]: 42,
+      },
+    });
+
+    expect(row.mentionedByUserIds).toEqual({ [BOB_ID]: ALICE_ID });
+
+    // A jsonb column read as text by some drivers.
+    expect(
+      readPostmortemDocumentRow({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        mentionedByUserIds: JSON.stringify({ [CAROL_ID]: BOB_ID }),
+      }).mentionedByUserIds,
+    ).toEqual({ [CAROL_ID]: BOB_ID });
+  });
+
+  test("who mentioned whom that is no map, or text that is no JSON, is none", () => {
+    for (const value of [
+      null,
+      undefined,
+      "{",
+      "not json",
+      7,
+      [BOB_ID],
+      JSON.stringify([BOB_ID]),
+    ]) {
+      expect(
+        readPostmortemDocumentRow({
+          projectId: PROJECT_ID,
+          incidentId: INCIDENT_ID,
+          mentionedByUserIds: value,
+        }).mentionedByUserIds,
+      ).toBeNull();
     }
   });
 
@@ -1037,6 +1156,8 @@ describe("an edit", () => {
       edit.byteLength,
       MAX_POSTMORTEM_DOCUMENT_BYTES,
       Buffer.from(edit),
+      // It mentions nobody.
+      null,
     ]);
 
     // In the log as it was made; the row counts it.
@@ -1076,6 +1197,157 @@ describe("an edit", () => {
     const [statement] = table.statements;
     expect(statement!.params[1]).toBeNull();
     expect(statement!.params[2]).toBeNull();
+  });
+
+  /*
+   * Who mentioned whom is kept edit by edit (#13703): the message that
+   * tells a person they were mentioned names whoever's edit mentioned
+   * them, not whoever edited last.
+   */
+  describe("that mentions people", () => {
+    const CAROL_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-000000000003";
+    const DAVE_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-000000000004";
+
+    const inSession: () => Record<string, unknown> = (): Record<
+      string,
+      unknown
+    > => {
+      return rowWith({
+        editingStartedAt: new Date("2026-12-02T10:00:00.000Z"),
+        editingStartedMarkdown: NOTE,
+      });
+    };
+
+    test("keeps each person it mentions as mentioned by its editor, in the same statement, in lower case", async () => {
+      table.row = inSession();
+      const edit: Uint8Array = mentionEditOf([CAROL_ID.toUpperCase(), DAVE_ID]);
+
+      await keep(edit, BOB_ID.toUpperCase());
+
+      expect(table.statements).toHaveLength(1);
+      expect(table.statements[0]!.params[6]).toBe(
+        JSON.stringify({ [CAROL_ID]: BOB_ID, [DAVE_ID]: BOB_ID }),
+      );
+      expect(table.row["mentionedByUserIds"]).toEqual({
+        [CAROL_ID]: BOB_ID,
+        [DAVE_ID]: BOB_ID,
+      });
+    });
+
+    test("whoever edits after them never becomes who mentioned them", async () => {
+      table.row = inSession();
+
+      // Bob mentions Carol; Alice edits last, mentioning no one.
+      await keep(mentionEditOf([CAROL_ID]), BOB_ID);
+      await keep(editOf("Reviewed."), ALICE_ID);
+
+      expect(table.statements[1]!.params[6]).toBeNull();
+      expect(table.row["lastEditedByUserId"]).toBe(ALICE_ID);
+      expect(table.row["mentionedByUserIds"]).toEqual({ [CAROL_ID]: BOB_ID });
+    });
+
+    test("the first edit to mention someone names them, so a later mention of them by someone else does not take it over", async () => {
+      table.row = inSession();
+
+      await keep(mentionEditOf([CAROL_ID]), BOB_ID);
+      await keep(mentionEditOf([CAROL_ID, DAVE_ID]), ALICE_ID);
+
+      expect(table.row["mentionedByUserIds"]).toEqual({
+        [CAROL_ID]: BOB_ID,
+        [DAVE_ID]: ALICE_ID,
+      });
+    });
+
+    test("the statement keeps the first mentioner, and starts a session's list afresh with its first edit", async () => {
+      table.row = inSession();
+
+      await keep(mentionEditOf([CAROL_ID]), BOB_ID);
+
+      const sql: string = table.statements[0]!.sql;
+      expect(sql).toContain('WHEN "editingStartedAt" IS NULL THEN $7::jsonb');
+      expect(sql).toContain('WHEN $7::jsonb IS NULL THEN "mentionedByUserIds"');
+      // jsonb's || keeps the right-hand side's value of a key both hold.
+      expect(sql).toContain(
+        `ELSE $7::jsonb || COALESCE("mentionedByUserIds", '{}'::jsonb)`,
+      );
+    });
+
+    test("the first edit of a session starts who mentioned whom afresh", async () => {
+      // Left by a session that closed on an App server of the release before.
+      table.row = rowWith({ mentionedByUserIds: { [CAROL_ID]: ALICE_ID } });
+
+      await keep(mentionEditOf([DAVE_ID]), BOB_ID);
+      expect(table.row["mentionedByUserIds"]).toEqual({ [DAVE_ID]: BOB_ID });
+
+      table.row = rowWith({ mentionedByUserIds: { [CAROL_ID]: ALICE_ID } });
+
+      await keep(editOf("No one mentioned."), BOB_ID);
+      expect(table.row["mentionedByUserIds"]).toBeNull();
+    });
+
+    test("an edit by nobody in particular is no one's mention", async () => {
+      table.row = inSession();
+
+      await keep(mentionEditOf([CAROL_ID]), null);
+
+      expect(table.statements[0]!.params[6]).toBeNull();
+      expect(table.row["mentionedByUserIds"]).toBeNull();
+    });
+
+    test("an edit the document holds already is no one's mention", async () => {
+      const edit: Uint8Array = mentionEditOf([CAROL_ID]);
+      const document: Y.Doc = createYDocFromState(BASE_STATE);
+      Y.applyUpdate(document, edit);
+      const held: string = encodeYDocState(document);
+      table.row = rowWith({ state: held });
+
+      await expect(keep(edit, BOB_ID, knownOf(held))).resolves.toEqual({
+        isChanged: false,
+        isFoldDue: false,
+      });
+
+      expect(table.statements).toEqual([]);
+      expect(table.row["mentionedByUserIds"]).toBeNull();
+    });
+
+    test("an edit kept once its log is folded still names who it mentions", async () => {
+      table.row = rowWith({ isWriteBackPending: true });
+      logEdits(editOf("We were paged at 09:14 UTC."));
+      // As if the log held far more than what it merges into.
+      table.row["pendingEditBytes"] = MAX_POSTMORTEM_DOCUMENT_BYTES;
+
+      await keep(mentionEditOf([CAROL_ID]), BOB_ID);
+
+      const edits: Array<Statement> = table.statements.filter(
+        (statement: Statement): boolean => {
+          return statement.sql.trim().startsWith('WITH "kept"');
+        },
+      );
+      expect(edits).toHaveLength(2);
+      expect(edits[1]!.params[6]).toBe(JSON.stringify({ [CAROL_ID]: BOB_ID }));
+      expect(table.row["mentionedByUserIds"]).toEqual({ [CAROL_ID]: BOB_ID });
+    });
+
+    test("what an edit merges in: each person it mentions, by its editor, in lower case; nothing without both", () => {
+      expect(
+        toMentionedByUserIdsJson({
+          mentionedUserIds: [CAROL_ID.toUpperCase(), DAVE_ID],
+          editorUserId: new ObjectID(BOB_ID.toUpperCase()),
+        }),
+      ).toBe(JSON.stringify({ [CAROL_ID]: BOB_ID, [DAVE_ID]: BOB_ID }));
+      expect(
+        toMentionedByUserIdsJson({
+          mentionedUserIds: [],
+          editorUserId: new ObjectID(BOB_ID),
+        }),
+      ).toBeNull();
+      expect(
+        toMentionedByUserIdsJson({
+          mentionedUserIds: [CAROL_ID],
+          editorUserId: null,
+        }),
+      ).toBeNull();
+    });
   });
 
   test("that brings nothing at all is no edit, and the database is not asked", async () => {
@@ -1485,6 +1757,8 @@ describe("closing an editing session", () => {
       editingStartedMarkdown: NOTE,
       editingUserIds: [ALICE_ID, BOB_ID],
       mentionedUserIds: [ALICE_ID],
+      // Alice's edit mentioned Bob (#13703).
+      mentionedByUserIds: { [BOB_ID]: ALICE_ID },
       ...overrides,
     });
   };
@@ -1538,6 +1812,8 @@ describe("closing an editing session", () => {
       state: base64ToBytes(table.row["state"] as string),
       mentionedUserIdsBefore: [ALICE_ID],
       mentionedUserIds: [BOB_ID, ALICE_ID],
+      // Who mentioned whom, as the session's edits said (#13703).
+      mentionedByUserIds: { [BOB_ID]: ALICE_ID },
     });
 
     // The people it mentions are read from the document as it was left.
@@ -1559,10 +1835,24 @@ describe("closing an editing session", () => {
     const [update] = table.updates();
     expect(update!.sql).toContain('"editingStartedAt" = NULL');
     expect(update!.sql).toContain('"editingUserIds" = NULL');
+    // Who mentioned whom goes with the session (#13703).
+    expect(update!.sql).toContain('"mentionedByUserIds" = NULL');
     expect(update!.params).toEqual([
       INCIDENT_ID,
       JSON.stringify([ALICE_ID, BOB_ID]),
     ]);
+  });
+
+  test("a session whose edits said nothing of who mentioned whom hands back no one", async () => {
+    for (const mentionedByUserIds of [null, "not json", [BOB_ID]]) {
+      table.row = inSession({ mentionedByUserIds: mentionedByUserIds });
+
+      const closed: ClosedPostmortemEditingSession | null = await close([
+        BOB_ID,
+      ]);
+
+      expect(closed!.mentionedByUserIds).toEqual({});
+    }
   });
 
   test("a session that began on an empty postmortem began from nothing", async () => {

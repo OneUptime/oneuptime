@@ -738,7 +738,7 @@ describe("MetricMonitorCriteria.judgesFreshness: which criteria read when data a
     } as CriteriaFilter;
   }
 
-  test("All Values and the forecasts do", () => {
+  test("All Values, Average and the forecasts do", () => {
     expect(
       MetricMonitorCriteria.judgesFreshness(
         filterOf({
@@ -752,6 +752,22 @@ describe("MetricMonitorCriteria.judgesFreshness: which criteria read when data a
         filterOf({
           filterType: FilterType.GreaterThan,
           overTime: EvaluateOverTimeType.AllValues,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      MetricMonitorCriteria.judgesFreshness(
+        filterOf({
+          filterType: FilterType.GreaterThan,
+          aggregation: EvaluateOverTimeType.Average,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      MetricMonitorCriteria.judgesFreshness(
+        filterOf({
+          filterType: FilterType.GreaterThan,
+          overTime: EvaluateOverTimeType.Average,
         }),
       ),
     ).toBe(true);
@@ -770,9 +786,8 @@ describe("MetricMonitorCriteria.judgesFreshness: which criteria read when data a
     }
   });
 
-  test("the measures of the data that arrived do not", () => {
+  test("the remaining measures of the data that arrived do not", () => {
     for (const aggregation of [
-      EvaluateOverTimeType.Average,
       EvaluateOverTimeType.Sum,
       EvaluateOverTimeType.MaximumValue,
       EvaluateOverTimeType.MunimumValue,
@@ -795,5 +810,44 @@ describe("MetricMonitorCriteria.judgesFreshness: which criteria read when data a
         MetricMonitorCriteria.judgesFreshness(filterOf({ filterType })),
       ).toBe(false);
     }
+  });
+
+  test("Average uses arrivals so a collector whose clock runs behind still fires while a stopped series waits", async () => {
+    const averageFilter: CriteriaFilter = {
+      ...JSON.parse(JSON.stringify(shortfallFilter)),
+      metricMonitorOptions: {
+        ...shortfallFilter.metricMonitorOptions,
+        metricAggregationType: EvaluateOverTimeType.Average,
+      },
+    } as CriteriaFilter;
+
+    const evaluations: Array<MetricSeriesEvaluationResult> = await evaluate({
+      response: replicaResponse([
+        deployment({
+          name: "clock-behind",
+          from: 0,
+          to: 11,
+          arrivals: [CLOCK_BEHIND, CLOCK_BEHIND, CLOCK_BEHIND],
+        }),
+        deployment({
+          name: "stopped",
+          from: 0,
+          to: 11,
+          arrivals: [GONE, GONE, GONE],
+        }),
+      ]),
+      step: replicaStep,
+      filter: averageFilter,
+    });
+
+    const byName: Record<string, string> = {};
+    for (const evaluation of evaluations) {
+      byName[String(evaluation.labels[DEPLOYMENT_KEY])] = verdict(evaluation);
+    }
+
+    expect(byName["clock-behind"]).toBe("fires");
+    expect(byName["stopped"]).toContain(
+      "no new data point for the last 6 minutes",
+    );
   });
 });

@@ -70,6 +70,32 @@ const FORM_PRIVATE_USER_AUTHENTICATION: string =
 const FORM_API: string = "packages/Common/Server/API/FormAPI.ts";
 const STATUS_PAGE_FORMS: string =
   "packages/Common/Server/Utils/StatusPage/StatusPageForms.ts";
+const ENTERPRISE_LICENSE_PAGE_API: string =
+  "ee/Server/LicenseServer/CustomerAccess/EnterpriseLicensePageAPI.ts";
+
+/*
+ * Common's CI job runs without ee/: the routes in it, and the kinds only
+ * they ask for, are held only where it is checked out.
+ */
+const EE_IS_CHECKED_OUT: boolean = fs.existsSync(
+  path.join(REPOSITORY_DIRECTORY, "ee"),
+);
+
+const ENTERPRISE_PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
+  {
+    /*
+     * A link to an Enterprise license's page on OneUptime Cloud, asked for
+     * on the page by one of the license's contacts (#13779): the same
+     * answer for every address, and the lookup and the email after it.
+     * ee/Tests/Server/LicenseServer/CustomerAccess/EnterpriseLicensePageAPI.test.ts
+     * drives it.
+     */
+    file: ENTERPRISE_LICENSE_PAGE_API,
+    routePath: "/enterprise-license-page/request-link",
+    kind: PublicMessageKind.EnterpriseLicensePageLink,
+    branches: [["EnterpriseLicensePageAPI.sendRequestedLinksInBackground("]],
+  },
+];
 
 const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
   {
@@ -261,6 +287,7 @@ const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
     kind: PublicMessageKind.FormFollowUpInvite,
     branches: [["FormFollowUp.addPerson("]],
   },
+  ...(EE_IS_CHECKED_OUT ? ENTERPRISE_PUBLIC_MESSAGE_ROUTES : []),
 ];
 
 const ASKS: string = "PublicMessageRateLimit.assertMaySend(";
@@ -558,7 +585,20 @@ describe("nothing else asks, and every kind is asked for", () => {
           }),
         ),
       ).sort(),
-    ).toEqual(Object.values(PublicMessageKind).sort());
+    ).toEqual(
+      Object.values(PublicMessageKind)
+        .filter((kind: string): boolean => {
+          return (
+            EE_IS_CHECKED_OUT ||
+            !ENTERPRISE_PUBLIC_MESSAGE_ROUTES.some(
+              (route: PublicMessageRoute): boolean => {
+                return route.kind === kind;
+              },
+            )
+          );
+        })
+        .sort(),
+    );
   });
 
   test("each listed file asks only from its listed handlers", () => {

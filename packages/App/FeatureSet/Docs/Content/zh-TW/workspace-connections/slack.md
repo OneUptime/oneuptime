@@ -121,11 +121,17 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 頻道保持易讀：每次更新只發布一次，紀錄的第一個狀態寫在宣布該紀錄的訊息裡，而不是單獨發一則訊息。待命策略的一次執行就是一則訊息，隨著上報推進而被編輯：呼叫了誰、呼叫了幾次以及透過什麼方式、誰沒有被呼叫以及原因、誰確認了。只有在需要有人採取行動時才會發布新訊息：某條上報規則沒有呼叫到任何人，或者執行結束時仍沒有人確認。Slack 帳戶未連接到 OneUptime 的人，OneUptime 會加入使用其電子郵件地址的那個 Slack 帳戶。OneUptime 用這兩種方式都找不到的人，或在 Slack 中是訪客的人，無法被加入頻道；OneUptime 在每個頻道中只說一次，用一則列出所有這些人的訊息，名單變長時編輯這則訊息。把該訊息中的 **Connect Slack account** 連結傳給他們，即可一步連接帳戶。紀錄的擁有者或狀態頁面訂閱者已收到通知這件事，保留在 OneUptime 中該紀錄的動態裡。
 
+The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 對於傳送到現有頻道的事件、警示、事件群組與排程維護，可在規則的**更新**步驟中開啟**在討論串回覆中傳送後續更新**，讓每筆記錄的後續更新集中作為第一則訊息的回覆。開啟**同時在頻道中顯示關鍵更新**後，關鍵更新與值班告警在保留於討論串中的同時，也會同步顯示在頻道訊息流。釘選或回應這些討論串中的回覆時，備註會儲存到該討論串對應的記錄。
 
 **專案設定** > **工作區** > **Slack** 列出 OneUptime 看得到的頻道，每個頻道旁邊都有 **傳送測試**。OneUptime 第一次在公開頻道發布時會自行加入。私人頻道只有在 Slack 中邀請 OneUptime 應用程式加入後，才會被列出並可以發布訊息。
 
 通知規則可以屬於團隊。**更多欄位** 下的 **負責團隊** 將規則限定給你選擇的團隊：只有這些團隊的成員與專案管理員可以編輯或刪除它，其他能看到規則的人只能以唯讀方式檢視。請參閱 [屬於團隊的規則](/docs/permissions/index#屬於團隊的規則)。
+
+### Channel topics
+
+A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **保持頻道主題為最新** under **更多欄位** in the rule's **目標** step.
 
 ### 待命訊息
 
@@ -269,7 +275,7 @@ OneUptime 只回答傳給它的內容。
 - **事件從哪個狀態開始。** 從表單宣告的事件屬於手動宣告，和在 OneUptime 中宣告的事件一樣。在讓手動宣告的事件從確認狀態開始的專案中，如果您沒有選擇任何待命策略，它就會從確認狀態開始，因此不會呼叫任何人：表單會在其待命策略下方說明這一點，說明事件已建立的訊息也會說明它在宣告時就已確認。選擇一個策略，即可讓它的人員被呼叫。請參閱 [手動宣告的事件](/docs/incidents/states-and-severities#手動宣告的事件)。
 - **表單可以指定什麼。** 事件或活動以您自己的權限建立，並記在您名下。您無法讀取的監測器、待命策略、標籤、嚴重程度或狀態，或屬於其他專案的，都會像專案中不存在一樣被拒絕，即使表單是在您的權限變化之前開啟的，也不會建立任何內容。OneUptime 會在頻道中，以只有您看得到的訊息告訴您原因。
 
-事件、警示或片段上的 **Execute On-Call Policy** 也以同樣方式運作：它需要執行待命策略的權限（ **專案擁有者**、 **專案管理員**、 **專案成員**、 **待命管理員** 和 **待命成員**，或自訂角色中的 **Execute On-Call Policies** ）以及讀取該事件、警示或片段的權限，並提供您可以讀取的有效待命策略。即使已有人確認，它也會一直呼叫該策略的人員，直到其中有人回應或事件、警示或片段已解決，表單的清單下方也會這樣說明。
+事件、警示或片段上的 **Execute On-Call Policy** 也以同樣方式運作：它需要執行待命策略的權限（ **專案擁有者**、 **專案管理員**、 **專案成員**、 **待命管理員** 和 **待命成員**，或自訂角色中的 **Execute On-Call Policies** ）以及讀取該事件、警示或片段的權限，並提供您可以讀取的有效待命策略，可選擇一個或多個。即使已有人確認，所選的每個策略也會一直呼叫其人員，直到其中有人回應或事件、警示或片段已解決，表單的清單下方也會這樣說明。如果某個策略無法啟動，其他策略仍會啟動，並且一則只有您看得到的訊息會列出它及原因。
 
 ## 從 Slack 呼叫他人
 

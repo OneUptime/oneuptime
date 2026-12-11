@@ -1,5 +1,6 @@
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionProtocol from "Common/Types/HostCollection/HostCollectionProtocol";
 import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 import {
   MonitorRecommendationContext,
@@ -28,7 +29,7 @@ const hostRecommendationResource: RecommendationResourceDefinition =
      * server templates over what it never sends; its CPU template once it
      * reports CPU use (#9802).
      */
-    contextFieldNames: ["osType", "latestCpuPercent"],
+    contextFieldNames: ["osType", "latestCpuPercent", "collectionProtocol"],
     readContext: (model: BaseModel): MonitorRecommendationContext => {
       const row: Record<string, unknown> = model as unknown as Record<
         string,
@@ -36,15 +37,24 @@ const hostRecommendationResource: RecommendationResourceDefinition =
       >;
       const osType: unknown = row["osType"];
       const cpu: unknown = row["latestCpuPercent"];
+      const collectionProtocol: unknown = row["collectionProtocol"];
 
       return {
         hostOsType: typeof osType === "string" ? osType : null,
         hostReportsCpu: typeof cpu === "number" && Number.isFinite(cpu),
+        hostIsBareMetalBmc:
+          collectionProtocol === HostCollectionProtocol.Redfish,
       };
     },
     describeContext: (
       context: MonitorRecommendationContext,
     ): string | undefined => {
+      if (context.hostIsBareMetalBmc) {
+        return translateTemplate(
+          "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.",
+        );
+      }
+
       if (!HostOperatingSystem.isAndroid(context.hostOsType)) {
         return undefined;
       }

@@ -1,7 +1,8 @@
 import HandOffTimes from "./HandOffTimes";
 import { SECTION_LABEL_CLASS_NAME } from "./FinalScheduleSummary";
 import { formatHandOffInstant } from "./LayerSummary";
-import { getUserAvatarStyle, getUserInitials } from "./LayerUserColors";
+import PersonColors, { getUserInitials } from "./LayerUserColors";
+import { usePersonColors } from "./PersonColorScope";
 import {
   OverrideScopeKind,
   OverrideSummaryRow,
@@ -113,6 +114,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
 
   // The override whose Edit is open, if any.
   const [editing, setEditing] = useState<UserOverrideEditTarget | null>(null);
@@ -316,7 +318,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
     return (
       <span
         className="inline-flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-        style={getUserAvatarStyle(userId)}
+        style={colors.getAvatarStyle(userId)}
       >
         {getUserInitials(info?.name || "", info?.email || "")}
       </span>
