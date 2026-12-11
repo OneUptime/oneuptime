@@ -580,6 +580,7 @@ import {
 import CallStatus from "Common/Types/Call/CallStatus";
 import PushStatus from "Common/Types/PushNotification/PushStatus";
 import SmsStatus from "Common/Types/SmsStatus";
+import MailStatus from "Common/Types/Mail/MailStatus";
 import WorkspaceNotificationStatus from "Common/Types/Workspace/WorkspaceNotificationStatus";
 import {
   AiHoldHandOffReason,
@@ -992,8 +993,10 @@ const unknownToSlack = new Set(
 const isAiHoldMode = params.get("hold") === "1";
 /*
  * ?feed=oncall-run: incident #1042's on-call run in full, as the run writes
- * its feed entries now (OnCallFeedText) - four on-call entries within a
- * minute, which the feed folds into the newest of them.
+ * its feed entries now (OnCallFeedText) - five on-call entries within a
+ * minute, which the feed folds into the newest of them: among them a page
+ * going out by SMS, push notification and email, and the email that could
+ * not be sent a second later (#13776).
  * ?feed=links-and-quotes: a private note on incident #1042 saved from a
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
@@ -2377,11 +2380,21 @@ if (feedMode === "oncall-run") {
   /*
    * A level as the Escalate dialog names it - "First responders (Level 1
    * of 3)" - with the schedule in the same brackets.
+   *
+   * The page's entry is written as its notifications are handed to their
+   * senders, before any provider answers: it says the page is under way.
+   * The email that could not be sent is the entry after it, a second later
+   * - not the feed taking back a page it said had reached Sam (#13776).
    */
   runStep(
     25,
-    `On-call policy **${checkoutPolicy}** paged **${sam}** at **First responders** (Level 1 of 3, schedule **EU days**).\n\nNotification sent by SMS and push.`,
-    "#3b82f6",
+    `On-call policy **${checkoutPolicy}** is paging **${sam}** via SMS, push notification and email at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    "#22c55e",
+  );
+  runStep(
+    26,
+    `On-call policy **${checkoutPolicy}** could not page **${sam}** via email at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    "#ef4444",
   );
   runStep(
     35,
@@ -2390,7 +2403,7 @@ if (feedMode === "oncall-run") {
   );
   runStep(
     50,
-    `**${sam}** acknowledged the page from on-call policy **${checkoutPolicy}** at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    `**${sam}** acknowledged the page from on-call policy **${checkoutPolicy}** at **First responders** (Level 1 of 3, schedule **EU days**) via SMS.`,
     "#22c55e",
   );
 }
@@ -3018,7 +3031,9 @@ function pageHeldRunsNow(body) {
  *
  * Incident #1042, as its run tells it (?feed=oncall-run): Checkout primary
  * on-call paged Sam Rivera at First responders (Level 1, schedule EU days)
- * at 18:01:25, by SMS (delivered) and push, and he acknowledged the page
+ * at 18:01:25, by SMS (delivered) and push - and with ?feed=oncall-run by
+ * email too, which could not be sent, so his page's step keeps SMS and
+ * push alone (notificationChannels, #13776) - and he acknowledged the page
  * when he acknowledged the incident, at 18:04 (?state=created: not yet);
  * Platform leads (Level 2) paged nobody at 18:01:35: nobody was on call in
  * schedule EU nights. The new incident was posted to #checkout-incidents in
@@ -3140,6 +3155,20 @@ const WHO_WAS_TOLD_LOGS = new Map([
         userName: people.sam.name.toString(),
         isOnCallPage: true,
       },
+      // The email the run's feed says could not be sent (?feed=oncall-run).
+      ...(feedMode === "oncall-run"
+        ? [
+            {
+              id: uuid("7b000000", 6),
+              kind: WhoWasToldLogKind.Email,
+              status: MailStatus.Error,
+              createdAt: whoWasToldTime("18:01", 26),
+              userId: people.sam.id.toString(),
+              userName: people.sam.name.toString(),
+              isOnCallPage: true,
+            },
+          ]
+        : []),
     ],
   ],
   [
