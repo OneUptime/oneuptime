@@ -48,6 +48,7 @@ import IncidentNotificationRule from "../../../../../Types/Workspace/Notificatio
 import { NotificationRuleUpdateKind } from "../../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
+  WorkspaceLiveMessageData,
   WorkspaceLiveMessageDestinationType,
 } from "../../../../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceMessagePayload, {
@@ -55,6 +56,7 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
 } from "../../../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
+import NotificationRuleWorkspaceChannel from "../../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -243,12 +245,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
   describe("routing, precedence, filtering orthogonality, and dedicated channels", () => {
     function setupRoutingMocks(data: {
       rules: Array<WorkspaceNotificationRule>;
-      recordChannels?: Array<{
-        id: string;
-        name: string;
-        workspaceType: WorkspaceType;
-        notificationRuleId?: string;
-      }>;
+      recordChannels?: Array<NotificationRuleWorkspaceChannel>;
       announcements?: Array<WorkspaceLiveMessage>;
       workspaceTypes?: Array<WorkspaceType>;
     }): {
@@ -309,12 +306,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
             >[0],
           ) => {
           return (data.recordChannels || []).filter(
-            (c: {
-              id: string;
-              name: string;
-              workspaceType: WorkspaceType;
-              notificationRuleId?: string;
-            }) => {
+            (c: NotificationRuleWorkspaceChannel) => {
               return c.workspaceType === args.workspaceType;
             },
           );
@@ -391,7 +383,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
               });
             if (target && args.data.messageData) {
               target.messageData = args.data
-                .messageData as WorkspaceLiveMessage["messageData"];
+                .messageData as WorkspaceLiveMessageData;
             }
             // updateOneById answers how many rows it updated.
             return target ? 1 : 0;

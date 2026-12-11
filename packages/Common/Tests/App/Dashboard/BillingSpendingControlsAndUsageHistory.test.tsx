@@ -35,7 +35,9 @@ import ServiceType from "../../../Types/Telemetry/ServiceType";
 import {
   TELEMETRY_INGESTION_BUDGET_BYTES_PER_GB,
   TelemetryIngestionBudgetLimitSource,
+  TelemetryIngestionBudgetScope,
   TelemetryIngestionBudgetSignal,
+  TelemetryIngestionBudgetSignalStatus,
   TelemetryIngestionBudgetState,
   TelemetryIngestionBudgetStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
@@ -56,7 +58,7 @@ const SERVICE_ID: ObjectID = new ObjectID(
   "44444444-4444-4444-4444-444444444444",
 );
 
-const ENGLISH_TRANSLATOR: Translator = createTranslator("en");
+const ENGLISH_TRANSLATOR: Translator = createTranslator(undefined, "en");
 
 function makeBudgetStatus(options: {
   projectTotalGB?: number | null;
@@ -66,10 +68,10 @@ function makeBudgetStatus(options: {
   const signalRow: (
     signal: TelemetryIngestionBudgetSignal,
     gb: number | null,
-  ) => TelemetryIngestionBudgetStatus["project"]["signals"][number] = (
+  ) => TelemetryIngestionBudgetSignalStatus = (
     signal: TelemetryIngestionBudgetSignal,
     gb: number | null,
-  ) => {
+  ): TelemetryIngestionBudgetSignalStatus => {
     const bytes: number | null =
       gb !== null ? gb * TELEMETRY_INGESTION_BUDGET_BYTES_PER_GB : null;
     return {
@@ -77,17 +79,19 @@ function makeBudgetStatus(options: {
       dailyBudgetBytes: bytes,
       dailyBudgetSource:
         bytes !== null ? TelemetryIngestionBudgetLimitSource.Project : null,
-      usedBytesToday: 0,
+      rateLimitBytesPerSecond: null,
+      rateLimitSource: null,
+      usedBytes: 0,
+      droppedBytes: 0,
+      droppedRequests: 0,
+      throttledRequests: 0,
       percentUsed: null,
-      warningThresholdPercent: 80,
       state:
         bytes !== null
           ? TelemetryIngestionBudgetState.Ok
           : TelemetryIngestionBudgetState.NoBudget,
-      rateLimitBytesPerSecond: null,
-      rateLimitSource: null,
-      droppedRequests: 0,
-      throttledRequests: 0,
+      warningCrossedAt: null,
+      exhaustedAt: null,
     };
   };
 
@@ -97,28 +101,34 @@ function makeBudgetStatus(options: {
       : null;
 
   return {
-    dayKey: "2026-04-05",
-    resetTimezone: "UTC",
-    resetAtUtc: "2026-04-06T00:00:00.000Z",
+    dayStartsAt: "2026-04-05T00:00:00.000Z",
+    resetsAt: "2026-04-06T00:00:00.000Z",
+    resetTime: "00:00",
+    timezone: "UTC",
+    warningPercent: 80,
+    countersAvailable: true,
     projectTotal: {
       dailyBudgetBytes: totalBytes,
       dailyBudgetSource:
         totalBytes !== null
           ? TelemetryIngestionBudgetLimitSource.Project
           : null,
-      usedBytesToday: 0,
+      rateLimitBytesPerSecond: null,
+      rateLimitSource: null,
+      usedBytes: 0,
+      droppedBytes: 0,
+      droppedRequests: 0,
+      throttledRequests: 0,
       percentUsed: null,
-      warningThresholdPercent: 80,
       state:
         totalBytes !== null
           ? TelemetryIngestionBudgetState.Ok
           : TelemetryIngestionBudgetState.NoBudget,
-      rateLimitBytesPerSecond: null,
-      rateLimitSource: null,
+      warningCrossedAt: null,
+      exhaustedAt: null,
     },
     project: {
-      scopeId: PROJECT_ID.toString(),
-      scopeName: "Acme",
+      scope: TelemetryIngestionBudgetScope.Project,
       signals: [
         signalRow(ProductType.Logs, options.logsGB ?? null),
         signalRow(ProductType.Traces, null),
@@ -127,9 +137,8 @@ function makeBudgetStatus(options: {
         signalRow(ProductType.SecurityEvents, null),
       ],
     },
-    keys: [],
-    teams: [],
-    labels: [],
+    ingestionKeys: [],
+    teamsAndLabels: [],
   };
 }
 
@@ -204,8 +213,10 @@ describe("UsageHistoryResourceCell and lookup helpers", () => {
           projectId={PROJECT_ID}
           resolvedEntities={{
             [HOST_ID.toString()]: {
+              id: HOST_ID.toString(),
               name: "srv03.webplus",
               entityType: ServiceType.Host,
+              typeLabel: "Host",
             },
           }}
         />
