@@ -399,7 +399,8 @@ function translate(translator: Translator, text: string): string {
 
 /*
  * A "since" date: the day, and the time too while it is recent - "since
- * Nov 08 2026, 10:02" right after an upgrade, "since Oct 02, 2026" later.
+ * Nov 8, 2026, 10:02" right after an upgrade, "since Oct 2, 2026" later.
+ * English long dates write the day without a leading zero.
  */
 export function formatSinceDate(date: Date, now: Date): string {
   const recent: boolean =
