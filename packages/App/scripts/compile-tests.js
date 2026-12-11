@@ -23,6 +23,19 @@
  *   - Tests/FeatureSet and every other test together (13,747 files): 6.63 GB,
  *     too near the heap to leave as one, so they are two parts:
  *     ../tsconfig.tests.featureset.json and ../tsconfig.tests.rest.json.
+ * On 2026-12-11 the rest ran out of its heap once #13807's tests joined it
+ * (tsc's "JavaScript heap out of memory" at 8.74 GB resident; #13807 had
+ * measured 8.73 GB on main). Tests/Telemetry and Tests/Workers each became
+ * a part of their own, which Tests/Telemetry/tsconfig.json and
+ * Tests/Workers/tsconfig.json extend for editors and ESLint; with only
+ * Workers taken out, the rest still used 7.29 GiB (91%). Measured with tsc
+ * --extendedDiagnostics ("Memory used") under the compile's own 8 GiB heap:
+ *   - ../tsconfig.tests.telemetry.json (Tests/Telemetry, 11,741 files):
+ *     5.69 GiB (71%);
+ *   - ../tsconfig.tests.workers.json (Tests/Workers, 14,722 files):
+ *     6.53 GiB (82%);
+ *   - ../tsconfig.tests.rest.json (what was left, 14,523 files): 6.26 GiB
+ *     (78%).
  * When a part nears its heap, split it the same way, by directory, or by
  * name as packages/Common/Scripts/compile-tests.js does for a directory too
  * big for one part: add a tsconfig.tests.<name>.json, list it in PARTS, take
@@ -52,6 +65,8 @@ const WHOLE_PROGRAM = "tsconfig.tests.json";
 const PARTS = [
   "tsconfig.tests.dashboard.json",
   "tsconfig.tests.featureset.json",
+  "tsconfig.tests.telemetry.json",
+  "tsconfig.tests.workers.json",
   "tsconfig.tests.rest.json",
 ];
 // Per part, as the sources' own compile has (package.json).
