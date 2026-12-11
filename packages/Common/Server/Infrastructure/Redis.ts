@@ -359,6 +359,13 @@ export default abstract class Redis {
     if (!this.bullMqClient || this.bullMqClient.status === "end") {
       this.bullMqClient = new RedisClient(this.getBullMQOptions());
       this.bullMqClient.on("error", (error: Error) => {
+        if (GracefulShutdown.isInProgress()) {
+          logger.warn(
+            "Valkey BullMQ shared connection closed during shutdown.",
+          );
+          logger.debug(error);
+          return;
+        }
         logger.error("Valkey BullMQ shared connection error:");
         logger.error(error);
       });
@@ -465,6 +472,14 @@ export default abstract class Redis {
     RedisCommandSpans.instrument(client);
 
     client.on("error", (error: Error) => {
+      if (GracefulShutdown.isInProgress()) {
+        logger.warn(
+          "Queue Valkey (job data) connection closed during shutdown.",
+        );
+        logger.debug(error);
+        return;
+      }
+
       if ((error as any).code === "ECONNRESET") {
         logger.error("Connection to the queue Valkey (job data) timed out.");
       } else if ((error as any).code === "ECONNREFUSED") {
@@ -566,6 +581,14 @@ export default abstract class Redis {
 
         if (!hasBeenReady) {
           lastConnectError = error;
+          return;
+        }
+
+        if (GracefulShutdown.isInProgress()) {
+          logger.warn(
+            "Valkey Session Store connection closed during shutdown.",
+          );
+          logger.debug(error);
           return;
         }
 

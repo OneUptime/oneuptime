@@ -33,6 +33,15 @@ import RetryAfter from "Common/Utils/RetryAfter";
 // The wait after the first failed attempt.
 export const REGISTRATION_FIRST_RETRY_WAIT_MS: number = 30 * 1000;
 
+/*
+ * Transient startup registration retries log at WARN for these initial
+ * attempts (30 s + 60 s = first 90 s of startup while OneUptime starts or
+ * migrates) before escalating to ERROR, so routine container recreations and
+ * host reboots do not trigger false ERROR log alerts. Refusals (400/401/403)
+ * still log at ERROR immediately and stop the probe.
+ */
+export const REGISTRATION_STARTUP_WARN_ATTEMPTS: number = 2;
+
 // The longest wait between two attempts: the wait doubles up to it.
 export const REGISTRATION_MAX_RETRY_WAIT_MS: number = 5 * 60 * 1000;
 
@@ -159,7 +168,12 @@ export default class RegistrationRetry {
     return String(error);
   }
 
-  // The line a failed attempt is logged with, at error.
+  // Whether a retriable registration failure has persisted past the startup grace window.
+  public static shouldLogAsError(failedAttempts: number): boolean {
+    return failedAttempts > REGISTRATION_STARTUP_WARN_ATTEMPTS;
+  }
+
+  // The line a failed attempt is logged with (at WARN during initial startup, then ERROR).
   public static describeRetry(data: {
     failedAttempts: number;
     error: unknown;

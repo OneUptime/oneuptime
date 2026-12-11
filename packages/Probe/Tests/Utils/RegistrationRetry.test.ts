@@ -4,6 +4,7 @@ import RegistrationRetry, {
   REGISTRATION_FIRST_RETRY_WAIT_MS,
   REGISTRATION_MAX_RETRY_AFTER_MS,
   REGISTRATION_MAX_RETRY_WAIT_MS,
+  REGISTRATION_STARTUP_WARN_ATTEMPTS,
 } from "../../Utils/RegistrationRetry";
 import APIException from "Common/Types/Exception/ApiException";
 import { describe, expect, test } from "@jest/globals";
@@ -158,5 +159,13 @@ describe("the line a failed attempt is logged with", () => {
     expect(RegistrationRetry.describeWait(300_000)).toBe("5 minutes");
     expect(RegistrationRetry.describeWait(437_000)).toBe("437 seconds");
     expect(RegistrationRetry.describeWait(1)).toBe("1 second");
+  });
+
+  test("escalates startup registration retries from warn to error after the initial grace attempts", () => {
+    expect(REGISTRATION_STARTUP_WARN_ATTEMPTS).toBe(2);
+    expect(RegistrationRetry.shouldLogAsError(1)).toBe(false);
+    expect(RegistrationRetry.shouldLogAsError(2)).toBe(false);
+    expect(RegistrationRetry.shouldLogAsError(3)).toBe(true);
+    expect(RegistrationRetry.shouldLogAsError(10)).toBe(true);
   });
 });
