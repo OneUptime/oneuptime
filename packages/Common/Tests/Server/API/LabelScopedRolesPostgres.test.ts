@@ -6,6 +6,7 @@
 import "../../UI/Utils/API/DashboardHost";
 import BaseAPI from "../../../Server/API/BaseAPI";
 import MonitorAPI from "../../../Server/API/MonitorAPI";
+import PermissionSnapshotAPI from "../../../Server/API/PermissionSnapshotAPI";
 import RunnerAPI from "../../../Server/API/RunnerAPI";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
@@ -39,8 +40,10 @@ import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import { PERMISSION_SNAPSHOT_ROUTE } from "../../../Types/PermissionSnapshot";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import API from "../../../UI/Utils/API/API";
+import PermissionSnapshotRefresh from "../../../UI/Utils/API/PermissionSnapshotRefresh";
 import ModelAPI, { ListResult } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { getJestSpyOn } from "../../Spy";
 import DashboardRequestsOverHttp, {
@@ -77,7 +80,9 @@ import { DataSource } from "typeorm";
  * (DashboardRequestsOverHttp) through the real user middleware - which
  * reads the reader's team, its permission rows, labels and scopes from the
  * tables below - the real APIs (MonitorAPI, RunnerAPI, BaseAPI), the
- * permission layer and TypeORM:
+ * permission layer and TypeORM; and the reader's permission snapshot, which
+ * an answer names by its hash and the Dashboard fetches (PermissionSnapshotAPI,
+ * #13705):
  *
  *   - B opens, read with its name, its type and every other column the
  *     reader reads on it, its secret keys left out; A opens with its keys;
@@ -516,9 +521,15 @@ describePostgres(
         },
       );
 
+      /*
+       * Besides the routes under test, the reader's permission snapshot,
+       * which the Dashboard fetches when an answer names it by its hash
+       * (#13705), as the App serves it under /api.
+       */
       server = new DashboardRequestsOverHttp();
       await server.start([
         session,
+        PermissionSnapshotAPI,
         new MonitorAPI().getRouter(),
         new RunnerAPI().getRouter(),
         new BaseAPI<Workflow, DatabaseService<BaseModel>>(
@@ -530,6 +541,13 @@ describePostgres(
 
     beforeEach(async () => {
       server.requests.length = 0;
+      /*
+       * The Dashboard keeps no snapshot from another test: each test's first
+       * answer names the reader's afresh, and the Dashboard fetches it.
+       */
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      PermissionSnapshotRefresh.reset();
       await setTeamPermissions(CUSTOMER);
     });
 
@@ -557,8 +575,21 @@ describePostgres(
         };
       };
 
+    /*
+     * The last request the Dashboard's code under test sent: not the fetch
+     * of a permission snapshot an answer named by its hash, which follows
+     * that answer (#13705).
+     */
     const lastRequest: () => SentRequest = (): SentRequest => {
-      return server.requests[server.requests.length - 1]!;
+      const asked: Array<SentRequest> = server.requests.filter(
+        (request: SentRequest): boolean => {
+          return (
+            request.path.split("?")[0] !== `/api${PERMISSION_SNAPSHOT_ROUTE}`
+          );
+        },
+      );
+
+      return asked[asked.length - 1]!;
     };
 
     // The reader's props, read from the tables as a request's are.
@@ -594,6 +625,14 @@ describePostgres(
         });
 
         expect(lastRequest().status).toBe(200);
+        // The reader's snapshot the answer named, fetched as the App answers it (#13705).
+        expect(
+          server
+            .sentTo("GET", `/api${PERMISSION_SNAPSHOT_ROUTE}`)
+            .map((request: SentRequest): number => {
+              return request.status;
+            }),
+        ).toEqual([200]);
         expect(monitor).not.toBeNull();
         expect(monitor!.name).toBe("Website B");
         expect(monitor!.monitorType).toBe(MonitorType.Server);
