@@ -32,6 +32,7 @@ import {
   CriteriaFilter,
   EvaluateOverTimeType,
   FilterType,
+  NoDataPolicy,
 } from "../../../Types/Monitor/CriteriaFilter";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
@@ -800,13 +801,17 @@ describe("RumAlertTemplates - session replay storage budget", () => {
       expect(recovery?.filterType).toBe(FilterType.LessThan);
       expect(recovery?.value).toBe(item.threshold);
 
-      for (const filter of [breach, recovery]) {
-        expect(filter?.metricMonitorOptions).toEqual({
-          metricAggregationType: EvaluateOverTimeType.MaximumValue,
-          metricAlias: item.metricAlias,
-          thresholdUnit: "%",
-        });
-      }
+      expect(breach?.metricMonitorOptions).toEqual({
+        metricAggregationType: EvaluateOverTimeType.MaximumValue,
+        metricAlias: item.metricAlias,
+        thresholdUnit: "%",
+      });
+      expect(recovery?.metricMonitorOptions).toEqual({
+        metricAggregationType: EvaluateOverTimeType.MaximumValue,
+        metricAlias: item.metricAlias,
+        thresholdUnit: "%",
+        onNoDataPolicy: NoDataPolicy.TreatAsZero,
+      });
     },
   );
 
@@ -1124,6 +1129,16 @@ describe("RumAlertTemplates - session replay storage budget", () => {
         );
         expect(filter?.metricMonitorOptions?.thresholdUnit).toBe("%");
       }
+
+      /*
+       * After 00:00 UTC or a month boundary, when no new replays have been
+       * recorded yet, the budget metric stops emitting until new usage arrives.
+       * Treating no-data as 0 on recovery ensures the alert clears on schedule.
+       */
+      expect(breach?.metricMonitorOptions?.onNoDataPolicy).toBeUndefined();
+      expect(recovery?.metricMonitorOptions?.onNoDataPolicy).toBe(
+        NoDataPolicy.TreatAsZero,
+      );
     },
   );
 });

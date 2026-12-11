@@ -38,6 +38,15 @@ export interface AdditionalCriteriaFilterSpec {
    * criteria's.
    */
   onNoDataPolicy?: NoDataPolicy | undefined;
+  /*
+   * Optional per-filter recovery overrides when this comparison is passed
+   * to buildHealthyCriteriaInstance (e.g. a binary 0/1 qualifier paired with
+   * a continuous primary metric, or a volume guard that recovers at the
+   * exact firing threshold without a dead band).
+   */
+  recoveryValue?: number | undefined;
+  marginFraction?: number | undefined;
+  isBinaryMetric?: boolean | undefined;
 }
 
 /*
@@ -141,18 +150,20 @@ export function getRecoveryThreshold(data: {
 
   switch (data.filterType) {
     /*
-     * Fires when the metric climbs. Recover lower, so the metric has to
-     * come meaningfully back down.
+     * Fires when the metric climbs (or is forecast to climb past the line).
+     * Recover lower, so the metric has to come meaningfully back down.
      */
     case FilterType.GreaterThan:
     case FilterType.GreaterThanOrEqualTo:
+    case FilterType.ForecastAbove:
       return data.value - margin;
     /*
-     * Fires when the metric falls (free disk, battery, signal). Recover
-     * higher.
+     * Fires when the metric falls (free disk, battery, signal, or forecast
+     * to fall below the line). Recover higher.
      */
     case FilterType.LessThan:
     case FilterType.LessThanOrEqualTo:
+    case FilterType.ForecastBelow:
       return data.value + margin;
     default:
       return undefined;
@@ -179,6 +190,14 @@ export function getRecoveryFilterType(filterType: FilterType): FilterType {
       return FilterType.NotEqualTo;
     case FilterType.NotEqualTo:
       return FilterType.EqualTo;
+    case FilterType.ForecastAbove:
+      return FilterType.ForecastBelow;
+    case FilterType.ForecastBelow:
+      return FilterType.ForecastAbove;
+    case FilterType.IsEmpty:
+      return FilterType.IsNotEmpty;
+    case FilterType.IsNotEmpty:
+      return FilterType.IsEmpty;
     default:
       return filterType;
   }
@@ -198,7 +217,9 @@ function buildFilters(data: {
   metricAggregationType: EvaluateOverTimeType;
   additionalFilters?: Array<AdditionalCriteriaFilterSpec> | undefined;
   onNoDataPolicy?: NoDataPolicy | undefined;
-  deriveValue?: ((spec: AdditionalCriteriaFilterSpec) => number) | undefined;
+  deriveValue?:
+    | ((spec: AdditionalCriteriaFilterSpec, index: number) => number)
+    | undefined;
   anomalyDetection?: MetricAnomalyDetectionOptions | undefined;
   // How far ahead a forecast comparison looks; set only for one.
   forecast?: MetricForecastOptions | undefined;
@@ -233,7 +254,7 @@ function buildFilters(data: {
           ? { forecast: data.forecast }
           : {}),
       },
-      value: data.deriveValue ? data.deriveValue(spec) : spec.value,
+      value: data.deriveValue ? data.deriveValue(spec, index) : spec.value,
     } as CriteriaFilter;
   });
 }
@@ -509,19 +530,25 @@ export function buildHealthyCriteriaInstance(
       forecast: args.forecast,
       /*
        * Give every additional recovery comparison its own dead band too,
-       * derived the same way as the primary one.
+       * derived the same way as the primary one. Identify the primary filter
+       * by position (index === 0), not by metricAlias, so a second bound on
+       * the same alias keeps its own threshold.
        */
-      deriveValue: (spec: AdditionalCriteriaFilterSpec) => {
-        if (spec.metricAlias === args.metricAlias) {
+      deriveValue: (spec: AdditionalCriteriaFilterSpec, index: number) => {
+        if (index === 0) {
           return value;
+        }
+
+        if (spec.recoveryValue !== undefined) {
+          return spec.recoveryValue;
         }
 
         return (
           getRecoveryThreshold({
             filterType: getRecoveryFilterType(spec.filterType),
             value: spec.value,
-            marginFraction: args.marginFraction,
-            isBinaryMetric: args.isBinaryMetric,
+            marginFraction: spec.marginFraction ?? args.marginFraction,
+            isBinaryMetric: spec.isBinaryMetric ?? args.isBinaryMetric,
           }) ?? spec.value
         );
       },

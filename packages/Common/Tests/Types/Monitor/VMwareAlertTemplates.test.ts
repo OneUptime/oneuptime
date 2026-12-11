@@ -1766,6 +1766,31 @@ describe("VMwareAlertTemplates - datacenter counts recover once their series is 
       ).toEqual({ breached: false, healthy: true });
     },
   );
+
+  test("vmware-cluster-host-not-effective fires when effective=false > 0 and recovers once its series disappears", async () => {
+    const step: MonitorStep = getTemplate(
+      "vmware-cluster-host-not-effective",
+    ).getMonitorStep(buildArgs());
+    const monitor: MonitorStepVMwareMonitor = getVMwareMonitor(step);
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: step,
+        viewConfig: monitor.metricViewConfig,
+        samplesByAlias: { cluster_hosts_not_effective: [1, 1, 1, 1, 1] },
+        windowMinutes: 5,
+      }),
+    ).toEqual({ breached: true, healthy: false });
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: step,
+        viewConfig: monitor.metricViewConfig,
+        samplesByAlias: { cluster_hosts_not_effective: [] },
+        windowMinutes: 5,
+      }),
+    ).toEqual({ breached: false, healthy: true });
+  });
 });
 
 describe("VMwareAlertTemplates - Host Not Responding", () => {

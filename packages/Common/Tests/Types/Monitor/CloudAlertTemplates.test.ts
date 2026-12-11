@@ -3044,4 +3044,53 @@ describe("the first command an incident says", () => {
       }).toEqual({ type, ids: [...ids].sort() });
     }
   });
+
+  test("regression: sustainedBelow availability/success templates keep reachable recovery thresholds", () => {
+    const cases: Array<{ id: string; expectedRecovery: number }> = [
+      { id: "cloud-aws-firehose-deliveries-failing", expectedRecovery: 0.99 },
+      { id: "cloud-azure-availability-low", expectedRecovery: 99.9 },
+      { id: "cloud-azure-loadbalancer-data-path", expectedRecovery: 99.9 },
+      { id: "cloud-azure-loadbalancer-health-probes", expectedRecovery: 100 },
+      { id: "cloud-azure-firewall-health", expectedRecovery: 100 },
+      { id: "cloud-azure-nat-gateway-data-path", expectedRecovery: 99.9 },
+    ];
+
+    for (const tc of cases) {
+      const step: MonitorStep = stepOf(template(tc.id));
+      const [, healthy] = instancesOf(step);
+      const filter: CriteriaFilter = healthy!.data!.filters[0]!;
+
+      expect({ id: tc.id, value: filter.value }).toEqual({
+        id: tc.id,
+        value: tc.expectedRecovery,
+      });
+    }
+  });
+
+  test("regression: SQS oldest-message recovers on empty window, while Azure dead-lettered gauge does not", () => {
+    const sqsHealthy: CriteriaFilter = instancesOf(
+      stepOf(template("cloud-aws-sqs-oldest-message")),
+    )[1]!.data!.filters[0]!;
+    expect(sqsHealthy.metricMonitorOptions?.onNoDataPolicy).toBe(
+      NoDataPolicy.TreatAsZero,
+    );
+
+    const azureDlqHealthy: CriteriaFilter = instancesOf(
+      stepOf(template("cloud-azure-messaging-dead-lettered")),
+    )[1]!.data!.filters[0]!;
+    expect(
+      azureDlqHealthy.metricMonitorOptions?.onNoDataPolicy,
+    ).toBeUndefined();
+  });
+
+  test("regression: share templates complement their minimumRequests guard cleanly at the exact floor", () => {
+    const [, healthy] = instancesOf(
+      stepOf(template("cloud-aws-alb-server-errors")),
+    );
+    const requestGuard: CriteriaFilter = healthy!.data!.filters[1]!;
+
+    expect(requestGuard.metricMonitorOptions?.metricAlias).toBe("requests");
+    expect(requestGuard.filterType).toBe(FilterType.LessThan);
+    expect(requestGuard.value).toBe(CLOUD_HEALTH_MIN_REQUESTS);
+  });
 });
