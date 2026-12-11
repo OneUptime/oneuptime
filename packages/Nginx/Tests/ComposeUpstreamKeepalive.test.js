@@ -412,9 +412,7 @@ test(
         return /^\s*resolver\s/.test(line);
       });
       const values = resolverLines.map((line) => {
-        const match = /^\s*resolver 127\.0\.0\.11 valid=([^;\s]*);$/.exec(
-          line,
-        );
+        const match = /^\s*resolver 127\.0\.0\.11 valid=([^;\s]*);$/.exec(line);
 
         assert.ok(match, `${label}: unexpected resolver line: ${line}`);
 
